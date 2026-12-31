@@ -6,31 +6,29 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use djsugar_studio as studio;
-use studio::automation::{Lane, Point};
+use studio::automation::{Lane, Point, Scale};
 use studio::fx::{EffectKind, EffectSpec};
-use studio::instrument::presets::PRESETS;
-use studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
-use studio::param::{Desc, ParamId, STRIP_GAIN, Slot};
-use studio::project::{Output, SampleRef, Send};
+use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
+use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot};
+use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 
+use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, TEMPO};
+use super::rack::SYNTH_GLIDE;
+use super::song::fade_ease;
 use super::sound::{Edit, Heard, Slicing, hear};
-use super::{Channel, Clip, Insert, Kind, Project, STEP, Sound};
+use super::{Channel, Clip, Insert, Kind, NOWHERE, Project, STEP, Sound, effect_kind, play};
 
 pub const RATE: u32 = 44_100;
 /// What is let ring after the last note, in seconds.
 const TAIL: f32 = 1.5;
 /// The engine's ticks to one of ours.
 pub const TICK: i64 = studio::PPQ / super::PPQ as i64;
-/// The synth's knobs we set, and its shape for each of our waves (sine, saw, square, triangle).
-const SYNTH_WAVE: usize = 1;
-const SYNTH_ATTACK: usize = 10;
-const SYNTH_RELEASE: usize = 13;
-const SYNTH_GLIDE: usize = 16;
-const SHAPES: [f32; 4] = [3.0, 0.0, 1.0, 2.0];
-/// The engine's drum part each of ours plays.
-const PARTS: [usize; 6] = [0, 2, 3, 4, 5, 6];
+/// The engine's ids for the metronome's track and the first of the playlist's audio tracks: out of the way of the
+/// project's own, and the same in every build, as what keeps its id sounds on through an edit.
+const CLICK: u16 = 1023;
+pub(super) const AUDIO: u16 = 900;
 
-/// What to play: the whole playlist, one pattern, or the clips launched, each looped from the bar.
+/// What to play: the whole playlist, one pattern, or what the launcher has laid on its timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum What {
     Song,
@@ -38,25 +36,12 @@ pub enum What {
     Launched,
 }
 
-/// The steps the launched clips loop over: the longest of them, at least a bar.
-pub fn launch_steps(p: &Project) -> u32 {
-    p.clips.iter().filter(|c| c.launched).map(|c| c.len).max().unwrap_or(0).max(p.bar_steps())
-}
-
-/// The clips played: the song's, the pattern alone, or each launched clip repeated from the start over the
-/// longest one.
+/// The clips played: the song's that are heard, the pattern alone, or the launcher's.
 pub fn clips(p: &Project, what: What) -> Vec<Clip> {
     match what {
-        What::Song => p.clips.clone(),
+        What::Song => p.clips.iter().filter(|c| p.plays(c)).cloned().collect(),
         What::Pattern(i) => vec![Clip::new(0, 0, p.patterns[i].ticks() / STEP, Kind::Pattern(i))],
-        What::Launched => {
-            let span = launch_steps(p);
-            let mut out = Vec::new();
-            for c in p.clips.iter().filter(|c| c.launched && c.len > 0) {
-                out.extend((0..span.div_ceil(c.len)).map(|k| Clip { at: k * c.len, ..c.clone() }));
-            }
-            out
-        }
+        What::Launched => p.stage.iter().filter(|c| p.plays(c)).cloned().collect(),
     }
 }
 
@@ -73,31 +58,35 @@ pub fn click(sp: &mut studio::Project, p: &Project, shift: i64, at: u32, steps: 
         })
         .collect();
     let pat = sp.add_pattern("Click", ticks(steps), notes);
-    let id = sp.add_track("Click", studio::TrackSource::Instrument(InstrumentSpec::new(Inst::Drums)));
-    if let Some(t) = sp.track_mut(id) {
-        let body = studio::ClipBody::Pattern { id: pat, offset: 0 };
-        t.clips.push(studio::Clip { start: ticks(at), len: ticks(steps), body });
-    }
+    let mut t = track(CLICK, "Click", studio::TrackSource::Instrument(InstrumentSpec::new(Inst::Drums)));
+    t.clips.push(studio::Clip::pattern(ticks(at), ticks(steps), pat));
+    sp.tracks.push(t);
 }
 
-/// The engine's tempo map for the tempo lane, the song's step `shift` before the engine's; a ramp is stepped
-/// at each beat.
+fn track(id: u16, name: &str, source: studio::TrackSource) -> studio::Track {
+    let frozen: Option<Box<Frozen>> = None;
+    studio::Track { id, name: name.to_owned(), source, clips: Vec::new(), strip: studio::Strip::default(), frozen }
+}
+
+/// The engine's tempo map for the tempo and metre lanes, the song's step `shift` before the engine's.
 pub fn tempo_map(p: &Project, shift: i64) -> studio::TempoMap {
     let start = (-shift).max(0) as u32;
+    let tick = |s: u32| (i64::from(s) + shift) * i64::from(STEP) * TICK;
     let mut m = studio::TempoMap::new(f64::from(p.bpm_at(start as f32)));
-    m.meter = u32::from(p.sig_at(start).0);
-    let end = p.tempo.last().map_or(0, |q| q.0);
-    let beats = (0..=end).step_by(4).chain(p.tempo.iter().map(|q| q.0));
-    let mut at: Vec<u32> = beats.filter(|&s| i64::from(s) + shift > 0).collect();
-    at.sort_unstable();
-    at.dedup();
-    let mut last = m.bpm_at(0);
-    for s in at {
-        let bpm = f64::from(p.bpm_at(s as f32));
-        if (bpm - last).abs() > 1e-3 {
-            m.set((i64::from(s) + shift) * i64::from(STEP) * TICK, bpm);
-            last = bpm;
-        }
+    let sig = p.sig_at(start);
+    m.set_meter(0, sig.0.into(), sig.1.into());
+    // Before the song, the count-in keeps its first tempo.
+    if tick(start) > 0 {
+        m.set(0, f64::from(p.bpm_at(start as f32)));
+    }
+    if p.tempo.iter().any(|q| q.0 > start) {
+        m.glide(tick(start), f64::from(p.bpm_at(start as f32)));
+    }
+    for q in p.tempo.iter().filter(|q| q.0 > start) {
+        m.glide(tick(q.0), f64::from(q.1));
+    }
+    for &(s, (beats, unit)) in p.metre.iter().filter(|x| x.0 > start) {
+        m.set_meter(tick(s), beats.into(), unit.into());
     }
     m
 }
@@ -106,70 +95,66 @@ fn db(level: f32) -> f32 {
     20.0 * level.max(0.001).log10()
 }
 
-fn effect_kind(kind: u8) -> Option<EffectKind> {
-    Some(match kind {
-        1 => EffectKind::Distortion,
-        2 => EffectKind::Filter,
-        3 => EffectKind::Delay,
-        4 => EffectKind::Reverb,
-        5 => EffectKind::Chorus,
-        6 => EffectKind::Compressor,
-        7 => EffectKind::Phaser,
-        8 => EffectKind::Flanger,
-        9 => EffectKind::Gate,
-        10 => EffectKind::Limiter,
-        11 => EffectKind::Clipper,
-        12 => EffectKind::Width,
-        13 => EffectKind::Transient,
-        14 => EffectKind::Eq,
-        _ => return None,
-    })
-}
-
-/// The knobs of insert `kind` (of [`super::INSERTS`]); none for Off.
+/// The knobs of insert `kind`; none for an empty slot.
 pub fn insert_descs(kind: u8) -> &'static [Desc] {
-    effect_kind(kind).map_or(&[], |k| EffectSpec::new(k).descs())
+    effect_kind(kind).map_or(&[], |k| EffectSpec::new(k.clone()).descs())
 }
 
-fn effect(ins: &Insert) -> Option<EffectSpec> {
-    let mut e = EffectSpec::new(effect_kind(ins.kind)?);
+/// The slot as the engine runs it; an empty one stays in its place as an effect passed by, so a slot is the same
+/// number here and there.
+pub fn effect(p: &Project, ins: &Insert) -> EffectSpec {
+    let plugin = ins.plugin.and_then(|n| p.plugins.get(usize::from(n))).cloned().map(EffectKind::Plugin);
+    let kind = plugin.or_else(|| effect_kind(ins.kind).cloned());
+    let empty = kind.is_none();
+    let mut e = EffectSpec::new(kind.unwrap_or(EffectKind::Width));
     e.params = e.descs().iter().zip(ins.knobs).map(|(d, u)| d.from_unit(u)).collect();
-    Some(e)
+    (e.bypass, e.mix, e.delta) = (ins.off || empty, ins.mix, ins.delta);
+    e
 }
 
-/// The instrument channel `ch` plays, with its knobs; glide only where a note slides, else the synth is polyphonic.
-fn instrument(ch: &Channel, slides: bool, sample: Option<(u32, Slices)>) -> Option<InstrumentSpec> {
-    let mut spec = InstrumentSpec::new(match &ch.sound {
-        Sound::Drum(_) => Inst::Drums,
-        Sound::Bass808 => Inst::Bass808,
-        Sound::Synth { .. } => Inst::Synth,
+/// What channel `ch` plays, with its knobs; none for a sample that would not decode. Glide only where a note slides,
+/// else the synth is polyphonic.
+fn source(ch: &Channel, slides: bool, sample: Option<(u32, Slices)>) -> Option<studio::TrackSource> {
+    let Some(mut spec) = ch.spec() else {
+        return Some(match &ch.sound {
+            Sound::Plugin(p) => studio::TrackSource::Plugin(p.clone()),
+            _ => studio::TrackSource::Audio,
+        });
+    };
+    match &ch.sound {
         Sound::Sample(..) => {
             let (sample, slices) = sample?;
-            Inst::Sampler { sample, slices }
+            spec.kind = Inst::Sampler { sample, slices };
         }
-        Sound::Preset(n) => {
-            let mut spec = PRESETS[usize::from(*n).min(PRESETS.len() - 1)].spec();
-            // A slid note glides; a preset without its own glide takes a short one.
-            if slides && spec.kind == Inst::Synth && spec.params[SYNTH_GLIDE] == 0.0 {
-                spec.params[SYNTH_GLIDE] = 80.0;
-            }
-            return Some(spec);
+        Sound::Synth { .. } if !slides => set(&mut spec, SYNTH_GLIDE, 0.0),
+        // A slid note glides; a preset without its own glide takes a short one.
+        Sound::Preset(_) if slides && spec.kind == Inst::Synth && spec.value(SYNTH_GLIDE) == 0.0 => {
+            set(&mut spec, SYNTH_GLIDE, 80.0);
         }
-    });
-    if let Sound::Synth { wave, attack, release, glide } = ch.sound {
-        let mut p: Vec<f32> = spec.descs().iter().map(|d| d.default).collect();
-        p[SYNTH_WAVE] = SHAPES[usize::from(wave).min(SHAPES.len() - 1)];
-        p[SYNTH_ATTACK] = f32::from(attack);
-        p[SYNTH_RELEASE] = f32::from(release).max(1.0);
-        p[SYNTH_GLIDE] = if slides { f32::from(glide).max(1.0) } else { 0.0 };
-        spec.params = p;
+        // A drum's pitch is its part's tuning.
+        Sound::Drum(_) if ch.pitch != 0.0 => {
+            let part = DRUM_KEYS.iter().position(|k| *k == ch.step_key()).unwrap_or(0);
+            let tune = part * (spec.descs().len() / DRUM_PARTS.len()) + 1;
+            let d = spec.descs()[tune];
+            let v = (spec.value(tune) + ch.pitch).clamp(d.min, d.max);
+            set(&mut spec, tune, v);
+        }
+        _ => {}
     }
-    Some(spec)
+    Some(studio::TrackSource::Instrument(spec))
+}
+
+/// Puts the instrument's knob `i` at `v`, the ones before it where they stand.
+fn set(spec: &mut InstrumentSpec, i: usize, v: f32) {
+    spec.params = (0..spec.descs().len()).map(|k| if k == i { v } else { spec.value(k) }).collect();
 }
 
 fn ticks(steps: u32) -> i64 {
     i64::from(steps * STEP) * TICK
 }
+
+/// Sound files longer than this many seconds are stretched a clip at a time.
+const LONG: f64 = 60.0;
 
 /// Frame ranges a sample is cut into, and a sample as edited with them.
 type Slices = Vec<(usize, usize)>;
@@ -182,7 +167,7 @@ pub struct Decoded {
     files: HashMap<PathBuf, Option<Arc<studio::Sample>>>,
     heard: HashMap<PathBuf, Heard>,
     edited: HashMap<String, Made>,
-    /// Audio clips as they play, by what they are made from.
+    /// Audio clips stretched and pitched, by what they are made from.
     clips: HashMap<String, Arc<studio::Sample>>,
 }
 
@@ -212,55 +197,54 @@ impl Decoded {
         } else {
             Heard::default()
         };
-        let (s, slices) = edit.apply(&raw, heard, bpm, root, minor);
+        let (s, mut slices) = edit.apply(&raw, heard, bpm, root, minor);
+        if edit.slicing == Slicing::Marks {
+            slices = edit.marked(&super::cue::read(path), raw.len(), s.len());
+        }
         let done = (Arc::new(s), slices);
         self.edited.insert(key.to_owned(), done.clone());
         Some(done)
     }
 
-    /// Audio clip `c` of `path` as it plays from its start: reversed, fitted to the song's tempo (from the
-    /// tempo heard, else to fill the clip) and faded on its curve.
-    fn clip(&mut self, p: &Project, c: &Clip, path: &Path) -> Option<Arc<studio::Sample>> {
-        let bpm = p.bpm_at(c.at as f32);
-        let key = format!(
-            "{}|{}|{}|{:?}|{}|{}|{}|{bpm}",
-            path.display(),
-            c.offset,
-            c.len,
-            c.fades,
-            c.curve,
-            c.reverse,
-            c.fit
-        );
-        if let Some(done) = self.clips.get(&key) {
-            return Some(done.clone());
-        }
+    /// The sound audio clip `c` of `path` plays, and how: its own when it plays at the speed it was recorded or as a
+    /// record sped up, else stretched and pitched. `before` and `len` are the seconds into it the clip starts and
+    /// the seconds it lasts, `bpm` the song's tempo there.
+    fn clip(
+        &mut self,
+        c: &Clip,
+        path: &Path,
+        bpm: f64,
+        before: f64,
+        len: f64,
+    ) -> Option<(Arc<studio::Sample>, AudioClip)> {
         let raw = self.raw(path)?;
-        let mut s = if c.reverse { raw.reversed() } else { (*raw).clone() };
-        let per = 60.0 / f64::from(bpm.max(20.0)) / 4.0 * f64::from(s.rate);
-        if c.fit && !s.is_empty() {
+        let rate = f64::from(raw.rate);
+        let mut a = AudioClip { reverse: c.reverse, ..AudioClip::new(0) };
+        let mut speed = f64::from(c.speed.clamp(0.25, 4.0));
+        if c.fit && !raw.is_empty() {
             let heard = *self.heard.entry(path.to_owned()).or_insert_with(|| hear(&raw));
-            let fill = f64::from(c.offset + c.len) * per / s.len() as f64;
-            s = s.stretched(heard.bpm.map_or(fill, |b| b / f64::from(bpm)), 0.0);
+            // At its own tempo's share of the song's, or else to fill the clip.
+            speed *= heard.bpm.map_or(raw.len() as f64 / rate / (before + len).max(0.01), |b| bpm / b);
         }
-        let from = (f64::from(c.offset) * per) as usize;
-        let mut s = s.trimmed(from.min(s.len()), (from + (f64::from(c.len) * per) as usize).min(s.len()));
-        let n = s.len();
-        let (fi, fo) = ((f64::from(c.fades.0) * per) as usize, (f64::from(c.fades.1) * per) as usize);
-        for i in 0..n {
-            let mut g = 1.0;
-            if i < fi {
-                g *= super::curve(c.curve, i as f32 / fi as f32);
-            }
-            if n - i <= fo {
-                g *= super::curve(c.curve, (n - i - 1) as f32 / fo as f32);
-            }
-            s.left[i] *= g;
-            s.right[i] *= g;
+        let speed = speed.clamp(0.05, 20.0);
+        let tune = 12.0 * speed.log2();
+        if (tune - f64::from(c.pitch)).abs() < 1e-3 {
+            (a.tune, a.offset) = (c.pitch, (before * speed * rate) as u64);
+            return Some((raw, a));
         }
-        let done = Arc::new(s);
-        self.clips.insert(key, done.clone());
-        Some(done)
+        // A long file is stretched only where the clip plays it.
+        let (from, to) = ((before * speed * rate) as usize, ((before + len) * speed * rate).ceil() as usize);
+        let part = (raw.len() as f64 > LONG * rate).then_some((from, to));
+        let key = format!("{}|{speed}|{}|{}|{part:?}", path.display(), c.pitch, c.reverse && part.is_some());
+        let made = self.clips.entry(key).or_insert_with(|| {
+            let n = raw.len();
+            let cut = part.map(|(a, b)| {
+                if c.reverse { raw.trimmed(n.saturating_sub(b), n.saturating_sub(a)) } else { raw.trimmed(a, b) }
+            });
+            Arc::new(cut.as_ref().unwrap_or(&raw).stretched(1.0 / speed, c.pitch))
+        });
+        a.offset = if part.is_some() { 0 } else { (before * rate) as u64 };
+        Some((made.clone(), a))
     }
 }
 
@@ -274,180 +258,219 @@ pub struct Built {
     pub strips: Vec<u16>,
 }
 
-/// The engine's project for `clips`, reading sound files not yet in `decoded`.
-pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
+/// The engine's knob for the project's knob `id`, and its value there at `place` (0 to 1): what to send while it is
+/// turned. None for one that takes a rebuild: a channel's pitch, the tempo, or a knob that is not there.
+pub fn engine_knob(
+    p: &Project,
+    tracks: &[Option<u16>],
+    strips: &[u16],
+    id: ParamId,
+    place: f32,
+) -> Option<(ParamId, f32)> {
+    let (to, scale, value) = aimed(p, tracks, strips, id)?;
+    let v = value(place);
+    Some((to, if scale == Scale::Level { db(v) } else { v }))
+}
+
+/// Reads a place on a knob as a value for the engine.
+type Reads = Box<dyn Fn(f32) -> f32>;
+
+fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Option<(ParamId, Scale, Reads)> {
+    let knob = p.knob(id).filter(|_| id != TEMPO)?;
+    let n = usize::from(id.strip);
+    let to = match (id.slot, id.index) {
+        (Slot::Source, CHANNEL_PITCH) => return None,
+        (Slot::Source, k) => {
+            let track = tracks.get(n).copied().flatten()?;
+            match k {
+                CHANNEL_VOLUME => ParamId::new(track, Slot::Strip, STRIP_GAIN),
+                CHANNEL_PAN => ParamId::new(track, Slot::Strip, STRIP_PAN),
+                k => ParamId::new(track, Slot::Source, k - CHANNEL_KNOB),
+            }
+        }
+        _ => ParamId { strip: *strips.get(n)?, ..id },
+    };
+    Some((to, knob.scale, Box::new(move |place| knob.value(place))))
+}
+
+/// The engine's project for `clips`, the song's step `shift` before the engine's, reading sound files not yet in
+/// `decoded`. The clips are placed where the engine plays them.
+pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded) -> Built {
     let mut sp = studio::Project::new(&p.name);
-    sp.tempo = tempo_map(p, 0);
+    sp.tempo = tempo_map(p, shift);
     let mut bank = studio::Bank::default();
     let (bpm, root) = (f64::from(p.bpm), p.root % 12);
     let minor = super::SCALES[p.scale.min(super::SCALES.len() - 1)].1.contains(&3);
     let mut files: HashMap<String, Option<(u32, Slices)>> = HashMap::new();
-    let mut sample = |sp: &mut studio::Project, bank: &mut studio::Bank, path: &Path, edit: &Edit| {
-        let key = format!("{}|{}|{bpm}|{root}|{minor}", path.display(), edit.key());
-        files
-            .entry(key.clone())
-            .or_insert_with(|| {
-                let (got, slices) = decoded.get(path, edit, &key, (bpm, root, minor))?;
-                let id = bank.free_id().max(sp.samples.iter().map(|s| s.id + 1).max().unwrap_or(1));
-                bank.put(id, got);
-                let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                sp.samples.push(SampleRef { id, name, path: Some(path.to_owned()) });
-                Some((id, slices))
-            })
-            .clone()
-    };
+    let mut sample =
+        |sp: &mut studio::Project, bank: &mut studio::Bank, decoded: &mut Decoded, path: &Path, edit: &Edit| {
+            let key = format!("{}|{}|{bpm}|{root}|{minor}", path.display(), edit.key());
+            files
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let (got, slices) = decoded.get(path, edit, &key, (bpm, root, minor))?;
+                    Some((put(sp, bank, path, got), slices))
+                })
+                .clone()
+        };
+    let (tracks_of, strips) = p.engine_ids();
     // Strips past the master are buses.
-    let buses: Vec<u16> = p.strips.iter().skip(1).map(|s| sp.add_bus(&s.name)).collect();
-    let strip_id = |i: usize| if i == 0 { 0 } else { buses[i - 1] };
-    let mut tracks = vec![None; p.channels.len()];
+    for (s, &id) in p.strips.iter().zip(&strips).skip(1) {
+        sp.buses.push(studio::Bus { id, name: s.name.clone(), strip: studio::Strip::default() });
+    }
     for (i, st) in p.strips.iter().enumerate() {
-        let to = st.send.filter(|s| s.0 > i && s.0 < p.strips.len()).map(|(to, l)| (strip_id(to), l));
-        let Some(s) = sp.strip_mut(strip_id(i)) else { continue };
-        s.gain_db = db(st.volume);
-        s.pan = st.pan;
-        s.mute = st.mute;
-        s.inserts = st.inserts.iter().filter_map(effect).collect();
-        if let Some((bus, level)) = to {
-            s.sends.push(Send { bus, level_db: db(level), pre_fader: false });
-        }
+        let Some(s) = sp.strip_mut(strips[i]) else { continue };
+        (s.trim_db, s.gain_db, s.pan, s.width) = (st.trim, db(st.volume), st.pan, st.width);
+        (s.flip, s.swap, s.mute, s.fx_off) = (st.flip, st.swap, st.mute, st.fx_off);
+        let used = st.inserts.iter().rposition(|x| !x.is_empty()).map_or(0, |k| k + 1);
+        s.inserts = st.inserts[..used].iter().map(|x| effect(p, x)).collect();
+        // One that would come back to itself stays in its place, silent, so the others keep their numbers.
+        s.sends = (st.sends.iter())
+            .map(|x| match p.can_route(i, x.to) {
+                true => Send { bus: strips[x.to], level_db: db(x.level), pre_fader: x.pre },
+                false => Send { bus: 0, level_db: SILENCE, pre_fader: false },
+            })
+            .collect();
+        s.output = match st.output {
+            NOWHERE => Output::None,
+            to if to > 0 && p.can_route(i, to) => Output::Bus(strips[to]),
+            _ => Output::Master,
+        };
     }
-    // Automation clips ride their strip's fader.
-    for c in clips {
-        let Kind::Automation { strip, points } = &c.kind else { continue };
-        let id = strip_id((*strip).min(p.strips.len() - 1));
-        let Some(s) = sp.strip_mut(id) else { continue };
-        let mut lane = Lane::new(ParamId::new(id, Slot::Strip, STRIP_GAIN));
-        let (at, len) = (ticks(c.at), ticks(c.len));
-        lane.points = points.iter().map(|q| Point { tick: at + (q.0 * len as f32) as i64, value: db(q.1) }).collect();
-        s.automation.push(lane);
-    }
+    let into =
+        |strip: usize| if strip == 0 { Output::Master } else { Output::Bus(strips[strip.min(strips.len() - 1)]) };
+    let alone = |strip: usize| p.strips.get(strip).is_some_and(|s| s.solo);
+    let mut tracks = vec![None; p.channels.len()];
     for (ci, ch) in p.channels.iter().enumerate() {
         let file = match &ch.sound {
-            Sound::Sample(path, edit) => sample(&mut sp, &mut bank, path, edit),
+            Sound::Sample(path, edit) => sample(&mut sp, &mut bank, decoded, path, edit),
             _ => None,
         };
-        let slides = p.patterns.iter().any(|pat| pat.notes[ci].iter().any(|n| n.slide));
-        let Some(spec) = instrument(ch, slides, file) else { continue };
-        // Steps play a kit's kick and a sliced sample's first slice.
-        let key = match &ch.sound {
-            Sound::Drum(d) => DRUM_KEYS[PARTS[usize::from(*d).min(PARTS.len() - 1)]],
-            _ if matches!(&spec.kind, Inst::Drums) => DRUM_KEYS[0],
-            _ if matches!(&spec.kind, Inst::Sampler { slices, .. } if !slices.is_empty()) => FIRST_SLICE_KEY,
-            _ => 60,
-        };
-        let id = sp.add_track(&ch.name, studio::TrackSource::Instrument(spec));
+        // A step plays a sample whole, or its first slice.
+        let ring = file.as_ref().and_then(|(id, slices)| {
+            let s = bank.get(*id)?;
+            let frames = slices.first().map_or(s.len(), |x| x.1 - x.0);
+            Some((frames as f64 / f64::from(s.rate) * bpm / 60.0 * studio::PPQ as f64).ceil() as i64)
+        });
+        // Its own notes and those of the channels it is layered under.
+        let from =
+            (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
+        let from: Vec<usize> = from.collect();
+        let slides = p.patterns.iter().any(|pat| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide)));
+        let Some(source) = source(ch, slides, file) else { continue };
+        let id = tracks_of[ci];
         tracks[ci] = Some(id);
-        let mut ids = HashMap::new();
-        for (pi, pat) in p.patterns.iter().enumerate() {
-            let mut notes: Vec<studio::Note> = pat.steps[ci]
-                .iter()
-                .enumerate()
-                .filter(|(_, v)| **v > 0)
-                .map(|(k, &v)| studio::Note::new(ticks(k as u32), ticks(1), key, f32::from(v) / 127.0))
-                .collect();
-            let mut sorted = pat.notes[ci].clone();
-            sorted.sort_by_key(|n| n.at);
-            for (k, n) in sorted.iter().enumerate() {
-                // A slide holds the note before into this one, for a legato join.
-                if n.slide && k > 0 {
-                    let before = sorted[k - 1];
-                    let held = i64::from(n.at.saturating_sub(before.at)) * TICK + TICK * 4;
-                    if let Some(b) = notes.iter_mut().rev().find(|x| x.key == before.pitch) {
-                        b.len = b.len.max(held);
-                    }
-                }
-                notes.push(studio::Note {
-                    mute: n.mute,
-                    chance: f32::from(n.chance) / 100.0,
-                    pan: f32::from(n.pan) / 64.0,
-                    bend: f32::from(n.fine) / 100.0,
-                    modulation: f32::from(n.modulation) / 127.0,
-                    ..studio::Note::new(
-                        i64::from(n.at) * TICK,
-                        i64::from(n.len) * TICK,
-                        n.pitch,
-                        f32::from(n.vel) / 127.0,
-                    )
-                });
-            }
-            if !notes.is_empty() {
-                ids.insert(pi, sp.add_pattern(&pat.name, i64::from(pat.ticks()) * TICK, notes));
-            }
-        }
-        let output =
-            if ch.strip == 0 { Output::Master } else { Output::Bus(strip_id(ch.strip.min(p.strips.len() - 1))) };
-        let Some(t) = sp.track_mut(id) else { continue };
-        t.strip.gain_db = db(ch.volume);
-        t.strip.pan = ch.pan;
-        t.strip.mute = ch.mute;
-        t.strip.solo = ch.solo || p.strips.get(ch.strip).is_some_and(|s| s.solo);
-        t.strip.output = output;
-        for c in clips {
+        let mut t = track(id, &ch.name, source);
+        (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
+        t.strip.solo = ch.solo || alone(ch.strip);
+        t.strip.output = into(ch.strip);
+        let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
+        for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
-            if let Some(&pid) = ids.get(&pi) {
-                let body = studio::ClipBody::Pattern { id: pid, offset: ticks(c.offset) };
-                t.clips.push(studio::Clip { start: ticks(c.at), len: ticks(c.len), body });
+            let Some(pat) = p.patterns.get(pi) else { continue };
+            let ids = made.entry(pi).or_insert_with(|| {
+                let parts = from.iter().filter(|&&c| !pat.is_empty(c)).map(|&c| play::notes(p, pat, c, ci, ring));
+                parts.map(|(notes, len)| sp.add_pattern(&pat.name, len, notes)).collect()
+            });
+            for &id in ids.iter() {
+                let body = studio::ClipBody::Pattern { id, offset: fine(c.offset_ticks()) };
+                t.clips.push(studio::Clip::new(fine(c.at_ticks()), fine(c.len_ticks()), body));
             }
         }
+        sp.tracks.push(t);
     }
-    // Audio clips on one audio track into the master.
-    let mut put = Vec::new();
-    for c in clips {
+    // Audio clips on a track of their own for each of the playlist's, into its strip.
+    let clock = sp.tempo.clone();
+    let seconds = |tick: i64| clock.sample_at(tick as f64) / clock.rate();
+    for c in clips.iter().filter(|c| !c.mute) {
         let Kind::Audio(path) = &c.kind else { continue };
-        if !c.plain_audio() {
-            continue;
+        let (at, len, offset) = (fine(c.at_ticks()), fine(c.len_ticks()), fine(c.offset_ticks()));
+        let bpm = clock.bpm_at(at);
+        // As much into it as has been played, where the clip is the rest of one cut; else by the tempo here.
+        let before = match offset <= at {
+            true => seconds(at) - seconds(at - offset),
+            false => offset as f64 / studio::PPQ as f64 * 60.0 / bpm,
+        };
+        let Some((s, a)) = decoded.clip(c, path, bpm, before, seconds(at + len) - seconds(at)) else { continue };
+        let ease = fade_ease(c.curve);
+        let a = AudioClip {
+            sample: put(&mut sp, &mut bank, path, s),
+            gain_db: db(c.gain),
+            pan: c.clip_pan,
+            fade_in: (ticks(c.fades.0), ease),
+            fade_out: (ticks(c.fades.1), ease),
+            ..a
+        };
+        let id = AUDIO + (c.track % usize::from(CLICK - AUDIO)) as u16;
+        if sp.track(id).is_none() {
+            let to = p.track(c.track);
+            let mut t = track(id, "Audio", studio::TrackSource::Audio);
+            (t.strip.output, t.strip.solo) = (into(to.strip), alone(to.strip));
+            sp.tracks.push(t);
         }
-        if let Some((sid, _)) = sample(&mut sp, &mut bank, path, &Edit::default()) {
-            let rate = bank.get(sid).map_or(RATE as f32, |s| s.rate);
-            let offset = (f64::from(c.offset) * p.seconds_per_step() * f64::from(rate)) as u64;
-            let body = studio::ClipBody::Audio { sample: sid, offset, gain_db: 0.0 };
-            put.push(studio::Clip { start: ticks(c.at), len: ticks(c.len), body });
-        }
-    }
-    // Faded, reversed or fitted clips are made as they play, each a sample of its own.
-    for c in clips {
-        let Kind::Audio(path) = &c.kind else { continue };
-        if c.plain_audio() {
-            continue;
-        }
-        let Some(made) = decoded.clip(p, c, path) else { continue };
-        let sid = bank.free_id().max(sp.samples.iter().map(|s| s.id + 1).max().unwrap_or(1));
-        bank.put(sid, made);
-        sp.samples.push(SampleRef { id: sid, name: format!("Clip {sid}"), path: None });
-        let body = studio::ClipBody::Audio { sample: sid, offset: 0, gain_db: 0.0 };
-        put.push(studio::Clip { start: ticks(c.at), len: ticks(c.len), body });
-    }
-    if !put.is_empty() {
-        let id = sp.add_track("Audio", studio::TrackSource::Audio);
         if let Some(t) = sp.track_mut(id) {
-            t.clips = put;
+            t.clips.push(studio::Clip::new(at, len, studio::ClipBody::Audio(a)));
         }
     }
-    let strips = (0..p.strips.len()).map(strip_id).collect();
+    // An effect listens to its key's track, known only now.
+    for (st, &id) in p.strips.iter().zip(&strips) {
+        let Some(s) = sp.strip_mut(id) else { continue };
+        for (e, ins) in s.inserts.iter_mut().zip(&st.inserts) {
+            e.sidechain = ins.key.and_then(|c| tracks.get(c).copied().flatten());
+        }
+    }
+    for c in clips.iter().filter(|c| !c.mute) {
+        let Kind::Automation { param, points } = &c.kind else { continue };
+        let Some((to, scale, value)) = aimed(p, &tracks, &strips, *param) else { continue };
+        let (at, len) = (fine(c.at_ticks()), fine(c.len_ticks()) as f64);
+        let mut lane = Lane::new(to);
+        lane.scale = scale;
+        let tick = |share: f32| at + (f64::from(share) * len) as i64;
+        lane.points = points.iter().map(|q| Point { ease: q.ease, ..Point::new(tick(q.at), value(q.level)) }).collect();
+        if let Some(s) = sp.strip_mut(to.strip) {
+            s.automation.push(lane);
+        }
+    }
     Built { project: sp, bank, tracks, strips }
+}
+
+/// Below any fader: the engine takes it as nothing at all.
+const SILENCE: f32 = -60.0;
+
+/// `s` in the bank under an id of its own, the one it has when it is there already.
+fn put(sp: &mut studio::Project, bank: &mut studio::Bank, path: &Path, s: Arc<studio::Sample>) -> u32 {
+    let there = sp.samples.iter().find(|r| bank.get(r.id).is_some_and(|x| Arc::ptr_eq(x, &s)));
+    if let Some(r) = there {
+        return r.id;
+    }
+    let id = bank.free_id();
+    bank.put(id, s);
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    sp.samples.push(SampleRef { id, name, path: Some(path.to_owned()) });
+    id
+}
+
+/// Create's ticks in the engine's.
+fn fine(ticks: u32) -> i64 {
+    i64::from(ticks) * TICK
+}
+
+/// The studio at `rate`, with the helper its plugins run in.
+pub fn setup(rate: f32) -> studio::Setup {
+    studio::Setup { plugin_helper: djsugar_engine::plugin_helper(), ..studio::Setup::new(rate) }
 }
 
 /// The project played into interleaved stereo at `rate`.
 pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     let clips = clips(p, what);
-    let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
-    let b = to_studio(p, &clips, &mut Decoded::default());
-    let setup = studio::Setup::new(rate as f32);
-    let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (0, ticks(end)), TAIL);
+    let end = clips.iter().map(Clip::end_ticks).max().unwrap_or(0);
+    let b = to_studio(p, &clips, 0, &mut Decoded::default());
+    let setup = setup(rate as f32);
+    let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (0, fine(end)), TAIL);
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
 
-pub use djsugar_engine::audio_out::{AudioFormat as Format, OPUS_RATE};
-
-/// Interleaved stereo `frames` at `rate` written to `path` as Opus at `kbits`.
-pub fn write_opus(path: &Path, rate: u32, kbits: u32, frames: &[f32]) -> Result<(), String> {
-    let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    let file = std::io::BufWriter::new(std::fs::File::create(path).map_err(err)?);
-    let mut w = sugar_opus::OggOpusWriter::new(file, rate, kbits * 1000).map_err(err)?;
-    let (left, right): (Vec<f32>, Vec<f32>) = frames.as_chunks::<2>().0.iter().map(|f| (f[0], f[1])).unzip();
-    w.push(&left, &right).map_err(err)?;
-    std::io::Write::flush(&mut w.finish().map_err(err)?).map_err(err)
-}
+pub use djsugar_engine::audio_out::AudioFormat as Format;
 
 /// A file name in `dir` from `name` that is not taken yet.
 fn free(dir: &Path, name: &str, ext: &str) -> PathBuf {
@@ -464,10 +487,14 @@ fn free(dir: &Path, name: &str, ext: &str) -> PathBuf {
 /// What is played written in `dir` as `format`, named `name`; its file.
 pub fn export(p: &Project, what: What, dir: &Path, name: &str, format: Format) -> Result<PathBuf, String> {
     let rate = format.rate(RATE);
-    let frames = render(p, what, rate);
+    keep(dir, name, format, rate, &render(p, what, rate))
+}
+
+/// Interleaved stereo `frames` at `rate` written in `dir` as `format`, named `name`; its file.
+pub fn keep(dir: &Path, name: &str, format: Format, rate: u32, frames: &[f32]) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = free(dir, name, format.extension());
-    djsugar_engine::audio_out::write_file(&path, format, rate, &frames)
+    djsugar_engine::audio_out::write_file(&path, format, rate, frames)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }
@@ -480,11 +507,12 @@ pub fn export_parts(p: &Project, stems: bool, dir: &Path, format: Format) -> Res
     let mut parts: Vec<(String, Vec<f32>)> = Vec::new();
     if stems {
         let clips = clips(p, What::Song);
-        let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
-        let b = to_studio(p, &clips, &mut Decoded::default());
-        let setup = studio::Setup::new(rate as f32);
-        for t in &b.project.tracks {
-            let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Stem(t.id), (0, ticks(end)), TAIL);
+        let end = clips.iter().map(Clip::end_ticks).max().unwrap_or(0);
+        let b = to_studio(p, &clips, 0, &mut Decoded::default());
+        let setup = setup(rate as f32);
+        let stems: Vec<studio::Target> = b.project.tracks.iter().map(|t| studio::Target::Stem(t.id)).collect();
+        let all = studio::render::renders(&b.project, &b.bank, &setup, &stems, (0, fine(end)), TAIL, &mut |_| true);
+        for (t, out) in b.project.tracks.iter().zip(all.unwrap_or_default()) {
             parts.push((t.name.clone(), out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()));
         }
     } else {
@@ -504,7 +532,13 @@ pub fn export_parts(p: &Project, stems: bool, dir: &Path, format: Format) -> Res
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Note, Play, Point as At, SendTo, Track};
     use super::*;
+    use studio::instrument::presets::PRESETS;
+
+    fn built(p: &Project) -> Built {
+        to_studio(p, &clips(p, What::Song), 0, &mut Decoded::default())
+    }
 
     #[test]
     fn the_first_beat_sounds_and_lasts_its_bar() {
@@ -531,12 +565,13 @@ mod tests {
     #[test]
     fn channels_strips_and_automation_reach_the_engine() {
         let mut p = Project::default();
-        p.strips[1].send = Some((3, 0.5));
+        p.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: false }];
         p.strips[1].inserts[0] = Insert::new(3);
         p.strips[1].inserts[0].knobs[1] = 1.0;
-        let ride = Kind::Automation { strip: 1, points: vec![(0.0, 0.1), (1.0, 1.0)] };
+        let gain = ParamId::new(1, Slot::Strip, STRIP_GAIN);
+        let ride = Kind::Automation { param: gain, points: vec![At::new(0.0, 0.1), At::new(1.0, 1.0)] };
         p.clips.push(Clip::new(1, 0, 16, ride));
-        let sp = to_studio(&p, &p.clips, &mut Decoded::default()).project;
+        let sp = built(&p).project;
         assert_eq!(sp.buses.len(), 3);
         assert_eq!(sp.tracks.len(), 5);
         let drums = &sp.buses[0].strip;
@@ -552,16 +587,13 @@ mod tests {
     fn the_synth_takes_its_wave_and_glides_only_where_a_note_slides() {
         let mut p = Project::default();
         p.channels[4].sound = Sound::Synth { wave: 2, attack: 9, release: 300, glide: 120 };
-        let spec = |p: &Project| match &to_studio(p, &p.clips, &mut Decoded::default()).project.tracks[4].source {
-            studio::TrackSource::Instrument(s) => s.params.clone(),
+        let spec = |p: &Project| match built(p).project.tracks[4].source.clone() {
+            studio::TrackSource::Instrument(s) => s.params,
             _ => Vec::new(),
         };
         let params = spec(&p);
-        assert_eq!((params[SYNTH_WAVE], params[SYNTH_ATTACK], params[SYNTH_GLIDE]), (1.0, 9.0, 0.0));
-        p.patterns[0].notes[4] = vec![
-            super::super::Note::new(0, 24, 36, 100),
-            super::super::Note { slide: true, ..super::super::Note::new(24, 24, 43, 100) },
-        ];
+        assert_eq!((params[1], params[10], params[SYNTH_GLIDE]), (1.0, 9.0, 0.0));
+        p.patterns[0].notes[4] = vec![Note::new(0, 24, 36, 100), Note { slide: true, ..Note::new(24, 24, 43, 100) }];
         assert_eq!(spec(&p)[SYNTH_GLIDE], 120.0);
     }
 
@@ -573,7 +605,7 @@ mod tests {
         p.channels[4].sound = Sound::Preset(pad as u16);
         p.channels[3].sound = Sound::Preset(kit as u16);
         p.patterns[0].steps[3][0] = 100;
-        let b = to_studio(&p, &p.clips, &mut Decoded::default());
+        let b = built(&p);
         let studio::TrackSource::Instrument(s) = &b.project.tracks[4].source else { panic!("an instrument") };
         assert_eq!(s, &PRESETS[pad].spec());
         let studio::TrackSource::Instrument(k) = &b.project.tracks[3].source else { panic!("an instrument") };
@@ -600,7 +632,7 @@ mod tests {
         let edit = Edit { slicing: Slicing::Hits, fade_out: 5, gain: -3.0, ..Edit::default() };
         let c = p.add_channel("Hits", Sound::Sample(path, edit));
         let mut decoded = Decoded::default();
-        let b = to_studio(&p, &p.clips, &mut decoded);
+        let b = to_studio(&p, &p.clips, 0, &mut decoded);
         let id = b.tracks[c].expect("the sample decodes");
         let track = b.project.tracks.iter().find(|t| t.id == id).unwrap();
         let studio::TrackSource::Instrument(spec) = &track.source else { panic!("an instrument") };
@@ -615,20 +647,10 @@ mod tests {
         let mut p = Project::default();
         p.clips[0] = Clip { offset: 8, len: 8, ..p.clips[0].clone() };
         p.channels[1].solo = true;
-        let sp = to_studio(&p, &p.clips, &mut Decoded::default()).project;
+        let sp = built(&p).project;
         let body = &sp.tracks[0].clips[0].body;
         assert_eq!(*body, studio::ClipBody::Pattern { id: sp.patterns[0].id, offset: ticks(8) });
         assert!(sp.tracks[1].strip.solo && !sp.tracks[0].strip.solo);
-    }
-
-    #[test]
-    fn launched_clips_loop_over_the_longest() {
-        let mut p = Project::default();
-        p.clips[0].launched = true;
-        p.clips.push(Clip { launched: true, ..Clip::new(1, 40, 64, Kind::Pattern(0)) });
-        let c = clips(&p, What::Launched);
-        assert_eq!(launch_steps(&p), 64);
-        assert_eq!(c.iter().map(|c| (c.track, c.at)).collect::<Vec<_>>(), [(0, 0), (0, 16), (0, 32), (0, 48), (1, 0)]);
     }
 
     #[test]
@@ -673,27 +695,159 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("create-clip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ramp.wav");
-        // A second rising from silence: no beat to hear, so a fit fills the clip.
-        let flat: Vec<f32> = (0..RATE).flat_map(|i| [i as f32 / RATE as f32; 2]).collect();
+        // A second of a tone rising from silence: no beat to hear, so a fit fills the clip.
+        let tone = |i: u32| (i as f32 / RATE as f32) * (i as f32 * std::f32::consts::TAU * 441.0 / RATE as f32).sin();
+        let flat: Vec<f32> = (0..RATE).flat_map(|i| [tone(i); 2]).collect();
         std::fs::write(&path, crate::sounds::wav(2, RATE, &flat)).unwrap();
         let mut p = Project::default();
-        let mut c = Clip::new(1, 0, 16, Kind::Audio(path.clone()));
-        c.reverse = true;
-        let mut d = Decoded::default();
-        let back = d.clip(&p, &c, &path).unwrap();
-        assert!(back.left[10] > 0.9 && back.left[back.len() - 10] < 0.1, "played backwards");
-        c.fit = true;
-        let fit = d.clip(&p, &c, &path).unwrap();
-        let want = 16.0 * p.seconds_per_step() * f64::from(RATE);
-        assert!((fit.len() as f64 / want - 1.0).abs() < 0.02, "{} frames against {want}", fit.len());
-        (c.reverse, c.fit, c.fades, c.curve) = (false, false, (4, 4), 1);
-        let faded = d.clip(&p, &c, &path).unwrap();
-        let q = faded.len() / 4;
-        assert!(faded.left[0] == 0.0 && faded.left[q / 2] < 0.25 * flat[q] && faded.left[faded.len() - 1] == 0.0);
-        p.clips = vec![c];
-        let sp = to_studio(&p, &p.clips, &mut d).project;
-        let audio = sp.tracks.iter().find(|t| t.name == "Audio").unwrap();
-        assert!(matches!(audio.clips[0].body, studio::ClipBody::Audio { offset: 0, .. }), "made as it plays");
+        let second = f64::from(RATE);
+        let mut heard = |c: &Clip| {
+            p.clips = vec![c.clone()];
+            // Its level around each frame, over a few turns of the tone.
+            let out: Vec<f32> = render(&p, What::Song, RATE).chunks(2).map(|f| f[0].abs()).collect();
+            move |at: usize| out[at.saturating_sub(150)..at + 150].iter().fold(0.0f32, |m, x| m.max(*x))
+        };
+        let level = heard(&Clip::new(1, 0, 16, Kind::Audio(path.clone())))(RATE as usize / 2) / 0.5;
+        let near = |got: f32, want: f32| assert!((got / level - want).abs() < 0.03, "{got} for {want}");
+        let back = heard(&Clip { reverse: true, ..Clip::new(1, 0, 16, Kind::Audio(path.clone())) });
+        near(back(4410), 0.9);
+        // A bar at 124 BPM is 1.94 seconds: the sound fills it.
+        let bar = 16.0 * 60.0 / 124.0 / 4.0;
+        let fit = heard(&Clip { fit: true, ..Clip::new(1, 0, 16, Kind::Audio(path.clone())) });
+        near(fit((bar * second / 2.0) as usize), 0.5);
+        let faded = Clip { fades: (4, 4), curve: 1, ..Clip::new(1, 0, 8, Kind::Audio(path.clone())) };
+        let quarter = (bar * second / 4.0) as usize;
+        near(heard(&faded)(quarter / 2), quarter as f32 / 2.0 / RATE as f32 * super::super::curve(1, 0.5));
+        assert!(heard(&faded)(quarter * 2 + 150) < 0.02, "faded out at its end");
+        // Twice as fast at the same pitch, and as a record sped up.
+        let fast = Clip { speed: 2.0, ..Clip::new(1, 0, 4, Kind::Audio(path.clone())) };
+        near(heard(&fast)(RATE as usize / 4), 0.5);
+        near(heard(&Clip { pitch: 12.0, ..fast.clone() })(RATE as usize / 4), 0.5);
+        let (_, cut) = fast.halves(2 * STEP).unwrap();
+        near(heard(&cut)(RATE as usize / 4), 0.5);
+        near(heard(&Clip { gain: 0.5, ..Clip::new(1, 0, 16, Kind::Audio(path.clone())) })(RATE as usize / 2), 0.25);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tracks_strip_mute_and_solo_reach_its_audio_and_muted_clips_stay_out() {
+        let mut p = Project::default();
+        let dir = std::env::temp_dir().join(format!("create-tracks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("one.wav");
+        std::fs::write(&path, crate::sounds::wav(2, RATE, &[0.5; 2000])).unwrap();
+        p.clips.push(Clip::new(3, 0, 4, Kind::Audio(path)));
+        *p.track_mut(3) = Track { strip: 2, ..Track::default() };
+        let b = built(&p);
+        let audio = b.project.tracks.iter().find(|t| t.name == "Audio").unwrap();
+        assert_eq!((audio.strip.output, audio.id), (Output::Bus(b.strips[2]), AUDIO + 3));
+        p.track_mut(3).solo = true;
+        assert!(built(&p).project.tracks[0].clips.is_empty(), "the beat's track is not soloed");
+        p.track_mut(3).mute = true;
+        assert!(built(&p).project.tracks.iter().all(|t| t.clips.is_empty()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_engine_knows_each_channel_and_strip_by_the_same_id_through_edits() {
+        let mut p = Project::default();
+        let before = built(&p);
+        p.move_channel(4, 0);
+        p.clone_channel(1);
+        p.move_strip(3, 1);
+        p.remove_channel(3);
+        let after = built(&p);
+        let ids = [before.tracks[4], before.tracks[0], after.tracks[2], before.tracks[2]];
+        assert_eq!([after.tracks[0], after.tracks[1], after.tracks[2], after.tracks[3]], ids);
+        assert_eq!((after.strips[1], after.strips[2]), (before.strips[3], before.strips[1]));
+        let mut all: Vec<u16> = after.tracks.iter().flatten().chain(&after.strips).copied().collect();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), after.tracks.len() + after.strips.len(), "no two alike");
+    }
+
+    #[test]
+    fn a_layered_channel_plays_the_others_notes_on_its_own_sound_and_loops_run_on_their_own_count() {
+        let mut p = Project::default();
+        p.patterns[0].notes[4].push(Note::new(0, 24, 40, 100));
+        let l = p.add_channel("Layer", Sound::Preset(3));
+        p.channels[4].layers = vec![l];
+        p.patterns[0].loops[0] = 12;
+        let b = built(&p);
+        let of = |c: usize| {
+            let t = b.project.track(b.tracks[c].unwrap()).unwrap();
+            studio::sequence::events(t, &b.project.patterns, &b.project.tempo)
+        };
+        assert_eq!(of(l), of(4));
+        p.clips[0].len = 48;
+        let b = built(&p);
+        let t = b.project.track(b.tracks[0].unwrap()).unwrap();
+        let ev = studio::sequence::events(t, &b.project.patterns, &b.project.tempo);
+        assert_eq!(ev.iter().filter(|e| e.velocity > 0.0).count(), 12, "three kicks to a loop, four loops");
+        p.channels[4].mute = true;
+        let b = built(&p);
+        assert!(b.project.track(b.tracks[l].unwrap()).unwrap().clips.is_empty(), "a muted channel plays nothing on");
+    }
+
+    #[test]
+    fn every_automated_knob_reaches_the_engines_own() {
+        let mut p = Project::default();
+        p.strips[1].inserts[4] = Insert::new(2);
+        p.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: false }];
+        let b = built(&p);
+        let ids = [
+            ParamId::new(0, Slot::Strip, STRIP_GAIN),
+            ParamId::new(1, Slot::Strip, studio::param::STRIP_SEND),
+            ParamId::new(1, Slot::Strip, studio::param::STRIP_WIDTH),
+            ParamId::new(1, Slot::Insert(4), 1),
+            ParamId::new(1, Slot::Insert(4), studio::param::INSERT_MIX),
+            ParamId::new(4, Slot::Source, CHANNEL_VOLUME),
+            ParamId::new(4, Slot::Source, CHANNEL_PAN),
+            ParamId::new(4, Slot::Source, CHANNEL_KNOB + 10),
+        ];
+        for id in ids {
+            // The document's knob turned and rebuilt is the engine's knob told.
+            p.set_learned(id, 0.3);
+            let (to, v) = engine_knob(&p, &b.tracks, &b.strips, id, 0.3).unwrap();
+            let got = built(&p).project.value_of(to).unwrap_or_else(|| panic!("{id:?}"));
+            assert!((got - v).abs() < 1e-2 * v.abs().max(1.0), "{id:?}: {got} for {v}");
+            p.clips.push(Clip::new(1, 0, 16, Kind::Automation { param: id, points: vec![At::new(0.0, 0.3)] }));
+            let lanes = built(&p).project;
+            let lane = lanes.strip(to.strip).unwrap().automation.last().unwrap().clone();
+            assert_eq!(lane.param, to);
+        }
+        assert!(engine_knob(&p, &b.tracks, &b.strips, TEMPO, 0.3).is_none());
+        assert!(engine_knob(&p, &b.tracks, &b.strips, ParamId::new(4, Slot::Source, CHANNEL_PITCH), 0.3).is_none());
+    }
+
+    #[test]
+    fn a_song_started_late_keeps_its_tempo_glides_and_metres() {
+        let p = Project { tempo: vec![(16, 140.0), (32, 100.0)], metre: vec![(16, (3, 4))], ..Project::default() };
+        let (whole, late) = (tempo_map(&p, 0), tempo_map(&p, -20));
+        for s in [24, 28, 32, 40] {
+            assert!((whole.bpm_at(ticks(s)) - late.bpm_at(ticks(s - 20))).abs() < 1e-3, "step {s}");
+        }
+        assert_eq!((late.bar_at(0).meter.beats, whole.bar_at(ticks(16)).index), (3, 1));
+    }
+
+    #[test]
+    fn a_whole_sample_step_rings_past_its_step_unless_gated() {
+        let dir = std::env::temp_dir().join(format!("create-ring-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("long.wav");
+        std::fs::write(&path, crate::sounds::wav(2, RATE, &vec![0.5; RATE as usize * 2])).unwrap();
+        let mut p = Project::default();
+        let c = p.add_channel("Long", Sound::Sample(path, Edit::default()));
+        p.patterns[0].steps[c][0] = 100;
+        let len = |p: &Project| {
+            let b = built(p);
+            let clip = b.project.track(b.tracks[c].unwrap()).unwrap().clips[0].clone();
+            let studio::ClipBody::Pattern { id, .. } = clip.body else { panic!() };
+            b.project.patterns.iter().find(|x| x.id == id).unwrap().notes[0].len
+        };
+        assert_eq!(len(&p), (124.0 / 60.0 * studio::PPQ as f64).ceil() as i64, "a second at 124 BPM");
+        p.channels[c].play = Play { gate: 50, ..Play::default() };
+        assert_eq!(len(&p), ticks(1) / 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1,7 +1,7 @@
-//! Ideas to start from: chord progressions and melodies that keep to the song's scale, drum beats by style,
+//! Ideas to start from: chord progressions that keep to the song's scale, drum beats by style,
 //! humanizing by feel, and the last phrase played on a keyboard caught back as notes.
 
-use super::{Note, PPQ, SCALES, STEP};
+use super::{Note, PPQ, SCALES};
 use std::time::{Duration, Instant};
 
 /// Progressions as scale degrees from 0, one chord a bar.
@@ -64,35 +64,11 @@ fn mix(seed: u32) -> u32 {
     x ^ (x >> 13)
 }
 
-/// A bar or more of melody in the scale from `seed`: mostly steps with some leaps, rests and longer notes,
-/// landing on the root at the end.
-pub fn melody(root: u8, scale: usize, seed: u32, ticks: u32) -> Vec<Note> {
-    let s = SCALES[scale.min(SCALES.len() - 1)].1;
-    let base = 60 + root % 12;
-    let mut deg: i32 = s.len() as i32;
-    let (mut at, mut out, mut k) = (0, Vec::new(), seed);
-    while at < ticks {
-        k = mix(k.wrapping_add(1));
-        let len = [STEP, STEP, STEP * 2, STEP * 2, STEP * 3, STEP * 4][(k % 6) as usize].min(ticks - at);
-        if k % 7 != 0 {
-            deg += [-2, -1, -1, 1, 1, 2, 0, 3][((k >> 4) % 8) as usize];
-            deg = deg.clamp(0, 2 * s.len() as i32);
-            let pitch = degree(base - 12, s, deg as usize + s.len());
-            out.push(Note::new(at, len, pitch, 84 + ((k >> 8) % 32) as u8));
-        }
-        at += len;
-    }
-    if let Some(n) = out.last_mut() {
-        n.pitch = base;
-    }
-    out
-}
-
 /// Beats by style for the first four channels of a new project (kick, snare, hat, clap), as velocities
 /// across sixteen steps; 0 is off.
 pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
     (
-        "HOUSE",
+        "House",
         [
             [110, 0, 0, 0, 110, 0, 0, 0, 110, 0, 0, 0, 110, 0, 0, 0],
             [0; 16],
@@ -101,7 +77,7 @@ pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
         ],
     ),
     (
-        "TRAP",
+        "Trap",
         [
             [120, 0, 0, 0, 0, 0, 0, 90, 0, 0, 110, 0, 0, 0, 0, 0],
             [0, 0, 0, 0, 0, 0, 0, 0, 110, 0, 0, 0, 0, 0, 0, 0],
@@ -110,7 +86,7 @@ pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
         ],
     ),
     (
-        "BREAKS",
+        "Breaks",
         [
             [115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0],
             [0, 0, 0, 0, 110, 0, 0, 40, 0, 50, 0, 0, 110, 0, 0, 0],
@@ -119,7 +95,7 @@ pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
         ],
     ),
     (
-        "GARAGE",
+        "Garage",
         [
             [115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 110, 0, 0, 0, 0, 0],
             [0, 0, 0, 0, 105, 0, 0, 0, 0, 0, 0, 0, 105, 0, 0, 0],
@@ -128,7 +104,7 @@ pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
         ],
     ),
     (
-        "DEMBOW",
+        "Dembow",
         [
             [115, 0, 0, 0, 110, 0, 0, 0, 115, 0, 0, 0, 110, 0, 0, 0],
             [0, 0, 0, 100, 0, 0, 100, 0, 0, 0, 0, 100, 0, 0, 100, 0],
@@ -141,7 +117,7 @@ pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
 /// Humanizing by feel: how far notes drift in time (ticks), lean late (+) or early (-), and how much
 /// velocity spreads.
 pub const FEELS: [(&str, u32, i32, u8); 4] =
-    [("TIGHT", 1, 0, 6), ("LOOSE", 4, 0, 18), ("LAID BACK", 2, 4, 10), ("PUSHED", 2, -3, 12)];
+    [("Tight", 1, 0, 6), ("Loose", 4, 0, 18), ("Laid back", 2, 4, 10), ("Pushed", 2, -3, 12)];
 
 /// Gives `notes` the feel `which`, the same each time for the same notes.
 pub fn feel(notes: &mut [Note], which: usize) {
@@ -205,6 +181,7 @@ impl Capture {
 
 #[cfg(test)]
 mod tests {
+    use super::super::STEP;
     use super::*;
 
     #[test]
@@ -213,14 +190,6 @@ mod tests {
         assert_eq!(v.len(), 16);
         assert!(v.iter().all(|n| super::super::in_scale(n.pitch, 9, 2)));
         assert_eq!(v.iter().map(|n| n.at).max(), Some(3 * PPQ * 4));
-    }
-
-    #[test]
-    fn melodies_are_in_scale_repeatable_and_end_on_the_root() {
-        let a = melody(2, 1, 7, PPQ * 4);
-        assert_eq!(a, melody(2, 1, 7, PPQ * 4));
-        assert!(a.iter().all(|n| super::super::in_scale(n.pitch, 2, 1) && n.at + n.len <= PPQ * 4));
-        assert_eq!(a.last().map(|n| n.pitch % 12), Some(2));
     }
 
     #[test]

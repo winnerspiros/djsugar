@@ -1301,6 +1301,8 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "png",
  "raw-window-handle",
+ "realfft",
+ "rtrb",
  "serde_json",
  "sha2",
  "skrifa",
@@ -1451,6 +1453,7 @@ dependencies = [
  "block2 0.6.2",
  "clack-extensions",
  "clack-host",
+ "djsugar-studio",
  "libc",
  "libloading 0.9.1",
  "memmap2",
@@ -1515,6 +1518,7 @@ version = "0.1.0"
 dependencies = [
  "djsugar-plugin-host",
  "djsugar-stretch",
+ "realfft",
  "serde",
  "serde_json",
 ]

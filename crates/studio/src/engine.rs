@@ -4,10 +4,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::time::Instant;
 
 use crate::Setup;
-use crate::mixer::{Graph, SUB};
+use crate::graph::{BLOCK, Clock, Graph, Mend};
+use crate::loudness::Meter;
+use crate::meters::{Meters, STRIPS};
 use crate::param::ParamId;
+use crate::pool::{Helpers, Pool, pool};
 use crate::project::Project;
 use crate::sample::Bank;
 use crate::tempo::Tick;
@@ -21,7 +25,7 @@ pub enum Command {
     /// Repeat the project's loop span.
     Looping(bool),
     Param(ParamId, f32),
-    /// A live note on a track (velocity 0 lets it go), heard at the next step.
+    /// A live note on a track (velocity 0 lets it go), heard at the next block.
     Note {
         track: u16,
         key: u8,
@@ -40,16 +44,16 @@ pub enum Command {
     Graph(Box<Graph>),
 }
 
-/// Strips whose meters are kept, by id.
-pub const METERS: usize = 1024;
-
 /// What the engine reports, read from any thread.
 #[derive(Debug)]
 pub struct Telemetry {
     playing: AtomicBool,
     sample: AtomicU64,
     tick: AtomicU64,
-    meters: Box<[AtomicU32]>,
+    load: AtomicU32,
+    late: AtomicU32,
+    shares: Box<[AtomicU32]>,
+    pub meters: Meters,
 }
 
 impl Telemetry {
@@ -58,7 +62,10 @@ impl Telemetry {
             playing: AtomicBool::new(false),
             sample: AtomicU64::new(0),
             tick: AtomicU64::new(0),
-            meters: (0..METERS).map(|_| AtomicU32::new(0)).collect(),
+            load: AtomicU32::new(0),
+            late: AtomicU32::new(0),
+            shares: (0..STRIPS).map(|_| AtomicU32::new(0)).collect(),
+            meters: Meters::default(),
         }
     }
 
@@ -66,6 +73,7 @@ impl Telemetry {
         self.playing.load(Ordering::Relaxed)
     }
 
+    /// The sample of the song heard now, late effects counted in.
     pub fn sample(&self) -> u64 {
         self.sample.load(Ordering::Relaxed)
     }
@@ -74,9 +82,25 @@ impl Telemetry {
         f64::from_bits(self.tick.load(Ordering::Relaxed))
     }
 
+    /// How much of the time a buffer lasts the engine takes to make it, lately: at 1 the sound breaks up.
+    pub fn load(&self) -> f32 {
+        f32::from_bits(self.load.load(Ordering::Relaxed))
+    }
+
+    /// How many buffers took longer to make than they last, so far.
+    pub fn late(&self) -> u32 {
+        self.late.load(Ordering::Relaxed)
+    }
+
+    /// Strip `id`'s part of the work, its instrument's included, as a share of one core.
+    pub fn strip_load(&self, id: u16) -> f32 {
+        self.shares.get(usize::from(id)).map_or(0.0, |s| f32::from_bits(s.load(Ordering::Relaxed)))
+    }
+
     /// The strip's loudest sample since the last read (1 is full scale).
     pub fn take_peak(&self, strip: u16) -> f32 {
-        self.meters.get(usize::from(strip)).map_or(0.0, |m| f32::from_bits(m.swap(0, Ordering::Relaxed)))
+        let [l, r] = self.meters.take(strip).peak;
+        l.max(r)
     }
 }
 
@@ -87,11 +111,38 @@ pub struct Engine {
     commands: Receiver<Command>,
     trash: SyncSender<Box<Graph>>,
     telemetry: Arc<Telemetry>,
+    rate: f32,
     pos: u64,
     playing: bool,
     looping: bool,
-    left: Vec<f32>,
-    right: Vec<f32>,
+    /// The loop last jumped back in, while what sounds late may still be from before the jump.
+    wrapped: Option<(u64, u64)>,
+    /// Frames played since the last start or jump: the first of them are silent for as long as the sound is late.
+    since: u64,
+    pool: Pool,
+    offline: bool,
+    /// Whether the helpers work too, and the share of one core the song lately takes, which decides it.
+    shared: bool,
+    busy: f32,
+    /// The master's loudness; none when rendering to a file.
+    loudness: Option<Meter>,
+    /// For what an edit cuts off: a strip, an instrument or an effect that sounded and is gone.
+    mend: Mend,
+}
+
+/// A song that takes more of one core than the first of these is spread over several, and one that takes less than
+/// the second is kept on one again: a light one saves the battery, and waits for no other thread.
+const SPREAD: f32 = 0.35;
+const GATHER: f32 = 0.2;
+
+/// The most tasks (sources and strips) a song may have to be spread; a bigger one runs on one core.
+const TASKS: usize = 4096;
+
+/// How many helpers suit this machine: phones have few fast cores, and the rest of the app needs some.
+fn helpers() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let most = if cfg!(any(target_os = "android", target_os = "ios")) { 3 } else { 7 };
+    (cores / 2).clamp(1, most + 1) - 1
 }
 
 /// The app's half.
@@ -101,6 +152,7 @@ pub struct Studio {
     trash: Receiver<Box<Graph>>,
     telemetry: Arc<Telemetry>,
     setup: Setup,
+    _helpers: Helpers,
 }
 
 /// Live notes sent from any thread, with the playhead they were played at.
@@ -128,21 +180,32 @@ impl Notes {
 
 /// A studio playing `project`: the handle, and the engine to give the audio callback.
 pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let setup = Setup { plugins: Arc::default(), ..setup };
     let (tx, rx) = sync_channel(1024);
     let (trash_tx, trash_rx) = sync_channel(16);
     let telemetry = Arc::new(Telemetry::new());
+    let count = setup.helpers.unwrap_or_else(helpers);
+    let (pool, helpers) = pool(count, TASKS, setup.helper_start);
     let engine = Engine {
         graph: Box::new(Graph::build(project, bank, &setup)),
         commands: rx,
         trash: trash_tx,
         telemetry: telemetry.clone(),
+        rate: setup.sample_rate,
         pos: 0,
         playing: false,
         looping: false,
-        left: vec![0.0; SUB],
-        right: vec![0.0; SUB],
+        wrapped: None,
+        since: 0,
+        pool,
+        offline: setup.offline,
+        shared: setup.offline,
+        busy: 0.0,
+        loudness: (!setup.offline).then(|| Meter::new(setup.sample_rate)),
+        mend: Mend::default(),
     };
-    (Studio { commands: tx, trash: trash_rx, telemetry, setup }, engine)
+    (Studio { commands: tx, trash: trash_rx, telemetry, setup, _helpers: helpers }, engine)
 }
 
 impl Studio {
@@ -152,9 +215,12 @@ impl Studio {
         !matches!(self.commands.try_send(c), Err(TrySendError::Full(_) | TrySendError::Disconnected(_)))
     }
 
-    /// Frees graphs the engine has let go of. Called by every send; call it now and then when idle.
+    /// Frees graphs the engine has let go of and looks after the plugins. Called by every send; call it now and
+    /// then when idle.
     pub fn collect(&self) {
         while self.trash.try_recv().is_ok() {}
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.setup.plugins.tend();
     }
 
     /// Rebuilds the graph for an edited project (here, not on the audio thread) and swaps it in.
@@ -191,6 +257,12 @@ impl Studio {
         Notes { commands: self.commands.clone(), telemetry: self.telemetry.clone() }
     }
 
+    /// The plugins this studio runs: their windows, knobs, sounds and health.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn plugins(&self) -> &crate::plugin::Plugins {
+        &self.setup.plugins
+    }
+
     pub fn setup(&self) -> &Setup {
         &self.setup
     }
@@ -199,14 +271,27 @@ impl Studio {
 impl Engine {
     fn command(&mut self, c: Command) {
         match c {
-            Command::Play => self.playing = true,
+            Command::Play => {
+                if !std::mem::replace(&mut self.playing, true) {
+                    self.since = 0;
+                    self.graph.chase(self.pos);
+                }
+            }
             Command::Stop => {
-                self.playing = false;
+                if std::mem::take(&mut self.playing) {
+                    self.graph.cut();
+                }
                 self.graph.all_off();
             }
             Command::Locate(t) => {
                 self.pos = self.graph.tempo.sample_at(t.max(0) as f64).round() as u64;
                 self.graph.seek(self.pos);
+                if self.playing {
+                    self.graph.cut();
+                    self.graph.chase(self.pos);
+                }
+                self.wrapped = None;
+                self.since = 0;
             }
             Command::Looping(on) => self.looping = on,
             Command::Param(id, v) => self.graph.set_param(id, v),
@@ -217,9 +302,14 @@ impl Engine {
             Command::Panic => self.graph.all_off(),
             Command::Graph(mut g) => {
                 // At the same beat: a new tempo moves where that beat falls.
-                let tick = self.graph.tempo.tick_at(self.pos as f64);
+                let was = self.pos;
+                let tick = self.graph.tempo.tick_at(was as f64);
                 self.pos = g.tempo.sample_at(tick).round().max(0.0) as u64;
                 g.seek(self.pos);
+                self.wrapped = self.wrapped.and(g.looped);
+                if !g.adopt(&mut self.graph, self.pos, was) {
+                    self.mend.cut();
+                }
                 std::mem::swap(&mut self.graph, &mut g);
                 // A full return queue means the app stopped collecting; keeping the graph beats freeing it here.
                 if let Err(TrySendError::Full(g) | TrySendError::Disconnected(g)) = self.trash.try_send(g) {
@@ -232,39 +322,62 @@ impl Engine {
     /// Fills `out` (interleaved, `channels` per frame; the first two get the mix). Allocates nothing.
     pub fn process(&mut self, out: &mut [f32], channels: usize) {
         let ch = channels.max(1);
-        let mut done = 0;
         let frames = out.len() / ch;
-        while done < frames {
-            let n = self.step(frames - done);
-            for i in 0..n {
-                let f = &mut out[(done + i) * ch..(done + i + 1) * ch];
-                f[0] = self.left[i];
-                if ch > 1 {
-                    f[1] = self.right[i];
+        self.buffer(frames, |at, left, right| {
+            for (f, (l, r)) in out[at * ch..].chunks_exact_mut(ch).zip(left.iter().zip(right)) {
+                f.fill(0.0);
+                f[0] = *l;
+                if let Some(f) = f.get_mut(1) {
+                    *f = *r;
                 }
-                f.iter_mut().skip(2).for_each(|v| *v = 0.0);
             }
-            done += n;
-        }
+        });
     }
 
     /// Fills two channel buffers of the same length.
     pub fn process_planar(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.buffer(left.len(), |at, l, r| {
+            left[at..at + l.len()].copy_from_slice(l);
+            right[at..at + r.len()].copy_from_slice(r);
+        });
+    }
+
+    /// Runs `frames` frames, handing each block's sound and where it goes to `put`.
+    fn buffer(&mut self, frames: usize, mut put: impl FnMut(usize, &[f32], &[f32])) {
+        let start = Instant::now();
+        let _quiet = crate::dsp::NoDenormals::on();
         let mut done = 0;
-        while done < left.len() {
-            let n = self.step(left.len() - done);
-            left[done..done + n].copy_from_slice(&self.left[..n]);
-            right[done..done + n].copy_from_slice(&self.right[..n]);
+        while done < frames {
+            let n = self.step(frames - done);
+            let (left, right) = self.graph.out_mut(n);
+            self.mend.run(left, right);
+            put(done, left, right);
             done += n;
+        }
+        if !self.offline && frames > 0 {
+            self.report(frames, start.elapsed().as_secs_f32());
         }
     }
 
-    /// Runs one step of at most `want` frames into the scratch buffers and returns its length.
-    fn step(&mut self, want: usize) -> usize {
+    /// Tells how the buffer of `frames` just made went; it took `took` seconds.
+    fn report(&mut self, frames: usize, took: f32) {
+        let t = &self.telemetry;
+        self.graph.report(&t.meters);
+        let load = took * self.rate / frames as f32;
+        if load > 1.0 {
+            t.late.fetch_add(1, Ordering::Relaxed);
+        }
+        // Up at once and down over about ten buffers, so a buffer that nearly failed is seen.
+        let was = t.load();
+        t.load.store((if load > was { load } else { was + (load - was) * 0.1 }).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Runs one block of at most `want` frames and returns its length; its sound is the graph's last.
+    pub(crate) fn step(&mut self, want: usize) -> usize {
         while let Ok(c) = self.commands.try_recv() {
             self.command(c);
         }
-        let mut n = want.min(SUB);
+        let mut n = want.min(BLOCK);
         let span = if self.looping { self.graph.looped } else { None };
         if let Some((a, b)) = span.filter(|_| self.playing)
             && self.pos < b
@@ -272,35 +385,69 @@ impl Engine {
         {
             n = n.min((b - self.pos) as usize);
         }
-        self.graph.run(self.pos, self.playing, &mut self.left[..n], &mut self.right[..n]);
+        let clock = Clock { pos: self.pos, playing: self.playing, wrapped: self.wrapped };
+        self.graph.run(clock, n, self.shared.then_some(&mut self.pool));
+        self.weigh(n);
         if self.playing {
             self.pos += n as u64;
+            self.since += n as u64;
             if let Some((a, b)) = span
                 && self.pos == b
             {
                 self.pos = a;
+                self.wrapped = span;
                 self.graph.seek(a);
+            }
+            if self.wrapped.is_some_and(|(a, _)| self.pos >= a + self.graph.latency() as u64) {
+                self.wrapped = None;
             }
         }
         let t = &self.telemetry;
+        let heard = Clock { pos: self.pos, playing: self.playing, wrapped: self.wrapped }
+            .heard(0, self.graph.latency().min(self.since as usize));
         t.playing.store(self.playing, Ordering::Relaxed);
-        t.sample.store(self.pos, Ordering::Relaxed);
-        t.tick.store(self.graph.tempo.tick_at(self.pos as f64).to_bits(), Ordering::Relaxed);
-        let meters = &t.meters;
-        self.graph.take_peaks(|id, p| {
-            if let Some(m) = meters.get(usize::from(id)) {
-                let old = f32::from_bits(m.load(Ordering::Relaxed));
-                if p > old {
-                    m.store(p.to_bits(), Ordering::Relaxed);
-                }
+        t.sample.store(heard, Ordering::Relaxed);
+        t.tick.store(self.graph.tempo.tick_at(heard as f64).to_bits(), Ordering::Relaxed);
+        if let Some(live) = &mut self.loudness {
+            if t.meters.asked_to_reset() {
+                live.reset();
             }
-        });
+            let (left, right) = self.graph.out();
+            if let Some(now) = live.push(&left[..n], &right[..n]) {
+                t.meters.put_loudness(now);
+            }
+            if let Some((l, r)) = self.graph.heard(t.meters.watched()) {
+                t.meters.put_scope(&l[..n], &r[..n]);
+            }
+        }
         n
+    }
+
+    /// Counts what the block of `n` frames cost, and decides whether the next is worth spreading over the cores.
+    fn weigh(&mut self, n: usize) {
+        if self.offline || n == 0 {
+            return;
+        }
+        let per = self.rate * 1e-9 / n as f32;
+        let now = self.graph.work() as f32 * per;
+        // Help is called for within a few blocks, and let go slowly.
+        self.busy += (now - self.busy) * if now > self.busy { 0.3 } else { 0.02 };
+        self.shared = self.pool.helpers() > 0 && self.busy > if self.shared { GATHER } else { SPREAD };
+        for (id, took) in self.graph.shares() {
+            if let Some(s) = self.telemetry.shares.get(usize::from(id)) {
+                let was = f32::from_bits(s.load(Ordering::Relaxed));
+                s.store((was + (took as f32 * per - was) * 0.05).to_bits(), Ordering::Relaxed);
+            }
+        }
     }
 
     /// Where the engine is, in samples.
     pub fn position(&self) -> u64 {
         self.pos
+    }
+
+    pub(crate) fn graph(&self) -> &Graph {
+        &self.graph
     }
 
     pub(crate) fn graph_mut(&mut self) -> &mut Graph {
@@ -314,7 +461,7 @@ mod tests {
     use crate::fx::{EffectKind, EffectSpec};
     use crate::instrument::{InstrumentSpec, Kind};
     use crate::param::Slot;
-    use crate::project::{Clip, ClipBody, Note, Send, TrackSource};
+    use crate::project::{Clip, Note, Send, TrackSource};
     use crate::rt_guard::assert_no_alloc;
     use crate::{PPQ, Sample};
 
@@ -325,11 +472,7 @@ mod tests {
         spec.params = vec![0.0, 60.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let pat = p.add_pattern("P", PPQ * 4, notes);
         let t = p.add_track("Clicks", TrackSource::Instrument(spec));
-        p.track_mut(t).unwrap().clips.push(Clip {
-            start: 0,
-            len: PPQ * 4,
-            body: ClipBody::Pattern { id: pat, offset: 0 },
-        });
+        p.track_mut(t).unwrap().clips.push(Clip::pattern(0, PPQ * 4, pat));
         t
     }
 
@@ -397,7 +540,7 @@ mod tests {
         let bus = p.add_bus("Bus");
         let t = p.add_track("Audio", TrackSource::Audio);
         let tr = p.track_mut(t).unwrap();
-        tr.clips.push(Clip { start: 0, len: PPQ * 2, body: ClipBody::Audio { sample: 9, offset: 0, gain_db: 0.0 } });
+        tr.clips.push(Clip::audio(0, PPQ * 2, 9));
         tr.strip.gain_db = -6.0206;
         tr.strip.sends.push(Send { bus, level_db: 0.0, pre_fader: true });
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
@@ -417,7 +560,7 @@ mod tests {
         bank.insert(9, Sample::mono(48_000.0, vec![1.0; 96_000]));
         let t = p.add_track("A", TrackSource::Audio);
         let tr = p.track_mut(t).unwrap();
-        tr.clips.push(Clip { start: 0, len: PPQ * 4, body: ClipBody::Audio { sample: 9, offset: 0, gain_db: 0.0 } });
+        tr.clips.push(Clip::audio(0, PPQ * 4, 9));
         let mut lane = crate::automation::Lane::new(ParamId::new(t, Slot::Strip, 0));
         lane.put(0, -60.0);
         lane.put(PPQ * 2, 0.0);

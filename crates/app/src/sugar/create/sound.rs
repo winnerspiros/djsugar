@@ -6,19 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use djsugar_engine::karaoke::voice::Voice;
 use djsugar_studio::instrument::FIRST_SLICE_KEY;
 use djsugar_studio::instrument::presets::{Family, PRESETS};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
-use super::{BODY, Cr, Create, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, look, say};
+use super::{BODY, Cr, Create, DIM, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
 use crate::create::sound::{Edit, Heard, Slicing, hear};
 use crate::create::{Note, STEP, Sound};
 use crate::state::{State, Target};
-
-/// The families as they are named on the preset browser's tabs, in [`Family::ALL`]'s order.
-const FAMILIES: [&str; Family::ALL.len()] = ["Bass", "Lead", "Keys", "Pad", "Pluck", "Bell", "Kit"];
 
 /// What a press in the SOUND section touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,8 +44,17 @@ pub enum Sp {
 }
 
 /// A sample's look and what was heard in it, worked out off the screen's thread.
-/// Its file, peaks, seconds, tempo and key, and the hits found in it.
-type Look = (PathBuf, Vec<f32>, f32, Heard, usize);
+/// Its file, peaks, seconds, tempo and key, and where it can be cut.
+type Look = (PathBuf, Vec<f32>, f32, Heard, Cuts);
+
+/// The hits found in a sample, the markers in its file, and its length in frames.
+#[derive(Debug, Default)]
+struct Cuts {
+    hits: usize,
+    marks: Vec<usize>,
+    frames: usize,
+}
+
 type Split = Result<Vec<(String, PathBuf)>, String>;
 
 /// Peaks drawn across the waveform.
@@ -63,10 +68,12 @@ pub struct Panel {
     family: u8,
     /// A note playing to audition a sound: its channel, key and when it lets go; or one waiting to start.
     heard: Option<(usize, u8, Option<Instant>)>,
+    /// The preset grid as last drawn, how far it is scrolled, and whether the open preset is to be brought into it.
+    grid: Rect,
+    scroll: f32,
+    find: bool,
     look: Option<Look>,
     looking: Option<Arc<Mutex<Option<Look>>>>,
-    /// The mic being recorded, what came in, and its level.
-    mic: Option<(Voice, Vec<f32>, f32)>,
     split: Option<(String, Arc<Mutex<Option<Split>>>)>,
     wave: Rect,
     /// The trim edge a drag on the waveform holds: start or end.
@@ -81,12 +88,7 @@ impl std::fmt::Debug for Panel {
 
 impl Panel {
     pub fn busy(&self) -> bool {
-        self.heard.is_some() || self.looking.is_some() || self.mic.is_some() || self.split.is_some()
-    }
-
-    /// Whether the mic is being recorded.
-    pub fn recording(&self) -> bool {
-        self.mic.is_some()
+        self.heard.is_some() || self.looking.is_some() || self.split.is_some()
     }
 }
 
@@ -103,26 +105,25 @@ fn family_index(f: Family) -> u8 {
 }
 
 /// A folder of Create's own sounds: takes and stems.
-fn own_dir(sub: &str) -> Option<PathBuf> {
+pub(super) fn own_dir(sub: &str) -> Option<PathBuf> {
     let d = crate::create::projects_dir()?.join(sub);
     std::fs::create_dir_all(&d).ok()?;
     Some(d)
 }
 
-fn stamp() -> u64 {
+pub(super) fn stamp() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Takes and stems are kept as Opus at this bitrate (kbit/s).
 const KEEP_KBITS: u32 = 256;
 
-/// Writes stereo `frames` at `rate` as an Opus file, at the 48 kHz it takes.
-fn write_audio(path: &Path, rate: u32, frames: impl Iterator<Item = [f32; 2]>) -> Result<(), String> {
-    use crate::create::render::{OPUS_RATE, write_opus};
-    let (left, right) = frames.map(|f| (f[0], f[1])).unzip();
-    let s = djsugar_studio::Sample::stereo(rate as f32, left, right).at_rate(OPUS_RATE as f32);
+/// Writes `s` as an Opus file, at the 48 kHz it takes.
+pub(super) fn write_audio(path: &Path, s: &djsugar_studio::Sample) -> Result<(), String> {
+    use djsugar_engine::audio_out::{AudioFormat, write_file};
     let flat: Vec<f32> = s.left.iter().zip(&s.right).flat_map(|(l, r)| [*l, *r]).collect();
-    write_opus(path, OPUS_RATE, KEEP_KBITS, &flat)
+    write_file(path, AudioFormat::Opus(KEEP_KBITS), s.rate as u32, &flat)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Splits `song` on the chip (or takes the stems kept for it) into WAV files, one a stem.
@@ -143,7 +144,9 @@ fn split(song: &Path, title: &str) -> Split {
         let path = dir.join(format!("{safe}-{name}.opus"));
         let mut gains = [0.0; djsugar_engine::stems::MAX_STEMS];
         gains[k] = 1.0;
-        write_audio(&path, t.rate, (0..audio.len()).map(|i| stems.mix(i, &gains, || audio.frame(i))))?;
+        let (left, right) =
+            (0..audio.len()).map(|i| stems.mix(i, &gains, || audio.frame(i))).map(|f| (f[0], f[1])).unzip();
+        write_audio(&path, &djsugar_studio::Sample::stereo(t.rate as f32, left, right))?;
         out.push((format!("{title} {name}"), path));
     }
     Ok(out)
@@ -164,14 +167,29 @@ impl Create {
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
             _ => 60,
         };
+        self.sound_key(key);
+    }
+
+    /// Plays `key` on the open channel at the next frame, letting go of the one still heard.
+    fn sound_key(&mut self, key: u8) {
+        if let (Some((ch, was, Some(_))), Some(live)) = (self.panel.heard, &self.live) {
+            live.audition(ch, was, 0.0);
+        }
         self.panel.heard = Some((self.channel, key, None));
+    }
+
+    /// Plays `key` on the open channel, once the studio is up.
+    pub(super) fn hear(&mut self, s: &mut State, key: u8) {
+        self.start(s);
+        self.sound_key(key);
     }
 
     pub(super) fn sound_press(&mut self, s: &mut State, t: Sp) {
         let ch = self.channel;
         match t {
-            Sp::Family(f) => self.panel.family = f,
-            Sp::Preset(n) => self.set_preset(s, usize::from(n)),
+            Sp::Family(f) => (self.panel.family, self.panel.scroll) = (f, 0.0),
+            // Picked when the finger lifts, so the grid can be dragged along.
+            Sp::Preset(_) => self.grab = Some(super::Grab::Level(self.panel.scroll)),
             Sp::Step(by) => {
                 let at = preset_of(&self.project.channels[ch].sound).map_or(0, |i| i as i32 + i32::from(by));
                 self.set_preset(s, at.rem_euclid(PRESETS.len() as i32) as usize);
@@ -180,7 +198,8 @@ impl Create {
                 self.start(s);
                 self.audition();
             }
-            Sp::Record => self.record_mic(s),
+            Sp::Record if self.rec.recording() => self.rec_end(s),
+            Sp::Record => self.rec_begin(s, super::record::Dest::Channel),
             Sp::Wave => {
                 let (x, w) = (self.tap.0, self.panel.wave);
                 let u = ((x - w.x) / w.w.max(1.0)).clamp(0.0, 1.0);
@@ -221,6 +240,27 @@ impl Create {
         }
     }
 
+    /// A tap on a preset picks it.
+    pub(super) fn sound_release(&mut self, s: &mut State, t: Sp) {
+        if let Sp::Preset(n) = t {
+            self.set_preset(s, usize::from(n));
+            self.panel.find = false;
+        }
+    }
+
+    /// The preset grid moved along by `dy` from where it was scrolled to `from`.
+    pub(super) fn presets_drag(&mut self, from: f32, dy: f32) {
+        self.panel.scroll = (from - dy).max(0.0);
+    }
+
+    pub(super) fn sound_wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
+        let over = self.section == super::SOUND && !self.editing() && self.panel.grid.hit(x, y);
+        if over {
+            self.presets_drag(self.panel.scroll, dy);
+        }
+        over
+    }
+
     pub(super) fn sound_drag(&mut self, x: f32) {
         let w = self.panel.wave;
         let u = ((x - w.x) / w.w.max(1.0)).clamp(0.0, 1.0);
@@ -248,6 +288,7 @@ impl Create {
         }
         ch.sound = Sound::Preset(n as u16);
         self.panel.family = family_index(p.family);
+        self.panel.find = true;
         self.start(s);
         self.audition();
     }
@@ -268,7 +309,7 @@ impl Create {
     /// Slices the open sample is cut into, as heard in the waveform's sample.
     fn slice_count(&self) -> usize {
         let Some(Sound::Sample(_, e)) = self.project.channels.get(self.channel).map(|c| &c.sound) else { return 0 };
-        let Some((_, _, secs, heard, hits)) = &self.panel.look else { return 0 };
+        let Some((_, _, secs, heard, cuts)) = &self.panel.look else { return 0 };
         let kept = f64::from(*secs * (e.end - e.start).abs());
         match e.slicing {
             Slicing::Whole => 1,
@@ -278,42 +319,8 @@ impl Create {
                 ((kept * ratio * bpm / 60.0).round() as usize).clamp(1, 128)
             }
             // The hits of the whole sample, as many as fall in the part kept.
-            Slicing::Hits => ((*hits as f32 * (e.end - e.start).abs()).round() as usize).max(1),
-        }
-    }
-
-    fn record_mic(&mut self, s: &mut State) {
-        if let Some((voice, data, _)) = self.panel.mic.take() {
-            let rate = voice.rate;
-            drop(voice);
-            if data.len() < rate as usize / 10 {
-                return say(s, "Nothing was heard".into());
-            }
-            let Some(dir) = own_dir("takes") else { return say(s, "No room to keep the take".into()) };
-            let path = dir.join(format!("take-{}.opus", stamp()));
-            if let Err(e) = write_audio(&path, rate, data.iter().map(|&x| [x, x])) {
-                return say(s, e);
-            }
-            self.edit();
-            // Recorded from the song, the take lands there: over the chosen audio clip as its next take.
-            if self.section == super::SONG {
-                let steps = (data.len() as f64 / f64::from(rate) / self.project.seconds_per_step()).ceil() as u32;
-                let audio = |c: &crate::create::Clip| matches!(c.kind, crate::create::Kind::Audio(_));
-                let on = self.clip.filter(|&i| self.project.clips.get(i).is_some_and(audio));
-                self.clip = Some(self.project.add_take(on, path, self.cursor, steps));
-                return say(s, "The take is on the song: TAKE steps through those kept there".into());
-            }
-            let n = self.project.channels.iter().filter(|c| c.name.starts_with("Take")).count() + 1;
-            self.channel = self.project.add_channel(&format!("Take {n}"), Sound::Sample(path, Edit::default()));
-            return say(s, format!("Take {n} is a channel"));
-        }
-        #[cfg(target_os = "android")]
-        if !crate::android::mic() {
-            return say(s, "Allow DJ Sugar to use the microphone, then tap REC".into());
-        }
-        match Voice::open("") {
-            Ok(v) => self.panel.mic = Some((v, Vec::new(), 0.0)),
-            Err(e) => say(s, e),
+            Slicing::Hits => ((cuts.hits as f32 * (e.end - e.start).abs()).round() as usize).max(1),
+            Slicing::Marks => e.marked(&cuts.marks, cuts.frames, cuts.frames).len(),
         }
     }
 
@@ -354,12 +361,6 @@ impl Create {
                 (_, None) => self.panel.heard = None,
                 _ => {}
             }
-        }
-        if let Some((voice, data, level)) = &mut self.panel.mic {
-            let from = data.len();
-            voice.take(data);
-            let peak = data[from..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
-            *level = (*level * 0.8).max(peak);
         }
         self.look_tick();
         let Some((title, slot)) = &self.panel.split else { return };
@@ -407,44 +408,40 @@ impl Create {
                 })
                 .collect();
             let secs = s.len() as f32 / s.rate;
-            let (heard, hits) = (hear(&s), s.onset_slices(0.6).len());
+            let marks = crate::create::cue::read(&path);
+            let (heard, cuts) = (hear(&s), Cuts { hits: s.onset_slices(0.6).len(), marks, frames: s.len() });
             if let Ok(mut o) = out.lock() {
-                *o = Some((path, peaks, secs, heard, hits));
+                *o = Some((path, peaks, secs, heard, cuts));
             }
         });
         self.panel.looking = Some(slot);
     }
 
     pub(super) fn sound_section(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        // The open channel, what is heard of it, and the microphone to put in its place.
-        let y = r.y + 6.0;
+        let (mut x, y) = (r.x + 8.0, r.y + 4.0);
         let ch = &self.project.channels[self.channel];
-        let (mark, _, kind) = super::sound_mark(&ch.sound);
-        let hue = look::hue(self.channel);
-        kit::badge(p, Rect::new(r.x + 8.0, y, 36.0, 36.0), mark, hue);
-        p.text_in(r.x + 54.0, y + 17.0, 130.0, kit::TITLE, &ch.name);
-        p.text_in(r.x + 54.0, y + 32.0, 130.0, kit::CAPTION, kind);
-        let mut x = r.x + 192.0;
-        let hear = Target::Create(Cr::Sound(Sp::Hear));
-        kit::tool(p, s, Rect::new(x, y, 84.0, 36.0), (Some(kit::Icon::Play), "Hear"), kit::Look::Main(SUGAR), hear);
-        x += 90.0;
-        let (rec, look) = match &self.panel.mic {
-            Some((v, d, _)) => {
-                (format!("Stop {:.1} s", d.len() as f32 / v.rate.max(1) as f32), kit::Look::Main(kit::REC))
-            }
-            None => ("Record".to_owned(), kit::Look::Plain),
-        };
-        let mic = Rect::new(x, y, 116.0, 36.0);
-        kit::tool(p, s, mic, (Some(kit::Icon::Mic), &rec), look, Target::Create(Cr::Sound(Sp::Record)));
-        x += 122.0;
-        if let Some((_, _, level)) = &self.panel.mic {
-            kit::meter(p, Rect::new(x, y + 2.0, 6.0, 32.0), (*level, 0.0));
-            x += 14.0;
+        let name = ch.name.clone();
+        p.text_in(x, y + 24.0, 160.0, Style { colour: TEXT, ..BODY }, &name);
+        x += 168.0;
+        x = chip(p, s, Rect::new(x, y, 84.0, 36.0), "Hear", false, Cr::Sound(Sp::Hear)) + 6.0;
+        let on = self.rec.recording();
+        let rec = if on { format!("Stop {:.1}s", self.rec.seconds()) } else { "Record".to_owned() };
+        let rx = x;
+        x = chip(p, s, Rect::new(x, y, 104.0, 36.0), &rec, on, Cr::Sound(Sp::Record)) + 6.0;
+        if on {
+            p.rect(rx + 4.0, y + 32.0, 96.0 * self.rec.level().min(1.0), 3.0, 1.5, TEXT);
+        }
+        if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
+            x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "Edit", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
         }
         if let Some((title, _)) = &self.panel.split {
-            p.text_in(x, y + 23.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
+            p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
-        let body = Rect::new(r.x, y + 46.0, r.w, r.h - 54.0);
+        self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
+        let body = Rect::new(r.x, y + 42.0, r.w, r.h - 46.0);
+        if self.knobs_shown() {
+            return self.synth_panel(p, s, body);
+        }
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
             self.sample_editor(p, s, body);
         } else {
@@ -454,31 +451,62 @@ impl Create {
 
     fn presets(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let current = preset_of(&self.project.channels[self.channel].sound);
-        let mut y = r.y;
-        let on = usize::from(self.panel.family);
-        let tb = Rect::new(r.x + 8.0, r.y, (r.w - 124.0).min(FAMILIES.len() as f32 * 84.0), 36.0);
-        kit::tabs(p, s, tb, &FAMILIES, (on, on as f32), |n| Target::Create(Cr::Sound(Sp::Family(n as u8))));
-        for (mark, by, x) in [(kit::Icon::Left, -1, 104.0), (kit::Icon::Right, 1, 54.0)] {
-            let b = Rect::new(r.x + r.w - x, y, TOUCH - 2.0, 36.0);
-            kit::icon_button(p, s, b, mark, kit::Look::Plain, Target::Create(Cr::Sound(Sp::Step(by))));
+        let (mut x, mut y) = (r.x + 8.0, r.y);
+        for (i, f) in Family::ALL.iter().enumerate() {
+            let w = (p.text_width(LABEL, f.name()) + 24.0).max(TOUCH + 8.0);
+            if x + w > r.x + r.w - 8.0 {
+                (x, y) = (r.x + 8.0, y + 42.0);
+            }
+            x = chip(
+                p,
+                s,
+                Rect::new(x, y, w, 36.0),
+                f.name(),
+                self.panel.family == i as u8,
+                Cr::Sound(Sp::Family(i as u8)),
+            );
+            x += 6.0;
         }
+        let w = 48.0;
+        chip(p, s, Rect::new(r.x + r.w - 2.0 * w - 14.0, y, w, 36.0), "<", false, Cr::Sound(Sp::Step(-1)));
+        chip(p, s, Rect::new(r.x + r.w - w - 8.0, y, w, 36.0), ">", false, Cr::Sound(Sp::Step(1)));
         y += 44.0;
         let family = Family::ALL[usize::from(self.panel.family).min(Family::ALL.len() - 1)];
         // Big tiles, as many across as fit at a thumb's width.
         let cols = ((r.w - 16.0) / 150.0).floor().max(2.0);
         let tw = (r.w - 16.0 - (cols - 1.0) * 6.0) / cols;
-        for (k, (i, preset)) in djsugar_studio::instrument::presets::of(family).enumerate() {
-            let (cx, cy) = (r.x + 8.0 + (k as f32 % cols) * (tw + 6.0), y + (k as f32 / cols).floor() * (ROW + 6.0));
-            if cy + ROW > r.y + r.h {
-                break;
+        // Whole rows only, scrolled a row at a time, over the hint's line while no preset plays here.
+        let line = ROW + 6.0;
+        let all: Vec<_> = djsugar_studio::instrument::presets::of(family).collect();
+        let low = r.y + r.h - if current.is_none() { 22.0 } else { 0.0 };
+        let fit = ((low - y + 6.0) / line).floor().max(1.0);
+        let rows = (all.len() as f32 / cols).ceil();
+        let most = (rows - fit).max(0.0) * line;
+        if std::mem::take(&mut self.panel.find)
+            && let Some(k) = all.iter().position(|a| current == Some(a.0))
+        {
+            let at = (k as f32 / cols).floor() * line;
+            self.panel.scroll = self.panel.scroll.clamp((at - (fit - 1.0) * line).max(0.0), at);
+        }
+        self.panel.scroll = self.panel.scroll.min(most);
+        self.panel.grid = Rect::new(r.x, y, r.w, fit * line);
+        let first = (self.panel.scroll / line).round();
+        if most > 0.0 {
+            let (h, x) = (fit * line - 6.0, r.x + r.w - 5.0);
+            p.rect(x, y, 3.0, h, 1.5, kit::INK0);
+            p.rect(x, y + h * first / rows, 3.0, h * fit / rows, 1.5, kit::TEXT3);
+        }
+        for (k, &(i, preset)) in all.iter().enumerate() {
+            let row = (k as f32 / cols).floor() - first;
+            if row < 0.0 || row >= fit {
+                continue;
             }
+            let (cx, cy) = (r.x + 8.0 + (k as f32 % cols) * (tw + 6.0), y + row * line);
             let b = Rect::new(cx, cy, tw, ROW);
             let on = current == Some(i);
-            let t = Target::Create(Cr::Sound(Sp::Preset(i as u16)));
-            let (d, _) = kit::face(p, s, b, if on { kit::Look::On(SUGAR) } else { kit::Look::Plain }, t);
-            let (mark, hue, _) = super::sound_mark(&Sound::Preset(i as u16));
-            kit::icon(p, (d.x + 20.0, d.y + d.h * 0.5), 8.0, mark, hue);
-            p.text_in(d.x + 38.0, d.y + d.h * 0.5 + 4.5, d.w - 46.0, BODY, preset.name);
+            p.rect(b.x, b.y, b.w, b.h, 8.0, if on { SUGAR } else { kit::INK3 });
+            let ink = if on { super::ON_SUGAR } else { TEXT };
+            p.text_in(b.x + 12.0, b.y + b.h * 0.5 + 4.0, b.w - 24.0, Style { colour: ink, ..BODY }, preset.name);
             hit(s, b, Target::Create(Cr::Sound(Sp::Preset(i as u16))));
         }
         if current.is_none() {
@@ -504,14 +532,18 @@ impl Create {
         // The waveform: the part kept bright, slices and fades drawn over it.
         let wave = Rect::new(r.x + 8.0, r.y + 20.0, r.w - 16.0, (r.h * 0.4).clamp(96.0, 180.0));
         self.panel.wave = wave;
-        kit::well(p, wave);
+        p.rect(wave.x, wave.y, wave.w, wave.h, 8.0, kit::INK0);
         let (a, b) = (e.start.min(e.end), e.start.max(e.end));
         if let Some((_, peaks, secs, _, _)) = &self.panel.look {
-            let hue = look::hue(self.channel);
-            look::waveform(p, wave, peaks, |u| {
+            let mid = wave.y + wave.h * 0.5;
+            let bw = wave.w / peaks.len() as f32;
+            for (i, &v) in peaks.iter().enumerate() {
+                let u = i as f32 / peaks.len() as f32;
                 let at = if e.reverse { a + b - u } else { u };
-                if (a..=b).contains(&at) { hue } else { kit::LINE }
-            });
+                let kept = (a..=b).contains(&at);
+                let h = (v.min(1.0) * wave.h * 0.45).max(1.0);
+                p.rect(wave.x + i as f32 * bw, mid - h, bw.max(1.0), h * 2.0, 0.0, if kept { SUGAR } else { DIM });
+            }
             let span = (b - a) * secs;
             let fade_w = |ms: u16| (f32::from(ms) / 1000.0 / span.max(0.01)).min(1.0) * (b - a) * wave.w;
             let (x0, x1) = (wave.x + a * wave.w, wave.x + b * wave.w);
@@ -527,6 +559,11 @@ impl Create {
                     let sx = x0 + (x1 - x0) * k as f32 / n as f32;
                     p.rect(sx, wave.y + 4.0, 1.0, wave.h - 8.0, 0.0, TEXT);
                 }
+            }
+        }
+        if let Some((.., cuts)) = self.panel.look.as_ref().filter(|_| e.slicing == Slicing::Marks) {
+            for m in cuts.marks.iter().map(|m| *m as f32 / cuts.frames.max(1) as f32).filter(|m| (a..b).contains(m)) {
+                p.rect(wave.x + m * wave.w, wave.y + 4.0, 1.0, wave.h - 8.0, 0.0, TEXT);
             }
         }
         for edge in [a, b] {
@@ -568,11 +605,8 @@ impl Create {
             if cy + 36.0 > r.y + r.h {
                 break;
             }
-            kit::well(p, Rect::new(cx, cy, cw, 36.0));
-            for (mark, x, t) in [(kit::Icon::Minus, cx, down), (kit::Icon::Plus, cx + cw - TOUCH, up)] {
-                let b = Rect::new(x, cy, TOUCH, 36.0);
-                kit::icon_button(p, s, b, mark, kit::Look::Quiet, Target::Create(Cr::Sound(*t)));
-            }
+            chip(p, s, Rect::new(cx, cy, TOUCH, 36.0), "-", false, Cr::Sound(*down));
+            chip(p, s, Rect::new(cx + cw - TOUCH, cy, TOUCH, 36.0), "+", false, Cr::Sound(*up));
             let mid = Rect::new(cx + TOUCH, cy, cw - 2.0 * TOUCH, 36.0);
             kit::centred(p, mid, Style { colour: TEXT, ..LABEL }, label);
         }
@@ -594,6 +628,7 @@ mod tests {
 
     fn press(s: &mut State, t: Sp) {
         s.create_press(Cr::Sound(t), (0.0, 0.0));
+        s.create_release(Cr::Sound(t), (0.0, 0.0));
     }
 
     fn sample(s: &mut State) -> usize {
@@ -614,8 +649,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("create-take-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("take.opus");
-        let tone = (0..44_100).map(|i| (i as f32 * 0.06).sin() * 0.5).map(|x| [x, x]);
-        write_audio(&path, 44_100, tone).unwrap();
+        let tone = (0..44_100).map(|i| (i as f32 * 0.06).sin() * 0.5).collect();
+        write_audio(&path, &djsugar_studio::Sample::mono(44_100.0, tone)).unwrap();
         let back = sugar_decode::file(&path).unwrap();
         assert_eq!(back.rate, 48_000);
         assert!((back.frames.len() as f32 / 48_000.0 - 1.0).abs() < 0.05, "{}", back.frames.len());
@@ -636,6 +671,29 @@ mod tests {
         assert_eq!(s.create.project.channels[4].sound, Sound::Preset(n as u16 + 1));
         assert_eq!(s.create.project.channels[4].name, PRESETS[n + 1].name, "still named for its sound");
         assert!(s.create.panel.heard.is_some(), "and heard");
+    }
+
+    #[test]
+    fn every_preset_of_a_family_is_reached_by_dragging_the_grid() {
+        let mut s = state();
+        for f in 0..Family::ALL.len() {
+            press(&mut s, Sp::Family(f as u8));
+            let of: Vec<usize> = djsugar_studio::instrument::presets::of(Family::ALL[f]).map(|p| p.0).collect();
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..of.len() + 1 {
+                super::super::tests::paint_at(&mut s, 772.0, 360.0);
+                let on = |i: &&usize| s.rect_of(Target::Create(Cr::Sound(Sp::Preset(**i as u16)))).is_some();
+                let shown: Vec<usize> = of.iter().filter(on).copied().collect();
+                assert!(!shown.is_empty());
+                let t = Cr::Sound(Sp::Preset(shown[0] as u16));
+                seen.extend(shown);
+                s.create_press(t, (100.0, 200.0));
+                s.create_drag(t, 100.0, 146.0);
+                s.create_release(t, (100.0, 146.0));
+            }
+            assert_eq!(seen.len(), of.len(), "{}", Family::ALL[f].name());
+            assert!(s.create.panel.heard.is_none(), "a drag picks none");
+        }
     }
 
     #[test]
@@ -672,7 +730,8 @@ mod tests {
         let mut s = state();
         let c = sample(&mut s);
         press(&mut s, Sp::Slicing);
-        s.create.panel.look = Some(("/x/loop.wav".into(), vec![0.5; 8], 2.0, Heard { bpm: Some(120.0), key: None }, 0));
+        s.create.panel.look =
+            Some(("/x/loop.wav".into(), vec![0.5; 8], 2.0, Heard { bpm: Some(120.0), key: None }, Cuts::default()));
         press(&mut s, Sp::ToPattern);
         let notes = &s.create.project.patterns[s.create.pattern].notes[c];
         let keys: Vec<u8> = notes.iter().map(|n| n.pitch).collect();

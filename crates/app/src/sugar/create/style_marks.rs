@@ -1,0 +1,281 @@
+//! The mark each of Create's buttons is known by, wherever it stands: in the transport, a tool row, a list or a sheet.
+
+use super::style::Icon;
+use super::{Cr, edit::Ed, fxui::Fx, mixer::Mx, pianoroll, playlist, rack::Rk, record::Rc, sound::Sp};
+
+/// The mark `t` is known by, and the group of a tool row it stands with: what is chosen or placed, what is done to
+/// it, helpers, how the view goes, and what goes out. None for those that show a value or a name instead.
+pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
+    Some(match t {
+        Cr::Record => (Icon::Rec, 0),
+        Cr::Undo => (Icon::Undo, 0),
+        Cr::Redo => (Icon::Redo, 0),
+        Cr::Click => (Icon::Click, 0),
+        Cr::CountIn => (Icon::Count, 0),
+        Cr::Learn => (Icon::Learn, 0),
+        Cr::Mode => (Icon::Pattern, 0),
+        Cr::Save | Cr::MidiOut => (Icon::Save, 0),
+        Cr::Files => (Icon::Files, 0),
+        Cr::Format => (Icon::Format, 0),
+        Cr::Export => (Icon::Export, 0),
+        Cr::Pattern(by) => (if by < 0 { Icon::Left } else { Icon::Right }, 0),
+        Cr::Section(_) => (Icon::Rack, 0),
+        Cr::NewPattern | Cr::NewArrangement => (Icon::Plus, 1),
+        Cr::ClonePattern => (Icon::Clone, 1),
+        Cr::Route(_) => (Icon::Route, 1),
+        Cr::RemoveChannel => (Icon::Delete, 1),
+        Cr::Solo => (Icon::Solo, 1),
+        Cr::Fill(3 | 4) => (Icon::Rotate, 1),
+        Cr::Fill(5) => (Icon::Close, 1),
+        Cr::Fill(_) => (Icon::Steps, 1),
+        Cr::Beat | Cr::Starter | Cr::AutoArrange => (Icon::Wand, 2),
+        Cr::NextSection => (Icon::Next, 2),
+        Cr::Mark => (Icon::Mark, 3),
+        Cr::Loop => (Icon::Loop, 3),
+        Cr::Launch => (Icon::Launch, 3),
+        Cr::Metre => (Icon::Metre, 3),
+        Cr::ExportParts(stems) => (if stems { Icon::Stems } else { Icon::Pattern }, 5),
+        Cr::Rename(_) => (Icon::Pencil, 1),
+        Cr::Roll(t) => roll(t)?,
+        Cr::Song(t) => song(t)?,
+        Cr::Rack(t) => rack(t)?,
+        Cr::Mix(t) => mix(t)?,
+        Cr::Fx(t) => fx(t)?,
+        Cr::Edit(t) => edit(t)?,
+        Cr::Rec(t) => rec(t)?,
+        Cr::Sound(t) => sound(t)?,
+        _ => return None,
+    })
+}
+
+fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
+    use pianoroll::{Menu, Pr};
+    Some(match t {
+        Pr::Menu(Menu::Mode) => (Icon::Pencil, 0),
+        Pr::Menu(Menu::Notes) => (Icon::Select, 1),
+        Pr::Menu(Menu::Channel) => (Icon::Rack, 0),
+        Pr::Menu(Menu::Snap) => (Icon::Snap, 1),
+        Pr::Menu(Menu::Key) => (Icon::Key, 1),
+        Pr::Menu(Menu::Chord) => (Icon::Chord, 1),
+        Pr::Menu(Menu::Tools) => (Icon::Tools, 2),
+        Pr::Menu(Menu::View) => (Icon::Eye, 3),
+        Pr::Mode(n) => (
+            [
+                Icon::Pencil,
+                Icon::Brush,
+                Icon::Eraser,
+                Icon::Mute,
+                Icon::Split,
+                Icon::Select,
+                Icon::Search,
+                Icon::Volume,
+            ]
+            .get(usize::from(n))
+            .copied()?,
+            0,
+        ),
+        Pr::Lock => (Icon::Lock, 1),
+        Pr::Progression(_) => (Icon::Wand, 2),
+        Pr::Feel(_) => (Icon::Dice, 2),
+        Pr::Catch => (Icon::Rec, 2),
+        Pr::Ghosts => (Icon::Ghost, 3),
+        Pr::Follow => (Icon::Next, 3),
+        Pr::Aloud => (Icon::Volume, 3),
+        Pr::Typing => (Icon::Piano, 3),
+        Pr::Fit => (Icon::Fit, 3),
+        Pr::Copy => (Icon::Clone, 1),
+        Pr::Cut => (Icon::Split, 1),
+        Pr::Paste => (Icon::Paste, 1),
+        Pr::Dup => (Icon::Clone, 1),
+        Pr::Delete => (Icon::Delete, 1),
+        Pr::All | Pr::Invert => (Icon::Select, 1),
+        Pr::Line => (Icon::Fade, 3),
+        Pr::Listen => (Icon::Mic, 2),
+        Pr::Done(true) => (Icon::Check, 0),
+        Pr::Done(false) => (Icon::Close, 0),
+        Pr::Reset => (Icon::Rotate, 0),
+        _ => return None,
+    })
+}
+
+fn song(t: playlist::Sg) -> Option<(Icon, u8)> {
+    use super::playlist_menu::Menu;
+    use playlist::{Ct, Mk, Sg, Tool, Tr};
+    Some(match t {
+        Sg::Tool(tool) => (
+            match tool {
+                Tool::Draw => Icon::Pencil,
+                Tool::Paint => Icon::Brush,
+                Tool::Select => Icon::Select,
+                Tool::Slice => Icon::Split,
+                Tool::Slip => Icon::Length,
+                Tool::Mute => Icon::Mute,
+                Tool::Erase => Icon::Eraser,
+            },
+            0,
+        ),
+        Sg::Menu(Menu::Tool) => (Icon::Pencil, 0),
+        Sg::Menu(Menu::Snap) => (Icon::Snap, 0),
+        Sg::Menu(Menu::Clip) => (Icon::Select, 1),
+        Sg::Menu(Menu::Fade) => (Icon::Fade, 1),
+        Sg::Menu(Menu::Shape | Menu::Ease) => (Icon::Slide, 1),
+        Sg::Menu(Menu::Launch) => (Icon::Tempo, 3),
+        Sg::Menu(Menu::Time) => (Icon::Length, 3),
+        Sg::Menu(Menu::Look) => (Icon::Eye, 3),
+        Sg::Menu(Menu::Arrangement) => (Icon::Song, 4),
+        Sg::Menu(Menu::Build) => (Icon::Wand, 4),
+        Sg::Clip(c) => (
+            match c {
+                Ct::Cut | Ct::Split | Ct::SplitHere => Icon::Split,
+                Ct::Copy | Ct::Double => Icon::Clone,
+                Ct::Paste => Icon::Paste,
+                Ct::Delete => Icon::Delete,
+                Ct::Mute => Icon::Mute,
+                Ct::Reverse => Icon::Reverse,
+                Ct::Fit | Ct::Stretch => Icon::Fit,
+                Ct::Unique => Icon::Pattern,
+                Ct::Open => Icon::Piano,
+                Ct::Curve(_) => Icon::Fade,
+                Ct::Take(_) | Ct::Parts => Icon::Stems,
+                _ => return None,
+            },
+            1,
+        ),
+        Sg::Track(_, k) => (
+            match k {
+                Tr::Rename => Icon::Pencil,
+                Tr::Mute => Icon::Mute,
+                Tr::Solo => Icon::Solo,
+                Tr::Clone => Icon::Clone,
+                Tr::Insert => Icon::Plus,
+                Tr::Remove => Icon::Delete,
+                Tr::Strip(_) => Icon::Route,
+                _ => return None,
+            },
+            1,
+        ),
+        Sg::Marker(_, k) => (
+            match k {
+                Mk::Rename => Icon::Pencil,
+                Mk::Go => Icon::Next,
+                Mk::Loop => Icon::Loop,
+                Mk::Double => Icon::Clone,
+                Mk::Cut => Icon::Split,
+                Mk::Remove => Icon::Delete,
+                _ => return None,
+            },
+            1,
+        ),
+        Sg::Automate => (Icon::Slide, 1),
+        Sg::StopAll => (Icon::Stop, 3),
+        _ => return None,
+    })
+}
+
+fn rack(t: Rk) -> Option<(Icon, u8)> {
+    Some(match t {
+        Rk::Sheet(_) => (Icon::Tools, 0),
+        Rk::Graph => (Icon::Steps, 0),
+        Rk::Tracker => (Icon::Song, 0),
+        Rk::Filter => (Icon::Filter, 1),
+        Rk::Random => (Icon::Dice, 1),
+        Rk::Cut => (Icon::Split, 1),
+        Rk::Copy | Rk::Clone => (Icon::Clone, 1),
+        Rk::Paste => (Icon::Paste, 1),
+        Rk::ToNotes => (Icon::Piano, 2),
+        Rk::ToSteps => (Icon::Rack, 2),
+        Rk::Replace => (Icon::Sound, 1),
+        Rk::PatternRemove | Rk::Unused | Rk::Wipe => (Icon::Delete, 1),
+        Rk::PatternSplit => (Icon::Split, 1),
+        Rk::NewStrip | Rk::PatternEmpty => (Icon::Plus, 1),
+        _ => return None,
+    })
+}
+
+fn mix(t: Mx) -> Option<(Icon, u8)> {
+    use super::mixer::Tool;
+    Some(match t {
+        Mx::Add => (Icon::Plus, 0),
+        Mx::Routes => (Icon::Route, 0),
+        Mx::Link => (Icon::Link, 0),
+        Mx::Compare => (Icon::Ghost, 0),
+        Mx::Shut => (Icon::Left, 0),
+        Mx::Ask(_) => (Icon::Route, 1),
+        Mx::Do(Tool::Clone | Tool::Copy) => (Icon::Clone, 1),
+        Mx::Do(Tool::Remove) => (Icon::Delete, 1),
+        Mx::Do(Tool::Left) => (Icon::Left, 1),
+        Mx::Do(Tool::Right) => (Icon::Right, 1),
+        Mx::Do(Tool::Paste) => (Icon::Paste, 1),
+        _ => return None,
+    })
+}
+
+fn fx(t: Fx) -> Option<(Icon, u8)> {
+    Some(match t {
+        Fx::Close => (Icon::Left, 0),
+        Fx::On => (Icon::Power, 0),
+        Fx::Keep | Fx::KeepChain => (Icon::Save, 1),
+        Fx::Presets | Fx::Chains => (Icon::Browse, 1),
+        Fx::Keys => (Icon::Route, 1),
+        Fx::Knobs => (Icon::Tools, 1),
+        Fx::Step(by) => (if by < 0 { Icon::Left } else { Icon::Right }, 1),
+        Fx::Page => (Icon::Next, 1),
+        _ => return None,
+    })
+}
+
+fn edit(t: Ed) -> Option<(Icon, u8)> {
+    Some(match t {
+        Ed::Channel | Ed::Clip => (Icon::Sound, 1),
+        Ed::Done => (Icon::Check, 4),
+        Ed::Play => (Icon::Play, 0),
+        Ed::Loop => (Icon::Loop, 0),
+        Ed::Rec => (Icon::Rec, 0),
+        Ed::Spectrum => (Icon::Spectrum, 3),
+        Ed::Snap => (Icon::Snap, 1),
+        Ed::Zoom => (Icon::Search, 3),
+        Ed::All => (Icon::Select, 1),
+        Ed::History => (Icon::Undo, 3),
+        Ed::Cut => (Icon::Split, 1),
+        Ed::Copy => (Icon::Clone, 1),
+        Ed::Paste | Ed::PasteMix => (Icon::Paste, 1),
+        Ed::Delete => (Icon::Delete, 1),
+        Ed::Crop => (Icon::Fit, 1),
+        Ed::Mark => (Icon::Mark, 1),
+        Ed::Try(_) => (Icon::Volume, 2),
+        Ed::Learn => (Icon::Mic, 2),
+        Ed::Beats | Ed::Hits => (Icon::Steps, 2),
+        Ed::NewChannel => (Icon::Rack, 2),
+        Ed::ToSong => (Icon::Song, 2),
+        Ed::ToFile | Ed::Keep => (Icon::Save, 2),
+        _ => return None,
+    })
+}
+
+fn rec(t: Rc) -> Option<(Icon, u8)> {
+    Some(match t {
+        Rc::Open => (Icon::Mic, 1),
+        Rc::Take => (Icon::Rec, 0),
+        Rc::Inputs => (Icon::Mic, 0),
+        Rc::Hear => (Icon::Volume, 0),
+        Rc::Loop => (Icon::Loop, 0),
+        _ => return None,
+    })
+}
+
+fn sound(t: Sp) -> Option<(Icon, u8)> {
+    Some(match t {
+        Sp::Hear => (Icon::Play, 0),
+        Sp::Record => (Icon::Mic, 0),
+        Sp::Step(by) => (if by < 0 { Icon::Left } else { Icon::Right }, 0),
+        Sp::Reverse => (Icon::Reverse, 1),
+        Sp::Normalize => (Icon::Steps, 1),
+        Sp::FitTempo => (Icon::Fit, 1),
+        Sp::FitKey => (Icon::Key, 1),
+        Sp::Slicing => (Icon::Split, 1),
+        Sp::ToPattern => (Icon::Pattern, 2),
+        Sp::Reset => (Icon::Rotate, 2),
+        Sp::Stems => (Icon::Stems, 0),
+        _ => return None,
+    })
+}

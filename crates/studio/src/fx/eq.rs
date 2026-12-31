@@ -1,0 +1,520 @@
+//! Equalizers.
+
+use std::f64::consts::PI;
+
+use super::kit::Glide;
+use super::{Block, Effect, MOST, store};
+use crate::dsp::{Biquad, Shape, db_to_gain};
+use crate::param::{Desc, desc};
+
+pub const EQ_PARAMS: [Desc; 11] = [
+    desc("Low cut", 10.0, 1000.0, 10.0),
+    desc("Low freq", 20.0, 1000.0, 100.0),
+    desc("Low gain", -24.0, 24.0, 0.0),
+    desc("Mid 1 freq", 40.0, 16_000.0, 500.0),
+    desc("Mid 1 gain", -24.0, 24.0, 0.0),
+    desc("Mid 1 Q", 0.1, 10.0, 1.0),
+    desc("Mid 2 freq", 40.0, 16_000.0, 3000.0),
+    desc("Mid 2 gain", -24.0, 24.0, 0.0),
+    desc("Mid 2 Q", 0.1, 10.0, 1.0),
+    desc("High freq", 1000.0, 20_000.0, 8000.0),
+    desc("High gain", -24.0, 24.0, 0.0),
+];
+
+/// A low cut, two shelves and two bells.
+#[derive(Debug)]
+pub struct Eq {
+    rate: f32,
+    p: [f32; 11],
+    bands: [Biquad; 5],
+}
+
+impl Eq {
+    pub fn new(rate: f32) -> Self {
+        let mut e = Self { rate, p: EQ_PARAMS.map(|d| d.default), bands: [Biquad::default(); 5] };
+        e.tune();
+        e
+    }
+
+    fn tune(&mut self) {
+        let (p, r) = (self.p, self.rate);
+        // At its lowest the cut is off.
+        let cut = if p[0] > EQ_PARAMS[0].min { Shape::HighPass } else { Shape::Peak };
+        self.bands[0].set(cut, p[0], 0.707, 0.0, r);
+        self.bands[1].set(Shape::LowShelf, p[1], 0.707, p[2], r);
+        self.bands[2].set(Shape::Peak, p[3], p[5], p[4], r);
+        self.bands[3].set(Shape::Peak, p[6], p[8], p[7], r);
+        self.bands[4].set(Shape::HighShelf, p[9], 0.707, p[10], r);
+    }
+}
+
+/// The gain in dB the EQ with knobs `p` (of [`EQ_PARAMS`]) gives at each of `freqs`, as it will sound.
+pub fn eq_curve(p: &[f32], freqs: &[f32], out: &mut [f32]) {
+    const RATE: f32 = 48_000.0;
+    let mut e = Eq::new(RATE);
+    for (i, &v) in p.iter().enumerate() {
+        store(&mut e.p, &EQ_PARAMS, i, v);
+    }
+    e.tune();
+    for (o, &f) in out.iter_mut().zip(freqs) {
+        *o = e.bands.iter().map(|b| b.response(f, RATE)).sum();
+    }
+}
+
+impl Effect for Eq {
+    fn set(&mut self, i: usize, v: f32) {
+        if store(&mut self.p, &EQ_PARAMS, i, v) {
+            self.tune();
+        }
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        for f in &mut self.bands {
+            if f.passes() {
+                f.reset();
+            } else {
+                f.process(b.left, b.right);
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.bands.iter_mut().for_each(Biquad::reset);
+    }
+}
+
+/// The bands of a [`ParamEq`], and each one's knobs: shape, frequency, gain, Q.
+pub const PARAM_EQ_BANDS: usize = 7;
+pub const PARAM_EQ_BAND: usize = 4;
+const OUTPUT: usize = PARAM_EQ_BANDS * PARAM_EQ_BAND;
+pub(super) const HEARS: usize = OUTPUT + 1;
+
+/// What a [`ParamEq`] band's Shape knob steps through; a cut's number is its slope in dB an octave.
+pub const BAND_SHAPES: [&str; 12] = [
+    "Off",
+    "Bell",
+    "Low shelf",
+    "High shelf",
+    "Low cut 12",
+    "Low cut 24",
+    "Low cut 48",
+    "High cut 12",
+    "High cut 24",
+    "High cut 48",
+    "Notch",
+    "Band pass",
+];
+
+/// What a [`ParamEq`] works on.
+pub const EQ_SIDES: [&str; 5] = ["Stereo", "Left", "Right", "Middle", "Sides"];
+
+pub const PARAM_EQ_PARAMS: [Desc; 30] = {
+    let mut p = [desc("Output", -24.0, 24.0, 0.0); 30];
+    let start = [(2.0, 80.0), (1.0, 160.0), (1.0, 400.0), (1.0, 1000.0), (1.0, 2500.0), (1.0, 6000.0), (3.0, 10_000.0)];
+    let names = [
+        ["1 Shape", "1 Freq", "1 Gain", "1 Q"],
+        ["2 Shape", "2 Freq", "2 Gain", "2 Q"],
+        ["3 Shape", "3 Freq", "3 Gain", "3 Q"],
+        ["4 Shape", "4 Freq", "4 Gain", "4 Q"],
+        ["5 Shape", "5 Freq", "5 Gain", "5 Q"],
+        ["6 Shape", "6 Freq", "6 Gain", "6 Q"],
+        ["7 Shape", "7 Freq", "7 Gain", "7 Q"],
+    ];
+    let mut b = 0;
+    while b < PARAM_EQ_BANDS {
+        let at = b * PARAM_EQ_BAND;
+        p[at] = desc(names[b][0], 0.0, 11.0, start[b].0);
+        p[at + 1] = desc(names[b][1], 20.0, 20_000.0, start[b].1);
+        p[at + 2] = desc(names[b][2], -24.0, 24.0, 0.0);
+        p[at + 3] = desc(names[b][3], 0.1, 20.0, 1.0);
+        b += 1;
+    }
+    p[HEARS] = desc("Hears", 0.0, 4.0, 0.0);
+    p
+};
+
+/// A second-order filter's coefficients: `b0 b1 b2 a1 a2`.
+type Coefs = [f64; 5];
+const FLAT: Coefs = [1.0, 0.0, 0.0, 0.0, 0.0];
+/// The most second-order filters in a band: a cut of 48 dB an octave.
+const STAGES: usize = 4;
+
+/// Poles where the analog filter's would ring, `q` being half its inverse Q, for zeros matched to its curve.
+fn poles(w: f64, q: f64) -> (f64, f64) {
+    let e = (-q * w).exp();
+    let a1 = if q <= 1.0 { ((1.0 - q * q).sqrt() * w).cos() } else { ((q * q - 1.0).sqrt() * w).cosh() };
+    (-2.0 * e * a1, e * e)
+}
+
+/// The analog curve matched up to the top of the band, so a bell or a cut near 20 kHz keeps its shape instead of being
+/// squeezed (after Martin Vicanek's matched second-order filters).
+fn matched(shape: &str, w: f64, q: f64, gain: f64) -> Coefs {
+    let bell = shape == "Bell";
+    let (a1, a2) = poles(w, 0.5 / if bell { gain.sqrt() * q } else { q });
+    let (a, b) = ((1.0 + a1 + a2).powi(2), (1.0 - a1 + a2).powi(2));
+    let c = -4.0 * a2;
+    let p1 = (w / 2.0).sin().powi(2);
+    let p0 = 1.0 - p1;
+    let p2 = 4.0 * p0 * p1;
+    let at = a * p0 + b * p1 + c * p2;
+    match shape {
+        "Bell" => {
+            let r1 = at * gain * gain;
+            let r2 = (b - a + 4.0 * (p0 - p1) * c) * gain * gain;
+            let n2 = (r1 - r2 * p1 - a) / (4.0 * p1 * p1);
+            let n1 = (r2 + a + 4.0 * (p1 - p0) * n2).max(0.0);
+            let half = 0.5 * (a.sqrt() + n1.sqrt());
+            let b0 = 0.5 * (half + (half * half + n2).max(0.0).sqrt());
+            [b0, 0.5 * (a.sqrt() - n1.sqrt()), -n2 / (4.0 * b0), a1, a2]
+        }
+        "Low cut" => {
+            let b0 = at.max(0.0).sqrt() * q / (4.0 * p1);
+            [b0, -2.0 * b0, b0, a1, a2]
+        }
+        "High cut" => {
+            let n1 = ((at * q * q - a * p0) / p1).max(0.0);
+            let b0 = 0.5 * (a.sqrt() + n1.sqrt());
+            [b0, a.sqrt() - b0, 0.0, a1, a2]
+        }
+        _ => {
+            let r2 = b - a + 4.0 * (p0 - p1) * c;
+            let n2 = (at - r2 * p1) / (4.0 * p1 * p1);
+            let n1 = (r2 + 4.0 * (p1 - p0) * n2).max(0.0);
+            let b1 = -0.5 * n1.sqrt();
+            let b0 = 0.5 * ((n2 + b1 * b1).max(0.0).sqrt() - b1);
+            [b0, b1, -b0 - b1, a1, a2]
+        }
+    }
+}
+
+/// A shelf or a notch by the bilinear transform.
+fn bilinear(shape: &str, w: f64, q: f64, gain: f64) -> Coefs {
+    let (s, c) = w.sin_cos();
+    let alpha = s / (2.0 * q);
+    if shape == "Notch" {
+        let n = 1.0 / (1.0 + alpha);
+        return [n, -2.0 * c * n, n, -2.0 * c * n, (1.0 - alpha) * n];
+    }
+    let a = gain.sqrt();
+    let k = 2.0 * a.sqrt() * alpha;
+    let c = if shape == "Low shelf" { c } else { -c };
+    let (p, m) = (a + 1.0, a - 1.0);
+    let n = 1.0 / (p + m * c + k);
+    let flip = if shape == "Low shelf" { 1.0 } else { -1.0 };
+    [
+        a * (p - m * c + k) * n,
+        flip * 2.0 * a * (m - p * c) * n,
+        a * (p - m * c - k) * n,
+        flip * -2.0 * (m + p * c) * n,
+        (p + m * c - k) * n,
+    ]
+}
+
+/// The filters band knobs `p` (shape, frequency, gain, Q) make at `rate`, and how many of them.
+fn band(p: &[f32], rate: f32) -> ([Coefs; STAGES], usize) {
+    let w = 2.0 * PI * f64::from(p[1] / rate).clamp(1e-5, 0.49);
+    let (gain, q) = (10f64.powf(f64::from(p[2]) / 20.0), f64::from(p[3]));
+    let mut out = [FLAT; STAGES];
+    let shape = p[0].round() as usize;
+    let still = p[2].abs() < 0.01;
+    let mut cut = |shape: &str, n: usize| {
+        for (k, o) in out.iter_mut().enumerate().take(n) {
+            // Butterworth's Qs, the sharpest one turned by the knob.
+            let own = 0.5 / (PI * (2 * k + 1) as f64 / (4 * n) as f64).sin();
+            *o = matched(shape, w, if k == 0 { own * q } else { own }, 1.0);
+        }
+        n
+    };
+    let n = match shape {
+        4..=6 => cut("Low cut", 1 << (shape - 4)),
+        7..=9 => cut("High cut", 1 << (shape - 7)),
+        1..=3 if still => 0,
+        1 => {
+            out[0] = matched("Bell", w, q, gain);
+            1
+        }
+        2 | 3 => {
+            out[0] = bilinear(BAND_SHAPES[shape], w, q * std::f64::consts::FRAC_1_SQRT_2, gain);
+            1
+        }
+        10 => {
+            out[0] = bilinear("Notch", w, q, 1.0);
+            1
+        }
+        11 => {
+            out[0] = matched("Band pass", w, q, 1.0);
+            1
+        }
+        _ => 0,
+    };
+    (out, n)
+}
+
+/// The gain in dB `c` gives a sine at `w` radians a frame.
+fn response(c: &Coefs, w: f64) -> f64 {
+    let ((s1, c1), (s2, c2)) = (w.sin_cos(), (2.0 * w).sin_cos());
+    let n = (c[0] + c[1] * c1 + c[2] * c2).powi(2) + (c[1] * s1 + c[2] * s2).powi(2);
+    let d = (1.0 + c[3] * c1 + c[4] * c2).powi(2) + (c[3] * s1 + c[4] * s2).powi(2);
+    10.0 * (n / d.max(1e-30)).max(1e-12).log10()
+}
+
+/// The gain in dB the parametric EQ with knobs `p` (of [`PARAM_EQ_PARAMS`]) gives at each of `freqs`, for its
+/// picture; with `only` just that band's.
+pub fn param_eq_curve(p: &[f32], only: Option<usize>, freqs: &[f32], out: &mut [f32]) {
+    const RATE: f32 = 48_000.0;
+    out.fill(if only.is_none() { p.get(OUTPUT).copied().unwrap_or(0.0) } else { 0.0 });
+    for (_, knobs) in p
+        .as_chunks::<PARAM_EQ_BAND>()
+        .0
+        .iter()
+        .enumerate()
+        .take(PARAM_EQ_BANDS)
+        .filter(|(b, _)| only.is_none_or(|o| o == *b))
+    {
+        let (stages, n) = band(knobs, RATE);
+        for (o, f) in out.iter_mut().zip(freqs) {
+            let w = 2.0 * PI * f64::from(f / RATE).min(0.4999);
+            *o += stages[..n].iter().map(|c| response(c, w)).sum::<f64>() as f32;
+        }
+    }
+}
+
+type Wide = [f64; 2];
+
+/// One second-order filter on both sides, in double precision so a low cut at 20 Hz stays clean, whose coefficients
+/// slide to new ones over a block.
+#[derive(Clone, Copy, Debug)]
+struct Stage {
+    now: Coefs,
+    to: Coefs,
+    z: [Wide; 2],
+}
+
+impl Stage {
+    const IDLE: Stage = Stage { now: FLAT, to: FLAT, z: [[0.0; 2]; 2] };
+
+    fn run(&mut self, x: &mut [Wide]) {
+        let [mut z1, mut z2] = self.z;
+        let mut c = self.now;
+        if c == self.to {
+            for v in x {
+                let mut y = [0.0; 2];
+                for k in 0..2 {
+                    y[k] = c[0] * v[k] + z1[k];
+                    z1[k] = c[1] * v[k] - c[3] * y[k] + z2[k];
+                    z2[k] = c[2] * v[k] - c[4] * y[k];
+                }
+                *v = y;
+            }
+        } else {
+            // Every point between two stable filters' coefficients is a stable filter.
+            let n = 1.0 / x.len().max(1) as f64;
+            let step: Coefs = std::array::from_fn(|i| (self.to[i] - c[i]) * n);
+            for v in x {
+                c.iter_mut().zip(step).for_each(|(c, s)| *c += s);
+                for k in 0..2 {
+                    let y = c[0] * v[k] + z1[k];
+                    z1[k] = c[1] * v[k] - c[3] * y + z2[k];
+                    z2[k] = c[2] * v[k] - c[4] * y;
+                    v[k] = y;
+                }
+            }
+            self.now = self.to;
+        }
+        self.z = [z1, z2];
+    }
+}
+
+/// Seven bands, each any shape anywhere, true to the analog curve up to 20 kHz, on the stereo sound or one part of it.
+#[derive(Debug)]
+pub struct ParamEq {
+    rate: f32,
+    p: [f32; 30],
+    stages: [[Stage; STAGES]; PARAM_EQ_BANDS],
+    /// Filters running in each band; one more block after they turn flat.
+    runs: [usize; PARAM_EQ_BANDS],
+    stale: [bool; PARAM_EQ_BANDS],
+    out: Glide,
+}
+
+impl ParamEq {
+    pub fn new(rate: f32) -> Self {
+        Self {
+            rate,
+            p: PARAM_EQ_PARAMS.map(|d| d.default),
+            stages: [[Stage::IDLE; STAGES]; PARAM_EQ_BANDS],
+            runs: [0; PARAM_EQ_BANDS],
+            stale: [true; PARAM_EQ_BANDS],
+            out: Glide::default(),
+        }
+    }
+
+    /// Band `b`'s filters for its knobs now.
+    fn tune(&mut self, b: usize) {
+        let (to, n) = band(&self.p[b * PARAM_EQ_BAND..][..PARAM_EQ_BAND], self.rate);
+        for (s, to) in self.stages[b].iter_mut().zip(to) {
+            s.to = to;
+        }
+        self.runs[b] = self.runs[b].max(n);
+    }
+}
+
+impl Effect for ParamEq {
+    fn set(&mut self, i: usize, v: f32) {
+        let before = self.p.get(i).copied();
+        if store(&mut self.p, &PARAM_EQ_PARAMS, i, v) && i < OUTPUT && before != Some(self.p[i]) {
+            self.stale[i / PARAM_EQ_BAND] = true;
+        }
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        for k in 0..PARAM_EQ_BANDS {
+            if std::mem::take(&mut self.stale[k]) {
+                self.tune(k);
+            }
+        }
+        let n = b.left.len();
+        let mut wide = [[0.0f64; 2]; MOST];
+        let wide = &mut wide[..n];
+        let hears = self.p[HEARS].round() as u32;
+        let split = hears >= 3;
+        for (w, (l, r)) in wide.iter_mut().zip(b.left.iter().zip(b.right.iter())) {
+            let (l, r) = (f64::from(*l), f64::from(*r));
+            *w = if split { [0.5 * (l + r), 0.5 * (l - r)] } else { [l, r] };
+        }
+        for (stages, runs) in self.stages.iter_mut().zip(&mut self.runs) {
+            for s in &mut stages[..*runs] {
+                s.run(wide);
+            }
+            while *runs > 0 && stages[*runs - 1].now == FLAT {
+                *runs -= 1;
+                stages[*runs] = Stage::IDLE;
+            }
+        }
+        let gain = self.out.to(db_to_gain(self.p[OUTPUT]), n);
+        for (i, w) in wide.iter().enumerate() {
+            let (a, c) = (w[0] as f32, w[1] as f32);
+            let (l, r) = (&mut b.left[i], &mut b.right[i]);
+            let (m, s) = (0.5 * (*l + *r), 0.5 * (*l - *r));
+            let (x, y) = match hears {
+                1 => (a, *r),
+                2 => (*l, c),
+                3 => (a + s, a - s),
+                4 => (m + c, m - c),
+                _ => (a, c),
+            };
+            let g = gain.at(i);
+            (*l, *r) = (x * g, y * g);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stages.iter_mut().flatten().for_each(|s| s.z = [[0.0; 2]; 2]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fx::EffectKind;
+    use crate::fx::testkit::*;
+
+    #[test]
+    fn the_drawn_curve_matches_the_knobs() {
+        let mut p = EQ_PARAMS.map(|d| d.default);
+        p[0] = 10.0;
+        p[3] = 1000.0;
+        p[4] = 9.0;
+        let freqs = [1000.0, 50.0, 15_000.0];
+        let mut out = [0.0; 3];
+        eq_curve(&p, &freqs, &mut out);
+        assert!((out[0] - 9.0).abs() < 0.3, "the bell's top is its gain: {}", out[0]);
+        assert!(out[1].abs() < 0.5 && out[2].abs() < 0.5, "flat away from it: {out:?}");
+    }
+
+    #[test]
+    fn the_eq_at_zero_gain_passes_the_band_unchanged() {
+        let mut e = Eq::new(RATE);
+        let (mut l, mut r) = (sine(1000.0, 0.5, 48_000), sine(1000.0, 0.5, 48_000));
+        run(&mut e, &mut l, &mut r, None);
+        assert!((peak(&l[24_000..]) - 0.5).abs() < 0.01);
+    }
+
+    /// The level in dB a sine at `hz` comes out of `fx` at, against how it went in.
+    fn gain_at(fx: &mut dyn Effect, hz: f32) -> f32 {
+        fx.reset();
+        let (l, _) = through(fx, &sine(hz, 0.25, 24_000));
+        20.0 * (level_at(&l[12_000..], hz) / 0.25).log10()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn every_parametric_shape_sounds_as_it_is_drawn() {
+        for (shape, name) in BAND_SHAPES.iter().enumerate().skip(1) {
+            for f in [60.0, 1000.0, 12_000.0] {
+                let mut p = PARAM_EQ_PARAMS.map(|d| d.default);
+                p[..4].copy_from_slice(&[shape as f32, f, 9.0, 1.0]);
+                let mut eq = ParamEq::new(RATE);
+                p.iter().enumerate().for_each(|(i, v)| eq.set(i, *v));
+                let freqs = [f / 2.0, f, (f * 1.5).min(20_000.0)];
+                let mut drawn = [0.0; 3];
+                param_eq_curve(&p, None, &freqs, &mut drawn);
+                for (hz, want) in freqs.into_iter().zip(drawn).filter(|x| x.1 > -40.0) {
+                    let got = gain_at(&mut eq, hz);
+                    assert!((got - want).abs() < 0.3, "{name} {f}: at {hz} {got} drawn {want}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bell_near_the_top_keeps_the_analog_shape() {
+        let mut p = PARAM_EQ_PARAMS.map(|d| d.default);
+        p[..4].copy_from_slice(&[1.0, 16_000.0, 12.0, 1.0]);
+        let analog = |f: f64| {
+            // (s2 + s A/Q + 1) / (s2 + s/(A Q) + 1), A the square root of the gain.
+            let (x, a) = (f / 16_000.0, 10f64.powf(12.0 / 40.0));
+            let d = (1.0 - x * x).powi(2);
+            (10.0 * ((d + (x * a).powi(2)) / (d + (x / a).powi(2))).log10()) as f32
+        };
+        let freqs = [4000.0, 8000.0, 16_000.0, 20_000.0];
+        let mut got = [0.0; 4];
+        param_eq_curve(&p, None, &freqs, &mut got);
+        for (f, g) in freqs.into_iter().zip(got) {
+            assert!((g - analog(f64::from(f))).abs() < 1.0, "{f}: {g} against {}", analog(f64::from(f)));
+        }
+    }
+
+    #[test]
+    fn the_steepest_cuts_and_the_side_filter_leave_the_rest_alone() {
+        // 48 dB an octave: an octave under is almost gone, two over untouched.
+        let mut cut = made(EffectKind::ParamEq, &[(0, 6.0), (1, 200.0)]);
+        assert!(gain_at(cut.as_mut(), 100.0) < -45.0 && gain_at(cut.as_mut(), 800.0).abs() < 0.05);
+        // A bell on the sides leaves a mono sound as it was.
+        let mut side = made(EffectKind::ParamEq, &[(4, 1.0), (5, 1000.0), (6, 12.0), (HEARS, 4.0)]);
+        assert!(gain_at(side.as_mut(), 1000.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_swept_band_makes_no_clicks_and_a_flat_one_costs_nothing() {
+        let mut eq = ParamEq::new(RATE);
+        eq.set(4, 1.0);
+        eq.set(6, 18.0);
+        let mut x = sine(200.0, 0.1, 19_200);
+        let mut last = 0.0;
+        let mut jump = 0.0f32;
+        for (k, c) in x.chunks_mut(MOST).enumerate() {
+            eq.set(5, 100.0 + 40.0 * k as f32);
+            let mut r = c.to_vec();
+            run(&mut eq, c, &mut r, None);
+            for v in c.iter() {
+                jump = jump.max((v - last).abs());
+                last = *v;
+            }
+        }
+        assert!(jump < 0.1 * 8.0 * std::f32::consts::TAU * 200.0 / RATE * 1.5, "{jump}");
+        eq.set(6, 0.0);
+        let _ = through(&mut eq, &sine(200.0, 0.1, 4 * MOST));
+        assert_eq!(eq.runs, [0; PARAM_EQ_BANDS]);
+    }
+}

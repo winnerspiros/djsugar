@@ -237,3 +237,19 @@ fn notes_reach_the_plugin() {
     assert_eq!(out, Outcome::Wet);
     assert_eq!(ol[1], -1.0);
 }
+
+#[test]
+fn a_sidechain_reaches_the_plugin_only_in_the_blocks_that_bring_one() {
+    let (mut conn, helper) = start();
+    assert!(helper.info().sidechain);
+    let input = vec![0.25; FRAMES];
+    let (left, right) = (vec![0.2; FRAMES], vec![0.4; FRAMES]);
+    for keyed in [true, false, true] {
+        let (mut l, mut r) = (vec![0.0; FRAMES], vec![0.0; FRAMES]);
+        let side = keyed.then_some([&left[..], &right[..]]);
+        conn.send_keyed([&input, &input], side, Transport::default(), &[]).unwrap();
+        assert_eq!(conn.collect([&mut l, &mut r], DEADLINE), Outcome::Wet);
+        let want = if keyed { 0.25 + 0.3 } else { 0.25 };
+        assert!(l.iter().chain(&r).all(|v| (v - want).abs() < 1e-6), "{} for {want}", l[9]);
+    }
+}
