@@ -1,11 +1,22 @@
-//! Create's MIDI: what keyboards play into the pattern or the song, and MIDI files in and out.
+//! Create's MIDI: what keyboards play into the pattern or the song, what the gear's controls and surfaces do, and
+//! MIDI files in and out.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Mutex};
 
-use super::{Create, PIANO, say};
+use djsugar_controllers::surface::{Profile, hello};
+use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_SEND, Slot};
+
+use super::{Cr, Create, PIANO, say};
+use crate::create::gear::{self, Goal, Map, Moved};
+use crate::create::links::{Did, Links, OPEN, Pickup, Tie};
 use crate::create::live::{Heard, Live};
 use crate::create::render::What;
-use crate::create::{Clip, Kind, Note, keys, midi};
+use crate::create::surface::{Act, Shown, Surfaces};
+use crate::create::sync::Sync;
+use crate::create::{CHANNEL_KNOB, Clip, Kind, Note, keys, midi};
 use crate::state::State;
 
 /// How a take goes into the pattern.
@@ -23,12 +34,123 @@ impl Default for Recording {
     }
 }
 
+/// A message from a control surface: its port, what it is, and the bytes.
+type Surfaced = (String, Profile, [u8; 3]);
+/// The keys a grid's pads play on their own: by port, each note's MIDI channel and key.
+type PadKeys = Arc<Mutex<Vec<(String, [Option<(u8, u8)>; 128])>>>;
+
 /// Create's MIDI state.
 #[derive(Debug, Default)]
 pub struct Desk {
     pub recording: Recording,
     /// The notes this take has put down, by pattern and channel, so replacing leaves them alone.
     fresh: Vec<(usize, usize, Note)>,
+    /// The controls tied by MIDI learn, read from the store the first time.
+    links: Option<Links>,
+    /// Learning ties what is touched to whichever channel or strip is open, not to that one.
+    pub follow: bool,
+    /// Velocity curve of [`keys::CURVES`], and whether pads play the rack.
+    pub curve: u8,
+    pub pads_open: bool,
+    /// The maps of known gear, the player's own first.
+    maps: Option<Arc<Vec<Map>>>,
+    pickup: Pickup,
+    /// What each tied control was last shown as, so only changes go back to the gear.
+    echoed: HashMap<String, f32>,
+    surfaces: Surfaces,
+    surfaced: Option<Receiver<Surfaced>>,
+    pads: PadKeys,
+    /// The ports greeted, to greet one plugged in anew.
+    met: Vec<String>,
+    pub sync: Option<Sync>,
+    pub(super) panel: super::midi_panel::Panel,
+}
+
+/// Buttons MIDI learn and the maps of known gear can press, by name.
+const ACTIONS: [(&str, Cr); 27] = [
+    ("play", Cr::Play),
+    ("record", Cr::Record),
+    ("click", Cr::Click),
+    ("count in", Cr::CountIn),
+    ("loop", Cr::Loop),
+    ("song or pattern", Cr::Mode),
+    ("undo", Cr::Undo),
+    ("redo", Cr::Redo),
+    ("save", Cr::Save),
+    ("marker", Cr::Mark),
+    ("launch", Cr::Launch),
+    ("beat", Cr::Beat),
+    ("pattern back", Cr::Pattern(-1)),
+    ("pattern next", Cr::Pattern(1)),
+    ("new pattern", Cr::NewPattern),
+    ("clone pattern", Cr::ClonePattern),
+    ("tempo down", Cr::Tempo(-1)),
+    ("tempo up", Cr::Tempo(1)),
+    ("solo", Cr::Solo),
+    ("catch", Cr::Capture),
+    ("melody", Cr::Melody),
+    ("progression", Cr::Progression),
+    ("show rack", Cr::Section(super::RACK)),
+    ("show piano", Cr::Section(super::PIANO)),
+    ("show song", Cr::Section(super::SONG)),
+    ("show mixer", Cr::Section(super::MIXER)),
+    ("show sound", Cr::Section(super::SOUND)),
+];
+
+/// The name a button is learned by; none for one that is not.
+pub fn action_name(t: Cr) -> Option<String> {
+    let one = |what: &str, n: usize| Some(format!("{what} {}", n + 1));
+    match t {
+        Cr::Mute(c) => one("mute", c),
+        Cr::Channel(c) => one("open", c),
+        Cr::StripMute(i) => one("strip mute", i),
+        Cr::StripSolo(i) => one("strip solo", i),
+        Cr::Step(c, k) => Some(format!("step {} {}", c + 1, k + 1)),
+        _ => ACTIONS.iter().find(|a| a.1 == t).map(|a| a.0.to_owned()),
+    }
+}
+
+/// The button a name presses.
+fn action(name: &str) -> Option<Cr> {
+    if let Some(a) = ACTIONS.iter().find(|a| a.0 == name) {
+        return Some(a.1);
+    }
+    let (what, n) = name.rsplit_once(' ')?;
+    let n = n.parse::<usize>().ok()?.checked_sub(1)?;
+    Some(match what {
+        "mute" => Cr::Mute(n),
+        "open" => Cr::Channel(n),
+        "strip mute" => Cr::StripMute(n),
+        "strip solo" => Cr::StripSolo(n),
+        _ => {
+            let c = what.strip_prefix("step ")?.parse::<usize>().ok()?.checked_sub(1)?;
+            Cr::Step(c, u16::try_from(n).ok()?)
+        }
+    })
+}
+
+/// Where MIDI learn's ties are kept.
+fn learn_file() -> Option<std::path::PathBuf> {
+    crate::store::dir().map(|d| d.join("create-learn.txt"))
+}
+
+/// The maps of known gear, with the player's own files from `create-maps` in the store before them.
+fn read_maps() -> Vec<Map> {
+    let own = crate::store::dir().map(|d| d.join("create-maps"));
+    let mut files: Vec<_> =
+        own.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    files.sort();
+    let mut maps = Vec::new();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let (got, bad) = gear::read(&text);
+        if !bad.is_empty() {
+            crate::log::note(&format!("{}: lines {bad:?} say nothing a map knows", f.display()));
+        }
+        maps.extend(got);
+    }
+    maps.extend_from_slice(gear::built_in());
+    maps
 }
 
 impl Create {
@@ -112,11 +234,412 @@ impl Create {
         (at - from * STEP + offset * STEP) % ticks
     }
 
-    /// Sets how keyboards play before a build is aimed at.
+    /// Has keyboards play the open channel and pads the rack, as the panel sets them.
     pub(super) fn aim_keys(&self) {
         if let Some(live) = &self.live {
-            live.rules().to_rack.store(true, Ordering::Relaxed);
+            live.rules().to_rack.store(!self.midi.pads_open, Ordering::Relaxed);
+            live.rules().curve.store(self.midi.curve, Ordering::Relaxed);
             live.aim(self.channel);
+        }
+    }
+
+    /// The ties, read from the store the first time.
+    pub(super) fn links(&mut self) -> &mut Links {
+        self.midi.links.get_or_insert_with(|| {
+            let text = learn_file().filter(|_| !cfg!(test)).and_then(|f| std::fs::read_to_string(f).ok());
+            Links::load(&text.unwrap_or_default())
+        })
+    }
+
+    /// Keeps the ties, and has the notes among them play nothing.
+    pub(super) fn keep_links(&mut self) {
+        let text = self.links().save();
+        if let Some(f) = learn_file().filter(|_| !cfg!(test)) {
+            let _ = std::fs::write(f, text);
+        }
+        self.quiet_ties();
+    }
+
+    fn quiet_ties(&mut self) {
+        let ties = self.links().quiet();
+        if let Some(live) = &self.live {
+            live.rules().quiet(ties);
+        }
+    }
+
+    pub(super) fn maps(&mut self) -> Arc<Vec<Map>> {
+        self.midi.maps.get_or_insert_with(|| Arc::new(read_maps())).clone()
+    }
+
+    /// What learning ties a touch on `t` to.
+    fn tie_of(&self, t: Cr) -> Option<Tie> {
+        let Some(id) = self.learnable(t) else { return action_name(t).map(Tie::Do) };
+        let ours = match id.slot {
+            Slot::Source => usize::from(id.strip) == self.channel,
+            _ => usize::from(id.strip) == self.open_strip(),
+        };
+        Some(Tie::Knob(if self.midi.follow && ours { ParamId { strip: OPEN, ..id } } else { id }))
+    }
+
+    /// The mixer strip that is open: the one the open channel plays into.
+    fn open_strip(&self) -> usize {
+        self.project.channels.get(self.channel).map_or(0, |c| c.strip)
+    }
+
+    /// While learning, a touch on `t` waits for a control to tie it to; whether it was one that can be.
+    pub(super) fn learn_touch(&mut self, t: Cr) -> bool {
+        if !self.learning || matches!(t, Cr::Learn | Cr::Files | Cr::More | Cr::Shield | Cr::Midi(_) | Cr::Sheet(_)) {
+            return false;
+        }
+        let Some(tie) = self.tie_of(t) else { return false };
+        self.links().arm(&tie);
+        true
+    }
+
+    /// Whether a touched control waits for one of the gear's.
+    pub(super) fn armed(&self) -> bool {
+        self.midi.links.as_ref().is_some_and(Links::armed)
+    }
+
+    /// Where a tied knob is now.
+    fn tied(&self, t: &Tie) -> Option<f32> {
+        match t {
+            Tie::Knob(id) => self.project.learned(Tie::at(*id, self.channel, self.open_strip())),
+            Tie::Do(_) => None,
+        }
+    }
+
+    /// Does what the controls of keyboards and knob boxes were moved to do: tied ones first, then those the map of
+    /// a known unit gives something to do.
+    pub(super) fn take_moves(&mut self, s: &mut State) {
+        let Some(moved) = self.live.as_ref().map(Live::moved) else { return };
+        for (port, m) in moved {
+            self.midi.panel.hear(&port, m);
+            self.links();
+            let Some(mut links) = self.midi.links.take() else { return };
+            let did = links.message(&m, |t| self.tied(t));
+            self.midi.links = Some(links);
+            match did {
+                Did::Learned => {
+                    self.learning = false;
+                    self.keep_links();
+                    say(s, "Tied: move it to try".into());
+                }
+                Did::Set(set) if !set.is_empty() => {
+                    for (t, v) in set {
+                        match t {
+                            Tie::Knob(id) => {
+                                self.dirty = true;
+                                self.project.set_learned(Tie::at(id, self.channel, self.open_strip()), v);
+                            }
+                            Tie::Do(name) if v >= 0.5 => self.do_action(s, &name),
+                            Tie::Do(_) => {}
+                        }
+                    }
+                }
+                Did::Set(_) => self.mapped(s, &port, m),
+            }
+        }
+    }
+
+    /// Does what the map of `port`'s unit says about a message.
+    fn mapped(&mut self, s: &mut State, port: &str, m: [u8; 3]) {
+        let maps = self.maps();
+        let Some((goal, moved)) = gear::find(maps.iter(), port).and_then(|x| x.message(m)) else { return };
+        let down = matches!(moved, Moved::To(v) if v >= 0.5);
+        let here = |n: &u8| self.midi.surfaces.first() + usize::from(*n);
+        let source = |c: usize, i: u8| ParamId::new(c as u16, Slot::Source, i);
+        let strip = |i: usize, n: u8| ParamId::new(i as u16, Slot::Strip, n);
+        let id = match goal {
+            Goal::Knob(n) => source(self.channel, CHANNEL_KNOB.saturating_add(*n)),
+            Goal::Volume(n) => source(here(n), 0),
+            Goal::Pan(n) => source(here(n), 1),
+            Goal::Level => source(self.channel, 0),
+            Goal::Balance => source(self.channel, 1),
+            Goal::Master => strip(0, STRIP_GAIN),
+            Goal::Send(n) => strip(self.project.channels.get(here(n)).map_or(0, |c| c.strip), STRIP_SEND),
+            Goal::Mute(n) | Goal::Solo(n) | Goal::Select(n) => {
+                let act = match goal {
+                    Goal::Mute(_) => Act::Mute(here(n)),
+                    Goal::Solo(_) => Act::Solo(here(n)),
+                    _ => Act::Select(here(n)),
+                };
+                if down {
+                    self.act(s, port, act);
+                }
+                return;
+            }
+            Goal::Do(name) => {
+                if down {
+                    self.do_action(s, name);
+                }
+                return;
+            }
+        };
+        let Some(now) = self.project.learned(id) else { return };
+        let to = match moved {
+            Moved::By(clicks) => (now + clicks / 127.0).clamp(0.0, 1.0),
+            Moved::To(v) => {
+                let jump = self.links().jump;
+                if !jump && !self.midi.pickup.takes(&id.pack().to_string(), v, now) {
+                    return;
+                }
+                v
+            }
+        };
+        self.dirty = true;
+        self.project.set_learned(id, to);
+    }
+
+    /// Presses the button called `name`, or does what only the gear asks for.
+    fn do_action(&mut self, s: &mut State, name: &str) {
+        let bar = self.project.bar_steps().max(1);
+        match name {
+            "stop" => {
+                // Stopped already, back to the start.
+                if self.live.as_ref().is_some_and(Live::playing) { self.play(s) } else { self.cursor = 0 }
+            }
+            "song back" => self.cursor = self.project.bar_start(self.cursor.saturating_sub(1)),
+            "song on" => self.cursor = self.project.bar_start(self.cursor) + bar,
+            "bank left" => self.midi.surfaces.shift(-(crate::create::surface::STRIPS as isize)),
+            "bank right" => self.midi.surfaces.shift(crate::create::surface::STRIPS as isize),
+            _ => {
+                let Some(t) = action(name) else { return };
+                let there = match t {
+                    Cr::Mute(c) | Cr::Channel(c) => c < self.project.channels.len(),
+                    Cr::Step(c, k) => {
+                        let steps = self.project.patterns[self.pattern].steps.get(c);
+                        steps.is_some_and(|r| usize::from(k) < r.len())
+                    }
+                    Cr::StripMute(i) | Cr::StripSolo(i) => i < self.project.strips.len(),
+                    _ => true,
+                };
+                if !there {
+                    return;
+                }
+                // A press and its release on the spot, as a tap would be.
+                let learning = std::mem::take(&mut self.learning);
+                self.press_now(s, t);
+                self.release(s, t, self.tap);
+                self.learning = learning;
+            }
+        }
+    }
+
+    /// Lights and moves the gear's own controls to what they drive, when that changed.
+    pub(super) fn echo(&mut self, s: &State) {
+        let Some(desk) = &s.desk else { return };
+        let outs: Vec<String> = desk.outputs().into_iter().filter(|o| o.1.is_none()).map(|o| o.0).collect();
+        if outs.is_empty() {
+            return;
+        }
+        let ties: Vec<(String, f32)> = self
+            .links()
+            .all()
+            .iter()
+            .map(|b| b.param.clone())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|k| Some((k.clone(), self.tied(&Tie::parse(&k)?)?)))
+            .collect();
+        for (key, v) in ties {
+            if self.midi.echoed.insert(key.clone(), v) == Some(v) {
+                continue;
+            }
+            for m in self.links().echo(&key, v) {
+                outs.iter().for_each(|o| desk.send(o, &m));
+            }
+        }
+        // A known unit's button lights: mutes, solos, the open channel, playing.
+        let maps = self.maps();
+        let playing = self.live.as_ref().is_some_and(Live::playing);
+        for port in &outs {
+            let Some(map) = gear::find(maps.iter(), port) else { continue };
+            let mut show = vec![(Goal::Do("play".into()), playing), (Goal::Do("record".into()), self.recording)];
+            for n in 0..crate::create::surface::STRIPS as u8 {
+                let at = self.midi.surfaces.first() + usize::from(n);
+                let c = self.project.channels.get(at);
+                show.push((Goal::Mute(n), c.is_some_and(|c| c.mute)));
+                show.push((Goal::Solo(n), c.is_some_and(|c| c.solo)));
+                show.push((Goal::Select(n), c.is_some() && at == self.channel));
+            }
+            for (goal, on) in show {
+                let v = f32::from(u8::from(on));
+                if self.midi.echoed.insert(format!("{port}{goal:?}"), v) != Some(v)
+                    && let Some(m) = map.echo(&goal, v)
+                {
+                    desk.send(port, &m);
+                }
+            }
+        }
+    }
+
+    /// Listens to the keyboards and surfaces plugged in, for the studio just made.
+    pub(super) fn listen(&mut self, s: &State) {
+        let maps = self.maps();
+        self.quiet_ties();
+        let (Some(live), Some(d)) = (&self.live, &s.desk) else { return };
+        let keys = live.sink(maps);
+        d.set_note_sink(Some(keys.clone()));
+        let (tx, rx) = sync_channel::<Surfaced>(256);
+        let pads = self.midi.pads.clone();
+        let waiting = live.waker();
+        d.set_surface_sink(Some(Arc::new(move |port: &str, profile, m| {
+            // Pads that play keys play them at once, on this thread.
+            if matches!(m[0] & 0xf0, 0x80 | 0x90 | 0xa0)
+                && let Some((ch, key)) = pads
+                    .lock()
+                    .ok()
+                    .and_then(|p| p.iter().find(|x| x.0 == port).and_then(|x| x.1[usize::from(m[1] & 0x7f)]))
+            {
+                keys(port, [m[0] & 0xf0 | ch, key, m[2]]);
+            }
+            let _ = tx.try_send((port.to_string(), profile, m));
+            waiting.store(true, Ordering::Relaxed);
+        })));
+        self.midi.surfaced = Some(rx);
+    }
+
+    /// Greets gear just plugged in: a grid is put in the mode its pads are read in, and shown everything anew.
+    fn greet(&mut self, s: &State) {
+        let Some(desk) = &s.desk else { return };
+        let ports: Vec<String> = desk.outputs().into_iter().map(|o| o.0).collect();
+        if ports == self.midi.met {
+            return;
+        }
+        let maps = self.maps();
+        for p in ports.iter().filter(|p| !self.midi.met.contains(p)) {
+            let m = hello(p);
+            if !m.is_empty() {
+                desk.send(p, &m);
+            }
+            if let Some(map) = gear::find(maps.iter(), p) {
+                map.hello.iter().for_each(|m| desk.send(p, m));
+            }
+        }
+        self.midi.surfaces.forget(|p| !ports.iter().any(|x| x == p));
+        self.midi.echoed.clear();
+        self.midi.met = ports;
+    }
+
+    /// Does what control surfaces ask, then shows them the mixer, transport, clips and steps as they are now.
+    pub(super) fn surface(&mut self, s: &mut State) {
+        let got: Vec<Surfaced> = self.midi.surfaced.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for (port, profile, m) in got {
+            self.midi.panel.hear(&port, m);
+            for act in self.midi.surfaces.read(&port, profile, m) {
+                self.act(s, &port, act);
+            }
+        }
+        self.greet(s);
+        let Some(desk) = &s.desk else { return };
+        let outs = desk.outputs();
+        if !outs.iter().any(|o| o.1.is_some_and(|p| p != Profile::Keys)) {
+            return;
+        }
+        let playing = self.live.as_ref().is_some_and(Live::playing);
+        let len = self.project.patterns[self.pattern].len.max(1) as f32;
+        let at = self.playhead().unwrap_or(self.cursor as f32);
+        let step = self.playhead().filter(|_| !self.song).map(|at| (at % len) as usize);
+        let bar = self.project.bar_steps().max(1) as f32;
+        let now = Shown {
+            project: &self.project,
+            pattern: self.pattern,
+            channel: self.channel,
+            playing,
+            recording: self.recording,
+            looping: self.project.looped.is_some(),
+            click: self.click,
+            step,
+            at: ((at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1, (at % 4.0) as u32 + 1),
+            peaks: &[],
+        };
+        let mut played = Vec::new();
+        for (port, profile) in outs {
+            let Some(profile) = profile.filter(|p| *p != Profile::Keys) else { continue };
+            for m in self.midi.surfaces.show(&port, profile, &now) {
+                desk.send(&port, &m);
+            }
+            if let Profile::Grid(layout) = profile {
+                let keys = std::array::from_fn(|n| self.midi.surfaces.plays(&port, layout, &self.project, n as u8));
+                played.push((port, keys));
+            }
+        }
+        if let Ok(mut pads) = self.midi.pads.lock()
+            && *pads != played
+        {
+            *pads = played;
+        }
+    }
+
+    /// Turns channel `c`'s own knob `i` from where it is.
+    fn turn_channel(&mut self, c: usize, i: u8, to: impl Fn(f32) -> f32) {
+        let id = ParamId::new(c as u16, Slot::Source, i);
+        if let Some(v) = self.project.learned(id) {
+            self.project.set_learned(id, to(v).clamp(0.0, 1.0));
+            self.dirty = true;
+        }
+    }
+
+    fn act(&mut self, s: &mut State, port: &str, act: Act) {
+        let playing = self.live.as_ref().is_some_and(Live::playing);
+        let channels = self.project.channels.len();
+        let there = |c: usize| c < channels;
+        match act {
+            Act::Volume(c, v) => self.turn_channel(c, 0, |_| v),
+            Act::Pan(c, by) => self.turn_channel(c, 1, |v| v + by),
+            Act::Centre(c) => self.turn_channel(c, 1, |_| 0.5),
+            Act::Master(v) => {
+                self.project.set_learned(ParamId::new(0, Slot::Strip, STRIP_GAIN), v);
+                self.dirty = true;
+            }
+            Act::Mute(c) if there(c) => {
+                self.edit();
+                self.project.channels[c].mute ^= true;
+            }
+            Act::Solo(c) if there(c) => {
+                self.edit();
+                self.project.channels[c].solo ^= true;
+            }
+            Act::Select(c) if there(c) => {
+                self.channel = c;
+                self.note = None;
+                self.sel.clear();
+            }
+            Act::Mute(_) | Act::Solo(_) | Act::Select(_) => {}
+            Act::Play if !playing => self.play(s),
+            Act::Stop if playing => self.play(s),
+            Act::Stop => self.cursor = 0,
+            Act::Play => {}
+            Act::Record => self.recording ^= true,
+            Act::Jog(by) => self.cursor = self.cursor.saturating_add_signed(i32::from(by)),
+            Act::Launch(track, n) => {
+                let Some(i) = self.project.clips.iter().enumerate().filter(|c| c.1.track == track).nth(n).map(|c| c.0)
+                else {
+                    return;
+                };
+                self.launch = true;
+                let on = !self.project.clips[i].launched;
+                for c in self.project.clips.iter_mut().filter(|c| c.track == track) {
+                    c.launched = false;
+                }
+                self.project.clips[i].launched = on;
+            }
+            Act::Step(c, k) => {
+                let c = c.unwrap_or(self.channel);
+                let steps = &self.project.patterns[self.pattern].steps;
+                if steps.get(c).is_some_and(|r| k < r.len()) {
+                    self.edit();
+                    let step = &mut self.project.patterns[self.pattern].steps[c][k];
+                    *step = if *step == 0 { 100 } else { 0 };
+                }
+            }
+            Act::Do(name) => self.do_action(s, name),
+            Act::Reply(bytes) => {
+                if let Some(d) = &s.desk {
+                    d.send(port, &bytes);
+                }
+            }
         }
     }
 
@@ -132,6 +655,20 @@ impl Create {
         match put {
             Ok(()) => say(s, format!("Wrote {}", path.display())),
             Err(e) => say(s, format!("Could not write the MIDI file: {e}")),
+        }
+    }
+
+    /// Puts a MIDI file's notes on the open channel, in the open pattern from its start.
+    pub(super) fn midi_onto(&mut self, s: &mut State, path: &std::path::Path) {
+        self.edit();
+        let Ok(b) = std::fs::read(path) else { return say(s, format!("{} does not open", path.display())) };
+        match midi::into_channel(&mut self.project, self.pattern, self.channel, 0, &b) {
+            Some(n) => {
+                self.section = PIANO;
+                self.centre_notes();
+                say(s, format!("{n} notes on {}", self.project.channels[self.channel].name));
+            }
+            None => say(s, format!("{} is not a MIDI file", path.display())),
         }
     }
 
@@ -161,6 +698,35 @@ impl Create {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn learning_ties_a_knob_or_a_button_and_the_gear_then_works_it() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.create.learning = true;
+        s.with_create(|c, s| {
+            let before = c.project.clone();
+            c.press(s, Cr::Fader(0));
+            assert!(c.armed() && c.project == before, "learning moves nothing");
+            assert_eq!(c.links().message(&[0xb0, 7, 0], |_| None), Did::Learned);
+            let Did::Set(set) = c.links().message(&[0xb0, 7, 127], |_| None) else { panic!() };
+            assert_eq!(set, [(Tie::Knob(ParamId::new(0, Slot::Strip, STRIP_GAIN)), 1.0)]);
+            // Every button that can be learned is found again by its name.
+            let some = [Cr::Mute(3), Cr::Channel(0), Cr::StripMute(1), Cr::StripSolo(2), Cr::Step(1, 15)];
+            for t in some.into_iter().chain(ACTIONS.map(|a| a.1)) {
+                assert_eq!(action_name(t).as_deref().and_then(action), Some(t));
+            }
+            c.learning = false;
+            c.do_action(s, "mute 1");
+            c.do_action(s, "step 2 3");
+            c.do_action(s, "mute 90");
+            c.do_action(s, "song on");
+            assert!(c.project.channels[0].mute && c.project.patterns[0].steps[1][2] > 0);
+            assert_eq!(c.cursor, 16);
+            // Pressed again, a step goes off, as a tap on it would do.
+            c.do_action(s, "step 2 3");
+            assert_eq!(c.project.patterns[0].steps[1][2], 0);
+        });
+    }
 
     #[test]
     fn a_take_replaces_what_it_plays_over_and_the_song_gets_a_clip_for_it() {

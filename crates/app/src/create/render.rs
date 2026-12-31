@@ -437,7 +437,7 @@ pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
 
-pub use djsugar_engine::audio_out::{AudioFormat as Format, OPUS_RATE};
+pub use djsugar_engine::audio_out::OPUS_RATE;
 
 /// Interleaved stereo `frames` at `rate` written to `path` as Opus at `kbits`.
 pub fn write_opus(path: &Path, rate: u32, kbits: u32, frames: &[f32]) -> Result<(), String> {
@@ -459,47 +459,6 @@ pub fn free(dir: &Path, name: &str, ext: &str) -> PathBuf {
         n += 1;
     }
     path
-}
-
-/// What is played written in `dir` as `format`, named `name`; its file.
-pub fn export(p: &Project, what: What, dir: &Path, name: &str, format: Format) -> Result<PathBuf, String> {
-    let rate = format.rate(RATE);
-    let frames = render(p, what, rate);
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = free(dir, name, format.extension());
-    djsugar_engine::audio_out::write_file(&path, format, rate, &frames)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path)
-}
-
-/// Each track's stem of the song (`stems`), or else each pattern alone, written in `dir` as `format`,
-/// silent ones left out; the files.
-pub fn export_parts(p: &Project, stems: bool, dir: &Path, format: Format) -> Result<Vec<PathBuf>, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let rate = format.rate(RATE);
-    let mut parts: Vec<(String, Vec<f32>)> = Vec::new();
-    if stems {
-        let clips = clips(p, What::Song);
-        let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
-        let b = to_studio(p, &clips, &mut Decoded::default());
-        let setup = studio::Setup::new(rate as f32);
-        for t in &b.project.tracks {
-            let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Stem(t.id), (0, ticks(end)), TAIL);
-            parts.push((t.name.clone(), out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()));
-        }
-    } else {
-        for (i, pat) in p.patterns.iter().enumerate() {
-            parts.push((pat.name.clone(), render(p, What::Pattern(i), rate)));
-        }
-    }
-    let mut files = Vec::new();
-    for (name, frames) in parts.into_iter().filter(|(_, f)| f.iter().any(|x| x.abs() > 1e-4)) {
-        let path = free(dir, &format!("{} - {name}", p.name), format.extension());
-        djsugar_engine::audio_out::write_file(&path, format, rate, &frames)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        files.push(path);
-    }
-    Ok(files)
 }
 
 #[cfg(test)]
@@ -632,24 +591,6 @@ mod tests {
     }
 
     #[test]
-    fn stems_and_patterns_export_each_in_the_format_picked() {
-        let dir = std::env::temp_dir().join(format!("create-parts-{}", std::process::id()));
-        let mut p = Project::default();
-        p.add_pattern();
-        p.patterns[1].steps[1][0] = 100;
-        let stems = export_parts(&p, true, &dir, Format::Opus(128)).unwrap();
-        let pats = export_parts(&p, false, &dir.join("flac"), Format::Flac(16)).unwrap();
-        assert_eq!((stems.len(), pats.len()), (3, 2), "the kick, snare and hat sound; the bass is silent");
-        for f in &stems {
-            assert_eq!((f.extension().unwrap(), &std::fs::read(f).unwrap()[..4]), ("opus".as_ref(), &b"OggS"[..]));
-        }
-        for f in &pats {
-            assert_eq!((f.extension().unwrap(), &std::fs::read(f).unwrap()[..4]), ("flac".as_ref(), &b"fLaC"[..]));
-        }
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn the_engine_follows_the_tempo_and_metre_lanes() {
         let mut p = Project { tempo: vec![(16, 140.0)], metre: vec![(16, (3, 4))], ..Project::default() };
         let m = tempo_map(&p, 0);
@@ -694,27 +635,6 @@ mod tests {
         let sp = to_studio(&p, &p.clips, &mut d).project;
         let audio = sp.tracks.iter().find(|t| t.name == "Audio").unwrap();
         assert!(matches!(audio.clips[0].body, studio::ClipBody::Audio { offset: 0, .. }), "made as it plays");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn export_writes_wav_flac_opus_and_mp3() {
-        let dir = std::env::temp_dir().join(format!("create-export-{}", std::process::id()));
-        let all = [
-            (Format::Wav(24), &b"RIFF"[..]),
-            (Format::Flac(24), b"fLaC"),
-            (Format::Opus(256), b"OggS"),
-            (Format::Opus(128), b"OggS"),
-            (Format::Mp3(320), b"\xff"),
-        ];
-        for (format, magic) in all {
-            let path = export(&Project::default(), What::Song, &dir, "beat", format).unwrap();
-            assert_eq!(path.extension().unwrap(), format.extension());
-            let got = std::fs::read(&path).unwrap();
-            assert_eq!(&got[..magic.len()], magic, "{format:?}");
-            let back = sugar_decode::file(&path).unwrap();
-            assert!(back.frames.iter().any(|f| f[0].abs() > 0.01), "{format:?} reads back with the beat in it");
-        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

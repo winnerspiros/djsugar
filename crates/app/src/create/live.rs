@@ -8,16 +8,25 @@ use std::sync::{Arc, Mutex};
 use djsugar_studio as studio;
 use studio::Command;
 
+use super::gear::Map;
 use super::keys::{Aim, Hands, Loop, Play, Rules, Stroke, Take};
 use super::render::{self, Decoded, TICK, What};
 use super::{Note, Project};
 
-/// The studio's engine as the main mix's voice, telling the MIDI clock where the song is.
-struct Played(studio::Engine, Arc<studio::Telemetry>, Arc<Place>);
+/// The studio's engine as the main mix's voice, telling the MIDI clock where the song is, with the browser's
+/// player beside it.
+struct Played(studio::Engine, Arc<studio::Telemetry>, Arc<Place>, super::listen::Player, f32);
 
 impl djsugar_engine::Voice for Played {
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.0.process_planar(left, right);
+        // Frames to the song's next beat, for a sound to come in on.
+        let beat = self.1.playing().then(|| {
+            let t = self.2.at(self.1.tick());
+            let to = t.beat.ceil() - t.beat;
+            (to * 60.0 / t.tempo.max(1.0) * f64::from(self.4)) as usize
+        });
+        self.3.render(left, right, beat);
     }
 
     fn transport(&self) -> Option<djsugar_engine::Transport> {
@@ -87,6 +96,7 @@ pub struct Live {
     waiting: Arc<AtomicBool>,
     /// The engine's tick when last looked at while playing.
     tick: f64,
+    listen: super::listen::Listen,
     place: Arc<Place>,
     /// The tempo heard from a clock followed, eased, and whether it ran at the last look.
     followed: Option<(f64, bool)>,
@@ -109,6 +119,8 @@ struct Player {
     port: Box<str>,
     hands: Hands,
     sounding: [[Option<Aim>; 128]; 2],
+    /// What its other controls do.
+    map: Option<Map>,
 }
 
 /// Where in the song playing starts and loops, the metronome, and the bars counted in first.
@@ -134,7 +146,8 @@ impl Live {
         let (move_to, moved) = sync_channel(256);
         let (tracks, strips) = (b.tracks, b.strips);
         let place = Arc::new(Place::default());
-        let played = Played(engine, studio.telemetry().clone(), place.clone());
+        let (listen, player) = super::listen::connect(rate);
+        let played = Played(engine, studio.telemetry().clone(), place.clone(), player, rate);
         let live = Live {
             studio,
             built: Some((p.clone(), what, plan)),
@@ -151,6 +164,7 @@ impl Live {
             move_to,
             waiting: Arc::default(),
             tick: 0.0,
+            listen,
             place,
             followed: None,
         };
@@ -243,6 +257,11 @@ impl Live {
         self.studio.send(Command::Panic);
     }
 
+    /// Every note let go of, whatever holds it.
+    pub fn panic(&self) {
+        self.studio.send(Command::Panic);
+    }
+
     pub fn playing(&self) -> bool {
         self.studio.telemetry().playing()
     }
@@ -259,6 +278,11 @@ impl Live {
         &self.rules
     }
 
+    /// The browser's player.
+    pub fn listen(&self) -> &super::listen::Listen {
+        &self.listen
+    }
+
     /// Plays `key` on `channel`'s track at `velocity`, or lets it go at 0: to hear a sound as it is picked.
     pub fn audition(&self, channel: usize, key: u8, velocity: f32) {
         if let Some(t) = self.tracks.get(channel).copied().flatten() {
@@ -268,7 +292,8 @@ impl Live {
 
     /// What MIDI keyboards send, played at once on the channel aimed at and kept for [`Live::heard`]: the pedal
     /// holds, and wheels and pressure move the notes held, each alone on an MPE instrument.
-    pub fn sink(&self) -> djsugar_controllers::NoteSink {
+    /// What `maps` or MIDI learn give another job plays nothing.
+    pub fn sink(&self, maps: Arc<Vec<Map>>) -> djsugar_controllers::NoteSink {
         let (notes, rules, hear) = (self.studio.notes(), self.rules.clone(), self.hear.clone());
         let (moved, waiting) = (self.move_to.clone(), self.waiting.clone());
         let players: Mutex<Vec<Player>> = Mutex::default();
@@ -277,10 +302,18 @@ impl Live {
             waiting.store(true, Ordering::Relaxed);
             let Ok(mut players) = players.lock() else { return };
             let n = players.iter().position(|p| *p.port == *port).unwrap_or_else(|| {
-                players.push(Player { port: port.into(), hands: Hands::default(), sounding: [[None; 128]; 2] });
+                players.push(Player {
+                    port: port.into(),
+                    hands: Hands::default(),
+                    sounding: [[None; 128]; 2],
+                    map: super::gear::find(maps.iter(), port).cloned(),
+                });
                 players.len() - 1
             });
-            let Player { hands, sounding, .. } = &mut players[n];
+            let Player { hands, sounding, map, .. } = &mut players[n];
+            if rules.is_quiet(m) || map.as_ref().is_some_and(|x| x.message(m).is_some()) {
+                return;
+            }
             let sounding = &mut sounding[usize::from(m[0] & 0xf == 9)];
             hands.message(m, |p| match p {
                 Play::On { key, vel } => {
@@ -304,6 +337,11 @@ impl Live {
                 }
             });
         })
+    }
+
+    /// What tells the screen that something came in.
+    pub fn waker(&self) -> Arc<AtomicBool> {
+        self.waiting.clone()
     }
 
     /// Whether keyboards sent something the screen has not taken yet.
@@ -462,7 +500,7 @@ mod tests {
     fn a_keyboard_plays_the_aimed_channel_and_is_heard_for_recording() {
         let p = Project::default();
         let (mut live, mut voice) = Live::start(&p, What::Pattern(0), 48_000.0);
-        let sink = live.sink();
+        let sink = live.sink(Arc::default());
         sink("Keys", [0x90, 60, 100]);
         assert!(live.heard().is_empty(), "nothing aimed, nothing played");
         let c = p.channels.len() - 1;

@@ -2,6 +2,7 @@
 //! moves of an MPE one, which channel each key sounds on, and the notes a take leaves with the length they were
 //! held.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use super::{Note, Project, Sound};
@@ -197,6 +198,8 @@ pub struct Rules {
     pads: [AtomicU64; PADS],
     pub to_rack: AtomicBool,
     pub curve: AtomicU8,
+    /// Notes and controllers tied to something else, by status and number.
+    tied: Mutex<Vec<[u8; 2]>>,
 }
 
 impl Default for Rules {
@@ -206,6 +209,7 @@ impl Default for Rules {
             pads: std::array::from_fn(|_| AtomicU64::new(u64::MAX)),
             to_rack: AtomicBool::new(true),
             curve: AtomicU8::new(0),
+            tied: Mutex::default(),
         }
     }
 }
@@ -229,6 +233,19 @@ impl Rules {
             let to = c.and_then(|c| at(n, super::midi::step_key(c)));
             pad.store(Aim::pack(to), Ordering::Relaxed);
         }
+    }
+
+    /// The notes and controllers that are tied to something and so play nothing.
+    pub fn quiet(&self, tied: Vec<[u8; 2]>) {
+        if let Ok(mut t) = self.tied.lock() {
+            *t = tied;
+        }
+    }
+
+    /// Whether a message's note or controller is tied to something.
+    pub fn is_quiet(&self, [status, a, _]: [u8; 3]) -> bool {
+        let status = if status & 0xf0 == 0x80 { status | 0x10 } else { status };
+        self.tied.lock().is_ok_and(|t| t.contains(&[status, a]))
     }
 
     /// Where a note message's key sounds.

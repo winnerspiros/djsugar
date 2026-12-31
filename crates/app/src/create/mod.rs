@@ -2,16 +2,28 @@
 //! over bars, and a mixer of strips. Plain data kept as JSON; `render` plays it on the studio engine.
 
 pub mod arrange;
+pub mod browse;
+pub mod bundle;
 pub mod export;
+pub mod gear;
 pub mod ideas;
+pub mod join;
 pub mod keys;
+pub mod links;
+pub mod listen;
 pub mod live;
 pub mod look;
 pub mod midi;
+pub mod presets;
 pub mod render;
 pub mod sound;
 pub mod surface;
+pub mod sync;
+pub mod synths;
 pub mod tools;
+
+/// A channel's instrument knobs start at this place among its own (volume, pan and pitch before them).
+pub const CHANNEL_KNOB: u8 = 8;
 
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, STRIP_SEND, Slot};
 use serde_json::{Value, json};
@@ -29,7 +41,7 @@ const UNDO: usize = 64;
 pub enum Sound {
     /// One of the built-in drums, by its place in [`DRUMS`].
     Drum(u8),
-    /// A synth of one of [`WAVES`], with its attack, release and glide (for slid notes) in milliseconds.
+    /// A synth of one shape (sine, saw, square, triangle), with its attack, release and glide (for slid notes) in milliseconds.
     Synth { wave: u8, attack: u16, release: u16, glide: u16 },
     /// The 808: one voice, a slid note gliding to its pitch.
     Bass808,
@@ -40,7 +52,6 @@ pub enum Sound {
 }
 
 pub const DRUMS: [&str; 6] = ["Kick", "Snare", "Clap", "Hat", "Open hat", "Tom"];
-pub const WAVES: [&str; 4] = ["Sine", "Saw", "Square", "Triangle"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Channel {
