@@ -28,7 +28,7 @@ pub const TICK: i64 = studio::PPQ / super::PPQ as i64;
 const CLICK: u16 = 1023;
 pub(super) const AUDIO: u16 = 900;
 
-/// What to play: the whole playlist, one pattern, or the clips launched, each looped from the bar.
+/// What to play: the whole playlist, one pattern, or what the launcher has laid on its timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum What {
     Song,
@@ -36,27 +36,12 @@ pub enum What {
     Launched,
 }
 
-/// The steps the launcher's clips last: to the end of the last one, at least a bar.
-pub fn launch_steps(p: &Project) -> u32 {
-    launched(p).iter().map(|c| c.end_ticks().div_ceil(STEP)).max().unwrap_or(0).max(p.bar_steps())
-}
-
-/// The launcher's own line of clips; until it has one, each launched clip repeated from the start over the longest.
-fn launched(p: &Project) -> Vec<Clip> {
-    if !p.stage.is_empty() {
-        return p.stage.clone();
-    }
-    let on = || p.clips.iter().filter(|c| c.launched && c.len > 0);
-    let span = on().map(|c| c.len).max().unwrap_or(0).max(p.bar_steps());
-    on().flat_map(|c| (0..span.div_ceil(c.len)).map(|k| Clip { at: k * c.len, ..c.clone() })).collect()
-}
-
 /// The clips played: the song's that are heard, the pattern alone, or the launcher's.
 pub fn clips(p: &Project, what: What) -> Vec<Clip> {
     match what {
         What::Song => p.clips.iter().filter(|c| p.plays(c)).cloned().collect(),
         What::Pattern(i) => vec![Clip::new(0, 0, p.patterns[i].ticks() / STEP, Kind::Pattern(i))],
-        What::Launched => launched(p).into_iter().filter(|c| p.plays(c)).collect(),
+        What::Launched => p.stage.iter().filter(|c| p.plays(c)).cloned().collect(),
     }
 }
 
@@ -664,16 +649,6 @@ mod tests {
         let body = &sp.tracks[0].clips[0].body;
         assert_eq!(*body, studio::ClipBody::Pattern { id: sp.patterns[0].id, offset: ticks(8) });
         assert!(sp.tracks[1].strip.solo && !sp.tracks[0].strip.solo);
-    }
-
-    #[test]
-    fn launched_clips_loop_over_the_longest() {
-        let mut p = Project::default();
-        p.clips[0].launched = true;
-        p.clips.push(Clip { launched: true, ..Clip::new(1, 40, 64, Kind::Pattern(0)) });
-        let c = clips(&p, What::Launched);
-        assert_eq!(launch_steps(&p), 64);
-        assert_eq!(c.iter().map(|c| (c.track, c.at)).collect::<Vec<_>>(), [(0, 0), (0, 16), (0, 32), (0, 48), (1, 0)]);
     }
 
     #[test]

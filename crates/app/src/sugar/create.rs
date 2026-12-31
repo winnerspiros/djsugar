@@ -19,6 +19,15 @@ use super::{fade, hit};
 
 mod kit;
 mod mixer;
+mod playlist;
+mod playlist_auto;
+mod playlist_do;
+mod playlist_draw;
+mod playlist_menu;
+mod playlist_perf;
+#[cfg(test)]
+mod playlist_tests;
+mod playlist_wave;
 mod rack_drop;
 mod sound;
 use crate::create::arrange;
@@ -32,7 +41,7 @@ use crate::create::sound::Edit;
 use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::tools::{self, FILLS, TOOLS};
 use crate::create::{
-    CHORDS, COLOURS, CURVES, Clip, DRUMS, History, Kind, NAMES, Note, PPQ, Point, Project, SCALES, STEP, SendTo, Sound,
+    CHORDS, COLOURS, CURVES, Clip, DRUMS, History, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, SendTo, Sound,
     TEMPLATES, WAVES, in_scale,
 };
 use crate::state::{Key, Mods, State, Target, View};
@@ -60,18 +69,6 @@ const LOW: u8 = 24;
 const HIGH: u8 = 108;
 const SNAPS: [(&str, u32); 4] = [("1/16", STEP), ("1/8", STEP * 2), ("1/4", PPQ), ("1/32", STEP / 2)];
 const SIGS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (5, 4)];
-const PLACE: [&str; 4] = ["Pattern", "Audio", "Automation", "FX cue"];
-/// The shapes an automation clip is drawn in.
-const RAMPS: [(&str, &[(f32, f32)]); 4] = [
-    ("Rise", &[(0.0, 0.1), (1.0, 1.0)]),
-    ("Fall", &[(0.0, 1.0), (1.0, 0.1)]),
-    ("Dip", &[(0.0, 1.0), (0.5, 0.2), (1.0, 1.0)]),
-    ("Swell", &[(0.0, 0.2), (0.5, 1.0), (1.0, 0.2)]),
-];
-fn ramp_points(n: usize) -> Vec<Point> {
-    RAMPS[n].1.iter().map(|q| Point::new(q.0, q.1)).collect()
-}
-
 /// The computer keys played as a piano from C, for step input.
 const PLAY_KEYS: &str = "zsxdcvgbhnjm";
 const BROWSE_TABS: [&str; 3] = ["SOUNDS", "LIBRARY", "STEMS"];
@@ -146,8 +143,6 @@ pub enum Cr {
     Ghost,
     Delete,
     Lane,
-    Place,
-    Ramp,
     Fader(usize),
     Pan(usize),
     StripMute(usize),
@@ -168,11 +163,9 @@ pub enum Cr {
     Tool(u8),
     ToScale,
     Fill(u8),
-    SplitClip,
     /// The open arrangement grown into a whole song from the pattern shown, or the next section added.
     AutoArrange,
     NextSection,
-    CopyClip,
     MidiOut,
     /// A MIDI file of those found, read into a new pattern.
     MidiFile(usize),
@@ -187,11 +180,9 @@ pub enum Cr {
     Mark,
     /// Clears the loop region, or loops the chosen clip when there is none.
     Loop,
-    Arrangement,
     NewArrangement,
     /// Taps on clips launch them, looped from the bar, in place of the song.
     Launch,
-    Colour,
     /// The panel of templates, recent projects and MIDI files, and its parts.
     Files,
     /// On a phone, the panel of the transport's less used buttons and the tools the bar has no room for.
@@ -225,13 +216,10 @@ pub enum Cr {
     /// The song's tempo lane under the ruler, and a metre change stepped at the cursor's bar.
     TempoLane,
     Metre,
-    /// The chosen audio clip played backwards, fitted to the tempo, its fades' curve, its next take.
-    Reverse,
-    Fit,
-    Curve,
-    Take,
     /// Each track's stem (true) or each pattern written out as Opus.
     ExportParts(bool),
+    /// The rest of the SONG section: its lists, tools, tracks and knobs.
+    Song(playlist::Sg),
     /// A name touched, to type a new one over it.
     Rename(Named),
 }
@@ -240,6 +228,9 @@ pub enum Cr {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Named {
     Strip(usize),
+    Track(usize),
+    Marker(usize),
+    Arrangement(usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view.
@@ -247,15 +238,16 @@ fn pans(t: Cr) -> bool {
     matches!(t, Cr::Lane | Cr::Ruler | Cr::TempoLane)
 }
 
-/// Two fingers on the song: the gap between them, the zoom, the step under their middle and the rows scrolled
-/// when they met, and the middle's height then.
+/// Two fingers on the song when they met: whether one is over the other, the gap between them, the zoom each way,
+/// and the step and track under their middle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pinch {
+    down: bool,
     gap: f32,
     px: f32,
+    row: f32,
     step: f32,
-    scroll: f32,
-    y: f32,
+    track: f32,
 }
 
 /// Something held and moved.
@@ -273,23 +265,11 @@ enum Grab {
         /// Put down by this touch, so a long press turns it into a lasso.
         new: bool,
     },
-    Clip {
-        i: usize,
-        at: u32,
-        track: usize,
-        len: u32,
-        end: bool,
-        fresh: bool,
-    },
     Step {
         fresh: bool,
         vel: u8,
     },
     Level(f32),
-    /// The ruler pressed at this step, and whether it has been dragged and so kept for undo.
-    Ruler(u32, bool),
-    /// Points drawn on an automation clip, by its place.
-    Draw(usize),
     /// A box drawn over the piano roll to choose the notes it touches.
     Lasso {
         from: (f32, f32),
@@ -299,19 +279,6 @@ enum Grab {
     Group {
         i: usize,
         end: bool,
-    },
-    /// A fade handle of audio clip `i`, its fade out if `out`, at the length it had.
-    Fade {
-        i: usize,
-        out: bool,
-        from: u32,
-    },
-    /// A point of the tempo lane as it was taken, and whether this touch put it down.
-    Tempo {
-        i: usize,
-        step: u32,
-        bpm: f32,
-        fresh: bool,
     },
 }
 
@@ -356,7 +323,6 @@ pub struct Create {
     slide: bool,
     ghost: bool,
     place: usize,
-    ramp: usize,
     /// The effect device an FX cue clip placed fires.
     cue: usize,
     note: Option<usize>,
@@ -431,6 +397,7 @@ pub struct Create {
     desk: Box<mixer::Desk>,
     touch: Box<SongTouch>,
     bars: Box<Bars>,
+    list: Box<playlist::List>,
     /// A sound lifted out of the docked browser, on its way to the rack or the song.
     carry: Option<Box<rack_drop::Carry>>,
 }
@@ -453,10 +420,8 @@ struct Bars {
     /// Kept between frames so painting one allocates nothing: the browser's rows and a line of text.
     rows: Vec<(usize, usize, bool)>,
     line: String,
-    /// The song's bar starts, and each pattern's used channels and length in steps, for its clips' previews.
+    /// The song's bar starts.
     starts: Vec<i64>,
-    lanes: Vec<usize>,
-    shapes: Vec<(std::ops::Range<usize>, u32)>,
 }
 
 /// The song's tempo lane as last drawn, two fingers zooming the song, and whether the touch now down changed
@@ -482,7 +447,6 @@ impl Default for Create {
             slide: false,
             ghost: true,
             place: 0,
-            ramp: 0,
             cue: 0,
             note: None,
             sel: Vec::new(),
@@ -538,6 +502,7 @@ impl Default for Create {
             desk: Box::default(),
             bars: Box::default(),
             touch: Box::default(),
+            list: Box::default(),
             carry: None,
         }
     }
@@ -569,7 +534,12 @@ fn sounds() -> &'static [(String, Sound)] {
 impl Create {
     /// Whether it changes while nothing is touched: a render under way or the playhead running.
     pub fn moving(&self) -> bool {
-        self.job.is_some() || self.panel.busy() || self.desk.busy() || self.live.as_ref().is_some_and(Live::playing)
+        self.job.is_some()
+            || self.list.waves.busy()
+            || self.list.bounce.is_some()
+            || self.panel.busy()
+            || self.desk.busy()
+            || self.live.as_ref().is_some_and(Live::playing)
     }
 
     fn edit(&mut self) {
@@ -603,6 +573,9 @@ impl Create {
         self.edit();
         let slot = match what {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
+            Named::Track(i) => Some(&mut self.project.track_mut(i).name),
+            Named::Marker(i) => self.project.markers.get_mut(i).map(|m| &mut m.name),
+            Named::Arrangement(i) => self.project.arrangements.get_mut(i).map(|a| &mut a.name),
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -613,6 +586,9 @@ impl Create {
     fn rename(&mut self, s: &mut State, what: Named) {
         let old = match what {
             Named::Strip(i) => self.project.strips.get(i).map(|s| s.name.clone()),
+            Named::Track(i) => Some(self.project.track(i).name),
+            Named::Marker(i) => self.project.markers.get(i).map(|m| m.name.clone()),
+            Named::Arrangement(i) => self.project.arrangements.get(i).map(|a| a.name.clone()),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
@@ -640,6 +616,7 @@ impl Create {
         self.note = self.note.filter(|&i| open > i);
         self.sel.retain(|&i| i < open);
         self.clip = self.clip.filter(|&i| i < p.clips.len());
+        self.list.sel.retain(|&i| i < p.clips.len());
     }
 
     /// The steps the playhead is at, while the studio plays.
@@ -662,7 +639,7 @@ impl Create {
     }
 
     fn what(&self) -> What {
-        if self.launch && self.project.clips.iter().any(|c| c.launched) {
+        if self.launch && (!self.project.stage.is_empty() || self.project.clips.iter().any(|c| c.launched)) {
             What::Launched
         } else if self.song {
             What::Song
@@ -705,78 +682,6 @@ impl Create {
         self.job = Some(job);
     }
 
-    /// Steps what REV, FIT, the fade curve and TAKE change on the chosen audio clip.
-    fn clip_edit(&mut self, t: Cr) {
-        let audio = |c: &Clip| matches!(c.kind, Kind::Audio(_));
-        let Some(i) = self.clip.filter(|&i| self.project.clips.get(i).is_some_and(audio)) else { return };
-        self.edit();
-        let c = &mut self.project.clips[i];
-        match t {
-            Cr::Reverse => c.reverse ^= true,
-            Cr::Fit => c.fit ^= true,
-            Cr::Curve => c.curve = (c.curve + 1) % CURVES.len() as u8,
-            _ => {
-                c.next_take();
-            }
-        }
-    }
-
-    /// A touch on the tempo lane takes the point under it, or puts one on the beat at the tempo its height
-    /// gives.
-    fn tempo_press(&mut self) {
-        let (g, (x, y), lane) = (self.lanes, self.tap, self.touch.tempo_lane);
-        self.edit();
-        self.touch.lane_edit = true;
-        let tempo = &mut self.project.tempo;
-        let near = tempo.iter().position(|q| ((q.0 as f32 - g.x0) * g.px + g.r.x - x).abs() < 16.0);
-        let i = near.unwrap_or_else(|| {
-            let step = ((g.step_at(x).max(0.0) / 4.0).round() * 4.0) as u32;
-            let i = tempo.partition_point(|q| q.0 < step);
-            let bpm = tempo_of(lane, y).round();
-            if tempo.get(i).is_some_and(|q| q.0 == step) {
-                tempo[i].1 = bpm;
-            } else {
-                tempo.insert(i, (step, bpm));
-            }
-            i
-        });
-        let (step, bpm) = tempo[i];
-        self.grab = Some(Grab::Tempo { i, step, bpm, fresh: near.is_none() });
-    }
-
-    /// Zooms the song by `by` keeping the step under `x` where it is.
-    fn zoom_at(&mut self, x: f32, by: f32) {
-        let g = self.lanes;
-        let step = g.step_at(x);
-        self.song_px = (self.song_px * by).clamp(2.0, 40.0);
-        self.song_x = (step - (x - g.r.x) / self.song_px).max(0.0);
-    }
-
-    /// A second finger on the song starts a pinch: what the first one began is taken back.
-    fn pinch_starts(&mut self) {
-        if self.touch.lane_edit {
-            self.history.undo(&mut self.project);
-            self.clamp();
-        }
-        (self.grab, self.touch.pinch, self.touch.lane_edit) = (None, None, false);
-    }
-
-    /// Two fingers on the song zoom it by the gap between them and move it with their middle; false elsewhere.
-    pub(crate) fn pinch(&mut self, a: (f32, f32), b: (f32, f32)) -> bool {
-        if self.section != SONG {
-            return false;
-        }
-        let gap = (a.0 - b.0).hypot(a.1 - b.1).max(1.0);
-        let mid = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
-        let g = self.lanes;
-        let at = Pinch { gap, px: self.song_px, step: g.step_at(mid.0), scroll: self.scroll[2], y: mid.1 };
-        let pin = *self.touch.pinch.get_or_insert(at);
-        self.song_px = (pin.px * gap / pin.gap).clamp(2.0, 40.0);
-        self.song_x = (pin.step - (mid.0 - g.r.x) / self.song_px).max(0.0);
-        self.scroll[2] = (pin.scroll - (mid.1 - pin.y)).max(0.0);
-        true
-    }
-
     /// The knob a touch on `t` names for MIDI learn.
     fn learnable(&self, t: Cr) -> Option<ParamId> {
         Some(match t {
@@ -815,6 +720,7 @@ impl Create {
             }
             for (key, v) in set {
                 if let Ok(id) = key.parse() {
+                    self.turned(ParamId::unpack(id));
                     self.project.set_learned(ParamId::unpack(id), v);
                 }
             }
@@ -895,12 +801,7 @@ impl Create {
                 else {
                     return;
                 };
-                self.launch = true;
-                let on = !self.project.clips[i].launched;
-                for c in self.project.clips.iter_mut().filter(|c| c.track == track) {
-                    c.launched = false;
-                }
-                self.project.clips[i].launched = on;
+                self.launch_clip(s, i);
             }
             Act::Step(k) => {
                 let pat = &mut self.project.patterns[self.pattern];
@@ -949,7 +850,15 @@ impl Create {
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
-        let (what, plan) = (self.what(), self.plan(true));
+        self.play_from(s, self.plan(true));
+    }
+
+    /// Plays as `plan` says from its start, at once if it plays already.
+    fn play_from(&mut self, s: &mut State, plan: Plan) {
+        if self.what() == What::Launched {
+            self.list.perf.starting(&mut self.project);
+        }
+        let what = self.what();
         if self.start(s)
             && let Some(live) = &mut self.live
         {
@@ -987,6 +896,7 @@ impl Create {
         self.take_keys();
         self.echo(s);
         self.surface(s);
+        self.song_tick(s);
         let clock = s.clock_in();
         if clock.is_some_and(|c| c.running) {
             self.start(s);
@@ -1139,6 +1049,12 @@ impl Create {
             self.learned().arm(&id.pack().to_string());
             return;
         }
+        if let Some(id) = self.learnable(t) {
+            self.turned(id);
+        }
+        if self.song_press(s, t) {
+            return self.clamp();
+        }
         match t {
             Cr::Sound(t) => self.sound_press(s, t),
             Cr::Play => self.play(s),
@@ -1164,9 +1080,13 @@ impl Create {
             Cr::Undo => {
                 self.history.undo(&mut self.project);
                 self.note = None;
+                self.list.sel.clear();
+                self.list.perf.relight(&mut self.project);
             }
             Cr::Redo => {
                 self.history.redo(&mut self.project);
+                self.list.sel.clear();
+                self.list.perf.relight(&mut self.project);
             }
             Cr::Save => self.save(s),
             Cr::Shield => {}
@@ -1212,16 +1132,11 @@ impl Create {
             }
             Cr::Click => self.click ^= true,
             Cr::CountIn => self.count_in ^= true,
-            Cr::Ruler => {
-                let g = self.lanes;
-                let at = (g.step_at(self.tap.0).max(0.0) as u32) / self.project.bar_steps().max(1)
-                    * self.project.bar_steps();
-                self.grab = Some(Grab::Ruler(at, false));
-            }
             Cr::AutoArrange => {
                 self.edit();
                 arrange::auto_arrange(&mut self.project, self.pattern);
-                self.clip = None;
+                self.choose(Vec::new(), None);
+                self.fit_song();
                 say(s, "A song grown from the pattern: press UNDO to go back".into());
             }
             Cr::NextSection => {
@@ -1242,31 +1157,12 @@ impl Create {
                     _ => None,
                 };
             }
-            Cr::Arrangement => {
-                let n = self.project.arrangements.len();
-                self.project.open_arrangement((self.project.arrangement + 1) % n);
-                self.clip = None;
-            }
             Cr::NewArrangement => {
                 self.edit();
                 self.project.add_arrangement();
-                self.clip = None;
+                self.choose(Vec::new(), None);
             }
-            Cr::Launch => {
-                self.launch ^= true;
-                if !self.launch {
-                    for c in &mut self.project.clips {
-                        c.launched = false;
-                    }
-                }
-            }
-            Cr::Colour => {
-                if let Some(i) = self.clip {
-                    self.edit();
-                    let c = &mut self.project.clips[i];
-                    c.colour = (c.colour + 1) % COLOURS.len() as u8;
-                }
-            }
+            Cr::Launch => self.launch_mode(),
             Cr::Find => {
                 self.finding ^= true;
                 self.scroll[3] = 0.0;
@@ -1282,12 +1178,10 @@ impl Create {
             }
             Cr::Export => self.export(s),
             Cr::ExportParts(stems) => self.export_parts(s, stems),
-            Cr::TempoLane => self.tempo_press(),
             Cr::Metre => {
                 self.edit();
                 self.project.step_metre(self.cursor, &SIGS);
             }
-            Cr::Reverse | Cr::Fit | Cr::Curve | Cr::Take => self.clip_edit(t),
             Cr::Format => {
                 s.mix_menu = Some(crate::settings::Opt::SongFormat);
                 s.menu_at = s.rect_of(Target::Create(t)).map_or(s.menu_at, |r| (r.x, r.y + r.h + 2.0));
@@ -1431,15 +1325,6 @@ impl Create {
             Cr::Dup => self.duplicate(),
             Cr::Delete => self.delete(),
             Cr::NoteTools => self.note_tools ^= true,
-            Cr::SplitClip => self.split_clip(),
-            Cr::CopyClip => {
-                if let Some(i) = self.clip {
-                    self.edit();
-                    let c = self.project.clips[i].clone();
-                    self.project.clips.push(Clip { at: c.at + c.len, ..c });
-                    self.clip = Some(self.project.clips.len() - 1);
-                }
-            }
             Cr::MidiOut => self.midi_out(s),
             Cr::Tool(k) => self.tool(usize::from(k)),
             Cr::Progression | Cr::Melody | Cr::Feel | Cr::Capture => self.idea(t),
@@ -1458,25 +1343,8 @@ impl Create {
                     tools::fill(steps, FILLS[usize::from(k) % FILLS.len()].1);
                 }
             }
-            Cr::Lane => self.lane_press(tap),
-            Cr::Place => self.place = (self.place + 1) % PLACE.len(),
-            Cr::Ramp if self.place == 3 => {
-                self.cue = (self.cue + 1) % s.lights.sfx.engine.devices().len().max(1);
-                if let Some(i) = self.clip.filter(|&i| matches!(self.project.clips[i].kind, Kind::Cue(_))) {
-                    self.edit();
-                    self.project.clips[i].kind = Kind::Cue(self.cue);
-                }
-            }
-            Cr::Ramp => {
-                self.ramp = (self.ramp + 1) % RAMPS.len();
-                let ramp = self.ramp;
-                if let Some(i) = self.clip {
-                    self.edit();
-                    if let Kind::Automation { points, .. } = &mut self.project.clips[i].kind {
-                        *points = ramp_points(ramp);
-                    }
-                }
-            }
+            // The song's own: `song_press` took them.
+            Cr::Lane | Cr::Ruler | Cr::TempoLane | Cr::Song(_) => {}
             // Taken when the finger lifts, so the list can be dragged along and a row dragged out of it.
             Cr::Item(_) => self.grab = Some(Grab::Level(self.scroll[3])),
             Cr::AddChannel => {
@@ -1496,19 +1364,6 @@ impl Create {
             }
         }
         self.clamp();
-    }
-
-    /// Cuts the picked clip in two on the bar nearest its middle; the second plays on from the cut.
-    fn split_clip(&mut self) {
-        let Some(i) = self.clip else { return };
-        let bar = self.project.bar_steps().max(1);
-        let c = self.project.clips[i].clone();
-        if c.len < 2 {
-            return;
-        }
-        let cut = ((c.len / 2 + bar / 2) / bar * bar).clamp(1, c.len - 1);
-        self.edit();
-        self.project.cut_clip(i, c.at_ticks() + cut * STEP);
     }
 
     /// Writes the song as a MIDI file beside the exports.
@@ -1746,9 +1601,11 @@ impl Create {
 
     fn delete(&mut self) {
         if self.section == SONG {
-            if let Some(i) = self.clip.take() {
+            let gone = self.chosen();
+            if !gone.is_empty() {
                 self.edit();
-                self.project.clips.remove(i);
+                gone.iter().rev().for_each(|&i| drop(self.project.clips.remove(i)));
+                self.choose(Vec::new(), None);
             }
         } else if self.sel.len() > 1 {
             self.edit();
@@ -1831,96 +1688,10 @@ impl Create {
         }
     }
 
-    fn lane_press(&mut self, (x, y): (f32, f32)) {
-        let g = self.lanes;
-        let step = g.step_at(x).max(0.0) as u32;
-        let track = g.row_at(y).max(0.0) as usize;
-        let found = self.project.clips.iter().position(|c| c.track == track && step >= c.at && step < c.at + c.len);
-        // Launching, a tap starts the clip in place of the others on its track, or stops it.
-        if self.launch {
-            if let Some(i) = found {
-                let on = !self.project.clips[i].launched;
-                for c in self.project.clips.iter_mut().filter(|c| c.track == track) {
-                    c.launched = false;
-                }
-                self.project.clips[i].launched = on;
-                self.clip = Some(i);
-            }
-            return;
-        }
-        self.edit();
-        self.touch.lane_edit = true;
-        if let Some(i) = found {
-            let c = &self.project.clips[i];
-            let end_x = g.r.x + ((c.at + c.len) as f32 - g.x0) * g.px;
-            // A chosen audio clip's fades are pulled by their handles along its title bar.
-            let top = g.r.y + (c.track as f32 - g.y0) * g.row;
-            if self.clip == Some(i) && matches!(c.kind, Kind::Audio(_)) && y - top < 18.0 {
-                let fin = g.r.x + ((c.at + c.fades.0) as f32 - g.x0) * g.px;
-                let fout = end_x - c.fades.1 as f32 * g.px;
-                let out = (x - fout).abs() < (x - fin).abs();
-                if (x - if out { fout } else { fin }).abs() < 16.0 {
-                    let from = if out { c.fades.1 } else { c.fades.0 };
-                    self.grab = Some(Grab::Fade { i, out, from });
-                    return;
-                }
-            }
-            // A chosen automation clip is drawn on: each touch puts a point, a drag a line of them.
-            if self.clip == Some(i) && matches!(c.kind, Kind::Automation { .. }) && end_x - x >= 12.0 {
-                self.grab = Some(Grab::Draw(i));
-                return self.draw_point(i, (x, y));
-            }
-            let fresh = self.clip != Some(i);
-            self.clip = Some(i);
-            self.grab = Some(Grab::Clip { i, at: c.at, track: c.track, len: c.len, end: end_x - x < 12.0, fresh });
-            return;
-        }
-        let bar = self.project.bar_steps();
-        let at = step / bar * bar;
-        let p = &self.project;
-        let clip = match self.place {
-            0 => Clip::new(track, at, p.patterns[self.pattern].ticks() / STEP, Kind::Pattern(self.pattern)),
-            1 => {
-                let Some((_, path)) = self.picked.clone() else { return };
-                let secs = sugar_decode::seconds(&path).unwrap_or(8.0);
-                let len = ((secs / p.seconds_per_step()) as u32).max(1);
-                Clip::new(track, at, len, Kind::Audio(path))
-            }
-            2 => {
-                let strip = p.channels[self.channel].strip;
-                Clip::new(
-                    track,
-                    at,
-                    bar * 4,
-                    Kind::Automation {
-                        param: ParamId::new(strip as u16, Slot::Strip, STRIP_GAIN),
-                        points: ramp_points(self.ramp),
-                    },
-                )
-            }
-            _ => Clip::new(track, at, bar, Kind::Cue(self.cue)),
-        };
-        self.project.clips.push(clip);
-        self.clip = Some(self.project.clips.len() - 1);
-        self.grab = None;
-    }
-
-    /// A point of the automation clip `i` put under (x, y), replacing those close beside it.
-    fn draw_point(&mut self, i: usize, (x, y): (f32, f32)) {
-        let g = self.lanes;
-        let Some(c) = self.project.clips.get_mut(i) else { return };
-        let share = ((g.step_at(x) - c.at as f32) / c.len.max(1) as f32).clamp(0.0, 1.0);
-        let top = g.r.y + c.track as f32 * g.row - g.y0 * g.row + 3.0;
-        let h = g.row - 6.0;
-        let level = ((top + h - y) / (h - 6.0)).clamp(0.0, 1.0);
-        let Kind::Automation { points, .. } = &mut c.kind else { return };
-        let near = 1.0 / c.len.max(1) as f32;
-        points.retain(|q| (q.at - share).abs() > near);
-        let at = points.partition_point(|q| q.at < share);
-        points.insert(at, Point::new(share, level));
-    }
-
     fn drag(&mut self, t: Cr, x: f32, y: f32) {
+        if self.song_drag(x, y) {
+            return;
+        }
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
         let level = |v: f32, by: f32, lo: f32| (v + by).clamp(lo, 1.0);
         match (t, self.grab) {
@@ -1936,7 +1707,6 @@ impl Create {
                         level(v, (dx - dy) / 240.0, 0.0);
                 }
             }
-            (Cr::Lane, Some(Grab::Draw(i))) => self.draw_point(i, (x, y)),
             (Cr::Eq(b), _) => self.eq_drag(b, x, y),
             (Cr::Send(i), Some(Grab::Level(v))) => {
                 if let Some(send) = self.project.strips[i].sends.first_mut() {
@@ -1995,47 +1765,9 @@ impl Create {
                     }
                 }
             }
-            (Cr::Lane, Some(Grab::Clip { i, at, track, len, end, .. })) => {
-                let g = self.lanes;
-                let beat = (self.project.bar_steps() / 4).max(1) as f32;
-                let by = (dx / g.px / beat).round() * beat;
-                let c = &mut self.project.clips[i];
-                if end {
-                    c.len = (len as f32 + by).max(beat) as u32;
-                } else {
-                    c.at = (at as f32 + by).max(0.0) as u32;
-                    c.track = (track as f32 + (dy / g.row).round()).max(0.0) as usize;
-                }
-            }
-            (Cr::Lane, Some(Grab::Fade { i, out, from })) => {
-                let by = (dx / self.lanes.px).round() as i64;
-                let c = &mut self.project.clips[i];
-                let other = if out { c.fades.0 } else { c.fades.1 };
-                let v = (i64::from(from) + if out { -by } else { by }).clamp(0, i64::from(c.len - other.min(c.len)));
-                if out { c.fades.1 = v as u32 } else { c.fades.0 = v as u32 }
-            }
-            (Cr::TempoLane, Some(Grab::Tempo { i, step, bpm, .. })) => {
-                let tempo = &mut self.project.tempo;
-                let lo = i.checked_sub(1).map_or(0, |k| tempo[k].0 + 1);
-                let hi = tempo.get(i + 1).map_or(u32::MAX, |q| q.0 - 1);
-                let to = ((step as f32 + dx / self.lanes.px) / 4.0).round() * 4.0;
-                let r = self.touch.tempo_lane;
-                let per = (TEMPO_HI - TEMPO_LO) / r.h.max(1.0);
-                tempo[i] = ((to.max(0.0) as u32).clamp(lo, hi.max(lo)), (bpm - dy * per).clamp(40.0, 240.0).round());
-            }
             (Cr::Item(_), Some(Grab::Level(from))) => self.scroll[3] = (from - dy).max(0.0),
             (Cr::Recent(_), Some(Grab::Level(from))) => self.files_scroll[1] = (from - dy).max(0.0),
             (Cr::MidiFile(_), Some(Grab::Level(from))) => self.files_scroll[2] = (from - dy).max(0.0),
-            (Cr::Ruler, Some(Grab::Ruler(from, moved))) => {
-                if !moved {
-                    self.history.keep(&self.project);
-                    self.grab = Some(Grab::Ruler(from, true));
-                }
-                let bar = self.project.bar_steps().max(1);
-                let to = (self.lanes.step_at(x).max(0.0) as u32).div_ceil(bar) * bar;
-                let (a, b) = (from.min(to), from.max(to + if to <= from { bar } else { 0 }));
-                self.project.looped = (b > a).then_some((a, b));
-            }
             (Cr::Step(..) | Cr::Channel(_) | Cr::Mute(_), Some(Grab::Level(from))) => {
                 self.scroll[0] = (from - dy).max(0.0);
             }
@@ -2051,8 +1783,11 @@ impl Create {
             return true;
         }
         if self.touch.pinch.take().is_some() {
-            self.grab = None;
+            (self.grab, self.list.hold) = (None, None);
             return true;
+        }
+        if let Some(done) = self.song_release(s, at) {
+            return done;
         }
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         let grab = self.grab.take();
@@ -2061,29 +1796,14 @@ impl Create {
             return true;
         }
         if !still {
-            if let (Cr::Ruler, Some(Grab::Ruler(..))) = (t, grab) {
-                self.dirty = true;
-            }
             return grab.is_some();
         }
         match (t, grab) {
-            // A tap on the ruler puts where playing starts; on a marker, there.
-            (Cr::Ruler, Some(Grab::Ruler(bar, _))) => {
-                let g = self.lanes;
-                let near =
-                    self.project.markers.iter().find(|m| ((m.at as f32 - g.x0) * g.px + g.r.x - at.0).abs() < 24.0);
-                self.cursor = near.map_or(bar, |m| m.at);
-            }
             (Cr::Grid, Some(Grab::Note { fresh: false, end: false, .. })) => self.delete(),
             // A tap on one of several chosen keeps only it.
             (Cr::Grid, Some(Grab::Group { i, .. })) => {
                 self.sel.clear();
                 self.note = Some(i);
-            }
-            (Cr::Lane, Some(Grab::Clip { fresh: false, end: false, .. })) => self.delete(),
-            // A tap on a tempo point already there takes it away.
-            (Cr::TempoLane, Some(Grab::Tempo { i, fresh: false, .. })) => {
-                self.project.tempo.remove(i);
             }
             (Cr::Step(c, k), Some(Grab::Step { fresh: false, .. })) => {
                 self.project.patterns[self.pattern].steps[c][usize::from(k)] = 0;
@@ -2122,6 +1842,9 @@ impl Create {
     }
 
     fn key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        if self.song_key(s, key, m) {
+            return true;
+        }
         match key {
             Key::Space => self.press(s, Cr::Play),
             Key::Char('z') if m.ctrl && m.shift => self.press(s, Cr::Redo),
@@ -2173,8 +1896,6 @@ impl Create {
         match (n, ctrl) {
             (1, true) => self.piano_px = (self.piano_px * if dy > 0.0 { 1.1 } else { 0.9 }).clamp(8.0, 80.0),
             (1, false) => self.piano_y = (self.piano_y - dy / KEY_ROW).clamp(0.0, f32::from(HIGH - LOW)),
-            (2, true) => self.zoom_at(x, if dy > 0.0 { 1.1 } else { 0.9 }),
-            (2, false) => self.song_x = (self.song_x - dy / self.song_px).max(0.0),
             _ => self.scroll[n] = (self.scroll[n] - dy).max(0.0),
         }
         true
@@ -2889,436 +2610,6 @@ impl Create {
         hit(s, v, Target::Create(Cr::Velocity));
     }
 
-    fn playlist(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let place = match self.place {
-            0 => self.project.patterns[self.pattern].name.as_str(),
-            1 => self.picked.as_ref().map_or("Audio: pick in BROWSE", |p| p.0.as_str()),
-            2 => "Automation",
-            _ => "FX cue: fires its device when armed for auto",
-        };
-        let cue = (self.place == 3).then(|| s.lights.sfx.engine.devices().get(self.cue).map(|d| d.name.clone()));
-        let device = cue.flatten();
-        let ramp = if self.place == 3 { device.as_deref().unwrap_or("No FX device") } else { RAMPS[self.ramp].0 };
-        let arr = self.project.arrangements[self.project.arrangement].name.as_str();
-        let looped = self.project.looped.is_some();
-        // Only the choosers for what is being placed: patterns to step through, or a ramp or device.
-        let automation = self
-            .clip
-            .and_then(|i| self.project.clips.get(i))
-            .is_some_and(|c| matches!(c.kind, Kind::Automation { .. }));
-        let mut items = vec![(PLACE[self.place], true, Cr::Place)];
-        if self.place == 0 {
-            items.extend([("<", false, Cr::Pattern(-1)), (">", false, Cr::Pattern(1))]);
-        }
-        if self.place >= 2 || automation {
-            items.push((ramp, false, Cr::Ramp));
-        }
-        let audio = self.clip.and_then(|i| self.project.clips.get(i)).filter(|c| matches!(c.kind, Kind::Audio(_)));
-        let take = audio.and_then(Clip::take_of).filter(|t| t.1 > 1).map(|(k, n)| format!("TAKE {k}/{n}"));
-        let shape = audio.map(|c| format!("FADE {}", CURVES[usize::from(c.curve).min(CURVES.len() - 1)]));
-        if let Some(c) = audio {
-            items.extend([("REV", c.reverse, Cr::Reverse), ("FIT", c.fit, Cr::Fit)]);
-        }
-        if let Some(f) = &shape {
-            items.push((f.as_str(), false, Cr::Curve));
-        }
-        if let Some(t) = &take {
-            items.push((t.as_str(), false, Cr::Take));
-        }
-        if self.place == 1 || audio.is_some() {
-            let on = self.panel.recording();
-            items.push((if on { "STOP TAKE" } else { "REC TAKE" }, on, Cr::Sound(sound::Sp::Record)));
-        }
-        items.extend([
-            ("SPLIT", false, Cr::SplitClip),
-            ("COPY", false, Cr::CopyClip),
-            ("COLOUR", false, Cr::Colour),
-            ("DEL", false, Cr::Delete),
-            ("SONG", false, Cr::AutoArrange),
-            ("NEXT", false, Cr::NextSection),
-            ("MARK", false, Cr::Mark),
-            ("LOOP", looped, Cr::Loop),
-            ("LAUNCH", self.launch, Cr::Launch),
-            (arr, false, Cr::Arrangement),
-            ("+", false, Cr::NewArrangement),
-            ("METRE", false, Cr::Metre),
-            ("STEMS", false, Cr::ExportParts(true)),
-            ("PATTERNS", false, Cr::ExportParts(false)),
-        ]);
-        let (x, top) = tool_row(&mut self.bars, p, s, r, &items);
-        if top > 0.0 && x + 60.0 < r.x + r.w {
-            p.text_in(x, r.y + top - 17.0, r.x + r.w - x - 8.0, Style { colour: DIM, ..BODY }, place);
-        }
-        let head = RULER;
-        let tracks = self.project.clips.iter().map(|c| c.track + 2).max().unwrap_or(0).max(8);
-        let row = 48.0;
-        // Track names down the left, as wide as the screen can spare.
-        let names_w = if r.w >= WIDE { 120.0 } else { 76.0 };
-        let lane = TEMPO_ROW;
-        let g = Rect::new(r.x + names_w, r.y + top + head + lane, r.w - names_w, r.h - top - head - lane);
-        self.bars.areas[2] = g;
-        let room = (tracks as f32 * row - g.h).max(0.0);
-        self.scroll[2] = self.scroll[2].min(room);
-        let grid = Grid { r: g, px: self.song_px, x0: self.song_x, y0: self.scroll[2] / row, row };
-        self.lanes = grid;
-        let (song_x, song_px) = (self.song_x, self.song_px);
-        let sx = move |step: f32| g.x + (step - song_x) * song_px;
-        let ruler = Rect::new(g.x, g.y - head - lane, g.w, head);
-        self.ruler = ruler;
-        p.rect(r.x, ruler.y, r.w, r.h - top, 0.0, SONG_BED);
-        // Bars as the metre lane has them: every other a shade lighter, beats faint, every fourth strongest.
-        let end = (self.song_x + g.w / self.song_px).ceil() as i64 + 1;
-        let beats = self.project.beats(0, end.max(1));
-        let mut bars = std::mem::take(&mut self.bars.starts);
-        bars.clear();
-        bars.extend(beats.iter().filter(|b| b.1).map(|b| b.0));
-        let mut line = std::mem::take(&mut self.bars.line);
-        let size = |k: usize| bars.get(k + 1).map_or(i64::from(self.project.bar_steps()), |z| z - bars[k]) as f32;
-        let every = if self.song_px * size(0) < 28.0 { 4 } else { 1 };
-        for (k, &a) in bars.iter().enumerate() {
-            let (x0, x1) = (sx(a as f32).max(g.x), sx(a as f32 + size(k)).min(g.x + g.w));
-            if x1 <= g.x {
-                continue;
-            }
-            if k % 2 == 1 && x1 > x0 {
-                p.rect(x0, g.y, x1 - x0, g.h, 0.0, SONG_ALT);
-            }
-            let lx = sx(a as f32);
-            if lx >= g.x && k % every == 0 {
-                let strong = k % 4 == 0;
-                p.rect(lx, g.y, 1.0, g.h, 0.0, if strong { theme::BORDER } else { theme::SEPARATOR });
-                p.rect(lx, ruler.y + head - 11.0, 1.0, 11.0, 0.0, if strong { DIM } else { FAINT });
-                let st = Style { colour: if strong { TEXT } else { DIM }, ..SMALL };
-                p.text(lx + 4.0, ruler.y + head - 4.0, st, number(&mut line, k + 1));
-            }
-        }
-        let beat = 16.0 / f32::from(self.project.sig_at(self.song_x as u32).1.max(1));
-        if self.song_px * beat >= 10.0 {
-            for &(b, _) in beats.iter().filter(|b| !b.1) {
-                let bx = sx(b as f32);
-                if bx > g.x && bx < g.x + g.w {
-                    p.rect(bx, g.y, 1.0, g.h, 0.0, SONG_BEAT);
-                    p.rect(bx, ruler.y + head - 5.0, 1.0, 5.0, 0.0, FAINT);
-                }
-            }
-        }
-        self.tempo_lane(p, s, Rect::new(r.x, g.y - lane, r.w, lane), g.x);
-        // Rows: a hairline under each, the chosen clip's track lit.
-        let picked = self.clip.and_then(|i| self.project.clips.get(i)).map(|c| c.track);
-        for t in 0..tracks {
-            let ty = g.y + t as f32 * row - self.scroll[2];
-            if ty + row > g.y && ty < g.y + g.h {
-                if picked == Some(t) {
-                    p.rect(g.x, ty.max(g.y), g.w, row, 0.0, fade(TEXT, 0x06));
-                }
-                p.rect(r.x, ty + row - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-            }
-        }
-        // The loop region: a bar across the ruler with a handle at each end and a line down from each.
-        if let Some((a, b)) = self.project.looped {
-            let (x0, x1) = (sx(a as f32).max(g.x), sx(b as f32).min(g.x + g.w));
-            if x1 > x0 {
-                p.rect(x0, ruler.y + 15.0, x1 - x0, 5.0, 2.5, fade(LOOP, 0xc0));
-                for e in [sx(a as f32), sx(b as f32)] {
-                    if e >= g.x && e <= g.x + g.w {
-                        p.rect(e - 1.0, ruler.y + 12.0, 2.0, 11.0, 1.0, LOOP);
-                        p.rect(e - 0.5, g.y, 1.0, g.h, 0.0, fade(LOOP, 0x60));
-                    }
-                }
-            }
-        }
-        for t in 0..tracks {
-            let ty = g.y + t as f32 * row - self.scroll[2];
-            if ty + row <= g.y || ty >= g.y + g.h {
-                continue;
-            }
-            let first = self.project.clips.iter().filter(|c| c.track == t).min_by_key(|c| c.at);
-            let (name, tint) =
-                first.map_or_else(|| (Cow::Owned(format!("Track {}", t + 1)), FAINT), |c| self.clip_look(s, c));
-            let lit = picked == Some(t);
-            p.rect(r.x, ty, names_w - 1.0, row - 1.0, 0.0, if lit { theme::RAISED } else { theme::PANEL });
-            p.rect(r.x + 6.0, ty + 10.0, 3.0, row - 21.0, 1.5, tint);
-            let st = Style { colour: if first.is_some() { TEXT } else { FAINT }, ..BODY };
-            p.text_in(r.x + 15.0, ty + 20.0, names_w - 21.0, st, &name);
-            p.text(r.x + 15.0, ty + 35.0, SMALL, number(&mut line, t + 1));
-        }
-        p.rect(g.x - 1.0, ruler.y, 1.0, r.h - top, 0.0, theme::BORDER);
-        (self.bars.starts, self.bars.line) = (bars, line);
-        self.shapes();
-        // Clips: a tinted body with what is inside drawn in it, a solid title bar, a lit edge when chosen.
-        for (i, c) in self.project.clips.iter().enumerate() {
-            let cx = sx(c.at as f32);
-            let cy = g.y + c.track as f32 * row - self.scroll[2];
-            let cw = c.len as f32 * self.song_px;
-            if cx + cw < g.x || cx > g.x + g.w || cy < g.y || cy + row > g.y + g.h + 0.5 {
-                continue;
-            }
-            let (name, colour) = self.clip_look(s, c);
-            let b = Rect::new(cx.max(g.x) + 0.5, cy + 2.0, cw - (cx.max(g.x) - cx) - 1.5, row - 5.0);
-            let dim = self.launch && !c.launched;
-            let chosen = self.clip == Some(i);
-            if chosen {
-                p.glow(b.x, b.y, b.w, b.h, 4.0, 8.0, fade(colour, 0x70));
-            }
-            p.gradient(
-                b.x,
-                b.y,
-                b.w,
-                b.h,
-                4.0,
-                fade(colour, if dim { 0x22 } else { 0x48 }),
-                fade(colour, if dim { 0x14 } else { 0x30 }),
-                1.0,
-                fade(colour, 0x90),
-            );
-            let title = 14.0;
-            p.rect(b.x, b.y, b.w, title, 4.0, fade(colour, if dim { 0x60 } else { 0xd8 }));
-            p.rect(b.x, b.y + title - 4.0, b.w, 4.0, 0.0, fade(colour, if dim { 0x60 } else { 0xd8 }));
-            let body = Rect::new(b.x + 2.0, b.y + title + 2.0, b.w - 4.0, b.h - title - 4.0);
-            match &c.kind {
-                Kind::Pattern(n) => self.pattern_preview(p, body, cx, c, *n, colour),
-                Kind::Automation { points, .. } => {
-                    let at = |q: Point| (cx + q.at * cw, body.y + body.h - q.level * body.h);
-                    for w in points.windows(2) {
-                        let (a, z) = (at(w[0]), at(w[1]));
-                        if z.0 >= body.x && a.0 <= body.x + body.w {
-                            p.line(a, z, 2.0, colour);
-                        }
-                    }
-                    for q in points {
-                        let (px, py) = at(*q);
-                        if px >= body.x && px <= body.x + body.w {
-                            p.rect(px - 2.0, py - 2.0, 4.0, 4.0, 2.0, TEXT);
-                        }
-                    }
-                }
-                Kind::Audio(_) => self.audio_look(p, b, body, (cx, cw), c, colour, chosen),
-                Kind::Cue(_) => {
-                    p.rect(body.x, body.y + body.h * 0.5, body.w, 1.0, 0.0, fade(colour, 0xa0));
-                }
-            }
-            if chosen {
-                p.outlined(b.x, b.y, b.w, b.h, 4.0, 0, 1.5, TEXT);
-            }
-            let mut nx = b.x + 5.0;
-            if c.launched {
-                p.tri([(nx, b.y + 3.0), (nx, b.y + 11.0), (nx + 7.0, b.y + 7.0)], 0.5, ON_SUGAR);
-                nx += 10.0;
-                if let Some(at) = self.playhead().filter(|_| self.what() == What::Launched) {
-                    let f = (at % c.len.max(1) as f32) / c.len.max(1) as f32;
-                    p.rect(cx, b.y + b.h - 3.0, cw * f, 3.0, 1.5, TEXT);
-                }
-            }
-            let st = Style { colour: if dim { DIM } else { ON_SUGAR }, ..CLIP_NAME };
-            p.text_in(nx, b.y + 10.5, b.w - (nx - b.x) - 4.0, st, &name);
-        }
-        // Section markers: a flag in the ruler and a faint line down the song.
-        for m in &self.project.markers {
-            let mx = sx(m.at as f32);
-            if mx >= g.x && mx < g.x + g.w {
-                p.rect(mx, g.y, 1.0, g.h, 0.0, fade(MARK, 0x50));
-                let w = p.text_width(CLIP_NAME, &m.name).min(110.0) + 10.0;
-                p.rect(mx, ruler.y + 1.0, w, 13.0, 3.0, MARK);
-                p.rect(mx, ruler.y + 1.0, 2.0, head - 1.0, 0.0, MARK);
-                p.text_in(mx + 5.0, ruler.y + 10.5, w - 8.0, Style { colour: ON_SUGAR, ..CLIP_NAME }, &m.name);
-            }
-        }
-        let cx = sx(self.cursor as f32);
-        if cx >= g.x && cx < g.x + g.w {
-            p.tri([(cx - 5.0, ruler.y + head - 8.0), (cx + 5.0, ruler.y + head - 8.0), (cx, ruler.y + head)], 0.5, DIM);
-        }
-        hit(s, ruler, Target::Create(Cr::Ruler));
-        if let Some(at) = self.playhead().filter(|_| self.what() == What::Song) {
-            let lx = sx(at);
-            if lx >= g.x {
-                p.glow(lx - 1.0, g.y, 3.0, g.h, 0.0, 6.0, fade(SUGAR, 0x60));
-                p.rect(lx - 0.5, ruler.y, 2.0, g.h + head, 0.0, SUGAR);
-                p.tri([(lx - 6.0, ruler.y), (lx + 7.0, ruler.y), (lx + 0.5, ruler.y + 8.0)], 0.5, SUGAR);
-            }
-        }
-        hit(s, g, Target::Create(Cr::Lane));
-    }
-
-    /// The song's tempo lane in `r` (the song from `x`): its curve, points and metre changes, named at the left.
-    fn tempo_lane(&mut self, p: &mut Painter, s: &mut State, r: Rect, x: f32) {
-        let (pr, px, x0) = (&self.project, self.song_px, self.song_x);
-        let lane = Rect::new(x, r.y, r.w - (x - r.x), r.h);
-        self.touch.tempo_lane = lane;
-        p.rect(lane.x, lane.y, lane.w, lane.h, 0.0, fade(TEMPO, 0x0a));
-        p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-        let y = |bpm: f32| lane.y + lane.h - 3.0 - (bpm - TEMPO_LO) / (TEMPO_HI - TEMPO_LO) * (lane.h - 6.0);
-        let y = |bpm: f32| y(bpm).clamp(lane.y + 2.0, lane.y + lane.h - 2.0);
-        // Ramps are straight between the points, so the curve is a line from each to the next.
-        let right = x0 + lane.w / px;
-        let mut knots: Vec<f32> = pr.tempo.iter().map(|q| q.0 as f32).filter(|&t| t > x0 && t < right).collect();
-        knots.insert(0, x0);
-        knots.push(right);
-        let at = |t: f32| (lane.x + (t - x0) * px, y(pr.bpm_at(t)));
-        for w in knots.windows(2) {
-            p.line(at(w[0]), at(w[1]), 1.5, fade(TEMPO, 0xc0));
-        }
-        for &(step, bpm) in &pr.tempo {
-            let qx = lane.x + (step as f32 - x0) * px;
-            if qx >= lane.x - 4.0 && qx <= lane.x + lane.w {
-                p.rect(qx - 4.0, y(bpm) - 4.0, 8.0, 8.0, 4.0, TEMPO);
-                p.text(qx + 6.0, lane.y + 10.0, Style { colour: TEMPO, ..SMALL }, &format!("{bpm:.0}"));
-            }
-        }
-        for &(step, (n, d)) in &pr.metre {
-            let mx = lane.x + (step as f32 - x0) * px;
-            if mx >= lane.x && mx < lane.x + lane.w {
-                p.rect(mx, lane.y, 2.0, lane.h, 0.0, MARK);
-                p.text(mx + 4.0, lane.y + lane.h - 4.0, Style { colour: MARK, ..CLIP_NAME }, &format!("{n}/{d}"));
-            }
-        }
-        let (bpm, sig) = (pr.bpm_at(self.cursor as f32), pr.sig_at(self.cursor));
-        p.text(r.x + 15.0, r.y + 12.0, LABEL, "TEMPO");
-        p.text(r.x + 15.0, r.y + 24.0, SMALL, &format!("{bpm:.0}  {}/{}", sig.0, sig.1));
-        hit(s, lane, Target::Create(Cr::TempoLane));
-    }
-
-    /// An audio clip's inside: its takes as lanes, its fades on their curve, their handles when chosen.
-    #[allow(clippy::too_many_arguments)]
-    fn audio_look(
-        &self,
-        p: &mut Painter,
-        b: Rect,
-        body: Rect,
-        (cx, cw): (f32, f32),
-        c: &Clip,
-        colour: u32,
-        chosen: bool,
-    ) {
-        let ink = fade(colour, 0xa0);
-        match c.take_of() {
-            Some((k, n)) if n > 1 => {
-                let h = (body.h / n as f32).min(8.0);
-                for t in 0..n {
-                    let lit = t + 1 == k;
-                    let ty = body.y + body.h - (n - t) as f32 * h;
-                    p.rect(
-                        body.x,
-                        ty + 1.0,
-                        body.w,
-                        (h - 2.0).max(1.0),
-                        1.0,
-                        if lit { colour } else { fade(colour, 0x30) },
-                    );
-                }
-            }
-            _ => p.rect(body.x, body.y + body.h * 0.5, body.w, 1.0, 0.0, ink),
-        }
-        let px = self.song_px;
-        let (fi, fo) = (c.fades.0 as f32 * px, c.fades.1 as f32 * px);
-        let curve = |t: f32| crate::create::curve(c.curve, t);
-        // Each fade drawn from the floor up its curve.
-        for (from, w, out) in [(cx, fi, false), (cx + cw - fo, fo, true)] {
-            if w < 2.0 {
-                continue;
-            }
-            let at = |k: f32| {
-                let t = if out { 1.0 - k } else { k };
-                (from + k * w, body.y + body.h - curve(t) * body.h)
-            };
-            for k in 0..12 {
-                let (a, z) = (at(k as f32 / 12.0), at((k + 1) as f32 / 12.0));
-                if z.0 >= body.x && a.0 <= body.x + body.w {
-                    p.line(a, z, 1.5, TEXT);
-                }
-            }
-        }
-        if chosen {
-            for hx in [cx + fi, cx + cw - fo] {
-                if hx >= b.x - 1.0 && hx <= b.x + b.w + 1.0 {
-                    p.rect(hx - 5.0, b.y + 2.0, 10.0, 10.0, 5.0, TEXT);
-                }
-            }
-        }
-    }
-
-    /// What a clip is called and the colour it is drawn in.
-    fn clip_look(&self, s: &State, c: &Clip) -> (Cow<'_, str>, u32) {
-        let (name, own) = match &c.kind {
-            Kind::Pattern(n) => (Cow::Borrowed(self.project.patterns[*n].name.as_str()), SUGAR),
-            Kind::Audio(path) => {
-                let mut name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                for (on, tag) in [(c.reverse, "REV "), (c.fit, "FIT ")] {
-                    if on {
-                        name.insert_str(0, tag);
-                    }
-                }
-                (Cow::Owned(name), MARK)
-            }
-            Kind::Automation { param, .. } => {
-                (Cow::Owned(self.project.knob_label(*param).unwrap_or_else(|| "Automation".into())), kit::AUTO)
-            }
-            Kind::Cue(d) => {
-                let name = s.lights.sfx.engine.devices().get(*d).map_or("FX", |d| d.name.as_str());
-                (Cow::Owned(format!("Cue {name}")), CUE)
-            }
-        };
-        let colour = match COLOURS[usize::from(c.colour).min(COLOURS.len() - 1)] {
-            0 => own,
-            c => rgb(c),
-        };
-        (name, colour)
-    }
-
-    /// Pattern `n` repeated along a clip: a thin row per channel, its steps as ticks and its notes as bars.
-    /// Each pattern's channels with something in them and its length in steps, once a frame for every clip.
-    fn shapes(&mut self) {
-        let b = &mut *self.bars;
-        b.lanes.clear();
-        b.shapes.clear();
-        for pat in &self.project.patterns {
-            let from = b.lanes.len();
-            let used =
-                |&k: &usize| pat.steps[k].iter().any(|&v| v > 0) || pat.notes.get(k).is_some_and(|n| !n.is_empty());
-            b.lanes.extend((0..pat.steps.len()).filter(used));
-            b.shapes.push((from..b.lanes.len(), (pat.ticks() / STEP).max(1)));
-        }
-    }
-
-    fn pattern_preview(&self, p: &mut Painter, body: Rect, cx: f32, c: &Clip, n: usize, colour: u32) {
-        let pat = &self.project.patterns[n];
-        let Some((at, span)) = self.bars.shapes.get(n).cloned() else { return };
-        let used = &self.bars.lanes[at];
-        if used.is_empty() || body.h < 6.0 {
-            return;
-        }
-        let lane = body.h / used.len() as f32;
-        let px = self.song_px;
-        let ink = fade(TEXT, 0xb0);
-        let right = body.x + body.w;
-        for (row, &k) in used.iter().enumerate() {
-            let y = body.y + row as f32 * lane;
-            let mut rep = 0;
-            while rep * span < c.len + c.offset {
-                let base = cx + (rep * span) as f32 * px - c.offset as f32 * px;
-                if base > right {
-                    break;
-                }
-                for (i, &v) in pat.steps[k].iter().enumerate() {
-                    let x = (base + i as f32 * px).max(body.x);
-                    if v > 0 && x >= base + i as f32 * px - 2.0 && x < right && x < cx + c.len as f32 * px {
-                        // Louder steps stand taller.
-                        let hh = (lane * 0.8 * (0.35 + 0.65 * f32::from(v.min(127)) / 127.0)).max(1.0);
-                        p.rect(x, y + lane * 0.9 - hh, (px - 1.0).clamp(1.0, 4.0), hh, 0.5, ink);
-                    }
-                }
-                for note in pat.notes.get(k).into_iter().flatten() {
-                    let x = base + (note.at / STEP) as f32 * px;
-                    let w = (note.len as f32 / STEP as f32 * px - 1.0).max(1.0);
-                    let x1 = (x + w).min(right).min(cx + c.len as f32 * px);
-                    if x1 > x.max(body.x) {
-                        p.rect(x.max(body.x), y + lane * 0.2, x1 - x.max(body.x), (lane * 0.6).max(1.0), 0.5, colour);
-                    }
-                }
-                rep += 1;
-            }
-        }
-    }
-
     fn browser(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         self.bars.areas[3] = r;
         let tb = Rect::new(r.x + kit::S2, r.y + kit::S2, r.w - 2.0 * kit::S2, 40.0);
@@ -3606,16 +2897,19 @@ impl State {
 
     /// Whether holding `t`, or a right click on it, does something of its own.
     pub(crate) fn create_holds(t: Cr) -> bool {
-        matches!(t, Cr::Mute(_))
+        use playlist::Sg;
+        matches!(t, Cr::Mute(_) | Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_)))
     }
 
     /// `t` held at `at`, or right clicked: the finger lifting then does nothing more.
-    pub(crate) fn create_hold(&mut self, t: Cr, _at: (f32, f32)) {
+    pub(crate) fn create_hold(&mut self, t: Cr, at: (f32, f32)) {
         self.with_create(|c, _| {
             c.grab = None;
             if let Cr::Mute(i) = t {
                 c.edit();
                 c.project.channels[i].solo ^= true;
+            } else {
+                c.song_hold(t, at);
             }
         });
     }
@@ -3646,7 +2940,8 @@ impl State {
     }
 
     pub(crate) fn create_wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
-        self.view == View::Create && self.create.wheel(x, y, dy, self.wheel_mods.ctrl)
+        let m = self.wheel_mods;
+        self.view == View::Create && (self.create.song_wheel((x, y), dy, m) || self.create.wheel(x, y, dy, m.ctrl))
     }
 
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves, the bottom rows play notes in.
@@ -3678,7 +2973,7 @@ mod tests {
     }
 
     /// A tap on `t`; on a phone, through MORE when it waits there.
-    fn tap(s: &mut State, t: Cr) {
+    pub(super) fn tap(s: &mut State, t: Cr) {
         if s.rect_of(Target::Create(t)).is_none() && s.rect_of(Target::Create(Cr::More)).is_some() {
             tap(s, Cr::More);
             let (w, h) = SIZE.get();
@@ -3806,105 +3101,6 @@ mod tests {
     }
 
     #[test]
-    fn the_playlist_places_patterns_and_automation() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        s.create.section = SONG;
-        paint_at(&mut s, 1200.0, 800.0);
-        let g = s.create.lanes;
-        let at = (g.r.x + g.px * 20.0, g.r.y + g.row * 1.5);
-        s.create_press(Cr::Lane, at);
-        s.create_release(Cr::Lane, at);
-        let c = s.create.project.clips.last().unwrap().clone();
-        assert_eq!((c.track, c.at, c.kind), (1, 16, Kind::Pattern(0)), "put on the bar tapped");
-        s.create.place = 2;
-        let at = (g.r.x + g.px * 2.0, g.r.y + g.row * 2.5);
-        s.create_press(Cr::Lane, at);
-        s.create_release(Cr::Lane, at);
-        assert!(matches!(s.create.project.clips.last().unwrap().kind, Kind::Automation { .. }));
-        // Chosen, the clip is drawn on by hand: a point where touched, more along the drag.
-        let i = s.create.project.clips.len() - 1;
-        let low = (g.r.x + g.px * 8.0, g.r.y + g.row * 3.0 - 6.0);
-        s.create_press(Cr::Lane, low);
-        s.create_drag(Cr::Lane, low.0 + g.px * 6.0, g.r.y + g.row * 2.0 + 8.0);
-        s.create_release(Cr::Lane, low);
-        let Kind::Automation { points, .. } = &s.create.project.clips[i].kind else { unreachable!() };
-        assert!(points.windows(2).all(|w| w[0].at < w[1].at), "kept in order: {points:?}");
-        assert!(points.iter().any(|q| q.level < 0.1) && points.iter().any(|q| q.level > 0.9), "{points:?}");
-    }
-
-    #[test]
-    fn the_song_takes_tempo_points_metre_fades_and_takes_by_touch() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        s.create.section = SONG;
-        paint_at(&mut s, 1200.0, 800.0);
-        let (g, lane) = (s.create.lanes, s.create.touch.tempo_lane);
-        let at = (g.r.x + (16.0 - g.x0) * g.px, lane.y + lane.h * 0.5);
-        let up = (at.0, at.1 - 10.0);
-        s.create_press(Cr::TempoLane, at);
-        s.create_drag(Cr::TempoLane, up.0, up.1);
-        s.create_release(Cr::TempoLane, up);
-        assert_eq!(s.create.project.tempo, [(16, 177.0)], "put on the beat at 130, dragged up");
-        s.create_press(Cr::TempoLane, up);
-        s.create_release(Cr::TempoLane, up);
-        assert!(s.create.project.tempo.is_empty(), "a tap on it takes it away");
-        s.create.cursor = 20;
-        tap(&mut s, Cr::Metre);
-        assert_eq!(s.create.project.metre, [(16, (3, 4))]);
-        s.create.project.clips.push(Clip::new(1, 0, 32, Kind::Audio("/t/a.opus".into())));
-        s.create.clip = Some(1);
-        paint_at(&mut s, 1200.0, 800.0);
-        for t in [Cr::Reverse, Cr::Fit, Cr::Curve] {
-            tap(&mut s, t);
-        }
-        let c = &s.create.project.clips[1];
-        assert!(c.reverse && c.fit && c.curve == 1, "{c:?}");
-        let g = s.create.lanes;
-        let top = g.r.y + (1.0 - g.y0) * g.row;
-        let handle = (g.r.x + (0.0 - g.x0) * g.px + 1.0, top + 6.0);
-        s.create_press(Cr::Lane, handle);
-        s.create_drag(Cr::Lane, handle.0 + 4.0 * g.px, handle.1);
-        s.create_release(Cr::Lane, (handle.0 + 4.0 * g.px, handle.1));
-        assert_eq!(s.create.project.clips[1].fades, (4, 0), "the fade in pulled by its handle");
-        s.create.project.add_take(Some(1), "/t/b.opus".into(), 0, 0);
-        paint_at(&mut s, 1200.0, 800.0);
-        tap(&mut s, Cr::Take);
-        assert_eq!(s.create.project.clips[1].kind, Kind::Audio("/t/a.opus".into()), "back to the first take");
-        assert!(s.rect_of(Target::Create(Cr::ExportParts(true))).is_some());
-    }
-
-    #[test]
-    fn two_fingers_and_ctrl_wheel_zoom_and_move_the_song() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        s.create.section = SONG;
-        paint_at(&mut s, 1200.0, 800.0);
-        let g = s.create.lanes;
-        let (y, clips, px) = (g.r.y + g.row * 2.5, s.create.project.clips.len(), s.create.song_px);
-        s.pointer_down(1, g.r.x + 300.0, y);
-        s.pointer_down(2, g.r.x + 400.0, y);
-        assert_eq!(s.create.project.clips.len(), clips, "the first finger's clip is taken back");
-        s.pointer_move(2, g.r.x + 500.0, y);
-        assert!((s.create.song_px - px * 2.0).abs() < 1e-3, "twice the gap, twice the zoom");
-        s.pointer_move(1, g.r.x + 350.0, y);
-        s.pointer_move(2, g.r.x + 550.0, y);
-        let mid = g.r.x + 450.0;
-        let under = (mid - g.r.x) / s.create.song_px + s.create.song_x;
-        assert!((under - (350.0 / px + g.x0)).abs() < 0.01, "the song moves with the fingers: {under}");
-        s.pointer_up(2, y);
-        s.pointer_up(1, y);
-        assert_eq!(s.create.project.clips.len(), clips);
-        paint_at(&mut s, 1200.0, 800.0);
-        let g = s.create.lanes;
-        let x = g.r.x + 200.0;
-        let before = g.step_at(x);
-        s.create.wheel(x, y, 1.0, true);
-        let after = (x - g.r.x) / s.create.song_px + s.create.song_x;
-        assert!((after - before).abs() < 0.01 && s.create.song_px > g.px, "zoomed about the pointer");
-    }
-
-    #[test]
     fn format_opens_the_song_export_format_menu_and_export_uses_the_pick() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
@@ -4005,7 +3201,7 @@ mod tests {
     }
 
     #[test]
-    fn the_note_tools_fills_and_clip_tools_work_from_their_buttons() {
+    fn the_note_tools_and_fills_work_from_their_buttons() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
         paint_at(&mut s, 915.0, 412.0);
@@ -4025,15 +3221,6 @@ mod tests {
         s.create_key(Key::Char('c'), Mods { ctrl: true, ..Mods::default() });
         s.create_key(Key::Char('v'), Mods { ctrl: true, ..Mods::default() });
         assert_eq!(s.create.project.patterns[0].notes[ch].len(), 2, "copy and paste");
-        tap(&mut s, Cr::Section(SONG));
-        paint_at(&mut s, 915.0, 412.0);
-        s.create.clip = Some(0);
-        s.create.project.clips[0].len = 32;
-        tap(&mut s, Cr::SplitClip);
-        let lens: Vec<u32> = s.create.project.clips.iter().map(|c| c.len).collect();
-        assert_eq!(lens, [16, 16], "SPLIT cuts on the bar");
-        tap(&mut s, Cr::CopyClip);
-        assert_eq!(s.create.project.clips.len(), 3);
     }
 
     #[test]
@@ -4063,7 +3250,7 @@ mod tests {
     }
 
     #[test]
-    fn solo_click_markers_loop_arrangements_and_launch_work_from_their_buttons() {
+    fn solo_click_and_count_in_work_from_their_buttons() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
         paint_at(&mut s, 915.0, 412.0);
@@ -4078,51 +3265,6 @@ mod tests {
         let plan = s.create.plan(true);
         assert_eq!((plan.click, plan.lead), (true, 16), "a bar counted in while recording");
         s.create.recording = false;
-        tap(&mut s, Cr::Section(SONG));
-        paint_at(&mut s, 915.0, 412.0);
-        s.create.cursor = 16;
-        tap(&mut s, Cr::Mark);
-        assert_eq!(s.create.project.markers[0].name, "Marker 1");
-        s.create.clip = Some(0);
-        tap(&mut s, Cr::Loop);
-        assert_eq!(s.create.project.looped, Some((0, 16)), "LOOP loops the chosen clip");
-        tap(&mut s, Cr::Colour);
-        assert_eq!(s.create.project.clips[0].colour, 1);
-        tap(&mut s, Cr::NewArrangement);
-        assert!(s.create.project.clips.is_empty() && s.create.project.markers.is_empty());
-        tap(&mut s, Cr::Arrangement);
-        assert_eq!((s.create.project.arrangement, s.create.project.clips.len()), (0, 1), "back to the first");
-        paint_at(&mut s, 915.0, 412.0);
-        tap(&mut s, Cr::Launch);
-        paint_at(&mut s, 915.0, 412.0);
-        let r = s.create.lanes;
-        let at = (r.r.x + 4.0, r.r.y + r.row * 0.5);
-        s.create_press(Cr::Lane, at);
-        s.create_release(Cr::Lane, at);
-        assert!(s.create.project.clips[0].launched, "a tap launches the clip");
-        assert_eq!(s.create.what(), What::Launched);
-        tap(&mut s, Cr::Launch);
-        assert!(!s.create.project.clips[0].launched);
-    }
-
-    #[test]
-    fn the_ruler_drags_a_loop_region_and_taps_where_playing_starts() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        s.create.section = SONG;
-        paint_at(&mut s, 915.0, 412.0);
-        let g = s.create.lanes;
-        let x = |step: f32| g.r.x + (step - g.x0) * g.px + 1.0;
-        let y = s.create.ruler.y + 10.0;
-        s.create_press(Cr::Ruler, (x(17.0), y));
-        s.create_drag(Cr::Ruler, x(40.0), y);
-        s.create_release(Cr::Ruler, (x(40.0), y));
-        assert_eq!(s.create.project.looped, Some((16, 48)));
-        s.create_press(Cr::Ruler, (x(33.0), y));
-        s.create_release(Cr::Ruler, (x(33.0), y));
-        assert_eq!(s.create.cursor, 32);
-        s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
-        assert_eq!(s.create.project.looped, None, "the region undoes");
     }
 
     #[test]
@@ -4171,21 +3313,6 @@ mod tests {
         assert!(matches!(shown[0].target, Target::Create(Cr::Item(n)) if n == i));
         let next = sounds().iter().position(|(n, _)| n == "808 long").unwrap();
         assert!(matches!(shown[1].target, Target::Create(Cr::Item(n)) if n == next), "picked by their place");
-    }
-
-    #[test]
-    fn song_and_next_grow_the_pattern_into_sections() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        s.create.section = SONG;
-        paint_at(&mut s, 915.0, 412.0);
-        tap(&mut s, Cr::AutoArrange);
-        assert_eq!(s.create.project.markers.len(), 8);
-        tap(&mut s, Cr::Undo);
-        assert_eq!(s.create.project.clips.len(), 1, "undo brings the loop back");
-        tap(&mut s, Cr::NextSection);
-        assert_eq!(s.create.project.clips.len(), 2);
-        assert_eq!(s.create.project.markers[0].name, "Build");
     }
 
     #[test]
@@ -4412,81 +3539,6 @@ mod tests {
                     std::fs::write(format!("{dir}/{name}_{tag}.ppm"), out).unwrap();
                 });
             }
-        }
-    }
-
-    /// The SONG view as pictures on a landscape phone and a desktop, written where CREATE_SHOTS names.
-    #[test]
-    #[ignore = "writes pictures"]
-    fn song_shots() {
-        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
-        std::fs::create_dir_all(&dir).unwrap();
-        for (name, w, h, scale, full) in [
-            ("song_phone", 2316, 1080, 2.6, true),
-            ("song_desktop", 1920, 1080, 1.0, true),
-            ("song_empty", 2316, 1080, 2.6, false),
-        ] {
-            let mut s = State::new(None, |_| None, None, 48_000);
-            s.view = View::Create;
-            s.create.section = SONG;
-            if full {
-                s.create.project = crate::create::template(2);
-                let p = &mut s.create.project;
-                let bar = p.bar_steps();
-                let len = p.patterns[0].len;
-                p.clips.clear();
-                // One pattern per channel, so each track reads as its own part.
-                let whole = p.patterns[0].clone();
-                p.patterns = (0..5)
-                    .map(|k| {
-                        let mut one = whole.clone();
-                        one.name = p.channels[k].name.clone();
-                        (0..one.steps.len()).filter(|&j| j != k).for_each(|j| {
-                            one.steps[j].fill(0);
-                            one.notes[j].clear();
-                        });
-                        one
-                    })
-                    .collect();
-                for (track, from, to) in [(0, 0, 16), (1, 4, 16), (2, 8, 16), (3, 4, 12), (4, 8, 16)] {
-                    for b in (from..to).step_by((len / bar).max(1) as usize) {
-                        let mut c = Clip::new(track, b * bar, len, Kind::Pattern(track));
-                        c.colour = [0, 1, 4, 6, 7][track];
-                        p.clips.push(c);
-                    }
-                }
-                let param = ParamId::new(p.channels[0].strip as u16, Slot::Strip, STRIP_GAIN);
-                let ride = Kind::Automation { param, points: ramp_points(1) };
-                p.clips.push(Clip::new(6, 4 * bar, 4 * bar, ride));
-                p.markers = ["Intro", "Build", "Drop"]
-                    .iter()
-                    .zip([0, 4, 8])
-                    .map(|(n, b)| crate::create::Marker { at: b * bar, name: (*n).into() })
-                    .collect();
-                p.looped = Some((8 * bar, 12 * bar));
-                p.tempo = vec![(4 * bar, 140.0), (8 * bar, 150.0), (12 * bar, 128.0)];
-                p.metre = vec![(12 * bar, (3, 4))];
-                let mut take = Clip::new(5, 8 * bar, 4 * bar, Kind::Audio("/takes/Vox.opus".into()));
-                (take.fades, take.curve) = ((bar, bar / 2), 3);
-                take.takes = vec!["/takes/Vox 1.opus".into(), "/takes/Vox.opus".into(), "/takes/Vox 3.opus".into()];
-                p.clips.push(take);
-                s.create.clip = Some(3);
-                s.create.cursor = 6 * bar;
-            }
-            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
-            p.begin(scale);
-            super::super::paint(&mut p, &mut s, w as f32 / scale, h as f32 / scale);
-            let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
-            gpu.render(&mut p, 0);
-            gpu.read(|px| {
-                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
-                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
-                    for c in row[..px.width as usize * 4].chunks(4) {
-                        out.extend_from_slice(&[c[2], c[1], c[0]]);
-                    }
-                }
-                std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
-            });
         }
     }
 
