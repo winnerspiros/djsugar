@@ -45,6 +45,7 @@ mod sweep;
 mod tame;
 #[cfg(test)]
 mod testkit;
+mod throw;
 mod tilt;
 mod vinyl;
 mod vocoder;
@@ -92,6 +93,7 @@ pub use stereo::*;
 pub use strip::*;
 pub use sweep::*;
 pub use tame::*;
+pub use throw::*;
 pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
@@ -319,6 +321,7 @@ effects! {
     Lows "Low end" Chain LOWS_PARAMS Lows;
     Lush "Lush" Chain LUSH_PARAMS Lush;
     Sift "Sift" Dynamics SIFT_PARAMS Sift;
+    Throw "Throw" Delay THROW_PARAMS Throw;
 }
 
 impl EffectKind {
@@ -462,6 +465,7 @@ impl EffectSpec {
             (EffectKind::Looper, 0) => &LOOP_DOES,
             (EffectKind::Sweep, 2) => &SLOPES,
             (EffectKind::Master, 5) => &LOUD_STYLES,
+            (EffectKind::Throw, 4) => &SWITCH,
             _ => return None,
         })
     }
