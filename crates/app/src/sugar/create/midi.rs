@@ -1127,7 +1127,7 @@ mod tests {
         send(&mut s, "MCU", [0x90, 0x11, 0x7f]);
         assert!(s.create.project.channels[1].mute, "the others are as they were");
         s.create.links().jump = true;
-        send(&mut s, "X-TOUCH COMPACT", [0xb0, 3, 0]);
+        send(&mut s, "X-touch compact", [0xb0, 3, 0]);
         assert_eq!(s.create.project.channels[2].volume, 0.0);
     }
 
