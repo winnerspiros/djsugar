@@ -90,8 +90,7 @@ impl Create {
             Some(Land::On(i, _)) => {
                 self.edit();
                 let sound = self.channel_sound(c.what);
-                let ch = &mut self.project.channels[i];
-                (ch.name, ch.sound) = (c.name, sound);
+                self.put_sound(i, &c.name, sound);
                 self.channel = i;
                 self.audition();
             }
@@ -123,9 +122,12 @@ impl Create {
         }
     }
 
-    fn new_channel(&mut self, name: &str, what: Browsed) {
-        self.edit();
+    pub(super) fn new_channel(&mut self, name: &str, what: Browsed) {
         let sound = self.channel_sound(what);
+        if self.replace(name, &sound) {
+            return;
+        }
+        self.edit();
         self.channel = self.project.add_channel(name, sound);
         self.audition();
     }
