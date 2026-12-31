@@ -70,12 +70,12 @@ impl Pickup {
 /// How a control's messages are read, as the list of links names it.
 pub fn mode_name(m: Mode) -> &'static str {
     match m {
-        Mode::Absolute => "KNOB",
-        Mode::Relative => "ENDLESS",
-        Mode::Signed => "ENDLESS B",
-        Mode::Offset => "ENDLESS C",
-        Mode::Toggle => "PRESS ON, PRESS OFF",
-        Mode::Gate => "WHILE HELD",
+        Mode::Absolute => "Knob",
+        Mode::Relative => "Endless",
+        Mode::Signed => "Endless B",
+        Mode::Offset => "Endless C",
+        Mode::Toggle => "Press on, press off",
+        Mode::Gate => "While held",
     }
 }
 
@@ -86,8 +86,8 @@ pub fn source_name(s: Source) -> String {
         Source::Note { channel, note } => {
             (format!("{}{}", super::NAMES[usize::from(note % 12)], i16::from(note) / 12 - 1), channel)
         }
-        Source::Bend { channel } => ("BEND".into(), channel),
-        Source::Pressure { channel } => ("PRESSURE".into(), channel),
+        Source::Bend { channel } => ("Bend".into(), channel),
+        Source::Pressure { channel } => ("Pressure".into(), channel),
     };
     if channel == 0 { what } else { format!("{what} ch {}", channel + 1) }
 }
@@ -266,7 +266,7 @@ mod tests {
         l.arm(&knob(1));
         l.message(&[0xb2, 40, 1], |_| None);
         l.next_mode(0);
-        assert_eq!(mode_name(l.all()[0].mode), "ENDLESS");
+        assert_eq!(mode_name(l.all()[0].mode), "Endless");
         let Did::Set(set) = l.message(&[0xb2, 40, 127], |_| Some(0.5)) else { panic!() };
         assert!((set[0].1 - (0.5 - 1.0 / 127.0)).abs() < 1e-5, "one step down from where it is");
         l.flip(0);

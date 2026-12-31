@@ -42,16 +42,16 @@ impl Family {
 
     pub fn name(self) -> &'static str {
         match self {
-            Family::Bass => "BASS",
-            Family::Lead => "LEAD",
-            Family::Keys => "KEYS",
-            Family::Pad => "PAD",
-            Family::Pluck => "PLUCK",
-            Family::Bell => "BELL",
-            Family::Kit => "KIT",
-            Family::Strings => "STRINGS",
+            Family::Bass => "Bass",
+            Family::Lead => "Lead",
+            Family::Keys => "Keys",
+            Family::Pad => "Pad",
+            Family::Pluck => "Pluck",
+            Family::Bell => "Bell",
+            Family::Kit => "Kit",
+            Family::Strings => "Strings",
             Family::Fx => "FX",
-            Family::Drum => "DRUM",
+            Family::Drum => "Drum",
         }
     }
 }

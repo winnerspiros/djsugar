@@ -230,7 +230,7 @@ impl Create {
         p.text_in(x, r.y + 26.0, room, line, &what);
         let dir = crate::prepare::mix::export::default_dir();
         p.text_in(x, r.y + 46.0, room, SMALL, &format!("Into {}", dir.display()));
-        kit::button(p, s, b, "Export", kit::Look::On(SUGAR), Target::Create(Cr::Out(Ex::Go)));
+        kit::button(p, s, b, "Export", kit::Look::Main(SUGAR), Target::Create(Cr::Out(Ex::Go)));
         if !self.out.made.is_empty() {
             let d = Rect::new(b.x - 120.0 - kit::S2, b.y, 120.0, b.h);
             p.rect(d.x - kit::S2, r.y + 1.0, d.w + kit::S2, r.h - 1.0, 0.0, fade(kit::INK2, 0xff));
