@@ -470,6 +470,9 @@ fn more(t: Mo) -> Hint {
         Mo::PlayChords => "Plays the song's chords on the open channel",
         Mo::PlayBass => "Plays a bass under the song's chords on the open channel",
         Mo::ReadChords => "Names the chords the clip plays along the song",
+        Mo::HearChords => "Names the chords heard in the clip's song along the ruler",
+        Mo::NoChords => "Takes the chords off the markers again",
+        Mo::OnBar => "Starts the clip on a bar of its own song, so its beats fall on the grid",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => "",
     };
