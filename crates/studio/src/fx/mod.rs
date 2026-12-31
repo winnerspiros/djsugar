@@ -657,9 +657,15 @@ mod tests {
                     let at = (0.5 + 0.75 * dice.white()).clamp(0.0, 1.0);
                     fx.set(i, d.min + (d.max - d.min) * at);
                 }
-                let transport = Transport { bpm: 120.0, beat: (n * MOST) as f64 / 24_000.0, playing: true };
+                // Now and then the song is stopped and started somewhere else, and for a while has no sidechain.
+                if n % 97 == 96 {
+                    fx.reset();
+                }
+                let playing = n % 300 < 250;
+                let beat = if n % 194 < 97 { (n * MOST) as f64 / 24_000.0 } else { 3.0 };
+                let transport = Transport { bpm: 120.0, beat, playing };
                 let m = l.len();
-                let key = Some((&y[n * MOST..][..m], &x[n * MOST..][..m]));
+                let key = (n % 50 < 40).then_some((&y[n * MOST..][..m], &x[n * MOST..][..m]));
                 fx.process(Block { left: l, right: r, key, transport });
             }
             // What it gives with its knobs standing at their ends, all at the top, all at the bottom and six ways
