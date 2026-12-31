@@ -263,7 +263,10 @@ impl Pattern {
         let hits = |row: &Vec<Hit>| {
             let odd = row.iter().enumerate().filter(|(_, h)| **h != Hit::default());
             Value::Array(
-                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.mod_y, h.release])).collect(),
+                odd.map(|(k, h)| {
+                    json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.mod_y, h.release])
+                })
+                .collect(),
             )
         };
         json!({
@@ -697,7 +700,8 @@ mod tests {
             colour: 4,
             ..pat.notes[4][0]
         };
-        *pat.hit_mut(1, 4) = Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, mod_y: 6, chance: 44, release: 90 };
+        *pat.hit_mut(1, 4) =
+            Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, mod_y: 6, chance: 44, release: 90 };
         (pat.loops[2], pat.colour) = (12, 5);
         p.clips.push(Clip { offset: 3, colour: 2, ..Clip::new(1, 16, 16, Kind::Audio("/music/b.flac".into())) });
         let points = vec![Point { ease: Ease::Steps(3), ..Point::new(0.0, 0.2) }, Point::new(1.0, 0.9)];
