@@ -420,8 +420,9 @@ struct Bars {
     strip: Option<Rect>,
     spill: Vec<(std::ops::Range<usize>, bool, Cr)>,
     spilt: String,
-    /// Where a passing message goes: under the bars, where no button is.
-    notice: f32,
+    /// Where a passing message goes, by its top and the width it is centred in: under the bars, or in the bar's own
+    /// empty stretch.
+    notice: (Rect, Option<Rect>),
     /// Kept between frames so painting one allocates nothing: the browser's rows and a line of text.
     line: String,
     /// The song's bar starts.
@@ -1400,7 +1401,11 @@ impl Create {
         self.bars.spill.clear();
         self.bars.spilt.clear();
         let body = if wide { self.desk_bar(p, s, r, glide) } else { self.phone_bar(p, s, r, glide) };
-        self.bars.notice = body.y + if wide || self.files { 2.0 * TOUCH } else { kit::S2 };
+        // A phone's bar has room where a page puts no tools; else it goes under the bars, and a page's own tools.
+        let down = if wide || self.files { 2.0 * TOUCH } else { kit::S2 };
+        let empty = self.bars.strip.filter(|st| !self.has_tools() && st.y < body.y);
+        let empty = empty.map(|st| Rect::new(st.x, st.y + kit::S2, st.w, TOUCH));
+        self.bars.notice = (Rect::new(r.x, body.y + down, r.w, TOUCH), empty);
         let mark = p.mark();
         if self.files {
             self.draw_sheet(p, s, body);
@@ -1516,9 +1521,10 @@ impl Create {
         Rect::new(r.x, r.y + h, r.w, r.h - h)
     }
 
-    /// The top of a passing message over Create.
-    pub(super) fn notice_top(&self) -> f32 {
-        self.bars.notice
+    /// Where a passing message `w` wide goes over Create: its top, and the width it is centred in.
+    pub(super) fn notice_room(&self, w: f32) -> Rect {
+        let (under, empty) = self.bars.notice;
+        empty.filter(|e| w <= e.w).unwrap_or(under)
     }
 
     /// Whether what is open has a row of tools: a phone held upright keeps room for them only then.
@@ -2169,9 +2175,20 @@ mod tests {
             s.view = View::Create;
             paint_at(&mut s, w, h);
             let bar = s.rect_of(Target::Create(Cr::Play)).expect("the transport is drawn");
-            let top = s.create.notice_top();
+            let top = s.create.notice_room(200.0).y;
             assert!(top >= bar.y + bar.h && top < h * 0.35, "at {w}: {top} under {bar:?}");
         }
+        // A page without tools leaves the bar of a phone lying down empty beside the sections.
+        let mut s = State::new(None, |_| None, None, 48_000);
+        (s.view, s.create.section) = (View::Create, BROWSE);
+        paint_at(&mut s, 915.0, 412.0);
+        let room = s.create.notice_room(200.0);
+        assert!(s.create.notice_room(900.0).y > room.y, "one too long for it goes under the bars");
+        let taken = |hit: &crate::state::Hit| {
+            let (x, y, b) = (room.x + room.w * 0.5, room.y + 18.0, hit.rect);
+            matches!(hit.target, Target::Create(_)) && x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h
+        };
+        assert!(!s.hits.iter().any(taken), "nothing to press under {room:?}");
     }
 
     /// On a phone every view's controls are a finger wide; strips dragged along may be lower.
