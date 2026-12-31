@@ -36,6 +36,7 @@ mod pianoroll;
 mod pianoroll_chords;
 mod pianoroll_listen;
 mod pianoroll_phrases;
+mod pianoroll_suggest;
 mod pianoroll_tools;
 mod pianoroll_view;
 mod playlist;

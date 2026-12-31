@@ -33,6 +33,7 @@ pub mod render;
 pub mod song;
 pub mod sound;
 pub mod strips;
+pub mod suggest;
 pub mod surface;
 pub mod sync;
 pub mod synths;
