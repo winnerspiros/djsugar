@@ -8,6 +8,7 @@ mod dehum;
 mod delay;
 mod double;
 mod drive;
+mod drums;
 mod dynamics;
 mod eq;
 mod filter;
@@ -53,6 +54,7 @@ pub use dehum::*;
 pub use delay::*;
 pub use double::*;
 pub use drive::*;
+pub use drums::*;
 pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
@@ -300,6 +302,7 @@ effects! {
     Sweep "Sweep" Filter SWEEP_PARAMS Sweep;
     Rise "Rise" Beat RISE_PARAMS Rise;
     Voice "Voice" Dynamics VOICE_PARAMS Voice;
+    Drums "Drums" Dynamics DRUMS_PARAMS Drums;
 }
 
 impl EffectKind {
