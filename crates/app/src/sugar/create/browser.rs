@@ -113,7 +113,7 @@ pub struct Browser {
     index: Option<Index>,
     kept: Option<Kept>,
     /// Counts changes to what is kept, for the rows to follow.
-    changes: u32,
+    pub(super) changes: u32,
     rows: Vec<Row>,
     made: Option<Made>,
     chosen: Option<Pick>,
@@ -146,14 +146,14 @@ impl Browser {
             && self.look.is_none()
     }
 
-    fn kept(&mut self) -> &mut Kept {
+    pub(super) fn kept(&mut self) -> &mut Kept {
         self.kept.get_or_insert_with(|| {
             let text = kept_file().filter(|_| !cfg!(test)).and_then(|f| std::fs::read_to_string(f).ok());
             Kept::parse(&text.unwrap_or_default())
         })
     }
 
-    fn keep(&mut self) {
+    pub(super) fn keep(&mut self) {
         self.changes += 1;
         let text = self.kept().text();
         if let Some(f) = kept_file().filter(|_| !cfg!(test)) {
@@ -562,6 +562,12 @@ impl Create {
                 }
             }
         }
+    }
+
+    /// One of the player's own sounds onto the open channel.
+    pub(super) fn take_own(&mut self, s: &mut State, file: PathBuf) {
+        self.browser.chosen = Some(Pick::Own(file));
+        self.take(s, true);
     }
 
     /// Takes the sound picked: onto the open channel, or a new one.

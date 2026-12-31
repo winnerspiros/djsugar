@@ -464,7 +464,7 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Trio", Inst::Trio),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
-            ("Organ", Inst::Organ),
+            ("Tone wheel organ", Inst::Organ),
             ("Piano", Inst::Piano),
             ("Electric piano", Inst::Epiano),
             ("Drum designer", Inst::Drum),
