@@ -1,6 +1,8 @@
 //! The mixer's part of the project: strips, their insert slots and sends, and moving them about with everything that
 //! names them kept pointing right.
 
+use std::path::PathBuf;
+
 use djsugar_studio::fx::{EffectKind, PluginRef};
 use djsugar_studio::param::{ParamId, STRIP_FX, STRIP_SEND, Slot};
 use serde_json::{Value, json};
@@ -38,6 +40,8 @@ pub struct Insert {
     pub key: Option<usize>,
     /// The outside effect it is, of [`Project::plugins`], instead of `kind`.
     pub plugin: Option<u16>,
+    /// The recording of a space it plays through, of [`Project::impulses`], where its effect takes one.
+    pub impulse: Option<u16>,
 }
 
 impl Insert {
@@ -47,7 +51,7 @@ impl Insert {
         for (k, d) in knobs.iter_mut().zip(render::insert_descs(kind)) {
             *k = d.to_unit(d.default);
         }
-        Insert { kind, knobs, off: false, mix: 1.0, delta: false, key: None, plugin: None }
+        Insert { kind, knobs, off: false, mix: 1.0, delta: false, key: None, plugin: None, impulse: None }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -60,6 +64,7 @@ impl Insert {
         json!({
             "fx": effect_kind(self.kind).map(EffectKind::name), "knobs": self.knobs[..n], "off": self.off,
             "mix": self.mix, "delta": self.delta, "key": self.key, "plugin": self.plugin,
+            "impulse": self.impulse,
         })
     }
 
@@ -86,6 +91,7 @@ impl Insert {
         ins.mix = v.get("mix").and_then(unit).unwrap_or(1.0);
         ins.key = v.get("key").and_then(Value::as_u64).map(|c| c as usize);
         ins.plugin = v.get("plugin").and_then(Value::as_u64).map(|n| n as u16);
+        ins.impulse = v.get("impulse").and_then(Value::as_u64).map(|n| n as u16);
         ins
     }
 }
@@ -197,6 +203,15 @@ impl Project {
         let n = self.plugins.iter().position(|p| *p == plugin).unwrap_or_else(|| {
             self.plugins.push(plugin);
             self.plugins.len() - 1
+        });
+        n as u16
+    }
+
+    /// A place for the recording of a space at `path`, its own when it is there already.
+    pub fn add_impulse(&mut self, path: PathBuf) -> u16 {
+        let n = self.impulses.iter().position(|p| *p == path).unwrap_or_else(|| {
+            self.impulses.push(path);
+            self.impulses.len() - 1
         });
         n as u16
     }

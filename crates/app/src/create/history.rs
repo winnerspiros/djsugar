@@ -48,6 +48,7 @@ fn rest_of(p: &Project) -> Project {
         markers: p.markers.clone(),
         tracks: p.tracks.clone(),
         plugins: p.plugins.clone(),
+        impulses: p.impulses.clone(),
         tempo: p.tempo.clone(),
         metre: p.metre.clone(),
         channels: Vec::new(),

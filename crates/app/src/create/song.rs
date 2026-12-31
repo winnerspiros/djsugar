@@ -100,6 +100,8 @@ pub struct Clip {
     pub at: u32,
     pub len: u32,
     pub kind: Kind,
+    /// Its own name; empty shows what it plays.
+    pub name: String,
     /// Steps into its pattern or sound it starts from, so a cut clip plays on from the cut.
     pub offset: u32,
     /// Ticks, less than a step, on top of `at`, `len` and `offset`: set by [`Clip::set_ticks`].
@@ -117,6 +119,8 @@ pub struct Clip {
     pub curve: u8,
     pub reverse: bool,
     pub fit: bool,
+    /// Audio only: the file's own beats a minute for the fit, 0 as heard in it. The stems of one song share theirs.
+    pub tempo: f32,
     /// Audio only: its level (1 as it is), pan (-1 to 1), semitones up, and how many times as fast it plays, on
     /// top of any fit. Pitch and speed leave each other alone.
     pub gain: f32,
@@ -139,6 +143,7 @@ impl Clip {
             at,
             len,
             kind,
+            name: String::new(),
             offset: 0,
             fine: (0, 0, 0),
             colour: 0,
@@ -149,6 +154,7 @@ impl Clip {
             curve: 0,
             reverse: false,
             fit: false,
+            tempo: 0.0,
             gain: 1.0,
             clip_pan: 0.0,
             pitch: 0.0,
@@ -241,7 +247,7 @@ pub fn curve(kind: u8, t: f32) -> f32 {
 }
 
 /// A track of the playlist. Tracks past the last one kept are plain.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     /// Empty shows its number.
     pub name: String,
@@ -251,6 +257,31 @@ pub struct Track {
     pub solo: bool,
     /// The strip its audio clips play into.
     pub strip: usize,
+    /// Its height in percent of the view's row, 50 to 250; it keeps it through the view's zoom when `fixed`.
+    pub size: u8,
+    pub fixed: bool,
+    /// Its clips stay on it, moved along it only.
+    pub content: bool,
+    /// Grouped under the track above, and whether what is grouped under this one is folded away.
+    pub under: bool,
+    pub folded: bool,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Track {
+            name: String::new(),
+            colour: 0,
+            mute: false,
+            solo: false,
+            strip: 0,
+            size: 100,
+            fixed: false,
+            content: false,
+            under: false,
+            folded: false,
+        }
+    }
 }
 
 impl Project {
