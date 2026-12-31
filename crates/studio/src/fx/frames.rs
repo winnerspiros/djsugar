@@ -160,6 +160,11 @@ impl Outline {
         Self { raw: line.clone(), even: line.clone(), spare: line, sums: vec![0.0; bins + 1], reach: reach.max(1) }
     }
 
+    /// Sets how many frequencies each side of one count towards its place on the outline.
+    pub fn reach(&mut self, reach: usize) {
+        self.reach = reach.max(1);
+    }
+
     /// How loud each frequency of `spectrum` is, and the outline over them.
     pub fn of(&mut self, spectrum: &[Complex32]) -> (&[f32], &[f32]) {
         for (raw, x) in self.raw.iter_mut().zip(spectrum) {
