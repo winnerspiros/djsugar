@@ -2,6 +2,7 @@
 //! cut on the snap picked, by touch, mouse or keys; the ruler's loop and markers, the tempo lane, zooming and panning.
 
 use super::playlist_menu::{Menu, Row};
+use super::playlist_more::Mo;
 use super::playlist_perf::Perf;
 use super::playlist_wave::Waves;
 use super::*;
@@ -94,6 +95,8 @@ pub enum Sg {
     Overview,
     /// A knob of the chosen audio clips, under the song.
     Turn(Kn),
+    /// What playlist_more does to the chosen clips.
+    More(playlist_more::Mo),
 }
 
 /// Done to the chosen clips.
@@ -398,6 +401,8 @@ pub struct List {
     pub(super) matching: bool,
     pub(super) unmatched: Vec<(PathBuf, f32)>,
     pub(super) stems: Option<playlist_match::Stems>,
+    /// Sounds listened to for the hits their clips are chopped on.
+    pub(super) hits: Option<playlist_more::Listening>,
 }
 
 impl Default for List {
@@ -438,6 +443,7 @@ impl Default for List {
             matching: true,
             unmatched: Vec::new(),
             stems: None,
+            hits: None,
         }
     }
 }
@@ -491,7 +497,7 @@ impl Create {
     }
 
     /// The snap things are moved by, in ticks: AUTO is the finest line drawn.
-    fn move_snap(&self) -> u32 {
+    pub(super) fn move_snap(&self) -> u32 {
         let bar = self.project.bar_steps().max(1) * STEP;
         match SNAPS_OF_SONG[self.list.snap].1 {
             0 if self.song_px >= 14.0 => STEP,
@@ -1309,6 +1315,9 @@ impl Create {
             },
             Key::Char(c) if !m.alt => match c.to_ascii_lowercase() {
                 'm' if m.shift => Sg::Clip(Ct::Mute),
+                'c' if m.shift => Sg::More(Mo::Alike),
+                'i' if m.shift => Sg::More(Mo::Others),
+                'q' => Sg::More(Mo::Snap(m.shift)),
                 'z' => Sg::Look(if self.clip.is_some() { Lk::Chosen } else { Lk::Fit }),
                 c => match TOOLS_OF_SONG.iter().find(|t| t.2 == c) {
                     Some(t) => Sg::Tool(t.1),
@@ -1332,6 +1341,7 @@ impl Create {
         self.bounced(s);
         self.match_tick(s);
         self.stems_tick(s);
+        self.hits_tick(s);
         if self.section != SONG {
             return;
         }

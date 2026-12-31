@@ -419,7 +419,6 @@ fn hint(t: Cr) -> (&'static str, &'static str) {
         Cr::Redo => ("Puts it in again", "Ctrl Y"),
         Cr::Save => ("Keeps the project", "Ctrl S"),
         Cr::Files => ("Templates, recent projects, every change so far, and MIDI files", ""),
-        Cr::Format => ("The kind of file Export writes", ""),
         Cr::Export => ("Writes the song out as a sound file", ""),
         Cr::Section(RACK) => ("The channels and their steps", "F6"),
         Cr::Section(PIANO) => ("The open channel's notes", "F7"),

@@ -9,7 +9,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::kit::{self, Look, S1, S2, S3, TOUCH};
 use super::pianoroll::{FOLDS, Hold, LANES, MODES, Menu, Mode, Pr, Roll, SNAPS, drum, keys_of, level, rest, unit};
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
-use super::pianoroll_tools::{QUICK, Quick, Tool};
+use super::pianoroll_tools::{CHOOSE, MORE, QUICK, Quick, Tool};
 use super::{Cr, Create, WIDE};
 use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
 use crate::state::{State, Target};
@@ -23,9 +23,30 @@ const SEAM: f32 = 10.0;
 /// An open tool's panel beside the notes, and a knob's height in it.
 const PANEL: f32 = 300.0;
 const SLIDER: f32 = TOUCH;
+/// A column of knobs where there are more than two, and what the widest panel leaves of the notes.
+const COLUMN: f32 = 142.0;
+const NOTES: f32 = 300.0;
 /// With more notes than this in view they are drawn plain, without shadows and names.
 const MANY: usize = 600;
 const TINY: Style = Style::new(8.5, Weight::Bold, look::HEAD);
+
+/// Takes an open tool's panel of `n` knobs out of `body`, and says in how many columns they stand: beside the
+/// notes, as wide as the columns its height asks for but leaving the notes their share, or under them on an
+/// upright phone.
+fn panel(body: &mut Rect, n: usize) -> (Rect, usize) {
+    let head = TOUCH + S1 * 2.0;
+    let cols = |h: f32, least: usize| n.div_ceil((((h - head) / SLIDER) as usize).max(1)).max(least);
+    if body.w >= 640.0 {
+        let cols = cols(body.h, 1);
+        let w = PANEL.max(cols as f32 * COLUMN + S2).min(body.w - NOTES);
+        body.w -= w;
+        (Rect::new(body.x + body.w, body.y, w, body.h), cols)
+    } else {
+        let h = (head + n.div_ceil(2) as f32 * SLIDER + S1).min(body.h * 0.6);
+        body.h -= h;
+        (Rect::new(body.x, body.y + body.h, body.w, h), cols(h, 2))
+    }
+}
 
 /// A button of a list: its label, whether it is lit, and what it does.
 type Entry = (String, bool, Pr);
@@ -47,21 +68,11 @@ impl Create {
         let top = self.roll_bar(p, s, r);
         let mut body = Rect::new(r.x, r.y + top, r.w, r.h - top);
         // An open tool stands beside the notes, or under them on an upright phone, so they are seen to change.
-        let panel = self.roll.open.as_ref().map(|o| o.tool).map(|tool| {
-            let n = tool.knobs().len() as f32;
-            if body.w >= 640.0 {
-                body.w -= PANEL;
-                (tool, Rect::new(body.x + body.w, body.y, PANEL, body.h))
-            } else {
-                let h = (TOUCH + S2 + (n / 2.0).ceil() * SLIDER + S1).min(body.h * 0.6);
-                body.h -= h;
-                (tool, Rect::new(body.x, body.y + body.h, body.w, h))
-            }
-        });
+        let panel = self.roll.open.as_ref().map(|o| (o.tool, panel(&mut body, o.tool.knobs().len())));
         self.roll_body(p, s, body);
         self.roll.sliders.clear();
-        if let Some((tool, at)) = panel {
-            self.roll_panel(p, s, tool, at);
+        if let Some((tool, (at, cols))) = panel {
+            self.roll_panel(p, s, tool, at, cols);
         }
         if let Some(menu) = self.roll.menu {
             self.roll_menu(p, s, menu, r, top);
@@ -177,12 +188,10 @@ impl Create {
     }
 
     /// An open tool: its name, its knobs as sliders, and what to do with what it did.
-    fn roll_panel(&mut self, p: &mut Painter, s: &mut State, tool: Tool, r: Rect) {
+    fn roll_panel(&mut self, p: &mut Painter, s: &mut State, tool: Tool, r: Rect, cols: usize) {
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK2);
         p.rect(r.x, r.y, 1.0, r.h, 0.0, kit::LINE);
         let knobs = tool.knobs();
-        // One column of knobs beside the notes when they fit, else two.
-        let cols = if r.w <= PANEL && TOUCH + S2 * 2.0 + knobs.len() as f32 * SLIDER <= r.h { 1 } else { 2 };
         let y = r.y + S1;
         let bw = 64.0;
         p.text(r.x + S3, y + 28.0, Style { colour: kit::SUGAR, ..kit::TITLE }, tool.name());
@@ -312,13 +321,15 @@ impl Create {
                     one("Paste", false, Pr::Paste),
                     one("Duplicate", false, Pr::Dup),
                     one("Delete", false, Pr::Delete),
+                    one("Properties", false, Pr::Tool(Tool::Props)),
                 ];
+                let among = CHOOSE.iter().map(|m| one(m.0, false, Pr::Quick(Quick::More(m.1)))).collect();
                 // The one new notes take has a mark.
                 let mark = |k: usize| if usize::from(roll.last.colour) == k { "*" } else { "" };
                 let mut colours = vec![one("Channel's", roll.last.colour == 0, Pr::Colour(0))];
                 colours.extend((1..COLOURS.len()).map(|k| one(mark(k), false, Pr::Colour(k as u8))));
                 colours.push(one("Choose all of it", false, Pr::SameColour));
-                let mut parts = vec![("Chosen notes", chosen), ("Colour", colours)];
+                let mut parts = vec![("Chosen notes", chosen), ("Of them, choose", among), ("Colour", colours)];
                 if menu == Menu::Mode {
                     parts.insert(0, ("A touch", modes));
                 }
@@ -361,7 +372,8 @@ impl Create {
                 ]
             }
             Menu::Tools => {
-                let quicks = QUICK.iter().map(|q| one(q.0, false, Pr::Quick(q.1))).collect();
+                let more = MORE.iter().map(|m| (m.0, Quick::More(m.1)));
+                let quicks = QUICK.iter().copied().chain(more).map(|q| one(q.0, false, Pr::Quick(q.1))).collect();
                 let tools = Tool::ALL.iter().map(|&l| one(l.name(), false, Pr::Tool(l))).collect();
                 let feels: Vec<&str> = ideas::FEELS.iter().map(|f| f.0).collect();
                 let catch = vec![
@@ -549,17 +561,25 @@ fn notes(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32) {
     let (g, plain) = (roll.grid, roll.shown > MANY);
     let mut shown = 0;
     // The chosen ones over the rest.
+    // Every note a slide could come from, in time order, when there are slides to draw.
+    let mut starts = std::mem::take(&mut roll.starts);
+    starts.clear();
+    if open.iter().any(|n| n.slide) {
+        starts.extend(open.iter().filter(|n| !n.mute).map(|n| (n.at, n.len, n.pitch)));
+        starts.sort_unstable();
+    }
     for over in [false, true] {
-        for (i, n) in open.iter().enumerate().filter(|(i, _)| roll.chosen[*i] == over) {
+        for (_, n) in open.iter().enumerate().filter(|(i, _)| roll.chosen[*i] == over) {
             let Some(b) = place(roll, n) else { continue };
             shown += 1;
             block(p, b, n, hue(n, tint), over, plain, &mut roll.text);
             if n.slide {
-                slid(p, roll, open, i, b);
+                let k = starts.partition_point(|s| s.0 < n.at);
+                slid(p, roll, k.checked_sub(1).map(|k| starts[k]), n, b);
             }
         }
     }
-    roll.shown = shown;
+    (roll.shown, roll.starts) = (shown, starts);
     // A chosen note's end has a grip to pull, where it is wide enough to have one.
     for n in open.iter().zip(&roll.chosen).filter(|(_, c)| **c).map(|(n, _)| n) {
         let whole = g.x_of((n.at + n.len) as f32) <= g.r.x + g.r.w;
@@ -582,16 +602,14 @@ fn block(p: &mut Painter, b: Rect, n: &Note, tint: u32, chosen: bool, plain: boo
     look::note(p, b, tint, tone, (if n.slide { 6.0 } else { 0.0 }, text));
 }
 
-/// A slid note's glide, drawn from the note it comes from.
-fn slid(p: &mut Painter, roll: &Roll, open: &[Note], i: usize, b: Rect) {
+/// A slid note's glide, drawn from the note `before` it (its start, length and key).
+fn slid(p: &mut Painter, roll: &Roll, before: Option<(u32, u32, u8)>, n: &Note, b: Rect) {
     let g = roll.grid;
-    let n = &open[i];
-    let before = open.iter().filter(|x| x.at < n.at && !x.mute).max_by_key(|x| x.at);
     let mid = b.y + b.h * 0.5;
-    if let Some(f) = before.filter(|_| g.x_of(n.at as f32) >= g.r.x) {
-        let from = g.y_of(f32::from(roll.rows.of[usize::from(f.pitch & 127)]) + 0.5);
+    if let Some((at, len, pitch)) = before.filter(|_| g.x_of(n.at as f32) >= g.r.x) {
+        let from = g.y_of(f32::from(roll.rows.of[usize::from(pitch & 127)]) + 0.5);
         let from = from.clamp(g.r.y, g.r.y + g.r.h);
-        let x = (g.x_of((f.at + f.len).min(n.at) as f32) - 6.0).max(g.r.x);
+        let x = (g.x_of((at + len).min(n.at) as f32) - 6.0).max(g.r.x);
         p.line((x, from), (b.x + 3.0, mid), 1.5, fade(look::HEAD, 0xb0));
     }
     p.tri([(b.x + 1.0, b.y + 2.0), (b.x + 1.0, b.y + b.h - 2.0), (b.x + 7.0_f32.min(b.w), mid)], 0.5, look::HEAD);
@@ -681,7 +699,7 @@ fn overview(p: &mut Painter, roll: &Roll, open: &[Note], tint: u32, span: f32) {
         if x < o.x + o.w && (x - *seen).abs() >= 1.0 {
             *seen = x;
             let y = o.y + 3.0 + (f32::from(hi) - f32::from(n.pitch)) / tall * (o.h - 8.0);
-            let w = (n.len as f32 / STEP as f32 * by).clamp(1.0, o.x + o.w - x);
+            let w = (n.len as f32 / STEP as f32 * by).max(1.0).min(o.x + o.w - x);
             p.rect(x, y, w, 2.0, 0.0, fade(hue(n, tint), 0xc0));
         }
     }

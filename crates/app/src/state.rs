@@ -3241,6 +3241,11 @@ impl State {
         }
     }
 
+    /// A bundled sound's file, as bytes.
+    pub(crate) fn sample_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        (self.read)(name)
+    }
+
     fn on_disk(&self, source: &Source) -> Option<std::path::PathBuf> {
         match source {
             Source::File(p) => Some(p.to_path_buf()),
@@ -8551,6 +8556,13 @@ impl State {
         self.control.as_deref().map(|c| c.set_voice(voice)).is_some()
     }
 
+    /// Has the MIDI clock go out and come in as `y` says.
+    pub(crate) fn set_midi_sync(&self, y: &crate::create::sync::Sync) {
+        if let Some(c) = self.control.as_deref() {
+            c.set_midi_sync(y);
+        }
+    }
+
     /// The MIDI clock Create follows, while the decks are set to follow one.
     pub(crate) fn clock_in(&self) -> Option<djsugar_engine::clock_in::Reading> {
         self.control.as_deref()?.clock_in()
@@ -12549,6 +12561,7 @@ impl State {
     /// Lets go of every finger and the mouse, as when the window loses focus.
     pub fn release_all(&mut self) {
         self.keys_released();
+        self.create_quiet();
         for d in &mut self.drags {
             d.moved = true;
         }
@@ -14668,6 +14681,11 @@ impl State {
         }
         let to = if aside { "the Sidelist" } else { "Automix" };
         self.toast = Some((format!("Added \"{name}\" to {to}"), crate::clock::now()));
+    }
+
+    /// Whether what is held is a right click, answered as a finger held there would be.
+    pub(crate) fn right_clicked(&self) -> bool {
+        self.drags.iter().any(|d| d.id == CONTEXT)
     }
 
     /// Where the fingers down on targets `on` are.

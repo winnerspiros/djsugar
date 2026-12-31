@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use sugar_layout::Rect;
 use sugar_ui::Painter;
 
-use super::{BODY, Cr, Create, Grab, RACK, SMALL, SONG, SOUND, SUGAR, fade, kit, say, sounds, stem};
+use super::{BODY, Cr, Create, Grab, RACK, SMALL, SONG, SOUND, SUGAR, fade, kit, say, stem};
 use crate::create::Sound;
 use crate::create::sound::Edit;
 use crate::state::{State, Target, View};
@@ -42,18 +42,6 @@ enum Land {
 const LIFT: f32 = 8.0;
 
 impl Create {
-    /// The name and sound of the browser's row `i`, as [`Cr::Item`] numbers it.
-    pub(super) fn browsed(&self, s: &State, i: usize) -> Option<(String, Browsed)> {
-        match self.browse {
-            0 => sounds().get(i).map(|(n, x)| (n.clone(), Browsed::Sound(x.clone()))),
-            1 => {
-                let e = s.entries.iter().filter(|e| e.path().is_some()).nth(i)?;
-                Some((e.title.to_string(), Browsed::File(e.path()?.to_owned())))
-            }
-            _ => self.stems.get(i).map(|(n, p)| (n.clone(), Browsed::File(p.clone()))),
-        }
-    }
-
     /// The browser's row `i` dragged to `at`: past the browser's edge it lifts out and follows the finger.
     /// Whether it is carried; within the browser the drag scrolls its list.
     pub(super) fn lift(&mut self, s: &State, i: usize, at: (f32, f32)) -> bool {
@@ -122,12 +110,15 @@ impl Create {
         self.clamp();
     }
 
-    /// A browser row as a channel plays it: a stem follows the song's tempo, a whole song or sound is kept as
-    /// it is.
-    fn channel_sound(&self, what: Browsed) -> Sound {
+    /// A browser row as a channel plays it: a stem or a loop follows the song's tempo, a whole song or a hit is
+    /// kept as it is.
+    pub(super) fn channel_sound(&self, what: Browsed) -> Sound {
         match what {
             Browsed::Sound(s) => s,
-            Browsed::File(p) => Sound::Sample(p, Edit { fit_tempo: self.browse == 2, ..Edit::default() }),
+            Browsed::File(p) => {
+                let fit_tempo = self.browsed_loops(&p);
+                Sound::Sample(p, Edit { fit_tempo, ..Edit::default() })
+            }
         }
     }
 
@@ -252,8 +243,7 @@ mod tests {
     fn a_browser_row_dragged_onto_a_pad_is_a_layer_of_it() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
-        let kit = sounds().iter().position(|x| x.0 == "Drum pads").unwrap();
-        s.create.item(kit);
+        super::super::tests::add_sound(&mut s, "Drum pads");
         paint_at(&mut s, 1600.0, 1000.0);
         let n = s.create.project.channels.len();
         let (from, to) = (at(&s, Cr::Item(2)), at(&s, Cr::Pads(super::super::pads::Pd::Hit(4))));

@@ -84,8 +84,8 @@ pub struct Controllers {
 }
 
 /// Where notes from MIDI keyboards go: the instrument plugin. Called on the
-/// device's MIDI thread with each channel message (status, two data bytes).
-pub type NoteSink = Arc<dyn Fn([u8; 3]) + Send + Sync>;
+/// device's MIDI thread with the port and each channel message (status, two data bytes).
+pub type NoteSink = Arc<dyn Fn(&str, [u8; 3]) + Send + Sync>;
 
 /// Where control surfaces (by [`crate::surface::profile`]) send their channel messages instead of notes.
 pub type SurfaceSink = Arc<dyn Fn(&str, crate::surface::Profile, [u8; 3]) + Send + Sync>;
@@ -853,7 +853,7 @@ fn run_keyboard(port: &str, stop: &AtomicBool, shared: &Arc<Shared>, watch: crat
                     if note_on {
                         crate::routing::heard(&name);
                     }
-                    sink(data);
+                    sink(&name, data);
                 }
             })
         },

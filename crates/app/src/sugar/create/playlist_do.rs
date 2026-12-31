@@ -54,6 +54,7 @@ impl Create {
                 self.song_drag(self.tap.0, self.tap.1);
             }
             Sg::Turn(k) => self.knob_press(k),
+            Sg::More(m) => self.more_do(s, m),
         }
     }
 

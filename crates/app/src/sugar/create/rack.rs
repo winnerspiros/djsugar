@@ -1799,10 +1799,12 @@ mod tests {
         open(&mut s, Page::Channel);
         rk(&mut s, Rk::Replace);
         tap(&mut s, DESK, Cr::Item(5));
+        tap(&mut s, DESK, Cr::AddChannel);
         let p = &s.create.project;
         assert_eq!((p.channels.len(), p.channels[1].name.as_str(), &p.channels[1].sound), (5, "Tom", &Sound::Drum(5)));
         assert_eq!(on(&s, 1), [4, 12]);
         tap(&mut s, DESK, Cr::Item(5));
+        tap(&mut s, DESK, Cr::AddChannel);
         assert_eq!(s.create.project.channels.len(), 6, "once only");
     }
 

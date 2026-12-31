@@ -23,6 +23,8 @@ pub struct Peaks {
     rate: f32,
     frames: usize,
     levels: Vec<Vec<[i8; 2]>>,
+    /// The loudest sample of all, as it is in the file.
+    top: f32,
 }
 
 impl Peaks {
@@ -39,7 +41,18 @@ impl Peaks {
             let next = last.chunks(JOIN).map(|c| c.iter().fold([0, 0], join)).collect();
             levels.push(next);
         }
-        Peaks { rate, frames: frames.len(), levels }
+        let top = frames.iter().fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
+        Peaks { rate, frames: frames.len(), levels, top }
+    }
+
+    /// How many frames the file has.
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    /// How loud the file's loudest sample is, 1 being full.
+    pub fn top(&self) -> f32 {
+        self.top
     }
 
     /// The lowest and highest sample from frame `a` to `b`, -1 to 1: a few buckets read, at the zoom that fits.
@@ -204,6 +217,7 @@ mod tests {
         }
         assert_eq!(w.span(500_000, 600_000), [0.0, 0.0], "past its end is silence");
         assert_eq!(Peaks::of(48_000.0, &[]).span(0, 100), [0.0, 0.0]);
+        assert_eq!((w.top(), Peaks::of(48_000.0, &[]).top()), (1.0, 0.0), "the loudest sample, whichever its sign");
     }
 
     #[test]

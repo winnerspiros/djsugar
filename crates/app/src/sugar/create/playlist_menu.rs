@@ -35,6 +35,8 @@ pub enum Menu {
     Knobs(bool),
     KnobsOf(u16, bool, bool),
     Launch,
+    /// The lists of playlist_more.
+    More(playlist_more::Page),
 }
 
 /// A line of an open list: its words, lit when it is the one picked, a colour before it, what it does.
@@ -52,11 +54,11 @@ const SLIM: f32 = 32.0;
 const NARROW: f32 = 148.0;
 const BROAD: f32 = 260.0;
 
-fn row(label: impl Into<String>, on: bool, act: Sg) -> Row {
+pub(super) fn row(label: impl Into<String>, on: bool, act: Sg) -> Row {
     Row { label: label.into(), on, tint: 0, act: Cr::Song(act) }
 }
 
-fn more(label: impl Into<String>, menu: Menu) -> Row {
+pub(super) fn more(label: impl Into<String>, menu: Menu) -> Row {
     let mut label = label.into();
     label.push_str(" >");
     row(label, false, Sg::Menu(menu))
@@ -145,6 +147,7 @@ impl Create {
                 })
                 .collect(),
             Menu::Clip => self.clip_rows(),
+            Menu::More(page) => self.more_rows(page),
             Menu::Colour => {
                 let now = self.clip.and_then(|i| p.clips.get(i)).map_or(0, |c| c.colour);
                 colours(now, |n| Sg::Clip(Ct::Colour(n)))
@@ -232,7 +235,7 @@ impl Create {
                     row(format!("Insert {what}"), false, Sg::Time(Tm::Insert)),
                     row(format!("Delete {what}"), false, Sg::Time(Tm::Delete)),
                     row(format!("Double {what}"), false, Sg::Time(Tm::Double)),
-                    row(format!("Choose clips in {what}"), false, Sg::Time(Tm::Choose)),
+                    more("Choose clips", Menu::More(playlist_more::Page::Choose)),
                     row("Cut every clip at the cursor", false, Sg::Clip(Ct::SplitHere)),
                 ]);
                 v
@@ -273,8 +276,7 @@ impl Create {
                 let mut v = vec![
                     plain("Whole song from the pattern", Cr::AutoArrange),
                     plain("Next section", Cr::NextSection),
-                    plain("Write out each track", Cr::ExportParts(true)),
-                    plain("Write out each pattern", Cr::ExportParts(false)),
+                    plain("Export, whole or each track or pattern", Cr::Export),
                 ];
                 if let Some(id) = list.touched {
                     v.push(row(format!("Automate {}", self.knob_name(id)), false, Sg::Automate));
@@ -394,6 +396,7 @@ impl Create {
         if v.iter().any(|&i| matches!(clips[i].kind, Kind::Pattern(_) | Kind::Audio(_))) {
             out.push(row("Bounce to audio", false, Sg::Clip(Ct::Bounce)));
         }
+        out.extend(self.more_clip_rows());
         out.push(plain("Loop it", Cr::Loop));
         out.push(row("Delete", false, Sg::Clip(Ct::Delete)));
         out
