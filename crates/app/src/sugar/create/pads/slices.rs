@@ -8,7 +8,7 @@ use super::super::kit::{self, S1, S2};
 use super::super::style_icons::Icon;
 use super::super::{Cr, Create, Note, SMALL, STEP, fade, hit, say};
 use super::menu::{BEAT_CUTS, EVEN, GROUPS, Menu, source_name};
-use super::{Edge, NEAR, Pd, TOOL, aside, stem, tools};
+use super::{Edge, NEAR, Pd, SLICES, TOOL, aside, stem, tools};
 use crate::create::look;
 use crate::create::pads::{self, Look, Played, Source, Turn};
 use crate::state::{State, Target};
@@ -148,6 +148,9 @@ impl Create {
     /// Two fingers on the wave: what was under each stays under it.
     pub(in crate::sugar::create) fn pads_pinch(&mut self, a: (f32, f32), b: (f32, f32)) {
         self.pads.edge = None;
+        if self.pads.page != SLICES {
+            return;
+        }
         let (w, seen) = (self.pads.wave, self.pads.seen);
         let share = |x: f32| seen.0 + (x - w.x) / w.w.max(1.0) * (seen.1 - seen.0);
         let (lo, hi) = (a.0.min(b.0), a.0.max(b.0));

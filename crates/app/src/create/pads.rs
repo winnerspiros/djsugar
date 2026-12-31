@@ -11,7 +11,7 @@ use studio::instrument::region::{Looping, Region};
 use studio::instrument::{DRUM_PARTS, drum_hit, kits::made};
 use studio::onsets::{Hit, Onsets, crossing, cut};
 
-pub use studio::instrument::kit::{BANK, Kit, LAYERS, Layer, Order, PADS, Pad, Played, Source, Turn};
+pub use studio::instrument::kit::{BANK, Kit, LAYERS, Layer, Loop, Order, PADS, Pad, Played, Source, Turn};
 
 use super::render::{RATE, put};
 use super::sound::{Heard, hear};
