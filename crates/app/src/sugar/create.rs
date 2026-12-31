@@ -1711,7 +1711,8 @@ impl Create {
         let place = |p: &Painter, from: f32, words: &mut dyn Iterator<Item = &str>| {
             let (mut n, mut y) = (0, from);
             let mut at = |word| {
-                let span = if kit::tool_width(p, Some(Icon::More), word, true) > cell { 2 } else { 1 };
+                // A word may fill its cell to the edges before it takes the next one.
+                let span = if kit::tool_width(p, Some(Icon::More), word, true) > cell + kit::S1 + 2.0 { 2 } else { 1 };
                 if n + span > per {
                     (n, y) = (0, y + 52.0);
                 }
@@ -1956,13 +1957,29 @@ fn tool_row(bars: &mut Bars, p: &mut Painter, s: &mut State, r: Rect, items: &[(
         return (x, 0.0);
     }
     let left = r.x + kit::S2;
+    let wide =
+        |p: &Painter, label, mark: Option<(Icon, _)>| kit::tool_width(p, mark.map(|m| m.0), label, false).max(TOUCH);
+    // Where only the air inside the buttons keeps them from one line, those with some to spare give a little up.
+    let spare = |w: f32| w >= TOUCH + kit::S2;
+    let (mut all, mut gives, mut last) = (0.0, 0.0, None);
+    for &(label, _, t) in items {
+        let mark = mark_of(t);
+        let of = mark.map_or(last, |m| Some(m.1));
+        let w = wide(p, label, mark);
+        all += w + 2.0 + if last.is_some() && of != last { kit::S3 } else { 0.0 };
+        gives += if spare(w) { 1.0 } else { 0.0 };
+        last = of;
+    }
+    let over = all - 2.0 - (r.w - 2.0 * kit::S2);
+    let less = if over > 0.0 && over <= gives * kit::S2 { over / gives } else { 0.0 };
     let (mut x, mut y, mut group) = (left, r.y, None);
     for &(label, on, t) in items {
         let mark = mark_of(t);
-        let w = kit::tool_width(p, mark.map(|m| m.0), label, false).max(TOUCH);
+        let w = wide(p, label, mark);
+        let w = if spare(w) { w - less } else { w };
         let of = mark.map_or(group, |m| Some(m.1));
         let apart = if group.is_some() && of != group { kit::S3 } else { 0.0 };
-        if x + apart + w > r.x + r.w - kit::S2 && x > left {
+        if x + apart + w > r.x + r.w - kit::S2 + 0.5 && x > left {
             (x, y) = (left, y + TOUCH);
         } else if apart > 0.0 {
             p.rect(x + kit::S1, y + 16.0, 1.0, 16.0, 0.0, kit::LINE);
@@ -2319,6 +2336,20 @@ mod tests {
                 assert!(r.w >= TOUCH && r.x + r.w <= w + 0.5, "{t:?} at {w}: {r:?}");
             }
         }
+    }
+
+    /// A button or two too many for a line does not cost the notes a second one.
+    #[test]
+    fn a_tool_row_a_little_too_wide_closes_up() {
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        p.begin(1.0);
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let items = [("Undo", false, Cr::Undo), ("Redo", false, Cr::Redo), ("Save", false, Cr::Save)];
+        let mut bars = Bars::default();
+        let mut row = |w: f32| tool_row(&mut bars, &mut p, &mut s, Rect::new(0.0, 0.0, w, 400.0), &items);
+        let (end, _) = row(900.0);
+        assert_eq!(row(end + kit::S2 - 14.0).1, TOUCH, "14 too few: one line");
+        assert_eq!(row(end + kit::S2 - 60.0).1, 2.0 * TOUCH, "60 too few: two");
     }
 
     /// What Create says for a moment stands under its bars, clear of the buttons at its foot.
