@@ -1,11 +1,11 @@
-//! More that is done to the song's clips from their lists: chosen by what they play or where they lie, chopped on
-//! a grid, put on the snap, repeated to the end of the loop region or the song, given something else to play, and
-//! audio brought up to full level.
+//! More that is done to the song's clips from their lists: chosen by what they play or where they lie; chopped on
+//! a grid or where their sound hits, stuttered, and joined again; put on the snap, repeated to the end of the loop
+//! region or the song, deleted with the gap closed; given something else to play; audio brought up to full level.
 
 use super::playlist::{Ct, Sg, Tm, Tr};
 use super::playlist_menu::{Menu, Row, more, row, tint};
 use super::*;
-use crate::create::Project;
+use crate::create::{Pattern, Point, Project};
 use djsugar_studio::onsets::Onsets;
 use djsugar_studio::sample::Sample;
 use std::path::Path;
@@ -29,23 +29,26 @@ pub enum Grid {
     Half,
     Step,
     Snap,
+    /// The song's markers: a long take falls into its sections.
+    Marks,
     /// Where the sound of an audio clip hits: a drum, a note struck.
     Hits,
 }
 
-const GRIDS: [(&str, Grid); 6] = [
+const GRIDS: [(&str, Grid); 7] = [
     ("On every bar", Grid::Bar),
     ("On every beat", Grid::Beat),
     ("On every half beat", Grid::Half),
     ("On every step", Grid::Step),
     ("On the snap", Grid::Snap),
+    ("On every marker", Grid::Marks),
     ("On every hit of its sound", Grid::Hits),
 ];
 
 /// Sounds being listened to for their hits, off this thread: the frames found in each, and the clips that asked as
 /// they were then.
 pub type Listening = (Found, Vec<Clip>);
-type Found = Arc<Mutex<Option<Vec<(PathBuf, Vec<usize>)>>>>;
+type Found = Arc<Mutex<Option<Vec<(Vec<usize>, PathBuf)>>>>;
 /// How readily a hit is taken, of 1: where the audio editor starts.
 const SENSE: f32 = 0.6;
 /// The shortest piece a cut on a hit leaves, in ticks.
@@ -67,8 +70,14 @@ pub enum Mo {
     /// The clips of one thing the song plays, by its place in [`sources`]; a pattern is also the one placed next.
     Source(u16),
     Chop(Grid),
+    /// Chopped, and every piece plays what the first does: a stutter.
+    Stutter(Grid),
+    /// The chosen clips that play on from one another made one again.
+    Join,
     /// The chosen clips' starts put on the snap, their ends as well when true.
     Snap(bool),
+    /// The chosen clips moved so the first of them starts at the cursor.
+    Here,
     /// The chosen clips again and again, to the end of the loop region or of the song.
     Fill,
     /// The chosen pattern clips play this pattern; the chosen audio clips the sound picked in Browse.
@@ -95,8 +104,11 @@ impl Create {
             Mo::After => all.filter(|&i| clips[i].at >= self.cursor).collect(),
             Mo::Source(n) => return self.choose_source(s, usize::from(n)),
             _ if v.is_empty() => return,
-            Mo::Chop(g) => return self.chop_clips(s, &v, g),
+            Mo::Chop(g) => return self.chop_clips(s, &v, g, false),
+            Mo::Stutter(g) => return self.chop_clips(s, &v, g, true),
+            Mo::Join => return self.join(s, &v),
             Mo::Snap(ends) => return self.on_snap(s, &v, ends),
+            Mo::Here => return self.at_cursor(s, &v),
             Mo::Fill => return self.fill(s, &v),
             Mo::Play(n) => return self.swap(s, &v, &Kind::Pattern(usize::from(n))),
             Mo::Sound => {
@@ -134,17 +146,21 @@ impl Create {
     }
 
     /// Cuts each of clips `v` on every line of `grid` that crosses it, and chooses the pieces.
-    fn chop_clips(&mut self, s: &mut State, v: &[usize], grid: Grid) {
+    fn chop_clips(&mut self, s: &mut State, v: &[usize], grid: Grid, again: bool) {
         if grid == Grid::Hits {
             return self.find_hits(s, v);
         }
         let (p, snap) = (&self.project, self.move_snap());
-        let cuts: Vec<(usize, Vec<u32>)> = v.iter().map(|&i| (i, cuts(p, &p.clips[i], grid, snap))).collect();
-        self.cut_all(s, &cuts);
+        // A line has no start to play again from.
+        let whole = |i: &&usize| !again || !matches!(p.clips[**i].kind, Kind::Automation { .. });
+        let cuts: Vec<(usize, Vec<u32>)> =
+            v.iter().filter(whole).map(|&i| (i, cuts(p, &p.clips[i], grid, snap))).collect();
+        self.cut_all(s, &cuts, again);
     }
 
-    /// Cuts each clip at its ticks of the song in `cuts`, and chooses the pieces.
-    fn cut_all(&mut self, s: &mut State, cuts: &[(usize, Vec<u32>)]) {
+    /// Cuts each clip at its ticks of the song in `cuts`, and chooses the pieces; with `again` every piece plays
+    /// from where its clip did.
+    fn cut_all(&mut self, s: &mut State, cuts: &[(usize, Vec<u32>)], again: bool) {
         let pieces = cuts.iter().map(|c| c.1.len() + 1).sum::<usize>();
         if pieces == cuts.len() {
             return say(s, "Nothing there to cut it on".into());
@@ -153,11 +169,19 @@ impl Create {
             return say(s, format!("That is {pieces} pieces: pick wider lines"));
         }
         self.edit();
-        let before = self.project.clips.len();
+        let clips = &mut self.project.clips;
+        let before = clips.len();
         for (i, cuts) in cuts {
+            let (from, made) = (clips[*i].offset_ticks(), clips.len());
             // From the last cut back, so the piece left at `i` is always the one still to cut.
             for &t in cuts.iter().rev() {
-                self.project.cut_clip(*i, t);
+                if let Some((a, b)) = clips[*i].halves(t.saturating_sub(clips[*i].at_ticks())) {
+                    clips[*i] = a;
+                    clips.push(b);
+                }
+            }
+            if again {
+                clips[made..].iter_mut().for_each(|c| c.set_ticks(c.at_ticks(), c.len_ticks(), from));
             }
         }
         let mut all: Vec<usize> = cuts.iter().map(|c| c.0).collect();
@@ -166,10 +190,49 @@ impl Create {
         say(s, format!("{pieces} pieces"));
     }
 
+    /// Makes one clip of each run among clips `v` that plays on from piece to piece, as a chop left them or as a
+    /// pattern laid end to end comes round.
+    fn join(&mut self, s: &mut State, v: &[usize]) {
+        let p = &self.project;
+        let mut order = v.to_vec();
+        order.sort_by_key(|&i| (p.clips[i].track, p.clips[i].at_ticks()));
+        // Each run becomes its first piece; the rest of it goes.
+        let (mut runs, mut gone): (Vec<(usize, Clip)>, Vec<usize>) = (Vec::new(), Vec::new());
+        for &i in &order {
+            let whole = runs.last().and_then(|(_, a)| glued(p, a, &p.clips[i]));
+            match (whole, runs.last_mut()) {
+                (Some(whole), Some(run)) => {
+                    run.1 = whole;
+                    gone.push(i);
+                }
+                _ => runs.push((i, p.clips[i].clone())),
+            }
+        }
+        if gone.is_empty() {
+            return say(s, "None of them plays on from another".into());
+        }
+        self.edit();
+        let left = runs.len();
+        for (i, c) in runs {
+            self.project.clips[i] = c;
+        }
+        let stays = |i: &usize| !gone.contains(i);
+        let moved = |i: usize| i - gone.iter().filter(|&&g| g < i).count();
+        let chosen: Vec<usize> = v.iter().copied().filter(stays).map(moved).collect();
+        let lead = self.clip.filter(stays).map(moved);
+        let mut at = 0;
+        self.project.clips.retain(|_| {
+            at += 1;
+            !gone.contains(&(at - 1))
+        });
+        self.choose(chosen, lead);
+        say(s, format!("{} joined into {left}", clips_of(v.len())));
+    }
+
     /// Has the sounds of the audio clips among `v` listened to for their hits, off this thread.
     fn find_hits(&mut self, s: &mut State, v: &[usize]) {
         if self.list.hits.is_some() {
-            return;
+            return say(s, "Still listening for the last ones".into());
         }
         let sound = |c: &Clip| if let Kind::Audio(path) = &c.kind { Some(path.clone()) } else { None };
         let asked: Vec<Clip> =
@@ -183,7 +246,7 @@ impl Create {
         let found = Found::default();
         let put = found.clone();
         std::thread::spawn(move || {
-            let hits = files.into_iter().map(|f| (hits_of(&f), f)).map(|(h, f)| (f, h)).collect();
+            let hits = files.into_iter().map(|f| (hits_of(&f), f)).collect();
             if let Ok(mut g) = put.lock() {
                 *g = Some(hits);
             }
@@ -195,20 +258,29 @@ impl Create {
     /// Takes the hits found since the last frame and cuts on them the clips that asked, where they still stand as
     /// they did.
     pub(super) fn hits_tick(&mut self, s: &mut State) {
-        let Some((found, _)) = &self.list.hits else { return };
+        let Some((found, asked)) = &self.list.hits else { return };
+        if found.lock().map_or(true, |g| g.is_none()) {
+            return;
+        }
+        // How long each sound is comes with its picture: one still being read is waited for.
+        let waves = &mut self.list.waves;
+        let unread = |c: &Clip| matches!(&c.kind, Kind::Audio(path) if waves.get(path, c.fit).0.is_none());
+        if asked.iter().any(unread) && waves.busy() {
+            return;
+        }
+        let Some((found, asked)) = self.list.hits.take() else { return };
         let Some(found) = found.lock().ok().and_then(|mut g| g.take()) else { return };
-        let Some((_, asked)) = self.list.hits.take() else { return };
         let mut cuts: Vec<(usize, Vec<u32>)> = Vec::new();
         for was in &asked {
             let free = |i: &usize| !cuts.iter().any(|c| c.0 == *i) && self.project.clips[*i] == *was;
             let Some(i) = (0..self.project.clips.len()).find(free) else { continue };
             let Kind::Audio(path) = &was.kind else { continue };
-            let Some((_, hits)) = found.iter().find(|f| f.0 == *path) else { continue };
+            let Some((hits, _)) = found.iter().find(|f| f.1 == *path) else { continue };
             let (Some(w), bpm) = self.list.waves.get(path, was.fit) else { continue };
             let per = playlist_wave::frames_per_step(&self.project, was, &w, bpm);
             cuts.push((i, hit_cuts(was, hits, w.frames(), per)));
         }
-        self.cut_all(s, &cuts);
+        self.cut_all(s, &cuts, false);
     }
 
     /// Moves the starts of clips `v` to the nearest line of the snap; with `ends`, their ends too.
@@ -232,6 +304,24 @@ impl Create {
             c.set_ticks(at, len, c.offset_ticks());
         }
         say(s, clips_of(off.len()) + " put on the snap");
+    }
+
+    /// Moves clips `v` together so the earliest starts at the cursor: a long way is one tap, not a drag across
+    /// the song.
+    fn at_cursor(&mut self, s: &mut State, v: &[usize]) {
+        let clips = &self.project.clips;
+        let (from, to) = (v.iter().map(|&i| clips[i].at_ticks()).min().unwrap_or(0), self.cursor * STEP);
+        if from == to {
+            return say(s, "They start at the cursor already".into());
+        }
+        self.edit();
+        for &i in v {
+            let c = &mut self.project.clips[i];
+            c.set_ticks(c.at_ticks() - from + to, c.len_ticks(), c.offset_ticks());
+        }
+        if let Some(i) = self.clip {
+            self.show_clip(i);
+        }
     }
 
     /// Where filling stops, in ticks, and what ends there: the loop region when it goes on past tick `to`, else
@@ -312,8 +402,9 @@ impl Create {
         let (mut gains, mut unread) = (Vec::new(), false);
         for &i in v {
             let Kind::Audio(path) = &self.project.clips[i].kind else { continue };
+            let now = self.project.clips[i].gain;
             match self.list.waves.get(path, false).0.map(|w| w.top()) {
-                Some(top) if top > 0.0 => gains.push((i, full(top))),
+                Some(top) if top > 0.0 && (full(top) - now).abs() > 1e-3 => gains.push((i, full(top))),
                 Some(_) => {}
                 None => unread = true,
             }
@@ -321,7 +412,7 @@ impl Create {
         let Some(&(_, gain)) = gains.first() else {
             return say(
                 s,
-                if unread { "Its sound is still being read: try again" } else { "Nothing to hear in it" }.into(),
+                if unread { "Its sound is still being read: try again" } else { "At full level already" }.into(),
             );
         };
         self.edit();
@@ -410,20 +501,30 @@ impl Create {
                 v
             }
             Page::Chop => {
-                // With the snap off its lines are a tick apart: nothing to chop on.
                 let audio = lead.is_some_and(|c| matches!(c.kind, Kind::Audio(_)));
                 let lines = GRIDS.iter().filter(|g| match g.1 {
+                    // With the snap off its lines are a tick apart: nothing to chop on.
                     Grid::Snap => self.move_snap() >= STEP / 2,
+                    Grid::Marks => !p.markers.is_empty(),
                     Grid::Hits => audio,
                     _ => true,
                 });
-                lines.map(|&(l, g)| row(l, false, Sg::More(Mo::Chop(g)))).collect()
+                let mut v: Vec<Row> = lines.map(|&(l, g)| row(l, false, Sg::More(Mo::Chop(g)))).collect();
+                if self.list.sel.len() > 1 {
+                    v.push(row("Join what plays on", false, Sg::More(Mo::Join)));
+                }
+                if lead.is_some_and(|c| matches!(c.kind, Kind::Pattern(_) | Kind::Audio(_))) {
+                    let rows = [("beat", Grid::Beat), ("half beat", Grid::Half), ("step", Grid::Step)];
+                    v.extend(rows.map(|(l, g)| row(format!("Stutter by the {l}"), false, Sg::More(Mo::Stutter(g)))));
+                }
+                v
             }
             Page::Place => {
                 let to = self.chosen_clips().iter().filter_map(|&i| p.clips.get(i)).map(Clip::end_ticks).max();
                 vec![
                     row("Start on the snap  (Q)", false, Sg::More(Mo::Snap(false))),
                     row("Start and end on the snap  (Shift+Q)", false, Sg::More(Mo::Snap(true))),
+                    row("Start at the cursor", false, Sg::More(Mo::Here)),
                     row(
                         format!("Repeat to the end of the {}", self.fill_end(to.unwrap_or(0)).1),
                         false,
@@ -471,6 +572,51 @@ fn same(a: &Kind, b: &Kind) -> bool {
     }
 }
 
+/// Clips `a` and `b` as one, when `b` starts where `a` ends on its track and plays on from where `a` stops (a
+/// pattern may have come round), alike in all else: the inverse of a cut.
+fn glued(p: &Project, a: &Clip, b: &Clip) -> Option<Clip> {
+    // A fade where they meet was made to be heard: such two stay apart.
+    let meet = a.track == b.track && b.at_ticks() == a.end_ticks() && (a.fades.1, b.fades.0) == (0, 0);
+    if !meet || !same(&a.kind, &b.kind) {
+        return None;
+    }
+    let (la, lb) = (a.len_ticks(), b.len_ticks());
+    let mut whole = a.clone();
+    whole.set_ticks(a.at_ticks(), la + lb, a.offset_ticks());
+    whole.fades.1 = b.fades.1;
+    match (&a.kind, &b.kind) {
+        (Kind::Automation { param, points: first }, Kind::Automation { points: second, .. }) => {
+            let share = la as f32 / (la + lb) as f32;
+            let mut points: Vec<Point> = first.iter().map(|q| Point { at: q.at * share, ..*q }).collect();
+            let rest = second.iter().map(|q| Point { at: share + q.at * (1.0 - share), ..*q });
+            // Where a cut left a point on each side of it, the later one carries the line on.
+            let seam = |x: &Point, y: &Point| (x.at - y.at).abs() < 1e-5 && x.level == y.level;
+            if let (Some(x), Some(y)) = (points.last(), rest.clone().next())
+                && seam(x, &y)
+            {
+                points.pop();
+            }
+            points.extend(rest);
+            whole.kind = Kind::Automation { param: *param, points };
+        }
+        _ => {
+            let turn = match a.kind {
+                Kind::Pattern(n) => p.patterns.get(n).map_or(0, Pattern::ticks),
+                _ => 0,
+            };
+            let (stops, starts) = (a.offset_ticks() + la, b.offset_ticks());
+            if stops != starts && (turn == 0 || stops % turn != starts % turn) {
+                return None;
+            }
+        }
+    }
+    // `b` with what joining changes laid over it is the whole clip only when nothing else of it differs.
+    let mut like = b.clone();
+    (like.at, like.len, like.offset, like.fine) = (whole.at, whole.len, whole.offset, whole.fine);
+    (like.fades, like.kind) = (whole.fades, whole.kind.clone());
+    (like == whole).then_some(whole)
+}
+
 /// What the song can play, each once: every pattern, then the sounds, knobs and cues its clips have, in the order
 /// they first come.
 fn sources(p: &Project) -> Vec<Kind> {
@@ -500,6 +646,7 @@ fn cuts(p: &Project, c: &Clip, grid: Grid, snap: u32) -> Vec<u32> {
         Grid::Half => every(PPQ / 2),
         Grid::Step => every(STEP),
         Grid::Snap if snap >= STEP / 2 => every(snap),
+        Grid::Marks => p.markers.iter().map(|m| m.at * STEP).filter(|t| (from + 1..to).contains(t)).collect(),
         // Hits are listened for first: see `Create::find_hits`.
         Grid::Snap | Grid::Hits => Vec::new(),
     }
@@ -618,6 +765,16 @@ mod tests {
         pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Beat));
         assert_eq!(places(&s).iter().filter(|c| c.0 == 1).count(), 4, "a bar of four is four beats");
 
+        // The song's markers, where it has any.
+        assert!(!s.create.more_rows(&s, Page::Chop).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Chop(Grid::Marks)))));
+        s.create.project.markers =
+            [0, 12, 30, 48].iter().map(|&at| crate::create::Marker { at, name: "Part".into() }).collect();
+        s.create.choose(vec![0], Some(0));
+        pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Marks));
+        let starts: Vec<u32> = places(&s).iter().filter(|c| c.0 == 0).map(|c| c.1 / STEP).collect();
+        assert_eq!(starts, [8, 12, 30], "a piece a section; the markers at its ends cut nothing");
+        s.create_key(Key::Char('z'), CTRL);
+
         // The snap's own lines, and none when it is off.
         s.create.list.snap = 2;
         s.create.choose(vec![0], Some(0));
@@ -657,6 +814,8 @@ mod tests {
                 let lead = if name == "patterns" { 0 } else { 1 };
                 s.create.choose(vec![lead, 2], Some(lead));
                 s.create.open_menu(menu, (size.0 * 0.3, size.1 * 0.25));
+                // As it stands once it has faded in.
+                s.create.list.menu_since = None;
                 paint_at(&mut s, size.0, size.1);
                 super::super::tests::shot(&mut s, (w, h, scale), &format!("{dir}/more_{name}_{tag}.ppm"));
             }
@@ -693,6 +852,34 @@ mod tests {
         s.create.choose(vec![0], Some(0));
         assert!(s.create_key(Key::Delete, SHIFT));
         assert_eq!(steps(&s)[..3], [(0, 0, 16), (0, 16, 16), (0, 48, 8)]);
+    }
+
+    #[test]
+    fn a_stutter_plays_the_start_of_the_clip_again_on_every_line() {
+        let line = Kind::Automation { param: ParamId::new(1, Slot::Strip, STRIP_GAIN), points: Vec::new() };
+        let mut sound = Clip::new(0, 6, 10, Kind::Audio("a.wav".into()));
+        sound.offset = 5;
+        let mut s = song(vec![sound, pattern(1, 0, 8), Clip::new(2, 0, 16, line)]);
+        s.create.choose(vec![0, 1, 2], Some(0));
+        pick(&mut s, Menu::More(Page::Chop), Mo::Stutter(Grid::Beat));
+        let heard = |s: &State, t: usize| -> Vec<(u32, u32, u32)> {
+            let on = s.create.project.clips.iter().filter(|c| c.track == t);
+            let mut v: Vec<_> = on.map(|c| (c.at, c.len, c.offset)).collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(heard(&s, 0), [(6, 2, 5), (8, 4, 5), (12, 4, 5)], "each piece from where the clip started");
+        assert_eq!(heard(&s, 1), [(0, 4, 0), (4, 4, 0)]);
+        assert_eq!(heard(&s, 2), [(0, 16, 0)], "a line has no start to play again: it is left whole");
+        assert_eq!(s.create.chosen_clips().len(), 5, "the pieces are chosen");
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(s.create.project.clips.len(), 3);
+        // The loop region goes round all the chosen clips, not only the first.
+        s.create.choose(vec![0, 1], Some(0));
+        tap(&mut s, Cr::Loop);
+        assert_eq!(s.create.project.looped, Some((0, 16)));
+        tap(&mut s, Cr::Loop);
+        assert_eq!(s.create.project.looped, None, "and off again");
     }
 
     #[test]
@@ -812,6 +999,50 @@ mod tests {
     }
 
     #[test]
+    fn pieces_that_play_on_from_one_another_are_joined_into_the_clip_they_were() {
+        let ride = Kind::Automation {
+            param: ParamId::new(1, Slot::Strip, STRIP_GAIN),
+            points: vec![Point::new(0.0, 0.2), Point::new(0.3, 0.9), Point::new(1.0, 0.1)],
+        };
+        let mut sound = Clip::new(0, 4, 32, Kind::Audio("a.wav".into()));
+        (sound.fades, sound.offset, sound.gain) = ((4, 3), 3, 0.7);
+        let line = Clip::new(1, 0, 32, ride);
+        let mut s = song(vec![sound.clone(), line.clone(), pattern(2, 0, 16), pattern(2, 16, 16), pattern(3, 32, 16)]);
+        for i in [0, 1] {
+            s.create.choose(vec![i], Some(i));
+            pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Beat));
+            assert_eq!(s.create.chosen_clips().len(), 8);
+            pick(&mut s, Menu::More(Page::Chop), Mo::Join);
+            assert_eq!(s.create.project.clips.len(), 5, "eight pieces, one clip again");
+            assert_eq!(s.create.chosen_clips(), [i]);
+        }
+        assert_eq!(s.create.project.clips[0], sound, "as it was: its fades, where it plays from, its gain");
+        let Kind::Automation { points, .. } = &s.create.project.clips[1].kind else { panic!("a line") };
+        let Kind::Automation { points: was, .. } = &line.kind else { panic!("a line") };
+        for k in 0..=64 {
+            let f = k as f32 / 64.0;
+            let (now, then) = (crate::create::level_at(points, f), crate::create::level_at(was, f));
+            assert!((now - then).abs() < 1e-3, "the line at {f}: {now} for {then}");
+        }
+
+        // A piece turned by hand since is not of the run any more: what is before it joins, and what is after.
+        s.create.choose(vec![0], Some(0));
+        pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Bar));
+        let third = s.create.project.clips.iter().position(|c| c.track == 0 && c.at == 16).unwrap();
+        s.create.project.clips[third].gain = 0.2;
+        s.create.choose((0..s.create.project.clips.len()).collect(), None);
+        pick(&mut s, Menu::More(Page::Chop), Mo::Join);
+        assert_eq!(places(&s)[..2], [(0, 4 * STEP, 12 * STEP), (0, 16 * STEP, 16 * STEP)], "bars 2 on are apart still");
+        // A pattern laid end to end comes round where the next clip starts: one long clip of it; another track's
+        // clip stays its own.
+        assert_eq!(places(&s)[3..], [(1, 0, 32 * STEP), (2, 0, 32 * STEP), (3, 32 * STEP, 16 * STEP)]);
+        let n = s.create.project.clips.len();
+        pick(&mut s, Menu::More(Page::Chop), Mo::Join);
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(s.create.project.clips.len(), n + 1, "nothing more to join kept no step: undo took the join back");
+    }
+
+    #[test]
     fn everything_the_song_plays_is_listed_once_with_its_clips_to_choose() {
         let ride = |n| Kind::Automation {
             param: ParamId::new(n, Slot::Strip, STRIP_GAIN),
@@ -861,6 +1092,16 @@ mod tests {
         assert_eq!(places(&s), [(0, 100, 400), (1, 40, 300), (2, 384, 384)]);
         s.create_key(Key::Char('y'), CTRL);
         s.create_key(Key::Char('y'), CTRL);
+
+        // To the cursor, together: the earliest starts there and the others keep their distance from it.
+        s.create.cursor = 64;
+        s.create.choose(vec![0, 2], Some(2));
+        pick(&mut s, Menu::More(Page::Place), Mo::Here);
+        assert_eq!(places(&s), [(0, 64 * STEP, 384), (1, 0, 288), (2, 64 * STEP + 288, 384)]);
+        pick(&mut s, Menu::More(Page::Place), Mo::Here);
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(places(&s), [(0, 96, 384), (1, 0, 288), (2, 384, 384)], "there already kept no step");
+        s.create.choose(vec![0, 1, 2], Some(0));
 
         // On the grid already, nothing is kept for undo; a clip shorter than half the snap stays one snap long.
         assert!(s.create_key(Key::Char('q'), NONE));
@@ -958,6 +1199,8 @@ mod tests {
         let gain = s.create.project.clips[0].gain;
         assert!((gain - 1.25).abs() < 0.01, "0.8 at its loudest: {gain}");
         assert_eq!(s.create.project.clips[1].gain, 1.0, "a pattern clip has no level of its own");
+        // Asked again it is there already, and keeps no step: one undo takes the gain back.
+        pick(&mut s, Menu::Clip, Mo::Level);
         s.create_key(Key::Char('z'), CTRL);
         assert_eq!(s.create.project.clips[0].gain, 1.0);
         let _ = std::fs::remove_dir_all(dir);
