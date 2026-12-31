@@ -7,7 +7,7 @@ use std::time::Instant;
 use djsugar_studio::fx::{EffectKind, EffectSpec};
 use djsugar_studio::instrument::{InstrumentSpec, Kind};
 use djsugar_studio::project::Send;
-use djsugar_studio::{Bank, Clip, ClipBody, Note, PPQ, Project, Sample, Setup, Target, TrackSource, connect, render};
+use djsugar_studio::{Bank, Clip, Note, PPQ, Project, Sample, Setup, Target, TrackSource, connect, render};
 
 const RATE: f32 = 48_000.0;
 const BUFFER: usize = 256;
@@ -54,7 +54,7 @@ fn part(p: &mut Project, name: &str, kind: Kind, keys: &[u8], step: i64, len: i6
     let pat = p.add_pattern(name, 16 * PPQ, notes);
     let t = p.add_track(name, TrackSource::Instrument(InstrumentSpec::new(kind)));
     if let Some(t) = p.track_mut(t) {
-        t.clips.push(Clip { start: 0, len: 4096 * PPQ, body: ClipBody::Pattern { id: pat, offset: 0 } });
+        t.clips.push(Clip::pattern(0, 4096 * PPQ, pat));
         t.strip.gain_db = -12.0;
     }
     t

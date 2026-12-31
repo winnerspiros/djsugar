@@ -262,7 +262,7 @@ pub enum KeyTap {
 }
 
 const PLUGIN_KNOB: Desc = desc("Knob", 0.0, 1.0, 0.5);
-const PLUGIN_KNOBS: [Desc; 16] = [PLUGIN_KNOB; 16];
+pub(crate) const PLUGIN_KNOBS: [Desc; 16] = [PLUGIN_KNOB; 16];
 
 impl EffectSpec {
     pub fn new(kind: EffectKind) -> Self {

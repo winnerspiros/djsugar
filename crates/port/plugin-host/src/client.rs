@@ -125,6 +125,7 @@ fn read_info(info: &mut Info, line: &str) {
     match f.next() {
         Some("name") => info.name = f.next().unwrap_or_default().to_string(),
         Some("latency") => info.latency = f.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+        Some("sidechain") => info.sidechain = true,
         Some("param") => {
             let mut num = || f.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
             let (min, max, default, value) = (num(), num(), num(), num());
@@ -230,8 +231,7 @@ fn scan_with(helper: &Path, args: &[std::ffi::OsString], timeout: Duration) -> R
 /// Runs a throwaway helper with `args` and gives the lines it wrote before
 /// `done`, killing it after `timeout`.
 fn lines(helper: &Path, args: &[std::ffi::OsString], timeout: Duration) -> Result<Vec<String>, ScanError> {
-    let start =
-        || Command::new(helper).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let start = || command(helper).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     // A helper just written can't start while another thread's fork still holds it
     // open for writing ("text file busy"); that clears within milliseconds.
     let mut tries = 0;
@@ -301,6 +301,20 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// A helper to start; on Windows without the console window it would open.
+fn command(helper: &Path) -> Command {
+    let cmd = Command::new(helper);
+    #[cfg(windows)]
+    let cmd = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = cmd;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    };
+    cmd
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Where the shared block for a new helper goes: memory-backed `/dev/shm`
@@ -332,7 +346,7 @@ pub fn spawn(opts: &Options) -> io::Result<(Connection, Helper)> {
         std::fs::write(&state_path, state)?;
     }
     let shm = Arc::new(Shm::create(&path, opts.max_frames, opts.sample_rate)?);
-    let child = Command::new(&opts.helper)
+    let child = command(&opts.helper)
         .arg("--shm")
         .arg(&path)
         .arg("--state")
@@ -453,6 +467,17 @@ impl Connection {
     /// can work on their blocks side by side. [`Connection::collect`] picks the result up. `Err` when the block can't go (the
     /// helper is still on a late block, or gone): it plays dry and there is nothing to collect. Real-time safe.
     pub fn send(&mut self, input: [&[f32]; CHANNELS], transport: Transport, events: &[Midi]) -> Result<(), Outcome> {
+        self.send_keyed(input, None, transport, events)
+    }
+
+    /// [`Connection::send`] with a sidechain of the same length, for a plugin that listens to one ([`Info::sidechain`]).
+    pub fn send_keyed(
+        &mut self,
+        input: [&[f32]; CHANNELS],
+        side: Option<[&[f32]; CHANNELS]>,
+        transport: Transport,
+        events: &[Midi],
+    ) -> Result<(), Outcome> {
         let frames = input[0].len();
         assert!(frames <= self.shm.max_frames(), "block longer than max_frames");
         assert!(input.iter().all(|c| c.len() == frames));
@@ -472,6 +497,11 @@ impl Connection {
         for (ch, data) in input.iter().enumerate() {
             self.shm.write(false, ch, data);
         }
+        for (ch, data) in side.iter().flatten().enumerate() {
+            assert!(data.len() == frames);
+            self.shm.write(false, CHANNELS + ch, data);
+        }
+        h.side.store(side.is_some() as u32, Ordering::Relaxed);
         h.frames.store(frames as u32, Ordering::Relaxed);
         shm::store_f64(&h.bpm, transport.bpm);
         shm::store_f64(&h.beat, transport.beat);
