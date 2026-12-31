@@ -8,12 +8,14 @@ use std::time::Instant;
 
 use djsugar_studio::instrument::FIRST_SLICE_KEY;
 use djsugar_studio::instrument::presets::{Family, PRESETS};
+use djsugar_studio::instrument::sampler::knob;
+use djsugar_studio::pitch::{self, Sung};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::{BODY, Cr, Create, DIM, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
-use crate::create::sound::{Edit, Heard, Slicing, hear};
-use crate::create::{Note, STEP, Sound};
+use crate::create::sound::{Edit, Heard, Slicing, hear, key_shift};
+use crate::create::{Note, SCALES, STEP, Sound, ear};
 use crate::state::{State, Target};
 
 /// What a press in the SOUND section touched.
@@ -39,6 +41,10 @@ pub enum Sp {
     FadeOut(i8),
     Gain(i8),
     Reset,
+    /// The sample's own note put on its key, so every key plays in tune; again takes it back.
+    Tune,
+    /// The tune heard in the sample as notes for a new channel, in the open pattern.
+    ToNotes,
     /// The library song picked, split into stems that become channels.
     Stems,
 }
@@ -47,13 +53,20 @@ pub enum Sp {
 /// Its file, peaks, seconds, tempo and key, and where it can be cut.
 type Look = (PathBuf, Vec<f32>, f32, Heard, Cuts);
 
-/// The hits found in a sample, the markers in its file, and its length in frames.
+/// The hits found in a sample, the markers in its file, its length in frames and their rate; the one note it
+/// plays, when it has one, and the notes of the tune in it.
 #[derive(Debug, Default)]
 struct Cuts {
     hits: usize,
     marks: Vec<usize>,
     frames: usize,
+    rate: f32,
+    note: Option<f32>,
+    tune: Vec<Sung>,
 }
+
+/// Seconds of a sample listened to for a tune: longer is a song, not a take.
+const TUNE_MOST: f32 = 120.0;
 
 type Split = Result<Vec<(String, PathBuf)>, String>;
 
@@ -165,6 +178,7 @@ impl Create {
         let key = match &self.project.channels[self.channel].sound {
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].audition_key(),
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
+            Sound::Sample(..) => self.project.channels[self.channel].step_key(),
             Sound::Kit(_) => self.pads.key(),
             _ => 60,
         };
@@ -197,6 +211,8 @@ impl Create {
                 self.edit();
             }
             Sp::Stems => self.split_picked(s),
+            Sp::Tune => self.tune_by_ear(s),
+            Sp::ToNotes => self.tune_to_notes(s),
             _ => {
                 self.edit();
                 let Some(e) = self.sample_edit() else { return };
@@ -277,6 +293,78 @@ impl Create {
         self.panel.family = family_index(p.family);
         self.panel.find = true;
         self.start(s);
+        self.audition();
+    }
+
+    /// The open sample, when it is the one looked at: its edit, and what was heard and found in it.
+    fn looked(&self) -> Option<(Edit, &Heard, &Cuts)> {
+        let Some(Sound::Sample(path, e)) = self.project.channels.get(self.channel).map(|c| &c.sound) else {
+            return None;
+        };
+        let (file, _, _, heard, cuts) = self.panel.look.as_ref()?;
+        (file == path).then_some((*e, heard, cuts))
+    }
+
+    /// Semitones the open sample's edit moves it: its pitch steps and its fit to the song's key.
+    fn sample_shift(&self, e: &Edit, heard: &Heard) -> i8 {
+        let p = &self.project;
+        let minor = SCALES[p.scale.min(SCALES.len() - 1)].1.contains(&3);
+        e.semis + heard.key.filter(|_| e.fit_key).map_or(0, |k| key_shift(k, p.root % 12, minor))
+    }
+
+    /// The one note the open sample plays as edited, as a key with cents after the point, when it has one.
+    fn sample_note(&self) -> Option<f32> {
+        let (e, heard, cuts) = self.looked()?;
+        Some(cuts.note? + f32::from(self.sample_shift(&e, heard)))
+    }
+
+    /// Whether the open sample's root key and tune are the ones its own note asks for.
+    fn in_tune(&self) -> bool {
+        let Some((root, tune)) = self.sample_note().map(ear::tuning) else { return false };
+        let spec = self.project.channels[self.channel].spec();
+        spec.is_some_and(|s| s.value(knob::ROOT) == root && (s.value(knob::TUNE) - tune).abs() < 0.005)
+    }
+
+    /// Puts the open sample's own note on its key, with the cents it is off taken out, so every key plays in
+    /// tune and a step plays it as it is; when it is so already, takes it back to middle C.
+    fn tune_by_ear(&mut self, s: &mut State) {
+        let Some(key) = self.sample_note() else { return };
+        let (root, tune) = if self.in_tune() { (60.0, 0.0) } else { ear::tuning(key) };
+        self.edit();
+        let ch = &mut self.project.channels[self.channel];
+        ch.turn(knob::ROOT, root);
+        ch.turn(knob::TUNE, tune);
+        say(s, format!("Its own note is on {} now", ear::name(root)));
+        self.audition();
+    }
+
+    /// Writes the tune heard in the part of the open sample that is kept as notes of a new channel in the open
+    /// pattern, which grows to hold them.
+    fn tune_to_notes(&mut self, s: &mut State) {
+        let Some((e, heard, cuts)) = self.looked() else { return };
+        let (a, b) = (e.start.min(e.end), e.start.max(e.end));
+        let span = ((a * cuts.frames as f32) as usize, (b * cuts.frames as f32).ceil() as usize);
+        // Fitted to the song's tempo, a beat heard in it is a beat of the song.
+        let bpm = heard.bpm.filter(|_| e.fit_tempo).unwrap_or(f64::from(self.project.bpm));
+        let shift = self.sample_shift(&e, heard);
+        let mut notes = ear::notes(&cuts.tune, cuts.rate, bpm, span);
+        if notes.is_empty() {
+            return say(s, "No tune heard in it".to_owned());
+        }
+        notes.iter_mut().for_each(|n| n.pitch = n.pitch.saturating_add_signed(shift).min(127));
+        self.edit();
+        let name = format!("{} tune", self.project.channels[self.channel].name);
+        let keys = PRESETS.iter().position(|p| p.family == Family::Keys).unwrap_or(0);
+        let c = self.project.add_channel(&name, Sound::Preset(keys as u16));
+        let pat = &mut self.project.patterns[self.pattern];
+        let steps = notes.iter().map(|n| n.at + n.len).max().unwrap_or(0).div_ceil(STEP);
+        if steps > pat.len {
+            pat.resize(steps.next_multiple_of(16));
+        }
+        notes.retain(|n| n.at < pat.len * STEP);
+        say(s, format!("{} notes heard, now on {name}", notes.len()));
+        pat.notes[c] = notes;
+        self.channel = c;
         self.audition();
     }
 
@@ -396,7 +484,10 @@ impl Create {
                 .collect();
             let secs = s.len() as f32 / s.rate;
             let marks = crate::create::cue::read(&path);
-            let (heard, cuts) = (hear(&s), Cuts { hits: s.onset_slices(0.6).len(), marks, frames: s.len() });
+            let tune = if secs <= TUNE_MOST { pitch::tune(&s) } else { Vec::new() };
+            let (hits, note) = (s.onset_slices(0.6).len(), pitch::note(&s, 0, s.len()));
+            let cuts = Cuts { hits, marks, frames: s.len(), rate: s.rate, note, tune };
+            let heard = hear(&s);
             if let Ok(mut o) = out.lock() {
                 *o = Some((path, peaks, secs, heard, cuts));
             }
@@ -561,17 +652,23 @@ impl Create {
         hit(s, wave, Target::Create(Cr::Sound(Sp::Wave)));
         let mut y = wave.y + wave.h + 6.0;
         let slicing = format!("SLICE {}", e.slicing.name());
-        let toggles: [(&str, bool, Sp); 7] = [
-            ("REVERSE", e.reverse, Sp::Reverse),
-            ("NORMALIZE", e.normalize, Sp::Normalize),
-            ("FIT TEMPO", e.fit_tempo, Sp::FitTempo),
-            ("FIT KEY", e.fit_key, Sp::FitKey),
-            (&slicing, e.slicing != Slicing::Whole, Sp::Slicing),
-            ("TO PATTERN", false, Sp::ToPattern),
-            ("RESET", false, Sp::Reset),
+        // A sample with one note can be put in tune by ear, one with a tune written out as notes.
+        let tune = self.sample_note().map(|k| (format!("TUNE {}", ear::name(k)), self.in_tune(), Sp::Tune));
+        let sung = self.looked().is_some_and(|l| l.2.tune.len() > 1);
+        let toggles = [
+            Some(("REVERSE".to_owned(), e.reverse, Sp::Reverse)),
+            Some(("NORMALIZE".to_owned(), e.normalize, Sp::Normalize)),
+            Some(("FIT TEMPO".to_owned(), e.fit_tempo, Sp::FitTempo)),
+            Some(("FIT KEY".to_owned(), e.fit_key, Sp::FitKey)),
+            tune,
+            Some((slicing, e.slicing != Slicing::Whole, Sp::Slicing)),
+            Some(("TO PATTERN".to_owned(), false, Sp::ToPattern)),
+            sung.then(|| ("TO NOTES".to_owned(), false, Sp::ToNotes)),
+            Some(("RESET".to_owned(), false, Sp::Reset)),
         ];
         let mut x = r.x + 8.0;
-        for (label, on, t) in toggles {
+        for (label, on, t) in toggles.iter().flatten() {
+            let (label, on, t) = (label.as_str(), *on, *t);
             let w = (p.text_width(LABEL, label) + 20.0).max(TOUCH);
             if x + w > r.x + r.w - 8.0 {
                 (x, y) = (r.x + 8.0, y + 42.0);
@@ -725,6 +822,77 @@ mod tests {
         let keys: Vec<u8> = notes.iter().map(|n| n.pitch).collect();
         assert_eq!(keys, [36, 37, 38, 39], "2 s at 120 BPM is four beats");
         assert_eq!(notes[1].at, STEP * 4);
+    }
+
+    fn looked(s: &mut State, cuts: Cuts) {
+        let heard = Heard { bpm: Some(120.0), key: None };
+        s.create.panel.look = Some(("/x/loop.wav".into(), vec![0.5; 8], 2.0, heard, cuts));
+    }
+
+    #[test]
+    fn a_sample_is_put_in_tune_by_ear_and_a_step_still_plays_it_as_it_is() {
+        let mut s = state();
+        let c = sample(&mut s);
+        let knobs = |s: &State| {
+            let spec = s.create.project.channels[c].spec().unwrap();
+            (spec.value(knob::ROOT), spec.value(knob::TUNE))
+        };
+        press(&mut s, Sp::Tune);
+        assert_eq!(knobs(&s), (60.0, 0.0), "nothing heard yet, nothing done");
+        looked(&mut s, Cuts { note: Some(33.25), ..Cuts::default() });
+        press(&mut s, Sp::Pitch(1));
+        press(&mut s, Sp::Tune);
+        let (root, tune) = knobs(&s);
+        assert!(root == 34.0 && (tune + 0.25).abs() < 1e-4, "a quarter tone sharp of A#1 once pitched up: {tune}");
+        assert_eq!(s.create.project.channels[c].step_key(), 34);
+        assert!(s.create.in_tune());
+        assert_eq!(s.create.panel.heard.map(|h| h.1), Some(34), "heard at its own pitch");
+        press(&mut s, Sp::Tune);
+        assert_eq!(knobs(&s), (60.0, 0.0), "and back");
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert_eq!(knobs(&s).0, 34.0);
+    }
+
+    #[test]
+    fn a_tune_heard_in_a_sample_becomes_notes_on_a_channel_of_its_own() {
+        let mut s = state();
+        let c = sample(&mut s);
+        let sung = |from, to, key| Sung { from, to, key, level: 1.0 };
+        // At 48 kHz and the song's 120 BPM a step is 6000 frames; the last note ends past the pattern's 16 steps.
+        s.create.project.bpm = 120.0;
+        let tune = vec![sung(6000, 30_000, 60), sung(30_000, 54_000, 64), sung(54_000, 126_000, 67)];
+        looked(&mut s, Cuts { frames: 130_000, rate: 48_000.0, tune, ..Cuts::default() });
+        press(&mut s, Sp::Pitch(1));
+        press(&mut s, Sp::ToNotes);
+        let p = &s.create.project;
+        assert_eq!((p.channels.len(), s.create.channel), (c + 2, c + 1), "a channel after it, opened");
+        assert_eq!(p.channels[c + 1].name, "Loop tune");
+        assert!(matches!(p.channels[c + 1].sound, Sound::Preset(n) if PRESETS[usize::from(n)].family == Family::Keys));
+        let pat = &p.patterns[s.create.pattern];
+        let got: Vec<(u32, u32, u8)> = pat.notes[c + 1].iter().map(|n| (n.at / STEP, n.len / STEP, n.pitch)).collect();
+        assert_eq!(got, [(0, 4, 61), (4, 4, 65), (8, 12, 68)], "pitched as the sample is");
+        assert_eq!(pat.len, 32, "the pattern grew to hold it");
+        assert!(pat.notes[c].is_empty());
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert_eq!(s.create.project.channels.len(), c + 1);
+    }
+
+    #[test]
+    fn tune_and_to_notes_are_offered_only_for_what_was_heard() {
+        let mut s = state();
+        sample(&mut s);
+        let drawn = |s: &mut State, t: Sp| {
+            super::super::tests::paint_at(s, 890.0, 411.0);
+            s.rect_of(Target::Create(Cr::Sound(t)))
+        };
+        looked(&mut s, Cuts::default());
+        assert!(drawn(&mut s, Sp::Tune).is_none() && drawn(&mut s, Sp::ToNotes).is_none());
+        let sung = |from, key| Sung { from, to: from + 9000, key, level: 1.0 };
+        looked(&mut s, Cuts { note: Some(45.0), tune: vec![sung(0, 60), sung(9000, 62)], ..Cuts::default() });
+        for t in [Sp::Tune, Sp::ToNotes, Sp::Reset] {
+            let r = drawn(&mut s, t).unwrap_or_else(|| panic!("{t:?}"));
+            assert!(r.h >= 36.0 && r.w >= TOUCH && r.x + r.w <= 890.5, "{t:?}: {r:?}");
+        }
     }
 
     #[test]

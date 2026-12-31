@@ -4,6 +4,7 @@
 
 pub mod arrange;
 pub mod cue;
+pub mod ear;
 pub mod file;
 pub mod history;
 pub mod ideas;

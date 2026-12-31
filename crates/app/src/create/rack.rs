@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::presets::PRESETS;
+use djsugar_studio::instrument::sampler::knob;
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
@@ -220,11 +221,12 @@ impl Channel {
     }
 
     /// The key a step plays: a kit's kick or its own drum, the first pad with a sound, a cut sample's first slice,
-    /// or the sound's own pitch.
+    /// a whole sample's root key, or the sound's own pitch.
     pub fn step_key(&self) -> u8 {
         match &self.sound {
             Sound::Drum(d) => DRUM_KEYS[PARTS[usize::from(*d).min(PARTS.len() - 1)]],
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
+            Sound::Sample(..) => self.spec().map_or(60, |s| s.value(knob::ROOT) as u8),
             Sound::Kit(kit) => Kit::key(kit.pads.iter().position(|p| !p.layers.is_empty()).unwrap_or(0)),
             _ if self.spec().is_some_and(|s| s.kind == Inst::Drums) => DRUM_KEYS[0],
             _ => 60,
