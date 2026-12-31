@@ -203,6 +203,8 @@ pub struct Decoded {
     build: u64,
     /// Drawn wavetables as the studio reads them.
     drawn: Vec<(Arc<Sheet>, Arc<studio::Sample>)>,
+    /// A file is there that was not at the last build.
+    anew: bool,
 }
 
 /// Drawn wavetables kept, the last used last.
@@ -288,6 +290,13 @@ impl Decoded {
         self.sounds.keep(path, n, loaded);
     }
 
+    /// The file at `path`, which could not be read, is there now: it is read again and the next build made for it.
+    pub fn again(&mut self, path: &Path) {
+        self.files.forget(path);
+        self.heard.remove(path);
+        self.anew = true;
+    }
+
     /// Takes in what the crew has done since the last look; true when a build would find more than the last did.
     pub fn collect(&mut self) -> bool {
         let Some((got, again)) = self.crew.as_mut().map(Crew::collect) else { return false };
@@ -301,7 +310,7 @@ impl Decoded {
                 Got::Stretch(key, s) => self.clips.put(key, s, self.build),
             }
         }
-        new || again
+        new || again || std::mem::take(&mut self.anew)
     }
 
     /// A drawn wavetable's cycles as a sample, the same one while it is not drawn on.
@@ -575,6 +584,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let Some(s) = sp.strip_mut(strips[i]) else { continue };
         (s.trim_db, s.gain_db, s.pan, s.width) = (st.trim, db(st.volume), st.pan, st.width);
         (s.flip, s.swap, s.mute, s.fx_off) = (st.flip, st.swap, st.mute, st.fx_off);
+        // The master alone is all there is.
+        s.solo = st.solo && i > 0;
         s.delay_ms = st.delay;
         let used = st.inserts.iter().rposition(|x| !x.is_empty()).map_or(0, |k| k + 1);
         s.inserts = st.inserts[..used]
@@ -651,8 +662,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             Sound::Kit(kit) => kit.strips().iter().map(to).collect(),
             _ => ch.outputs.iter().map(to).collect(),
         };
-        // Its strip heard alone, what goes to others stays out; heard alone itself, all of it is in.
-        t.strip.solo = ch.solo || (t.outputs.is_empty() && alone(ch.strip));
+        // Its strip heard alone lets in what goes there; heard alone itself, all it plays is in, wherever it goes.
+        t.strip.solo = ch.solo;
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
@@ -1112,6 +1123,9 @@ mod tests {
         p.channels[c].strip = 1;
         p.strips[1].solo = true;
         assert!(peak(&p, 0) < loud * 0.02, "{}", peak(&p, 0));
+        p.patterns[0].notes[c].push(Note::new(0, 24, 36, 127));
+        assert!(peak(&p, 0) > loud * 0.5, "the kick, which goes there, is heard");
+        p.patterns[0].notes[c].pop();
         (p.strips[1].solo, p.strips[3].solo) = (false, true);
         assert!(peak(&p, 0) > loud * 0.5);
         (p.strips[3].solo, p.channels[c].solo) = (false, true);

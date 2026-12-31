@@ -124,6 +124,8 @@ pub enum Ct {
     SplitHere,
     /// Cut along the box last drawn, what was in it chosen.
     SplitBox,
+    /// Its sound file looked for.
+    Find,
     Unique,
     Merge,
     /// A clip for each channel its pattern plays, a track each.
@@ -410,6 +412,8 @@ pub struct List {
     /// The chosen clips as they were when taken.
     pub(super) taken: Vec<Clip>,
     pub(super) copied: Vec<Clip>,
+    /// The patterns those play, by the place each had: found again by them when it has moved since.
+    pub(super) copied_of: HashMap<usize, crate::create::Pattern>,
     pub(super) hold: Option<Hold>,
     /// Where the finger holding was last, and when the song last scrolled for it.
     pub(super) at: (f32, f32),
@@ -448,7 +452,7 @@ pub struct List {
     tapped: Option<(Kn, std::time::Instant)>,
     /// The playhead was on the screen at the last frame, so the view goes with it.
     pub(super) follows: bool,
-    pub(super) bounce: Option<(Job, Vec<usize>, Clip)>,
+    pub(super) bounce: Option<(Job, Vec<Clip>, Clip)>,
     /// Audio is fitted to the tempo and key as it lands; files put down and not yet listened to, with their length
     /// in seconds; a song being split into its stems.
     pub(super) matching: bool,
@@ -464,8 +468,12 @@ pub struct List {
     /// The song gliding on along after a finger let go of it, in points, and when it was last moved on.
     pub(super) pan: crate::listen::motion::Scroll,
     panned: Option<std::time::Instant>,
+    /// A search for the project's sounds that are not there, and whether it was asked for.
+    pub(super) astray: Option<(bool, std::sync::mpsc::Receiver<crate::create::astray::Astray>)>,
     /// The leading clip's song as Flow read its sections.
     pub(super) form: playlist_more::Form,
+    /// The words typed to find an action, and Enter pressed on them.
+    pub(super) finder: playlist_more::Finder,
 }
 
 impl Default for List {
@@ -479,6 +487,7 @@ impl Default for List {
             boxed: None,
             taken: Vec::new(),
             copied: Vec::new(),
+            copied_of: HashMap::new(),
             hold: None,
             at: (0.0, 0.0),
             glided: None,
@@ -515,7 +524,9 @@ impl Default for List {
             hits: None,
             pan: Default::default(),
             panned: None,
+            astray: None,
             form: None,
+            finder: playlist_more::Finder::default(),
         }
     }
 }
@@ -1446,6 +1457,7 @@ impl Create {
     /// Moves where playing starts to `step`; while the song plays it goes on from there.
     pub(super) fn go(&mut self, s: &mut State, step: u32) {
         self.cursor = step;
+        self.midi.paused = None;
         if self.live.as_ref().is_some_and(Live::playing) && self.what() == What::Song {
             self.play_from(s, self.plan(false));
         }
@@ -1613,6 +1625,7 @@ impl Create {
                 'g' => Sg::Clip(Ct::Group),
                 'u' => Sg::Clip(Ct::Unique),
                 'e' => Sg::Clip(Ct::SplitHere),
+                'k' => Sg::More(Mo::Find),
                 'j' => Sg::Clip(Ct::Bounce),
                 _ => return false,
             },
@@ -1644,6 +1657,7 @@ impl Create {
         self.bounced(s);
         self.match_tick(s);
         self.stems_tick(s);
+        self.astray_tick(s);
         self.more_tick(s);
         self.ahead_tick();
         // Shown beside another view it goes with the playhead as well.

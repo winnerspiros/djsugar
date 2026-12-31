@@ -15,7 +15,7 @@ use super::{Cr, Create, PIANO, edit::Ed, record::Rc, say};
 use crate::create::devices::Devices;
 use crate::create::gear::{self, Goal, Map, Moved};
 use crate::create::links::{Did, Links, OPEN, Pickup, Tie};
-use crate::create::live::{Heard, Live};
+use crate::create::live::{Heard, Live, Plan};
 use crate::create::render::What;
 use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::sync::{Buttons, Sync};
@@ -47,6 +47,17 @@ pub fn ways_file() -> Option<std::path::PathBuf> {
     crate::store::dir().map(|d| d.join("create-keys.txt"))
 }
 
+/// What played when it was paused and how, with the cursor where, the step it had come to, and the studio's count of
+/// times it was played or stopped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paused {
+    what: What,
+    plan: Plan,
+    cursor: u32,
+    at: f32,
+    turns: u32,
+}
+
 /// Create's MIDI state.
 #[derive(Debug, Default)]
 pub struct Desk {
@@ -72,8 +83,10 @@ pub struct Desk {
     /// The transport buttons of the gear, and the port of each.
     buttons: Option<Receiver<(String, Transport)>>,
     pads: PadKeys,
-    /// The gear's Pause stopped it, so its next starts it again; anything else that plays or stops it ends that.
-    pub(super) paused: bool,
+    /// Where the gear's Pause stopped it, to go on from; anything else that plays, stops or moves it ends that.
+    pub(super) paused: Option<Paused>,
+    /// The surfaces as heard while another view is shown, apart so their banks stay as they were left here.
+    elsewhere: Surfaces,
     /// The keyboards there were at the last look, and when that was.
     keyboards: (Vec<String>, Option<Instant>),
     /// The ports greeted, to greet one plugged in anew.
@@ -240,19 +253,26 @@ impl Create {
                     }
                 }
                 Heard::Note(channel, n) if self.recording => self.keep_take(channel, n),
-                Heard::Note(..) => {}
+                // A roll has lines of its own, finer than the grid may be.
+                Heard::Rolled(channel, n) if self.recording => self.keep_on(channel, n, 1),
+                Heard::Note(..) | Heard::Rolled(..) => {}
             }
         }
     }
 
-    /// Puts one note of a take down.
+    /// Puts one note of a take down, on the grid when takes go there.
     fn keep_take(&mut self, channel: usize, n: Note) {
+        let grid = if self.midi.recording.on_grid { self.snap_ticks().max(1) } else { 1 };
+        self.keep_on(channel, n, grid);
+    }
+
+    /// Puts one note down on the lines `grid` ticks apart.
+    fn keep_on(&mut self, channel: usize, n: Note, grid: u32) {
         self.roll_records();
         if self.midi.fresh.is_empty() {
             self.edit();
         }
         self.dirty = true;
-        let grid = if self.midi.recording.on_grid { self.snap_ticks().max(1) } else { 1 };
         let ticks = self.project.patterns[self.pattern].ticks().max(1);
         let n = match self.what() {
             What::Song => {
@@ -524,10 +544,17 @@ impl Create {
         match name {
             "stop" => {
                 // Stopped already, back to the start.
+                self.midi.paused = None;
                 if self.live.as_ref().is_some_and(Live::playing) { self.play(s) } else { self.cursor = 0 }
             }
-            "song back" => self.cursor = self.project.bar_start(self.cursor.saturating_sub(1)),
-            "song on" => self.cursor = self.project.bar_start(self.cursor) + bar,
+            "song back" => {
+                self.midi.paused = None;
+                self.cursor = self.project.bar_start(self.cursor.saturating_sub(1));
+            }
+            "song on" => {
+                self.midi.paused = None;
+                self.cursor = self.project.bar_start(self.cursor) + bar;
+            }
             "bank left" => self.midi.surfaces.shift(-(crate::create::surface::STRIPS as isize)),
             "bank right" => self.midi.surfaces.shift(crate::create::surface::STRIPS as isize),
             _ => {
@@ -683,30 +710,59 @@ impl Create {
         for (port, b) in got {
             let stops = matches!(b, Transport::Stop | Transport::Halt | Transport::Pause);
             if stops && self.button_heard(&port, b) {
-                let stopped = self.stop_elsewhere();
-                self.midi.paused = b == Transport::Pause && (stopped || self.midi.paused);
+                self.halt(b == Transport::Pause);
             }
         }
         let acts: Vec<Surfaced> = self.midi.surfaced.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for (port, profile, m) in acts {
-            if self.midi.surfaces.read(&port, profile, m).contains(&Act::Stop) {
-                self.stop_elsewhere();
+            // A fader moved meanwhile is driven back to where it belongs when Create is opened.
+            self.midi.surfaces.forget(|p| p == port);
+            if self.midi.elsewhere.read(&port, profile, m).contains(&Act::Stop) {
+                self.halt(false);
             }
         }
         let moved = self.live.as_ref().map(Live::moved).unwrap_or_default();
         for (port, m) in moved {
             if self.pressed(&port, m).iter().any(|name| matches!(name.as_str(), "stop" | "play")) {
-                self.stop_elsewhere();
+                self.halt(false);
             }
         }
     }
 
-    /// Stops the song if it plays; whether it did.
-    fn stop_elsewhere(&mut self) -> bool {
-        self.midi.paused = false;
-        let Some(live) = self.live.as_ref().filter(|l| l.playing()) else { return false };
-        live.stop();
-        true
+    /// Stops the song if it plays, its place kept when it is to go on by the next `pause`.
+    fn halt(&mut self, pause: bool) {
+        let at = self.playhead();
+        if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
+            let counting = live.counting().is_some();
+            live.stop();
+            let turns = live.turns();
+            let (what, plan, cursor) = (self.what(), live.planned(), self.cursor);
+            // Still counting in, there is nothing to go on with: it is counted in again.
+            let at = at.filter(|_| pause && !counting);
+            self.midi.paused = at.map(|at| Paused { what, plan, cursor, at, turns });
+        } else if !pause {
+            self.midi.paused = None;
+        }
+    }
+
+    /// Whether nothing was played, stopped, moved or opened since it was paused.
+    fn still_paused(&self, p: &Paused) -> bool {
+        (p.what, p.cursor) == (self.what(), self.cursor) && self.live.as_ref().is_some_and(|l| l.turns() == p.turns)
+    }
+
+    /// Plays on from where it was paused, at once: it is the same pass that goes on, so no bar is counted in and what
+    /// was launched stays as it was laid. It starts where it did, wherever the cursor went while it played.
+    fn resume(&mut self, s: &mut State, paused: Option<Paused>) {
+        let Some(Paused { what, plan, at, .. }) = paused else { return };
+        let plan = Plan { lead: 0, click: self.click, ..plan };
+        if self.start(s)
+            && let Some(live) = &mut self.live
+        {
+            live.plan(plan);
+            live.sync(&self.project, what);
+            live.play();
+            live.jump(at);
+        }
     }
 
     /// The names of the buttons a message presses, by a tie or by its unit's map.
@@ -732,23 +788,19 @@ impl Create {
             return;
         }
         let playing = self.live.as_ref().is_some_and(Live::playing);
-        let paused = std::mem::take(&mut self.midi.paused);
+        let paused = self.midi.paused.take().filter(|p| self.still_paused(p));
         match b {
             Transport::Start if !playing => {
                 self.cursor = 0;
                 self.play(s);
             }
+            Transport::Play | Transport::Continue | Transport::Pause if !playing && paused.is_some() => {
+                self.resume(s, paused);
+            }
             Transport::Play | Transport::Continue if !playing => self.play(s),
             Transport::Stop | Transport::Halt if playing => self.play(s),
             // Pressed again it goes on, but only from a pause of its own.
-            Transport::Pause if playing || paused => {
-                // The song goes on from where it was stopped.
-                if let Some(at) = self.playhead().filter(|_| playing && self.song) {
-                    self.cursor = at as u32;
-                }
-                self.play(s);
-                self.midi.paused = playing;
-            }
+            Transport::Pause if playing => self.halt(true),
             Transport::Record | Transport::RecordOff => {
                 let on = b == Transport::Record;
                 if self.recording != on {
@@ -880,10 +932,13 @@ impl Create {
             Act::Mute(_) | Act::Solo(_) | Act::Select(_) => {}
             Act::Play if !playing => self.play(s),
             Act::Stop if playing => self.play(s),
-            Act::Stop => self.cursor = 0,
+            Act::Stop => (self.cursor, self.midi.paused) = (0, None),
             Act::Play => {}
             Act::Record => self.recording ^= true,
-            Act::Jog(by) => self.cursor = self.cursor.saturating_add_signed(i32::from(by)),
+            Act::Jog(by) => {
+                self.midi.paused = None;
+                self.cursor = self.cursor.saturating_add_signed(i32::from(by));
+            }
             Act::Launch(track, n) => {
                 let Some(i) = self.project.clips.iter().enumerate().filter(|c| c.1.track == track).nth(n).map(|c| c.0)
                 else {
@@ -1036,8 +1091,12 @@ mod tests {
         assert_eq!(c.pressed("Keys", [0x90, 40, 90]), ["play"]);
         c.midi.devices.set("Keys", |d| d.knobs = false);
         assert!(c.pressed("Keys", [0x90, 40, 90]).is_empty());
-        c.midi.paused = true;
-        assert!(!c.stop_elsewhere() && !c.midi.paused);
+        let paused = Some(Paused { what: What::Song, plan: Plan::default(), cursor: 0, at: 20.0, turns: 0 });
+        c.midi.paused = paused;
+        c.halt(true);
+        assert_eq!(c.midi.paused, paused, "paused already");
+        c.halt(false);
+        assert_eq!(c.midi.paused, None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Channels that play hardware synths: their notes go out of a MIDI port in time with the song, on a thread of
 //! their own that follows the engine's place between its buffers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -130,8 +130,18 @@ fn news<'a>(old: &'a Score, new: &'a Score) -> impl Iterator<Item = (&'a str, [u
     let of = move |s: &'a Score, port: &str, ch: u8| -> Vec<[u8; 3]> {
         named(s).filter(|(p, b)| *p == port && b[0] & 0xf == ch && sound(b)).map(|x| x.1).collect()
     };
+    // One the song turned and no longer does goes back to where it was put.
+    let turned = |s: &'a Score| -> HashSet<(&'a str, [u8; 2])> {
+        let knobs = s.lines.iter().filter(|l| l.bytes[0] & 0xf0 == 0xb0);
+        knobs.map(|l| (s.ports[usize::from(l.port)].as_str(), [l.bytes[0], l.bytes[1]])).collect()
+    };
+    let (before, now) = (turned(old), turned(new));
     named(new).filter(move |(p, b)| {
         let ch = b[0] & 0xf;
+        let knob = (*p, [b[0], b[1]]);
+        if before.contains(&knob) && !now.contains(&knob) {
+            return true;
+        }
         of(old, p, ch) != of(new, p, ch) || !named(old).any(|x| x == (*p, *b))
     })
 }
@@ -238,7 +248,7 @@ impl Hand {
     /// by then, or, before it turns them, where they were put by hand.
     fn chase(&mut self, s: &Score, frame: u64, mut out: impl FnMut(u16, [u8; 3])) {
         self.next = s.lines.partition_point(|l| l.at < frame);
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let turns = |l: &&Line| l.bytes[0] & 0xf0 == 0xb0;
         for l in s.lines[..self.next].iter().rev().filter(turns) {
             if seen.insert((l.port, l.bytes[0], l.bytes[1])) {
@@ -423,12 +433,17 @@ impl Fingers {
     ) {
         let least = (TICK.as_secs_f64() * rate) as u64;
         let near = least * 50;
-        let since = self.at.map_or(0.0, |t| now.duration_since(t).as_secs_f64() * rate) as u64;
         let (start, end) = (round.0, round.1.unwrap_or(u64::MAX));
         // Until the first of the song has reached the speakers it stands at nought: keys go on by themselves.
         let Some(b) = frame.filter(|b| *b > 0 || self.frame.is_some()) else {
-            (self.at, self.frame) = (Some(now), None);
-            return self.run(None, since.clamp(1, near), &mut out);
+            self.frame = None;
+            // The part of a frame left over is counted at the next look, so the run keeps its time.
+            let frames = self.at.map_or(1, |t| (now.duration_since(t).as_secs_f64() * rate) as u64);
+            self.at = match self.at {
+                Some(t) if frames < near => Some(t + Duration::from_secs_f64(frames as f64 / rate)),
+                _ => Some(now),
+            };
+            return self.run(None, frames.min(near), &mut out);
         };
         self.at = Some(now);
         let from = match self.frame {
@@ -447,8 +462,8 @@ impl Fingers {
                 self.run(Some(a), end - a, &mut out);
                 start
             }
-            // The first look at the song takes in its first frame.
-            None if b < near => 0,
+            // The first look at the song, begun or begun again, takes in its first frame.
+            _ if b < near => 0,
             _ => b.saturating_sub(least),
         };
         self.run(Some(from), b - from, &mut out);
@@ -659,6 +674,10 @@ mod tests {
         assert_eq!(news(&old, &knob).collect::<Vec<_>>(), [("Synth", [0xb0, 74, 80])]);
         assert_eq!(news(&old, &sound).count(), 2);
         assert_eq!(news(&old, &old).count(), 0);
+        // The clip that turned it taken away, it goes back to where it was put.
+        let mut still = late.clone();
+        still.lines.retain(|l| l.bytes[0] & 0xf0 != 0xb0);
+        assert_eq!(news(&late, &still).collect::<Vec<_>>(), [("Synth", [0xb0, 74, 90])]);
     }
 
     #[test]
@@ -773,6 +792,30 @@ mod tests {
             let name = format!("buffers of {buffer}, {late} late, {lead} counted in");
             assert!(gaps.len() as u64 >= passes * 16 - 12 && off == 0, "{name}: {off} of {} off", gaps.len());
         }
+        // Begun again from the middle the first step is there, and standing still a step lasts as long as it should.
+        let s =
+            Score { ports: vec!["A".into()], live: vec![way], tempo: Some(tempo.clone()), rate, ..Score::default() };
+        let (mut f, t, mut on) = (Fingers::default(), Instant::now(), Vec::new());
+        f.follow(&s, &[], |_, _| {});
+        f.key(0, 60, 100, true);
+        for (k, frame) in [(0, 40_000u64), (1, 40_050), (2, 300), (3, 350)] {
+            f.play(t + Duration::from_millis(k), Some(frame), (0, Some(96_000)), rate, |_, b| {
+                on.extend((b[0] == 0x90).then_some(frame));
+            });
+        }
+        assert_eq!(on, [300]);
+        f.stop(|_, _| {});
+        f.key(0, 60, 100, true);
+        let mut last = 0.0;
+        for k in 0..9000u32 {
+            let ms = f64::from(k) * 1.117;
+            f.play(t + Duration::from_secs_f64(1.0 + ms / 1000.0), None, (0, None), rate, |_, b| {
+                if b[0] == 0x90 {
+                    last = ms;
+                }
+            });
+        }
+        assert!((last / 125.0).fract().min(1.0 - (last / 125.0).fract()) < 0.03, "ten seconds on, at {last}");
         // A key pressed 30 ms before the count-in ends waits for the beat, and strikes it once.
         let s = Score { ports: vec!["A".into()], live: vec![way], tempo: Some(tempo), rate, ..Score::default() };
         let (mut f, t, mut on) = (Fingers::default(), Instant::now(), Vec::new());
