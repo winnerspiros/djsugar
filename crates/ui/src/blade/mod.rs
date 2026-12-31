@@ -27,7 +27,7 @@ use crate::scenes::{Make, Scenes};
 use crate::text::ATLAS;
 use crate::wave::{Place, ROW, SLOTS, extent};
 use crate::{Glyph, Painter, Pic, Quad};
-use damage::{Damage, glyph_bounds, pane_bounds, pic_bounds, quad_bounds};
+use damage::{Damage, glyph_bounds, pane_bounds, pic_bounds};
 use turn::Turn;
 
 /// Frames the CPU may write while the GPU draws the one before.
@@ -1288,7 +1288,7 @@ impl<'w> Renderer<'w> {
         let laid = layout(painter, clear, size, (self.shrink | (self.tier as u32) << 8, self.seen));
         let mut damage = Damage::none(self.shrink as f32);
         if self.laid == Some(laid) {
-            damage.differ(self.instances.before(slot), quads, quad_bounds);
+            damage.differ(self.instances.before(slot), quads, Quad::bounds);
             damage.differ(self.glyphs.before(slot), glyphs, glyph_bounds);
             damage.differ(self.pics.before(slot), painter.pics(), pic_bounds);
         }

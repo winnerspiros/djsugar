@@ -5,13 +5,14 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString};
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clack_extensions::audio_ports::{AudioPortInfoBuffer, PluginAudioPorts};
 use clack_extensions::gui::{GuiApiType, GuiConfiguration, GuiSize, HostGui, HostGuiImpl, PluginGui, Window};
-use clack_extensions::latency::PluginLatency;
+use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
+use clack_extensions::note_ports::{NoteDialect, NotePortInfoBuffer, PluginNotePorts};
 use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams};
 #[cfg(all(unix, not(target_os = "macos")))]
 use clack_extensions::posix_fd::{FdFlags, HostPosixFd, HostPosixFdImpl, PluginPosixFd};
@@ -21,11 +22,14 @@ use clack_extensions::preset_discovery::prelude::{
     FileType, Flags, Location, LocationInfo, PluginPresetLoad, Provider, Soundpack, Timestamp, UniversalPluginId,
 };
 use clack_extensions::remote_controls::{PluginRemoteControls, RemoteControlsPageBuffer};
+use clack_extensions::render::{PluginRender, RenderMode};
 use clack_extensions::state::PluginState;
+use clack_extensions::tail::PluginTail;
 use clack_extensions::timer::{HostTimer, HostTimerImpl, PluginTimer, TimerId};
 use clack_host::events::Match;
 use clack_host::events::event_types::{
-    MidiEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent, TransportEvent, TransportFlags,
+    MidiEvent, NoteExpressionEvent, NoteExpressionType, NoteOffEvent, NoteOnEvent, ParamGestureBeginEvent,
+    ParamValueEvent, TransportEvent, TransportFlags,
 };
 use clack_host::events::{EventFlags, EventHeader};
 use clack_host::prelude::*;
@@ -33,8 +37,8 @@ use clack_host::utils::{BeatTime, SecondsTime};
 
 use crate::client::Transport;
 use crate::descriptor::Descriptor;
-use crate::effects::{EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow, arrange};
-use crate::shm::{CHANNELS, MAX_EVENTS, MAX_PARAMS, Midi};
+use crate::effects::{EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow, Session, arrange};
+use crate::shm::{BEND, CHANNELS, EXTRAS, Expression, MAX_EVENTS, MAX_PARAMS, Midi};
 
 fn text(s: Option<&CStr>) -> String {
     s.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -240,10 +244,14 @@ struct HostShared {
     resize: Mutex<Option<GuiSize>>,
     /// The plugin closed (or lost) its editor.
     gui_closed: AtomicBool,
+    /// It asked to be deactivated and activated again.
+    restart: AtomicBool,
 }
 
 impl<'a> SharedHandler<'a> for HostShared {
-    fn request_restart(&self) {}
+    fn request_restart(&self) {
+        self.restart.store(true, Ordering::Release);
+    }
     fn request_process(&self) {}
     fn request_callback(&self) {
         self.callback.store(true, Ordering::Release);
@@ -289,6 +297,12 @@ struct ClapTimer {
 
 impl<'a> MainThreadHandler<'a> for HostMain {}
 
+/// A plugin says its latency changed as it is activated, which is when it is read anyway; one that is not yet
+/// deactivated asks for that with a restart.
+impl HostLatencyImpl for HostMain {
+    fn changed(&self) {}
+}
+
 impl HostTimerImpl for HostMain {
     fn register_timer(&self, period_ms: u32) -> Result<TimerId, HostError> {
         let id = self.next_timer.get();
@@ -329,7 +343,7 @@ impl HostHandlers for Host {
     type AudioProcessor<'a> = ();
 
     fn declare_extensions(builder: &mut HostExtensions<Self>, _shared: &Self::Shared<'_>) {
-        builder.register::<HostGui>().register::<HostTimer>();
+        builder.register::<HostGui>().register::<HostTimer>().register::<HostLatency>();
         #[cfg(all(unix, not(target_os = "macos")))]
         builder.register::<HostPosixFd>();
     }
@@ -346,9 +360,64 @@ struct ClapMain {
     resizable: bool,
     /// The shared parameters' ids, for reading their values back.
     param_ids: Vec<ClapId>,
+    config: PluginAudioConfiguration,
+    layout: Layout,
+    touched: Arc<Touched>,
+}
+
+/// The parameter last moved in the plugin's window: a flag above its id, handed from the audio thread to the main one.
+#[derive(Default)]
+struct Touched(AtomicU64);
+
+impl Touched {
+    const SET: u64 = 1 << 32;
+
+    fn set(&self, id: u32) {
+        self.0.store(Self::SET | u64::from(id), Ordering::Relaxed);
+    }
+
+    fn take(&self) -> Option<u32> {
+        let v = self.0.swap(0, Ordering::Relaxed);
+        (v & Self::SET != 0).then_some(v as u32)
+    }
+}
+
+/// How many channels each of its ports has, the sound's first, and whether it takes CLAP's own note events.
+struct Layout {
+    inputs: Vec<usize>,
+    outputs: Vec<usize>,
+    clap_notes: bool,
 }
 
 impl ClapMain {
+    /// Activates the plugin and makes its audio half, which takes `params` as already set. Also its latency.
+    fn activate(&mut self, params: &[f32]) -> Result<(ClapEffect, u32), String> {
+        let processor =
+            self.instance.activate(|_, _| (), self.config).map_err(|e| format!("it failed to activate: {e}"))?;
+        let handle = self.instance.plugin_handle();
+        let latency = handle.get_extension::<PluginLatency>().map_or(0, |l| l.get(&handle));
+        let frames = self.config.max_frames_count as usize;
+        let ports =
+            |ports: &[usize]| -> Vec<Vec<Vec<f32>>> { ports.iter().map(|&n| vec![vec![0.0; frames]; n]).collect() };
+        let room = |ports: &[usize]| AudioPorts::with_capacity(ports.iter().sum(), ports.len());
+        let effect = ClapEffect {
+            processor: processor.into(),
+            in_ports: room(&self.layout.inputs),
+            out_ports: room(&self.layout.outputs),
+            input: ports(&self.layout.inputs),
+            output: ports(&self.layout.outputs),
+            keyed: false,
+            clap_notes: self.layout.clap_notes,
+            events: EventBuffer::with_capacity(MAX_PARAMS + MAX_EVENTS + 4),
+            out_events: EventBuffer::with_capacity(64),
+            sent: params[..self.param_ids.len()].to_vec(),
+            ids: self.param_ids.clone(),
+            touched: self.touched.clone(),
+            steady: 0,
+        };
+        Ok((effect, latency))
+    }
+
     /// Runs the plugin's timers that are due.
     fn run_timers(&mut self) {
         let now = Instant::now();
@@ -463,6 +532,29 @@ impl MainThread for ClapMain {
         true
     }
 
+    fn param_text(&mut self, index: usize, value: f64) -> Option<String> {
+        let id = *self.param_ids.get(index)?;
+        let handle = self.instance.plugin_handle();
+        let ext = handle.get_extension::<PluginParams>()?;
+        let mut buf = [0u8; 64];
+        let text = ext.value_to_text(&handle, id, value, &mut buf).ok()?;
+        Some(String::from_utf8_lossy(text).trim().to_string())
+    }
+
+    fn touched(&mut self) -> Option<u32> {
+        self.touched.take()
+    }
+
+    fn wants_restart(&mut self) -> bool {
+        self.instance.access_shared_handler(|s| s.restart.swap(false, Ordering::AcqRel))
+    }
+
+    fn restart(&mut self, params: &[f32]) -> Result<(Box<dyn Effect>, u32), String> {
+        self.instance.try_deactivate().map_err(|e| format!("it can't be started over: {e}"))?;
+        let (effect, latency) = self.activate(params)?;
+        Ok((Box::new(effect), latency))
+    }
+
     fn idle(&mut self) {
         let asked = self.instance.access_shared_handler(|s| s.callback.swap(false, Ordering::AcqRel));
         if asked {
@@ -572,13 +664,8 @@ fn remote_controls(handle: &PluginMainThreadHandle) -> Vec<ClapId> {
     ids
 }
 
-pub fn load(
-    file: &Path,
-    id: &str,
-    sample_rate: u32,
-    max_frames: usize,
-    picks: &[(usize, u32)],
-) -> Result<Loaded, String> {
+pub fn load(file: &Path, id: &str, session: Session<'_>) -> Result<Loaded, String> {
+    let Session { sample_rate, max_frames, picks, offline } = session;
     let entry = load_entry(file)?;
     let factory = entry.get_plugin_factory().ok_or("the file has no plugin factory")?;
     let desc = factory
@@ -592,32 +679,35 @@ pub fn load(
         PluginInstance::<Host>::new(|_| HostShared::default(), |_| HostMain::default(), &entry, &cid, &host)
             .map_err(|e| format!("{name} failed to start: {e}"))?;
 
-    // A stereo output, and a stereo input unless it is an instrument,
-    // which has none. Every port gets buffers, or a plugin that counts on
-    // them reads past the end: the second input is its sidechain.
+    // A stereo or mono output, and an input like it unless it is an instrument, which has none. Every port gets
+    // buffers, or a plugin that counts on them reads past the end: the second input is its sidechain.
     let handle = instance.plugin_handle();
     let ports = handle.get_extension::<PluginAudioPorts>().ok_or_else(|| format!("{name} has no audio ports"))?;
     let mut buf = AudioPortInfoBuffer::new();
-    let has_input = ports.count(&handle, true) >= 1;
-    for is_input in [true, false] {
-        if is_input && !has_input {
-            continue;
-        }
-        let ok = ports.count(&handle, is_input) >= 1
-            && ports.get(&handle, 0, is_input, &mut buf).is_some_and(|p| p.channel_count == 2);
-        if !ok {
-            return Err(format!("{name} is not a stereo effect or instrument"));
-        }
-    }
-    let mut buffers = |is_input: bool| -> Vec<Vec<Vec<f32>>> {
+    let mut channels = |is_input: bool| -> Vec<usize> {
         (0..ports.count(&handle, is_input))
-            .map(|i| ports.get(&handle, i, is_input, &mut buf).map_or(0, |p| p.channel_count))
-            .map(|channels| vec![vec![0.0; max_frames]; channels as usize])
+            .map(|i| ports.get(&handle, i, is_input, &mut buf).map_or(0, |p| p.channel_count as usize))
             .collect()
     };
-    let (input, output) = (buffers(true), buffers(false));
-    let channels = |ports: &[Vec<Vec<f32>>]| ports.iter().map(Vec::len).sum::<usize>();
-    let sidechain = input.get(1).is_some_and(|p| !p.is_empty());
+    let (inputs, outputs) = (channels(true), channels(false));
+    let fits = |n: &usize| (1..=CHANNELS).contains(n);
+    if !outputs.first().is_some_and(fits) || !inputs.first().is_none_or(fits) {
+        return Err(format!("{name} is not a stereo or mono effect or instrument"));
+    }
+    let extras = 1..outputs.len().min(1 + EXTRAS) as u32;
+    let names: Vec<String> = extras
+        .filter_map(|i| ports.get(&handle, i, false, &mut buf).map(|p| String::from_utf8_lossy(p.name).into_owned()))
+        .collect();
+    let sidechain = inputs.get(1).is_some_and(|&n| n > 0);
+    // Notes go as CLAP's own events unless the plugin says it only knows MIDI.
+    let clap_notes = handle.get_extension::<PluginNotePorts>().is_none_or(|ext| {
+        let mut buf = NotePortInfoBuffer::new();
+        ext.get(&handle, 0, true, &mut buf).is_none_or(|p| p.supported_dialects.supports(NoteDialect::Clap))
+    });
+    if offline && let Some(render) = handle.get_extension::<PluginRender>() {
+        // One that refuses renders as it plays.
+        let _ = render.set(&handle, RenderMode::Offline);
+    }
 
     // Its first parameters, as the slot's parameters: the DJ's picks, then
     // those on its remote controls pages, in the pages' order (what its
@@ -652,42 +742,33 @@ pub fn load(
         params = all;
     }
 
-    let processor = instance
-        .activate(
-            |_, _| (),
-            PluginAudioConfiguration {
-                sample_rate: sample_rate as f64,
-                min_frames_count: 1,
-                max_frames_count: max_frames as u32,
-            },
-        )
-        .map_err(|e| format!("{name} failed to activate: {e}"))?;
-    let handle = instance.plugin_handle();
-    let latency = handle.get_extension::<PluginLatency>().map(|l| l.get(&handle)).unwrap_or(0);
-
-    let effect = ClapEffect {
-        processor: processor.into(),
-        in_ports: AudioPorts::with_capacity(channels(&input), input.len()),
-        out_ports: AudioPorts::with_capacity(channels(&output), output.len()),
-        input,
-        output,
-        keyed: false,
-        events: EventBuffer::with_capacity(MAX_PARAMS + MAX_EVENTS + 4),
-        out_events: EventBuffer::with_capacity(64),
-        ids: params.iter().map(|(id, _)| *id).collect(),
-        sent: params.iter().map(|(_, p)| p.value as f32).collect(),
-        steady: 0,
+    let mut main = ClapMain {
+        instance,
+        _entry: entry,
+        gui: None,
+        resizable: false,
+        param_ids: params.iter().map(|(id, _)| *id).collect(),
+        config: PluginAudioConfiguration {
+            sample_rate: sample_rate as f64,
+            min_frames_count: 1,
+            max_frames_count: max_frames as u32,
+        },
+        layout: Layout { inputs, outputs, clap_notes },
+        touched: Arc::default(),
     };
+    let values: Vec<f32> = params.iter().map(|(_, p)| p.value as f32).collect();
+    let (effect, latency) = main.activate(&values).map_err(|e| format!("{name}: {e}"))?;
     Ok(Loaded {
         effect: Box::new(effect),
-        main: Some(Box::new(ClapMain {
-            instance,
-            _entry: entry,
-            gui: None,
-            resizable: false,
-            param_ids: params.iter().map(|(id, _)| *id).collect(),
-        })),
-        info: Info { name, params: params.into_iter().map(|(_, p)| p).collect(), all: listed, latency, sidechain },
+        main: Some(Box::new(main)),
+        info: Info {
+            name,
+            params: params.into_iter().map(|(_, p)| p).collect(),
+            all: listed,
+            latency,
+            sidechain,
+            outputs: names,
+        },
     })
 }
 
@@ -698,6 +779,7 @@ struct ClapEffect {
     output: Vec<Vec<Vec<f32>>>,
     /// This block brought a sidechain.
     keyed: bool,
+    clap_notes: bool,
     in_ports: AudioPorts,
     out_ports: AudioPorts,
     events: EventBuffer,
@@ -705,7 +787,15 @@ struct ClapEffect {
     ids: Vec<ClapId>,
     /// The values last sent to the plugin.
     sent: Vec<f32>,
+    touched: Arc<Touched>,
     steady: u64,
+}
+
+impl Drop for ClapEffect {
+    /// Stopped where it ran, as CLAP asks.
+    fn drop(&mut self) {
+        self.processor.ensure_processing_stopped();
+    }
 }
 
 fn transport_event(t: &Transport) -> TransportEvent {
@@ -713,7 +803,8 @@ fn transport_event(t: &Transport) -> TransportEvent {
     if t.playing {
         flags |= TransportFlags::IS_PLAYING;
     }
-    let bar = (t.beat / 4.0).floor();
+    let m = t.meter();
+    let quarters = f64::from(m.beats) * 4.0 / f64::from(m.unit.max(1));
     TransportEvent {
         header: EventHeader::new_core(0, EventFlags::empty()),
         flags,
@@ -725,25 +816,42 @@ fn transport_event(t: &Transport) -> TransportEvent {
         loop_end_beats: BeatTime::from_int(0),
         loop_start_seconds: SecondsTime::from_int(0),
         loop_end_seconds: SecondsTime::from_int(0),
-        bar_start: BeatTime::from_float(bar * 4.0),
-        bar_number: bar as i32,
-        time_signature_numerator: 4,
-        time_signature_denominator: 4,
+        bar_start: BeatTime::from_float(m.bar),
+        bar_number: (m.bar / quarters.max(1.0)).round() as i32,
+        time_signature_numerator: m.beats as u16,
+        time_signature_denominator: m.unit as u16,
+    }
+}
+
+/// Puts a stereo sound into a port: as it is, or its middle into a mono one.
+fn fill(port: Option<&mut Vec<Vec<f32>>>, [left, right]: [&[f32]; CHANNELS]) {
+    match port.map(Vec::as_mut_slice) {
+        Some([mono]) => mono.iter_mut().zip(left.iter().zip(right)).for_each(|(m, (l, r))| *m = (l + r) * 0.5),
+        Some([l, r, ..]) => {
+            l[..left.len()].copy_from_slice(left);
+            r[..right.len()].copy_from_slice(right);
+        }
+        _ => {}
     }
 }
 
 impl Effect for ClapEffect {
+    fn extra(&self, n: usize) -> Option<[&[f32]; CHANNELS]> {
+        let port = self.output.get(1 + n)?;
+        Some([port.first()?, port.get(1).or(port.first())?])
+    }
+
+    fn tail(&mut self) -> Option<u32> {
+        let handle = self.processor.plugin_handle();
+        let ext = handle.get_extension::<PluginTail>()?;
+        Some(ext.get(&handle).to_raw())
+    }
+
     fn sidechain(&mut self, [left, right]: [&[f32]; CHANNELS]) {
-        match self.input.get_mut(1).map(Vec::as_mut_slice) {
-            Some([mono]) => {
-                mono.iter_mut().zip(left.iter().zip(right)).for_each(|(m, (l, r))| *m = (l + r) * 0.5);
-            }
-            Some([l, r, ..]) => {
-                l[..left.len()].copy_from_slice(left);
-                r[..right.len()].copy_from_slice(right);
-            }
-            _ => return,
+        if self.input.len() < 2 {
+            return;
         }
+        fill(self.input.get_mut(1), [left, right]);
         self.keyed = true;
     }
 
@@ -776,7 +884,17 @@ impl Effect for ClapEffect {
         // MIDI (controllers, pitch bend) as it is.
         for n in notes {
             let pckn = |ch: u8, key: u8| Pckn::new(0u16, ch as u16, key as u16, Match::All);
-            if let Some((ch, key, vel)) = n.as_note_on() {
+            if !self.clap_notes {
+                self.events.push(&MidiEvent::new(n.frame, 0, n.plain().data));
+            } else if let Some((key, kind, v)) = n.as_expression() {
+                let (kind, v) = match kind {
+                    Expression::Bend => (NoteExpressionType::Tuning, (v - 0.5) * 2.0 * BEND),
+                    Expression::Pressure => (NoteExpressionType::Pressure, v),
+                    Expression::Slide => (NoteExpressionType::Brightness, v),
+                    Expression::Pan => (NoteExpressionType::Pan, v),
+                };
+                self.events.push(&NoteExpressionEvent::new(n.frame, pckn(0, key), kind, f64::from(v)));
+            } else if let Some((ch, key, vel)) = n.as_note_on() {
                 self.events.push(&NoteOnEvent::new(n.frame, pckn(ch, key), vel as f64));
             } else if let Some((ch, key)) = n.as_note_off() {
                 self.events.push(&NoteOffEvent::new(n.frame, pckn(ch, key), 0.0));
@@ -784,9 +902,7 @@ impl Effect for ClapEffect {
                 self.events.push(&MidiEvent::new(n.frame, 0, n.data));
             }
         }
-        for (buf, data) in self.input.iter_mut().take(1).flatten().zip(input) {
-            buf[..frames].copy_from_slice(data);
-        }
+        fill(self.input.first_mut(), input);
         if !std::mem::take(&mut self.keyed) {
             self.input.iter_mut().skip(1).flatten().for_each(|buf| buf[..frames].fill(0.0));
         }
@@ -815,10 +931,16 @@ impl Effect for ClapEffect {
                 .is_ok(),
             Err(_) => false,
         };
+        for e in &self.out_events {
+            // A hand on a knob; a value alone may be the plugin moving it by itself.
+            if let Some(id) = e.as_event::<ParamGestureBeginEvent>().and_then(|g| g.param_id()) {
+                self.touched.set(id.get());
+            }
+        }
         self.steady += frames as u64;
         for (ch, o) in output.into_iter().enumerate() {
             if ok {
-                o.copy_from_slice(&self.output[0][ch][..frames]);
+                o.copy_from_slice(&self.output[0][ch.min(self.output[0].len() - 1)][..frames]);
             } else {
                 o.copy_from_slice(input[ch]);
             }

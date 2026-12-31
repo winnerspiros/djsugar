@@ -13,7 +13,8 @@ use djsugar_studio::pitch::{self, Sung};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
-use super::{BODY, Cr, Create, DIM, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
+use super::{BODY, Cr, Create, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
+use crate::create::look;
 use crate::create::sound::{Edit, Heard, Slicing, hear, key_shift};
 use crate::create::{Note, SCALES, STEP, Sound, ear};
 use crate::state::{State, Target};
@@ -36,6 +37,8 @@ pub enum Sp {
     Slicing,
     /// Notes for every slice, one a beat, into the open pattern.
     ToPattern,
+    /// The sample becomes the deep synth's own wavetable.
+    Table,
     Pitch(i8),
     FadeIn(i8),
     FadeOut(i8),
@@ -144,7 +147,7 @@ pub(super) fn write_audio(path: &Path, s: &djsugar_studio::Sample) -> Result<(),
 }
 
 /// Splits `song` on the chip (or takes the stems kept for it) into WAV files, one a stem.
-fn split(song: &Path, title: &str) -> Split {
+pub(super) fn split(song: &Path, title: &str) -> Split {
     use djsugar_engine::stems::{StemSource, find};
     if let Some(StemSource::Files(f)) = find(song) {
         return Ok(f.into_iter().zip(super::STEM_NAMES).map(|(p, n)| (format!("{title} {n}"), p)).collect());
@@ -186,7 +189,21 @@ impl Create {
             Sound::Kit(_) => self.pads.key(),
             _ => 60,
         };
+        self.sound_key(key);
+    }
+
+    /// Plays `key` on the open channel at the next frame, letting go of the one still heard.
+    fn sound_key(&mut self, key: u8) {
+        if let (Some((ch, was, Some(_))), Some(live)) = (self.panel.heard, &self.live) {
+            live.audition(ch, was, 0.0);
+        }
         self.panel.heard = Some((self.channel, key, None));
+    }
+
+    /// Plays `key` on the open channel, once the studio is up.
+    pub(super) fn hear(&mut self, s: &mut State, key: u8) {
+        self.start(s);
+        self.sound_key(key);
     }
 
     pub(super) fn sound_press(&mut self, s: &mut State, t: Sp) {
@@ -221,6 +238,15 @@ impl Create {
                 Some(dir) => self.tune_to_keys(s, &dir),
                 None => say(s, "No room to keep it".to_owned()),
             },
+            Sp::Table => {
+                let Sound::Sample(path, _) = &self.project.channels[ch].sound else { return };
+                let path = path.clone();
+                self.edit();
+                self.project.channels[ch].sound = Sound::Table(path);
+                self.project.channels[ch].knobs.clear();
+                self.start(s);
+                self.audition();
+            }
             _ => {
                 self.edit();
                 let Some(e) = self.sample_edit() else { return };
@@ -528,25 +554,31 @@ impl Create {
         let (mut x, y) = (r.x + 8.0, r.y + 4.0);
         let ch = &self.project.channels[self.channel];
         let name = ch.name.clone();
-        p.text_in(x, y + 24.0, 160.0, Style { colour: TEXT, ..BODY }, &name);
+        let (mark, _, kind) = super::sound_mark(&self.project.channels[self.channel].sound);
+        kit::badge(p, Rect::new(x, y, 36.0, 36.0), mark, look::hue(self.channel));
+        p.text_in(x + 46.0, y + 17.0, 114.0, kit::TITLE, &name);
+        p.text_in(x + 46.0, y + 32.0, 114.0, kit::CAPTION, kind);
         x += 168.0;
-        x = chip(p, s, Rect::new(x, y, 84.0, 36.0), "HEAR", false, Cr::Sound(Sp::Hear)) + 6.0;
+        let hear = Target::Create(Cr::Sound(Sp::Hear));
+        let face = (Some(kit::Icon::Play), "Hear");
+        kit::tool(p, s, Rect::new(x, y, 84.0, 36.0), face, kit::Look::Main(SUGAR), hear);
+        x += 90.0;
         let on = self.rec.recording();
-        let rec = if on { format!("STOP {:.1}s", self.rec.seconds()) } else { "RECORD".to_owned() };
+        let rec = if on { format!("Stop {:.1}s", self.rec.seconds()) } else { "Record".to_owned() };
         let rx = x;
         x = chip(p, s, Rect::new(x, y, 104.0, 36.0), &rec, on, Cr::Sound(Sp::Record)) + 6.0;
         if on {
             p.rect(rx + 4.0, y + 32.0, 96.0 * self.rec.level().min(1.0), 3.0, 1.5, TEXT);
         }
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
-            x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "EDIT", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
+            x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "Edit", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
         }
         x = self.to_pads_chip(p, s, Rect::new(x, y, 84.0, 36.0));
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
         self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
-        let body = Rect::new(r.x, y + 42.0, r.w, r.h - 46.0);
+        let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
         if self.knobs_shown() {
             return self.synth_panel(p, s, body);
         }
@@ -612,13 +644,20 @@ impl Create {
             let (cx, cy) = (r.x + 8.0 + (k as f32 % cols) * (tw + 6.0), y + row * line);
             let b = Rect::new(cx, cy, tw, ROW);
             let on = current == Some(i);
-            p.rect(b.x, b.y, b.w, b.h, 8.0, if on { SUGAR } else { kit::INK3 });
-            let ink = if on { super::ON_SUGAR } else { TEXT };
-            p.text_in(b.x + 12.0, b.y + b.h * 0.5 + 4.0, b.w - 24.0, Style { colour: ink, ..BODY }, preset.name);
+            let t = Target::Create(Cr::Sound(Sp::Preset(i as u16)));
+            let (d, _) = kit::face(p, s, b, if on { kit::Look::On(SUGAR) } else { kit::Look::Plain }, t);
+            let (mark, hue, _) = super::sound_mark(&Sound::Preset(i as u16));
+            kit::icon(p, (d.x + 20.0, d.y + d.h * 0.5), 8.0, mark, hue);
+            p.text_in(d.x + 38.0, d.y + d.h * 0.5 + 4.5, d.w - 46.0, BODY, preset.name);
             hit(s, b, Target::Create(Cr::Sound(Sp::Preset(i as u16))));
         }
         if current.is_none() {
-            p.text(r.x + 10.0, r.y + r.h - 10.0, SMALL, "Tap a preset to hear it and play it on this channel");
+            p.text(
+                r.x + 10.0,
+                r.y + r.h - 10.0,
+                Style { colour: kit::TEXT3, ..SMALL },
+                "Tap a preset to hear it and play it on this channel",
+            );
         }
     }
 
@@ -640,18 +679,14 @@ impl Create {
         // The waveform: the part kept bright, slices and fades drawn over it.
         let wave = Rect::new(r.x + 8.0, r.y + 20.0, r.w - 16.0, (r.h * 0.4).clamp(96.0, 180.0));
         self.panel.wave = wave;
-        p.rect(wave.x, wave.y, wave.w, wave.h, 8.0, kit::INK0);
+        kit::well(p, wave);
         let (a, b) = (e.start.min(e.end), e.start.max(e.end));
         if let Some((_, peaks, secs, _, _)) = &self.panel.look {
-            let mid = wave.y + wave.h * 0.5;
-            let bw = wave.w / peaks.len() as f32;
-            for (i, &v) in peaks.iter().enumerate() {
-                let u = i as f32 / peaks.len() as f32;
+            let hue = look::hue(self.channel);
+            look::waveform(p, wave, peaks, |u| {
                 let at = if e.reverse { a + b - u } else { u };
-                let kept = (a..=b).contains(&at);
-                let h = (v.min(1.0) * wave.h * 0.45).max(1.0);
-                p.rect(wave.x + i as f32 * bw, mid - h, bw.max(1.0), h * 2.0, 0.0, if kept { SUGAR } else { DIM });
-            }
+                if (a..=b).contains(&at) { hue } else { kit::LINE }
+            });
             let span = (b - a) * secs;
             let fade_w = |ms: u16| (f32::from(ms) / 1000.0 / span.max(0.01)).min(1.0) * (b - a) * wave.w;
             let (x0, x1) = (wave.x + a * wave.w, wave.x + b * wave.w);
@@ -680,22 +715,23 @@ impl Create {
         }
         hit(s, wave, Target::Create(Cr::Sound(Sp::Wave)));
         let mut y = wave.y + wave.h + 6.0;
-        let slicing = format!("SLICE {}", e.slicing.name());
+        let slicing = format!("Slice {}", e.slicing.name());
         // A sample with one note can be put in tune by ear, one with a tune written out as notes.
-        let tune = self.sample_note().map(|k| (format!("TUNE {}", ear::name(k)), self.in_tune(), Sp::Tune));
+        let tune = self.sample_note().map(|k| (format!("Tune {}", ear::name(k)), self.in_tune(), Sp::Tune));
         let sung = self.looked().is_some_and(|l| l.2.tune.len() > 1);
         let apart = self.looked().is_some_and(|l| ear::keys(&l.2.notes) > 1);
         let toggles = [
-            Some(("REVERSE".to_owned(), e.reverse, Sp::Reverse)),
-            Some(("NORMALIZE".to_owned(), e.normalize, Sp::Normalize)),
-            Some(("FIT TEMPO".to_owned(), e.fit_tempo, Sp::FitTempo)),
-            Some(("FIT KEY".to_owned(), e.fit_key, Sp::FitKey)),
+            Some(("Reverse".to_owned(), e.reverse, Sp::Reverse)),
+            Some(("Normalize".to_owned(), e.normalize, Sp::Normalize)),
+            Some(("Fit tempo".to_owned(), e.fit_tempo, Sp::FitTempo)),
+            Some(("Fit key".to_owned(), e.fit_key, Sp::FitKey)),
             tune,
             Some((slicing, e.slicing != Slicing::Whole, Sp::Slicing)),
-            Some(("TO PATTERN".to_owned(), false, Sp::ToPattern)),
-            sung.then(|| ("TO NOTES".to_owned(), false, Sp::ToNotes)),
-            apart.then(|| ("TO KEYS".to_owned(), false, Sp::ToKeys)),
-            Some(("RESET".to_owned(), false, Sp::Reset)),
+            Some(("To pattern".to_owned(), false, Sp::ToPattern)),
+            sung.then(|| ("To notes".to_owned(), false, Sp::ToNotes)),
+            apart.then(|| ("To keys".to_owned(), false, Sp::ToKeys)),
+            Some(("To synth".to_owned(), false, Sp::Table)),
+            Some(("Reset".to_owned(), false, Sp::Reset)),
         ];
         let mut x = r.x + 8.0;
         for (label, on, t) in toggles.iter().flatten() {
@@ -708,10 +744,10 @@ impl Create {
         }
         y += 42.0;
         let steppers: [(String, Sp, Sp); 4] = [
-            (format!("PITCH {:+}", e.semis), Sp::Pitch(-1), Sp::Pitch(1)),
-            (format!("FADE IN {} ms", e.fade_in), Sp::FadeIn(-1), Sp::FadeIn(1)),
-            (format!("FADE OUT {} ms", e.fade_out), Sp::FadeOut(-1), Sp::FadeOut(1)),
-            (format!("GAIN {:+.0} dB", e.gain), Sp::Gain(-1), Sp::Gain(1)),
+            (format!("Pitch {:+}", e.semis), Sp::Pitch(-1), Sp::Pitch(1)),
+            (format!("Fade in {} ms", e.fade_in), Sp::FadeIn(-1), Sp::FadeIn(1)),
+            (format!("Fade out {} ms", e.fade_out), Sp::FadeOut(-1), Sp::FadeOut(1)),
+            (format!("Gain {:+.0} dB", e.gain), Sp::Gain(-1), Sp::Gain(1)),
         ];
         let cols = if r.w >= 760.0 { 4.0 } else { 2.0 };
         let cw = (r.w - 16.0 - (cols - 1.0) * 8.0) / cols;
@@ -825,6 +861,16 @@ mod tests {
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert_eq!(edit_of(&s, c).gain, 0.0, "one step back");
         press(&mut s, Sp::Reset);
+        assert!(edit_of(&s, c).is_plain());
+    }
+
+    #[test]
+    fn a_sample_becomes_a_synth_and_undo_brings_it_back() {
+        let mut s = state();
+        let c = sample(&mut s);
+        press(&mut s, Sp::Table);
+        assert_eq!(s.create.project.channels[c].sound, Sound::Table("/x/loop.wav".into()));
+        s.create_press(Cr::Undo, (0.0, 0.0));
         assert!(edit_of(&s, c).is_plain());
     }
 
@@ -958,7 +1004,7 @@ mod tests {
 
     #[test]
     fn the_sound_section_is_drawn_for_presets_and_samples_with_room_to_touch() {
-        assert_eq!(SECTIONS[usize::from(SOUND)], "SOUND");
+        assert_eq!(SECTIONS[usize::from(SOUND)], "Sound");
         for (w, h) in [(772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
             let mut s = state();
             for sampled in [false, true] {
@@ -969,7 +1015,7 @@ mod tests {
                 let t = if sampled { Sp::Reverse } else { Sp::Preset(0) };
                 let r = s.rect_of(Target::Create(Cr::Sound(t))).unwrap_or_else(|| panic!("{t:?} at {w}"));
                 assert!(r.h >= 36.0 && r.x + r.w <= w + 0.5, "{t:?} at {w}: {r:?}");
-                let hear = s.rect_of(Target::Create(Cr::Sound(Sp::Hear))).expect("HEAR is drawn");
+                let hear = s.rect_of(Target::Create(Cr::Sound(Sp::Hear))).expect("Hear is drawn");
                 assert!(hear.w >= TOUCH);
             }
         }

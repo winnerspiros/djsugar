@@ -13,7 +13,7 @@ use djsugar_studio::fx::{
 use djsugar_studio::loudness::Analyser;
 use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
-use sugar_ui::{Painter, Style, Weight, rgb};
+use sugar_ui::{Painter, Style, Weight};
 
 use super::fxui::{Fx, hz};
 use super::kit::{self, S1, S2, S3, S4};
@@ -22,7 +22,7 @@ use super::{Cr, Create, Grab, SMALL, TEXT, TOUCH, fade, hit};
 use crate::create::{Insert, KNOBS, effect_kind, look};
 use crate::state::{State, Target};
 
-const GRID: u32 = rgb(0x1d2025);
+const GRID: u32 = look::SIXTEENTH;
 /// The decibels either side of flat an equalizer's picture spans.
 const EQ_DB: f32 = 24.0;
 /// Points across the live spectrum, and what it falls a frame in dB.
@@ -281,7 +281,7 @@ pub(super) fn trace(p: &mut Painter, g: Rect, n: usize, y: impl Fn(usize) -> f32
             let mid = (a + b) * 0.5;
             p.rect(x, mid.min(floor), dx + 0.5, (floor - mid).abs(), 0.0, under);
         }
-        p.rect(x, a.min(b) - 1.0, dx + 0.6, (a - b).abs() + 2.0, 0.0, ink);
+        p.line((x, a), (x + dx, b), 2.0, ink);
         a = b;
     }
 }
@@ -350,6 +350,9 @@ impl Ear {
     pub fn wave(&self, p: &mut Painter, g: Rect, colour: u32) {
         let (l, r) = (&self.left, &self.right);
         let n = l.len() / 2;
+        if n == 0 {
+            return;
+        }
         let mid = |i: usize| (l[i] + r[i]) * 0.5;
         let from = (1..n).find(|&i| mid(i - 1) <= 0.0 && mid(i) > 0.0).unwrap_or(0);
         let y = |k: usize| g.y + g.h * 0.5 - mid((from + k * n / 160).min(l.len() - 1)).clamp(-1.0, 1.0) * g.h * 0.48;
@@ -579,12 +582,12 @@ impl Create {
         if many {
             // The chosen band alone, under the whole.
             param_eq_curve(v, Some(usize::from(self.fx.band())), &freqs, &mut gains);
-            trace(p, g, steps, |n| y_of(gains[n]), 0, mid, fade(tint, 0x28));
+            trace(p, g, steps, |n| y_of(gains[n]), 0, mid, fade(tint, 0x14));
             param_eq_curve(v, None, &freqs, &mut gains);
         } else {
             eq_curve(v, &freqs, &mut gains);
         }
-        trace(p, g, steps, |n| y_of(gains[n]), tint, mid, if many { 0 } else { fade(tint, 0x28) });
+        trace(p, g, steps, |n| y_of(gains[n]), tint, mid, if many { 0 } else { fade(tint, 0x14) });
         for (b, (f, gain, _)) in bands(kind).into_iter().enumerate() {
             let on = !many || v[f - 1] >= 0.5;
             let x = g.x + g.w * place_of(v[f]);
@@ -599,7 +602,7 @@ impl Create {
             let rad = if held { 11.0 } else { 9.0 };
             let ink = if on { look::hue(b) } else { kit::TEXT3 };
             p.glow(x - rad, y - rad, rad * 2.0, rad * 2.0, rad, 10.0, fade(ink, if held { 0x90 } else { 0x30 }));
-            p.outlined(x - rad, y - rad, rad * 2.0, rad * 2.0, rad, rgb(0x141416), 2.0, ink);
+            p.outlined(x - rad, y - rad, rad * 2.0, rad * 2.0, rad, kit::INK1, 2.0, ink);
             let label = if many { format!("{}", b + 1) } else { ["C", "L", "1", "2", "H"][b].to_owned() };
             let c = Rect::new(x - rad, y - rad, rad * 2.0, rad * 2.0);
             kit::centred(p, c, Style::new(9.0, Weight::Bold, if on { TEXT } else { kit::TEXT3 }), &label);
@@ -630,7 +633,7 @@ impl Create {
             let t = Target::Create(Cr::Fx(Fx::Node(b as u8)));
             let held = s.lit(t) || usize::from(self.fx.band()) == b;
             let (cx, rad) = (x + w * 0.5, if held { 11.0 } else { 9.0 });
-            p.outlined(cx - rad, y - rad, rad * 2.0, rad * 2.0, rad, rgb(0x141416), 2.0, ink);
+            p.outlined(cx - rad, y - rad, rad * 2.0, rad * 2.0, rad, kit::INK1, 2.0, ink);
             let label = ["1", "2", "3"][b];
             kit::centred(
                 p,
@@ -669,10 +672,10 @@ impl Create {
         p.rect(g.x, y_of(0.0), g.w, 1.0, 0.0, kit::LINE);
         p.line((g.x, y_of(0.0)), (g.x + g.w, y_of(1.0)), 1.0, GRID);
         let n = g.w.max(2.0) as usize;
-        trace(p, g, n, |k| y_of(shaper_curve(v, k as f32 / n as f32)), tint, y_of(0.0), fade(tint, 0x24));
+        trace(p, g, n, |k| y_of(shaper_curve(v, k as f32 / n as f32)), tint, y_of(0.0), fade(tint, 0x14));
         for (k, &x) in v[..SHAPER_POINTS].iter().enumerate() {
             let cx = g.x + g.w * (k + 1) as f32 / SHAPER_POINTS as f32;
-            p.outlined(cx - 6.0, y_of(x) - 6.0, 12.0, 12.0, 6.0, rgb(0x141416), 2.0, tint);
+            p.outlined(cx - 6.0, y_of(x) - 6.0, 12.0, 12.0, 6.0, kit::INK1, 2.0, tint);
         }
         hit(s, g, Target::Create(Cr::Fx(Fx::Draw)));
     }
@@ -769,7 +772,7 @@ impl Create {
         if let Some(t) = threshold {
             let y = g.y + g.h - up(t);
             p.rect(g.x, y - 1.0, g.w, 2.0, 1.0, TEXT);
-            p.text(g.x + S1, y - S1, Style { colour: TEXT, ..TINY }, "THRESHOLD");
+            p.text(g.x + S1, y - S1, Style { colour: TEXT, ..TINY }, "Threshold");
         }
         let less = self.past.all.get((self.past.at + PAST - 1) % PAST).map_or(0.0, |x| x.1);
         let t = format!("{less:.1} dB");
@@ -796,7 +799,7 @@ impl Create {
         let steps = g.w.max(2.0) as usize;
         let db = |n: usize| lo + (hi - lo) * n as f32 / steps as f32;
         p.line((g.x, g.y + g.h), (g.x + g.w, g.y), 1.0, GRID);
-        trace(p, g, steps, |n| up(out(db(n))), tint, g.y + g.h, fade(tint, 0x20));
+        trace(p, g, steps, |n| up(out(db(n))), tint, g.y + g.h, fade(tint, 0x12));
         let mark = if comp { v[0] } else { v[0] - v[2] };
         p.rect(g.x + g.w * at(mark), g.y, 1.0, g.h, 0.0, fade(tint, 0x70));
         if level > 1e-4 {
@@ -821,7 +824,7 @@ fn probe_picture(p: &mut Painter, g: Rect, shown: &Shown, ear: &Ear, tint: u32) 
             p.line((g.x, g.y + g.h), (g.x + g.w, g.y), 1.0, GRID);
             let n = g.w.max(2.0) as usize;
             let y = |k: usize| mid - along(v, k as f32 / n as f32).clamp(-1.2, 1.2) / 1.2 * g.h * 0.5;
-            trace(p, g, n, y, tint, mid, fade(tint, 0x20));
+            trace(p, g, n, y, tint, mid, fade(tint, 0x12));
         }
         Shown::Tail(v, seconds) => {
             p.rect(g.x, mid, g.w, 1.0, 0.0, kit::LINE);
@@ -852,7 +855,7 @@ fn probe_picture(p: &mut Painter, g: Rect, shown: &Shown, ear: &Ear, tint: u32) 
             let n = g.w.max(2.0) as usize;
             let (a, b) = (g.x + g.w * place_of(*lo), g.x + g.w * place_of(*hi));
             let t = Rect::new(a, g.y, b - a, g.h);
-            trace(p, t, n, |k| y_of(along(v, k as f32 / n as f32)), tint, g.y + g.h, fade(tint, 0x28));
+            trace(p, t, n, |k| y_of(along(v, k as f32 / n as f32)), tint, g.y + g.h, fade(tint, 0x14));
         }
         Shown::Motion(v) => {
             p.rect(g.x, mid, g.w, 1.0, 0.0, kit::LINE);
@@ -872,11 +875,8 @@ fn probe_picture(p: &mut Painter, g: Rect, shown: &Shown, ear: &Ear, tint: u32) 
             let (w, h) = (g.w / rows as f32, g.h / *bands as f32);
             for (n, &db) in v.iter().enumerate() {
                 let u = ((db + 15.0) / 21.0).clamp(0.0, 1.0);
-                let ink = look::mix(
-                    rgb(0x0c0d10),
-                    if u > 0.8 { look::mix(tint, TEXT, (u - 0.8) * 2.0) } else { tint },
-                    u * u,
-                );
+                let ink =
+                    look::mix(kit::INK0, if u > 0.8 { look::mix(tint, TEXT, (u - 0.8) * 2.0) } else { tint }, u * u);
                 let (m, b) = (n / bands, n % bands);
                 p.rect(g.x + m as f32 * w, g.y + g.h - (b + 1) as f32 * h, w + 0.4, h + 0.4, 0.0, ink);
             }

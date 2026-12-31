@@ -61,6 +61,7 @@ pub mod mpe;
 pub use djsugar_engine::mtc;
 pub mod own;
 pub mod pickup;
+pub mod port;
 pub mod routing;
 mod rows;
 pub mod rtp;
@@ -69,7 +70,7 @@ pub mod share;
 pub mod surface;
 pub mod ump;
 pub mod usb;
-mod zip;
+pub mod zip;
 
 use std::path::PathBuf;
 

@@ -294,6 +294,9 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     crate::clock::frame();
     lighting::screens::frame(p, s);
     s.hits.clear();
+    if s.view != View::Create {
+        s.create_quiet();
+    }
     s.pull_gap();
     s.lyrics_area = Rect::default();
     if s.mini {

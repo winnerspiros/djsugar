@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::client::Transport;
 use crate::descriptor::Descriptor;
-use crate::effects::{EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow, arrange};
+use crate::effects::{EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow, Session, arrange};
 use crate::shm::{CHANNELS, Midi};
 
 type OSStatus = i32;
@@ -847,7 +847,8 @@ fn check(r: OSStatus, what: &str) -> Result<(), String> {
 }
 
 /// Loads the effect `id` (`type:subtype:manufacturer`).
-pub fn load(id: &str, sample_rate: u32, max_frames: usize, picks: &[(usize, u32)]) -> Result<Loaded, String> {
+pub fn load(id: &str, session: Session<'_>) -> Result<Loaded, String> {
+    let Session { sample_rate, max_frames, picks, .. } = session;
     let want = parse_id(id).ok_or_else(|| format!("bad Audio Unit id {id:?}"))?;
     let name = scan()
         .into_iter()
@@ -1036,6 +1037,7 @@ pub fn load(id: &str, sample_rate: u32, max_frames: usize, picks: &[(usize, u32)
                 all: listed,
                 latency: (latency * sample_rate as f64).round() as u32,
                 sidechain: false,
+                outputs: Vec::new(),
             },
         })
     }
@@ -1065,7 +1067,7 @@ impl Effect for AuEffect {
     ) {
         let frames = input[0].len();
         let unit = self.unit.0;
-        for n in notes {
+        for n in notes.iter().map(Midi::plain) {
             // SAFETY: a live unit; effects ignore MIDI they don't take.
             unsafe {
                 MusicDeviceMIDIEvent(unit, n.data[0] as u32, n.data[1] as u32, n.data[2] as u32, n.frame);

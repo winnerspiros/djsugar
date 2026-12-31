@@ -77,7 +77,7 @@ pub enum Dial {
     Touch,
 }
 
-const PAGES: [&str; 4] = ["PAD", "LAYERS", "CUTS", "STEPS"];
+const PAGES: [&str; 4] = ["Pad", "Layers", "Cuts", "Steps"];
 const BANKS: [&str; PADS / BANK] = ["A", "B", "C", "D"];
 const PAD_DIALS: [Dial; 7] =
     [Dial::Level, Dial::Pan, Dial::Pitch, Dial::Attack, Dial::Decay, Dial::Release, Dial::Tone];
@@ -98,12 +98,12 @@ const FILE_ROW: f32 = 48.0;
 /// The width of the switch to the instrument's knobs.
 const KNOBS: f32 = 66.0;
 
-type Slot<T> = Arc<Mutex<Option<T>>>;
+pub(super) type Slot<T> = Arc<Mutex<Option<T>>>;
 type Chopped = Option<(Kit, Look, Arc<djsugar_studio::Sample>)>;
 type Opened = (Option<Arc<Loaded>>, Vec<String>, Vec<((u8, u8), (u8, u8))>);
 
 /// Work done beside the screen, its answer taken once there.
-fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
+pub(super) fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
     let slot = Arc::new(Mutex::new(None));
     let out = slot.clone();
     let _ = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
@@ -207,6 +207,11 @@ impl std::fmt::Debug for Panel {
 }
 
 impl Panel {
+    /// Whether a song is being cut across the pads.
+    pub fn cutting(&self) -> bool {
+        self.chopping.is_some()
+    }
+
     pub fn busy(&self) -> bool {
         self.looking.is_some()
             || self.chopping.is_some()
@@ -235,14 +240,14 @@ impl Panel {
 
 fn dial_name(d: Dial) -> &'static str {
     match d {
-        Dial::Level | Dial::LayerLevel => "LEVEL",
-        Dial::Pan | Dial::LayerPan => "PAN",
-        Dial::Pitch | Dial::LayerPitch => "PITCH",
-        Dial::Attack => "ATTACK",
-        Dial::Decay => "DECAY",
-        Dial::Release => "RELEASE",
-        Dial::Tone => "TONE",
-        Dial::Touch => "FROM TOUCH",
+        Dial::Level | Dial::LayerLevel => "Level",
+        Dial::Pan | Dial::LayerPan => "Pan",
+        Dial::Pitch | Dial::LayerPitch => "Pitch",
+        Dial::Attack => "Attack",
+        Dial::Decay => "Decay",
+        Dial::Release => "Release",
+        Dial::Tone => "Tone",
+        Dial::Touch => "From touch",
     }
 }
 
@@ -281,14 +286,14 @@ fn value(d: Dial, u: f32) -> f32 {
 fn said(d: Dial, v: f32) -> String {
     match d {
         Dial::Level | Dial::LayerLevel => format!("{v:+.1} dB"),
-        Dial::Pan | Dial::LayerPan if v == 0.0 => "MIDDLE".into(),
+        Dial::Pan | Dial::LayerPan if v == 0.0 => "Middle".into(),
         Dial::Pan | Dial::LayerPan => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
         Dial::Pitch | Dial::LayerPitch => format!("{v:+.0}"),
-        Dial::Decay if v < 1.0 => "WHOLE".into(),
+        Dial::Decay if v < 1.0 => "Whole".into(),
         Dial::Attack | Dial::Decay | Dial::Release if v >= 1000.0 => format!("{:.1} s", v / 1000.0),
         Dial::Attack | Dial::Decay | Dial::Release => format!("{v:.0} ms"),
-        Dial::Tone if v == 0.0 => "OPEN".into(),
-        Dial::Tone => format!("{} {:.0}", if v < 0.0 { "DARK" } else { "THIN" }, v.abs() * 100.0),
+        Dial::Tone if v == 0.0 => "Open".into(),
+        Dial::Tone => format!("{} {:.0}", if v < 0.0 { "Dark" } else { "Thin" }, v.abs() * 100.0),
         Dial::Touch => format!("{v:.0}"),
     }
 }
@@ -403,7 +408,7 @@ impl Create {
             Pd::Layer(n) => self.pads.layer = usize::from(n),
             Pd::AddPicked => match self.picked.clone() {
                 Some((name, path)) => self.add_layer(s, &name, Source::File(path)),
-                None => say(s, "Pick a song or a stem in BROWSE first".into()),
+                None => say(s, "Pick a song or a stem in Browse first".into()),
             },
             Pd::AddDrum => self.add_layer(s, part_name(0), Source::Drum(0)),
             Pd::NextDrum => {
@@ -426,7 +431,7 @@ impl Create {
             }
             Pd::Chop => match self.picked.clone() {
                 Some((name, path)) => self.chop(s, name, path),
-                None => say(s, "Pick a song or a stem in BROWSE first".into()),
+                None => say(s, "Pick a song or a stem in Browse first".into()),
             },
             Pd::ChopOpen => {
                 let open = self.project.channels.get(self.channel);
@@ -715,7 +720,7 @@ impl Create {
         if !matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
             return r.x;
         }
-        chip(p, s, r, "TO PADS", self.pads.chopping.is_some(), Cr::Pads(Pd::ChopOpen)) + 6.0
+        chip(p, s, r, "To pads", self.pads.chopping.is_some(), Cr::Pads(Pd::ChopOpen)) + 6.0
     }
 
     fn chop(&mut self, s: &mut State, name: String, path: PathBuf) {
@@ -845,21 +850,6 @@ impl Create {
         }
     }
 
-    /// Under the browser's own buttons: the picked sound cut across pads, or put on the open pad.
-    pub(super) fn pads_from_browser(&mut self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
-        if self.browse == 0 {
-            return 0.0;
-        }
-        let on = self.picked.is_some();
-        let w = (r.w - 6.0) * 0.5;
-        let label = if self.pads.chopping.is_some() { "CUTTING..." } else { "CUT TO PADS" };
-        chip(p, s, Rect::new(r.x, r.y, w, r.h), label, on, Cr::Pads(Pd::Chop));
-        if self.kit().is_some() {
-            chip(p, s, Rect::new(r.x + w + 6.0, r.y, w, r.h), "ONTO THE PAD", on, Cr::Pads(Pd::AddPicked));
-        }
-        LINE
-    }
-
     pub(super) fn pads_section(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let r = Rect::new(r.x + S2, r.y + S2, r.w - 2.0 * S2, r.h - 2.0 * S2);
         self.pads.lists = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
@@ -878,7 +868,7 @@ impl Create {
             0 => self.pad_page(p, s, body),
             1 => self.layers_page(p, s, body),
             2 => self.cuts_page(p, s, body),
-            _ => self.steps_page(p, s, body),
+            _ => self.pad_steps(p, s, body),
         }
     }
 
@@ -917,8 +907,8 @@ impl Create {
                 b.w,
                 b.h,
                 kit::R2,
-                kit::mix(ground, SUGAR, top + 0.8 * struck),
-                kit::mix(ground, SUGAR, 0.7 * struck),
+                super::style_canvas::mix(ground, SUGAR, top + 0.8 * struck),
+                super::style_canvas::mix(ground, SUGAR, 0.7 * struck),
                 1.0,
                 kit::LINE,
             );
@@ -1010,17 +1000,17 @@ impl Create {
     fn pad_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let i = self.pads.chosen;
         let Some(pad) = self.kit().map(|k| k.pads.get(i).cloned().unwrap_or_default()) else { return };
-        let choke = if pad.choke == 0 { "CHOKE OFF".to_owned() } else { format!("CHOKE {}", pad.choke) };
+        let choke = if pad.choke == 0 { "Choke off".to_owned() } else { format!("Choke {}", pad.choke) };
         let moving = self.pads.moving;
         let items = [
-            ("MUTE", pad.mute, Pd::Mute),
-            ("SOLO", pad.solo, Pd::Solo),
-            ("REVERSE", pad.reverse, Pd::Reverse),
-            ("HELD", pad.held, Pd::Held),
+            ("Mute", pad.mute, Pd::Mute),
+            ("Solo", pad.solo, Pd::Solo),
+            ("Reverse", pad.reverse, Pd::Reverse),
+            ("Held", pad.held, Pd::Held),
             (&choke, pad.choke > 0, Pd::Choke),
-            ("SWAP", moving == Some(Pd::Swap), Pd::Swap),
-            ("COPY", moving == Some(Pd::Copy), Pd::Copy),
-            ("CLEAR", false, Pd::Clear),
+            ("Swap", moving == Some(Pd::Swap), Pd::Swap),
+            ("Copy", moving == Some(Pd::Copy), Pd::Copy),
+            ("Clear", false, Pd::Clear),
         ];
         let mut y = r.y + self.dials(p, s, r, &PAD_DIALS) + S1;
         y += row(p, s, Rect::new(r.x, y, r.w, CHIP), &items);
@@ -1045,7 +1035,7 @@ impl Create {
                 hit(s, wave, Target::Create(Cr::Pads(Pd::Wave)));
             }
             None => {
-                p.text_in(wave.x, wave.y + 20.0, wave.w, SMALL, "This pad is empty: LAYERS puts sounds on it");
+                p.text_in(wave.x, wave.y + 20.0, wave.w, SMALL, "This pad is empty: Layers puts sounds on it");
             }
         }
     }
@@ -1055,19 +1045,19 @@ impl Create {
         let Some(pad) = self.kit().map(|k| k.pads.get(i).cloned().unwrap_or_default()) else { return };
         self.pads.layer = self.pads.layer.min(pad.layers.len().saturating_sub(1));
         let open = self.pads.layer;
-        let order = format!("PLAYS {}", pad.order.name());
-        let mut items = vec![("+ DRUM", false, Pd::AddDrum), ("+ PICKED", self.picked.is_some(), Pd::AddPicked)];
+        let order = format!("Plays {}", pad.order.name());
+        let mut items = vec![("Add drum", false, Pd::AddDrum), ("Add picked", self.picked.is_some(), Pd::AddPicked)];
         if !pad.layers.is_empty() {
-            items.extend([(order.as_str(), pad.order != Order::Touch, Pd::Order), ("REMOVE", false, Pd::RemoveLayer)]);
+            items.extend([(order.as_str(), pad.order != Order::Touch, Pd::Order), ("Remove", false, Pd::RemoveLayer)]);
         }
         if matches!(pad.layers.get(open).map(|l| &l.source), Some(Source::Drum(_))) {
-            items.push(("NEXT DRUM", false, Pd::NextDrum));
+            items.push(("Next drum", false, Pd::NextDrum));
         }
         let mut y = r.y + row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &items);
         if pad.layers.is_empty() {
             let why = match &self.picked {
-                Some((name, _)) => format!("Empty: + PICKED puts {name} here"),
-                None => "Empty: + DRUM adds a built-in one, BROWSE picks a song or stem".to_owned(),
+                Some((name, _)) => format!("Empty: Add picked puts {name} here"),
+                None => "Empty: Add drum adds a built-in one, Browse picks a song or stem".to_owned(),
             };
             p.text_in(r.x, y + 16.0, r.w, SMALL, &why);
             return;
@@ -1096,23 +1086,23 @@ impl Create {
         let Some((file, span, fit, bpm, n)) =
             self.kit().and_then(|k| Some((k.cut.clone()?, k.span()?, k.fit, k.bpm, k.pads.len())))
         else {
-            let label = if self.pads.chopping.is_some() { "CUTTING..." } else { "CUT TO PADS" };
+            let label = if self.pads.chopping.is_some() { "Cutting..." } else { "Cut to pads" };
             row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &[(label, self.picked.is_some(), Pd::Chop)]);
-            let name = self.picked.as_ref().map_or("nothing yet: pick a loop, song or stem in BROWSE", |x| &x.0);
+            let name = self.picked.as_ref().map_or("nothing yet: pick a loop, song or stem in Browse", |x| &x.0);
             p.text_in(r.x, r.y + LINE + 16.0, r.w, SMALL, &format!("Cuts the picked sound at its hits: {name}"));
             return;
         };
-        let sense = format!("HITS {:.0}%", self.pads.sense * 100.0);
-        let tempo = bpm.map_or_else(|| "FIT".to_owned(), |b| format!("FIT {b:.0}"));
+        let sense = format!("Hits {:.0}%", self.pads.sense * 100.0);
+        let tempo = bpm.map_or_else(|| "Fit".to_owned(), |b| format!("Fit {b:.0}"));
         let items = [
             ("-", false, Pd::Sense(-1)),
             (sense.as_str(), false, Pd::Hits),
             ("+", false, Pd::Sense(1)),
-            ("16 EQUAL", false, Pd::Equal),
-            ("CUT", false, Pd::CutHere),
-            ("JOIN", false, Pd::Join),
+            ("16 Equal", false, Pd::Equal),
+            ("Cut", false, Pd::CutHere),
+            ("Join", false, Pd::Join),
             (&tempo, fit, Pd::Fit),
-            ("TO NOTES", false, Pd::ToNotes),
+            ("To notes", false, Pd::ToNotes),
         ];
         let y = r.y + row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &items) + 14.0;
         p.text_in(r.x, y - 4.0, r.w, SMALL, &format!("{} - {n} slices", stem(&file)));
@@ -1136,7 +1126,7 @@ impl Create {
     }
 
     /// Sixteen steps of the open pattern for the chosen pad, two rows of eight.
-    fn steps_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+    fn pad_steps(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let Some(pat) = self.project.patterns.get(self.pattern) else { return };
         let pages = pat.len.div_ceil(BANK as u32).max(1);
         self.pads.step_page = self.pads.step_page.min(pages - 1);
@@ -1144,7 +1134,7 @@ impl Create {
         let name = self.kit().and_then(|k| k.pads.get(self.pads.chosen)).map_or("", |q| q.name.as_str());
         p.text_in(r.x, r.y + 22.0, r.w - 110.0, LABEL, &format!("{name} in {}", pat.name));
         if pages > 1 {
-            let label = format!("BAR {} OF {pages}", page + 1);
+            let label = format!("Bar {} of {pages}", page + 1);
             chip(p, s, Rect::new(r.x + r.w - 104.0, r.y, 104.0, CHIP), &label, false, Cr::Pads(Pd::StepPage));
         }
         let gap = 5.0;
@@ -1159,7 +1149,8 @@ impl Create {
             let b = Rect::new(r.x + (k % 8) as f32 * (w + gap), r.y + LINE + (k / 8) as f32 * (h + gap), w, h);
             let on = pat.notes[self.channel].iter().find(|n| n.pitch == key && n.at / STEP == step);
             let ground = if k / 4 % 2 == 0 { kit::INK4 } else { kit::INK3 };
-            let fill = on.map_or(ground, |n| kit::mix(ground, SUGAR, 0.4 + 0.6 * f32::from(n.vel) / 127.0));
+            let fill =
+                on.map_or(ground, |n| super::style_canvas::mix(ground, SUGAR, 0.4 + 0.6 * f32::from(n.vel) / 127.0));
             let edge = if now == Some(step) { TEXT } else { kit::LINE };
             p.outlined(b.x, b.y, b.w, b.h, kit::R1, fill, if now == Some(step) { 2.0 } else { 1.0 }, edge);
             hit(s, b, Target::Create(Cr::Pads(Pd::Step(k as u8))));
@@ -1199,7 +1190,7 @@ impl Create {
             self.pads.opening = Some((self.channel, path.clone(), n, aside("create-multi", work)));
         }
         let left = Rect::new(r.x, r.y, r.w * 0.4, r.h);
-        p.text_in(left.x, left.y + 24.0, left.w - KNOBS - 6.0, kit::CAPTION, "SFZ, SOUNDFONTS, FOLDERS OF NOTES");
+        p.text_in(left.x, left.y + 24.0, left.w - KNOBS - 6.0, kit::CAPTION, "SFZ, soundfonts, folders of notes");
         self.knobs_chip(p, s, Rect::new(left.x + left.w - KNOBS, left.y, KNOBS, 40.0));
         let list = Rect::new(left.x, left.y + 46.0, left.w, left.h - 46.0);
         let files = self.pads.files.clone().unwrap_or_default();
@@ -1261,7 +1252,7 @@ fn pad_layers(kit: Option<&Kit>, i: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{SOUND, sounds};
+    use super::super::SOUND;
     use super::*;
     use crate::create::PPQ;
     use crate::state::View;
@@ -1269,8 +1260,7 @@ mod tests {
     fn state() -> State {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
-        let i = sounds().iter().position(|x| x.0 == "Drum pads").unwrap();
-        s.create.item(i);
+        super::super::tests::add_sound(&mut s, "Drum pads");
         s
     }
 
@@ -1497,8 +1487,7 @@ mod tests {
             std::fs::write(dir.join(n), crate::sounds::wav(2, 44_100, &flat)).unwrap();
         }
         let mut s = state();
-        let i = sounds().iter().position(|x| x.0 == "Multi-sample").unwrap();
-        s.create.item(i);
+        super::super::tests::add_sound(&mut s, "Multi-sample");
         s.create.pads.files = Some(vec![dir.clone()]);
         super::super::tests::paint_at(&mut s, 890.0, 411.0);
         let r = s.rect_of(Target::Create(Cr::Pads(Pd::File(0)))).expect("the folder is listed");

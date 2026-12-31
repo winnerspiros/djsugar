@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use sugar_layout::Rect;
 use sugar_ui::Painter;
 
-use super::{BODY, Cr, Create, Grab, RACK, SMALL, SONG, SOUND, SUGAR, fade, kit, say, sounds, stem};
+use super::{BODY, Cr, Create, Grab, RACK, SMALL, SONG, SOUND, SUGAR, fade, kit, say, stem};
+use crate::create::Sound;
 use crate::create::sound::Edit;
-use crate::create::{Clip, Kind, Sound};
 use crate::state::{State, Target, View};
 
 /// What a row of the browser holds.
@@ -42,18 +42,6 @@ enum Land {
 const LIFT: f32 = 8.0;
 
 impl Create {
-    /// The name and sound of the browser's row `i`, as [`Cr::Item`] numbers it.
-    pub(super) fn browsed(&self, s: &State, i: usize) -> Option<(String, Browsed)> {
-        match self.browse {
-            0 => sounds().get(i).map(|(n, x)| (n.clone(), Browsed::Sound(x.clone()))),
-            1 => {
-                let e = s.entries.iter().filter(|e| e.path().is_some()).nth(i)?;
-                Some((e.title.to_string(), Browsed::File(e.path()?.to_owned())))
-            }
-            _ => self.stems.get(i).map(|(n, p)| (n.clone(), Browsed::File(p.clone()))),
-        }
-    }
-
     /// The browser's row `i` dragged to `at`: past the browser's edge it lifts out and follows the finger.
     /// Whether it is carried; within the browser the drag scrolls its list.
     pub(super) fn lift(&mut self, s: &State, i: usize, at: (f32, f32)) -> bool {
@@ -102,18 +90,14 @@ impl Create {
             Some(Land::On(i, _)) => {
                 self.edit();
                 let sound = self.channel_sound(c.what);
-                let ch = &mut self.project.channels[i];
-                (ch.name, ch.sound) = (c.name, sound);
+                self.put_sound(i, &c.name, sound);
                 self.channel = i;
                 self.audition();
             }
             Some(Land::New) => self.new_channel(&c.name, c.what),
             Some(Land::Song) => match c.what {
                 Browsed::File(path) => {
-                    self.picked = Some((c.name, path));
-                    self.place = 1;
-                    self.lane_press(at);
-                    self.grab = None;
+                    self.drop_audio(s, &c.name, path, at);
                 }
                 sound => {
                     let name = c.name.clone();
@@ -126,18 +110,24 @@ impl Create {
         self.clamp();
     }
 
-    /// A browser row as a channel plays it: a stem follows the song's tempo, a whole song or sound is kept as
-    /// it is.
-    fn channel_sound(&self, what: Browsed) -> Sound {
+    /// A browser row as a channel plays it: a stem or a loop follows the song's tempo, a whole song or a hit is
+    /// kept as it is.
+    pub(super) fn channel_sound(&self, what: Browsed) -> Sound {
         match what {
             Browsed::Sound(s) => s,
-            Browsed::File(p) => Sound::Sample(p, Edit { fit_tempo: self.browse == 2, ..Edit::default() }),
+            Browsed::File(p) => {
+                let fit_tempo = self.browsed_loops(&p);
+                Sound::Sample(p, Edit { fit_tempo, ..Edit::default() })
+            }
         }
     }
 
     pub(super) fn new_channel(&mut self, name: &str, what: Browsed) {
-        self.edit();
         let sound = self.channel_sound(what);
+        if self.replace(name, &sound) {
+            return;
+        }
+        self.edit();
         self.channel = self.project.add_channel(name, sound);
         self.audition();
     }
@@ -192,13 +182,7 @@ impl State {
             if midi {
                 c.midi_in(s, f);
             } else if c.section == SONG {
-                c.edit();
-                let secs = sugar_decode::seconds(f).unwrap_or(8.0);
-                let p = &mut c.project;
-                let len = ((secs / p.seconds_per_step()) as u32).max(1);
-                let track = p.clips.iter().map(|k| k.track + 1).max().unwrap_or(0);
-                p.clips.push(Clip::new(track, c.cursor, len, Kind::Audio(f.to_owned())));
-                c.clip = Some(c.project.clips.len() - 1);
+                c.audio_at_cursor(s, &stem(f), f.to_owned());
             } else if c.section == SOUND && c.pads_open() {
                 c.onto_chosen_pad(s, f);
             } else {
@@ -215,6 +199,7 @@ impl State {
 mod tests {
     use super::super::tests::paint_at;
     use super::*;
+    use crate::create::Kind;
 
     fn mid(r: Rect) -> (f32, f32) {
         (r.x + r.w * 0.5, r.y + r.h * 0.5)
@@ -258,8 +243,7 @@ mod tests {
     fn a_browser_row_dragged_onto_a_pad_is_a_layer_of_it() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
-        let kit = sounds().iter().position(|x| x.0 == "Drum pads").unwrap();
-        s.create.item(kit);
+        super::super::tests::add_sound(&mut s, "Drum pads");
         paint_at(&mut s, 1600.0, 1000.0);
         let n = s.create.project.channels.len();
         let (from, to) = (at(&s, Cr::Item(2)), at(&s, Cr::Pads(super::super::pads::Pd::Hit(4))));
@@ -308,7 +292,7 @@ mod tests {
         s.create.cursor = 16;
         assert!(s.create_dropped(&f));
         let c = s.create.project.clips.last().unwrap();
-        assert_eq!((c.at, c.track, &c.kind), (16, 1, &Kind::Audio(f.clone())));
+        assert_eq!((c.at, c.track, &c.kind), (16, 0, &Kind::Audio(f.clone())));
         // A second at 124 beats a minute.
         assert_eq!(c.len, (1.0 / s.create.project.seconds_per_step()) as u32);
         let _ = std::fs::remove_dir_all(dir);

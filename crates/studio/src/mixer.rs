@@ -20,10 +20,11 @@ pub const SUB: usize = 64;
 /// How long an RMS level looks back, in seconds.
 const RMS_TIME: f32 = 0.3;
 
+/// A left and a right buffer of one length.
 #[derive(Debug)]
-pub(crate) struct Stereo {
-    pub(crate) l: Vec<f32>,
-    pub(crate) r: Vec<f32>,
+pub struct Stereo {
+    pub l: Vec<f32>,
+    pub r: Vec<f32>,
 }
 
 impl Stereo {

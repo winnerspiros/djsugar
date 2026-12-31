@@ -1,9 +1,9 @@
-//! A tiny CLAP effect for the plugin-host tests: a stereo gain with one parameter ("Gain", 0 to 2, default 1) and a reported latency of 64 frames, plus a second parameter ("Tempo out") that copies the host's tempo into the left channel's first sample, and
-//! the key of the block's first note-on into its second, so tests can check the transport and notes arrive. A mono sidechain, its second input, is added to both sides. Its state (what a host saves and loads) is the gain, as 8 bytes. Its own presets, through CLAP preset discovery and preset load: "Loud" (gain 1.5) and
+//! Two tiny CLAP effects for the plugin-host tests, the second the same in mono: a stereo gain with one parameter ("Gain", 0 to 2, default 1) and a reported latency of 64 frames, plus a second parameter ("Tempo out") that copies the host's tempo into the left channel's first sample, and
+//! the key of the block's first note-on into its second, so tests can check the transport and notes arrive. The three samples after say how far the last note expression bent, the metre as beats + note / 100, and 1 when it renders to a file. "Look ahead" has it ask to be started over and then report 512 frames; turning "Tone" counts as a hand on it. A mono sidechain, its second input, is added to both sides. Its state (what a host saves and loads) is the gain, as 8 bytes. Its own presets, through CLAP preset discovery and preset load: "Loud" (gain 1.5) and
 //! "Quiet" (0.25) inside the plugin, a preset for another plugin a host should leave out, and any `.gain` file (the gain as text) in the folder `DJSUGAR_TEST_PRESETS` names. It is a real `.clap` binary, loaded through the same path as third-party plugins.
 
 use std::ffi::{CStr, CString};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPorts, PluginAudioPortsImpl,
@@ -21,10 +21,14 @@ use clack_extensions::preset_discovery::prelude::{
 use clack_extensions::remote_controls::{
     PluginRemoteControls, PluginRemoteControlsImpl, RemoteControlsPage, RemoteControlsPageWriter,
 };
+use clack_extensions::render::{PluginRender, PluginRenderImpl, RenderMode};
 use clack_extensions::state::{PluginState, PluginStateImpl};
+use clack_extensions::tail::{PluginTail, PluginTailImpl, TailLength};
 use clack_plugin::entry::prelude::*;
 use clack_plugin::events::Match;
-use clack_plugin::events::event_types::{NoteOnEvent, ParamValueEvent, TransportEvent};
+use clack_plugin::events::event_types::{
+    NoteExpressionEvent, NoteOnEvent, ParamGestureBeginEvent, ParamValueEvent, TransportEvent,
+};
 use clack_plugin::prelude::*;
 use clack_plugin::stream::{InputStream, OutputStream};
 use clack_plugin::utils::Cookie;
@@ -34,21 +38,44 @@ const TEMPO_OUT: u32 = 2;
 /// Does nothing: listed first, but last on its remote controls page, so a
 /// host that follows the page puts it after the others.
 const TONE: u32 = 3;
+const AHEAD: u32 = 4;
+const SPLIT: &CStr = c"io.github.winnerspiros.djsugar.test-split";
+const MONO: &CStr = c"io.github.winnerspiros.djsugar.test-mono";
 
 pub struct TestGain;
 
 pub struct Shared {
     gain: AtomicU64,
     tempo_out: AtomicU64,
+    /// "Look ahead" as turned, and as it was when last activated.
+    ahead: AtomicBool,
+    active_ahead: AtomicBool,
+    offline: AtomicBool,
+    mono: bool,
+    /// It also puts out twice its sound on a second output.
+    split: bool,
 }
 
 impl Shared {
+    fn new(mono: bool, split: bool) -> Self {
+        Self {
+            gain: AtomicU64::new(1.0f64.to_bits()),
+            tempo_out: AtomicU64::new(0.0f64.to_bits()),
+            ahead: AtomicBool::new(false),
+            active_ahead: AtomicBool::new(false),
+            offline: AtomicBool::new(false),
+            mono,
+            split,
+        }
+    }
+
     fn apply(&self, events: &InputEvents) {
         for e in events {
             if let Some(p) = e.as_event::<ParamValueEvent>() {
                 match p.param_id().map(|i| i.get()) {
                     Some(GAIN) => self.gain.store(p.value().to_bits(), Ordering::Relaxed),
                     Some(TEMPO_OUT) => self.tempo_out.store(p.value().to_bits(), Ordering::Relaxed),
+                    Some(AHEAD) => self.ahead.store(p.value() > 0.5, Ordering::Relaxed),
                     _ => {}
                 }
             }
@@ -60,6 +87,7 @@ impl Shared {
             GAIN => Some(f64::from_bits(self.gain.load(Ordering::Relaxed))),
             TEMPO_OUT => Some(f64::from_bits(self.tempo_out.load(Ordering::Relaxed))),
             TONE => Some(0.5),
+            AHEAD => Some(f64::from(u8::from(self.ahead.load(Ordering::Relaxed)))),
             _ => None,
         }
     }
@@ -84,6 +112,8 @@ impl Plugin for TestGain {
             .register::<PluginParams>()
             .register::<PluginLatency>()
             .register::<PluginState>()
+            .register::<PluginRender>()
+            .register::<PluginTail>()
             .register::<PluginRemoteControls>()
             .register::<PluginPresetLoad>();
     }
@@ -98,7 +128,7 @@ impl DefaultPluginFactory for TestGain {
     }
 
     fn new_shared(_host: HostSharedHandle<'_>) -> Result<Shared, PluginError> {
-        Ok(Shared { gain: AtomicU64::new(1.0f64.to_bits()), tempo_out: AtomicU64::new(0.0f64.to_bits()) })
+        Ok(Shared::new(false, false))
     }
 
     fn new_main_thread<'a>(_host: HostMainThreadHandle<'a>, shared: &'a Shared) -> Result<MainThread<'a>, PluginError> {
@@ -110,20 +140,56 @@ pub struct Processor<'a> {
     shared: &'a Shared,
     /// The block's sidechain.
     side: Vec<f32>,
+    host: HostAudioProcessorHandle<'a>,
+    bend: f32,
+}
+
+impl PluginTailImpl for Processor<'_> {
+    fn get(&self) -> TailLength {
+        TailLength::Finite(1000)
+    }
+}
+
+impl PluginRenderImpl for MainThread<'_> {
+    fn has_hard_realtime_requirement(&self) -> bool {
+        false
+    }
+
+    fn set(&self, mode: RenderMode) -> Result<(), PluginError> {
+        self.shared.offline.store(mode == RenderMode::Offline, Ordering::Relaxed);
+        Ok(())
+    }
 }
 
 impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for Processor<'a> {
     fn activate(
-        _host: HostAudioProcessorHandle<'a>,
+        host: HostAudioProcessorHandle<'a>,
         _main: &MainThread<'a>,
         shared: &'a Shared,
         config: PluginAudioConfiguration,
     ) -> Result<Self, PluginError> {
-        Ok(Self { shared, side: vec![0.0; config.max_frames_count as usize] })
+        shared.active_ahead.store(shared.ahead.load(Ordering::Relaxed), Ordering::Relaxed);
+        Ok(Self { shared, side: vec![0.0; config.max_frames_count as usize], host, bend: 0.0 })
     }
 
     fn process(&mut self, process: Process, mut audio: Audio, events: Events) -> Result<ProcessStatus, PluginError> {
         self.shared.apply(events.input);
+        if self.shared.ahead.load(Ordering::Relaxed) != self.shared.active_ahead.load(Ordering::Relaxed) {
+            self.host.shared().request_restart();
+        }
+        for e in events.input {
+            if let Some(b) = e.as_event::<NoteExpressionEvent>() {
+                self.bend = b.value() as f32;
+            }
+            if let Some(id) = e.as_event::<ParamValueEvent>().and_then(ParamValueEvent::param_id)
+                && id.get() == TONE
+            {
+                let _ = events.output.try_push(ParamGestureBeginEvent::new(0, id));
+            }
+        }
+        let meter = process.transport.map_or(0.0, |t: &TransportEvent| {
+            f32::from(t.time_signature_numerator) + f32::from(t.time_signature_denominator) / 100.0
+        });
         let gain = self.shared.get(GAIN).unwrap_or(1.0) as f32;
         let tempo = process.transport.map(|t: &TransportEvent| t.tempo);
         let tempo_out = self.shared.get(TEMPO_OUT).unwrap_or(0.0) > 0.5;
@@ -135,6 +201,16 @@ impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for Processor<'a> {
             && let Some(x) = channels.channel(0)
         {
             side.copy_from_slice(x);
+        }
+        if self.shared.split {
+            // The gain as a level on the first output, twice that on the second.
+            for (n, level) in [(0, gain), (1, gain * 2.0)] {
+                let Some(mut port) = audio.output_port(n) else { continue };
+                if let Some(mut channels) = port.channels()?.into_f32() {
+                    channels.iter_mut().for_each(|c| c.fill(level));
+                }
+            }
+            return Ok(ProcessStatus::Continue);
         }
         for mut port in &mut audio {
             let Some(pairs) = port.channels()?.into_f32() else {
@@ -163,7 +239,10 @@ impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for Processor<'a> {
                 for (y, s) in out.iter_mut().zip(side.iter()) {
                     *y += s;
                 }
-                if tempo_out && ch == 0 && out.len() > 1 {
+                if tempo_out && ch == 0 && out.len() > 4 {
+                    out[2] = self.bend;
+                    out[3] = meter;
+                    out[4] = f32::from(u8::from(self.shared.offline.load(Ordering::Relaxed)));
                     out[0] = tempo.unwrap_or(-1.0) as f32;
                     out[1] = match note {
                         Some(Match::Specific(k)) => k as f32,
@@ -184,7 +263,7 @@ impl PluginAudioProcessorParams for Processor<'_> {
 
 impl PluginAudioPortsImpl for MainThread<'_> {
     fn count(&self, is_input: bool) -> u32 {
-        if is_input { 2 } else { 1 }
+        if is_input || self.shared.split { 2 } else { 1 }
     }
 
     fn get(&self, index: u32, is_input: bool, writer: &mut AudioPortInfoWriter) {
@@ -192,8 +271,17 @@ impl PluginAudioPortsImpl for MainThread<'_> {
             writer.set(&AudioPortInfo {
                 id: ClapId::new(0),
                 name: if is_input { b"In" } else { b"Out" },
-                channel_count: 2,
+                channel_count: if self.shared.mono { 1 } else { 2 },
                 flags: AudioPortFlags::IS_MAIN,
+                port_type: Some(if self.shared.mono { AudioPortType::MONO } else { AudioPortType::STEREO }),
+                in_place_pair: None,
+            });
+        } else if !is_input && self.shared.split {
+            writer.set(&AudioPortInfo {
+                id: ClapId::new(1),
+                name: b"Snare",
+                channel_count: 2,
+                flags: AudioPortFlags::empty(),
                 port_type: Some(AudioPortType::STEREO),
                 in_place_pair: None,
             });
@@ -212,7 +300,7 @@ impl PluginAudioPortsImpl for MainThread<'_> {
 
 impl PluginMainThreadParams for MainThread<'_> {
     fn count(&self) -> u32 {
-        3
+        4
     }
 
     fn get_info(&self, index: u32, info: &mut ParamInfoWriter) {
@@ -220,6 +308,7 @@ impl PluginMainThreadParams for MainThread<'_> {
             0 => (TONE, b"Tone", 1.0, 0.5),
             1 => (GAIN, b"Gain", 2.0, 1.0),
             2 => (TEMPO_OUT, b"Tempo out", 1.0, 0.0),
+            3 => (AHEAD, b"Look ahead", 1.0, 0.0),
             _ => return,
         };
         info.set(&ParamInfo {
@@ -254,7 +343,7 @@ impl PluginMainThreadParams for MainThread<'_> {
 
 impl PluginLatencyImpl for MainThread<'_> {
     fn get(&self) -> u32 {
-        64
+        if self.shared.active_ahead.load(Ordering::Relaxed) { 512 } else { 64 }
     }
 }
 
@@ -267,7 +356,15 @@ pub struct TestEntry {
 impl Entry for TestEntry {
     fn new(_path: Option<&CStr>) -> Result<Self, EntryLoadError> {
         Ok(Self {
-            plugins: PluginFactoryWrapper::new(Plugins(TestGain::get_descriptor())),
+            plugins: PluginFactoryWrapper::new(Plugins([
+                TestGain::get_descriptor(),
+                PluginDescriptor::new(MONO.to_str().unwrap_or_default(), "DJ Sugar Test Mono")
+                    .with_vendor("DJ Sugar")
+                    .with_features([clack_plugin::plugin::features::AUDIO_EFFECT]),
+                PluginDescriptor::new(SPLIT.to_str().unwrap_or_default(), "DJ Sugar Test Split")
+                    .with_vendor("DJ Sugar")
+                    .with_features([clack_plugin::plugin::features::INSTRUMENT]),
+            ])),
             presets: PresetDiscoveryFactoryWrapper::new(Presets(ProviderDescriptor::new(
                 "io.github.winnerspiros.djsugar.test-gain.presets",
                 "DJ Sugar Test Gain presets",
@@ -280,21 +377,22 @@ impl Entry for TestEntry {
     }
 }
 
-pub struct Plugins(PluginDescriptor);
+pub struct Plugins([PluginDescriptor; 3]);
 
 impl PluginFactoryImpl for Plugins {
     fn plugin_count(&self) -> u32 {
-        1
+        self.0.len() as u32
     }
 
     fn plugin_descriptor(&self, index: u32) -> Option<&PluginDescriptor> {
-        (index == 0).then_some(&self.0)
+        self.0.get(index as usize)
     }
 
     fn create_plugin<'a>(&'a self, host_info: HostInfo<'a>, plugin_id: &CStr) -> Option<PluginInstance<'a>> {
-        (plugin_id == self.0.id().unwrap_or_default()).then(|| {
-            PluginInstance::new::<TestGain>(host_info, &self.0, TestGain::new_shared, TestGain::new_main_thread)
-        })
+        let d = self.0.iter().find(|d| d.id() == Some(plugin_id))?;
+        let (mono, split) = (plugin_id == MONO, plugin_id == SPLIT);
+        let shared = move |_: HostSharedHandle<'_>| Ok(Shared::new(mono, split));
+        Some(PluginInstance::new::<TestGain>(host_info, d, shared, TestGain::new_main_thread))
     }
 }
 

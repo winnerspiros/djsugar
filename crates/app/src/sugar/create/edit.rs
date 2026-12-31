@@ -2,7 +2,6 @@
 //! and paste, levels, time, cleaning, Create's own effects and slices, all of it undone a step at a time. Work on
 //! the sound runs off the screen's thread, and nothing is written until it is kept.
 
-use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -12,25 +11,25 @@ use djsugar_studio::Sample;
 use djsugar_studio::fx::EffectKind;
 use djsugar_studio::onsets::Onsets;
 use sugar_layout::Rect;
-use sugar_ui::{Painter, Style};
+use sugar_ui::Painter;
 
 use super::kit::{self, Look, TOUCH};
 use super::record::Dest;
-use super::{Cr, Create, SONG, SOUND, hit, say};
+use super::{Cr, Create, SONG, SOUND, say};
 use crate::create::sound::{Slicing, key_shift};
-use crate::create::{CURVES, Insert, KNOBS, Kind, Note, STEP, Sound, cue, insert_name, look, render};
+use crate::create::{CURVES, Insert, Kind, Note, STEP, Sound, cue, render};
 use crate::state::{Key, Mods, State, Target};
-use crate::sugar::fade;
 
 pub mod doc;
 mod ops;
 mod repair;
 pub mod row;
 mod spectrum;
+mod view;
 
 use doc::{Doc, History, Peak, Piece};
-use ops::{Done, Op, Voices};
-use row::Item;
+use ops::{Done, Drawn, Op, Voices};
+use view::{EFFECT, KNOB, LEAST, OVER, RULER, TOLD};
 
 /// What a press in the editor touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,6 +65,14 @@ pub enum Ed {
     Effect(i8),
     Knob(u8),
     KnobPage,
+    /// The effect's next or last ready-made setting.
+    Preset(i8),
+    /// The volume (false) or the pan (true) drawn over the sound.
+    Draw(bool),
+    /// Whether work is done to each slice of the selection by itself.
+    Each,
+    /// The last work done once more, here.
+    Again,
     /// The open tab's next buttons, where there is no room for all.
     More,
     /// The noise's print taken from the selection, or thrown away.
@@ -111,6 +118,7 @@ pub enum Act {
     Isolate,
     BoxGain,
     Effect,
+    Drawn,
     Voice,
     NoVoice,
 }
@@ -159,7 +167,7 @@ enum Snap {
     Marks,
 }
 
-const TABS: [&str; 7] = ["EDIT", "LEVEL", "TIME", "CLEAN", "EFFECT", "SLICE", "KEEP"];
+const TABS: [&str; 7] = ["Edit", "Level", "Time", "Clean", "Effect", "Slice", "Keep"];
 
 /// Where the sound came from, and goes back to.
 #[derive(Clone, Debug, PartialEq)]
@@ -178,6 +186,7 @@ struct Heard {
 }
 
 /// What a worker is asked for, and gives back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Want {
     /// Put in place of the span, or only played.
     Apply,
@@ -221,7 +230,10 @@ enum Grab {
     /// The selection's end that moves.
     Edge(bool),
     Overview(f64),
-    Knob(f32),
+    /// The effect's knob, and where it stood.
+    Knob(u8, f32),
+    /// A point of the levels drawn, and whether it was only just put down.
+    Point(usize, bool),
 }
 
 /// The spectrum's picture: which, of what (the document's step, the view and size), and its pixels until drawn.
@@ -248,6 +260,8 @@ pub struct Session {
     cursor: usize,
     looped: bool,
     spectral: bool,
+    /// The waveform over the spectrum.
+    both: bool,
     snap: Snap,
     tab: usize,
     /// The page of the tab's buttons, on a low screen.
@@ -255,6 +269,13 @@ pub struct Session {
     vals: [f32; PARS.len()],
     curve: u8,
     fx: Insert,
+    /// Its setting picked last; 0 for its own start.
+    preset: usize,
+    drawn: Drawn,
+    /// Whether touches draw the volume or the pan.
+    drawing_level: Option<bool>,
+    each: bool,
+    last: Option<Op>,
     page: usize,
     noise: Option<Box<spectrum::Print>>,
     heard: Option<Heard>,
@@ -273,6 +294,9 @@ pub struct Session {
     whole: (Option<(u64, usize)>, Vec<Peak>),
     /// The selection's loudest sample, worked out when it changes.
     peak: (Option<(u64, Range<usize>)>, f32),
+    /// Its loudness in LUFS, worked out behind.
+    loud: (Option<(u64, Range<usize>)>, f32),
+    louding: Option<Slot<f32>>,
     pic: Option<Picture>,
     drawing: Option<Slot<Picture>>,
     pics: u64,
@@ -370,12 +394,18 @@ impl Session {
             cursor: 0,
             looped: false,
             spectral: false,
+            both: false,
             snap: Snap::default(),
             tab: 0,
             rows: 0,
             vals: PARS.map(|p| p.0),
             curve: 3,
             fx: Insert::new(4),
+            preset: 0,
+            drawn: Drawn::default(),
+            drawing_level: None,
+            each: false,
+            last: None,
             page: 0,
             noise: None,
             heard: None,
@@ -392,6 +422,8 @@ impl Session {
             cols: (None, Vec::new()),
             whole: (None, Vec::new()),
             peak: (None, 0.0),
+            loud: (None, f32::NEG_INFINITY),
+            louding: None,
             pic: None,
             drawing: None,
             pics: 0,
@@ -422,6 +454,9 @@ impl Session {
         let n = self.doc().len();
         self.cursor = self.cursor.min(n);
         self.sel = self.sel.take().map(|r| r.start.min(n)..r.end.min(n)).filter(|r| r.len() > 1);
+        for points in [&mut self.drawn.volume, &mut self.drawn.pan] {
+            points.retain(|p| p.0 <= n);
+        }
         self.view(self.from, self.per);
     }
 
@@ -515,19 +550,32 @@ impl Session {
             Act::Isolate => boxed(1.0, 0.0)?,
             Act::BoxGain => boxed(djsugar_studio::dsp::db_to_gain(v(Par::BoxGain)), 1.0)?,
             Act::Effect => Op::Effect(Box::new(render::effect(song, &self.fx))),
+            Act::Drawn => Op::Shape(Box::new(self.drawn.clone())),
             Act::Voice => Op::Voice(Voices::Only),
             Act::NoVoice => Op::Voice(Voices::Without),
         })
     }
 
-    /// Starts `op` over the selection on a thread of its own.
+    /// Starts `op` over the selection, or each slice of it, on a thread of its own.
     fn work(&mut self, op: Op, want: Want) {
-        let (span, d) = (self.span(), self.doc().clone());
-        let margin = (op.margin() * d.rate) as usize;
-        let ends = span.start.saturating_sub(margin)..(span.end + margin).min(d.len());
+        let d = self.doc().clone();
+        let span = if matches!(op, Op::Shape(_)) { 0..d.len() } else { self.span() };
         let label = op.name().to_owned();
-        let (lead, after) = (span.start - ends.start, ends.end - span.end);
-        let slot = away("create-edit", move || op.run(&d.read(ends), lead, after).map(Got::Work));
+        if want == Want::Apply && !matches!(op, Op::Shape(_)) {
+            self.last = Some(op.clone());
+        }
+        let parts = if self.each && !matches!(op, Op::Shape(_)) { d.regions(&span) } else { Vec::new() };
+        let own = span.clone();
+        let slot = away("create-edit", move || {
+            let done = if parts.len() > 1 {
+                op.each(d.rate, parts.len(), |k| d.read(parts[k].clone()))
+            } else {
+                let margin = (op.margin() * d.rate) as usize;
+                let ends = own.start.saturating_sub(margin)..(own.end + margin).min(d.len());
+                op.run(&d.read(ends.clone()), own.start - ends.start, ends.end - own.end)
+            };
+            done.map(Got::Work)
+        });
         self.job = Some(Job { want, label, span, slot, since: crate::clock::now() });
     }
 
@@ -550,6 +598,20 @@ impl Session {
     fn listen(&mut self) {
         if let Some(got) = self.hearing.as_ref().and_then(taken) {
             (self.heard, self.hearing) = (Some(got), None);
+        }
+        if let Some(l) = self.louding.as_ref().and_then(taken) {
+            (self.loud.1, self.louding) = (l, None);
+        }
+        let at = (self.hist.id(), self.span());
+        if self.louding.is_none() && self.grab.is_none() && self.loud.0.as_ref() != Some(&at) {
+            let d = self.doc().clone();
+            self.loud = (Some(at.clone()), f32::NEG_INFINITY);
+            if (0.4..LISTEN).contains(&d.secs(at.1.len())) {
+                self.louding = Some(away("create-loudness", move || {
+                    let s = d.read(at.1);
+                    djsugar_studio::loudness::measure(&s.left, &s.right, s.rate).integrated
+                }));
+            }
         }
         let d = self.doc();
         if self.hearing.is_some() || self.heard_at == Some(self.hist.id()) || d.secs(d.len()) > LISTEN {
@@ -588,6 +650,26 @@ impl Session {
         }));
     }
 
+    /// The points touches draw: the pan's while it is drawn, else the volume's.
+    fn points(&mut self) -> &mut Vec<(usize, f32)> {
+        if self.drawing_level == Some(true) { &mut self.drawn.pan } else { &mut self.drawn.volume }
+    }
+
+    /// The effect's knobs at its next or last ready-made setting; the one before the first is its own start.
+    fn pick_preset(&mut self, by: i8) {
+        let Some(kind) = crate::create::effect_kind(self.fx.kind) else { return };
+        let all = kind.presets();
+        self.preset = (self.preset as i32 + i32::from(by)).rem_euclid(all.len() as i32 + 1) as usize;
+        self.fx = Insert::new(self.fx.kind);
+        let Some(p) = self.preset.checked_sub(1).and_then(|k| all.get(k)) else { return };
+        let descs = render::insert_descs(self.fx.kind);
+        for &(i, v) in p.knobs {
+            if let (Some(k), Some(d)) = (self.fx.knobs.get_mut(usize::from(i)), descs.get(usize::from(i))) {
+                *k = d.to_unit(v);
+            }
+        }
+    }
+
     fn dirty(&self) -> bool {
         self.hist.id() != self.kept
     }
@@ -606,7 +688,8 @@ const CHANNELS: usize = 16;
 
 impl Editor {
     pub fn busy(&self) -> bool {
-        let working = |s: &Session| s.job.is_some() || s.hearing.is_some() || s.drawing.is_some();
+        let working =
+            |s: &Session| s.job.is_some() || s.hearing.is_some() || s.louding.is_some() || s.drawing.is_some();
         self.opening.is_some() || self.open.as_ref().is_some_and(|s| working(s))
     }
 
@@ -690,7 +773,7 @@ impl Create {
             Ed::Done => {
                 if e.dirty() && e.leaving.is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
                     e.leaving = Some(crate::clock::now());
-                    return say(s, "Not kept yet: tap DONE again to leave it".into());
+                    return say(s, "Not kept yet: tap Done again to leave it".into());
                 }
                 self.editor.open = None;
                 if let Some(d) = &mut self.booth {
@@ -705,7 +788,8 @@ impl Create {
                 }
             }
             Ed::Spectrum => {
-                e.spectral ^= true;
+                // The wave, the spectrum, the wave over the spectrum, and round.
+                (e.spectral, e.both) = (!e.both, e.spectral && !e.both);
                 e.band = None;
             }
             Ed::Snap => {
@@ -762,10 +846,23 @@ impl Create {
             Ed::Effect(by) => {
                 let n = EffectKind::ALL.len() as i32;
                 let kind = (i32::from(e.fx.kind) - 1 + i32::from(by)).rem_euclid(n) + 1;
-                (e.fx, e.page) = (Insert::new(kind as u8), 0);
+                (e.fx, e.page, e.preset) = (Insert::new(kind as u8), 0, 0);
             }
-            Ed::Knob(n) => e.grab = e.fx.knobs.get(usize::from(n)).map(|v| Grab::Knob(*v)),
+            Ed::Knob(n) => e.grab = e.fx.knobs.get(usize::from(n)).map(|v| Grab::Knob(n, *v)),
             Ed::KnobPage => e.page += 1,
+            Ed::Preset(by) => e.pick_preset(by),
+            Ed::Draw(pan) => e.drawing_level = (e.drawing_level != Some(pan)).then_some(pan),
+            Ed::Each => {
+                e.each ^= true;
+                if e.each && e.doc().regions(&e.span()).len() < 2 {
+                    say(s, "Work goes to each slice by itself: mark some with Beats, Hits or Mark".into());
+                }
+            }
+            Ed::Again => {
+                if let Some(op) = e.last.clone() {
+                    e.work(op, Want::Apply);
+                }
+            }
             Ed::Learn => {
                 e.noise = match (&e.noise, &e.sel) {
                     (Some(_), _) => None,
@@ -916,7 +1013,7 @@ impl Create {
             _ => vec![e.span()],
         };
         if to == Where::Channels && !(2..=CHANNELS).contains(&spans.len()) {
-            return say(s, format!("Mark 2 to {CHANNELS} slices first, with BEATS, HITS or MARK"));
+            return say(s, format!("Mark 2 to {CHANNELS} slices first, with Beats, Hits or Mark"));
         }
         e.save(to, spans.into_iter().enumerate().map(|(k, r)| (file(k + 1), r)).collect());
     }
@@ -961,7 +1058,7 @@ impl Create {
                 let notes = notes.collect();
                 self.project.patterns[self.pattern].notes[self.channel] = notes;
                 self.section = super::PIANO;
-                self.centre_notes();
+                self.roll.centre = true;
                 format!("{} slices on the keys, played by the pattern", regions.len())
             }
             Where::Channels => {
@@ -1071,6 +1168,13 @@ impl Create {
                 if let Some(t) = &done.tail {
                     d.mix(job.span.start + n, t);
                 }
+                if done.starts.len() > 1 {
+                    let to = job.span.start;
+                    d.set_marks(&(to..to + n), done.starts[1..].iter().map(|m| to + m));
+                }
+                if job.label == Op::Shape(Box::default()).name() {
+                    (e.drawn, e.drawing_level) = (Drawn::default(), None);
+                }
                 if let Some(r) = &mut e.sel {
                     *r = job.span.start..job.span.start + n;
                 }
@@ -1100,7 +1204,7 @@ impl Create {
                 let at = f64::from((x - e.over.x) / e.over.w.max(1.0)) * e.doc().len() as f64;
                 e.view(at - hold, e.per);
             }
-            (Ed::Knob(n), Some(Grab::Knob(v))) => {
+            (Ed::Knob(n), Some(Grab::Knob(_, v))) => {
                 if let Some(k) = e.fx.knobs.get_mut(usize::from(n)) {
                     *k = (v + (x - tap.0 - y + tap.1) / 240.0).clamp(0.0, 1.0);
                 }
@@ -1115,6 +1219,13 @@ impl Create {
         let Some(e) = self.editor.open.as_deref_mut() else { return };
         let grab = e.grab.take();
         if e.pinch.take().is_some() || t != Ed::Wave {
+            return;
+        }
+        // A tap on a point already there takes it away.
+        if let Some(Grab::Point(i, false)) = grab {
+            if (at.0 - tap.0).hypot(at.1 - tap.1) < PICKS && i < e.points().len() {
+                e.points().remove(i);
+            }
             return;
         }
         if (at.0 - tap.0).abs() >= PICKS || !matches!(grab, Some(Grab::Pick(..))) {
@@ -1200,6 +1311,7 @@ impl Create {
             Key::Char('s') if !m.ctrl => Ed::Spectrum,
             Key::Char('z') if !m.ctrl => Ed::Zoom,
             Key::Char(c @ '1'..='7') if !m.ctrl => Ed::Tab(c as u8 - b'1'),
+            Key::Char('g') if m.ctrl => Ed::Again,
             Key::Escape | Key::Home | Key::End | Key::Left | Key::Right => {
                 let Some(e) = self.editor.open.as_deref_mut() else { return false };
                 let n = e.doc().len();
@@ -1231,23 +1343,23 @@ impl Create {
             return kit::centred(p, r, kit::BODY, &format!("Opening {name}..."));
         };
         let playing = self.booth.as_ref().and_then(|b| b.playing());
-        let taking = self.rec.recording().then(|| format!("STOP {:.1}s", self.rec.seconds()));
+        let taking = self.rec.recording().then(|| format!("Stop {:.1}s", self.rec.seconds()));
         let snap = match e.snap {
-            Snap::Off => "SNAP OFF",
-            Snap::Zero => "SNAP ZERO",
-            Snap::Beat => "SNAP BEAT",
-            Snap::Marks => "SNAP MARK",
+            Snap::Off => "Snap off",
+            Snap::Zero => "Snap zero",
+            Snap::Beat => "Snap beat",
+            Snap::Marks => "Snap mark",
         };
         let items = [
-            (if playing.is_some() { "STOP" } else { "PLAY" }, playing.is_some(), Cr::Edit(Ed::Play)),
-            ("LOOP", e.looped, Cr::Edit(Ed::Loop)),
-            (taking.as_deref().unwrap_or("REC"), taking.is_some(), Cr::Edit(Ed::Rec)),
-            ("SPECTRUM", e.spectral, Cr::Edit(Ed::Spectrum)),
+            (if playing.is_some() { "Stop" } else { "Play" }, playing.is_some(), Cr::Edit(Ed::Play)),
+            ("Loop", e.looped, Cr::Edit(Ed::Loop)),
+            (taking.as_deref().unwrap_or("Rec"), taking.is_some(), Cr::Edit(Ed::Rec)),
+            (if e.both { "Both" } else { "Spectrum" }, e.spectral, Cr::Edit(Ed::Spectrum)),
             (snap, e.snap != Snap::Off, Cr::Edit(Ed::Snap)),
-            (if e.sel.is_some() { "ZOOM" } else { "FIT" }, false, Cr::Edit(Ed::Zoom)),
-            ("ALL", false, Cr::Edit(Ed::All)),
-            ("HISTORY", e.list, Cr::Edit(Ed::History)),
-            ("DONE", false, Cr::Edit(Ed::Done)),
+            (if e.sel.is_some() { "Zoom" } else { "Fit" }, false, Cr::Edit(Ed::Zoom)),
+            ("All", false, Cr::Edit(Ed::All)),
+            ("History", e.list, Cr::Edit(Ed::History)),
+            ("Done", false, Cr::Edit(Ed::Done)),
         ];
         let (_, top) = self.tool_row(p, s, r, &items);
         let r = Rect::new(r.x, r.y + top, r.w, r.h - top);
@@ -1285,463 +1397,6 @@ impl Create {
             e.steps(p, s, Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, tabs.y - r.y - kit::S1));
         }
         self.editor.open = Some(e);
-    }
-}
-
-const EFFECT: usize = 4;
-/// A knob's cell.
-const KNOB: f32 = 60.0;
-/// The overview, the ruler and the line of readouts round the waveform.
-const OVER: f32 = 22.0;
-const RULER: f32 = 18.0;
-const TOLD: f32 = 16.0;
-/// The least height the waveform keeps.
-const LEAST: f32 = 84.0;
-
-impl Session {
-    /// The open tab's buttons.
-    fn tools(&self, clip: bool) -> Vec<Item<'static>> {
-        use row::{button, plain, stepper};
-        let ed = Cr::Edit;
-        let act = |l: &'static str, a: Act| plain(l, ed(Ed::Do(a)));
-        let step = |l: String, p: Par| stepper(l, ed(Ed::Step(p, -1)), ed(Ed::Step(p, 1)));
-        let v = |p| self.val(p);
-        let lit = |on: bool| if on { Look::On(kit::SUGAR) } else { Look::Plain };
-        match self.tab {
-            0 => {
-                let mut all: Vec<Item<'static>> =
-                    [("CUT", Ed::Cut), ("COPY", Ed::Copy)].map(|(l, t)| plain(l, ed(t))).into();
-                if clip {
-                    all.extend([plain("PASTE", ed(Ed::Paste)), plain("MIX IN", ed(Ed::PasteMix))]);
-                }
-                all.extend([plain("DELETE", ed(Ed::Delete)), plain("CROP", ed(Ed::Crop))]);
-                all.extend([act("SILENCE", Act::Silence), act("REVERSE", Act::Reverse)]);
-                all.extend([act("FADE IN", Act::FadeIn), act("FADE OUT", Act::FadeOut), plain("MARK", ed(Ed::Mark))]);
-                all
-            }
-            1 => vec![
-                step(format!("{:+.0} dB", v(Par::Gain)), Par::Gain),
-                act("GAIN", Act::Gain),
-                step(format!("{:.0} dB PEAK", v(Par::Peak)), Par::Peak),
-                act("NORMALIZE", Act::Normalize),
-                step(format!("{:.0} LUFS", v(Par::Loudness)), Par::Loudness),
-                act("LOUDNESS", Act::Loudness),
-                act("FADE IN", Act::FadeIn),
-                act("FADE OUT", Act::FadeOut),
-                plain(format!("CURVE {}", CURVES[usize::from(self.curve)]), ed(Ed::Curve)),
-                step(format!("{:.0}% WIDE", v(Par::Width)), Par::Width),
-                act("WIDTH", Act::Width),
-                act("MONO", Act::Mono),
-                act("SWAP L/R", Act::Swap),
-                act("INVERT", Act::Invert),
-                act("CENTRE", Act::Centre),
-            ],
-            2 => vec![
-                step(format!("LENGTH {:.0}%", v(Par::Length)), Par::Length),
-                step(format!("PITCH {:+.0}", v(Par::Pitch)), Par::Pitch),
-                plain("HEAR", ed(Ed::Try(Act::Stretch))),
-                act("STRETCH", Act::Stretch),
-                step(format!("TAPE {:.0}%", v(Par::Speed)), Par::Speed),
-                act("SPEED", Act::Speed),
-                act("FIT TEMPO", Act::FitTempo),
-                act("FIT KEY", Act::FitKey),
-            ],
-            3 => {
-                let mut all = vec![
-                    button(
-                        if self.noise.is_some() { "NOISE LEARNT" } else { "LEARN NOISE" },
-                        lit(self.noise.is_some()),
-                        ed(Ed::Learn),
-                    ),
-                    step(format!("-{:.0} dB NOISE", v(Par::Denoise)), Par::Denoise),
-                    plain("HEAR", ed(Ed::Try(Act::Denoise))),
-                    act("DENOISE", Act::Denoise),
-                    step(format!("CLICKS {:.0}%", v(Par::Clicks)), Par::Clicks),
-                    act("DECLICK", Act::Declick),
-                    act("UNCLIP", Act::Declip),
-                    act("HUM", Act::Dehum),
-                    step(format!("UNDER {:.0} dB", v(Par::Gate)), Par::Gate),
-                    act("GATE", Act::Gate),
-                    act("TRIM ENDS", Act::TrimEnds),
-                ];
-                if self.spectral {
-                    all.extend([
-                        act("ERASE BOX", Act::Erase),
-                        act("ONLY BOX", Act::Isolate),
-                        step(format!("BOX {:+.0} dB", v(Par::BoxGain)), Par::BoxGain),
-                        act("SET BOX", Act::BoxGain),
-                    ]);
-                }
-                all
-            }
-            EFFECT => {
-                let name = insert_name(self.fx.kind).to_uppercase();
-                let mut all = vec![stepper(name, ed(Ed::Effect(-1)), ed(Ed::Effect(1)))];
-                all.extend([plain("HEAR", ed(Ed::Try(Act::Effect))), act("PUT ON", Act::Effect)]);
-                all.extend([act("VOICE ONLY", Act::Voice), act("NO VOICE", Act::NoVoice)]);
-                all
-            }
-            5 => vec![
-                plain("MARK", ed(Ed::Mark)),
-                plain("BEATS", ed(Ed::Beats)),
-                step(format!("SENSE {:.0}%", v(Par::Sense)), Par::Sense),
-                plain("HITS", ed(Ed::Hits)),
-                plain("CLEAR", ed(Ed::Unmark)),
-                button("SLICES TO KEYS", Look::On(kit::SUGAR), ed(Ed::Keys)),
-                plain("TO CHANNELS", ed(Ed::Channels)),
-            ],
-            _ => vec![
-                button("KEEP", Look::On(kit::SUGAR), ed(Ed::Keep)),
-                plain("NEW CHANNEL", ed(Ed::NewChannel)),
-                plain("TO SONG", ed(Ed::ToSong)),
-                plain("SAVE FILE", ed(Ed::ToFile)),
-            ],
-        }
-    }
-
-    /// The effect's knobs, as many as fit; the rest a page on.
-    fn knobs(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let descs = render::insert_descs(self.fx.kind);
-        let n = descs.len().min(KNOBS);
-        let fit = ((r.w / KNOB) as usize).max(2);
-        let per = if n > fit { fit - 1 } else { fit };
-        let pages = n.div_ceil(per).max(1);
-        self.page %= pages;
-        let first = self.page * per;
-        for (k, d) in descs.iter().enumerate().take(n).skip(first).take(per) {
-            let b = Rect::new(r.x + (k - first) as f32 * KNOB, r.y, KNOB, KNOB);
-            look::knob(p, b.x + KNOB * 0.5, b.y + 24.0, 18.0, self.fx.knobs[k], look::hue(k), d.name);
-            hit(s, b, Target::Create(Cr::Edit(Ed::Knob(k as u8))));
-        }
-        if pages > 1 {
-            let b = Rect::new(r.x + per as f32 * KNOB, r.y + 6.0, KNOB, TOUCH);
-            let label = format!("{}/{pages}", self.page + 1);
-            kit::button(p, s, b, &label, Look::Plain, Target::Create(Cr::Edit(Ed::KnobPage)));
-        }
-    }
-
-    fn press(&mut self, (x, y): (f32, f32)) {
-        self.was = self.sel.clone();
-        let near = |f: usize| (self.x_of(f) - x).abs();
-        if let Some(r) = self.sel.clone() {
-            let (a, b) = (near(r.start), near(r.end));
-            if a.min(b) < NEAR && !self.spectral {
-                self.grab = Some(Grab::Edge(b <= a));
-                return;
-            }
-        }
-        self.grab = Some(Grab::Pick(self.snapped(self.frame_at(x)), y));
-    }
-
-    fn drag(&mut self, tap: (f32, f32), (x, y): (f32, f32)) {
-        // Held past an end, the view runs on that way.
-        let past = (x - self.wave.x - self.wave.w).max(0.0) + (x - self.wave.x).min(0.0);
-        if past != 0.0 {
-            self.view(self.from + f64::from(past) * self.per * 0.25, self.per);
-        }
-        let to = self.snapped(self.frame_at(x));
-        match self.grab {
-            Some(Grab::Pick(from, y0)) if (x - tap.0).abs() >= PICKS => {
-                self.sel = Some(from.min(to)..from.max(to)).filter(|r| r.len() > 1);
-                if let Some(r) = &self.sel {
-                    self.cursor = r.start;
-                }
-                if self.spectral {
-                    let hz =
-                        |y: f32| spectrum::pitch_at(1.0 - ((y - self.wave.y) / self.wave.h.max(1.0)).clamp(0.0, 1.0));
-                    let (a, b) = (hz(y0.max(y)), hz(y0.min(y)));
-                    self.band = ((y - y0).abs() >= PICKS).then_some((a, b));
-                }
-            }
-            Some(Grab::Edge(end)) => {
-                if let Some(r) = self.sel.clone() {
-                    let (still, moved) = if end { (r.start, to) } else { (r.end, to) };
-                    // Pulled past the other end, it becomes that end.
-                    if (moved > still) != end && moved != still {
-                        self.grab = Some(Grab::Edge(!end));
-                    }
-                    self.sel = Some(still.min(moved)..still.max(moved)).filter(|r| r.len() > 1).or(Some(r));
-                    self.cursor = self.sel.as_ref().map_or(self.cursor, |r| r.start);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// The overview, the ruler, the waveform or spectrum with what is picked on it, and the readouts, in `r`.
-    fn sound(&mut self, p: &mut Painter, s: &mut State, r: Rect, playing: Option<usize>) {
-        let wave = Rect::new(r.x, r.y + OVER + RULER, r.w, (r.h - OVER - RULER - TOLD).max(40.0));
-        let (new, all) = (self.wave.w != wave.w, self.per >= self.fit() * 0.999);
-        (self.wave, self.over) = (wave, Rect::new(r.x, r.y, r.w, OVER));
-        if new {
-            // Seen for the first time, or at another width: all of it stays in view if it was.
-            self.view(self.from, if all { 0.0 } else { self.per });
-        }
-        self.look();
-        self.overview(p, s, playing);
-        self.ruler(p, Rect::new(r.x, r.y + OVER, r.w, RULER));
-        p.rect(wave.x, wave.y, wave.w, wave.h, kit::R2, kit::INK0);
-        hit(s, wave, Target::Create(Cr::Edit(Ed::Wave)));
-        if self.doc().is_empty() {
-            return kit::centred(p, wave, kit::BODY, "Empty: record with REC, or paste");
-        }
-        let inside = |x: f32| x.clamp(wave.x, wave.x + wave.w);
-        if let Some(q) = &self.sel {
-            let (a, b) = (inside(self.x_of(q.start)), inside(self.x_of(q.end)));
-            p.rect(a, wave.y, (b - a).max(1.0), wave.h, 0.0, fade(kit::SUGAR, 0x14));
-        }
-        if self.spectral && self.picture(p) {
-            p.layer();
-        } else {
-            self.waveform(p, wave);
-        }
-        let line = |p: &mut Painter, frame: usize, w: f32, tint: u32| {
-            let x = self.x_of(frame);
-            if x >= wave.x - 1.0 && x <= wave.x + wave.w + 1.0 {
-                p.rect(x - w * 0.5, wave.y, w, wave.h, 0.0, tint);
-            }
-        };
-        for m in &self.doc().marks {
-            line(p, *m, 1.0, fade(kit::AUDIO, 0xc0));
-            let x = self.x_of(*m);
-            if x >= wave.x && x + 8.0 <= wave.x + wave.w {
-                p.tri([(x, wave.y), (x + 8.0, wave.y), (x, wave.y + 8.0)], 0.5, kit::AUDIO);
-            }
-        }
-        match (&self.sel, self.band.filter(|_| self.spectral)) {
-            (Some(q), Some((lo, hi))) => {
-                let (a, b) = (inside(self.x_of(q.start)), inside(self.x_of(q.end)));
-                let y = |hz: f32| wave.y + (1.0 - spectrum::height_of(hz).clamp(0.0, 1.0)) * wave.h;
-                p.outlined(
-                    a,
-                    y(hi),
-                    (b - a).max(2.0),
-                    (y(lo) - y(hi)).max(2.0),
-                    1.0,
-                    fade(kit::TEXT, 0x20),
-                    1.5,
-                    kit::TEXT,
-                );
-            }
-            (Some(q), None) => {
-                for f in [q.start, q.end] {
-                    line(p, f, 2.0, kit::SUGAR);
-                }
-            }
-            (None, _) => line(p, self.cursor, 1.5, kit::TEXT),
-        }
-        if let Some(at) = playing {
-            line(p, at, 2.0, kit::PLAY);
-        }
-        self.told(p, Rect::new(r.x, wave.y + wave.h, r.w, TOLD));
-    }
-
-    /// Draws the spectrum's last picture where its sound is now; false while there is none.
-    fn picture(&mut self, p: &mut Painter) -> bool {
-        let wave = self.wave;
-        let Some(pic) = &mut self.pic else { return false };
-        let (w, h) = pic.size;
-        if let Some(px) = pic.px.take() {
-            p.pictures.set(pic.key, w, h, &px);
-        }
-        // Moved or zoomed since, it is drawn where it belongs until the new one is there.
-        let per = pic.of.2 * f64::from(wave.w) / w as f64;
-        let col = |x: f64| (self.from + x * self.per - pic.of.1) / per;
-        let (a, b) = (col(0.0).clamp(0.0, w as f64).floor(), col(f64::from(wave.w)).clamp(0.0, w as f64).ceil());
-        let x = |col: f64| wave.x + ((pic.of.1 + col * per - self.from) / self.per) as f32;
-        let (x0, x1) = (x(a).max(wave.x), x(b).min(wave.x + wave.w));
-        if b <= a || x1 <= x0 {
-            return false;
-        }
-        let cut = [a as u16, 0, (b - a) as u16, h as u16];
-        let drawn = p.picture_cut(pic.key, cut, (x0, wave.y, x1 - x0, wave.h), 0.0, u32::MAX);
-        if !drawn {
-            // Another picture took its place: made again.
-            self.pic = None;
-        }
-        drawn
-    }
-
-    /// Columns of the sound, both sides when it is high enough; joined dots once single samples show.
-    fn waveform(&mut self, p: &mut Painter, r: Rect) {
-        let wide = (r.w / 1600.0).max(1.0);
-        let n = (r.w / wide) as usize;
-        let of = (self.hist.id(), self.from, self.per, n);
-        if self.cols.0 != Some(of) {
-            let mut cols = std::mem::take(&mut self.cols.1);
-            self.doc().columns(self.from, self.per * f64::from(wide), n, &mut cols);
-            self.cols = (Some(of), cols);
-        }
-        let two = r.h >= 150.0;
-        let lanes: &[usize] = if two { &[0, 2] } else { &[0] };
-        let h = r.h / lanes.len() as f32;
-        for (k, &side) in lanes.iter().enumerate() {
-            let mid = r.y + h * (k as f32 + 0.5);
-            let tall = h * 0.48;
-            p.rect(r.x, mid - 0.5, r.w, 1.0, 0.0, kit::LINE_SOFT);
-            let ends = |c: &Peak| {
-                let (lo, hi) = if two { (c[side], c[side + 1]) } else { (c[0].min(c[2]), c[1].max(c[3])) };
-                (mid - hi.clamp(-1.0, 1.0) * tall, mid - lo.clamp(-1.0, 1.0) * tall)
-            };
-            let picked = |x: f32| self.sel.as_ref().is_none_or(|q| x >= self.x_of(q.start) && x <= self.x_of(q.end));
-            if self.per < 0.5 {
-                let mut last = None;
-                let to = self.frame_at(r.x + r.w) + 1;
-                let first = self.from as usize;
-                let near = self.doc().read(first..to + 1);
-                let own = if side == 0 { &near.left } else { &near.right };
-                for (i, v) in own.iter().enumerate() {
-                    let at = (self.x_of(first + i), mid - v.clamp(-1.0, 1.0) * tall);
-                    if at.0 < r.x || at.0 > r.x + r.w {
-                        continue;
-                    }
-                    if let Some(l) = last.replace(at) {
-                        p.line(l, at, 1.5, kit::SUGAR);
-                    }
-                    if self.per < 0.2 {
-                        p.disc(at.0, at.1, 2.5, kit::TEXT, kit::SUGAR);
-                    }
-                }
-                continue;
-            }
-            for (i, c) in self.cols.1.iter().enumerate() {
-                let x = r.x + i as f32 * wide;
-                let (a, b) = ends(c);
-                let over = c[0].min(c[2]) < -1.0 || c[1].max(c[3]) > 1.0;
-                let tint = match (over, picked(x)) {
-                    (true, _) => kit::REC,
-                    (_, true) => kit::SUGAR,
-                    _ => fade(kit::SUGAR, 0x90),
-                };
-                p.rect(x, a, wide, (b - a).max(1.0), 0.0, tint);
-            }
-        }
-    }
-
-    /// All of the sound, small, with what is in view framed.
-    fn overview(&mut self, p: &mut Painter, s: &mut State, playing: Option<usize>) {
-        let r = self.over;
-        let n = (r.w / 2.0) as usize;
-        let len = self.doc().len().max(1);
-        if self.whole.0 != Some((self.hist.id(), n)) {
-            let mut cols = std::mem::take(&mut self.whole.1);
-            self.doc().columns(0.0, len as f64 / n.max(1) as f64, n, &mut cols);
-            self.whole = (Some((self.hist.id(), n)), cols);
-        }
-        p.rect(r.x, r.y + 1.0, r.w, r.h - 3.0, kit::R1, kit::INK2);
-        let mid = r.y + r.h * 0.5 - 0.5;
-        for (i, c) in self.whole.1.iter().enumerate() {
-            let v = c[1].max(c[3]).max(-c[0].min(c[2])).min(1.0) * (r.h - 6.0) * 0.5;
-            p.rect(r.x + i as f32 * 2.0, mid - v, 1.5, (v * 2.0).max(1.0), 0.0, kit::TEXT3);
-        }
-        let at = |f: f64| r.x + (f / len as f64) as f32 * r.w;
-        let seen = (at(self.from), at((self.from + self.per * f64::from(self.wave.w)).min(len as f64)));
-        p.outlined(seen.0, r.y, (seen.1 - seen.0).max(4.0), r.h - 1.0, kit::R1, fade(kit::TEXT, 0x08), 1.0, kit::TEXT2);
-        if let Some(q) = &self.sel {
-            let (a, b) = (at(q.start as f64), at(q.end as f64));
-            p.rect(a, r.y + r.h - 4.0, (b - a).max(1.0), 3.0, 1.0, kit::SUGAR);
-        }
-        if let Some(f) = playing {
-            p.rect(at(f as f64), r.y, 1.5, r.h - 1.0, 0.0, kit::PLAY);
-        }
-        // The strip is thin: touched a little above and below it too.
-        hit(s, Rect::new(r.x, r.y - 6.0, r.w, r.h + RULER + 6.0), Target::Create(Cr::Edit(Ed::Overview)));
-    }
-
-    fn ruler(&self, p: &mut Painter, r: Rect) {
-        let rate = f64::from(self.doc().rate.max(1.0));
-        let per = self.per / rate;
-        // The shortest round step at least a label apart.
-        let step =
-            [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 60.0, 120.0, 300.0];
-        let step = step.into_iter().find(|s| s / per >= 72.0).unwrap_or(600.0);
-        let from = self.from / rate;
-        let mut k = (from / step).ceil();
-        loop {
-            let x = r.x + ((k * step - from) / per) as f32;
-            if x > r.x + r.w - 40.0 {
-                break;
-            }
-            p.rect(x, r.y + r.h - 6.0, 1.0, 6.0, 0.0, kit::TEXT3);
-            let t = k * step;
-            let label = if step >= 1.0 {
-                format!("{}:{:02}", (t / 60.0) as u32, (t % 60.0) as u32)
-            } else {
-                clock(t).trim_end_matches('0').trim_end_matches('.').to_owned()
-            };
-            p.text(x + 3.0, r.y + 12.0, kit::SMALL, &label);
-            k += 1.0;
-        }
-        // The beats heard, while there is room between them.
-        let Some(g) = self.heard.and_then(|h| h.grid).filter(|_| self.snap == Snap::Beat) else { return };
-        let beat = g.beat_frames(self.doc().rate as u32);
-        if beat / self.per < 6.0 {
-            return;
-        }
-        let mut b = g.first_beat + ((self.from - g.first_beat) / beat).ceil() * beat;
-        while (b - self.from) / self.per <= f64::from(r.w) {
-            p.rect(r.x + ((b - self.from) / self.per) as f32, r.y + r.h - 3.0, 1.5, 3.0, 0.0, kit::SUGAR);
-            b += beat;
-        }
-    }
-
-    /// The line of readouts: what is picked and how long, how loud, the tempo and key, the work under way.
-    fn told(&mut self, p: &mut Painter, r: Rect) {
-        let q = self.span();
-        if self.peak.0.as_ref() != Some(&(self.hist.id(), q.clone())) {
-            let mut one = Vec::new();
-            self.doc().columns(q.start as f64, q.len().max(1) as f64, 1, &mut one);
-            let c = one.first().copied().unwrap_or_default();
-            self.peak = (Some((self.hist.id(), q.clone())), c[1].max(c[3]).max(-c[0].min(c[2])));
-        }
-        let d = self.doc();
-        let mut line = match &self.sel {
-            Some(q) => format!("{} to {} ({} s)", clock(d.secs(q.start)), clock(d.secs(q.end)), clock(d.secs(q.len()))),
-            None => format!("{} of {}", clock(d.secs(self.cursor)), clock(d.secs(d.len()))),
-        };
-        let mut and = |t: Cow<'_, str>| {
-            line.push_str("   ");
-            line.push_str(&t);
-        };
-        and(format!("peak {:.1} dB", ops::level(self.peak.1)).into());
-        if let Some((lo, hi)) = self.band {
-            and(format!("{lo:.0} to {hi:.0} Hz").into());
-        }
-        if let Some(h) = self.heard {
-            if let Some(g) = h.grid {
-                and(format!("{:.1} BPM", g.bpm).into());
-            }
-            if let Some((tonic, minor)) = h.key {
-                and(sugar_analysis::Key { tonic, minor }.name().into());
-            }
-        }
-        and(format!("{:.1} kHz", d.rate / 1000.0).into());
-        if let Some(j) = &self.job {
-            and(format!("{} {:.0} s...", j.label, crate::clock::elapsed(j.since).as_secs_f32()).into());
-        } else if self.dirty() {
-            and("not kept".into());
-        }
-        p.text_in(r.x + 2.0, r.y + 12.0, r.w - 4.0, kit::SMALL, &line);
-    }
-
-    /// The steps so far, newest at the bottom, to jump to any.
-    fn steps(&self, p: &mut Painter, s: &mut State, r: Rect) {
-        let labels: Vec<&str> = self.hist.labels().collect();
-        let n = labels.len().min((r.h / TOUCH) as usize).max(1);
-        let first = (self.hist.at() + 1 + n / 2).clamp(n, labels.len()) - n;
-        let w = r.w.min(280.0);
-        let b = Rect::new(r.x + r.w - w, r.y, w, n as f32 * TOUCH);
-        p.layer();
-        p.outlined(b.x, b.y, b.w, b.h, kit::R3, kit::INK2, 1.0, kit::LINE);
-        for (row, (i, l)) in labels.iter().enumerate().skip(first).take(n).enumerate() {
-            let q = Rect::new(b.x, b.y + row as f32 * TOUCH, b.w, TOUCH);
-            if i == self.hist.at() {
-                p.rect(q.x + 2.0, q.y + 2.0, q.w - 4.0, q.h - 4.0, kit::R2, kit::INK4);
-            }
-            let ink = if i > self.hist.at() { kit::TEXT3 } else { kit::TEXT };
-            p.text_in(q.x + kit::S3, q.y + 29.0, q.w - 2.0 * kit::S3, Style { colour: ink, ..kit::BODY }, l);
-            hit(s, q, Target::Create(Cr::Edit(Ed::Go(i as u16))));
-        }
     }
 }
 
@@ -1824,7 +1479,7 @@ mod tests {
         assert!(ed(&mut s).doc().read(0..RATE).left.windows(2).all(|w| w[1] >= w[0]), "as it was");
         s.create_press(Cr::Undo, (0.0, 0.0));
         s.create_press(Cr::Undo, (0.0, 0.0));
-        assert_eq!((ed(&mut s).hist.at(), ed(&mut s).doc().len()), (0, RATE), "the transport's UNDO steps the editor");
+        assert_eq!((ed(&mut s).hist.at(), ed(&mut s).doc().len()), (0, RATE), "the transport's Undo steps the editor");
         s.create_press(Cr::Redo, (0.0, 0.0));
         press(&mut s, Ed::Keep);
         settle(&mut s);
@@ -1862,6 +1517,65 @@ mod tests {
         press(&mut s, Ed::Done);
         assert!(!s.create.editing());
         done(dir);
+    }
+
+    #[test]
+    fn a_volume_drawn_over_the_sound_is_put_on_it_and_a_tap_takes_a_point_away() {
+        let (mut s, dir) = opened("draw", vec![0.2; RATE]);
+        press(&mut s, Ed::Draw(false));
+        let r = ed(&mut s).wave;
+        let tap = |s: &mut State, u: f32, h: f32| {
+            let at = (r.x + u * r.w, r.y + (1.0 - h) * r.h);
+            s.create_press(Cr::Edit(Ed::Wave), at);
+            s.create_release(Cr::Edit(Ed::Wave), at);
+        };
+        tap(&mut s, 0.5, 0.5);
+        tap(&mut s, 1.0, 0.0);
+        tap(&mut s, 0.7, 0.9);
+        tap(&mut s, 0.7, 0.9);
+        assert_eq!(ed(&mut s).drawn.volume.len(), 2, "the third went again");
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        press(&mut s, Ed::Do(Act::Drawn));
+        settle(&mut s);
+        let x = ed(&mut s).doc().read(0..RATE).left;
+        assert!((x[1_000] - 0.2).abs() < 1e-3 && (x[6_000] - 0.05).abs() < 2e-3 && x[RATE - 1] < 1e-3);
+        assert!(ed(&mut s).drawn.is_empty() && ed(&mut s).drawing_level.is_none());
+        done(dir);
+    }
+
+    #[test]
+    fn work_on_each_slice_keeps_the_slices_and_the_last_work_is_done_again() {
+        let mut x = vec![0.1; RATE];
+        x[RATE / 2..].fill(0.4);
+        let (mut s, dir) = opened("each", x);
+        ed(&mut s).cursor = RATE / 2;
+        press(&mut s, Ed::Mark);
+        press(&mut s, Ed::Each);
+        ed(&mut s).vals[Par::Speed as usize] = 200.0;
+        press(&mut s, Ed::Do(Act::Normalize));
+        settle(&mut s);
+        let x = ed(&mut s).doc().read(0..RATE).left;
+        assert!((x[100] - x[RATE - 100]).abs() < 1e-3, "both as loud");
+        press(&mut s, Ed::Do(Act::Speed));
+        settle(&mut s);
+        assert_eq!((ed(&mut s).doc().len(), ed(&mut s).doc().marks.clone()), (RATE / 2, vec![RATE / 4]));
+        press(&mut s, Ed::Again);
+        settle(&mut s);
+        assert_eq!(ed(&mut s).doc().len(), RATE / 4);
+        done(dir);
+    }
+
+    #[test]
+    fn an_effects_ready_made_settings_step_round_to_its_own_start() {
+        let mut e = Session::new(Home::Nowhere, "x".into(), Doc::default());
+        let plain = e.fx;
+        let n = crate::create::effect_kind(plain.kind).unwrap().presets().len();
+        e.pick_preset(1);
+        assert!(n > 0 && e.fx.knobs != plain.knobs);
+        e.pick_preset(-1);
+        assert_eq!(e.fx, plain);
+        e.pick_preset(-1);
+        assert_eq!(e.preset, n);
     }
 
     #[test]

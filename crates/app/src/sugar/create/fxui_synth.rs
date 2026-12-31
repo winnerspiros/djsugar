@@ -45,7 +45,11 @@ pub(super) struct Heard {
 
 /// Plays one note of `spec` in the middle of its range.
 fn play(spec: &InstrumentSpec) -> Note {
-    let key = if spec.kind == Kind::Drums { DRUM_KEYS[0] } else { 48 };
+    let key = match spec.kind {
+        Kind::Drums => DRUM_KEYS[0],
+        Kind::Drum => djsugar_studio::instrument::drum::HOME,
+        _ => 48,
+    };
     let mut inst = spec.build(&Bank::default(), RATE);
     let n = ((HELD + RING) * RATE) as usize;
     let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
@@ -70,17 +74,27 @@ impl Create {
     /// The switch between the open channel's presets and its knobs, where it has any.
     pub(super) fn knobs_chip(&self, p: &mut Painter, s: &mut State, r: Rect) {
         if !self.project.channels[self.channel].descs().is_empty() {
-            chip(p, s, r, "KNOBS", self.fx.knobs, Cr::Fx(Fx::Knobs));
+            chip(p, s, r, "Knobs", self.fx.knobs, Cr::Fx(Fx::Knobs));
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.plug_chip(p, s, Rect::new(r.x - r.w - S2, r.y, r.w, r.h));
     }
 
     /// Whether the SOUND section shows the instrument's knobs.
     pub(super) fn knobs_shown(&self) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.plug_shown() {
+            return true;
+        }
         self.fx.knobs && !self.project.channels[self.channel].descs().is_empty()
     }
 
     /// The instrument of the open channel in `r`.
     pub(super) fn synth_panel(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.plug_shown() {
+            return self.plug_sound(p, s, r);
+        }
         let c = self.channel;
         let Some(spec) = self.project.channels[c].spec() else { return };
         let tint = look::hue(c);
@@ -111,7 +125,7 @@ impl Create {
                 }
                 match parts.get(n) {
                     Some(x) => chip(p, s, b, x.0, n == part, Cr::Fx(Fx::Part(n as u8))),
-                    None => chip(p, s, b, "AS IT CAME", false, Cr::Fx(Fx::Plain)),
+                    None => chip(p, s, b, "As it came", false, Cr::Fx(Fx::Plain)),
                 };
             }
             body = Rect::new(body.x + PARTS + S3, body.y, body.w - PARTS - S3, body.h);
@@ -121,7 +135,14 @@ impl Create {
             .filter_map(|n| {
                 let id = ParamId::new(c as u16, Slot::Source, CHANNEL_KNOB.checked_add(u8::try_from(n).ok()?)?);
                 let v = spec.value(n);
-                Some(Item { id, name: descs[n].name, text: spec.text(n, v), places: spec.choices(n), v, d: descs[n] })
+                Some(Item {
+                    id,
+                    name: descs[n].name.into(),
+                    text: spec.text(n, v),
+                    places: spec.choices(n),
+                    v,
+                    d: descs[n],
+                })
             })
             .collect();
         // The picture beside the knobs on a phone held across, over them where it is tall.
@@ -138,7 +159,7 @@ impl Create {
 
     /// One note of `spec` drawn in `r`: its loudness from the key down to its end, and its wave; a tap plays it.
     fn note_heard(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec, tint: u32) {
-        p.outlined(r.x, r.y, r.w, r.h, kit::R3, sugar_ui::rgb(0x0c0d10), 1.0, kit::LINE_SOFT);
+        kit::well(p, r);
         hit(s, r, Target::Create(Cr::Sound(sound::Sp::Hear)));
         if !spec.kind.samples().is_empty() {
             return kit::centred(p, r, SMALL, "Tap to hear it");
@@ -173,7 +194,7 @@ impl Create {
         }
         let off = top.x + top.w * HELD / (HELD + RING);
         p.rect(off, top.y, 1.0, top.h, 0.0, kit::TEXT3);
-        p.text(off + S1, top.y + 9.0, Style { colour: kit::TEXT2, ..TINY }, "KEY UP");
+        p.text(off + S1, top.y + 9.0, Style { colour: kit::TEXT2, ..TINY }, "Key up");
         let mid = low + half * 0.5;
         p.rect(top.x, mid, top.w, 1.0, 0.0, kit::LINE);
         let last = note.wave.len() - 1;
@@ -202,7 +223,8 @@ mod tests {
 
     #[test]
     fn every_knob_of_every_instrument_is_on_a_page_a_finger_can_turn() {
-        for kind in [Kind::Synth, Kind::Drums, Kind::Bass808, Kind::Trio, Kind::Bass, Kind::Deep { table: None }] {
+        let older = [Kind::Synth, Kind::Drums, Kind::Bass808, Kind::Trio, Kind::Bass, Kind::Deep { table: None }];
+        for kind in older.into_iter().chain([Kind::Organ, Kind::Drum, Kind::Epiano]) {
             let spec = InstrumentSpec::new(kind.clone());
             let parts = spec.groups().len().max(1);
             for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {

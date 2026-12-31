@@ -123,6 +123,10 @@ pub struct Track {
     #[serde(default)]
     pub clips: Vec<Clip>,
     pub strip: Strip,
+    /// For a plugin with several outputs: the strip each one past the first goes to, by id. Outputs beyond the list
+    /// go with the first.
+    #[serde(default)]
+    pub outputs: Vec<u16>,
     /// What a freeze replaced, kept to thaw it.
     #[serde(default)]
     pub frozen: Option<Box<Frozen>>,
@@ -409,6 +413,7 @@ impl Project {
             source,
             clips: Vec::new(),
             strip: Strip::default(),
+            outputs: Vec::new(),
             frozen: None,
         });
         id

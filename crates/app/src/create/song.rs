@@ -100,6 +100,8 @@ pub struct Clip {
     pub at: u32,
     pub len: u32,
     pub kind: Kind,
+    /// Its own name; empty shows what it plays.
+    pub name: String,
     /// Steps into its pattern or sound it starts from, so a cut clip plays on from the cut.
     pub offset: u32,
     /// Ticks, less than a step, on top of `at`, `len` and `offset`: set by [`Clip::set_ticks`].
@@ -117,6 +119,8 @@ pub struct Clip {
     pub curve: u8,
     pub reverse: bool,
     pub fit: bool,
+    /// Audio only: the file's own beats a minute for the fit, 0 as heard in it. The stems of one song share theirs.
+    pub tempo: f32,
     /// Audio only: its level (1 as it is), pan (-1 to 1), semitones up, and how many times as fast it plays, on
     /// top of any fit. Pitch and speed leave each other alone.
     pub gain: f32,
@@ -139,6 +143,7 @@ impl Clip {
             at,
             len,
             kind,
+            name: String::new(),
             offset: 0,
             fine: (0, 0, 0),
             colour: 0,
@@ -149,6 +154,7 @@ impl Clip {
             curve: 0,
             reverse: false,
             fit: false,
+            tempo: 0.0,
             gain: 1.0,
             clip_pan: 0.0,
             pitch: 0.0,
@@ -178,17 +184,6 @@ impl Clip {
         let (a, l, o) = (split(at), split(len.max(1)), split(offset));
         (self.at, self.len, self.offset) = (a.0, l.0, o.0);
         self.fine = (a.1, l.1, o.1);
-    }
-
-    /// The take after the one playing, round to the first; true when there was another.
-    pub fn next_take(&mut self) -> bool {
-        let Kind::Audio(path) = &mut self.kind else { return false };
-        let Some(i) = self.takes.iter().position(|t| t == path) else { return false };
-        if self.takes.len() < 2 {
-            return false;
-        }
-        *path = self.takes[(i + 1) % self.takes.len()].clone();
-        true
     }
 
     /// Which take plays, from 1, and how many there are.
@@ -240,8 +235,11 @@ pub fn curve(kind: u8, t: f32) -> f32 {
     fade_ease(kind).at(t)
 }
 
+/// The least and most a track's height goes to, in percent of the view's row.
+pub const SIZES: (u8, u8) = (50, 250);
+
 /// A track of the playlist. Tracks past the last one kept are plain.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     /// Empty shows its number.
     pub name: String,
@@ -251,6 +249,31 @@ pub struct Track {
     pub solo: bool,
     /// The strip its audio clips play into.
     pub strip: usize,
+    /// Its height in percent of the view's row, 50 to 250; it keeps it through the view's zoom when `fixed`.
+    pub size: u8,
+    pub fixed: bool,
+    /// Its clips stay on it, moved along it only.
+    pub content: bool,
+    /// Grouped under the track above, and whether what is grouped under this one is folded away.
+    pub under: bool,
+    pub folded: bool,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Track {
+            name: String::new(),
+            colour: 0,
+            mute: false,
+            solo: false,
+            strip: 0,
+            size: 100,
+            fixed: false,
+            content: false,
+            under: false,
+            folded: false,
+        }
+    }
 }
 
 impl Project {
@@ -365,7 +388,7 @@ impl Project {
             let (key, round) = (channel.step_key(), (pat.loop_of(ch) * STEP).max(1));
             // Where in the clip tick `t` of the pattern's pass `rep` falls, when it does.
             let place = |rep: u32, t: u32| (rep * round + t).checked_sub(offset).filter(|&x| x < len);
-            let steps: Vec<Note> = pat.step_notes(ch, key).collect();
+            let steps: Vec<Note> = pat.step_notes(ch, key, channel.pitched()).collect();
             let hits = pat.steps[ch].iter().enumerate().filter(|(_, v)| **v > 0);
             for rep in offset / round..=(offset + len) / round {
                 for ((k, &vel), as_note) in hits.clone().zip(&steps) {

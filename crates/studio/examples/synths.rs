@@ -38,6 +38,19 @@ fn main() {
         ("Bass", Kind::Bass, vec![(2, 0.5), (4, 0.5)]),
         ("Struck, steel strings", Kind::Struck, vec![(0, 1.0), (6, 5.0)]),
         ("Struck, vibraphone", Kind::Struck, vec![(0, 6.0)]),
+        ("Organ, three drawbars", Kind::Organ, Vec::new()),
+        ("Electric piano, tines", Kind::Epiano, vec![(5, 1.0)]),
+        ("Electric piano, reeds, tremolo, chorus", Kind::Epiano, vec![(0, 1.0), (5, 1.0), (9, 0.5), (12, 0.5)]),
+        (
+            "Drum, a snare with metal, four ringing",
+            Kind::Drum,
+            vec![(10, 0.8), (15, 0.5), (21, 1.0), (5, 1.0), (11, 1.0)],
+        ),
+        (
+            "Organ, all out, chorus, fast speaker",
+            Kind::Organ,
+            (3..9).map(|b| (b, 8.0)).chain([(16, 6.0), (18, 3.0)]).collect(),
+        ),
     ];
     let only = std::env::args().nth(1).unwrap_or_default();
     for (name, kind, knobs) in cases.into_iter().filter(|c| c.0.contains(&only)) {
