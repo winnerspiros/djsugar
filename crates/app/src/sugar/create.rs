@@ -16,8 +16,10 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod edit;
 mod kit;
 mod mixer;
+mod record;
 mod sound;
 use crate::create::arrange;
 use crate::create::ideas;
@@ -226,11 +228,14 @@ pub enum Cr {
     Take,
     /// Each track's stem (true) or each pattern written out as Opus.
     ExportParts(bool),
+    /// The audio editor, and the recorder.
+    Edit(edit::Ed),
+    Rec(record::Rc),
 }
 
 /// Whether two fingers on `t` zoom and move the song view.
 fn pans(t: Cr) -> bool {
-    matches!(t, Cr::Lane | Cr::Ruler | Cr::TempoLane)
+    matches!(t, Cr::Lane | Cr::Ruler | Cr::TempoLane | Cr::Edit(edit::Ed::Wave))
 }
 
 /// Two fingers on the song: the gap between them, the zoom, the step under their middle and the rows scrolled
@@ -369,6 +374,8 @@ pub struct Create {
     job: Option<Job>,
     /// The studio playing in the main mix, made at the first play.
     live: Option<Live>,
+    /// The screen's end of what plays beside the studio: the editor's sound and the input heard back.
+    booth: Option<record::booth::Desk>,
     recording: bool,
     /// MIDI learn's bindings, kept in the store; and whether a touch arms a knob.
     learn: Option<Learn>,
@@ -409,6 +416,8 @@ pub struct Create {
     /// The piano roll's lower lane as last drawn.
     vel_lane: Rect,
     panel: sound::Panel,
+    editor: edit::Editor,
+    rec: record::Recorder,
     /// The next progression, melody seed, feel and beat the idea buttons give; keys heard lately.
     idea: [usize; 4],
     capture: ideas::Capture,
@@ -482,6 +491,7 @@ impl Default for Create {
             path: None,
             job: None,
             live: None,
+            booth: None,
             recording: false,
             learn: None,
             learning: false,
@@ -514,6 +524,8 @@ impl Default for Create {
             ruler: Rect::new(0.0, 0.0, 0.0, 0.0),
             vel_lane: Rect::new(0.0, 0.0, 0.0, 0.0),
             panel: sound::Panel::default(),
+            editor: edit::Editor::default(),
+            rec: record::Recorder::default(),
             idea: [0; 4],
             capture: ideas::Capture::default(),
             desk: Box::default(),
@@ -549,7 +561,13 @@ fn sounds() -> &'static [(String, Sound)] {
 impl Create {
     /// Whether it changes while nothing is touched: a render under way or the playhead running.
     pub fn moving(&self) -> bool {
-        self.job.is_some() || self.panel.busy() || self.desk.busy() || self.live.as_ref().is_some_and(Live::playing)
+        self.job.is_some()
+            || self.panel.busy()
+            || self.desk.busy()
+            || self.rec.busy()
+            || self.editor.busy()
+            || self.booth.as_ref().is_some_and(|b| b.playing().is_some())
+            || self.live.as_ref().is_some_and(Live::playing)
     }
 
     fn edit(&mut self) {
@@ -559,8 +577,10 @@ impl Create {
 
     /// How playing goes now: from the cursor or around the loop region, with the click and count-in set.
     fn plan(&self, starting: bool) -> Plan {
-        let lead = if starting && self.count_in && self.recording { self.project.bar_steps() } else { 0 };
-        Plan { region: self.project.looped, from: self.cursor, click: self.click, lead }
+        let taking = self.rec.span();
+        let counts = self.count_in && (self.recording || taking.is_some());
+        let lead = if starting && counts { self.project.bar_steps() } else { 0 };
+        Plan { region: taking.or(self.project.looped), from: self.cursor, click: self.click, lead }
     }
 
     fn snap_ticks(&self) -> u32 {
@@ -906,6 +926,7 @@ impl Create {
     fn start(&mut self, s: &mut State) -> bool {
         if self.live.is_none() {
             let (live, voice) = Live::start(&self.project, self.what(), s.out_rate as f32);
+            let (desk, voice) = record::booth::open(voice, live.telemetry().clone(), s.out_rate as f32);
             if !s.set_voice(Some(voice)) {
                 say(s, "The sound is not running".into());
                 return false;
@@ -918,7 +939,7 @@ impl Create {
                 })));
                 self.surfaced = Some(rx);
             }
-            self.live = Some(live);
+            (self.live, self.booth) = (Some(live), Some(desk));
         }
         true
     }
@@ -949,6 +970,8 @@ impl Create {
             live.aim(self.channel);
         }
         self.sound_tick(s);
+        self.ed_tick(s);
+        self.rec_tick(s);
         self.desk_tick(s);
         self.autosave();
         let Some(job) = &self.job else { return };
@@ -1080,6 +1103,8 @@ impl Create {
         }
         match t {
             Cr::Sound(t) => self.sound_press(s, t),
+            Cr::Edit(t) => self.ed_press(s, t),
+            Cr::Rec(t) => self.rec_press(s, t),
             Cr::Play => self.play(s),
             Cr::Record => {
                 self.recording = !self.recording;
@@ -1100,6 +1125,7 @@ impl Create {
                 let at = SIGS.iter().position(|&g| g == self.project.sig).map_or(0, |i| i + 1);
                 self.project.sig = SIGS[at % SIGS.len()];
             }
+            Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
                 self.history.undo(&mut self.project);
                 self.note = None;
@@ -1868,6 +1894,8 @@ impl Create {
         let level = |v: f32, by: f32, lo: f32| (v + by).clamp(lo, 1.0);
         match (t, self.grab) {
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
+            (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
+            (Cr::Edit(t), _) => self.ed_drag(t, x, y),
             (Cr::Volume(c), Some(Grab::Level(v))) => self.project.channels[c].volume = level(v, dx / 80.0, 0.0),
             (Cr::Fader(i), Some(Grab::Level(v))) => {
                 self.project.strips[i].volume = mixer::gain(mixer::taper(v) - dy / 180.0);
@@ -1992,6 +2020,10 @@ impl Create {
             self.grab = None;
             return true;
         }
+        if let Cr::Edit(t) = t {
+            self.ed_release(t, at);
+            return true;
+        }
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         let grab = self.grab.take();
         if let (Cr::Grid, Some(Grab::Lasso { from, .. })) = (t, grab) {
@@ -2033,6 +2065,7 @@ impl Create {
                 let next = st.send.map_or(i + 1, |(to, _)| to + 1);
                 st.send = (i > 0 && next < n).then_some((next, st.send.map_or(0.5, |s| s.1)));
             }
+            (Cr::Sound(t), _) => self.sound_release(s, t),
             (Cr::Item(i), _) if self.browse == 1 => self.pick_entry(s, i),
             (Cr::Recent(i), _) => {
                 if let Some(path) = self.recent.get(i).cloned() {
@@ -2051,6 +2084,9 @@ impl Create {
     }
 
     fn key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        if self.ed_key(s, key, m) {
+            return true;
+        }
         match key {
             Key::Space => self.press(s, Cr::Play),
             Key::Char('z') if m.ctrl && m.shift => self.press(s, Cr::Redo),
@@ -2098,6 +2134,9 @@ impl Create {
     }
 
     fn wheel(&mut self, x: f32, y: f32, dy: f32, ctrl: bool) -> bool {
+        if self.ed_wheel(x, y, dy, ctrl) || self.sound_wheel(x, y, dy) {
+            return true;
+        }
         let Some(n) = self.bars.areas.iter().position(|a| a.hit(x, y)) else { return false };
         match (n, ctrl) {
             (1, true) => self.piano_px = (self.piano_px * if dy > 0.0 { 1.1 } else { 0.9 }).clamp(8.0, 80.0),
@@ -2138,8 +2177,9 @@ impl Create {
             match self.section {
                 RACK => self.rack(p, s, body),
                 PIANO => self.piano_roll(p, s, body),
-                SONG => self.playlist(p, s, body),
+                SONG => self.song(p, s, body),
                 MIXER => self.mixer(p, s, body),
+                SOUND if self.editing() => self.ed_paint(p, s, body),
                 SOUND => self.sound_section(p, s, body),
                 _ => self.browser(p, s, body),
             }
@@ -2853,9 +2893,9 @@ impl Create {
         if let Some(t) = &take {
             items.push((t.as_str(), false, Cr::Take));
         }
-        if self.place == 1 || audio.is_some() {
-            let on = self.panel.recording();
-            items.push((if on { "STOP TAKE" } else { "REC TAKE" }, on, Cr::Sound(sound::Sp::Record)));
+        items.push(("RECORD", self.rec.open, Cr::Rec(record::Rc::Open)));
+        if audio.is_some() {
+            items.push(("EDIT", false, Cr::Edit(edit::Ed::Clip)));
         }
         items.extend([
             ("SPLIT", false, Cr::SplitClip),
@@ -3508,6 +3548,13 @@ impl State {
         // A second finger on the song zooms and moves it with the first, which then edits nothing.
         if let [a, b] = self.fingers_on(|t| matches!(t, Target::Create(c) if pans(c)))[..]
             && pans(t)
+            && self.create.editing()
+        {
+            self.create.ed_pinch(a, b);
+            return;
+        }
+        if let [a, b] = self.fingers_on(|t| matches!(t, Target::Create(c) if pans(c)))[..]
+            && pans(t)
             && self.create.section == SONG
         {
             self.create.pinch_starts();
@@ -3520,15 +3567,22 @@ impl State {
     pub(crate) fn create_drag(&mut self, t: Cr, x: f32, y: f32) {
         if let [a, b] = self.fingers_on(|t| matches!(t, Target::Create(c) if pans(c)))[..]
             && pans(t)
-            && self.create.pinch(a, b)
         {
-            return;
+            if self.create.editing() {
+                return self.create.ed_pinch(a, b);
+            }
+            if self.create.pinch(a, b) {
+                return;
+            }
         }
         self.create.drag(t, x, y);
     }
 
     /// A trackpad's pinch over the song zooms it about the pointer.
     pub(crate) fn create_pinch(&mut self, x: f32, y: f32, by: f32) -> bool {
+        if self.view == View::Create && self.create.ed_zoom(x, y, 1.0 + by) {
+            return true;
+        }
         let over = self.view == View::Create && self.create.section == SONG && self.create.bars.areas[2].hit(x, y);
         if over {
             self.create.zoom_at(x, (1.0 + by).max(0.01));
@@ -4371,6 +4425,24 @@ mod tests {
         }
     }
 
+    /// The screen of `w` by `h` pixels at `scale` as a picture at `path`.
+    pub(super) fn shot(s: &mut State, (w, h, scale): (u32, u32, f32), path: &str) {
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        p.begin(scale);
+        super::super::paint(&mut p, s, w as f32 / scale, h as f32 / scale);
+        let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
+        gpu.render(&mut p, 0);
+        gpu.read(|px| {
+            let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+            for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                for c in row[..px.width as usize * 4].chunks(4) {
+                    out.extend_from_slice(&[c[2], c[1], c[0]]);
+                }
+            }
+            std::fs::write(path, out).unwrap();
+        });
+    }
+
     /// Every section as pictures at the phone's landscape size and a desktop's, written where CREATE_SHOTS names.
     #[test]
     #[ignore = "writes pictures"]
@@ -4394,7 +4466,7 @@ mod tests {
             }
             // One past the sections is the phone's MORE panel open over the song.
             for n in 0..=SECTIONS.len() as u8 {
-                let (lw, lh) = (w as f32 / scale, h as f32 / scale);
+                let lw = w as f32 / scale;
                 if n >= BROWSE && lw >= WIDE {
                     continue;
                 }
@@ -4402,21 +4474,8 @@ mod tests {
                 (s.create.section, s.create.bars.more, s.create.bars.was) = (if more { SONG } else { n }, more, None);
                 s.create.channel = 4;
                 s.create.centre_notes();
-                let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
-                p.begin(scale);
-                super::super::paint(&mut p, &mut s, lw, lh);
-                let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
-                gpu.render(&mut p, 0);
-                gpu.read(|px| {
-                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
-                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
-                        for c in row[..px.width as usize * 4].chunks(4) {
-                            out.extend_from_slice(&[c[2], c[1], c[0]]);
-                        }
-                    }
-                    let name = SECTIONS.get(usize::from(n)).map_or("more".into(), |l| l.to_lowercase());
-                    std::fs::write(format!("{dir}/{tag}-{name}.ppm"), out).unwrap();
-                });
+                let name = SECTIONS.get(usize::from(n)).map_or("more".into(), |l| l.to_lowercase());
+                shot(&mut s, (w, h, scale), &format!("{dir}/{tag}-{name}.ppm"));
             }
         }
     }

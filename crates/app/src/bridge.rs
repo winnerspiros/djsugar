@@ -486,6 +486,11 @@ impl Bridge {
         self.engine.set_voice(voice);
     }
 
+    /// All that the main mix plays, to record; whoever takes it keeps it.
+    pub fn master_feed(&self) -> Option<djsugar_engine::MasterFeed> {
+        self.engine.take_master_feed()
+    }
+
     /// The MIDI clock coming in while the decks are set to follow it.
     pub fn clock_in(&self) -> Option<djsugar_engine::clock_in::Reading> {
         let source = self.reg.get(djsugar_engine::midi_clock::LEADER_GROUP, "sync_leader_source");

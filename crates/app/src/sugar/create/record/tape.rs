@@ -1,0 +1,325 @@
+//! An input kept as it comes by a thread of its own, so a take goes on while the screen is busy or away, and laid
+//! in time: which part of it was played along with which part of the song.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use djsugar_engine::MasterFeed;
+use djsugar_engine::capture::Line;
+
+use super::booth::Beat;
+
+/// What is recorded: an input device, or all that the main mix plays.
+pub enum Input {
+    Line(Line),
+    Mix(MasterFeed),
+}
+
+/// Frames to one entry of a take's peaks.
+pub const PEAK: usize = 512;
+
+#[derive(Debug)]
+struct Kept {
+    /// Whether what comes is kept, or only its level told.
+    on: bool,
+    gain: f32,
+    frames: Vec<[f32; 2]>,
+    /// The input's count at the first frame kept.
+    from: u64,
+    peaks: Vec<f32>,
+    level: f32,
+    /// When the screen last asked for the level.
+    looked: Instant,
+}
+
+impl Kept {
+    fn new(on: bool, gain: f32) -> Kept {
+        Kept { on, gain, frames: Vec::new(), from: 0, peaks: Vec::new(), level: 0.0, looked: Instant::now() }
+    }
+}
+
+impl Kept {
+    fn hear(&mut self, x: &[[f32; 2]], came: u64) {
+        let top = |x: &[[f32; 2]]| x.iter().fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
+        self.level = self.level.max(top(x) * self.gain);
+        if !self.on {
+            return;
+        }
+        if self.frames.is_empty() {
+            self.from = came;
+        }
+        let first = self.frames.len() / PEAK;
+        self.frames.extend(x.iter().map(|f| f.map(|v| v * self.gain)));
+        self.peaks.truncate(first);
+        self.peaks.extend(self.frames[first * PEAK..].chunks(PEAK).map(top));
+    }
+}
+
+/// How often the thread looks for more.
+const LOOK: Duration = Duration::from_millis(10);
+/// With nothing kept and no one looking for this long, the input is let go: no microphone stays open unseen.
+const AWAY: Duration = Duration::from_secs(3);
+
+pub struct Tape {
+    kept: Arc<Mutex<Kept>>,
+    stop: Arc<AtomicBool>,
+    lost: Arc<AtomicBool>,
+    away: Arc<AtomicBool>,
+    /// Frames that have come, counted where they come in.
+    pub came: Arc<AtomicU64>,
+    pub rate: u32,
+    pub name: String,
+    pub channels: usize,
+    /// Whether the count is only brought up to date at each look, so its latest is nearest the truth.
+    pub looked: bool,
+    thread: Option<std::thread::JoinHandle<Option<MasterFeed>>>,
+}
+
+impl std::fmt::Debug for Tape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "tape of {}", self.name)
+    }
+}
+
+impl Tape {
+    /// Runs `input`, the main mix at `rate`.
+    pub fn new(mut input: Input, rate: u32) -> Result<Tape, String> {
+        let kept = Arc::new(Mutex::new(Kept::new(false, 1.0)));
+        let (stop, away) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (came, lost, rate, name, channels, looked) = match &input {
+            Input::Line(l) => (l.came.clone(), l.lost.clone(), l.rate, l.name.clone(), l.channels, false),
+            Input::Mix(_) => (Arc::default(), Arc::default(), rate, "All that plays".into(), 2, true),
+        };
+        let thread = std::thread::Builder::new().name("tape".into()).spawn({
+            let (kept, stop, came, away) = (kept.clone(), stop.clone(), came.clone(), away.clone());
+            move || {
+                if let Input::Mix(m) = &input {
+                    m.set_active(true);
+                }
+                let (mut flat, mut x, mut total) = (Vec::new(), Vec::new(), 0u64);
+                loop {
+                    let mut last = stop.load(Ordering::Acquire);
+                    x.clear();
+                    match &mut input {
+                        Input::Line(l) => l.take(&mut x),
+                        Input::Mix(m) => {
+                            flat.clear();
+                            m.drain_into(&mut flat);
+                            x.extend_from_slice(flat.as_chunks::<2>().0);
+                            came.fetch_add(x.len() as u64, Ordering::Release);
+                        }
+                    }
+                    if let Ok(mut k) = kept.lock() {
+                        k.hear(&x, total);
+                        if !k.on && k.looked.elapsed() > AWAY {
+                            away.store(true, Ordering::Release);
+                            last = true;
+                        }
+                    }
+                    total += x.len() as u64;
+                    if last {
+                        break;
+                    }
+                    std::thread::sleep(LOOK);
+                }
+                // An input device closes here; the main mix's feed goes back.
+                match input {
+                    Input::Line(_) => None,
+                    Input::Mix(m) => {
+                        m.set_active(false);
+                        Some(m)
+                    }
+                }
+            }
+        });
+        let thread = Some(thread.map_err(|e| e.to_string())?);
+        Ok(Tape { kept, stop, lost, away, came, rate, name, channels, looked, thread })
+    }
+
+    /// Keeps what comes from now on, starting anew.
+    pub fn keep(&self) {
+        if let Ok(mut k) = self.kept.lock() {
+            *k = Kept::new(true, k.gain);
+        }
+    }
+
+    /// Stops keeping, and hands over what was: the sound, and the input's count at its first frame.
+    pub fn cut(&self) -> (Vec<[f32; 2]>, u64) {
+        // What has come but was not looked for yet belongs to the take.
+        std::thread::sleep(LOOK * 2);
+        let Ok(mut k) = self.kept.lock() else { return (Vec::new(), 0) };
+        k.on = false;
+        (std::mem::take(&mut k.frames), k.from)
+    }
+
+    pub fn gain(&self, g: f32) {
+        if let Ok(mut k) = self.kept.lock() {
+            k.gain = g;
+        }
+    }
+
+    /// The loudest sample since the last look.
+    pub fn level(&self) -> f32 {
+        self.kept.lock().map_or(0.0, |mut k| {
+            k.looked = Instant::now();
+            std::mem::take(&mut k.level)
+        })
+    }
+
+    /// Seconds kept so far.
+    pub fn seconds(&self) -> f32 {
+        self.kept.lock().map_or(0.0, |k| k.frames.len() as f32 / self.rate as f32)
+    }
+
+    /// The loudest sample of each of `n` spans of `per` input frames from count `from`, for drawing.
+    pub fn columns(&self, from: f64, per: f64, n: usize, out: &mut Vec<f32>) {
+        out.clear();
+        let Ok(k) = self.kept.lock() else { return };
+        out.extend((0..n).map(|i| {
+            let at = |i: usize| ((from + i as f64 * per - k.from as f64) / PEAK as f64).max(0.0) as usize;
+            let (a, b) = (at(i), at(i + 1));
+            k.peaks.get(a..(b.max(a + 1)).min(k.peaks.len())).map_or(0.0, |p| p.iter().copied().fold(0.0, f32::max))
+        }));
+    }
+
+    /// Whether it let the input go for want of anyone looking.
+    pub fn is_away(&self) -> bool {
+        self.away.load(Ordering::Acquire)
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// Closes the input; the main mix's feed comes back, to be used again.
+    pub fn close(mut self) -> Option<MasterFeed> {
+        self.stop.store(true, Ordering::Release);
+        self.thread.take()?.join().ok()?
+    }
+}
+
+impl Drop for Tape {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The song played through once while recording: from and to in the studio's frames, and the input's count
+/// (between two frames too) as its first was heard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pass {
+    pub from: u64,
+    pub to: u64,
+    pub input: f64,
+}
+
+/// Buffers around a pass its time is judged from.
+const NEAR: usize = 200;
+
+/// The passes in `beats`, for a mix at `out` and an input at `rate`, which comes `late` seconds after the sound it
+/// was played to. `looped` is the span the studio goes round in; `latest` as [`Tape::looked`].
+pub fn passes(beats: &[Beat], (out, rate): (f64, f64), late: f64, looped: (u64, u64), latest: bool) -> Vec<Pass> {
+    // While the song runs on, the mix's count and the song's place keep their distance.
+    let apart = |b: &Beat| (b.out + u64::from(b.frames)) as i64 - b.at as i64;
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, b) in beats.iter().enumerate().filter(|(_, b)| b.playing) {
+        match runs.last_mut() {
+            Some((a, z)) if apart(&beats[*a]) == apart(b) => *z = i,
+            _ => runs.push((i, i)),
+        }
+    }
+    // The input's clock against the mix's, in seconds: each buffer's is off by as much as the devices' own
+    // buffers, so the middle of many is taken.
+    let ahead = |a: usize, z: usize| {
+        let near = &beats[a.saturating_sub(NEAR)..(z + 1 + NEAR).min(beats.len())];
+        let mut d: Vec<f64> = near.iter().map(|b| b.came as f64 / rate - b.out as f64 / out).collect();
+        d.sort_by(f64::total_cmp);
+        if latest { d[d.len() - 1] } else { d[d.len() / 2] }
+    };
+    let made = runs.iter().enumerate().map(|(k, &(a, z))| {
+        let (first, last) = (&beats[a], &beats[z]);
+        let round = k > 0 && first.at < beats[runs[k - 1].1].at;
+        let from = first.at.saturating_sub(u64::from(first.frames)).max(if round { looped.0 } else { 0 });
+        // The notes begin a buffer or two after the song did.
+        let from = if k == 0 && from <= u64::from(first.frames) * 8 { 0 } else { from };
+        // Going round inside a buffer, the pass ran on to the loop's end.
+        let goes_round = runs.get(k + 1).is_some_and(|r| r.0 == z + 1 && beats[r.0].at < last.at);
+        let to = if goes_round { looped.1 } else { last.at };
+        let heard = (from as i64 + apart(first)) as f64 / out;
+        Pass { from, to, input: (heard + ahead(a, z) + late) * rate }
+    });
+    made.filter(|p| p.to > p.from).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Buffers of `n` frames over `count` of them, the song going round `looped`, the input `behind` seconds.
+    fn beats(n: u32, count: usize, looped: (u64, u64), rate: f64, behind: f64) -> Vec<Beat> {
+        let (mut at, mut out) = (0, 10_000);
+        let mut rough = djsugar_studio::dsp::Noise::default();
+        (0..count)
+            .map(|_| {
+                let now = out as f64 / 48_000.0 - behind + f64::from(rough.white()) * 0.004;
+                let b = Beat { out, came: (now * rate) as u64, frames: n, at: 0, playing: true };
+                out += u64::from(n);
+                at += u64::from(n);
+                if at >= looped.1 {
+                    at = looped.0 + at - looped.1;
+                }
+                Beat { at, ..b }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_time_round_the_loop_is_a_pass_in_time_with_the_input() {
+        let looped = (24_000, 72_100);
+        let b = beats(192, 900, looped, 44_100.0, 0.05);
+        let got = passes(&b, (48_000.0, 44_100.0), 0.03, looped, false);
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!((got[0].from, got[0].to), (0, 72_100));
+        assert_eq!((got[1].from, got[1].to, got[2].from), (24_000, 72_100, 24_000));
+        // The mix had played 10000 frames when the song began, and the input runs 50 ms behind it, 30 late.
+        let want = |played: f64| ((10_000.0 + played) / 48_000.0 - 0.05 + 0.03) * 44_100.0;
+        for (p, played) in got.iter().zip([0.0, 72_100.0, 120_200.0, 168_300.0]) {
+            assert!((p.input - want(played)).abs() < 44.0, "{p:?} is off by {} frames", p.input - want(played));
+        }
+    }
+
+    #[test]
+    fn a_stop_and_a_jump_part_the_passes() {
+        let mut b = beats(256, 300, (0, u64::MAX), 48_000.0, 0.0);
+        b[100].playing = false;
+        b[200..].iter_mut().for_each(|b| b.at += 48_000);
+        let got = passes(&b, (48_000.0, 48_000.0), 0.0, (0, u64::MAX), false);
+        let spans: Vec<_> = got.iter().map(|p| (p.from, p.to)).collect();
+        assert_eq!(spans, [(0, 51_200), (99_200, 124_800)], "a buffer's gap in the notes changes nothing");
+    }
+
+    #[test]
+    fn a_tape_keeps_what_comes_only_when_told_and_tells_its_level() {
+        let (line, mut feed) = Line::fed(8_000);
+        let tape = Tape::new(Input::Line(line), 48_000).unwrap();
+        feed(&[[0.5, -0.8]; 1_000]);
+        std::thread::sleep(LOOK * 4);
+        assert_eq!(tape.level(), 0.8);
+        tape.gain(0.5);
+        tape.keep();
+        feed(&[[0.25, 0.4]; 2_000]);
+        let mut cols = Vec::new();
+        std::thread::sleep(LOOK * 4);
+        tape.columns(1_000.0, 1_000.0, 4, &mut cols);
+        assert_eq!(cols, [0.2, 0.2, 0.2, 0.0]);
+        let (x, from) = tape.cut();
+        assert_eq!((x.len(), x[0], from), (2_000, [0.125, 0.2], 1_000));
+        assert!(!tape.is_away());
+        std::thread::sleep(AWAY + LOOK * 10);
+        assert!(tape.is_away() && tape.close().is_none(), "unseen, it lets the microphone go");
+    }
+}
