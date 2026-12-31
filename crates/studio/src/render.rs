@@ -39,6 +39,9 @@ pub fn renders(
     takes(p, bank, setup, targets, (&[span], tail), step, &mut |all| out = Some(all)).then_some(out).flatten()
 }
 
+/// The longest one span rings on before the next of [`takes`], in seconds.
+const RING: f32 = 4.0;
+
 /// Renders several spans of the song one after another as [`renders`] does each, with its plugins started once. `got`
 /// is handed the targets of each span as it is done, and `step` hears the share done of the span at hand. False when
 /// stopped.
@@ -59,7 +62,20 @@ pub fn takes(
     graph.looped = None;
     let mut tempo = p.tempo.clone();
     tempo.prepare(f64::from(rate));
-    for &(from, to) in spans {
+    for (n, &(from, to)) in spans.iter().enumerate() {
+        if n > 0 {
+            // What still rings of the span before is let die away first.
+            studio.send(Command::Stop);
+            // Echoes leave gaps: only a whole second of quiet is the end of them.
+            let (mut left, mut still) = ((RING * rate) as usize, 0);
+            while left > 0 && still < rate as usize {
+                let n = engine.step(left);
+                let quiet = |x: &[f32]| x[..n].iter().all(|v| v.abs() < 1e-4);
+                let all = engine.graph().tapped().all(|(sound, _)| quiet(&sound.l) && quiet(&sound.r));
+                still = if all { still + n } else { 0 };
+                left -= n.min(left);
+            }
+        }
         let a = tempo.sample_at(from as f64);
         let frames = (tempo.sample_at(to.max(from) as f64) - a + f64::from(tail * rate)).max(0.0) as usize;
         let silent = || Sample { rate, left: vec![0.0; frames], right: vec![0.0; frames] };
@@ -178,13 +194,16 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn spans_taken_in_one_go_sound_as_they_do_alone() {
-        let (p, t) = song();
+        let (mut p, t) = song();
+        p.track_mut(t).unwrap().strip.inserts.push(EffectSpec::new(EffectKind::Delay));
         let (bank, setup) = (Bank::default(), Setup::new(48_000.0));
-        let spans = [(2 * PPQ, 3 * PPQ), (0, PPQ)];
+        // The last is past the song's end, where nothing of the others is left.
+        let spans = [(2 * PPQ, 3 * PPQ), (0, PPQ), (40 * PPQ, 41 * PPQ)];
         let mut got = Vec::new();
         let all = takes(&p, &bank, &setup, &[Target::Stem(t)], (&spans, 0.0), &mut |_| true, &mut |x| got.extend(x));
-        assert!(all && got.len() == 2);
-        for (s, span) in got.iter().zip(spans) {
+        assert!(all && got.len() == 3);
+        assert!(got[2].left.iter().all(|v| v.abs() < 1e-3), "silence between");
+        for (s, span) in got.iter().zip(spans).take(2) {
             let alone = render(&p, &bank, &setup, Target::Stem(t), span, 0.0);
             let level = |s: &Sample| (s.left.iter().map(|v| v * v).sum::<f32>() / s.left.len() as f32).sqrt();
             assert!(s.left.len() == alone.left.len() && (level(s) / level(&alone) - 1.0).abs() < 0.1, "{span:?}");
