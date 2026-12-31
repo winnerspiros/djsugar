@@ -18,6 +18,7 @@ use std::time::Instant;
 use crate::automation::{self, Compiled};
 use crate::fx::{KeyTap, Transport};
 use crate::instrument::{Instrument, Kind};
+use crate::loudness::peak_of;
 use crate::meters::Meters;
 use crate::mixer::{Late, SUB, Stereo, StripNode, build_strip};
 use crate::param::{ParamId, STRIP_TRIM, Slot};
@@ -165,10 +166,10 @@ struct Input {
     quiet: usize,
 }
 
-/// A sidechain on its way to a slot.
+/// A sidechain on its way to a slot or a follower.
 #[derive(Debug)]
 struct KeyIn {
-    slot: usize,
+    ear: usize,
     from: From,
     late: Late,
     buf: Stereo,
@@ -243,12 +244,12 @@ struct Route {
     to: usize,
 }
 
-/// A sidechain into slot `slot` of strip `to`.
+/// A sidechain into ear `ear` of strip `to` ([`StripNode::ears`]).
 #[derive(Clone, Copy, Debug)]
 struct KeyRoute {
     from: From,
     to: usize,
-    slot: usize,
+    ear: usize,
 }
 
 /// The routes of a project among the nodes, outputs first, and its sidechains. One that would make a strip feed
@@ -295,7 +296,7 @@ fn routes(strips: &[(u16, &Strip)], nodes: &[Node]) -> (Vec<Route>, Vec<KeyRoute
     }
     let mut keys = Vec::new();
     for (i, node) in nodes.iter().enumerate() {
-        for (slot, k) in node.strip.inserts.iter().enumerate().filter_map(|(n, x)| Some((n, x.key?))) {
+        for (ear, k) in node.strip.ears() {
             let from = match k.tap {
                 KeyTap::PreFx if k.from < node_tracks(nodes) => From::Source(k.from),
                 KeyTap::PreFx => From::Input(k.from),
@@ -303,7 +304,7 @@ fn routes(strips: &[(u16, &Strip)], nodes: &[Node]) -> (Vec<Route>, Vec<KeyRoute
                 KeyTap::PostFader => From::Out(k.from),
             };
             if matches!(from, From::Source(_)) || joins(k.from, i) {
-                keys.push(KeyRoute { from, to: i, slot });
+                keys.push(KeyRoute { from, to: i, ear });
             }
         }
     }
@@ -354,7 +355,7 @@ impl Graph {
                 };
                 Source {
                     id: t.id,
-                    late: play.as_ref().map_or(0, |(i, _)| i.latency()),
+                    late: play.as_ref().filter(|_| p.compensate).map_or(0, |(i, _)| i.latency()),
                     play,
                     values,
                     events: events(t, &p.patterns, &tempo),
@@ -395,8 +396,8 @@ impl Graph {
             let level = send.map_or(1.0, |n| nodes[a].strip.sends[n].level);
             nodes[b].inputs.push(Input::new(from, send, level));
         }
-        for &KeyRoute { from, to: i, slot } in &keys {
-            nodes[i].keys.push(KeyIn { slot, from, late: Late::new(0), buf: Stereo::new(BLOCK), quiet: usize::MAX });
+        for &KeyRoute { from, to: i, ear } in &keys {
+            nodes[i].keys.push(KeyIn { ear, from, late: Late::new(0), buf: Stereo::new(BLOCK), quiet: usize::MAX });
         }
         let edges: Vec<(usize, usize)> = {
             let all = nodes.iter().enumerate().flat_map(|(i, n)| {
@@ -450,10 +451,10 @@ impl Graph {
     fn settle_late(&mut self, i: usize) {
         let n = &self.nodes[i];
         let inputs = n.inputs.iter().map(|x| self.late_at(x.from));
-        let keys = n.keys.iter().map(|k| self.late_at(k.from).saturating_sub(n.strip.key_latency(k.slot)));
+        let keys = n.keys.iter().map(|k| self.late_at(k.from).saturating_sub(n.strip.key_latency(k.ear)));
         let late = inputs.chain(keys).max().unwrap_or(0);
         let inputs: Vec<usize> = n.inputs.iter().map(|x| late - self.late_at(x.from)).collect();
-        let key = |k: &KeyIn| late + n.strip.key_latency(k.slot) - self.late_at(k.from);
+        let key = |k: &KeyIn| late + n.strip.key_latency(k.ear) - self.late_at(k.from);
         let keys: Vec<usize> = n.keys.iter().map(key).collect();
         let n = &mut self.nodes[i];
         n.late = late;
@@ -497,7 +498,7 @@ impl Graph {
             }
             let Some(n) = self.nodes.iter_mut().find(|n| n.strip.id == id.strip) else { continue };
             let before = match id.slot {
-                Slot::Insert(slot) => n.strip.key_latency(usize::from(slot).min(n.strip.inserts.len())),
+                Slot::Insert(slot) => n.strip.held_before(usize::from(slot)),
                 _ if id.index == STRIP_TRIM => 0,
                 _ => n.strip.latency(),
             };
@@ -664,7 +665,7 @@ impl Graph {
             }
             let (new, was) = (&mut self.nodes[i], &mut old.nodes[o]);
             for k in &mut new.keys {
-                if let Some(o) = was.keys.iter_mut().find(|o| o.slot == k.slot && o.late.frames() == k.late.frames()) {
+                if let Some(o) = was.keys.iter_mut().find(|o| o.ear == k.ear && o.late.frames() == k.late.frames()) {
                     std::mem::swap(&mut k.late, &mut o.late);
                     k.quiet = o.quiet;
                 }
@@ -818,20 +819,6 @@ fn transport(tempo: &TempoMap, clock: Clock, offset: usize, late: usize) -> Tran
     Transport { bpm: tempo.bpm_at(tick as i64), beat: tick / PPQ as f64, playing: clock.playing }
 }
 
-/// The loudest sample.
-fn peak(x: &[f32]) -> f32 {
-    let mut top = [0.0f32; 8];
-    let (chunks, rest) = x.as_chunks::<8>();
-    let rest = rest.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    for c in chunks {
-        for (t, v) in top.iter_mut().zip(c) {
-            let a = v.abs();
-            *t = if a > *t { a } else { *t };
-        }
-    }
-    top.iter().fold(rest, |m, v| m.max(*v))
-}
-
 /// Plays the note `e` starts, with its own bend, modulation and pan.
 fn start(src: &mut dyn Instrument, e: &Event) {
     src.note_on(e.key, e.velocity);
@@ -892,7 +879,7 @@ impl Source {
             }
         }
         self.mend.run(&mut self.out.l[..n], &mut self.out.r[..n]);
-        self.quiet = peak(&self.out.l[..n]).max(peak(&self.out.r[..n])) == 0.0;
+        self.quiet = peak_of(&self.out.l[..n]).max(peak_of(&self.out.r[..n])) == 0.0;
         if self.quiet {
             self.out.clear(BLOCK);
         }
@@ -1112,14 +1099,14 @@ impl Node {
                 levels[step] = s.level;
             }
             let keys = &self.keys;
-            let key = |slot: usize, _| {
-                let k = keys.iter().find(|k| k.slot == slot)?;
+            let key = |ear: usize| {
+                let k = keys.iter().find(|k| k.ear == ear)?;
                 Some((&k.buf.l[at.clone()], &k.buf.r[at.clone()]))
             };
             self.strip.run_inserts(at.clone(), key, transport(tempo, clock, from, self.late));
             if !fed {
                 let b = &self.strip.buf;
-                loudest = loudest.max(peak(&b.l[at.clone()])).max(peak(&b.r[at.clone()]));
+                loudest = loudest.max(peak_of(&b.l[at.clone()])).max(peak_of(&b.r[at.clone()]));
             }
             if let Some(copy) = &mut self.dry {
                 copy.set(&self.strip.buf, at.clone());
