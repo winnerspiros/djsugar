@@ -10,7 +10,7 @@ use super::pianoroll_chords::{self as chords, CHORDS};
 use super::pianoroll_tools::{self as tools, Ctx, KNOBS, QUICK, Quick, Say, Tool};
 use super::{Create, LONG_PRESS, PIANO};
 use crate::create::render::What;
-use crate::create::{Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
+use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
 use crate::state::{Key, Mods, State};
 
 /// What a touch on the notes does.
@@ -59,7 +59,7 @@ const BAR_SNAP: usize = 1;
 const SIXTEENTHS: usize = 5;
 
 /// The lane under the notes: which of their levels it shows and sets.
-pub const LANES: [&str; 5] = ["VEL", "PAN", "MOD", "PITCH", "CHANCE"];
+pub const LANES: [&str; 6] = ["VEL", "PAN", "MOD", "PITCH", "CHANCE", "REL"];
 
 /// Which rows are shown: every key, the scale's, or those with notes.
 pub const FOLDS: [&str; 3] = ["All keys", "Scale keys", "Used keys"];
@@ -105,6 +105,11 @@ pub enum Pr {
     Progression(u8),
     Feel(u8),
     Catch,
+    /// The channel's steps made notes.
+    Steps,
+    /// The chosen notes, and new ones, given a colour; and those of that colour chosen.
+    Colour(u8),
+    SameColour,
     /// Notes written down from a sound: the open channel's, or the one picked in the browser.
     Listen,
     Quick(u8),
@@ -423,6 +428,7 @@ pub fn level(n: &Note, lane: usize) -> (f32, i32) {
         2 => (f32::from(n.modulation) / 127.0, n.modulation.into()),
         3 => ((f32::from(n.fine) + 100.0) / 200.0, n.fine.into()),
         4 => (f32::from(n.chance) / 100.0, n.chance.into()),
+        5 => (f32::from(n.release) / 127.0, n.release.into()),
         _ => (f32::from(n.vel) / 127.0, n.vel.into()),
     }
 }
@@ -443,6 +449,7 @@ pub fn set_level(n: &mut Note, lane: usize, u: f32) {
         2 => n.modulation = (u * 127.0).round() as u8,
         3 => n.fine = (u * 200.0 - 100.0).round().clamp(-100.0, 100.0) as i8,
         4 => n.chance = (u * 100.0).round().clamp(1.0, 100.0) as u8,
+        5 => n.release = (u * 127.0).round() as u8,
         _ => n.vel = (u * 127.0).round().clamp(1.0, 127.0) as u8,
     }
 }
@@ -936,6 +943,42 @@ impl Create {
             Pr::Catch => {
                 let v = self.capture.take(self.project.bpm, ctx.snap);
                 self.add_notes(v);
+            }
+            Pr::Steps => {
+                self.roll_edit();
+                let from = self.roll_notes().to_vec();
+                if self.project.steps_to_notes(self.pattern, self.channel) > 0 {
+                    // The new ones, among the old in time order.
+                    let mut old = from;
+                    let mut fresh = |n: &Note| match old.iter().position(|o| o == n) {
+                        Some(k) => {
+                            old.swap_remove(k);
+                            false
+                        }
+                        None => true,
+                    };
+                    let sel = self.roll_notes().iter().enumerate().filter(|(_, n)| fresh(n)).map(|(i, _)| i).collect();
+                    self.roll.sel = sel;
+                    self.roll.centre = true;
+                }
+            }
+            Pr::Colour(n) => {
+                let colour = n % COLOURS.len() as u8;
+                self.roll.last.colour = colour;
+                if self.roll.sel.is_empty() {
+                    return;
+                }
+                self.roll_edit();
+                let sel = std::mem::take(&mut self.roll.sel);
+                if let Some(notes) = self.notes() {
+                    sel.iter().for_each(|&i| notes[i].colour = colour);
+                }
+                self.roll.sel = sel;
+            }
+            Pr::SameColour => {
+                let of = self.roll.last.colour;
+                let on = self.roll_notes().iter().enumerate().filter(|(_, n)| n.colour == of);
+                self.roll.sel = on.map(|(i, _)| i).collect();
             }
             Pr::Listen => self.roll.asked = self.roll.listening.is_none(),
             Pr::Feel(n) => {
@@ -2124,6 +2167,23 @@ mod tests {
         assert_eq!(s.create.project.channels[ch + 1].name, "Bass stem notes");
         undo(&mut s);
         assert_eq!(s.create.project.channels.len(), ch + 1, "one step of undo");
+    }
+
+    #[test]
+    fn steps_become_notes_and_notes_take_colours() {
+        let mut s = open(DESK, &[(1, 1, 60)]);
+        s.create.project.patterns[0].steps[4][0] = 90;
+        s.create.project.patterns[0].steps[4][8] = 70;
+        s.create.roll_do(Pr::Steps);
+        assert_eq!(notes(&s), [(0, 1, 60), (1, 1, 60), (8, 1, 60)]);
+        assert_eq!(s.create.roll.sel, [0, 2], "the new ones are chosen");
+        assert!(s.create.project.patterns[0].steps[4].iter().all(|&v| v == 0));
+        s.create.roll_do(Pr::Colour(3));
+        s.create.roll.sel.clear();
+        s.create.roll_do(Pr::SameColour);
+        assert_eq!(s.create.roll.sel, [0, 2]);
+        undo(&mut s);
+        assert!(s.create.roll_notes().iter().all(|n| n.colour == 0));
     }
 
     #[test]

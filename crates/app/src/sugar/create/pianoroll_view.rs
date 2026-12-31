@@ -11,7 +11,7 @@ use super::pianoroll::{FOLDS, Hold, LANES, MODES, Menu, Mode, Pr, Roll, SNAPS, l
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
 use super::pianoroll_tools::{QUICK, Quick, Tool};
 use super::{Cr, Create, WIDE};
-use crate::create::{NAMES, Note, Pattern, Project, SCALES, STEP, ideas, in_scale, look};
+use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, ideas, in_scale, look};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 use crate::theme;
@@ -30,6 +30,14 @@ const TINY: Style = Style::new(8.5, Weight::Bold, look::HEAD);
 
 /// A button of a list: its label, whether it is lit, and what it does.
 type Entry = (String, bool, Pr);
+
+/// A note's colour: its own, else the channel's.
+fn hue(n: &Note, tint: u32) -> u32 {
+    match usize::from(n.colour) {
+        0 => tint,
+        c => rgb(COLOURS[c % COLOURS.len()]),
+    }
+}
 
 fn t(pr: Pr) -> Target {
     Target::Create(Cr::Roll(pr))
@@ -126,7 +134,7 @@ impl Create {
         }
         rows(p, roll, &self.project, r.x, open);
         lines(p, roll, &self.project, pat);
-        ghosts(p, roll, pat, ch);
+        ghosts(p, roll, pat, ch, self.project.channels[ch].step_key());
         notes(p, roll, open, look::hue(ch));
         held(p, roll);
         let head = head.map(|at| roll.grid.x_of(at * STEP as f32)).filter(|x| *x >= g.x && *x < g.x + g.w);
@@ -252,7 +260,11 @@ impl Create {
             for ((label, on, pr), b) in items.iter().zip(chips) {
                 let b = Rect::new(b.x, b.y + by, b.w, b.h);
                 if shown(b.y, b.h) {
-                    let look = if *on { Look::On(kit::SUGAR) } else { Look::Plain };
+                    let look = match *pr {
+                        Pr::Colour(n) if n > 0 => Look::On(rgb(COLOURS[usize::from(n)])),
+                        _ if *on => Look::On(kit::SUGAR),
+                        _ => Look::Plain,
+                    };
                     kit::button(p, s, b, label, look, t(*pr));
                 }
             }
@@ -284,7 +296,12 @@ impl Create {
                     one("DUPLICATE", false, Pr::Dup),
                     one("DELETE", false, Pr::Delete),
                 ];
-                vec![("A TOUCH", names(&modes, on, Pr::Mode)), ("CHOSEN NOTES", chosen)]
+                // The one new notes take has a mark.
+                let mark = |k: usize| if usize::from(roll.last.colour) == k { "*" } else { "" };
+                let mut colours = vec![one("CHANNEL'S", roll.last.colour == 0, Pr::Colour(0))];
+                colours.extend((1..COLOURS.len()).map(|k| one(mark(k), false, Pr::Colour(k as u8))));
+                colours.push(one("CHOOSE ALL OF IT", false, Pr::SameColour));
+                vec![("A TOUCH", names(&modes, on, Pr::Mode)), ("CHOSEN NOTES", chosen), ("COLOUR", colours)]
             }
             Menu::Channel => {
                 let chs = self.project.channels.iter().enumerate();
@@ -328,13 +345,14 @@ impl Create {
                 let feels: Vec<&str> = ideas::FEELS.iter().map(|f| f.0).collect();
                 let catch = vec![
                     one("CATCH LAST PHRASE", !self.capture.is_empty(), Pr::Catch),
+                    one("NOTES FROM STEPS", false, Pr::Steps),
                     one("NOTES FROM A SOUND", roll.listening(), Pr::Listen),
                 ];
                 vec![
                     ("WITH KNOBS", tools),
                     ("AT ONCE", names(&quicks, usize::MAX, Pr::Quick)),
                     ("FEEL", names(&feels, usize::MAX, Pr::Feel)),
-                    ("PLAYED", catch),
+                    ("MAKE NOTES", catch),
                 ]
             }
             Menu::View => vec![
@@ -469,8 +487,11 @@ fn place(roll: &Roll, n: &Note) -> Option<Rect> {
     (x1 > x0 && y1 - y0 > 1.0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
 }
 
-/// The other channels' notes in their own hues, to write against.
-fn ghosts(p: &mut Painter, roll: &Roll, pat: &Pattern, ch: usize) {
+/// The channel's steps, played beside its notes, and the other channels' notes in their own hues, to write against.
+fn ghosts(p: &mut Painter, roll: &Roll, pat: &Pattern, ch: usize, key: u8) {
+    for b in pat.step_notes(ch, key).filter_map(|n| place(roll, &n)) {
+        p.outlined(b.x, b.y, b.w, b.h, 3.0, 0, 1.0, fade(look::hue(ch), 0xb0));
+    }
     if !roll.ghosts {
         return;
     }
@@ -494,7 +515,7 @@ fn notes(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32) {
         for (i, n) in open.iter().enumerate().filter(|(i, _)| roll.chosen[*i] == over) {
             let Some(b) = place(roll, n) else { continue };
             shown += 1;
-            block(p, b, n, tint, over, plain, &mut roll.text);
+            block(p, b, n, hue(n, tint), over, plain, &mut roll.text);
             if n.slide {
                 slid(p, roll, open, i, b);
             }
@@ -603,7 +624,7 @@ fn levels(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32, v: Rect) {
             } else if n.mute {
                 look::BAR
             } else {
-                tint
+                hue(n, tint)
             };
             p.rect(x, y0, 2.0, (y1 - y0).max(1.0), 1.0, ink);
             if !plain {
@@ -644,7 +665,7 @@ fn overview(p: &mut Painter, roll: &Roll, open: &[Note], tint: u32, span: f32) {
             *seen = x;
             let y = o.y + 3.0 + (f32::from(hi) - f32::from(n.pitch)) / tall * (o.h - 8.0);
             let w = (n.len as f32 / STEP as f32 * by).clamp(1.0, o.x + o.w - x);
-            p.rect(x, y, w, 2.0, 0.0, fade(tint, 0xc0));
+            p.rect(x, y, w, 2.0, 0.0, fade(hue(n, tint), 0xc0));
         }
     }
     let (x, w) = (o.x + g.x0 * by, (g.r.w / g.px * by).max(8.0));
