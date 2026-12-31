@@ -574,7 +574,7 @@ mod tests {
     use super::*;
     use crate::project::{Send, TrackSource};
     use crate::rt_guard::assert_no_alloc;
-    use crate::{Bank, Clip, ClipBody, Command, PPQ, Sample, Setup, connect};
+    use crate::{Bank, Clip, Command, PPQ, Sample, Setup, connect};
 
     const RATE: f32 = 48_000.0;
 
@@ -736,7 +736,7 @@ mod tests {
         bank.insert(1, Sample::mono(RATE, vec![0.5; 2400]));
         let t = p.add_track("Hit", TrackSource::Audio);
         let track = p.track_mut(t).unwrap();
-        track.clips.push(Clip { start: 0, len: PPQ, body: ClipBody::Audio { sample: 1, offset: 0, gain_db: 0.0 } });
+        track.clips.push(Clip::audio(0, PPQ, 1));
         track.strip.inserts.push(EffectSpec::new(EffectKind::Reverb));
         let play = |edit: bool| {
             let (studio, mut engine) = connect(&p, &bank, Setup::new(RATE));

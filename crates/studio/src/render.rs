@@ -4,7 +4,7 @@
 use crate::Setup;
 use crate::engine::{Command, connect};
 use crate::graph::Tap;
-use crate::project::{Clip, ClipBody, Frozen, Project, SampleRef, TrackSource};
+use crate::project::{Clip, Frozen, Project, SampleRef, TrackSource};
 use crate::sample::{Bank, Sample};
 use crate::tempo::Tick;
 
@@ -60,7 +60,7 @@ pub fn freeze(p: &mut Project, bank: &mut Bank, setup: &Setup, track: u16) -> Op
         inserts: std::mem::take(&mut t.strip.inserts),
     };
     t.frozen = Some(Box::new(kept));
-    t.clips.push(Clip { start: 0, len: end + tail, body: ClipBody::Audio { sample: id, offset: 0, gain_db: 0.0 } });
+    t.clips.push(Clip::audio(0, end + tail, id));
     Some(id)
 }
 
@@ -89,7 +89,7 @@ mod tests {
         let pat = p.add_pattern("Bass", 4 * PPQ, notes);
         let t = p.add_track("Bass", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
         let tr = p.track_mut(t).unwrap();
-        tr.clips.push(Clip { start: 0, len: 4 * PPQ, body: ClipBody::Pattern { id: pat, offset: 0 } });
+        tr.clips.push(Clip::pattern(0, 4 * PPQ, pat));
         tr.strip.inserts.push(EffectSpec::new(EffectKind::Distortion));
         (p, t)
     }
