@@ -18,26 +18,28 @@ pub enum Dirt {
     Clipping,
     Hum,
     Pops,
+    Esses,
     Room,
     Hole,
     Silence,
 }
 
 impl Dirt {
-    pub const ALL: [Dirt; 9] = [
+    pub const ALL: [Dirt; 10] = [
         Dirt::Noise,
         Dirt::Clicks,
         Dirt::Crackle,
         Dirt::Clipping,
         Dirt::Hum,
         Dirt::Pops,
+        Dirt::Esses,
         Dirt::Room,
         Dirt::Hole,
         Dirt::Silence,
     ];
 
     fn name(self) -> &'static str {
-        ["Noise", "Clicks", "Crackle", "Clipping", "Hum", "Pops", "Room", "Damage", "Silence"][self as usize]
+        ["Noise", "Clicks", "Crackle", "Clipping", "Hum", "Pops", "Esses", "Room", "Damage", "Silence"][self as usize]
     }
 
     /// Its cure and what the button that does it says; silence has several.
@@ -49,6 +51,7 @@ impl Dirt {
             Dirt::Clipping => (Act::Declip, "Round the tops"),
             Dirt::Hum => (Act::Dehum, "Take hum out"),
             Dirt::Pops => (Act::Depop, "Take pops out"),
+            Dirt::Esses => (Act::Deess, "Soften esses"),
             Dirt::Room => (Act::Deroom, "Less room"),
             Dirt::Hole => (Act::Redraw, "Redraw"),
             Dirt::Silence => return None,
@@ -75,6 +78,7 @@ impl Session {
             Act::Declip => Op::Declip,
             Act::Dehum => Op::Dehum,
             Act::Depop => Op::Depop(v(Par::Pops)),
+            Act::Deess => Op::Deess(share(Par::Esses)),
             Act::Deroom => Op::Deroom(share(Par::Room), v(Par::Rings)),
             Act::Redraw => Op::Redraw,
             Act::Gate => Op::Gate(v(Par::Gate)),
@@ -107,6 +111,7 @@ impl Session {
             }
             Dirt::Clicks | Dirt::Crackle => all.push(step(format!("Sense {:.0}%", v(Par::Clicks)), Par::Clicks)),
             Dirt::Pops => all.push(step(format!("Over {:.0} dB", v(Par::Pops)), Par::Pops)),
+            Dirt::Esses => all.push(step(format!("Soften {:.0}%", v(Par::Esses)), Par::Esses)),
             Dirt::Room => all.extend([
                 step(format!("Less {:.0}%", v(Par::Room)), Par::Room),
                 step(format!("Rings {:.1} s", v(Par::Rings)), Par::Rings),

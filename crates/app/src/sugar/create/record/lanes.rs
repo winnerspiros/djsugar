@@ -334,7 +334,7 @@ impl Create {
             self.lane_head(p, s, Rect::new(b.x, b.y, names, ROW), k, hue);
             let lane = Rect::new(g.r.x, b.y + 1.0, g.r.w, ROW - 1.0);
             p.rect(lane.x, lane.y, lane.w, lane.h, 0.0, look::GROUND);
-            hit(s, lane, Target::Create(Cr::Rec(Rc::Lane(Ln::Sweep(k as u8)))));
+            hit(s, Rect::new(lane.x, b.y, lane.w, ROW), Target::Create(Cr::Rec(Rc::Lane(Ln::Sweep(k as u8)))));
             let inside = |a: u32, b: u32| {
                 let (a, b) = (x(a).max(lane.x), x(b).min(lane.x + lane.w));
                 (b > a).then(|| Rect::new(a, lane.y + 3.0, b - a, lane.h - 6.0))

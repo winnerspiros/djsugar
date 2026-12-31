@@ -153,6 +153,7 @@ impl Session {
             ]),
             Part::Send => all.extend([
                 to_keys(),
+                plain("To pads", ed(Ed::Pads)),
                 plain("To channels", ed(Ed::Channels)),
                 plain("To the song", ed(Ed::Clips)),
                 plain("Save each", ed(Ed::Files)),

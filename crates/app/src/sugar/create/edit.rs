@@ -17,12 +17,14 @@ use sugar_ui::Painter;
 use super::kit::{self, Icon, Look, TOUCH};
 use super::record::Dest;
 use super::{Cr, Create, SONG, SOUND, say};
+use crate::create::pads::{Kit, PADS};
 use crate::create::sound::{Slicing, key_shift};
 use crate::create::{Insert, Kind, Note, STEP, Sound, cue, render};
 use crate::state::{Key, Mods, State, Target};
 
 mod clean;
 pub mod doc;
+mod esses;
 mod fades;
 mod flags;
 pub mod hints;
@@ -160,6 +162,8 @@ pub enum Ed {
     Flag(u16),
     Unflag(u16),
     Keys,
+    /// Each slice on a pad of a drum machine.
+    Pads,
     Channels,
     Keep,
     NewChannel,
@@ -198,6 +202,7 @@ pub enum Act {
     Decrackle,
     Dehum,
     Depop,
+    Deess,
     Deroom,
     Redraw,
     Gate,
@@ -269,10 +274,12 @@ pub enum Par {
     /// How many even parts, doubled so many times from one; and percent of the way to the grid.
     Parts,
     Tight,
+    /// Percent of the way sharp esses are brought down to the voice.
+    Esses,
 }
 
 /// Each value's start, step and ends.
-const PARS: [(f32, f32, f32, f32); 32] = [
+const PARS: [(f32, f32, f32, f32); 33] = [
     (-3.0, 1.0, -48.0, 48.0),
     (-1.0, 1.0, -24.0, 0.0),
     (-14.0, 1.0, -40.0, -6.0),
@@ -305,6 +312,7 @@ const PARS: [(f32, f32, f32, f32); 32] = [
     (96.0, 12.0, 36.0, 144.0),
     (4.0, 1.0, 1.0, 7.0),
     (100.0, 10.0, 10.0, 100.0),
+    (50.0, 10.0, 10.0, 100.0),
 ];
 
 /// How long a cut may be led over: a moment for a click, longer to blend two parts.
@@ -380,6 +388,7 @@ enum Where {
     File,
     Files,
     Keys,
+    Pads,
     Channels,
 }
 
@@ -1005,7 +1014,7 @@ impl Session {
     /// Writes `files` (each a span of the document) in the background, to go to `to` once they are.
     fn save(&mut self, to: Where, files: Vec<(PathBuf, Range<usize>)>) {
         let mut d = self.doc().clone();
-        if to == Where::Keys {
+        if let Where::Keys | Where::Pads = to {
             d = d.sliced(&self.span());
         }
         let cut = matches!(to, Where::Channels | Where::Clips);
@@ -1578,6 +1587,7 @@ impl Create {
                 }
             }
             Ed::Keys => self.ed_save(s, Where::Keys),
+            Ed::Pads => self.ed_save(s, Where::Pads),
             Ed::Channels => self.ed_save(s, Where::Channels),
             Ed::Keep => self.ed_save(s, Where::Home),
             Ed::NewChannel => self.ed_save(s, Where::Channel),
@@ -1808,7 +1818,7 @@ impl Create {
             Where::Channels | Where::Clips => e.doc().clone().sliced(&e.span()).regions(&e.span()),
             _ => vec![e.span()],
         };
-        if to == Where::Keys && e.doc().clone().sliced(&e.span()).regions(&e.span()).len() < 2 {
+        if matches!(to, Where::Keys | Where::Pads) && e.doc().clone().sliced(&e.span()).regions(&e.span()).len() < 2 {
             return say(s, "Cut it into slices first, with Hits or Beats".into());
         }
         let most = if to == Where::Channels { CHANNELS } else { CLIPS };
@@ -1836,7 +1846,7 @@ impl Create {
     /// Puts what was written where it goes.
     fn ed_saved(&mut self, s: &mut State, to: Where, of: u64, span: &Range<usize>, files: Vec<PathBuf>) {
         let Some(e) = self.editor.open.as_deref() else { return };
-        let cut = matches!(to, Where::Keys | Where::Channels | Where::Clips);
+        let cut = matches!(to, Where::Keys | Where::Pads | Where::Channels | Where::Clips);
         let d = e.doc().clone();
         let (d, name, home) = (if cut { d.sliced(span) } else { d }, e.name.clone(), e.home.clone());
         let Some(path) = files.first().cloned() else { return };
@@ -1898,6 +1908,30 @@ impl Create {
                 self.section = super::PIANO;
                 self.roll.centre = true;
                 format!("{} slices on the keys, played by the pattern", regions.len())
+            }
+            Where::Pads => {
+                let mut regions = d.regions(span);
+                let all = regions.len();
+                regions.truncate(PADS);
+                let share = |f: usize| ((f - span.start) as f64 / span.len().max(1) as f64) as f32;
+                let parts: Vec<(f32, f32)> = regions.iter().map(|r| (share(r.start), share(r.end))).collect();
+                let mut kit = Kit::slices(&path, &parts, None);
+                for (pad, r) in kit.pads.iter_mut().zip(&regions) {
+                    if let Some(own) = d.name_of(r) {
+                        own.clone_into(&mut pad.name);
+                    }
+                }
+                self.channel = self.project.add_channel(&name, Sound::Kit(kit));
+                let notes = regions.iter().enumerate().map(|(k, r)| {
+                    let at = ticks(r.start - span.start);
+                    Note::new(at, ticks(r.end - span.start).max(at + 1) - at, Kit::key(k), 100)
+                });
+                self.project.patterns[self.pattern].notes[self.channel] = notes.collect();
+                self.section = super::RACK;
+                match all - regions.len() {
+                    0 => format!("{all} slices on pads, played by the pattern"),
+                    left => format!("{} slices on pads; {left} more did not fit", regions.len()),
+                }
             }
             Where::Channels => {
                 let regions = d.regions(span);
@@ -2865,7 +2899,7 @@ mod tests {
 
     #[test]
     fn a_fade_is_pulled_in_by_its_handle() {
-        let (mut s, dir) = opened("pull", vec![0.4; RATE]);
+        let (mut s, dir) = opened("handle", vec![0.4; RATE]);
         (ed(&mut s).tab, ed(&mut s).snap) = (1, Snap::Off);
         super::super::tests::paint_at(&mut s, 900.0, 420.0);
         let (x, y) = ed(&mut s).handles().expect("over the levels")[0];
@@ -3138,6 +3172,14 @@ mod tests {
         let Sound::Sample(path, _) = s.create.project.channels[c].sound.clone() else { panic!() };
         assert_eq!(cue::read(&path), [RATE]);
         assert_eq!(s.create.project.patterns[s.create.pattern].notes[c].len(), 2);
+        s.create.section = SOUND;
+        press(&mut s, Ed::Pads);
+        settle(&mut s);
+        let c = s.create.channel;
+        let Sound::Kit(k) = s.create.project.channels[c].sound.clone() else { panic!("pads") };
+        assert_eq!((k.pads[0].name.as_str(), k.pads[1].name.as_str(), k.slice(1)), ("A", "B", Some((0.5, 1.0))));
+        let notes = &s.create.project.patterns[s.create.pattern].notes[c];
+        assert_eq!(notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [Kit::key(0), Kit::key(1)]);
         done(dir);
     }
 
@@ -3496,6 +3538,7 @@ mod tests {
             Op::Denoise(spectrum::Hiss::Changing, 18.0, 0.0),
             Op::Deroom(0.6, 0.6),
             Op::Depop(12.0),
+            Op::Deess(0.5),
             Op::Paint(Box::new(Mask { band: Some((300.0, 900.0)), ..Mask::default() }), How::Level(0.0, 1.0)),
             Op::Paint(Box::new(Mask { band: Some((300.0, 900.0)), ..Mask::default() }), How::Blend),
             Op::Declick(0.5, repair::Tick::Click),

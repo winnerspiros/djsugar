@@ -11,7 +11,7 @@ use djsugar_studio::warp::{Kind, Warp};
 
 use super::fades::Fade;
 use super::paint::{self, How, Mask};
-use super::{level, repair, slices, spectrum, tune};
+use super::{esses, level, repair, slices, spectrum, tune};
 use crate::create::curve;
 
 /// A stem of a split song kept alone, or taken out.
@@ -132,6 +132,8 @@ pub enum Op {
     Dehum,
     /// Low thumps so many decibels over the usual lows.
     Depop(f32),
+    /// A voice's sharp esses brought so much of the way (0 to 1) down to it.
+    Deess(f32),
     /// The room's ring lowered by a share, 0 to 1, a room that takes so many seconds to die away.
     Deroom(f32, f32),
     /// All of it drawn anew as the sound beside it goes.
@@ -242,6 +244,7 @@ impl Op {
             Op::Declick(_, repair::Tick::Click) => "Declick",
             Op::Declick(_, repair::Tick::Crackle) => "Decrackle",
             Op::Depop(_) => "Remove pops",
+            Op::Deess(_) => "Soften esses",
             Op::Deroom(..) => "Less room",
             Op::Redraw => "Redraw",
             Op::Close(..) => "Close gaps",
@@ -264,7 +267,13 @@ impl Op {
     /// Seconds of the sound on either side it wants to hear, for its edges to come out as its middle does.
     pub fn margin(&self) -> f32 {
         match self {
-            Op::Denoise(..) | Op::Dehum | Op::Depop(_) | Op::Deroom(..) | Op::Effect(_) | Op::Match(..) => 0.5,
+            Op::Denoise(..)
+            | Op::Dehum
+            | Op::Depop(_)
+            | Op::Deess(_)
+            | Op::Deroom(..)
+            | Op::Effect(_)
+            | Op::Match(..) => 0.5,
             Op::Redraw => 2.0,
             Op::Round => ROUND,
             Op::Declick(..) | Op::Declip => 0.1,
@@ -427,6 +436,7 @@ impl Op {
                 said = Some(format!("{n} pops out"));
                 out
             }
+            Op::Deess(share) => esses::soften(&s, *share).ok_or("No sharp esses were heard here")?,
             Op::Deroom(share, secs) => spectrum::deroom(&s, *share, *secs),
             Op::Paint(mask, how @ How::Level(..)) => paint::paint(&s, mask, *how, 0, n),
             Op::Paint(_, How::Blend) => return Err("There is nothing beside it to blend into".into()),
@@ -759,11 +769,11 @@ mod tests {
         let s = Sample::mono(RATE, x);
         let at = returns(&s, 0.01);
         assert!(at.len() == 1 && at[0].abs_diff(60_000) <= 1_440, "{at:?}");
-        let d = run(Op::Close(-40.0, 0.2), &s);
-        assert_eq!(d.sound.len(), 96_000 - (48_000 - 9_600));
+        let d = run(Op::Close(-40.0, 0.4), &s);
+        assert_eq!(d.sound.len(), 96_000 - (48_000 - 19_200), "the shorter one at the end stays");
         let at = d.moved.iter().find(|m| m.0.contains(&70_000)).unwrap();
-        assert_eq!(at.1.start + 70_000 - at.0.start, 70_000 - 38_400, "what is after it is as much sooner");
-        assert_eq!((d.sound.left[11_000], d.sound.left[16_000], d.sound.left[23_000]), (0.3, 0.0, 0.3));
+        assert_eq!(at.1.start + 70_000 - at.0.start, 70_000 - 28_800, "what is after it is as much sooner");
+        assert_eq!((d.sound.left[11_000], d.sound.left[16_000], d.sound.left[32_000]), (0.3, 0.0, 0.3));
         assert!(Op::Close(-40.0, 0.2).run(&tone(200.0, 48_000), 0, 0).is_err());
     }
 
@@ -897,6 +907,7 @@ mod tests {
             Op::Dehum,
             Op::Depop(4.0),
             Op::Deroom(1.0, 0.1),
+            Op::Deess(1.0),
             Op::Redraw,
             Op::Close(-20.0, 0.2),
             Op::Gate(-20.0),
