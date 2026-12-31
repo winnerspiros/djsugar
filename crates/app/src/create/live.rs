@@ -507,6 +507,13 @@ impl Live {
         }
     }
 
+    /// Strikes `key` on `channel` again and again, `every` of the engine's ticks, until sent again at velocity 0.
+    pub fn roll(&self, channel: usize, key: u8, velocity: f32, every: i64) {
+        if let Some(track) = self.tracks.get(channel).copied().flatten() {
+            self.studio.notes().repeat(track, key, velocity, every);
+        }
+    }
+
     /// The sounds decoded so far, to add to.
     pub fn decoded(&mut self) -> &mut Decoded {
         &mut self.decoded
@@ -547,6 +554,11 @@ impl Live {
                     let Some(a) = rules.of(m[0], key) else { return };
                     let vel = super::keys::curve(rules.curve.load(Ordering::Relaxed), vel);
                     sounding[usize::from(key)] = Some(a);
+                    // A repeated key is told of by the engine, strike by strike.
+                    if let Some(every) = rules.rolled(a.channel) {
+                        notes.repeat(a.track, a.key, f32::from(vel) / 127.0, every);
+                        return;
+                    }
                     notes.note(a.track, a.key, f32::from(vel) / 127.0);
                     out(&gear, a, vel);
                     let tick = notes.telemetry().tick();
@@ -554,6 +566,7 @@ impl Live {
                 }
                 Play::Off { key } => {
                     let Some(a) = sounding[usize::from(key)].take() else { return };
+                    notes.repeat(a.track, a.key, 0.0, 0);
                     notes.note(a.track, a.key, 0.0);
                     out(&gear, a, 0);
                     let tick = notes.telemetry().tick();
@@ -599,6 +612,19 @@ impl Live {
         // A key is struck to what is heard, which the engine played a moment before.
         let bpm = self.built.as_ref().map_or(120.0, |b| f64::from(b.0.bpm));
         let late = djsugar_engine::output_delay() * bpm / 60.0 * studio::PPQ as f64;
+        for r in self.studio.struck() {
+            let Some(channel) = self.tracks.iter().position(|t| *t == Some(r.track)) else { continue };
+            let vel = (r.velocity * 127.0).clamp(1.0, 127.0) as u8;
+            // Said to be playing either way: a roll while stopped is no row of steps.
+            out.push(Heard::Down { channel, key: r.key, vel, playing: true });
+            // The engine puts each on its line, so nothing is taken off for how late it is heard.
+            let on = Stroke { channel: channel as u16, key: r.key, vel, tick: r.tick };
+            if playing {
+                self.take.stroke(on, here);
+                let off = Stroke { vel: 0, tick: r.tick + r.every as f64 * 0.5, ..on };
+                out.extend(self.take.stroke(off, here).map(|(c, n)| Heard::Note(c, n)));
+            }
+        }
         for mut s in self.heard.try_iter() {
             s.tick -= late;
             if s.vel > 0 {

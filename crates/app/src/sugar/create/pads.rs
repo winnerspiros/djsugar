@@ -112,7 +112,7 @@ const TOOL: f32 = 48.0;
 const LINE: f32 = 42.0;
 const DIAL_H: f32 = 62.0;
 const FILE_ROW: f32 = 48.0;
-/// The width of the switch to one pad's sixteen levels, and of the one to the instrument's knobs.
+/// The width of the switches under the pads, and of the one to the instrument's knobs.
 const LEVELS: f32 = 56.0;
 const KNOBS: f32 = 66.0;
 
@@ -172,6 +172,10 @@ pub struct Panel {
     response: Rect,
     /// The pads play the chosen one's sixteen levels.
     levels: bool,
+    /// The engine's ticks between the strikes of a held pad, 0 for one strike; the pad held so, as its channel, key
+    /// and how hard it was struck.
+    roll: u32,
+    rolling: Option<(usize, u8, f32)>,
     /// The list open and the button it opened from, how far it is scrolled, and where it stands.
     menu: Option<(Menu, Rect)>,
     menu_scroll: f32,
@@ -233,6 +237,8 @@ impl Default for Panel {
             curve: none,
             response: none,
             levels: false,
+            roll: 0,
+            rolling: None,
             menu: None,
             menu_scroll: 0.0,
             menu_box: none,
@@ -515,6 +521,13 @@ impl Create {
             Pd::Kit(_) => self.pads.shelf.scroll = (self.pads.from - dy).max(0.0),
             Pd::Pick(_) => self.pads.menu_scroll = (self.pads.from - dy).max(0.0),
             Pd::Wave => self.move_edge(x),
+            // Up is harder, down softer, while a pad is held in a roll.
+            Pd::Hit(_) => {
+                if let (Some((channel, key, vel)), Some(live)) = (self.pads.rolling, &self.live) {
+                    let vel = (vel - dy / TURN).clamp(0.05, 1.0);
+                    live.roll(channel, key, vel, i64::from(self.pads.roll));
+                }
+            }
             Pd::File(_) => self.pads.scroll[0] = (self.pads.from - dy).max(0.0),
             Pd::Preset(_) => self.pads.scroll[1] = (self.pads.from - dy).max(0.0),
             _ => {}
@@ -540,6 +553,9 @@ impl Create {
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         match t {
             Pd::Hit(n) => {
+                if let (Some((channel, key, _)), Some(live)) = (self.pads.rolling.take(), &self.live) {
+                    live.roll(channel, key, 0.0, 0);
+                }
                 let i = if self.pads.levels { self.pads.chosen } else { usize::from(n) };
                 if let (Some(live), Some(k)) = (&self.live, self.kit()) {
                     live.audition(self.channel, k.key_of(i), 0.0);
@@ -674,14 +690,27 @@ impl Create {
             return self.choose_pad(i);
         }
         if self.pads.levels {
-            return self.strike(s, self.pads.chosen, level(i % BANK));
+            return self.hold_pad(s, self.pads.chosen, level(i % BANK));
         }
         if self.pads.chosen != i {
             self.choose_pad(i);
         }
         let up =
             s.rect_of(Target::Create(Cr::Pads(Pd::Hit(i as u8)))).map_or(0.2, |r| (self.tap.1 - r.y) / r.h.max(1.0));
-        self.strike(s, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
+        self.hold_pad(s, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
+    }
+
+    /// Plays pad `i` under a finger: once, or again and again until it lifts.
+    fn hold_pad(&mut self, s: &mut State, i: usize, velocity: f32) {
+        if self.pads.roll == 0 {
+            return self.strike(s, i, velocity);
+        }
+        self.start(s);
+        if let (Some(live), Some(k)) = (&self.live, self.kit()) {
+            let key = k.key_of(i);
+            live.roll(self.channel, key, velocity, i64::from(self.pads.roll));
+            self.pads.rolling = Some((self.channel, key, velocity));
+        }
     }
 
     /// Plays pad `i` as hard as `velocity`, recorded as a keyboard's is.
@@ -827,6 +856,10 @@ impl Create {
     pub(super) fn pads_tick(&mut self, s: &mut State) {
         self.pads.hits.retain(|h| crate::clock::elapsed(h.1) < FLASH);
         self.pads.shelf.tick();
+        // A keyboard's keys and pads roll as the fingers do here.
+        if let Some(live) = &self.live {
+            live.rules().roll(self.channel, if self.kit().is_some() { self.pads.roll } else { 0 });
+        }
         let channel = self.channel;
         let live = &self.live;
         self.pads.ringing.retain(|(key, at)| {
@@ -944,11 +977,16 @@ impl Create {
     /// Sixteen pads, the first at the bottom left, and the banks under them.
     fn pad_grid(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let bank = usize::from(self.pads.bank);
-        let bar = Rect::new(r.x, r.y + r.h - 40.0, r.w - LEVELS - 6.0, 40.0);
-        let levels = Rect::new(r.x + r.w - LEVELS, r.y + r.h - 44.0, LEVELS, TOOL);
-        let lit = if self.pads.levels { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
-        let word = (Some(Icon::Steps), "Levels");
-        kit::small_tool(p, s, levels, word, lit, Target::Create(Cr::Pads(Pd::Levels)));
+        let bar = Rect::new(r.x, r.y + r.h - 40.0, r.w - 2.0 * (LEVELS + 2.0) - 4.0, 40.0);
+        let roll = menu::roll_name(self.pads.roll);
+        let tools = [(&*roll, self.pads.roll > 0, Pd::Menu(Menu::Roll)), ("Levels", self.pads.levels, Pd::Levels)];
+        for (n, (word, on, t)) in tools.into_iter().enumerate() {
+            let x = r.x + r.w - (2 - n) as f32 * (LEVELS + 2.0) + 2.0;
+            let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
+            let face = (super::mark_of(Cr::Pads(t)).map(|m| m.0), word);
+            let b = Rect::new(x, r.y + r.h - 44.0, LEVELS, TOOL);
+            kit::small_tool(p, s, b, face, look, Target::Create(Cr::Pads(t)));
+        }
         kit::tabs(p, s, bar, &BANKS, (bank, bank as f32), |n| Target::Create(Cr::Pads(Pd::Bank(n as u8))));
         let gap = 6.0;
         let (w, h) = ((r.w - 3.0 * gap) / 4.0, (r.h - 48.0 - 3.0 * gap) / 4.0);
@@ -1446,6 +1484,33 @@ mod tests {
         assert!(kit(&s).pads.iter().all(|p| p.layers.is_empty()));
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert!(!kit(&s).pads[0].layers.is_empty());
+    }
+
+    #[test]
+    fn a_held_pad_rolls_in_time_and_the_roll_is_recorded() {
+        use crate::create::live::{Heard, Live};
+        use crate::create::render::What;
+        let mut s = state();
+        take(&mut s, Menu::Roll, 4);
+        assert_eq!((s.create.pads.roll, menu::roll_name(s.create.pads.roll)), (240, "1/16".to_owned()));
+        // The studio run by hand: at 124 a beat is 21,339 frames at 44.1 kHz.
+        let (mut live, mut voice) = Live::start(&s.create.project, What::Pattern(0), 44_100.0);
+        live.play();
+        let (mut l, mut r) = (vec![0.0; 21_339], vec![0.0; 21_339]);
+        live.roll(s.create.channel, 38, 0.8, 240);
+        voice.render(&mut l, &mut r);
+        assert!(l.iter().any(|v| v.abs() > 0.05), "it is heard");
+        live.roll(s.create.channel, 38, 0.0, 0);
+        voice.render(&mut l, &mut r);
+        let notes: Vec<(u32, u8, u8)> = live
+            .heard()
+            .iter()
+            .filter_map(|h| match h {
+                Heard::Note(c, n) if *c == s.create.channel => Some((n.at, n.pitch, n.vel)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes, [0, 24, 48, 72].map(|at| (at, 38, 101)), "a sixteenth apart, on the grid");
     }
 
     #[test]
