@@ -109,7 +109,7 @@ impl Tank {
         }
         // A longer decay piles up more sound: most of that is taken back.
         let power = power.min(0.9999);
-        let feed = self.feed.to(if t.hold { 0.0 } else { ((1.0 - power) / power).powf(0.4) }, n);
+        let feed = self.feed.to(if t.hold { 0.0 } else { ((1.0 - power) / power).powf(0.4).min(1.0) }, n);
         let [mut l, mut r] = *x;
         for i in 0..n {
             (l[i], r[i]) = (l[i] * feed.at(i), r[i] * feed.at(i));
@@ -161,7 +161,7 @@ impl Before {
     /// Takes the dry block and gives the one `frames` before.
     fn run(&mut self, b: &Block<'_>, frames: f32) -> Wide {
         let n = b.left.len();
-        let by = self.by.to(frames + n as f32, n);
+        let by = self.by.to(frames, n).past(n);
         let mut out = [[0.0; MOST]; 2];
         for ((line, x), out) in self.lines.iter_mut().zip([&*b.left, &*b.right]).zip(&mut out) {
             line.put(x);
@@ -529,7 +529,7 @@ mod tests {
                 let x: Vec<f32> = (0..RATE as usize * 6).map(|_| noise.white() * 0.3).collect();
                 let out = through(fx.as_mut(), &x).0;
                 let level = 10.0 * (power(&out[out.len() - 48_000..]) / power(&x)).log10();
-                assert!((-22.0..0.0).contains(&level), "{kind:?} at {decay}: {level} dB");
+                assert!((-14.0..-6.0).contains(&level), "{kind:?} at {decay}: {level} dB");
             }
         }
     }

@@ -115,7 +115,7 @@ impl Effect for Stereo {
         let delays = [(-delay).max(0.0), delay.max(0.0)].map(|ms| (ms * 0.001 * self.rate).round());
         for (k, (from, to)) in [&*b.left, &*b.right].into_iter().zip([&mut x, &mut y]).enumerate() {
             self.lines[k].put(from);
-            self.lines[k].read(self.far[k].to(delays[k] + n as f32, n), &mut to[..n]);
+            self.lines[k].read(self.far[k].to(delays[k], n).past(n), &mut to[..n]);
         }
         // Everything that only mixes the sides is one set of four gains.
         let [ll, rl, lr, rr] = match takes.round() as u32 {
