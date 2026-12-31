@@ -93,6 +93,12 @@ const AFTER: f64 = 0.1;
 /// The seconds of a sound looked at at a time for silence.
 const LOOK: f64 = 0.01;
 
+/// The points a line from a sound's loudness has to a step at most, and in all; the tenth of a second or so its
+/// level takes to fall by half once the sound has gone; how near the line stays to what was heard.
+const ENVELOPE: (usize, usize) = (4, 2048);
+const FALL: f64 = 0.1;
+const NEAR: f32 = 0.03;
+
 /// The most clips one press makes: more than that was not meant, and would only slow the song.
 const MOST: usize = 2048;
 /// As loud as a clip's gain goes.
@@ -108,6 +114,9 @@ pub enum Mo {
     After,
     /// The clips of one thing the song plays, by its place in [`sources`]; a pattern is also the one placed next.
     Source(u16),
+    /// Every clip but the chosen muted, the chosen heard: the chosen clips alone. And every clip heard again.
+    Only,
+    Unmute,
     Chop(Grid),
     /// Chopped, and every piece plays what the first does: a stutter.
     Stutter(Grid),
@@ -130,6 +139,8 @@ pub enum Mo {
     Sound,
     /// The chosen audio clips as loud as their sound goes before it clips.
     Level,
+    /// The leading audio clip's loudness drawn as a line under it, of the knob picked to be placed.
+    Follow,
     /// Markers on the song where the sections of the leading clip's song start.
     Marks,
     /// The leading clip trimmed to one of its song's loops, by its place among the best.
@@ -154,6 +165,7 @@ impl Create {
             Mo::Others => all.filter(|i| !v.contains(i)).collect(),
             Mo::After => all.filter(|&i| clips[i].at >= self.cursor).collect(),
             Mo::Source(n) => return self.choose_source(s, usize::from(n)),
+            Mo::Only | Mo::Unmute => return self.mute_but(s, if m == Mo::Only { &v } else { &[] }, m == Mo::Only),
             _ if v.is_empty() => return,
             Mo::Chop(g) => return self.chop_clips(s, &v, g, false),
             Mo::Stutter(g) => return self.chop_clips(s, &v, g, true),
@@ -170,6 +182,7 @@ impl Create {
                 return self.swap_source(s, &v, &Kind::Audio(path));
             }
             Mo::Level => return self.level_clips(s, &v),
+            Mo::Follow => return self.line_from_sound(s),
             Mo::Marks => return self.mark_sections(s),
             Mo::Loop(n) => return self.keep_loop(s, usize::from(n)),
             Mo::Bars(n) => return self.bars_long(s, &v, n),
@@ -177,6 +190,23 @@ impl Create {
         };
         self.choose(found, self.clip);
         say(s, clips_of(self.chosen_clips().len()) + " chosen");
+    }
+
+    /// Mutes every clip but `heard` when `others`, and has `heard` heard; else every clip is heard again. Clips of
+    /// locked tracks are left as they are.
+    fn mute_but(&mut self, s: &mut State, heard: &[usize], others: bool) {
+        let clips = &self.project.clips;
+        let wrong: Vec<usize> = (0..clips.len())
+            .filter(|&i| self.free(clips[i].track) && clips[i].mute != (others && !heard.contains(&i)))
+            .collect();
+        if wrong.is_empty() || (others && heard.is_empty()) {
+            return say(s, if others { "They are the only ones heard already" } else { "No clip is muted" }.into());
+        }
+        self.edit();
+        for &i in &wrong {
+            self.project.clips[i].mute ^= true;
+        }
+        say(s, if others { clips_of(heard.len()) + " heard alone" } else { "Every clip is heard again".into() });
     }
 
     /// Chooses the clips that play source `n` of the song and shows the first; a pattern is also what the next
@@ -725,6 +755,32 @@ impl Create {
         say(s, if gains.len() == 1 { format!("Gain {db:+.1} dB") } else { clips_of(gains.len()) + " at full level" });
     }
 
+    /// Draws the leading audio clip's loudness as a line: an automation clip as long as it, on a free track, of
+    /// the knob picked to be placed, high where the sound is loud. Turned upside down it ducks what it rides under
+    /// the sound.
+    fn line_from_sound(&mut self, s: &mut State) {
+        let Some(c) = self.clip.and_then(|i| self.project.clips.get(i)).cloned() else { return };
+        let Kind::Audio(path) = &c.kind else { return };
+        let (Some(w), bpm) = self.list.waves.get(path, c.fit) else {
+            return say(s, "Its sound is still being read: try again".into());
+        };
+        let per = playlist_wave::frames_per_step(&self.project, &c, &w, bpm);
+        let secs = per / f64::from(w.rate()).max(1.0);
+        let points = envelope(&c, &w, per, secs);
+        let id = self.target();
+        if points.is_empty() || self.project.knob(id).is_none() {
+            return say(s, "Nothing to hear in it".into());
+        }
+        self.edit();
+        let mut line = Clip::new(self.free_track(c.at, c.len + 1), c.at, c.len, Kind::Automation { param: id, points });
+        line.set_ticks(c.at_ticks(), c.len_ticks(), 0);
+        self.project.clips.push(line);
+        let i = self.project.clips.len() - 1;
+        self.choose(vec![i], Some(i));
+        self.show_clip(i);
+        say(s, format!("{} follows its loudness: Shapes > Upside down ducks it", self.knob_name(id)));
+    }
+
     /// Deletes clips `v` and moves what comes later on each of their tracks earlier by the room they leave: no gap
     /// stays, and nothing is moved onto a clip that reached under one of them.
     fn close_gap(&mut self, s: &mut State, v: &[usize]) {
@@ -767,6 +823,7 @@ impl Create {
             }
             Kind::Audio(path) => {
                 out.push(row("Full level", false, Sg::More(Mo::Level)));
+                out.push(row("A line from its loudness", false, Sg::More(Mo::Follow)));
                 if self.list.waves.peek(path).is_some() {
                     out.push(more("Its length in bars", Menu::More(Page::Bars)));
                 }
@@ -802,6 +859,12 @@ impl Create {
                 }
                 v.push(more("By what they play", Menu::More(Page::Sources)));
                 let what = if p.looped.is_some() { "the loop region" } else { "the cursor's bar" };
+                if lead.is_some() {
+                    v.push(row("Mute all but these", false, Sg::More(Mo::Only)));
+                }
+                if p.clips.iter().any(|c| c.mute) {
+                    v.push(row("Unmute every clip", false, Sg::More(Mo::Unmute)));
+                }
                 v.extend([
                     row("Muted clips", false, Sg::More(Mo::Muted)),
                     row("Clips from the cursor on", false, Sg::More(Mo::After)),
@@ -839,12 +902,6 @@ impl Create {
                     row("Start on the snap  (Q)", false, Sg::More(Mo::Snap(false))),
                     row("Start and end on the snap  (Shift+Q)", false, Sg::More(Mo::Snap(true))),
                     row("Start at the cursor", false, Sg::More(Mo::Here)),
-                    row(
-                        format!("Repeat to the end of the {}", self.fill_end(to.unwrap_or(0)).1),
-                        false,
-                        Sg::More(Mo::Fill),
-                    ),
-                    row("Delete and close the gap  (Shift+Del)", false, Sg::More(Mo::Close)),
                 ];
                 if lead.is_some_and(|c| matches!(c.kind, Kind::Pattern(_))) {
                     v.push(row("As long as its pattern", false, Sg::More(Mo::Whole)));
@@ -856,6 +913,12 @@ impl Create {
                         row("End to end, shuffled", false, Sg::More(Mo::Row(Order::Mixed))),
                     ]);
                 }
+                // What makes more of them, then what takes them away, last.
+                let end = self.fill_end(to.unwrap_or(0)).1;
+                v.extend([
+                    row(format!("Repeat to the end of the {end}"), false, Sg::More(Mo::Fill)),
+                    row("Delete and close the gap  (Shift+Del)", false, Sg::More(Mo::Close)),
+                ]);
                 v
             }
             Page::Bars => {
@@ -1101,6 +1164,34 @@ fn apart(mut spans: Vec<(u32, u32)>, kept: &[(u32, u32)]) -> Vec<(u32, u32)> {
         }
     }
     out
+}
+
+/// The loudness of clip `c` along its length as the points of a line, 0 to 1 of its loudest: the loudest sample of
+/// each stretch, falling away as a sound dies once it has gone, and only the points the shape needs. `w` is its
+/// sound, played `per` frames a step, a step `secs` seconds long.
+fn envelope(c: &Clip, w: &Peaks, per: f64, secs: f64) -> Vec<Point> {
+    let steps = f64::from(c.len_ticks()) / f64::from(STEP);
+    let count = ((steps * ENVELOPE.0 as f64).ceil() as usize).clamp(1, ENVELOPE.1);
+    let each = steps * per / count as f64;
+    let first = f64::from(c.offset_ticks()) / f64::from(STEP) * per;
+    // What is left of the level after one point's time with nothing heard.
+    let fall = 0.5f64.powf(steps * secs / count as f64 / FALL) as f32;
+    let mut level = 0.0f32;
+    let mut moves: Vec<(f32, f32)> = Vec::with_capacity(count + 1);
+    for k in 0..=count {
+        let (a, b) = ((first + k as f64 * each) as usize, (first + (k + 1) as f64 * each) as usize);
+        let (a, b) = if c.reverse { (w.frames().saturating_sub(b), w.frames().saturating_sub(a)) } else { (a, b) };
+        let [low, high] = if b > a { w.span(a, b) } else { [0.0, 0.0] };
+        level = high.max(-low).max(level * fall);
+        moves.push((k as f32 / count as f32, level));
+    }
+    let top = moves.iter().fold(0.0f32, |m, x| m.max(x.1));
+    if top <= 0.0 {
+        return Vec::new();
+    }
+    moves.iter_mut().for_each(|m| m.1 /= top);
+    let kept = djsugar_studio::automation::thinned(&moves, NEAR);
+    kept.into_iter().map(|(at, level)| Point::new(at, level)).collect()
 }
 
 /// The stretches of clip `c` with something to hear, as ticks of the song: silences of [`QUIET`] seconds or more
@@ -1388,7 +1479,7 @@ mod tests {
             let chosen: Vec<usize> = (0..all).filter(|_| roll(2) == 0).collect();
             let lead = chosen.first().copied();
             s.create.choose(chosen, lead);
-            let m = match roll(26) {
+            let m = match roll(29) {
                 0 => Mo::Alike,
                 1 => Mo::Muted,
                 2 => Mo::Others,
@@ -1412,6 +1503,9 @@ mod tests {
                 22 => Mo::Chop(Grid::Sections),
                 23 => Mo::Strip,
                 24 => Mo::Loop(0),
+                25 => Mo::Follow,
+                26 => Mo::Only,
+                27 => Mo::Unmute,
                 _ => Mo::Close,
             };
             let before = s.create.project.clone();
@@ -1742,7 +1836,7 @@ mod tests {
                             8 => Mo::Play(roll(3) as u16),
                             9 => Mo::Close,
                             10 => Mo::Others,
-                            _ => Mo::Source(roll(5) as u16),
+                            _ => [Mo::Source(roll(5) as u16), Mo::Only, Mo::Unmute][roll(3) as usize],
                         };
                         s.with_create(|c, s| c.more_do(s, m));
                         format!("{m:?}")
@@ -1883,6 +1977,50 @@ mod tests {
             s.create_key(Key::Char('z'), CTRL);
         }
         assert_eq!(on(&s, 0), [(4, 2), (10, 6), (20, 3), (40, 8)], "ten steps back: as it began");
+    }
+
+    #[test]
+    fn a_sounds_loudness_is_drawn_as_a_line_under_it() {
+        let dir = std::env::temp_dir().join(format!("create-follow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kick.wav");
+        // A hit at the start of each of four seconds, dying away in a quarter of one.
+        let hit = |i: usize| {
+            let t = (i % 8_000) as f32 / 8_000.0;
+            (i as f32 * 0.4).sin() * (-t * 16.0).exp() * 0.5
+        };
+        let flat: Vec<f32> = (0..8_000 * 4).flat_map(|i| [hit(i); 2]).collect();
+        std::fs::write(&path, crate::sounds::wav(2, 8_000, &flat)).unwrap();
+        let mut s = song(vec![Clip::new(0, 8, 32, Kind::Audio(path)), pattern(1, 0, 64)]);
+        s.create.project.bpm = 120.0;
+        let from = std::time::Instant::now();
+        while s.create.list.waves.busy() && from.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            paint_at(&mut s, DESK.0, DESK.1);
+        }
+        s.create.choose(vec![0], Some(0));
+        let rides = s.create.target();
+        pick(&mut s, Menu::Clip, Mo::Follow);
+        let line = s.create.project.clips.last().unwrap().clone();
+        let Kind::Automation { param, points } = &line.kind else { panic!("a line: {:?}", line.kind) };
+        assert_eq!(
+            (*param, line.track, line.at, line.len),
+            (rides, 2, 8, 32),
+            "under it, on the first track free there"
+        );
+        assert_eq!(s.create.clip, Some(2), "and it is the one open, to be turned upside down or given another knob");
+        let at = |f: f32| crate::create::level_at(points, f);
+        // Each second is a quarter of the clip: loud at its start, all but gone before the next.
+        for k in 0..4 {
+            let start = k as f32 * 0.25;
+            assert!(at(start + 0.004) > 0.7, "the hit at {start}: {}", at(start + 0.004));
+            assert!(at(start + 0.2) < 0.15, "died away after it: {}", at(start + 0.2));
+        }
+        assert!(points.len() < 60, "only the points its shape needs: {}", points.len());
+        assert!(points.windows(2).all(|p| p[0].at <= p[1].at) && points.iter().all(|p| (0.0..=1.0).contains(&p.level)));
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(s.create.project.clips.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2163,6 +2301,18 @@ mod tests {
         s.create.cursor = 32;
         pick(&mut s, Menu::More(Page::Choose), Mo::After);
         assert_eq!(s.create.chosen_clips(), [2, 3, 6], "those that start at bar 3 or later");
+
+        // The chosen alone: every other clip muted in one step, and all heard again in another.
+        s.create.choose(vec![1, 4], Some(1));
+        pick(&mut s, Menu::More(Page::Choose), Mo::Only);
+        let muted = |s: &State| s.create.project.clips.iter().map(|c| c.mute).collect::<Vec<_>>();
+        assert_eq!(muted(&s), [true, false, true, true, false, true, true, true]);
+        pick(&mut s, Menu::More(Page::Choose), Mo::Only);
+        pick(&mut s, Menu::More(Page::Choose), Mo::Unmute);
+        assert!(muted(&s).iter().all(|m| !m));
+        s.create_key(Key::Char('z'), CTRL);
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(muted(&s), [false, false, false, true, false, false, false, false], "two steps, as they were");
 
         // A locked track's clips are never chosen, so nothing done next can change them.
         s.create.project.track_mut(0).fixed = true;

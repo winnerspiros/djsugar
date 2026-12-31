@@ -188,7 +188,7 @@ fn song(t: playlist::Sg) -> Option<(Icon, u8)> {
         Sg::Menu(Menu::Build) => (Icon::Wand, 4),
         Sg::Clip(c) => (
             match c {
-                Ct::Cut | Ct::Split | Ct::SplitHere => Icon::Split,
+                Ct::Cut | Ct::Split | Ct::SplitHere | Ct::SplitBox => Icon::Split,
                 Ct::Copy | Ct::Double => Icon::Clone,
                 Ct::Paste => Icon::Paste,
                 Ct::Delete => Icon::Delete,

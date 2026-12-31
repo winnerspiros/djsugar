@@ -427,6 +427,9 @@ impl Create {
             row("Split at the cursor", false, Sg::Clip(Ct::SplitHere)),
             more("Colour", Menu::Colour),
         ]);
+        if self.box_cuts().is_some() {
+            out.insert(0, row("Cut along the box", false, Sg::Clip(Ct::SplitBox)));
+        }
         out.append(&mut own);
         if many {
             out.push(row("Group", c.group > 0, Sg::Clip(Ct::Group)));
