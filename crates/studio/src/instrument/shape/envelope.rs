@@ -205,10 +205,10 @@ mod tests {
 
     #[test]
     fn waves_stay_in_range_and_random_holds_for_a_turn() {
-        for n in 0..WAVES.len() {
+        for (n, name) in WAVES.iter().enumerate() {
             let all: Vec<f32> = (0..1000).map(|k| wave(n, f64::from(k) * 0.01)).collect();
             let (lo, hi) = all.iter().fold((9.0f32, -9.0f32), |(a, b), x| (a.min(*x), b.max(*x)));
-            assert!(lo >= -1.001 && hi <= 1.001 && hi - lo > 1.0, "{}: {lo} to {hi}", WAVES[n]);
+            assert!(lo >= -1.001 && hi <= 1.001 && hi - lo > 1.0, "{name}: {lo} to {hi}");
         }
         assert!(wave(0, 0.25) > 0.999 && wave(1, 0.25) == 1.0 && wave(3, 0.0) == -1.0);
         assert_eq!(wave(5, 3.1), wave(5, 3.9));

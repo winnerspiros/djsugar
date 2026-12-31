@@ -92,6 +92,10 @@ impl Project {
             let desc = [TEMPOS, SONG_PITCHES].get(usize::from(id.index)).filter(|_| id.slot == Slot::Strip)?;
             return Some(Knob::new(*desc));
         }
+        // A channel's shape has no knobs in the document yet.
+        if id.slot == Slot::Shape {
+            return None;
+        }
         if id.slot == Slot::Source {
             let ch = self.channels.get(usize::from(id.strip))?;
             return Some(match id.index {
@@ -167,6 +171,7 @@ impl Project {
                     k => s.sends[usize::from(k - STRIP_SEND)].level,
                 }
             }
+            (Slot::Shape, _) => return None,
         };
         Some(knob.place(value))
     }
@@ -207,6 +212,7 @@ impl Project {
                     k => s.sends[usize::from(k - STRIP_SEND)].level = v,
                 }
             }
+            (Slot::Shape, _) => {}
         }
     }
 
@@ -244,6 +250,7 @@ impl Project {
                 format!("{} to {}", self.strips[n].name, self.strips.get(to).map_or("", |s| s.name.as_str()))
             }
             Slot::Strip => format!("{} {knob}", self.strips[n].name),
+            Slot::Shape => return None,
         })
     }
 }
