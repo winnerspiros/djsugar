@@ -7,7 +7,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::{App, Error, Event, Frame};
+use crate::{App, Beside, Error, Event, Frame};
 
 pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(), Error> {
     let (conn, screen) = RustConnection::connect(None).map_err(Error::from)?;
@@ -15,36 +15,13 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
     let (root_window, depth) = (root.root, root.root_depth);
     let mm = root.height_in_millimeters;
     let mut scale = dpi_scale(root.height_in_pixels, mm);
-    let window = conn.generate_id().map_err(Error::from)?;
-    let mask = EventMask::EXPOSURE
-        | EventMask::STRUCTURE_NOTIFY
-        | EventMask::KEY_PRESS
-        | EventMask::KEY_RELEASE
-        | EventMask::FOCUS_CHANGE
-        | EventMask::BUTTON_PRESS
-        | EventMask::BUTTON_RELEASE
-        | EventMask::POINTER_MOTION;
-    conn.create_window(
-        depth,
-        window,
-        root_window,
-        0,
-        0,
-        width as u16,
-        height as u16,
-        0,
-        WindowClass::INPUT_OUTPUT,
-        0,
-        &CreateWindowAux::new().background_pixel(0).event_mask(mask),
-    )
-    .map_err(Error::from)?;
     let atom = |name: &[u8]| -> Result<u32, Error> {
         Ok(conn.intern_atom(false, name).map_err(Error::from)?.reply().map_err(Error::from)?.atom)
     };
     let (protocols, delete, net_name, utf8) =
         (atom(b"WM_PROTOCOLS")?, atom(b"WM_DELETE_WINDOW")?, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?);
-    conn.change_property32(PropMode::REPLACE, window, protocols, AtomEnum::ATOM, &[delete]).map_err(Error::from)?;
-    conn.change_property8(PropMode::REPLACE, window, net_name, utf8, title.as_bytes()).map_err(Error::from)?;
+    let names = Names { protocols, delete, net_name, utf8, active: atom(b"_NET_ACTIVE_WINDOW")? };
+    let (window, gc) = open(&conn, (root_window, depth), &names, title, (width, height))?;
     let dnd = Dnd {
         enter: atom(b"XdndEnter")?,
         position: atom(b"XdndPosition")?,
@@ -60,11 +37,6 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
     let aware = atom(b"XdndAware")?;
     conn.change_property32(PropMode::REPLACE, window, aware, AtomEnum::ATOM, &[5]).map_err(Error::from)?;
     let mut dragged_from = 0;
-    conn.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())
-        .map_err(Error::from)?;
-    let gc = conn.generate_id().map_err(Error::from)?;
-    conn.create_gc(gc, window, &CreateGCAux::new().graphics_exposures(0)).map_err(Error::from)?;
-    conn.map_window(window).map_err(Error::from)?;
     // The screen's own changes of size come too, so a new resolution brings its scale while running.
     let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
     conn.change_window_attributes(root_window, &watch).map_err(Error::from)?;
@@ -91,6 +63,7 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
 
     let max_request = conn.maximum_request_bytes();
     let mut size = (width, height);
+    let mut beside: Vec<Side> = Vec::new();
     app.event(Event::Resize { width, height, scale });
     let mut dirty = true;
     loop {
@@ -101,10 +74,22 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
         };
         let mut pending = None;
         while let Some(e) = event {
+            let aimed = where_of(&e).and_then(|w| beside.iter().position(|b| b.window == w));
+            app.aim(aimed.map(|i| beside[i].want.id));
             let mapped = match e {
                 XEvent::Expose(e) if e.count == 0 => Some(Event::Redraw),
                 XEvent::ConfigureNotify(e) => {
-                    configured(e.window == root_window, (e.width, e.height), mm, &mut size, &mut scale)
+                    let size = aimed.map_or(&mut size, |i| &mut beside[i].size);
+                    let took = configured(e.window == root_window, (e.width, e.height), mm, size, &mut scale);
+                    // A new resolution of the screen brings its scale to every window.
+                    if e.window == root_window && took.is_some() {
+                        for b in &beside {
+                            app.aim(Some(b.want.id));
+                            app.event(Event::Resize { width: b.size.0, height: b.size.1, scale });
+                        }
+                        app.aim(None);
+                    }
+                    took
                 }
                 XEvent::MotionNotify(e) => Some(Event::Pointer { x: f32::from(e.event_x), y: f32::from(e.event_y) }),
                 XEvent::ButtonPress(e) => Some(Event::Button { button: e.detail, pressed: true }),
@@ -153,6 +138,7 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
                 _ => None,
             };
             match mapped {
+                Some(Event::Close) if aimed.is_some() => dirty |= app.event(Event::Close),
                 Some(Event::Close) => {
                     app.event(Event::Close);
                     return Ok(());
@@ -173,6 +159,7 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
             conn.configure_window(window, &ConfigureWindowAux::new().width(w).height(h)).map_err(Error::from)?;
             dirty = true;
         }
+        dirty |= step(&conn, (root_window, depth), &names, scale, app, &mut beside)?;
         let animating = app.animating();
         if dirty || animating {
             dirty = false;
@@ -182,9 +169,138 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
             let mut result = Ok(());
             app.draw(&mut |f: Frame<'_>| result = put(&conn, window, gc, depth, &f, max_request));
             result?;
+            for b in beside.iter().filter(|b| b.want.shown) {
+                let mut result = Ok(());
+                app.draw_beside(b.want.id, &mut |f: Frame<'_>| {
+                    result = put(&conn, b.window, b.gc, depth, &f, max_request);
+                });
+                result?;
+            }
             conn.flush().map_err(Error::from)?;
         }
     }
+}
+
+/// The atoms every window is named and closed by.
+struct Names {
+    protocols: u32,
+    delete: u32,
+    net_name: u32,
+    utf8: u32,
+    active: u32,
+}
+
+/// A window beside the main one, as it was last wanted.
+struct Side {
+    want: Beside,
+    window: u32,
+    gc: u32,
+    size: (u32, u32),
+}
+
+/// Makes a window called `title` and shows it: the window and what it is drawn with.
+fn open(
+    conn: &RustConnection,
+    (root, depth): (u32, u8),
+    n: &Names,
+    title: &str,
+    (width, height): (u32, u32),
+) -> Result<(u32, u32), Error> {
+    let window = conn.generate_id().map_err(Error::from)?;
+    let mask = EventMask::EXPOSURE
+        | EventMask::STRUCTURE_NOTIFY
+        | EventMask::KEY_PRESS
+        | EventMask::KEY_RELEASE
+        | EventMask::FOCUS_CHANGE
+        | EventMask::BUTTON_PRESS
+        | EventMask::BUTTON_RELEASE
+        | EventMask::POINTER_MOTION;
+    conn.create_window(
+        depth,
+        window,
+        root,
+        0,
+        0,
+        width as u16,
+        height as u16,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new().background_pixel(0).event_mask(mask),
+    )
+    .map_err(Error::from)?;
+    conn.change_property32(PropMode::REPLACE, window, n.protocols, AtomEnum::ATOM, &[n.delete]).map_err(Error::from)?;
+    conn.change_property8(PropMode::REPLACE, window, n.net_name, n.utf8, title.as_bytes()).map_err(Error::from)?;
+    conn.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())
+        .map_err(Error::from)?;
+    let gc = conn.generate_id().map_err(Error::from)?;
+    conn.create_gc(gc, window, &CreateGCAux::new().graphics_exposures(0)).map_err(Error::from)?;
+    conn.map_window(window).map_err(Error::from)?;
+    Ok((window, gc))
+}
+
+/// Opens the windows newly wanted beside the main one, shuts those no longer, hides, shows and raises the rest;
+/// whether any was opened or shown, and so is to be drawn.
+fn step(
+    conn: &RustConnection,
+    screen: (u32, u8),
+    names: &Names,
+    scale: f32,
+    app: &mut impl App,
+    beside: &mut Vec<Side>,
+) -> Result<bool, Error> {
+    let wanted = app.beside();
+    let mut drawn = false;
+    for b in beside.extract_if(.., |b| !wanted.iter().any(|w| w.id == b.want.id)) {
+        conn.free_gc(b.gc).map_err(Error::from)?;
+        conn.destroy_window(b.window).map_err(Error::from)?;
+        drawn = true;
+    }
+    for w in wanted {
+        let Some(b) = beside.iter_mut().find(|b| b.want.id == w.id) else {
+            if w.shown {
+                let (window, gc) = open(conn, screen, names, &w.title, w.size)?;
+                app.aim(Some(w.id));
+                app.event(Event::Resize { width: w.size.0, height: w.size.1, scale });
+                beside.push(Side { size: w.size, want: w, window, gc });
+                drawn = true;
+            }
+            continue;
+        };
+        if b.want.shown != w.shown {
+            match w.shown {
+                true => conn.map_window(b.window).map_err(Error::from)?,
+                false => conn.unmap_window(b.window).map_err(Error::from)?,
+            };
+            drawn = true;
+        }
+        if w.front > b.want.front {
+            conn.map_window(b.window).map_err(Error::from)?;
+            // 1: asked by an application, as the pager's own asking is 2.
+            let ask = ClientMessageEvent::new(32, b.window, names.active, [1, 0, 0, 0, 0]);
+            let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+            conn.send_event(false, screen.0, to, ask).map_err(Error::from)?;
+        }
+        b.want = w;
+    }
+    if drawn {
+        conn.flush().map_err(Error::from)?;
+    }
+    Ok(drawn)
+}
+
+/// The window an event came to.
+fn where_of(e: &XEvent) -> Option<u32> {
+    Some(match e {
+        XEvent::Expose(e) => e.window,
+        XEvent::ConfigureNotify(e) => e.window,
+        XEvent::MotionNotify(e) => e.event,
+        XEvent::ButtonPress(e) | XEvent::ButtonRelease(e) => e.event,
+        XEvent::KeyPress(e) | XEvent::KeyRelease(e) => e.event,
+        XEvent::FocusOut(e) => e.event,
+        XEvent::ClientMessage(e) => e.window,
+        _ => return None,
+    })
 }
 
 /// The atoms of the drag and drop protocol.
@@ -312,5 +428,137 @@ mod drop_tests {
             b"# from the file manager\r\nfile:///home/me/My%20Skin.djsskin\r\nfile://host/tmp/a.lrc\r\nhttps://x/y\r\n";
         let got = super::files(list);
         assert_eq!(got, [std::path::PathBuf::from("/home/me/My Skin.djsskin"), "/tmp/a.lrc".into()]);
+    }
+}
+
+#[cfg(test)]
+mod beside_tests {
+    use super::*;
+
+    /// What happened, and to which window.
+    type Heard = (Option<u32>, Event);
+
+    /// An app with a window beside its main one, telling a watcher all that happens to it.
+    struct Two {
+        beside: Vec<Beside>,
+        aim: Option<u32>,
+        heard: std::sync::mpsc::Sender<Heard>,
+        over: bool,
+    }
+
+    impl App for Two {
+        fn event(&mut self, event: Event) -> bool {
+            match (self.aim, event) {
+                (Some(id), Event::Close) => self.beside.retain(|b| b.id != id),
+                // The middle button ends it, the right one puts the other window away or back.
+                (_, Event::Button { button: 2, .. }) => self.over = true,
+                (_, Event::Button { button: 3, pressed: true }) => {
+                    self.beside.iter_mut().for_each(|b| b.shown = !b.shown)
+                }
+                _ => {}
+            }
+            self.heard.send((self.aim, event)).is_ok()
+        }
+        fn aim(&mut self, window: Option<u32>) {
+            self.aim = window;
+        }
+        fn beside(&mut self) -> Vec<Beside> {
+            self.beside.clone()
+        }
+        fn dropped(&mut self, _: Vec<std::path::PathBuf>) -> bool {
+            false
+        }
+        fn animating(&self) -> bool {
+            false
+        }
+        fn closing(&self) -> bool {
+            self.over
+        }
+        fn draw(&mut self, present: &mut dyn FnMut(Frame<'_>)) {
+            present(Frame { bytes: &[10; 64 * 48 * 4], stride: 64 * 4, width: 64, height: 48 });
+        }
+        fn draw_beside(&mut self, _: u32, present: &mut dyn FnMut(Frame<'_>)) {
+            present(Frame { bytes: &[200; 32 * 24 * 4], stride: 32 * 4, width: 32, height: 24 });
+        }
+    }
+
+    #[test]
+    #[ignore = "opens windows on the X server DISPLAY names"]
+    fn a_window_beside_the_main_one_is_drawn_heard_and_shut_by_itself() {
+        use std::time::Duration;
+        use x11rb::protocol::xproto::{ButtonPressEvent, KeyButMask, MapState};
+        let (heard, hear) = std::sync::mpsc::channel();
+        let app = std::thread::spawn(move || {
+            let want = Beside { id: 3, title: "Mixer".into(), size: (32, 24), shown: true, front: 0 };
+            let mut app = Two { beside: vec![want], aim: None, heard, over: false };
+            run("Main", 64, 48, &mut app)
+        });
+        let wait = |want: &dyn Fn(&Heard) -> bool| loop {
+            let got = hear.recv_timeout(Duration::from_secs(10)).expect("it is told of");
+            if want(&got) {
+                break;
+            }
+        };
+        wait(&|e| matches!(e, (Some(3), Event::Resize { width: 32, height: 24, .. })));
+        let (conn, screen) = RustConnection::connect(None).unwrap();
+        let root = conn.setup().roots[screen].root;
+        let named = |name: &str| {
+            let all = conn.query_tree(root).unwrap().reply().unwrap().children;
+            all.into_iter().find(|&w| {
+                let p = conn.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 64).unwrap();
+                p.reply().is_ok_and(|p| p.value == name.as_bytes())
+            })
+        };
+        let soon = |what: &str, f: &dyn Fn() -> bool| {
+            let done = (0..100).any(|_| f() || (std::thread::sleep(Duration::from_millis(50)), false).1);
+            assert!(done, "{what}");
+        };
+        let pixel = |w: u32| {
+            let i = conn.get_image(ImageFormat::Z_PIXMAP, w, 5, 5, 1, 1, u32::MAX).unwrap().reply();
+            i.map(|i| i.data[0]).unwrap_or(0)
+        };
+        let (main, mixer) = (named("Main").expect("the main window"), named("Mixer").expect("the one beside it"));
+        // No window manager is counted on to put them apart, and what is under another is not drawn.
+        conn.configure_window(mixer, &ConfigureWindowAux::new().x(200)).unwrap();
+        soon("both are drawn, each with its own", &|| (pixel(main), pixel(mixer)) == (10, 200));
+        let press = |w: u32, button: u8| {
+            let e = ButtonPressEvent {
+                response_type: x11rb::protocol::xproto::BUTTON_PRESS_EVENT,
+                detail: button,
+                sequence: 0,
+                time: 0,
+                root,
+                event: w,
+                child: 0,
+                root_x: 0,
+                root_y: 0,
+                event_x: 7,
+                event_y: 8,
+                state: KeyButMask::default(),
+                same_screen: true,
+            };
+            conn.send_event(false, w, EventMask::BUTTON_PRESS, e).unwrap();
+            conn.flush().unwrap();
+        };
+        press(mixer, 1);
+        wait(&|e| *e == (Some(3), Event::Button { button: 1, pressed: true }));
+        press(main, 1);
+        wait(&|e| *e == (None, Event::Button { button: 1, pressed: true }));
+        let up = |w: u32| {
+            let a = conn.get_window_attributes(w).unwrap().reply();
+            a.is_ok_and(|a| a.map_state == MapState::VIEWABLE)
+        };
+        press(main, 3);
+        soon("it is put away", &|| !up(mixer));
+        press(main, 3);
+        soon("and is back, drawn again", &|| up(mixer) && pixel(mixer) == 200);
+        // Shut from its frame, it alone goes.
+        let atom = |n: &[u8]| conn.intern_atom(false, n).unwrap().reply().unwrap().atom;
+        tell(&conn, mixer, atom(b"WM_PROTOCOLS"), [atom(b"WM_DELETE_WINDOW"), 0, 0, 0, 0]).unwrap();
+        wait(&|e| *e == (Some(3), Event::Close));
+        soon("it is gone", &|| named("Mixer").is_none());
+        assert!(up(main));
+        press(main, 2);
+        app.join().unwrap().unwrap();
     }
 }

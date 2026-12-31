@@ -63,7 +63,7 @@ pub(crate) mod style_canvas;
 mod style_controls;
 mod style_icons;
 mod style_marks;
-mod windows;
+pub(crate) mod windows;
 use crate::create::arrange;
 use crate::create::ideas;
 use crate::create::live::Live;
@@ -231,6 +231,8 @@ pub enum Named {
     Group(usize),
     /// The kept song, or template, of a row in the file panel.
     File(files::List, usize),
+    /// One of the player's own layouts of the views.
+    Layout(usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -583,6 +585,9 @@ impl Create {
         if let Named::File(list, i) = what {
             return self.file_renamed(list, i, name);
         }
+        if let Named::Layout(i) = what {
+            return self.layout_renamed(i, name);
+        }
         self.edit();
         let slot = match what {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
@@ -594,7 +599,7 @@ impl Create {
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
             Named::Pattern(i) => self.project.patterns.get_mut(i).map(|p| &mut p.name),
             Named::Group(i) => self.project.channels.get_mut(i).map(|c| &mut c.group),
-            Named::File(..) => None,
+            Named::File(..) | Named::Layout(_) => None,
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -614,6 +619,7 @@ impl Create {
             Named::Pattern(i) => self.project.patterns.get(i).map(|p| p.name.clone()),
             Named::Group(i) => self.project.channels.get(i).map(|c| c.group.clone()),
             Named::File(list, i) => self.file_called(list, i),
+            Named::Layout(i) => self.mine().nth(i).map(|d| d.0.clone()),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
@@ -922,6 +928,7 @@ impl Create {
             }
             Cr::Section(n) => {
                 self.section = n;
+                self.bring_up(n);
                 self.roll.centre |= n == PIANO;
                 if n == BROWSE {
                     self.browse_tab(s, self.browse);
@@ -1241,7 +1248,9 @@ impl Create {
             self.more_panel(p, s, r, body.y);
         }
         self.left_card(p, s, body);
-        self.draw_knob_menu(p, s, r);
+        if !self.menu_afar() {
+            self.draw_knob_menu(p, s, r);
+        }
         self.carried(p, s);
         self.layouts(p, s, r);
         self.keys_sheet(p, s, r);

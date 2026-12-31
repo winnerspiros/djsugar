@@ -140,6 +140,7 @@ fn window(t: Wn) -> Hint {
         Wn::Away => ("", ""),
         Wn::Ready(_) | Wn::Mine(_) => ("Lays the views out like this", ""),
         Wn::Keep => ("Keeps how the views stand now, to come back to", ""),
+        Wn::Name(_) => ("A name of your own for this layout", ""),
         Wn::Forget(_) => ("Lets this layout go", ""),
         Wn::Show(_) => ("Every change so far, beside the others", "Ctrl Alt Z"),
         Wn::Column(_) => ("Where the browser stands", ""),

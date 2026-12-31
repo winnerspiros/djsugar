@@ -30,9 +30,9 @@ const TWICE: std::time::Duration = std::time::Duration::from_millis(350);
 const MARK: f32 = 40.0;
 const COLUMN: (f32, f32) = (220.0, 460.0);
 /// Where a view in a window of its own is laid out: far to the right of everything, so a touch says which it is in.
-pub(crate) const FAR: f32 = 20_000.0;
+const FAR: f32 = 20_000.0;
 /// Set where the system gives a view a window of its own.
-pub(crate) static OWN: AtomicBool = AtomicBool::new(cfg!(test));
+static OWN: AtomicBool = AtomicBool::new(cfg!(test));
 
 fn own() -> bool {
     OWN.load(Ordering::Relaxed)
@@ -54,13 +54,14 @@ pub enum Wn {
     Shut(u8),
     /// The first view gives its place to the second.
     Turn(u8, u8),
-    /// The list of layouts, one of those built in, one of the player's, theirs kept or let go.
+    /// The list of layouts, one of those built in, one of the player's, theirs kept, let go or named.
     Menu,
     Away,
     Ready(u8),
     Mine(u8),
     Keep,
     Forget(u8),
+    Name(u8),
     /// A view opened beside the others, or shut; and the browser's column to its next place.
     Show(u8),
     Column(u8),
@@ -351,6 +352,8 @@ pub struct Desk {
     menu: Option<Instant>,
     /// The window is wide enough for more than one.
     wide: bool,
+    /// The view last asked to the front in its own window, and how many times one was.
+    front: (u8, u32),
 }
 
 impl Default for Desk {
@@ -370,6 +373,7 @@ impl Default for Desk {
             turning: None,
             menu: None,
             wide: false,
+            front: (0, 0),
         }
     }
 }
@@ -400,13 +404,39 @@ pub(super) fn known(v: u8) -> (Icon, &'static str) {
     }
 }
 
-/// A window of the system's a view is shown in.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Own {
-    pub view: u8,
-    pub title: &'static str,
-    /// Its size as it was last, in points.
-    pub size: (f32, f32),
+/// The platform can open windows of its own.
+pub(crate) fn allow() {
+    OWN.store(true, Ordering::Relaxed);
+}
+
+/// The views that should have a window: each with its title, its size as it was last in points, and how often it was
+/// asked to the front.
+pub(crate) fn wanted(s: &State) -> impl Iterator<Item = (u8, &'static str, (f32, f32), u32)> + '_ {
+    let w = &s.create.windows;
+    let out = w.stand.lifted.iter().filter(|l| l.out);
+    out.map(|l| (l.view, known(l.view).1, (l.at.w, l.at.h), if w.front.0 == l.view { w.front.1 } else { 0 }))
+}
+
+/// The system shut view `v`'s window: it is docked again.
+pub(crate) fn closed(s: &mut State, v: u8) {
+    s.create.take_out(v);
+    s.create.show_beside(v);
+    s.create.keep_windows();
+}
+
+/// View `v` painted for its own window, `size` in points, laid out where [`from`] says, far from the rest.
+pub(crate) fn paint(p: &mut Painter, s: &mut State, v: u8, size: (f32, f32)) {
+    s.with_create(|c, s| {
+        if s.view != View::Create {
+            c.refresh(s);
+        }
+        c.paint_own(p, s, v, size);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn open(s: &mut State, v: u8) {
+    s.with_create(|c, s| c.win_press(s, Wn::Out(v)));
 }
 
 impl Desk {
@@ -862,8 +892,11 @@ impl Create {
                 let n = (1..).find(|n| self.shelf.choices.desk(&format!("Layout {n}")).is_none()).unwrap_or(1);
                 self.shelf.choices.keep_desk(&format!("Layout {n}"), self.windows.stand.to_json());
                 self.shelf.choices.save();
-                say(s, format!("Kept as Layout {n}"));
+                // Its name can be typed over at once.
+                let last = self.mine().count() - 1;
+                self.rename(s, Named::Layout(last));
             }
+            Wn::Name(n) => self.rename(s, Named::Layout(usize::from(n))),
             Wn::Forget(n) => {
                 let name = self.mine().nth(usize::from(n)).map(|d| d.0.clone());
                 if let Some(name) = name {
@@ -891,7 +924,22 @@ impl Create {
     }
 
     /// The player's own layouts.
-    fn mine(&self) -> impl Iterator<Item = &(String, Value)> {
+    /// Layout `n` of the player's is called `name` from now on, numbered when another is already.
+    pub(super) fn layout_renamed(&mut self, n: usize, name: &str) {
+        let Some(old) = self.mine().nth(n).map(|d| d.0.clone()).filter(|o| o != name) else { return };
+        let desks = &mut self.shelf.choices.desks;
+        let free = |x: &str| desks.iter().all(|d| d.0 != x);
+        let name = std::iter::once(name.to_owned())
+            .chain((2..).map(|k| format!("{name} {k}")))
+            .find(|x| *x == old || free(x))
+            .unwrap_or_default();
+        if let Some(d) = desks.iter_mut().find(|d| d.0 == old) {
+            d.0 = name;
+        }
+        self.shelf.choices.save();
+    }
+
+    pub(super) fn mine(&self) -> impl Iterator<Item = &(String, Value)> {
         self.shelf.choices.desks.iter().filter(|d| !d.0.is_empty())
     }
 
@@ -1121,13 +1169,16 @@ impl Create {
         for (n, name) in READY.iter().enumerate() {
             let stand = ready(n);
             let on = stand.docked == self.windows.stand.docked && self.windows.stand.lifted.is_empty();
-            layout_tile(p, s, place(n), &stand, name, on, t(Wn::Ready(n as u8)));
+            layout_tile(p, s, place(n), &stand, (name, 0.0), on, t(Wn::Ready(n as u8)));
         }
         for (n, (name, v)) in mine.iter().enumerate() {
             let Some(stand) = Stand::from_json(v) else { continue };
             let b = place(READY.len() + n);
-            layout_tile(p, s, b, &stand, name, stand == self.windows.stand, t(Wn::Mine(n as u8)));
+            let called = self.named(Named::Layout(n), name);
+            layout_tile(p, s, b, &stand, (&called, 56.0), stand == self.windows.stand, t(Wn::Mine(n as u8)));
             let gone = Rect::new(b.x + b.w - 28.0, b.y + b.h - 28.0, 28.0, 28.0);
+            let pen = Rect::new(gone.x - 28.0, gone.y, 28.0, 28.0);
+            kit::small_mark(p, s, pen, Icon::Pencil, Look::Quiet, t(Wn::Name(n as u8)));
             kit::small_mark(p, s, gone, Icon::Close, Look::Quiet, t(Wn::Forget(n as u8)));
         }
         let keep = place(READY.len() + mine.len());
@@ -1171,25 +1222,23 @@ impl Create {
         open
     }
 
-    /// The views the system should give windows of their own.
-    pub(crate) fn own_windows(&self) -> impl Iterator<Item = Own> + '_ {
-        let out = self.windows.stand.lifted.iter().filter(|l| l.out);
-        out.map(|l| Own { view: l.view, title: known(l.view).1, size: (l.at.w, l.at.h) })
+    /// The tab of a view with a window of its own brings that to the front.
+    pub(super) fn bring_up(&mut self, v: u8) {
+        if self.windows.stand.lifted.iter().any(|l| l.view == v && l.out) {
+            self.windows.front = (v, self.windows.front.1 + 1);
+        }
     }
 
-    /// The system shut view `v`'s window: it is docked again.
-    pub(crate) fn own_shut(&mut self, v: u8) {
-        self.take_out(v);
-        self.show_beside(v);
-        self.keep_windows();
+    /// Whether the open knob menu belongs to a window of its own.
+    pub(super) fn menu_afar(&self) -> bool {
+        self.fx.menu.is_some_and(|m| m.1.x > FAR * 0.5)
     }
 
-    /// View `v` drawn for its own window, `w` by `h`, laid out [`FAR`] to the right of the rest.
-    pub(crate) fn paint_own(&mut self, p: &mut Painter, s: &mut State, v: u8, (w, h): (f32, f32)) {
+    fn paint_own(&mut self, p: &mut Painter, s: &mut State, v: u8, (w, h): (f32, f32)) {
         if let Some(l) = self.windows.stand.lifted.iter_mut().find(|l| l.view == v) {
             (l.at.w, l.at.h) = (w, h);
         }
-        let from = far(v);
+        let from = from(v);
         s.hits.retain(|h| h.rect.x < from - FAR * 0.5 || h.rect.x >= from + FAR * 0.5);
         self.windows.areas.retain(|a| a.0 != v);
         p.rect(from, 0.0, w, h, 0.0, kit::INK1);
@@ -1199,11 +1248,14 @@ impl Create {
         self.section = v;
         self.view(p, s, r);
         self.section = now;
+        if self.fx.menu.is_some_and(|m| r.hit(m.1.x, m.1.y)) {
+            self.draw_knob_menu(p, s, r);
+        }
     }
 }
 
 /// Where view `v` is laid out while it has a window of its own.
-pub(crate) fn far(v: u8) -> f32 {
+pub(crate) fn from(v: u8) -> f32 {
     FAR * f32::from(v + 1)
 }
 
@@ -1212,7 +1264,16 @@ fn overlap(a: Rect, b: Rect) -> bool {
 }
 
 /// A layout as a little picture of itself over its name.
-fn layout_tile(p: &mut Painter, s: &mut State, r: Rect, stand: &Stand, name: &str, on: bool, t: Target) {
+/// A layout to pick: its picture, and its name with `marks` of room after it for what is done to it.
+fn layout_tile(
+    p: &mut Painter,
+    s: &mut State,
+    r: Rect,
+    stand: &Stand,
+    (name, marks): (&str, f32),
+    on: bool,
+    t: Target,
+) {
     let look = if on { Look::On(SUGAR) } else { Look::Quiet };
     let (d, ink) = kit::face(p, s, r, look, t);
     let pic = Rect::new(d.x + S2, d.y + S2, d.w - 2.0 * S2, d.h - 34.0);
@@ -1223,7 +1284,12 @@ fn layout_tile(p: &mut Painter, s: &mut State, r: Rect, stand: &Stand, name: &st
         p.outlined(x, y, pic.w * 0.5, pic.h * 0.55, 2.0, kit::INK3, 1.0, ink);
         kit::icon(p, (x + pic.w * 0.25, y + pic.h * 0.27), 6.0, known(l.view).0, ink);
     }
-    kit::centred(p, Rect::new(d.x, d.y + d.h - 22.0, d.w, 16.0), Style { colour: ink, ..kit::CAPTION }, name);
+    let st = Style { colour: ink, ..kit::CAPTION };
+    if marks > 0.0 {
+        p.text_in(d.x + S2, d.y + d.h - 10.0, d.w - S2 - marks, st, name);
+    } else {
+        kit::centred(p, Rect::new(d.x, d.y + d.h - 22.0, d.w, 16.0), st, name);
+    }
     hit(s, r, t);
 }
 
@@ -1438,6 +1504,22 @@ mod tests {
         press(&mut s, Wn::Ready(3));
         press(&mut s, Wn::Menu);
         press(&mut s, Wn::Keep);
+        assert!(s.typing(), "its name is typed at once");
+        s.type_text("Mixing");
+        s.key(crate::state::Key::Enter, crate::state::Mods::default());
+        let names = |s: &State| s.create.mine().map(|d| d.0.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&s), ["Mixing"]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        press(&mut s, Wn::Keep);
+        s.with_create(|c, _| c.typed_end(false));
+        assert_eq!(names(&s), ["Mixing", "Layout 1"], "left alone it has a number");
+        paint_at(&mut s, DESK.0, DESK.1);
+        press(&mut s, Wn::Name(1));
+        s.type_text("Mixing");
+        s.with_create(|c, _| c.typed_end(true));
+        assert_eq!(names(&s), ["Mixing", "Mixing 2"], "no two alike");
+        paint_at(&mut s, DESK.0, DESK.1);
+        press(&mut s, Wn::Forget(1));
         press(&mut s, Wn::Ready(0));
         let mut next = desk();
         assert_eq!(shown(&next), [RACK]);
@@ -1456,21 +1538,29 @@ mod tests {
         paint_at(&mut s, DESK.0, DESK.1);
         press(&mut s, Wn::Out(MIXER));
         assert_eq!(shown(&s), [RACK]);
-        let own: Vec<Own> = s.create.own_windows().collect();
-        assert_eq!((own.len(), own[0].view), (1, MIXER));
+        let own: Vec<_> = wanted(&s).collect();
+        assert_eq!((own.len(), own[0].0, own[0].3), (1, MIXER, 0));
+        tap(&mut s, Cr::Section(MIXER));
+        assert_eq!(wanted(&s).next().map(|w| w.3), Some(1), "its tab brings it to the front");
+        open(&mut s, PIANO);
+        tap(&mut s, Cr::Section(PIANO));
+        let fronts: Vec<_> = wanted(&s).map(|w| (w.0, w.3)).collect();
+        assert_eq!(fronts, [(MIXER, 0), (PIANO, 2)], "and another's brings that alone");
+        closed(&mut s, PIANO);
+        s.with_create(|c, s| c.win_press(s, Wn::Shut(PIANO)));
         let mut p = paint_at(&mut s, DESK.0, DESK.1);
         for _ in 0..2 {
-            s.with_create(|c, s| c.paint_own(&mut p, s, MIXER, (900.0, 600.0)));
+            paint(&mut p, &mut s, MIXER, (900.0, 600.0));
         }
         let r = s.rect_of(Target::Create(Cr::StripMute(1))).expect("the mixer is drawn there");
-        assert!(r.x >= far(MIXER) && r.x + r.w <= far(MIXER) + 900.0);
+        assert!(r.x >= from(MIXER) && r.x + r.w <= from(MIXER) + 900.0);
         let twice = s.hits.iter().filter(|h| h.target == Target::Create(Cr::StripMute(1))).count();
         assert_eq!(twice, 1, "drawn again, what was there goes");
         s.create.work_at((r.x + 4.0, r.y + 4.0));
         assert_eq!(s.create.section, MIXER, "keys go to it");
         paint_at(&mut s, DESK.0, DESK.1);
         assert_eq!(shown(&s), [RACK], "and the main window goes on showing its own");
-        s.create.own_shut(MIXER);
+        closed(&mut s, MIXER);
         paint_at(&mut s, DESK.0, DESK.1);
         assert_eq!(shown(&s), [RACK, MIXER], "shut, it is docked again");
     }
@@ -1505,6 +1595,8 @@ mod tests {
         s.create.show_beside(CHANGES);
         s.create.edit();
         s.create.project.bpm = 99.0;
+        let kept = ["Mixing", "Writing the melody", "Layout 1"].map(|n| (n.to_owned(), ready(n.len() % 5).to_json()));
+        s.create.shelf.choices.desks.extend(kept);
         s.create.windows.menu = Some(crate::clock::now() - kit::OPEN);
         shot(&mut s, "menu");
         s.create.windows.menu = None;
