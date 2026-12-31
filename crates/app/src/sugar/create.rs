@@ -787,6 +787,7 @@ impl Create {
         if !self.recording || heard.is_empty() {
             return;
         }
+        self.roll_records();
         self.edit();
         let snap = self.snap_ticks().max(1);
         for (key, vel, at) in heard {
@@ -802,6 +803,7 @@ impl Create {
             };
             self.project.record(self.pattern, self.channel, key, vel, at);
         }
+        self.roll_recorded();
     }
 
     /// Plays or stops the studio in the main mix, beside whatever the decks play.
@@ -1338,7 +1340,7 @@ impl Create {
                 self.edit();
                 self.project.clips.remove(i);
             }
-        } else {
+        } else if self.section == PIANO {
             self.roll_do(pianoroll::Pr::Delete);
         }
     }
@@ -1436,7 +1438,7 @@ impl Create {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
         let level = |v: f32, by: f32, lo: f32| (v + by).clamp(lo, 1.0);
         match (t, self.grab) {
-            (Cr::Roll(_), _) => self.roll_drag(x, y),
+            (Cr::Roll(t), _) => self.roll_drag(t, x, y),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Volume(c), Some(Grab::Level(v))) => self.project.channels[c].volume = level(v, dx / 80.0, 0.0),
             (Cr::Fader(i), Some(Grab::Level(v))) => {
@@ -2745,6 +2747,13 @@ impl State {
         self.create.drag(t, x, y);
     }
 
+    /// Create is not on the screen: no key it held for a touch sounds on.
+    pub(crate) fn create_quiet(&mut self) {
+        if self.create.roll.sounding() {
+            self.create.roll_silence();
+        }
+    }
+
     /// Whether holding `t`, or a right click on it, does something of its own.
     pub(crate) fn create_holds(t: Cr) -> bool {
         matches!(t, Cr::Roll(pianoroll::Pr::Grid | pianoroll::Pr::Lane))
@@ -2752,9 +2761,12 @@ impl State {
 
     /// `t` held at `at`, or right clicked.
     pub(crate) fn create_hold(&mut self, t: Cr, at: (f32, f32)) {
-        self.create.roll.mods = self.wheel_mods;
         if let Cr::Roll(t) = t {
-            self.create.roll_hold(t, at);
+            if self.right_clicked() {
+                self.create.roll_click(t, at);
+            } else {
+                self.create.roll_held();
+            }
         }
     }
 
