@@ -36,6 +36,8 @@ fn main() {
         ("Trio", Kind::Trio, Vec::new()),
         ("Trio, 3 x 4 copies", Kind::Trio, vec![(18, 4.0)]),
         ("Bass", Kind::Bass, vec![(2, 0.5), (4, 0.5)]),
+        ("Struck, steel strings", Kind::Struck, vec![(0, 1.0), (6, 5.0)]),
+        ("Struck, vibraphone", Kind::Struck, vec![(0, 6.0)]),
     ];
     let only = std::env::args().nth(1).unwrap_or_default();
     for (name, kind, knobs) in cases.into_iter().filter(|c| c.0.contains(&only)) {
@@ -47,15 +49,16 @@ fn main() {
             inst.note_on(36 + k * 3, 0.8);
         }
         let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
-        let blocks = (rate as usize * 4) / 64;
+        // The best of many short looks: the machine may be busy with other work.
+        let blocks = rate as usize / 4 / 64;
         let mut best = f64::MAX;
-        for _ in 0..5 {
+        for _ in 0..40 {
             let t = Instant::now();
             for _ in 0..blocks {
                 (l, r) = ([0.0; 64], [0.0; 64]);
                 inst.render(&mut l, &mut r);
             }
-            best = best.min(t.elapsed().as_secs_f64() / 4.0);
+            best = best.min(t.elapsed().as_secs_f64() * 4.0);
         }
         let sound = l.iter().chain(&r).fold(0.0f32, |m, v| m.max(v.abs()));
         println!("{name:36} {:6.2}% of a core (peak {sound:.2})", best * 100.0);

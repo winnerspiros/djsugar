@@ -7,6 +7,7 @@ mod front;
 pub mod knobs;
 pub mod presets;
 mod sampler;
+mod struck;
 mod synth;
 mod trio;
 pub mod wavetable;
@@ -79,6 +80,8 @@ pub enum Kind {
     Trio,
     /// One deep voice: 808s, plucked, acid, growling and wobbling basses.
     Bass,
+    /// Plucked strings, struck bars, bells and glasses, modelled.
+    Struck,
 }
 
 impl Kind {
@@ -87,7 +90,7 @@ impl Kind {
         match self {
             Kind::Sampler { sample, .. } => vec![*sample],
             Kind::Deep { table } => table.iter().copied().collect(),
-            Kind::Synth | Kind::Drums | Kind::Bass808 | Kind::Trio | Kind::Bass => Vec::new(),
+            Kind::Synth | Kind::Drums | Kind::Bass808 | Kind::Trio | Kind::Bass | Kind::Struck => Vec::new(),
         }
     }
 }
@@ -106,6 +109,7 @@ impl InstrumentSpec {
             Kind::Deep { .. } => &DEEP_PARAMS,
             Kind::Trio => &trio::PARAMS,
             Kind::Bass => &bass::PARAMS,
+            Kind::Struck => &struck::PARAMS,
         }
     }
 
@@ -115,6 +119,7 @@ impl InstrumentSpec {
             Kind::Deep { .. } => &deep::KNOBS,
             Kind::Trio => &trio::KNOBS,
             Kind::Bass => &bass::KNOBS,
+            Kind::Struck => &struck::KNOBS,
             _ => &[],
         }
     }
@@ -125,6 +130,7 @@ impl InstrumentSpec {
             Kind::Deep { .. } => &deep::GROUPS,
             Kind::Trio => &trio::GROUPS,
             Kind::Bass => &bass::GROUPS,
+            Kind::Struck => &struck::GROUPS,
             _ => &[],
         }
     }
@@ -188,6 +194,7 @@ impl InstrumentSpec {
             }
             Kind::Trio => Box::new(trio::new(rate)),
             Kind::Bass => Box::new(bass::new(rate)),
+            Kind::Struck => Box::new(struck::Struck::new(rate)),
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -220,8 +227,8 @@ mod tests {
 
     fn play(inst: &mut dyn Instrument, key: u8, frames: usize) -> (Vec<f32>, Vec<f32>) {
         let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
-        inst.note_on(key, 1.0);
         assert_no_alloc(|| {
+            inst.note_on(key, 1.0);
             for (a, b) in l.chunks_mut(64).zip(r.chunks_mut(64)) {
                 inst.render(a, b);
             }

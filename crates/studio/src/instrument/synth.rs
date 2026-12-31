@@ -113,11 +113,13 @@ impl Synth {
         }
     }
 
-    /// The next sample at `hz`, `level` being the wavetable level for it.
-    fn oscillator(&self, v: &mut Voice, hz: f32, level: usize) -> f32 {
+    /// The next sample at `hz` of the engine and wave picked, `level` being the wavetable level for it and `spread`
+    /// the second oscillator's pitch beside the first.
+    #[inline]
+    fn oscillator(&self, v: &mut Voice, hz: f32, level: usize, (engine, wave, spread): (u32, u32, f32)) -> f32 {
         let p = &self.p;
         let dt = hz / self.rate;
-        match p[0].round() as u32 {
+        match engine {
             1 => {
                 // Sine, triangle, saw and square, one easing into the next.
                 let (t, place) = (Table::basic(), p[3] * 3.0);
@@ -137,12 +139,11 @@ impl Synth {
             }
             _ => {
                 let mut sum = 0.0;
-                let spread = (p[2] / 1200.0).exp2();
                 let osc = if p[2] > 0.0 { 2 } else { 1 };
                 for (o, ph) in v.phase.iter_mut().take(osc).enumerate() {
                     let d = if o == 0 { dt } else { dt * spread };
                     let t = *ph;
-                    sum += match p[1].round() as u32 {
+                    sum += match wave {
                         1 => {
                             let sq = if t < 0.5 { 1.0 } else { -1.0 };
                             sq + poly_blep(t, d) - poly_blep((t + 0.5).fract(), d)
@@ -233,6 +234,7 @@ impl Instrument for Synth {
         let gain = db_to_gain(self.p[15]);
         let (cut, res, depth) = (self.p[7], self.p[8], self.p[9]);
         let glide = coef(self.p[GLIDE].max(1.0), self.rate / 16.0);
+        let picked = (self.p[0].round() as u32, self.p[1].round() as u32, (self.p[2] / 1200.0).exp2());
         let mut voices = self.voices;
         for v in voices.iter_mut().filter(|v| !v.amp.is_idle()) {
             let mut hz = key_to_hz(v.pitch + v.bend);
@@ -254,7 +256,7 @@ impl Instrument for Synth {
                         harmonics = fits(hz);
                     }
                 }
-                let x = self.oscillator(v, hz, harmonics);
+                let x = self.oscillator(v, hz, harmonics, picked);
                 let y = v.filter.run(0, x).low * v.amp.tick() * level * gain;
                 *l += y * pl;
                 *r += y * pr;
