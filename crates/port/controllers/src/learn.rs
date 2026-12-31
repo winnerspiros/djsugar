@@ -2,6 +2,7 @@
 //! on. Bindings are kept as plain text lines, one per binding, and values come out from 0 to 1 scaled to the range.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// What on the gear drives a binding, channels counted from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -157,6 +158,14 @@ impl Binding {
     }
 }
 
+#[derive(Clone, Debug)]
+struct First {
+    param: String,
+    port: String,
+    source: Source,
+    value: u8,
+}
+
 /// The bindings, the one being learned, and each parameter's last value (for relative and toggle modes).
 #[derive(Debug, Default)]
 pub struct Learn {
@@ -165,11 +174,15 @@ pub struct Learn {
     fresh: Option<usize>,
     bindings: Vec<Binding>,
     values: HashMap<String, f32>,
-    high_bytes: HashMap<(u8, u8), u8>,
-    /// By channel the numbered parameter spoken of (its high and low byte) and its value's high byte.
-    numbered: HashMap<u8, [u8; 3]>,
-    /// What the control just learned sent then, until its next message tells an endless one.
-    first: Option<(Source, u8)>,
+    /// High bytes still waiting for their low ones, by device, channel and controller.
+    high_bytes: HashMap<(u64, u8, u8), u8>,
+    /// By device and channel the numbered parameter spoken of (its high and low byte) and its value's high byte.
+    numbered: HashMap<(u64, u8), [u8; 3]>,
+    /// The parameter just learned, by which control of which device, and what that sent then: its next message tells
+    /// an endless one.
+    first: Option<First>,
+    /// What was learned turned out an endless one, or one of two bytes, since [`Learn::told`] was last asked.
+    told: bool,
     /// One control may drive several parameters: learning it again adds to what it does.
     pub several: bool,
 }
@@ -215,9 +228,9 @@ impl Learn {
         self.from("", m)
     }
 
-    /// The value a numbered parameter's message completes, by its channel and number: 0 to 1.
-    fn number(&mut self, channel: u8, d1: u8, d2: u8) -> Option<(u16, f32)> {
-        let n = self.numbered.entry(channel).or_insert([0x7f, 0x7f, 0]);
+    /// The value a message on a device's channel completes for a numbered parameter, 0 to 1, and which that is.
+    fn number(&mut self, on: (u64, u8), d1: u8, d2: u8) -> Option<(u16, f32)> {
+        let n = self.numbered.entry(on).or_insert([0x7f, 0x7f, 0]);
         match d1 {
             99 => n[0] = d2,
             98 => n[1] = d2,
@@ -236,9 +249,9 @@ impl Learn {
     }
 
     /// An endless knob sends the same few steps again and again, which no other knob does: tells which kind it is.
-    fn tell_endless(&mut self, source: Source, v: u8) {
-        let Some((_, first)) = self.first.take_if(|f| f.0 == source) else { return };
-        if v != first {
+    fn tell_endless(&mut self, port: &str, source: Source, v: u8) {
+        let Some(first) = self.first.take_if(|f| f.source == source && f.port == port) else { return };
+        if v != first.value {
             return;
         }
         let mode = match v {
@@ -246,9 +259,16 @@ impl Learn {
             57..=63 | 65..=71 => Mode::Offset,
             _ => return,
         };
-        for b in self.bindings.iter_mut().filter(|b| b.source == source && b.mode == Mode::Absolute) {
-            b.mode = mode;
+        // One that turned out to send two bytes is a fader, however slowly it goes.
+        let it = |b: &&mut Binding| b.param == first.param && b.source == source && b.mode == Mode::Absolute;
+        for b in self.bindings.iter_mut().filter(it) {
+            (b.mode, self.told) = (mode, true);
         }
+    }
+
+    /// Whether a control learned turned out otherwise than it began since this was last asked: it is to be saved anew.
+    pub fn told(&mut self) -> bool {
+        std::mem::take(&mut self.told)
     }
 
     /// Takes one whole MIDI message from the device `port`: learns from it while armed, else gives each bound
@@ -256,18 +276,33 @@ impl Learn {
     pub fn from(&mut self, port: &str, m: &[u8]) -> Vec<(String, f32)> {
         let Some(&status) = m.first().filter(|s| (0x80..0xF0).contains(*s)) else { return Vec::new() };
         let channel = status & 0xF;
+        let device = {
+            let mut h = std::hash::DefaultHasher::new();
+            port.hash(&mut h);
+            h.finish()
+        };
         let (d1, d2) = (m.get(1).copied().unwrap_or(0), m.get(2).copied().unwrap_or(0));
         if status & 0xF0 == 0xB0
             && (32..64).contains(&d1)
-            && let Some(i) = self.fresh.take()
+            && let Some(i) = self.fresh
             && self.bindings[i].source == (Source::Control { channel, number: d1 - 32 })
+            && self.bindings[i].port == port
         {
+            (self.fresh, self.told) = (None, true);
             self.bindings[i].source = Source::Wide { channel, number: d1 - 32 };
             return Vec::new();
         }
-        let numbered = if status & 0xF0 == 0xB0 { self.number(channel, d1, d2) } else { None };
+        // Its low byte comes right after it or not at all: another control of the device in between is just that.
+        let other = |i: &usize| {
+            let b = &self.bindings[*i];
+            b.port == port && b.source != (Source::Control { channel, number: d1 })
+        };
+        if status & 0xF0 == 0xB0 && self.fresh.as_ref().is_some_and(other) {
+            self.fresh = None;
+        }
+        let numbered = if status & 0xF0 == 0xB0 { self.number((device, channel), d1, d2) } else { None };
         if status & 0xF0 == 0xB0 {
-            self.tell_endless(Source::Control { channel, number: d1 }, d2);
+            self.tell_endless(port, Source::Control { channel, number: d1 }, d2);
         }
         if let Some(param) = self.armed.take() {
             let (source, mode) = match status & 0xF0 {
@@ -290,7 +325,8 @@ impl Learn {
             };
             let several = self.several;
             self.bindings.retain(|b| b.param != param && (several || b.source != source || b.port != port));
-            self.first = matches!(source, Source::Control { .. }).then_some((source, d2));
+            let first = || First { param: param.clone(), port: port.to_owned(), source, value: d2 };
+            self.first = matches!(source, Source::Control { .. }).then(first);
             self.fresh =
                 (matches!(source, Source::Control { number, .. } if number < 32)).then_some(self.bindings.len());
             let port = port.to_owned();
@@ -310,11 +346,11 @@ impl Learn {
                     Mode::Absolute => Some(f32::from(d2) / 127.0),
                 },
                 (Source::Wide { channel: c, number }, 0xB0) if c == channel && number == d1 => {
-                    self.high_bytes.insert((c, number), d2);
+                    self.high_bytes.insert((device, c, number), d2);
                     Some(f32::from(d2) / 127.0)
                 }
                 (Source::Wide { channel: c, number }, 0xB0) if c == channel && number + 32 == d1 => {
-                    let high = self.high_bytes.get(&(c, number)).copied().unwrap_or(0);
+                    let high = self.high_bytes.get(&(device, c, number)).copied().unwrap_or(0);
                     Some(f32::from(u16::from(high) << 7 | u16::from(d2)) / 16383.0)
                 }
                 (Source::Note { channel: c, note }, 0x80 | 0x90) if c == channel && note == d1 => {
@@ -390,11 +426,30 @@ impl Learn {
         }
     }
 
-    /// Puts `new` among the bindings, in place of what drove the same parameters.
-    pub fn take(&mut self, new: Vec<Binding>) {
-        self.bindings.retain(|b| !new.iter().any(|n| n.param == b.param));
-        self.bindings.extend(new);
-        self.fresh = None;
+    /// Has `new` be all the bindings there are. One just learned is still told from what its control sends next.
+    pub fn put(&mut self, new: Vec<Binding>) {
+        let fresh = self.fresh.map(|i| self.bindings[i].param.clone());
+        self.fresh = fresh.and_then(|p| new.iter().position(|b| b.param == p));
+        self.bindings = new;
+    }
+
+    /// Whether a message of the device `port` is from a control that is bound, whatever comes of it.
+    pub fn drives(&self, port: &str, m: &[u8]) -> bool {
+        let (Some(&status), d1) = (m.first(), m.get(1).copied().unwrap_or(0)) else { return false };
+        let ch = status & 0xF;
+        self.bindings.iter().filter(|b| b.port.is_empty() || port.is_empty() || b.port == port).any(|b| {
+            let (kind, on) = match b.source {
+                Source::Control { channel, number } => (0xB0, channel == ch && number == d1),
+                Source::Wide { channel, number } => (0xB0, channel == ch && (number == d1 || number + 32 == d1)),
+                Source::Note { channel, note } => (0x90, channel == ch && note == d1),
+                Source::Bend { channel } => (0xE0, channel == ch),
+                Source::Pressure { channel } => (0xD0, channel == ch),
+                Source::Touch { channel, note } => (0xA0, channel == ch && note == d1),
+                Source::Program { channel, number } => (0xC0, channel == ch && number == d1),
+                Source::Numbered { channel, .. } => (0xB0, channel == ch && matches!(d1, 6 | 38 | 98 | 99)),
+            };
+            on && (kind == status & 0xF0 || kind == 0x90 && status & 0xF0 == 0x80)
+        })
     }
 
     pub fn save(&self) -> String {
@@ -437,9 +492,18 @@ mod tests {
     fn a_low_byte_after_learning_makes_the_binding_wide() {
         let mut l = Learn::default();
         l.arm("mix.volume");
-        l.message(&[0xB0, 7, 64]);
+        l.message(&[0xB0, 7, 3]);
         l.message(&[0xB0, 39, 0]);
         assert_eq!(l.bindings()[0].source, Source::Wide { channel: 0, number: 7 });
+        l.message(&[0xB0, 7, 3]);
+        assert_eq!(l.bindings()[0].mode, Mode::Absolute);
+        // Two knobs whose numbers happen to be so far apart are two knobs.
+        let mut two = Learn::default();
+        two.arm("a");
+        for m in [[0xB0, 7, 3], [0xB0, 20, 1], [0xB0, 39, 5]] {
+            two.message(&m);
+        }
+        assert_eq!(two.bindings()[0].source, Source::Control { channel: 0, number: 7 });
         l.message(&[0xB0, 7, 127]);
         let v = l.message(&[0xB0, 39, 127]);
         assert_eq!(v, [("mix.volume".to_string(), 1.0)]);
@@ -527,6 +591,14 @@ mod tests {
             bytes.iter().for_each(|b| drop(l.message(&[0xB0, 40, *b])));
             l.bindings()[0].mode
         };
+        // A fader sending the same on another device stays one.
+        let mut l = Learn::default();
+        for (port, param, sent) in [("a", "fader", &[9][..]), ("b", "knob", &[1, 1][..])] {
+            l.arm(param);
+            sent.iter().for_each(|b| drop(l.from(port, &[0xB0, 7, *b])));
+        }
+        assert_eq!([l.bindings()[0].mode, l.bindings()[1].mode], [Mode::Absolute, Mode::Relative]);
+        assert!(l.told() && !l.told());
         assert_eq!(learned(&[1, 1]), Mode::Relative);
         assert_eq!(learned(&[127, 127]), Mode::Relative);
         assert_eq!(learned(&[65, 65]), Mode::Offset);
@@ -548,6 +620,11 @@ mod tests {
         l.message(&[0xB3, 98, 6]);
         assert!(l.message(&[0xB3, 6, 127]).is_empty(), "another number");
         assert_eq!(l.echo("", "fine", 1.0)[3], [0xB3, 38, 127]);
+        // Another device speaking of another number between is not in the way.
+        for (port, m) in [("a", [0xB3, 99, 2]), ("a", [0xB3, 98, 5]), ("b", [0xB3, 99, 0]), ("b", [0xB3, 98, 9])] {
+            l.from(port, &m);
+        }
+        assert_eq!(l.from("a", &[0xB3, 6, 127]).len(), 1);
         l.arm("hold");
         l.message(&[0xA0, 40, 9]);
         assert_eq!(l.message(&[0xA0, 40, 127])[0].1, 1.0);
@@ -557,6 +634,19 @@ mod tests {
         l.message(&[0xC1, 4]);
         assert_eq!([l.message(&[0xC1, 4])[0].1, l.message(&[0xC1, 4])[0].1], [1.0, 0.0]);
         assert_eq!(Learn::load(&l.save()).bindings(), l.bindings());
+    }
+
+    #[test]
+    fn a_bound_control_is_known_by_all_it_sends() {
+        let mut l = Learn::default();
+        for (param, m) in [("a", [0xE2, 0, 9]), ("b", [0x91, 40, 9])] {
+            l.arm(param);
+            l.from("box", &m);
+        }
+        for m in [[0xE2, 5, 5], [0x91, 40, 0], [0x81, 40, 0]] {
+            assert!(l.drives("box", &m) && !l.drives("other", &m), "{m:x?}");
+        }
+        assert!(!l.drives("box", &[0x91, 41, 9]) && !l.drives("box", &[0xE1, 0, 0]) && !l.drives("box", &[]));
     }
 
     #[test]

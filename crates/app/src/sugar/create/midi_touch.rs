@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
-use super::{Cr, Create, edit, fxui, kit, mixer, pads, pans, pianoroll, playlist, rack, say, shell, sound};
+use super::{Cr, Create, edit, fxui, kit, mixer, pads, pans, pianoroll, playlist, rack, say, sound};
 use crate::create::links::{Tie, source_name};
 use crate::state::{State, Target};
 use crate::sugar::fade;
@@ -36,17 +36,22 @@ pub struct Touches {
     finger: Option<Finger>,
     /// Where each of the gear's knobs was last, by what it turns.
     last: HashMap<String, f32>,
+    /// Taps of the gear's that wait for a hand on the screen to lift, which they would take the hold from.
+    waiting: Vec<String>,
 }
 
 /// Grounds, pictures and grids: where a finger comes down on them is what counts, so no button can stand for one.
 fn place(t: Cr) -> bool {
-    use {edit::Ed, fxui::Fx, mixer::Mx, pads::Pd, pianoroll::Pr, rack::Rk, shell::Sh, sound::Sp};
+    use {super::windows::Wn, edit::Ed, fxui::Fx, mixer::Mx, pads::Pd, pianoroll::Pr, rack::Rk, sound::Sp};
     pans(t)
         || matches!(t, Cr::Learn | Cr::Files | Cr::More | Cr::Shield | Cr::Midi(_) | Cr::Sheet(_) | Cr::Rename(_))
         || matches!(t, Cr::Rack(Rk::Ground | Rk::Bars | Rk::Cells) | Cr::Mix(Mx::Ground(_)))
         || matches!(t, Cr::Fx(Fx::Ground | Fx::Draw | Fx::Node(_) | Fx::Pad(..) | Fx::Menu(_)))
         || matches!(t, Cr::Roll(Pr::Overview | Pr::Lane | Pr::Seam | Pr::Away | Pr::List))
-        || matches!(t, Cr::Shell(Sh::Seam | Sh::Corner) | Cr::Song(playlist::Sg::Overview | playlist::Sg::Shut))
+        || matches!(
+            t,
+            Cr::Win(Wn::Seam(_) | Wn::Edge | Wn::Corner(_)) | Cr::Song(playlist::Sg::Overview | playlist::Sg::Shut)
+        )
         || matches!(t, Cr::Edit(Ed::Overview | Ed::Scrub) | Cr::Pads(Pd::Wave | Pd::Keys) | Cr::Sound(Sp::Wave))
 }
 
@@ -71,6 +76,13 @@ pub fn tie(t: Cr) -> Option<Tie> {
     Some(if turns(t) { Tie::Turn(format!("{t:?}")) } else { Tie::Do(format!("{TAP}{t:?}")) })
 }
 
+/// Whether a hand holds something of Create's on the screen.
+fn hand_on(s: &State) -> bool {
+    !s.fingers_on(|t| matches!(t, Target::Create(_))).is_empty()
+}
+
+/// Taps kept while a hand is on the screen, at most.
+const WAITING: usize = 16;
 /// Starts the name of an action that is a tap on the screen.
 const TAP: &str = "tap ";
 
@@ -118,6 +130,12 @@ impl Create {
     /// Taps the control an action names by its place on the screen; whether it names one so.
     pub(super) fn tapped(&mut self, s: &mut State, name: &str) -> bool {
         let Some(name) = name.strip_prefix(TAP) else { return false };
+        if hand_on(s) {
+            if self.midi.touches.waiting.len() < WAITING {
+                self.midi.touches.waiting.push(format!("{TAP}{name}"));
+            }
+            return true;
+        }
         self.finger_up(s);
         match self.stands(name) {
             Some((t, at)) => {
@@ -136,11 +154,11 @@ impl Create {
     }
 
     /// Turns the control called `name` by the gear's knob, now at `v`: by as much as the knob moved, so nothing
-    /// jumps. An endless one tells its steps about the middle.
-    pub(super) fn turned_by_gear(&mut self, s: &mut State, name: &str, v: f32, endless: bool) {
-        let was = if endless { Some(0.5) } else { self.midi.touches.last.insert(name.to_owned(), v) };
+    /// jumps. An endless one tells its steps about `middle`.
+    pub(super) fn turned_by_gear(&mut self, s: &mut State, name: &str, v: f32, middle: Option<f32>) {
+        let was = middle.or_else(|| self.midi.touches.last.insert(name.to_owned(), v));
         let by = (v - was.unwrap_or(v)) * TRAVEL;
-        if by == 0.0 {
+        if by == 0.0 || hand_on(s) {
             return;
         }
         let on = self.midi.touches.finger.is_some_and(|f| format!("{:?}", f.t) == name);
@@ -169,6 +187,11 @@ impl Create {
     pub(super) fn finger_tick(&mut self, s: &mut State) {
         if self.midi.touches.finger.is_some_and(|f| crate::clock::elapsed(f.moved) >= RESTS) {
             self.finger_up(s);
+        }
+        if !self.midi.touches.waiting.is_empty() && !hand_on(s) {
+            for name in std::mem::take(&mut self.midi.touches.waiting) {
+                self.tapped(s, &name);
+            }
         }
     }
 
@@ -208,6 +231,8 @@ impl Create {
 mod tests {
     use super::super::rack::{Page, Rk};
     use super::super::tests::paint_at;
+    use djsugar_controllers::learn::Mode;
+
     use super::super::{MIXER, RACK};
     use super::*;
     use crate::state::View;
@@ -272,6 +297,14 @@ mod tests {
         s.with_create(|c, s| c.finger_up(s));
         s.with_create(|c, s| c.press(s, Cr::Undo));
         assert_eq!(s.create.project.swing, 0.5);
+        // An endless knob over half the way goes half as far a click, up as down.
+        s.create.links().change(0, |b| (b.mode, b.high) = (Mode::Relative, 0.5));
+        paint_at(&mut s, 1920.0, 1080.0);
+        for v in [1, 1, 1, 1, 127, 127] {
+            send(&mut s, [0xb0, 21, v]);
+        }
+        let got = s.create.project.swing;
+        assert!((got - (0.5 + 1.0 / 127.0)).abs() < 0.002, "{got}");
     }
 
     #[test]

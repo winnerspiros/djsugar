@@ -14,6 +14,11 @@ pub fn bend(x: f32) -> f32 {
     x * (27.0 + q) / (27.0 + 9.0 * q)
 }
 
+/// The resonance at which a state-variable filter is as flat in its pass band as can be. The low and high passes a
+/// knob tunes are of that kind: they take a jump of the knob in their stride, where a plain second-order filter
+/// rings out of it at many times the level.
+pub const FLAT: f32 = 0.296;
+
 /// `a` to `b` by `t`.
 #[inline]
 pub fn mix(a: f32, b: f32, t: f32) -> f32 {

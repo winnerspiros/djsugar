@@ -3,7 +3,7 @@
 use super::kit::{Glide, Late, Pole, Ring, blend};
 use super::presets::Preset;
 use super::{Block, Effect, MOST, store};
-use crate::dsp::{Biquad, Noise, Shape, coef, db_to_gain, fast_sin, wrapped};
+use crate::dsp::{Biquad, Noise, Shape, Svf, coef, db_to_gain, fast_sin, wrapped};
 use crate::param::{Desc, desc};
 
 pub const VINYL_PARAMS: [Desc; 8] = [
@@ -50,7 +50,7 @@ pub struct Vinyl {
     turn: f32,
     sway: Glide,
     /// The band an old record keeps.
-    cuts: [Biquad; 2],
+    cuts: [Svf; 2],
     width: Glide,
     noise: Noise,
     /// What rings when the needle meets a tick, a pop, and dust.
@@ -79,7 +79,7 @@ impl Vinyl {
             behind,
             turn: 0.0,
             sway: Glide::default(),
-            cuts: [Biquad::default(); 2],
+            cuts: [Svf::default(); 2],
             width: Glide::default(),
             noise: Noise::default(),
             tick: Biquad::default(),
@@ -102,8 +102,8 @@ impl Vinyl {
 
     fn age(&mut self) {
         let age = self.p[5];
-        self.cuts[0].set(Shape::HighPass, 20.0 * 12f32.powf(age), 0.6, 0.0, self.rate);
-        self.cuts[1].set(Shape::LowPass, 20_000.0 * 0.18f32.powf(age), 0.6, 0.0, self.rate);
+        self.cuts[0].set(20.0 * 12f32.powf(age), 0.168, self.rate);
+        self.cuts[1].set(20_000.0 * 0.18f32.powf(age), 0.168, self.rate);
     }
 
     /// Adds the record's own noises to a block, as loud as the needle is down.
@@ -194,9 +194,9 @@ impl Effect for Vinyl {
             line.sweep(far, x);
         }
         if age > 0.0 {
-            for cut in &mut self.cuts {
-                cut.process(b.left, b.right);
-            }
+            let [lows, highs] = &mut self.cuts;
+            lows.process(b.left, b.right, |o| o.high);
+            highs.process(b.left, b.right, |o| o.low);
         }
         let width = self.width.to(1.0 - 0.4 * age, n);
         for (i, (l, r)) in b.left.iter_mut().zip(b.right.iter_mut()).enumerate() {
@@ -215,7 +215,8 @@ impl Effect for Vinyl {
     fn reset(&mut self) {
         self.lines.iter_mut().for_each(Ring::clear);
         self.dry.clear();
-        for f in self.cuts.iter_mut().chain([&mut self.tick, &mut self.pop]) {
+        self.cuts.iter_mut().for_each(Svf::reset);
+        for f in [&mut self.tick, &mut self.pop] {
             f.reset();
         }
         self.dust.iter_mut().for_each(Pole::clear);

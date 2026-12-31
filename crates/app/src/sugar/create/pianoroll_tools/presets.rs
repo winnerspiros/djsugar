@@ -123,6 +123,7 @@ impl Tool {
             Tool::Stretch => STRETCH,
             Tool::Harmony => HARMONY,
             Tool::Claw | Tool::Joins | Tool::Limit | Tool::Flip | Tool::Props | Tool::Groove => &[],
+            // What these suggest is made anew from the song each time.
             Tool::Chords | Tool::Melody | Tool::Bass | Tool::Voices => &[],
         }
     }

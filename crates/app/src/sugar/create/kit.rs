@@ -23,6 +23,13 @@ pub fn small(p: &mut Painter, s: &mut State, r: Rect, label: &str, look: Look, t
     hit(s, r, t);
 }
 
+/// A mark alone, touched just where it is drawn.
+pub fn small_mark(p: &mut Painter, s: &mut State, r: Rect, mark: Icon, look: Look, t: Target) {
+    let (d, ink) = face(p, s, r, look, t);
+    icon(p, (d.x + d.w * 0.5, d.y + d.h * 0.5), (d.h.min(d.w) * 0.22).clamp(6.0, 9.0), mark, ink);
+    hit(s, r, t);
+}
+
 /// A [`tool`] touched just where it is drawn.
 pub fn small_tool(p: &mut Painter, s: &mut State, r: Rect, of: (Option<Icon>, &str), look: Look, t: Target) {
     tool_face(p, s, r, of, look, t);
@@ -32,6 +39,20 @@ pub fn small_tool(p: &mut Painter, s: &mut State, r: Rect, of: (Option<Icon>, &s
 /// Whether `r` is whole between the top and bottom of `view`.
 pub fn within(view: Rect, r: Rect) -> bool {
     r.y >= view.y - 0.5 && r.y + r.h <= view.y + view.h + 0.5
+}
+
+/// Cuts what was made to touch since `from` off at `foot`, under which something is drawn over it. What little is
+/// left of a control is not touched.
+pub fn cut_hits(s: &mut State, from: usize, foot: f32) {
+    let mut n = 0;
+    s.hits.retain_mut(|x| {
+        n += 1;
+        if n <= from || x.rect.y + x.rect.h <= foot {
+            return true;
+        }
+        x.rect.h = foot - x.rect.y;
+        x.rect.h >= TOUCH / 2.0
+    });
 }
 
 /// A caption over a row of choices, the picked one lit, set along `r` and onto more rows as they wrap; where they
@@ -44,7 +65,8 @@ pub fn choices<'a>(
     h: f32,
     items: impl IntoIterator<Item = (&'a str, bool, Target)>,
 ) -> f32 {
-    if within(view, Rect::new(r.x, r.y, 1.0, S4)) {
+    // With its first row or not at all: alone it would stand over a hole.
+    if within(view, Rect::new(r.x, r.y, 1.0, S4 + h)) {
         p.text(r.x, r.y + 11.0, CAPTION, caption);
     }
     let (mut x, mut y) = (r.x, r.y + S4);

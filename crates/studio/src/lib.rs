@@ -26,6 +26,7 @@ pub mod sample;
 pub mod sequence;
 mod sinc;
 pub mod tempo;
+pub mod warp;
 
 pub use engine::{Command, Engine, Notes, Struck, Studio, Telemetry, connect};
 pub use param::{ParamId, ParamInfo, Slot};

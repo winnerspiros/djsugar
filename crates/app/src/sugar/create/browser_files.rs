@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use sugar_layout::Rect;
 use sugar_ui::Painter;
 
+use super::files::Fl;
 use super::kit::Icon;
 use super::{Cr, Create, Grab, MIDI_DEPTH, MIDI_LOOK, RACK, SUGAR, hit, kit, say, stem};
 use crate::create::render::What;
@@ -29,8 +30,6 @@ pub enum Sh {
     /// The song, or the open pattern, as a MIDI file.
     MidiSong,
     MidiPattern,
-    /// A kept project's channels and patterns added to this one.
-    Add(usize),
     /// A MIDI file as a song of its own.
     AsSong(usize),
 }
@@ -43,11 +42,12 @@ pub const EXPORT: u8 = 4;
 pub const DEVICES: u8 = 5;
 pub const TIED: u8 = 6;
 pub const SYNC: u8 = 7;
-const TABS: [&str; 8] = ["Project", "Parts", "Undo", "Backups", "Export", "Gear", "Tied", "Sync"];
-const MARKS: [Icon; 8] =
-    [Icon::Song, Icon::Clone, Icon::Undo, Icon::Save, Icon::Export, Icon::Piano, Icon::Link, Icon::Metre];
+pub const AUDIO: u8 = 8;
+const TABS: [&str; 9] = ["Project", "Parts", "Undo", "Backups", "Export", "Gear", "Learned", "Sync", "Audio"];
+const MARKS: [Icon; 9] =
+    [Icon::Song, Icon::Clone, Icon::Undo, Icon::Save, Icon::Export, Icon::Piano, Icon::Link, Icon::Metre, Icon::Volume];
 /// From this wide the tabs stand in one row.
-const ONE_ROW: f32 = 620.0;
+const ONE_ROW: f32 = 700.0;
 
 type Bundled = Arc<Mutex<Option<Result<String, String>>>>;
 
@@ -82,7 +82,7 @@ impl Sheet {
     }
 }
 
-fn templates_dir() -> Option<PathBuf> {
+pub(super) fn templates_dir() -> Option<PathBuf> {
     crate::create::projects_dir().map(|d| d.join("templates"))
 }
 
@@ -137,6 +137,7 @@ impl Create {
 
     fn show_tab(&mut self, tab: u8) {
         (self.sheet.tab, self.sheet.scroll) = (tab, 0.0);
+        self.shelf.menu = None;
         match tab {
             PROJECT | PARTS | UNDO | BACKUPS => {
                 self.open_files();
@@ -145,6 +146,7 @@ impl Create {
                 }
             }
             DEVICES | SYNC => self.find_gear(),
+            AUDIO => self.find_cards(),
             _ => {}
         }
     }
@@ -187,11 +189,6 @@ impl Create {
             Sh::Bundle => self.bundle(s),
             Sh::MidiSong => self.midi_out(s, What::Song),
             Sh::MidiPattern => self.midi_out(s, What::Pattern(self.pattern)),
-            Sh::Add(i) => {
-                if let Some(p) = self.recent(i) {
-                    self.add_project(s, &p);
-                }
-            }
             Sh::AsSong(i) => {
                 let Some(path) = self.midis.get(i).cloned() else { return };
                 match std::fs::read(&path).ok().and_then(|b| crate::create::midi::song(&b, &stem(&path))) {
@@ -246,14 +243,17 @@ impl Create {
         let x = Rect::new(r.x + r.w - kit::TOUCH - kit::S1, r.y + kit::S1, kit::TOUCH, kit::TOUCH);
         // Too narrow for them all, the tabs stand in two rows.
         let rows = if r.w >= ONE_ROW { 1 } else { 2 };
-        let per = TABS.len() / rows;
+        let per = TABS.len().div_ceil(rows);
         let high = kit::TOUCH - 4.0;
         for k in 0..rows {
             let w = if k == 0 { x.x - r.x - kit::S3 } else { r.w - 2.0 * kit::S2 }.min(800.0);
             let bar = Rect::new(r.x + kit::S2, r.y + kit::S1 + k as f32 * (high + kit::S1), w, high);
             let on = usize::from(self.sheet.tab).checked_sub(k * per).filter(|n| *n < per).unwrap_or(usize::MAX);
             let tab = |n: usize| Target::Create(Cr::Sheet(Sh::Tab((k * per + n) as u8)));
-            let items = TABS[k * per..(k + 1) * per].iter().zip(&MARKS[k * per..]).map(|(l, m)| (Some(*m), *l));
+            let items = TABS[k * per..((k + 1) * per).min(TABS.len())]
+                .iter()
+                .zip(&MARKS[k * per..])
+                .map(|(l, m)| (Some(*m), *l));
             kit::marked_tabs(p, s, bar, items, (on, on as f32), tab);
         }
         kit::button(p, s, x, "Close", kit::Look::Quiet, Target::Create(Cr::Sheet(Sh::Close)));
@@ -270,8 +270,10 @@ impl Create {
             EXPORT => self.export_sheet(p, s, page),
             DEVICES => self.gear_page(p, s, page),
             TIED => self.tied_page(p, s, page),
+            AUDIO => self.audio_page(p, s, page),
             _ => self.sync_page(p, s, page),
         }
+        self.file_menu(p, s, r);
     }
 
     /// What can be done with the project, over new ones to start, those kept and MIDI files to read in.
@@ -280,6 +282,7 @@ impl Create {
         let h = if r.w >= super::WIDE { 40.0 } else { kit::TOUCH };
         let packing = if self.sheet.bundling.is_some() { "Packing..." } else { "Save with its sounds" };
         let actions = [
+            ("New song", false, Target::Create(Cr::File(Fl::New))),
             ("Save", false, Target::Create(Cr::Save)),
             ("Save as a new version", false, t(Sh::Version)),
             (packing, self.sheet.bundling.is_some(), t(Sh::Bundle)),
@@ -333,17 +336,28 @@ mod tests {
             s.view = View::Create;
             s.create.midis = ["Chords in A", "Bassline"].map(|n| format!("/Downloads/{n}.mid").into()).to_vec();
             s.create.links().arm(&crate::create::links::Tie::Do("play".into()));
+            s.create.cards.outs = vec![("Built-in speakers".into(), 2), ("Scarlett 18i8".into(), 8)];
+            s.outs[0].device = "Scarlett 18i8".into();
+            s.create.rec.offer(&["Built-in microphone", "Scarlett 18i8"]);
             s.create.links().message("", &[0xb0, 41, 127], |_| None);
             let volume = djsugar_studio::param::ParamId::new(0, djsugar_studio::param::Slot::Strip, 0);
             s.create.links().arm(&crate::create::links::Tie::Knob(volume));
             s.create.links().message("", &[0xb0, 74, 1], |_| None);
             s.with_create(|c, s| c.midi_press(s, super::super::midi_panel::Md::AddSynth));
-            for (name, tab) in
-                [("project", PROJECT), ("export", EXPORT), ("gear", DEVICES), ("tied", TIED), ("sync", SYNC)]
-            {
+            for (name, tab) in [
+                ("project", PROJECT),
+                ("export", EXPORT),
+                ("gear", DEVICES),
+                ("tied", TIED),
+                ("sync", SYNC),
+                ("audio", AUDIO),
+            ] {
                 (s.create.files, s.create.sheet.tab, s.create.section) = (true, tab, RACK);
                 picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-{name}.ppm"));
             }
+            s.create.sheet.tab = EXPORT;
+            s.create.out.made = vec!["/Music/New beat.ogg".into()];
+            picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-exported.ppm"));
             s.create.sheet.tab = DEVICES;
             s.with_create(|c, s| {
                 use super::super::midi_device::Zn;

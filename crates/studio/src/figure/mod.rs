@@ -1,11 +1,12 @@
 //! What a track makes of the keys it is given: a chord of each, its tones laid out, strummed and weighed, and an
 //! arpeggio that takes the keys held one at a time through a pattern of steps. Written notes and keys played live go
-//! through the same rules: [`Figure::chords`] and [`Figure::run`] for the one, [`Keys`] for the other.
+//! through the same rules: [`Figure::play`] for the one, `Keys` for the other.
 
 mod keys;
 
 use serde::{Deserialize, Serialize};
 
+pub use keys::Player;
 pub(crate) use keys::{Keys, Now};
 
 use crate::project::Note;
@@ -272,8 +273,8 @@ impl Arp {
         }
     }
 
-    /// The place of note `n` of the run among `len` in a row, lowest first.
-    fn place(self, n: u64, len: usize) -> usize {
+    /// The place of note `n` of the run among `len` in a row, lowest first; `seed` throws the dice.
+    fn place(self, n: u64, len: usize, seed: u64) -> usize {
         let m = len as u64;
         if m < 2 {
             return 0;
@@ -300,10 +301,10 @@ impl Arp {
                 let k = n % (2 * m - 2);
                 if k.is_multiple_of(2) { k / 2 } else { m - 1 }
             }
-            Arp::Random => scatter(n, 0) % m,
+            Arp::Random => scatter(seed, n) % m,
             Arp::Shuffle => {
                 // A step round the keys that shares no factor with how many they are takes each of them once.
-                let (round, k) = (n / m, n % m);
+                let (round, k) = (seed.wrapping_add(n / m), n % m);
                 let mut step = 1 + scatter(round, 1) % (m - 1);
                 while shares(step, m) {
                     step = 1 + step % (m - 1);
@@ -482,14 +483,14 @@ impl Arpeggio {
         (0..hits).map(move |h| Stroke { at: h * each, len: if into && h + 1 == hits { each + OVER } else { gated } })
     }
 
-    /// Which of `len` keys, lowest first, note `n` of the run is, and the octaves over it.
-    fn pick(&self, n: u64, len: usize) -> (usize, i32) {
+    /// Which of `len` keys, lowest first, note `n` of the run is, and the octaves over it; see [`Arp::place`].
+    fn pick(&self, n: u64, len: usize, seed: u64) -> (usize, i32) {
         let octaves = usize::from(self.octaves.max(1));
         let n = n / u64::from(self.repeats.max(1));
         if self.order == Arp::Chord {
             return (0, (n % octaves as u64) as i32);
         }
-        let at = self.order.place(n, len * octaves);
+        let at = self.order.place(n, len * octaves, seed);
         (at % len.max(1), (at / len.max(1)) as i32)
     }
 }
@@ -523,8 +524,16 @@ impl Figure {
         (to as u8, 0.0)
     }
 
+    /// What it makes of written notes, `all` of a pattern in order.
+    pub fn play(&self, mut all: Vec<Slid>) -> Vec<Slid> {
+        if self.arp.order != Arp::Off {
+            hold_to_next(&mut all);
+        }
+        self.run(self.chords(all))
+    }
+
     /// The chord of every note of `all`, which come in order, strummed unless the arpeggio takes them apart after.
-    pub fn chords(&self, all: Vec<Slid>) -> Vec<Slid> {
+    fn chords(&self, all: Vec<Slid>) -> Vec<Slid> {
         let c = &self.chord;
         if self.drums || c.is_off() {
             return all;
@@ -557,28 +566,43 @@ impl Figure {
     }
 
     /// The arpeggio of `all`, which come in order: at each step one of the notes held then, or all.
-    pub fn run(&self, all: Vec<Slid>) -> Vec<Slid> {
-        let a = &self.arp;
-        if a.order == Arp::Off {
+    fn run(&self, all: Vec<Slid>) -> Vec<Slid> {
+        if self.arp.order == Arp::Off {
             return all;
         }
-        let step = a.step.max(1);
         let mut out = Vec::new();
-        let mut from = 0;
-        while from < all.len() {
-            // A phrase: notes that overlap. One that comes in as the last of them end, give or take, starts the next.
-            let start = all[from].0.start;
-            let (mut to, mut end) = (from, start);
-            while let Some((n, _)) = all.get(to).filter(|n| n.0.start == start || n.0.start + step / 2 < end) {
-                end = end.max(n.start + n.len);
-                to += 1;
-            }
-            let next = all.get(to).map_or(Tick::MAX, |n| n.0.start);
-            self.phrase(&all[from..to], (start, end.min(next)), &mut out);
-            from = to;
+        for (notes, span) in self.phrases(&all) {
+            self.phrase(notes, span, &mut out);
         }
         out.sort_by_key(|n| (n.0.start, n.0.key));
         out
+    }
+
+    /// The step of the arpeggio's pattern heard at `tick` as it takes `all` apart; none between its phrases or when
+    /// it has no pattern.
+    pub fn step_at(&self, mut all: Vec<Slid>, tick: Tick) -> Option<usize> {
+        let a = &self.arp;
+        hold_to_next(&mut all);
+        let (_, (start, _)) = self.phrases(&all).find(|(_, (start, end))| (*start..*end).contains(&tick))?;
+        let since = tick - if a.restart { start } else { 0 };
+        (a.order != Arp::Off).then_some((since / a.step.max(1)) as u64)?.checked_rem(a.count()).map(|k| k as usize)
+    }
+
+    /// `all`, which come in order, in runs of notes that overlap, each with where it starts and ends. One that comes
+    /// in as the last of them end, give or take, starts the next.
+    fn phrases<'a>(&self, all: &'a [Slid]) -> impl Iterator<Item = (&'a [Slid], (Tick, Tick))> {
+        let (near, mut left) = (self.arp.step.max(1) / 2, all);
+        std::iter::from_fn(move || {
+            let start = left.first()?.0.start;
+            let (mut to, mut end) = (0, start);
+            while let Some((n, _)) = left.get(to).filter(|n| n.0.start == start || n.0.start + near < end) {
+                end = end.max(n.start + n.len);
+                to += 1;
+            }
+            let (notes, rest) = left.split_at(to);
+            left = rest;
+            Some((notes, (start, end.min(rest.first().map_or(Tick::MAX, |n| n.0.start)))))
+        })
     }
 
     fn phrase(&self, notes: &[Slid], (start, end): (Tick, Tick), out: &mut Vec<Slid>) {
@@ -616,7 +640,7 @@ impl Figure {
                 before & bit == 0
             });
             let s = a.at(k as u64);
-            let (at, octave) = a.pick(a.taken(k as u64), pool.len());
+            let (at, octave) = a.pick(a.taken(k as u64), pool.len(), origin as u64);
             let whole = a.order == Arp::Chord || s.does == Does::Chord;
             let played = if whole { &pool[..] } else { pool.get(at..=at).unwrap_or_default() };
             let slide = a.glides(k as u64) && line > start;
@@ -633,6 +657,19 @@ impl Figure {
                 }));
             }
             k += 1;
+        }
+    }
+}
+
+/// Ends each note where its key is struck again.
+fn hold_to_next(all: &mut [Slid]) {
+    let mut next = [Tick::MAX; 128];
+    for (n, _) in all.iter_mut().rev() {
+        let again = &mut next[usize::from(n.key & 127)];
+        // Two struck at once are one key, held as long as the longer.
+        if *again > n.start {
+            n.len = n.len.min(*again - n.start);
+            *again = n.start;
         }
     }
 }

@@ -44,6 +44,8 @@ struct Ear {
     apart: Vec<f32>,
     /// The period in frames; 0 when no pitch is heard.
     period: f32,
+    /// Looks so far, for one who wants to know when a new one came.
+    looks: u32,
 }
 
 impl Ear {
@@ -70,6 +72,7 @@ impl Ear {
             window,
             apart: vec![0.0; longest + 1],
             period: 0.0,
+            looks: 0,
         }
     }
 
@@ -95,6 +98,7 @@ impl Ear {
         if self.wait == 0 {
             self.wait = self.look;
             self.period = self.look().unwrap_or(0.0);
+            self.looks = self.looks.wrapping_add(1);
         }
         self.period
     }
@@ -208,7 +212,7 @@ pub const TUNE_SCALES: [&str; 10] = [
 ];
 
 /// The notes of each scale, a bit for each semitone over the key.
-const IN_SCALE: [u16; 10] = [
+pub(super) const IN_SCALE: [u16; 10] = [
     0b1111_1111_1111,
     0b1010_1011_0101,
     0b0101_1010_1101,
@@ -222,7 +226,7 @@ const IN_SCALE: [u16; 10] = [
 ];
 
 /// The note of the scale nearest `key`, staying on `held` until another is clearly nearer.
-fn nearest(key: f32, root: i32, scale: u16, held: f32) -> f32 {
+pub(super) fn nearest(key: f32, root: i32, scale: u16, held: f32) -> f32 {
     let here = key.round() as i32;
     let far = |k: i32| (k as f32 - key).abs() - if k as f32 == held { 0.2 } else { 0.0 };
     (here - 6..=here + 6)
@@ -251,6 +255,12 @@ pub struct Tune {
     bent: f32,
     held: f32,
     late: usize,
+    /// The period the voice had at each of the last frames, as far as the ear has told: up to frame `known`, where
+    /// it was `last`, by its look number `seen`.
+    periods: Vec<f32>,
+    known: u64,
+    last: f32,
+    seen: u32,
     wet: Glide,
 }
 
@@ -275,6 +285,10 @@ impl Tune {
             bent: 0.0,
             held: 0.0,
             late,
+            periods: vec![0.0; (late * 2).next_power_of_two()],
+            known: 0,
+            last: 0.0,
+            seen: 0,
             wet: Glide::default(),
         }
     }
@@ -305,13 +319,29 @@ impl Effect for Tune {
     fn process(&mut self, b: Block<'_>) {
         let n = b.left.len();
         let [root, scale, speed, amount, shift, formant, wet] = self.p;
-        let heard = self.ear.hear(&middle(&b)[..n]);
+        let newest = self.ear.hear(&middle(&b)[..n]);
         for (l, r) in b.left.iter().zip(b.right.iter()) {
             self.line.push([*l, *r]);
         }
         self.now += n as u64;
+        let mask = self.periods.len() - 1;
+        if self.ear.looks != self.seen {
+            // A look tells of the middle of what it looked at; between two looks the pitch went the straight way.
+            let middle = self.now.saturating_sub((Ear::FINE / 2) as u64 + (0.5 * newest) as u64);
+            let frames = middle.saturating_sub(self.known).min(mask as u64);
+            let steady = newest > 0.0 && self.last > 0.0;
+            for k in 1..=frames {
+                let part = if steady { k as f32 / frames as f32 } else { 1.0 };
+                self.periods[(self.known + k) as usize & mask] = self.last + (newest - self.last) * part;
+            }
+            (self.known, self.last, self.seen) = (self.known + frames, newest, self.ear.looks);
+        }
+        // The pitch as it was where the next grains are cut from, not as it has become since: a voice that sways
+        // is corrected by what it sang, and held still.
+        let cut = self.now.saturating_sub((self.late as f32 - self.rate / Self::LOWEST) as u64);
+        let heard = self.periods[cut.min(self.known) as usize & mask];
         let want = if heard > 0.0 {
-            let key = self.ear.key(440.0);
+            let key = 69.0 + 12.0 * (self.rate / heard / 440.0).log2();
             self.held = nearest(key, root.round() as i32, IN_SCALE[scale.round() as usize], self.held);
             (self.held - key) * amount
         } else {
@@ -355,6 +385,8 @@ impl Effect for Tune {
         self.line.clear();
         self.out.fill([0.0; 2]);
         self.dry.clear();
+        self.periods.fill(0.0);
+        (self.known, self.last, self.seen) = (0, 0.0, self.ear.looks);
         (self.now, self.next, self.mark, self.bent, self.held) = (0, 0.0, 0.0, 0.0, 0.0);
     }
 
@@ -693,5 +725,36 @@ mod tests {
         assert!(up < 0.01 && down > 0.48, "the right goes the other way: {up} {down}");
         let (up, down) = run(2.0, 0);
         assert!((up - down).abs() < 0.02 && up > 0.3);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn a_swaying_voice_is_held_still_and_a_sliding_one_steps_without_clicks() {
+        // The same buzz with its pitch written by `hz`.
+        let sung = |n: usize, hz: &dyn Fn(f32) -> f32| -> Vec<f32> {
+            let mut phase = 0.0f32;
+            (0..n)
+                .map(|i| {
+                    phase = (phase + hz(i as f32 / RATE) / RATE).fract();
+                    let over = |k: i32| (std::f32::consts::TAU * phase * k as f32).sin() / k as f32;
+                    0.2 * (1..=8).map(over).sum::<f32>()
+                })
+                .collect()
+        };
+        let mut t = made(EffectKind::Tune, &[(2, 0.0)]);
+        let sway = |t: f32| 220.0 * (0.35 * (std::f32::consts::TAU * 5.5 * t).sin() / 12.0).exp2();
+        let out = through(t.as_mut(), &sung(96_000, &sway)).0;
+        let mut ear = made(EffectKind::Tuner, &[]);
+        // By ear, 20 ms at a time: the voice sways a third of a semitone either side of A3, and comes out on it.
+        for (k, part) in out[24_000..].as_chunks::<960>().0.iter().enumerate() {
+            let _ = through(ear.as_mut(), part);
+            // The ear's own first moments apart.
+            assert!(k < 2 || (ear.pitch() - 57.0).abs() < 0.07, "{k}: {}", ear.pitch());
+        }
+        let mut t = made(EffectKind::Tune, &[(2, 0.0)]);
+        let x = sung(96_000, &|t| 200.0 + 30.0 * t);
+        let out = through(t.as_mut(), &x).0;
+        let step = |x: &[f32]| x[9600..].windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(step(&out) < 1.05 * step(&x), "{} {}", step(&out), step(&x));
     }
 }

@@ -21,23 +21,44 @@ pub const EQ_PARAMS: [Desc; 11] = [
     desc("High gain", -24.0, 24.0, 0.0),
 ];
 
+/// How long a band takes to follow its knobs, in frames at 48 kHz: a jump across the band rings out of the filters,
+/// far over the level of what went in, so they are walked there instead.
+const WALK: f32 = 1200.0;
+
 /// A low cut, two shelves and two bells.
 #[derive(Debug)]
 pub struct Eq {
     rate: f32,
     p: [f32; 11],
+    /// Where each knob stands on its way to `p`; there from the first block on.
+    now: [f32; 11],
+    began: bool,
     bands: [Biquad; 5],
 }
 
 impl Eq {
     pub fn new(rate: f32) -> Self {
-        let mut e = Self { rate, p: EQ_PARAMS.map(|d| d.default), bands: [Biquad::default(); 5] };
+        let p = EQ_PARAMS.map(|d| d.default);
+        let mut e = Self { rate, p, now: p, began: false, bands: [Biquad::default(); 5] };
         e.tune();
         e
     }
 
+    /// Moves every knob on its way for `n` frames: frequencies and Qs by ratio, gains in dB.
+    fn walk(&mut self, n: usize) {
+        let follows = 1.0 - (-(n as f32) * 48_000.0 / (WALK * self.rate)).exp();
+        for ((now, to), d) in self.now.iter_mut().zip(self.p).zip(&EQ_PARAMS) {
+            let gain = d.min < 0.0;
+            let next = if gain { *now + (to - *now) * follows } else { *now * (to / *now).powf(follows) };
+            // Near enough is there: the cut is off only at its very end.
+            let near = if gain { (to - next).abs() < 0.01 } else { (to / next - 1.0).abs() < 1e-3 };
+            *now = if near { to } else { next };
+        }
+        self.tune();
+    }
+
     fn tune(&mut self) {
-        let (p, r) = (self.p, self.rate);
+        let (p, r) = (self.now, self.rate);
         // At its lowest the cut is off.
         let cut = if p[0] > EQ_PARAMS[0].min { Shape::HighPass } else { Shape::Peak };
         self.bands[0].set(cut, p[0], 0.707, 0.0, r);
@@ -53,7 +74,7 @@ pub fn eq_curve(p: &[f32], freqs: &[f32], out: &mut [f32]) {
     const RATE: f32 = 48_000.0;
     let mut e = Eq::new(RATE);
     for (i, &v) in p.iter().enumerate() {
-        store(&mut e.p, &EQ_PARAMS, i, v);
+        store(&mut e.now, &EQ_PARAMS, i, v);
     }
     e.tune();
     for (o, &f) in out.iter_mut().zip(freqs) {
@@ -63,12 +84,17 @@ pub fn eq_curve(p: &[f32], freqs: &[f32], out: &mut [f32]) {
 
 impl Effect for Eq {
     fn set(&mut self, i: usize, v: f32) {
-        if store(&mut self.p, &EQ_PARAMS, i, v) {
-            self.tune();
-        }
+        store(&mut self.p, &EQ_PARAMS, i, v);
     }
 
     fn process(&mut self, b: Block<'_>) {
+        if !self.began {
+            // As it is set when the sound starts, it is: only a knob turned while it plays is walked.
+            (self.began, self.now) = (true, self.p);
+            self.tune();
+        } else if self.now != self.p {
+            self.walk(b.left.len());
+        }
         for f in &mut self.bands {
             if f.passes() {
                 f.reset();
@@ -354,6 +380,9 @@ impl Stage {
 pub struct ParamEq {
     rate: f32,
     p: [f32; 30],
+    /// Where each knob stands on its way to `p`; there from the first block on.
+    now: [f32; 30],
+    began: bool,
     stages: [[Stage; STAGES]; PARAM_EQ_BANDS],
     /// Filters running in each band; one more block after they turn flat.
     runs: [usize; PARAM_EQ_BANDS],
@@ -363,9 +392,12 @@ pub struct ParamEq {
 
 impl ParamEq {
     pub fn new(rate: f32) -> Self {
+        let p = PARAM_EQ_PARAMS.map(|d| d.default);
         Self {
             rate,
-            p: PARAM_EQ_PARAMS.map(|d| d.default),
+            p,
+            now: p,
+            began: false,
             stages: [[Stage::IDLE; STAGES]; PARAM_EQ_BANDS],
             runs: [0; PARAM_EQ_BANDS],
             stale: [true; PARAM_EQ_BANDS],
@@ -373,9 +405,28 @@ impl ParamEq {
         }
     }
 
-    /// Band `b`'s filters for its knobs now.
+    /// Moves each band's frequency, gain and Q on their way for `n` frames, as [`Eq::walk`] does; a shape is taken
+    /// at once.
+    fn walk(&mut self, n: usize) {
+        let follows = 1.0 - (-(n as f32) * 48_000.0 / (WALK * self.rate)).exp();
+        for (i, (now, to)) in self.now[..OUTPUT].iter_mut().zip(self.p).enumerate() {
+            if *now == to {
+                continue;
+            }
+            let next = match i % PARAM_EQ_BAND {
+                0 => to,
+                2 => *now + (to - *now) * follows,
+                _ => *now * (to / *now).powf(follows),
+            };
+            let near = if i % PARAM_EQ_BAND == 2 { (to - next).abs() < 0.01 } else { (to / next - 1.0).abs() < 1e-3 };
+            *now = if near { to } else { next };
+            self.stale[i / PARAM_EQ_BAND] = true;
+        }
+    }
+
+    /// Band `b`'s filters for where its knobs stand now.
     fn tune(&mut self, b: usize) {
-        let (to, n) = band(&self.p[b * PARAM_EQ_BAND..][..PARAM_EQ_BAND], self.rate);
+        let (to, n) = band(&self.now[b * PARAM_EQ_BAND..][..PARAM_EQ_BAND], self.rate);
         for (s, to) in self.stages[b].iter_mut().zip(to) {
             s.to = to;
         }
@@ -385,13 +436,16 @@ impl ParamEq {
 
 impl Effect for ParamEq {
     fn set(&mut self, i: usize, v: f32) {
-        let before = self.p.get(i).copied();
-        if store(&mut self.p, &PARAM_EQ_PARAMS, i, v) && i < OUTPUT && before != Some(self.p[i]) {
-            self.stale[i / PARAM_EQ_BAND] = true;
-        }
+        store(&mut self.p, &PARAM_EQ_PARAMS, i, v);
     }
 
     fn process(&mut self, b: Block<'_>) {
+        if !self.began {
+            // As it is set when the sound starts, it is: only a knob turned while it plays is walked.
+            (self.began, self.now) = (true, self.p);
+        } else {
+            self.walk(b.left.len());
+        }
         for k in 0..PARAM_EQ_BANDS {
             if std::mem::take(&mut self.stale[k]) {
                 self.tune(k);
@@ -767,8 +821,9 @@ mod tests {
             }
         }
         assert!(jump < 0.1 * 8.0 * std::f32::consts::TAU * 200.0 / RATE * 1.5, "{jump}");
+        // Turned flat, it walks there, runs one block more, and then costs nothing.
         eq.set(6, 0.0);
-        let _ = through(&mut eq, &sine(200.0, 0.1, 4 * MOST));
+        let _ = through(&mut eq, &sine(200.0, 0.1, 14_400));
         assert_eq!(eq.runs, [0; PARAM_EQ_BANDS]);
     }
 
@@ -809,5 +864,31 @@ mod tests {
         let mut drawn = [0.0; 2];
         live_curve(&p, [1.0; 4], &[3000.0, 4200.0], &mut drawn);
         assert!((drawn[0] + 12.0).abs() < 0.01 && (level(4200.0, 0.9, None) - drawn[1]).abs() < 0.4, "{drawn:?}");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn bands_thrown_about_the_spectrum_do_not_ring_out() {
+        // Every band 6 dB up, and their frequencies thrown anywhere three blocks in four: the filters, low ones
+        // most of all, would ring out at a thousand times the level if they jumped there.
+        let mut noise = crate::dsp::Noise::default();
+        let x: Vec<f32> = (0..48_000).map(|i| 0.3 * (-((i % 6000) as f32) / 500.0).exp() * noise.white()).collect();
+        let lifted: [(EffectKind, &[usize], &[usize]); 2] =
+            [(EffectKind::Eq, &[2, 4, 7, 10], &[1, 3, 6, 9]), (EffectKind::ParamEq, &[2, 6, 10, 14], &[1, 5, 9, 13])];
+        for (kind, gains, freqs) in lifted {
+            let knobs: Vec<(usize, f32)> = gains.iter().map(|&i| (i, 6.0)).collect();
+            let descs = crate::fx::EffectSpec::new(kind.clone()).descs();
+            let mut fx = made(kind.clone(), &knobs);
+            let (mut l, mut r) = (x.clone(), x.clone());
+            for (n, (l, r)) in l.chunks_mut(MOST).zip(r.chunks_mut(MOST)).enumerate() {
+                if n % 4 != 0 {
+                    let d = descs[freqs[n % freqs.len()]];
+                    fx.set(freqs[n % freqs.len()], if noise.white() > 0.0 { d.max } else { d.min });
+                }
+                run(fx.as_mut(), l, r, None);
+            }
+            // Four bands of 6 dB over each other are 24 dB at the very most: 16 times 0.3.
+            assert!(peak(&l) < 5.0, "{kind:?}: {}", peak(&l));
+        }
     }
 }

@@ -2,12 +2,12 @@
 //! the song's time. A list opens where it was asked for, in as many columns as its rows need, and is dragged along
 //! when it still does not fit.
 
-use super::playlist::{Ar, Ct, Hold, Kn, List, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tm, Tr};
+use super::playlist::{Ar, Ct, Hold, Kn, List, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tm, Tr, Typed};
 use super::playlist_auto::{Au, EASES, RATES, SHAPES};
 use super::playlist_perf::{MOTIONS, SYNC};
 use super::*;
 use crate::create::look;
-use crate::create::{Point, level_at};
+use crate::create::{Point, SONG_PITCH, level_at};
 
 /// The lists that open over the song.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,6 +25,8 @@ pub enum Menu {
     TrackColour(u16),
     TrackSize(u16),
     Marker(u16),
+    /// A point of the tempo lane.
+    Tempo(u16),
     Time,
     Look,
     Arrangement,
@@ -96,14 +98,18 @@ impl Create {
     /// Does row `n` of the open list; one that opens another list leaves it open.
     pub(super) fn menu_pick(&mut self, s: &mut State, n: usize) {
         let Some(act) = self.list.rows.get(n).map(|r| r.act) else { return };
+        self.finder_picked(n);
         if let Cr::Song(Sg::Menu(m)) = act {
             return self.open_menu(m, self.list.menu_at);
         }
-        self.shut_menu();
+        // A number is typed where it stands, so its list stays.
+        if !matches!(act, Cr::Song(Sg::Type(_))) {
+            self.shut_menu();
+        }
         self.press(s, act);
     }
 
-    fn rows_of(&self, s: &State, menu: Menu) -> Vec<Row> {
+    pub(super) fn rows_of(&self, s: &State, menu: Menu) -> Vec<Row> {
         let p = &self.project;
         let list: &List = &self.list;
         match menu {
@@ -231,6 +237,20 @@ impl Create {
                 row("Delete the section", false, Sg::Marker(n, Mk::Cut)),
                 row("Delete the marker", false, Sg::Marker(n, Mk::Remove)),
             ],
+            Menu::Tempo(i) => {
+                let Some(value) = self.song_value(Typed::Tempo(i)) else { return Vec::new() };
+                let mut v = vec![row(
+                    format!("Tempo: {}", self.named(Named::Song(Typed::Tempo(i)), &value)),
+                    false,
+                    Sg::Type(Typed::Tempo(i)),
+                )];
+                // The song's first step has nothing before it to come from.
+                if p.tempo[usize::from(i)].0 > 0 {
+                    v.push(row("Change at once, no glide", false, Sg::Jump(i)));
+                }
+                v.push(row("Delete the point", false, Sg::Untempo(i)));
+                v
+            }
             Menu::Time => {
                 let mut v =
                     vec![plain("Marker at the cursor", Cr::Mark), plain("Metre change at the cursor", Cr::Metre)];
@@ -280,11 +300,13 @@ impl Create {
                 let mut v = vec![
                     plain("Whole song from the pattern", Cr::AutoArrange),
                     plain("Next section", Cr::NextSection),
+                    more("Chords", Menu::More(playlist_more::Page::Chords)),
                     plain("Export, whole or each track or pattern", Cr::Export),
                 ];
                 if let Some(id) = list.touched {
                     v.push(row(format!("Automate {}", self.knob_name(id)), false, Sg::Automate));
                 }
+                v.push(row("Find an action  (Alt+K)", false, Sg::More(playlist_more::Mo::Find)));
                 v
             }
             Menu::Shape => {
@@ -308,8 +330,12 @@ impl Create {
                     Kind::Automation { points, .. } => points.get(list.point).map(|q| q.ease),
                     _ => None,
                 });
-                let mut v: Vec<Row> =
-                    EASES.iter().map(|(l, e)| row(*l, now == Some(*e), Sg::Auto(Au::Ease(*e)))).collect();
+                let mut v = Vec::new();
+                if let Some(value) = self.song_value(Typed::Point) {
+                    let value = self.named(Named::Song(Typed::Point), &value).into_owned();
+                    v.push(row(format!("Value: {value}"), false, Sg::Type(Typed::Point)));
+                }
+                v.extend(EASES.iter().map(|(l, e)| row(*l, now == Some(*e), Sg::Auto(Au::Ease(*e)))));
                 v.push(row("Delete the point", false, Sg::Auto(Au::Drop)));
                 v
             }
@@ -319,6 +345,7 @@ impl Create {
                 if let Some(id) = list.touched {
                     v.push(row(format!("Last touched: {}", self.knob_name(id)), false, pick(id)));
                 }
+                v.push(row(self.knob_name(SONG_PITCH), false, pick(SONG_PITCH)));
                 let strips = p.strips.iter().enumerate();
                 v.extend(strips.map(|(i, x)| more(format!("Mixer: {}", x.name), Menu::KnobsOf(i as u16, false, ride))));
                 let ch = p.channels.iter().enumerate();
@@ -358,7 +385,10 @@ impl Create {
                 out.push(more(format!("Rides {}", self.knob_name(*param)), Menu::Knobs(true)));
                 out.push(more("Shapes", Menu::Shape));
             }
-            Kind::Audio(_) => {
+            Kind::Audio(path) => {
+                if self.list.waves.lost(path) {
+                    out.push(row("Find its file", false, Sg::Clip(Ct::Find)));
+                }
                 out.push(plain("Open in the editor", Cr::Edit(edit::Ed::Clip)));
                 own.extend([
                     row("Backwards", c.reverse, Sg::Clip(Ct::Reverse)),
@@ -403,6 +433,9 @@ impl Create {
             row("Split at the cursor", false, Sg::Clip(Ct::SplitHere)),
             more("Colour", Menu::Colour),
         ]);
+        if self.box_cuts().is_some() {
+            out.insert(0, row("Cut along the box", false, Sg::Clip(Ct::SplitBox)));
+        }
         out.append(&mut own);
         if many {
             out.push(row("Group", c.group > 0, Sg::Clip(Ct::Group)));
@@ -540,9 +573,12 @@ impl Create {
         let mut items: Vec<(String, bool, Cr)> = Vec::new();
         match &c.kind {
             Kind::Audio(_) => {
+                // Upright on a phone the knobs stand as near as fingers allow, for the buttons after them.
+                let wide = if r.w < 500.0 { TOUCH + 2.0 } else { 62.0 };
                 for k in Kn::ALL {
-                    let b = Rect::new(x, r.y + 2.0, 60.0, r.h - 4.0);
+                    let b = Rect::new(x, r.y + 2.0, wide - 2.0, r.h - 4.0);
                     let (label, value) = k.shown(&c);
+                    let value = self.named(Named::Song(Typed::Knob(k)), &value).into_owned();
                     let lit = if self.list.hold == Some(Hold::Turn(k)) { 1.0 } else { 0.0 };
                     let centre = |p: &mut Painter, y: f32, st: Style, text: &str| {
                         let w = p.text_width(st, text).min(b.w);
@@ -554,7 +590,7 @@ impl Create {
                     look::dial(p, mid, 13.0, (0.5, k.unit(k.of(&c))), tint, lit);
                     centre(p, b.y + b.h - 1.5, Style { colour: TEXT, ..kit::CAPTION }, &value);
                     hit(s, kit::touch(b), Target::Create(Cr::Song(Sg::Turn(k))));
-                    x += 62.0;
+                    x += wide;
                 }
                 items.extend([
                     ("Rev".into(), c.reverse, Cr::Song(Sg::Clip(Ct::Reverse))),
@@ -572,6 +608,7 @@ impl Create {
                 ("Shapes".into(), false, Cr::Song(Sg::Menu(Menu::Shape))),
                 ("Point".into(), false, Cr::Song(Sg::Menu(Menu::Ease))),
                 ("Flip".into(), false, Cr::Song(Sg::Auto(Au::Flip))),
+                ("Stretch".into(), self.list.stretch, Cr::Song(Sg::Clip(Ct::Stretch))),
             ]),
             Kind::Pattern(_) => items.extend([
                 ("Open".into(), false, Cr::Song(Sg::Clip(Ct::Open))),

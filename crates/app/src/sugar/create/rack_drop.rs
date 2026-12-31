@@ -24,6 +24,8 @@ pub struct Carry {
     pub name: String,
     pub what: Browsed,
     pub at: (f32, f32),
+    /// How many steps of the song a file takes.
+    pub steps: u32,
 }
 
 /// Where a carried sound would land.
@@ -49,16 +51,29 @@ impl Create {
     pub(super) fn lift(&mut self, s: &State, i: usize, at: (f32, f32)) -> bool {
         if let Some(c) = &mut self.carry {
             c.at = at;
+            self.work_at(at);
             return true;
         }
         let dock = self.bars.areas[3];
+        // Out of the browser over another view, the sound is meant for that one.
+        let past = at.0 < dock.x - LIFT
+            || at.0 > dock.x + dock.w + LIFT
+            || at.1 < dock.y - LIFT
+            || at.1 > dock.y + dock.h + LIFT;
+        if past && matches!(self.grab, Some(Grab::Level(_))) {
+            self.work_at(at);
+        }
         let open = matches!(self.section, RACK | SONG) || (self.section == SOUND && self.pads_open());
-        let out = open && at.0 > dock.x + dock.w + LIFT;
+        let out = open && past;
         if !out || !matches!(self.grab, Some(Grab::Level(_))) {
             return false;
         }
         let Some((name, what)) = self.browsed(s, i) else { return false };
-        self.carry = Some(Box::new(Carry { name, what, at }));
+        let steps = match &what {
+            Browsed::File(f) if self.section == SONG => self.steps_of(f),
+            _ => 0,
+        };
+        self.carry = Some(Box::new(Carry { name, what, at, steps }));
         true
     }
 
@@ -156,7 +171,8 @@ impl Create {
             Some(Land::New) => ("New channel".into(), Some(inner(self.bars.areas[0]))),
             Some(Land::Zone(_, r)) => ("Onto the keys".into(), Some(inner(r))),
             Some(Land::Pad(i, r)) => (format!("Onto pad {}", i + 1), Some(inner(r))),
-            Some(Land::Song) => ("Onto the song".into(), Some(inner(self.bars.areas[2]))),
+            Some(Land::Song) if matches!(c.what, Browsed::Sound(_)) => ("New channel".into(), None),
+            Some(Land::Song) => (self.drop_look(p, c.steps, c.at), None),
             None => ("Let go to put it back".into(), None),
         };
         if let Some(r) = lit {

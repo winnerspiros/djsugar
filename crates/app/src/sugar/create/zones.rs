@@ -79,6 +79,28 @@ fn row(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Zn)]) -> f
     y + LINE - r.y
 }
 
+/// What a control of the zones does, said at a desktop's foot.
+pub(super) fn hint(t: Zn) -> (&'static str, &'static str) {
+    let say = match t {
+        Zn::Map => "Drag a zone to move it, an edge to resize it; a tap plays the key there, harder the higher up",
+        Zn::Dial(_) => "Drag to turn the chosen zone's knob",
+        Zn::Add => "Puts the picked sound on the keys, at its own note",
+        Zn::Remove => "Takes the chosen zone away",
+        Zn::Spread => "Every zone reaches halfway to its neighbours",
+        Zn::Turns => "The zones over the same keys play one after another, or together again",
+        Zn::Loop => "How the zone goes round while a key is held",
+        Zn::Find => "Looks for a loop that is not heard to repeat",
+        Zn::Reverse => "Plays the zone backwards",
+        Zn::Fixed => "The same pitch on every key of the zone",
+        Zn::Wave => "Drag an end of the part played, or of the loop under it",
+        Zn::New => "Zones of your own, with nothing on them yet",
+        Zn::Own => "The open multi-sample as zones to move and change",
+        Zn::OfSample => "The sample as a zone over all the keys, for more to be put beside it",
+        Zn::Record => "Plays the instrument key by key and keeps it as a multi-sample",
+    };
+    (say, "")
+}
+
 /// What of a zone a finger holds: its sides (left, right, low, high), or all of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Hold {
@@ -207,14 +229,14 @@ fn said(d: Zd, v: f32) -> String {
 }
 
 impl Create {
-    fn map(&self) -> Option<&Map> {
+    fn zone_map(&self) -> Option<&Map> {
         match &self.project.channels.get(self.channel)?.sound {
             Sound::Zones(m) => Some(m),
             _ => None,
         }
     }
 
-    fn map_mut(&mut self) -> Option<&mut Map> {
+    fn zone_map_mut(&mut self) -> Option<&mut Map> {
         match &mut self.project.channels.get_mut(self.channel)?.sound {
             Sound::Zones(m) => Some(m),
             _ => None,
@@ -222,11 +244,11 @@ impl Create {
     }
 
     pub(super) fn zones_open(&self) -> bool {
-        self.map().is_some()
+        self.zone_map().is_some()
     }
 
     fn zone(&self) -> Option<&pads::Zone> {
-        self.map()?.zones.get(self.zones.chosen)
+        self.zone_map()?.zones.get(self.zones.chosen)
     }
 
     /// Changes the chosen zone, kept for undo.
@@ -236,7 +258,7 @@ impl Create {
             return;
         }
         self.edit();
-        if let Some(z) = self.map_mut().and_then(|m| m.zones.get_mut(i)) {
+        if let Some(z) = self.zone_map_mut().and_then(|m| m.zones.get_mut(i)) {
             how(&mut z.region);
         }
     }
@@ -255,7 +277,7 @@ impl Create {
 
     /// The key under `at` and the picture, while zones are laid out there.
     pub(super) fn zones_under(&self, at: (f32, f32)) -> Option<(u8, Rect)> {
-        self.map()?;
+        self.zone_map()?;
         let r = self.zones.map.filter(|r| r.hit(at.0, at.1))?;
         Some((Self::key_at(r, at).0, r))
     }
@@ -276,7 +298,7 @@ impl Create {
             Zn::Remove => {
                 if self.zone().is_some() {
                     self.edit();
-                    if let Some(m) = self.map_mut() {
+                    if let Some(m) = self.zone_map_mut() {
                         m.zones.remove(i);
                     }
                     self.zones.chosen = i.saturating_sub(1);
@@ -284,13 +306,13 @@ impl Create {
             }
             Zn::Spread => {
                 self.edit();
-                if let Some(m) = self.map_mut() {
+                if let Some(m) = self.zone_map_mut() {
                     m.spread();
                 }
             }
             Zn::Turns => {
                 self.edit();
-                if let Some(m) = self.map_mut() {
+                if let Some(m) = self.zone_map_mut() {
                     m.take_turns(i);
                 }
             }
@@ -378,15 +400,15 @@ impl Create {
 
     /// Changes the map as a finger moves: one step to undo for the whole touch, and only once it changes something.
     fn alter(&mut self, how: impl FnOnce(&mut Map)) {
-        let Some(mut m) = self.map().cloned() else { return };
+        let Some(mut m) = self.zone_map().cloned() else { return };
         how(&mut m);
-        if self.map() == Some(&m) {
+        if self.zone_map() == Some(&m) {
             return;
         }
         if !std::mem::replace(&mut self.zones.turned, true) {
             self.edit();
         }
-        if let Some(old) = self.map_mut() {
+        if let Some(old) = self.zone_map_mut() {
             *old = m;
         }
     }
@@ -404,7 +426,7 @@ impl Create {
         let Some(r) = self.zones.map else { return };
         let (x, y) = self.tap;
         let (key, touch) = Self::key_at(r, self.tap);
-        let Some(m) = self.map() else { return };
+        let Some(m) = self.zone_map() else { return };
         // The chosen one stays chosen where others lie over it.
         let under: Vec<usize> = m.at(key, touch).collect();
         let take = under.iter().copied().find(|i| *i == self.zones.chosen).or(under.first().copied());
@@ -690,7 +712,7 @@ impl Create {
             p.text(x + 3.0, r.y + r.h - 4.0, SMALL, &key_name(octave * 12));
         }
         let chosen = self.zones.chosen;
-        let Some(m) = self.map() else { return };
+        let Some(m) = self.zone_map() else { return };
         let order = (0..m.zones.len()).filter(|i| *i != chosen).chain((chosen < m.zones.len()).then_some(chosen));
         for i in order {
             let z = &m.zones[i];
@@ -743,7 +765,7 @@ mod tests {
     }
 
     fn map(s: &State) -> &Map {
-        s.create.map().expect("zones")
+        s.create.zone_map().expect("zones")
     }
 
     fn wait(s: &mut State) {
@@ -809,7 +831,7 @@ mod tests {
     #[test]
     fn zones_are_moved_and_resized_where_they_lie() {
         let mut s = state();
-        let m = s.create.map_mut().unwrap();
+        let m = s.create.zone_map_mut().unwrap();
         for root in [40, 80] {
             m.add("a", Source::Drum(0), root);
         }
@@ -884,7 +906,7 @@ mod tests {
             let mut s = state();
             paint_at(&mut s, w, h);
             assert!(s.rect_of(Target::Create(Cr::Zones(Zn::Add))).is_some());
-            s.create.map_mut().unwrap().add("a", Source::Drum(0), 60);
+            s.create.zone_map_mut().unwrap().add("a", Source::Drum(0), 60);
             for _ in 0..200 {
                 paint_at(&mut s, w, h);
                 if !s.create.pads.busy() {

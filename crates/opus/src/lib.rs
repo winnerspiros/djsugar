@@ -9,7 +9,7 @@ mod alloc;
 mod bands;
 mod celt;
 mod mdct;
-mod ogg;
+pub mod ogg;
 mod pvq;
 mod range;
 mod tables;

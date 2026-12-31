@@ -1,6 +1,6 @@
 //! Distortion of every kind. What bends the sound runs at four times the rate, so its overtones do not fold back.
 
-use super::kit::{Glide, Late, Line, Over, Pole, Split, bend, blend, follow, mix};
+use super::kit::{FLAT, Glide, Late, Line, Over, Pole, Split, bend, blend, follow, mix};
 use super::{Block, Effect, MOST, store};
 use crate::dsp::{Biquad, Noise, Shape, Svf, coef, db_to_gain, fast_sin};
 use crate::param::{Desc, desc};
@@ -29,7 +29,7 @@ pub struct Distortion {
     p: [f32; 5],
     over: Over,
     dry: Late,
-    tone: Biquad,
+    tone: Svf,
     drive: Glide,
     wet: Glide,
     out: Glide,
@@ -42,7 +42,7 @@ impl Distortion {
             p: DRIVE_PARAMS.map(|d| d.default),
             over: Over::new(),
             dry: Late::new(Over::LATENCY),
-            tone: Biquad::default(),
+            tone: Svf::default(),
             drive: Glide::default(),
             wet: Glide::default(),
             out: Glide::default(),
@@ -55,7 +55,7 @@ impl Distortion {
 impl Effect for Distortion {
     fn set(&mut self, i: usize, v: f32) {
         if store(&mut self.p, &DRIVE_PARAMS, i, v) && i == 2 {
-            self.tone.set(Shape::LowPass, self.p[2], 0.707, 0.0, self.rate);
+            self.tone.set(self.p[2], FLAT, self.rate);
         }
     }
 
@@ -78,11 +78,13 @@ impl Effect for Distortion {
             self.over.run(ch, x, |x| match shape {
                 1 => x.iter_mut().for_each(|x| *x = x.clamp(-1.0, 1.0)),
                 2 => x.iter_mut().for_each(|x| *x = fast_sin(*x * 0.25)),
-                3 => {}
+                // The steps go by as they are, but for what another shape left on its way through, far over full
+                // level: turned to this one with the drive up, that would come out as it stands.
+                3 => x.iter_mut().for_each(|x| *x = x.clamp(-1.0, 1.0)),
                 _ => x.iter_mut().for_each(|x| *x = bend(*x)),
             });
         }
-        self.tone.process(b.left, b.right);
+        self.tone.process(b.left, b.right, |o| o.low);
         let wet = self.wet.to(wet, n);
         blend(b.left, &dry[0], wet);
         blend(b.right, &dry[1], wet);
@@ -413,8 +415,8 @@ pub struct Crush {
     step: f32,
     held: [f32; 2],
     noise: Noise,
-    before: Biquad,
-    after: Biquad,
+    before: Svf,
+    after: Svf,
     wet: Glide,
 }
 
@@ -427,8 +429,8 @@ impl Crush {
             step: 1.0,
             held: [0.0; 2],
             noise: Noise::default(),
-            before: Biquad::default(),
-            after: Biquad::default(),
+            before: Svf::default(),
+            after: Svf::default(),
             wet: Glide::default(),
         }
     }
@@ -438,8 +440,9 @@ impl Effect for Crush {
     fn set(&mut self, i: usize, v: f32) {
         if store(&mut self.p, &CRUSH_PARAMS, i, v) && i == 1 {
             let top = (self.p[1] * 0.45).min(self.rate * 0.45);
-            self.before.set(Shape::LowPass, top, 0.707, 0.0, self.rate);
-            self.after.set(Shape::LowPass, top, 0.707, 0.0, self.rate);
+            // Filters that take a jump of Rate in their stride, as flat in their pass band as can be.
+            self.before.set(top, FLAT, self.rate);
+            self.after.set(top, FLAT, self.rate);
         }
     }
 
@@ -451,7 +454,7 @@ impl Effect for Crush {
         dry[1][..n].copy_from_slice(b.right);
         let smooth = smooth >= 0.5;
         if smooth {
-            self.before.process(b.left, b.right);
+            self.before.process(b.left, b.right, |o| o.low);
         }
         let (steps, step) = ((bits - 1.0).exp2(), (rate / self.rate).min(1.0));
         for (l, r) in b.left.iter_mut().zip(b.right.iter_mut()) {
@@ -465,7 +468,7 @@ impl Effect for Crush {
             [*l, *r] = self.held;
         }
         if smooth {
-            self.after.process(b.left, b.right);
+            self.after.process(b.left, b.right, |o| o.low);
         }
         let wet = self.wet.to(wet, n);
         blend(b.left, &dry[0], wet);
@@ -510,7 +513,7 @@ pub struct Tape {
     over: Over,
     direct: Pole,
     bump: Biquad,
-    dull: Biquad,
+    dull: Svf,
     line: Line,
     /// The frames the tape runs behind when its speed is steady.
     behind: usize,
@@ -535,7 +538,7 @@ impl Tape {
             over: Over::new(),
             direct: Pole::default(),
             bump: Biquad::default(),
-            dull: Biquad::default(),
+            dull: Svf::default(),
             line: Line::new(2 * behind + 4),
             behind,
             dry: Late::new(behind + Over::LATENCY),
@@ -560,7 +563,7 @@ impl Effect for Tape {
         if store(&mut self.p, &TAPE_PARAMS, i, v) {
             match i {
                 1 => self.bump.set(Shape::Peak, 80.0, 0.8, self.p[1], self.rate),
-                2 => self.dull.set(Shape::LowPass, 20_000.0 * 0.2f32.powf(self.p[2]), 0.6, 0.0, self.rate),
+                2 => self.dull.set(20_000.0 * 0.2f32.powf(self.p[2]), 0.168, self.rate),
                 _ => {}
             }
         }
@@ -585,7 +588,7 @@ impl Effect for Tape {
             [*l, *r] = self.direct.high([*l, *r]);
         }
         self.bump.process(b.left, b.right);
-        self.dull.process(b.left, b.right);
+        self.dull.process(b.left, b.right, |o| o.low);
         let (wow, flutter) = (wow * WOW * self.rate * 0.5, flutter * FLUTTER * self.rate);
         // Two slow waves that never line up the same way twice, and a quick one, all slow beside a block.
         for (p, hz) in self.phase.iter_mut().zip([0.55, 0.83, 7.3]) {
@@ -612,9 +615,10 @@ impl Effect for Tape {
     }
 
     fn reset(&mut self) {
-        for f in [&mut self.lift, &mut self.lower, &mut self.bump, &mut self.dull] {
+        for f in [&mut self.lift, &mut self.lower, &mut self.bump] {
             f.reset();
         }
+        self.dull.reset();
         self.over.clear();
         self.direct.clear();
         self.line.clear();

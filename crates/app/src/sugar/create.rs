@@ -14,20 +14,27 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod astray;
+mod audio_panel;
 mod browser;
 mod browser_beat;
 mod browser_files;
 mod edit;
 mod export;
 mod files;
+mod files_kept;
 mod fxui;
 mod fxui_bars;
+mod fxui_fm;
 mod fxui_grips;
 mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fxui_plug;
+mod fxui_shape;
 mod fxui_synth;
 mod hardware;
+mod hints;
+mod keys;
 mod kit;
 mod midi;
 mod midi_device;
@@ -65,6 +72,7 @@ mod record;
 mod shell;
 mod sound;
 mod sound_keep;
+mod sound_shelf;
 mod style;
 pub(crate) mod style_canvas;
 mod style_controls;
@@ -72,6 +80,8 @@ mod style_icons;
 mod style_marks;
 mod wave;
 mod wave_draw;
+#[allow(dead_code, reason = "called once the system's own windows show views")]
+mod windows;
 mod zones;
 use crate::create::arrange;
 use crate::create::ideas;
@@ -213,6 +223,7 @@ pub enum Cr {
     Sheet(browser_files::Sh),
     Out(export::Ex),
     Midi(midi_panel::Md),
+    Audio(audio_panel::Au),
     /// The rest of the SONG section: its lists, tools, tracks and knobs.
     Song(playlist::Sg),
     /// A name touched, to type a new one over it.
@@ -222,11 +233,16 @@ pub enum Cr {
     Rec(record::Rc),
     /// The shell's own: the tempo tapped, two views, the master's picture, the keys.
     Shell(shell::Sh),
+    /// How the views stand, and the list of commands and their keys.
+    Win(windows::Wn),
+    Key(keys::Kk),
 }
 
 /// What a new name is typed for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Named {
+    /// A marker of the open pattern, in the piano roll.
+    RollMark(usize),
     Strip(usize),
     Track(usize),
     Marker(usize),
@@ -240,8 +256,21 @@ pub enum Named {
     Group(usize),
     /// A pad of the open channel's kit.
     Pad(usize),
+    /// What is typed to find one of the song's actions by its name: no name of anything.
+    Action,
     /// The formula of a strip's follower.
     Formula(usize, usize),
+    /// A marker or part of the sound in the editor.
+    Flag(usize),
+    /// A number of the song's.
+    Song(playlist::Typed),
+    /// Words the presets are searched for, and a tag of the player's own for preset `n`.
+    Presets,
+    Tag(usize),
+    /// A mix kept in the mixer.
+    Mix(usize),
+    /// The kept song, or template, of a row in the file panel.
+    File(files::List, usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -322,6 +351,7 @@ pub struct Create {
     midi: Box<midi::Desk>,
     browser: Box<browser::Browser>,
     sheet: browser_files::Sheet,
+    cards: audio_panel::Panel,
     out: export::Sheet,
     tap: (f32, f32),
     grab: Option<Grab>,
@@ -357,6 +387,10 @@ pub struct Create {
     capture: ideas::Capture,
     desk: Box<mixer::Desk>,
     shell: Box<shell::Shell>,
+    windows: Box<windows::Desk>,
+    keys: Box<keys::Keys>,
+    /// A command found by its name, done on the next frame.
+    keys_due: Option<usize>,
     /// The effect panel, the watched strip's sound, and what the open effect was heard to do.
     fx: Box<fxui::Panel>,
     ear: Box<fxui_pics::Ear>,
@@ -428,6 +462,7 @@ impl Default for Create {
             midi: Box::new(midi::Desk::kept()),
             browser: Box::default(),
             sheet: Default::default(),
+            cards: Default::default(),
             out: Default::default(),
             tap: (0.0, 0.0),
             grab: None,
@@ -457,6 +492,9 @@ impl Default for Create {
             capture: ideas::Capture::default(),
             desk: Box::default(),
             shell: Box::default(),
+            windows: Box::default(),
+            keys: Box::default(),
+            keys_due: None,
             fx: Box::default(),
             ear: Box::default(),
             past: Default::default(),
@@ -489,7 +527,9 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Boom", Inst::Boom),
             ("Deep synth", Inst::Deep { table: None }),
             ("FM synth", Inst::Fm),
+            ("Analog synth", Inst::Analog),
             ("Trio", Inst::Trio),
+            ("Additive synth", Inst::Partials { image: None }),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
             ("Tone wheel organ", Inst::Organ),
@@ -531,6 +571,7 @@ impl Create {
     pub fn moving(&self) -> bool {
         self.out.busy()
             || self.sheet.busy()
+            || self.cards.busy()
             || self.browser.busy()
             || self.midi_waiting()
             || self.midi.panel.busy()
@@ -538,6 +579,7 @@ impl Create {
             || self.live.as_ref().is_some_and(|l| l.listen().at().is_some())
             || self.list.waves.busy()
             || self.list.bounce.is_some()
+            || self.list.astray.is_some()
             || self.list.stems.is_some()
             || self.list.pan.moving()
             || self.live.as_ref().is_some_and(Live::loading)
@@ -546,7 +588,8 @@ impl Create {
             || self.panel.busy()
             || self.wave.busy()
             || self.heard_note.busy()
-            || self.shell_moves()
+            || self.windows_move()
+            || self.keys_move()
             || self.pads.busy()
             || self.zones.busy()
             || self.desk.busy()
@@ -567,27 +610,68 @@ impl Create {
         let taking = self.rec.span();
         let counts = self.count_in && (self.recording || taking.is_some());
         let lead = if starting && counts { self.project.bar_steps() } else { 0 };
-        // The song goes round its loop region, a pattern round the part of it the piano roll loops.
-        let region = if self.what() == What::Song { taking.or(self.project.looped) } else { self.roll_looped() };
-        Plan { region, from: self.cursor, click: self.click, lead }
+        Plan {
+            region: taking.or(self.project.looped),
+            from: self.cursor,
+            click: self.click,
+            lead,
+            part: self.roll.part,
+        }
     }
 
     /// The words typed now: a new name, else the browser's search.
     pub(crate) fn typed(&self) -> &str {
-        self.naming.as_ref().map_or(&self.find, |n| &n.1)
+        match &self.naming {
+            Some(n) => &n.1,
+            None if self.keys.finding => self.found_keys(),
+            None => &self.find,
+        }
     }
 
     pub(crate) fn typed_mut(&mut self) -> &mut String {
+        if self.naming.is_none() && self.keys.finding {
+            return self.find_keys();
+        }
         self.naming.as_mut().map_or(&mut self.find, |n| &mut n.1)
     }
 
     /// Typing ends: a new name is taken when `keep`, unless it is blank.
     pub(crate) fn typed_end(&mut self, keep: bool) {
         self.finding = false;
-        let Some((what, text)) = self.naming.take() else { return };
+        let Some((what, text)) = self.naming.take() else {
+            if self.keys.finding {
+                self.keys_found(keep);
+            }
+            return;
+        };
+        if what == Named::Action {
+            return self.found(text, keep);
+        }
         let name = text.trim();
+        if keep && what == Named::Presets {
+            return self.search_presets(name);
+        }
         // A formula taken out whole leaves the loudness alone.
         if !keep || (name.is_empty() && !matches!(what, Named::Formula(..))) {
+            return;
+        }
+        if let Named::Tag(n) = what {
+            return self.tag_preset(n, name);
+        }
+        if let Named::Flag(_) = what {
+            return self.ed_named(name);
+        }
+        if let Named::File(list, i) = what {
+            return self.file_renamed(list, i, name);
+        }
+        // A value looked at and left as it is shown is not rounded to that, nor is a clip given its pattern's name.
+        let shown = match what {
+            Named::Value(id) => self.knob_value(id),
+            Named::Song(t) => self.song_value(t),
+            Named::Clip(i) if i < self.project.clips.len() => Some(self.clip_name(i)),
+            _ => None,
+        };
+        if shown.as_deref() == Some(name) {
             return;
         }
         self.edit();
@@ -595,9 +679,14 @@ impl Create {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
             Named::Track(i) => Some(&mut self.project.track_mut(i).name),
             Named::Marker(i) => self.project.markers.get_mut(i).map(|m| &mut m.name),
+            Named::RollMark(i) => {
+                self.project.patterns.get_mut(self.pattern).and_then(|p| p.marks.get_mut(i)).map(|m| &mut m.name)
+            }
             Named::Clip(i) => self.project.clips.get_mut(i).map(|c| &mut c.name),
+            Named::Action => None,
             Named::Arrangement(i) => self.project.arrangements.get_mut(i).map(|a| &mut a.name),
             Named::Value(id) => return self.knob_typed(id, name),
+            Named::Song(t) => return self.song_typed(t, name),
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
             Named::Pattern(i) => self.project.patterns.get_mut(i).map(|p| &mut p.name),
             Named::Group(i) => self.project.channels.get_mut(i).map(|c| &mut c.group),
@@ -608,6 +697,10 @@ impl Create {
             Named::Formula(i, n) => {
                 self.project.strips.get_mut(i).and_then(|s| s.followers.get_mut(n)).map(|f| &mut f.formula)
             }
+            Named::Flag(_) => None,
+            Named::Presets | Named::Tag(_) => None,
+            Named::Mix(i) => self.project.mixes.get_mut(i).map(|m| &mut m.name),
+            Named::File(..) => None,
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -620,9 +713,14 @@ impl Create {
             Named::Strip(i) => self.project.strips.get(i).map(|s| s.name.clone()),
             Named::Track(i) => Some(self.project.track(i).name),
             Named::Marker(i) => self.project.markers.get(i).map(|m| m.name.clone()),
+            Named::RollMark(i) => {
+                self.project.patterns.get(self.pattern).and_then(|p| p.marks.get(i)).map(|m| m.name.clone())
+            }
             Named::Clip(i) => (i < self.project.clips.len()).then(|| self.clip_name(i)),
+            Named::Action => Some(self.list.finder.query.clone()),
             Named::Arrangement(i) => self.project.arrangements.get(i).map(|a| a.name.clone()),
             Named::Value(id) => self.knob_value(id),
+            Named::Song(t) => self.song_value(t),
             Named::Channel(i) => self.project.channels.get(i).map(|c| c.name.clone()),
             Named::Pattern(i) => self.project.patterns.get(i).map(|p| p.name.clone()),
             Named::Group(i) => self.project.channels.get(i).map(|c| c.group.clone()),
@@ -633,6 +731,11 @@ impl Create {
             Named::Formula(i, n) => {
                 self.project.strips.get(i).and_then(|s| s.followers.get(n)).map(|f| f.formula.clone())
             }
+            Named::Flag(i) => self.ed_flag_name(i),
+            Named::Presets => Some(self.panel.shelf.words.clone()),
+            Named::Tag(_) => Some(String::new()),
+            Named::Mix(i) => self.project.mixes.get(i).map(|m| m.name.clone()),
+            Named::File(list, i) => self.file_called(list, i),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
@@ -715,6 +818,7 @@ impl Create {
 
     /// Plays or stops the studio in the main mix, beside whatever the decks play.
     fn play(&mut self, s: &mut State) {
+        self.midi.paused = None;
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
@@ -731,7 +835,7 @@ impl Create {
             && let Some(live) = &mut self.live
         {
             live.plan(plan);
-            live.sync(&self.project, what);
+            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
             live.play();
         }
     }
@@ -755,6 +859,7 @@ impl Create {
     /// Keeps the studio playing the project as edited, and takes a finished export: told of and looked for.
     fn refresh(&mut self, s: &mut State) {
         self.clamp();
+        self.keys_ready(s);
         self.take_moves(s);
         self.take_keys();
         self.echo(s);
@@ -772,17 +877,19 @@ impl Create {
         let what = self.what();
         let (click, plan) = (self.click, self.plan(false));
         if let Some(live) = &mut self.live {
-            // Only the click follows while playing: the start and count-in hold until the next play.
+            // Only the click and the pattern's part follow while playing: the start and count-in hold until the next
+            // play.
             let held = if live.playing() { live.planned() } else { plan };
-            live.plan(Plan { click, ..held });
-            if let Some(moved) = live.plugin_windows(&self.project) {
-                if moved.edit {
-                    self.history.keep(&self.project);
-                    self.dirty = true;
-                }
-                self.project = moved.project;
+            live.plan(Plan { click, part: plan.part, ..held });
+        }
+        if let Some(moved) = self.live.as_mut().and_then(|l| l.plugin_windows(&self.project)) {
+            if moved.edit {
+                self.edit();
             }
-            live.sync(&self.project, what);
+            self.project = moved.project;
+        }
+        if let Some(live) = &mut self.live {
+            live.sync(self.rec.heard(mixer_auto::played(&mut self.desk.auto, &self.project), self.clip), what);
         }
         self.aim_keys();
         self.sound_tick(s);
@@ -794,25 +901,35 @@ impl Create {
         self.ed_tick(s);
         self.rec_tick(s);
         self.desk_tick(s);
-        self.files_tick();
+        self.files_tick(s);
+        self.keys_tick(s);
         self.export_tick(s);
         self.sheet_tick(s);
         self.browser_tick(s);
     }
 
     fn press(&mut self, s: &mut State, t: Cr) {
+        // Where the finger came down, whatever the gear presses meanwhile.
+        let (at, fine) = (self.tap, self.fine_drag);
         self.refresh(s);
+        let view = self.section;
         self.finger_up(s);
-        if !self.learn_touch(t) {
+        (self.tap, self.fine_drag) = (at, fine);
+        if self.section != view {
+            self.work_at(at);
+        }
+        self.shell.told = self.explain(s, t);
+        if !self.shell.told && !self.learn_touch(t) {
             self.press_now(s, t);
         }
     }
 
     fn press_now(&mut self, s: &mut State, t: Cr) {
-        (self.grab, self.touch.lane_edit) = (None, false);
+        (self.grab, self.fx.grip, self.touch.lane_edit, self.midi.edited) = (None, None, false, false);
         // A touch anywhere takes the name typed so far.
-        if self.naming.is_some() {
-            self.typed_end(true);
+        // (The words that find an action are no name: a touch picks from the list, it does not press Enter.)
+        if let Some(what) = self.naming.as_ref().map(|n| n.0) {
+            self.typed_end(what != Named::Action);
         }
         // An open tool of the roll is kept by whatever else is pressed; an undo only puts its notes back.
         if !matches!(t, Cr::Roll(_) | Cr::Play | Cr::Click | Cr::More | Cr::Shield) && self.roll_leave(t == Cr::Undo) {
@@ -834,6 +951,8 @@ impl Create {
             Cr::Edit(t) => self.ed_press(s, t),
             Cr::Rec(t) => self.rec_press(s, t),
             Cr::Shell(t) => self.shell_press(t),
+            Cr::Win(t) => self.win_press(s, t),
+            Cr::Key(t) => self.keys_press(s, t),
             Cr::Play => self.play(s),
             Cr::Record => {
                 self.recording = !self.recording;
@@ -856,13 +975,19 @@ impl Create {
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
-                self.history.undo(&mut self.project);
+                let lanes = self.lanes_mark();
+                self.dirty |= self.history.undo(&mut self.project);
+                self.lanes_find(lanes);
+                self.panel.keeping = None;
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
             }
             Cr::Redo => {
-                self.history.redo(&mut self.project);
+                let lanes = self.lanes_mark();
+                self.dirty |= self.history.redo(&mut self.project);
+                self.lanes_find(lanes);
+                self.panel.keeping = None;
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
@@ -882,7 +1007,7 @@ impl Create {
                     row.iter_mut().zip(from.iter().cycle()).for_each(|(v, &d)| *v = d);
                 }
             }
-            Cr::File(f) => self.file_press(f),
+            Cr::File(f) => self.file_press(s, f),
             Cr::Solo => {
                 self.edit();
                 let c = self.channel;
@@ -923,6 +1048,7 @@ impl Create {
                 };
             }
             Cr::NewArrangement => {
+                self.midi.paused = None;
                 self.edit();
                 self.project.add_arrangement();
                 self.choose(Vec::new(), None);
@@ -934,7 +1060,7 @@ impl Create {
             }
             Cr::Export => self.open_sheet(Some(browser_files::EXPORT)),
             // Pressed when the finger lifts, so the page can be dragged along by them.
-            Cr::Out(_) | Cr::Midi(_) => self.grab = Some(Grab::Level(self.sheet.scroll)),
+            Cr::Out(_) | Cr::Midi(_) | Cr::Audio(_) => self.grab = Some(Grab::Level(self.sheet.scroll)),
             Cr::Sheet(t) => self.sheet_press(s, t),
             Cr::Browse(t) => self.browser_press(s, t),
             Cr::Metre => {
@@ -1051,7 +1177,8 @@ impl Create {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
         match (t, self.grab) {
             (Cr::Roll(t), _) => self.roll_drag(t, x, y),
-            (Cr::Shell(t), _) => self.shell_drag(t, (dx, dy)),
+            (Cr::Win(t), _) => self.win_drag(t, (x, y)),
+            (Cr::Key(keys::Kk::Run(_)), Some(Grab::Level(from))) => self.keys_drag(from, dy),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Wave(t), _) => self.wave_drag(t, (x, y)),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
@@ -1060,14 +1187,14 @@ impl Create {
                 self.presets_drag(from, dy)
             }
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
-            (Cr::Rec(t), _) => self.rec_drag(t, x),
+            (Cr::Rec(record::Rc::Lane(record::lanes::Ln::Sweep(_))), _) => self.lanes_drag(x),
             (Cr::Fader(_), Some(Grab::Level(_))) => self.fader_drag(dy),
             (Cr::Turn(id), Some(Grab::Level(v))) => self.turn_drag(id, v, (dx, dy)),
             (Cr::Mix(m), _) => self.mix_drag(m, x, y),
             (Cr::Fx(t), _) => self.fx_drag(t, x, y),
             (Cr::Item(_), Some(Grab::Level(from))) => self.scroll[3] = (from - dy).max(0.0),
             (Cr::File(f), Some(Grab::Level(from))) => self.file_drag(f, from, dy),
-            (Cr::Sheet(browser_files::Sh::Body) | Cr::Out(_) | Cr::Midi(_), Some(Grab::Level(from))) => {
+            (Cr::Sheet(browser_files::Sh::Body) | Cr::Out(_) | Cr::Midi(_) | Cr::Audio(_), Some(Grab::Level(from))) => {
                 self.sheet.scroll = (from - dy).max(0.0);
             }
             (Cr::Rack(_) | Cr::Channel(_) | Cr::Mute(_), Some(Grab::Level(from))) => {
@@ -1084,18 +1211,22 @@ impl Create {
             self.put_down(s, *c, at);
             return true;
         }
+        if let Cr::Win(t) = t {
+            self.win_release(t, at);
+            return true;
+        }
         if let Cr::Pads(t) = t {
             return self.pads_release(s, t, at);
         }
         if let Cr::Zones(t) = t {
             return self.zones_release(t);
         }
-        if let Cr::Rec(_) = t {
-            self.rec_release();
+        if let Cr::Edit(t) = t {
+            self.ed_release(s, t, at);
             return true;
         }
-        if let Cr::Edit(t) = t {
-            self.ed_release(t, at);
+        if let Cr::Rec(record::Rc::Lane(record::lanes::Ln::Sweep(_))) = t {
+            self.lanes_release(at.0);
             return true;
         }
         if self.touch.pinch.take().is_some() {
@@ -1134,17 +1265,21 @@ impl Create {
                 self.project.channels[c].mute ^= true;
             }
             (Cr::Sound(t), _) => self.sound_release(s, t),
+            (Cr::Fx(fxui::Fx::Fm(fxui_fm::Fm::Route(n))), _) => self.fm_pick(n),
             (Cr::Item(i), Some(_)) => self.browse_tap(s, i),
             (Cr::Out(t), _) => self.export_press(s, t),
             (Cr::Midi(t), _) => self.midi_press(s, t),
+            (Cr::Audio(t), _) => self.audio_press(s, t),
             (Cr::File(f), _) => self.file_tap(s, f),
+            (Cr::Key(k), Some(_)) => self.keys_tap(s, k),
             _ => {}
         }
         self.clamp();
         true
     }
 
-    fn key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+    /// What `key` does on the keys everything ships with: see [`Create::key`].
+    fn shell_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         // The views first, wherever keys go, as no view has a use for these.
         let view = match key {
             Key::F(5) => Some(SONG),
@@ -1159,9 +1294,11 @@ impl Create {
             return true;
         }
         match key {
-            Key::F(1) => self.shell_press(shell::Sh::Keys),
-            Key::Escape if self.shell.keys => self.shell_press(shell::Sh::Keys),
-            Key::F(10) => self.shell_press(shell::Sh::Split),
+            Key::Escape if self.windows_shut() => {}
+            Key::Escape if self.list.menu.is_none() && !self.files && self.lanes_key() => {}
+            Key::Escape if self.shell.asking => self.shell.asking = false,
+            Key::Tab if !m.ctrl && !m.alt && !self.editing() => return self.next_view(m.shift),
+            Key::Char('w') if m.ctrl => return self.shut_this(),
             Key::Char('t') if m.ctrl && m.shift => self.shell_press(shell::Sh::Tap),
             _ => return self.view_key(s, key, m),
         }
@@ -1196,6 +1333,7 @@ impl Create {
             Key::Char('y') if m.ctrl => self.press(s, Cr::Redo),
             Key::Char('s') if m.ctrl && m.shift => self.save_version(s),
             Key::Char('s') if m.ctrl => self.save(s),
+            Key::Escape if self.shelf.menu.is_some() => self.shelf.menu = None,
             Key::Escape if self.files => self.files = false,
             Key::Char('l') if !m.ctrl => self.press(s, Cr::Mode),
             Key::Escape if self.wave_back() || self.fx_back(s) => {}
@@ -1209,6 +1347,10 @@ impl Create {
     }
 
     fn wheel(&mut self, x: f32, y: f32, dy: f32, m: Mods) -> bool {
+        if self.section == windows::CHANGES && !self.bars.areas[3].hit(x, y) {
+            self.file_wheel((x, y), dy);
+            return true;
+        }
         if self.files && !self.bars.areas[3].hit(x, y) {
             self.sheet.wheel(dy);
             self.file_wheel((x, y), dy);
@@ -1241,9 +1383,7 @@ impl Create {
         self.bars.areas = [Rect::new(0.0, 0.0, 0.0, 0.0); 4];
         // Wide, the browser stands docked in its own column and leaves the switcher.
         let wide = r.w >= WIDE;
-        if wide && self.section == BROWSE {
-            self.section = RACK;
-        }
+        self.settle(wide);
         if let Some(was) = self.bars.was.filter(|&w| w != self.section) {
             self.bars.swap = Some((was, crate::clock::now()));
         }
@@ -1264,10 +1404,15 @@ impl Create {
         } else {
             self.views(p, s, body);
         }
+        if self.files {
+            self.windows_clear();
+        }
         // A new section slides in from the side it lies on as it fades up.
         if let Some((from, k)) = slide {
             let side = if self.section > from { 1.0 } else { -1.0 };
-            p.fade_since(mark, ((1.0 - k) * side * kit::S5, 0.0), k);
+            if !self.split_now() {
+                p.fade_since(mark, ((1.0 - k) * side * kit::S5, 0.0), k);
+            }
             if k >= 1.0 {
                 self.bars.swap = None;
             }
@@ -1275,8 +1420,10 @@ impl Create {
         if !wide {
             self.more_panel(p, s, r, body.y);
         }
+        self.left_card(p, s, body);
         self.draw_knob_menu(p, s, r);
         self.carried(p, s);
+        self.layouts(p, s, r);
         self.keys_sheet(p, s, r);
         self.touches_seen(s);
         self.draw_ties(p, s);
@@ -1292,6 +1439,7 @@ impl Create {
             SOUND if self.editing() => self.ed_paint(p, s, body),
             SOUND if self.pads_open() && !self.knobs_shown() => self.pads_section(p, s, body),
             SOUND => self.sound_section(p, s, body),
+            windows::CHANGES => self.changes_view(p, s, body),
             _ => self.browser(p, s, body),
         }
     }
@@ -1300,7 +1448,6 @@ impl Create {
     /// for it; returns the room under them.
     fn desk_bar(&mut self, p: &mut Painter, s: &mut State, r: Rect, glide: f32) -> Rect {
         let mut y = r.y + self.transport(p, s, r, glide);
-        let bw = (r.w * 0.17).clamp(240.0, 300.0);
         let r = if r.h >= 640.0 {
             let foot = Rect::new(r.x, r.y + r.h - shell::FOOT, r.w, shell::FOOT);
             self.foot(p, s, foot);
@@ -1308,15 +1455,12 @@ impl Create {
         } else {
             r
         };
-        let dock = Rect::new(r.x, y, bw, r.y + r.h - y);
-        p.rect(dock.x, dock.y, dock.w, dock.h, 0.0, kit::INK2);
-        p.rect(dock.x + bw - 1.0, dock.y, 1.0, dock.h, 0.0, kit::INK0);
-        self.browser(p, s, dock);
-        let body = Rect::new(r.x + bw, y, r.w - bw, dock.h);
+        let body = self.browser_column(p, s, Rect::new(r.x, y, r.w, r.y + r.h - y));
         if r.w < ONE_BAR {
-            let tw = ((SECTIONS.len() - 1) as f32 * 104.0).min(body.w - 2.0 * kit::S2);
+            let tw = ((SECTIONS.len() - 1) as f32 * 104.0).min(body.w - 2.0 * kit::S2 - TOUCH);
             let bar = Rect::new(body.x + kit::S2, y + 6.0, tw, kit::SWITCHER - kit::S3);
             self.switcher(p, s, bar, SECTIONS.len() - 1, glide);
+            self.windows_button(p, s, Rect::new(bar.x + tw, bar.y, TOUCH, bar.h));
             y += kit::SWITCHER;
         }
         Rect::new(body.x, y, body.w, r.y + r.h - y)
@@ -1325,7 +1469,10 @@ impl Create {
     /// The switch between the first `shown` sections in `r`; where the browser is docked, it is left out.
     fn switcher(&self, p: &mut Painter, s: &mut State, r: Rect, shown: usize, glide: f32) {
         let items = SECTIONS.iter().zip(SECTION_MARKS).take(shown).map(|(&l, m)| (Some(m), l));
-        let on = (usize::from(self.section), glide);
+        // Beside the sections, a view with no tab leaves the last one lit.
+        let last = self.windows.main_of(self.section, shown);
+        let glide = if last == self.section { glide.min(shown as f32 - 1.0) } else { f32::from(last) };
+        let on = (usize::from(last), glide);
         kit::marked_tabs(p, s, r, items, on, |n| Target::Create(Cr::Section(n as u8)));
     }
 
@@ -1346,7 +1493,8 @@ impl Create {
         let (strip, h) = if room >= 3.0 * TOUCH {
             (Rect::new(x + tw + kit::S2, y, room, TOUCH), row)
         } else {
-            (Rect::new(r.x + kit::S2, y + row, r.w - 2.0 * kit::S2, TOUCH), 2.0 * row)
+            let h = if self.has_tools() { 2.0 * row } else { row };
+            (Rect::new(r.x + kit::S2, y + row, r.w - 2.0 * kit::S2, TOUCH), h)
         };
         p.rect(r.x, r.y, r.w, h, 0.0, kit::INK2);
         p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, kit::INK0);
@@ -1361,6 +1509,16 @@ impl Create {
         kit::tool(p, s, more, (Some(Icon::More), "More"), look, Target::Create(Cr::More));
         self.bars.strip = Some(strip);
         Rect::new(r.x, r.y + h, r.w, r.h - h)
+    }
+
+    /// Whether what is open has a row of tools: a phone held upright keeps room for them only then.
+    fn has_tools(&self) -> bool {
+        match self.section {
+            _ if self.files => false,
+            RACK | PIANO | SONG => true,
+            MIXER => self.insert.is_none_or(|(i, _)| i >= self.project.strips.len()),
+            _ => self.editing(),
+        }
     }
 
     /// Play, solid in its own green while the studio runs.
@@ -1431,6 +1589,9 @@ impl Create {
         }
         items.push(("Redo".into(), Look::Quiet, Cr::Redo));
         items.extend(self.actions());
+        let asks = if self.shell.asking { Look::On(SUGAR) } else { Look::Quiet };
+        items.push(("Commands".into(), Look::Quiet, Cr::Key(keys::Kk::Shut)));
+        items.push(("What is this".into(), asks, Cr::Shell(shell::Sh::Ask)));
         let spill = std::mem::take(&mut self.bars.spill);
         let spilt = std::mem::take(&mut self.bars.spilt);
         let w = (r.w - 2.0 * kit::S2).min(420.0);
@@ -1524,9 +1685,7 @@ impl Create {
             let mid = r.x + (r.w - tw) * 0.5;
             let at = if mid >= x + group && mid + tw + split + group <= bx { mid } else { x + group };
             self.switcher(p, s, Rect::new(at, y + 4.0, tw, 40.0), SECTIONS.len() - 1, glide);
-            let two = Target::Create(Cr::Shell(shell::Sh::Split));
-            let look = if self.shell_split() { Look::On(SUGAR) } else { Look::Quiet };
-            kit::icon_button(p, s, Rect::new(at + tw + kit::S1, y, TOUCH, TOUCH), Icon::Views, look, two);
+            self.windows_button(p, s, Rect::new(at + tw + kit::S1, y, TOUCH, TOUCH));
             let from = at + tw + split + group;
             self.master_well(p, s, from, y, bx - group - from);
         }
@@ -1595,6 +1754,8 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
         Sound::Zones(_) => (Icon::Keys, kit::AUDIO, "Zones"),
         Sound::Table(_) | Sound::Wave(_) => (Icon::Bass, kit::NOTE, "Table"),
+        Sound::Partials(_) => (Icon::Spectrum, kit::NOTE, "Partials"),
+        Sound::Grains(_) => (Icon::Steps, kit::NOTE, "Grains"),
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }
@@ -1731,7 +1892,9 @@ impl State {
 
     pub(crate) fn create_press(&mut self, t: Cr, at: (f32, f32)) {
         self.create.tap = at;
-        self.create.work_at(at);
+        if !self.create.windows_covered() {
+            self.create.work_at(at);
+        }
         self.create.fine_drag = self.wheel_mods.shift;
         self.create.roll.mouse = !self.fingered;
         // A second finger on the song zooms and moves it with the first, which then edits nothing.
@@ -1757,6 +1920,9 @@ impl State {
     }
 
     pub(crate) fn create_drag(&mut self, t: Cr, x: f32, y: f32) {
+        if self.create.shell.told {
+            return;
+        }
         if let [a, b] = self.fingers_on(|t| matches!(t, Target::Create(c) if pans(c)))[..]
             && pans(t)
         {
@@ -1789,13 +1955,16 @@ impl State {
     /// Whether holding `t`, or a right click on it, does something of its own.
     pub(crate) fn create_holds(t: Cr) -> bool {
         use playlist::Sg;
-        let song = matches!(t, Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_)));
+        let song = matches!(t, Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_) | Sg::Turn(_)));
         let roll = matches!(t, Cr::Roll(pianoroll::Pr::Grid | pianoroll::Pr::Lane));
         song || roll || matches!(t, Cr::Mute(_) | Cr::Turn(_) | Cr::Fader(_)) || Create::rack_holds(t)
     }
 
     /// `t` held at `at`, or right clicked: the finger lifting then does nothing more.
     pub(crate) fn create_hold(&mut self, t: Cr, at: (f32, f32)) {
+        if self.create.shell.told {
+            return;
+        }
         self.with_create(|c, s| match t {
             Cr::Turn(id) => {
                 c.grab = None;
@@ -1807,7 +1976,7 @@ impl State {
             }
             Cr::Lane | Cr::Ruler | Cr::Song(_) => {
                 c.grab = None;
-                c.song_hold(t, at);
+                c.song_hold(s, t, at);
             }
             Cr::Roll(t) => {
                 c.roll.mods = s.wheel_mods;
@@ -1843,6 +2012,9 @@ impl State {
 
     pub(crate) fn create_release(&mut self, t: Cr, at: (f32, f32)) -> bool {
         self.let_go = Some(Box::new((Target::Create(t), crate::clock::now())));
+        if self.create.shell.told {
+            return true;
+        }
         self.with_create(|c, s| c.release(s, t, at))
     }
 
@@ -1864,6 +2036,9 @@ impl State {
             return false;
         }
         let m = self.wheel_mods;
+        if self.create.keys_wheel(dy) || self.create.windows_covered() {
+            return true;
+        }
         self.create.work_at((x, y));
         // Over a knob the wheel turns it, finer with Shift; over a fader only with Ctrl, as there it scrolls.
         let over = match self.over(x, y) {
@@ -1893,12 +2068,22 @@ impl State {
 
     /// Whether what is typed goes to the browser's search.
     pub(crate) fn create_typing(&self) -> bool {
-        self.view == View::Create && (self.create.finding || self.create.naming.is_some())
+        self.view == View::Create && (self.create.finding || self.create.keys.finding || self.create.naming.is_some())
     }
 
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves; the piano roll has its own.
     pub(crate) fn create_key(&mut self, key: Key, m: Mods) -> bool {
-        self.view == View::Create && self.with_create(|c, s| c.key(s, key, m))
+        self.view == View::Create
+            && self.with_create(|c, s| {
+                let now = |c: &Create| (c.history.depth(), c.project.clips.len());
+                let was = now(c);
+                let done = c.key(s, key, m);
+                // What the mouse holds of the song may be gone or elsewhere: it lets go.
+                if c.list.hold.is_some() && now(c) != was {
+                    (c.list.hold, c.touch.lane_edit) = (None, false);
+                }
+                done
+            })
     }
 }
 
@@ -1963,6 +2148,29 @@ mod tests {
                 let r = s.rect_of(Target::Create(t)).unwrap_or_else(|| panic!("{t:?} at {w}"));
                 assert!(r.w >= TOUCH && r.x + r.w <= w + 0.5, "{t:?} at {w}: {r:?}");
             }
+        }
+    }
+
+    /// A phone held upright keeps a row for tools on the pages that draw some, and gives it to the others.
+    #[test]
+    fn a_page_without_tools_has_no_empty_row_for_them() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.project = crate::create::template(3);
+        for (section, insert, files) in [
+            (RACK, None, false),
+            (PIANO, None, false),
+            (SONG, None, false),
+            (MIXER, None, false),
+            (MIXER, Some((0, 0)), false),
+            (SOUND, None, false),
+            (BROWSE, None, false),
+            (RACK, None, true),
+        ] {
+            (s.create.section, s.create.insert, s.create.files) = (section, insert, files);
+            paint_at(&mut s, 412.0, 915.0);
+            let drawn = s.create.bars.strip.is_none();
+            assert_eq!(s.create.has_tools(), drawn, "section {section}, effect {insert:?}, files {files}");
         }
     }
 
@@ -2308,6 +2516,29 @@ mod tests {
                     }
                     std::fs::write(format!("{dir}/{name}_{tag}.ppm"), out).unwrap();
                 });
+            }
+        }
+    }
+
+    /// The SOUND page's presets narrowed by tags, as pictures where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn preset_shots() {
+        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            (s.create.section, s.create.channel) = (SOUND, 4);
+            s.create.project.channels[4].sound = Sound::Preset(17);
+            for (name, t) in [
+                ("", sound::Sp::Family(11)),
+                ("-tags", sound::Sp::Tags),
+                ("-tagged", sound::Sp::Tag(0)),
+                ("-narrowed", sound::Sp::Tags),
+            ] {
+                s.create_press(Cr::Sound(t), (0.0, 0.0));
+                shot(&mut s, (w, h, scale), &format!("{dir}/presets{name}_{tag}.ppm"));
             }
         }
     }

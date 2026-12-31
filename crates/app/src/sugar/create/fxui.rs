@@ -6,18 +6,19 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use djsugar_studio::automation::Scale;
-use djsugar_studio::fx::{EffectKind, EffectSpec, Group};
+use djsugar_studio::fx::{EffectKind, EffectSpec, Group, PluginRef};
 use djsugar_studio::param::{Desc, INSERT_MIX, ParamId, STRIP_GAIN, Slot};
 use serde_json::{Value, json};
 use sugar_layout::Rect;
-use sugar_ui::{Painter, Style, Weight, rgb};
+use sugar_ui::{Painter, Style, rgb};
 
 use super::fxui_pics::drawn;
 use super::kit::{self, S1, S2, S3, S4};
+use super::mixer::keys::listens;
 use super::mixer::{SAFE, TINY, VALUE, cut, tint_of, toggle};
 use super::{Cr, Create, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::look;
-use crate::create::{Insert, KNOBS, SLOTS, effect_kind};
+use crate::create::{Ear, Insert, KNOBS, SLOTS, effect_kind};
 use crate::state::{State, Target};
 
 /// How far a finger goes, in points, to turn a knob all the way; and how much finer with Shift held.
@@ -63,7 +64,11 @@ pub enum Fx {
     Forget(u16),
     /// The list of channels to key it from, and one of them.
     Keys,
-    Key(Option<usize>),
+    Key(Option<Ear>),
+    /// The recordings of rooms a reverb can play through, one of them or none, and the browser's picked sound as one.
+    Rooms,
+    Room(Option<u16>),
+    RoomPicked,
     /// The band whose knobs are shown, and one dragged on the picture.
     Band(u8),
     Node(u8),
@@ -85,6 +90,10 @@ pub enum Fx {
     Grip,
     /// The organ's drawbars put as a setting by its name has them.
     Bars(u8),
+    /// A corner of an instrument's envelope, by the knobs it turns: across, and up.
+    Env(u8, u8),
+    /// Knobs side by side as columns, drawn over.
+    Columns,
     /// The strip's whole chain kept, the list of those kept, one put on the strip.
     KeepChain,
     Chains,
@@ -93,6 +102,10 @@ pub enum Fx {
     Menu(Dm),
     /// A list's ground, which a finger scrolls.
     Ground,
+    /// The list of an instrument's sections, where they do not stand down the side.
+    Parts,
+    /// The FM synth's own pages.
+    Fm(super::fxui_fm::Fm),
 }
 
 /// A knob's menu.
@@ -115,6 +128,7 @@ pub(super) enum Over {
     Picker,
     Presets,
     Keys,
+    Rooms,
     Chains,
     /// An outside plugin's parameters, to pick its knobs from; and the outside instruments.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -126,6 +140,9 @@ pub(super) enum Over {
     Output(u8),
     /// The places of this stepped knob.
     Places(ParamId),
+    /// An instrument's sections, and the ways the FM synth's operators may be wired.
+    Parts,
+    Routes,
 }
 
 /// A setting kept by the user: a preset of one effect, by the effect's name, or a strip's whole chain.
@@ -134,6 +151,18 @@ struct Kept {
     of: String,
     name: String,
     fx: Vec<Insert>,
+    /// The plugins and the recorded rooms its slots play through, by their places here.
+    plugins: Vec<PluginRef>,
+    rooms: Vec<PathBuf>,
+}
+
+/// The place of `x` in `all`, put there when it is new.
+fn place<T: Clone + PartialEq>(all: &mut Vec<T>, x: &T) -> u16 {
+    let n = all.iter().position(|a| a == x).unwrap_or_else(|| {
+        all.push(x.clone());
+        all.len() - 1
+    });
+    n as u16
 }
 
 /// The effect panel's own state, one field of [`Create`].
@@ -161,12 +190,19 @@ pub struct Panel {
     wheeled: Option<(ParamId, std::time::Instant)>,
     /// Where the finger drawing over a picture was last.
     pen: Option<(f32, f32)>,
+    /// What a drag across and up is worth on each picture of an instrument's, by the first knob it turns.
+    pub(super) scales: Vec<(u8, Rect)>,
+    /// The filter last drawn and what it lets through.
+    pub(super) filter: Option<((u8, u32, u32), Vec<f32>)>,
+    /// The columns drawn over, the knob of the first and how many.
+    pub(super) columns: (Rect, usize, usize),
     /// The picture as last drawn, to turn a touch into a frequency and a gain.
     pub(super) graph: Rect,
-    /// The grip held on a designed drum's picture, and where it stood when it was taken.
-    pub(super) grip: Option<(usize, (f32, f32))>,
+    /// The grip held on a designed drum's picture.
+    pub(super) grip: Option<super::fxui_grips::Held>,
     /// How far a drawbar goes from in to out; 0 while none are shown.
     pub(super) travel: f32,
+    pub(super) fm: super::fxui_fm::Held,
 }
 
 /// A knob to draw: its name over it, its value under it, where it stands and whether it starts in its middle.
@@ -227,7 +263,7 @@ fn is_fader(id: ParamId) -> bool {
 }
 
 /// The number typed for a knob: with `k` for thousands, and "inf" for silence.
-fn number(text: &str) -> Option<f32> {
+pub(super) fn number(text: &str) -> Option<f32> {
     let t = text.trim().to_ascii_lowercase();
     if t.contains("inf") {
         return Some(-120.0);
@@ -267,14 +303,26 @@ fn kept_read(text: &str) -> Vec<Kept> {
     let all = v.as_array().into_iter().flatten().take(KEPT);
     all.map(|k| {
         let fx = k.get("fx").and_then(Value::as_array).into_iter().flatten().take(SLOTS).map(Insert::from_json);
-        Kept { of: word(k, "of"), name: word(k, "name"), fx: fx.collect() }
+        let list = |name: &str| k.get(name).and_then(Value::as_array).cloned().unwrap_or_default();
+        Kept {
+            of: word(k, "of"),
+            name: word(k, "name"),
+            fx: fx.collect(),
+            plugins: list("plugins").into_iter().filter_map(|p| serde_json::from_value(p).ok()).collect(),
+            rooms: list("rooms").iter().filter_map(Value::as_str).map(PathBuf::from).collect(),
+        }
     })
     .filter(|k| !k.fx.is_empty())
     .collect()
 }
 
 fn kept_text(all: &[Kept]) -> String {
-    let one = |k: &Kept| json!({"of": k.of, "name": k.name, "fx": k.fx.iter().copied().map(Insert::to_json).collect::<Vec<_>>()});
+    let one = |k: &Kept| {
+        json!({
+            "of": k.of, "name": k.name, "fx": k.fx.iter().copied().map(Insert::to_json).collect::<Vec<_>>(),
+            "plugins": k.plugins, "rooms": k.rooms.iter().map(|r| r.to_string_lossy()).collect::<Vec<_>>(),
+        })
+    };
     Value::Array(all.iter().map(one).collect()).to_string()
 }
 
@@ -314,6 +362,11 @@ impl Panel {
         self.scroll
     }
 
+    /// How many pages the knobs were drawn on.
+    pub(super) fn paged(&mut self, pages: u8) {
+        self.pages = pages;
+    }
+
     pub(super) fn band(&self) -> u8 {
         self.band
     }
@@ -337,6 +390,7 @@ impl Create {
     }
 
     pub(super) fn turn_press(&mut self, id: ParamId) {
+        self.fm_touched(id);
         if let Some(at) = self.dial_at(id) {
             self.edit();
             self.grab = Some(Grab::Level(at));
@@ -394,13 +448,20 @@ impl Create {
 
     /// A value typed for `id`, as [`Create::knob_value`] shows it.
     pub(super) fn knob_typed(&mut self, id: ParamId, text: &str) {
-        let (Some(v), Some(knob)) = (number(text), self.project.knob(id)) else { return };
+        if let Some(place) = self.knob_read(id, text) {
+            self.project.set_learned(id, place);
+        }
+    }
+
+    /// The place, 0 to 1 over its travel, of a value typed for `id`.
+    pub(super) fn knob_read(&self, id: ParamId, text: &str) -> Option<f32> {
+        let (v, knob) = (number(text)?, self.project.knob(id)?);
         let v = match (knob.scale, share(&knob.desc)) {
             (Scale::Level, _) => 10f32.powf(v / 20.0),
             (_, true) => v / 100.0,
             _ => v,
         };
-        self.project.set_learned(id, knob.place(v.clamp(knob.desc.min, knob.desc.max)));
+        Some(knob.place(v.clamp(knob.desc.min, knob.desc.max)))
     }
 
     /// The menu of knob `id`, opened beside it.
@@ -487,15 +548,35 @@ impl Create {
         })
     }
 
-    fn keep(&mut self, s: &mut State, of: &str, fx: Vec<Insert>) {
+    fn keep(&mut self, s: &mut State, of: &str, mut fx: Vec<Insert>) {
+        // Places in this project's lists mean nothing to another: what is kept has its own.
+        let (mut plugins, mut rooms) = (Vec::new(), Vec::new());
+        for x in &mut fx {
+            let plugin = x.plugin.and_then(|n| self.project.plugins.get(usize::from(n)));
+            x.plugin = plugin.map(|p| place(&mut plugins, p));
+            let room = x.impulse.and_then(|n| self.project.impulses.get(usize::from(n)));
+            x.impulse = room.map(|r| place(&mut rooms, r));
+        }
         let all = self.kept();
         let n = all.iter().filter(|k| k.of == of).count() + 1;
         let name = format!("{} {n}", if of == CHAIN { "Chain" } else { of });
-        all.push(Kept { of: of.to_owned(), name: name.clone(), fx });
+        all.push(Kept { of: of.to_owned(), name: name.clone(), fx, plugins, rooms });
         let from = all.len().saturating_sub(KEPT);
         all.drain(..from);
         self.keep_file(s);
         say(s, format!("Kept as {name}"));
+    }
+
+    /// The effects of kept `n`, with their plugins and rooms in this project's lists.
+    fn brought(&mut self, n: usize) -> Option<Vec<Insert>> {
+        let k = self.kept().get(n)?.clone();
+        let here = |x: Insert| {
+            let plugin = x.plugin.and_then(|n| k.plugins.get(usize::from(n)).cloned());
+            let room = x.impulse.and_then(|n| k.rooms.get(usize::from(n)).cloned());
+            let plugin = plugin.map(|p| self.project.add_plugin(p));
+            Insert { plugin, impulse: room.map(|r| self.project.add_impulse(r)), ..x }
+        };
+        Some(k.fx.iter().copied().map(here).collect())
     }
 
     fn keep_file(&mut self, s: &mut State) {
@@ -518,14 +599,13 @@ impl Create {
     fn put_preset(&mut self, n: usize) {
         let Some(kind) = self.open_fx().map(|x| x.kind) else { return };
         let Some((_, mine)) = self.fx_presets(kind).into_iter().nth(n) else { return };
+        self.edit();
         let got = match mine {
-            Some(k) => self.kept().get(k).and_then(|x| x.fx.first().cloned()),
+            Some(k) => self.brought(k).and_then(|x| x.first().copied()),
             None => ready_made(kind, n),
         };
-        let Some(got) = got else { return };
-        self.edit();
-        if let Some(ins) = self.open_fx() {
-            (ins.knobs, ins.mix) = (got.knobs, got.mix);
+        if let (Some(ins), Some(got)) = (self.open_fx(), got) {
+            (ins.knobs, ins.mix, ins.impulse) = (got.knobs, got.mix, got.impulse);
         }
     }
 
@@ -621,6 +701,26 @@ impl Create {
                 }
                 self.fx.over = Over::None;
             }
+            Fx::Rooms => self.show(Over::Rooms),
+            Fx::Room(n) => {
+                self.edit();
+                if let Some(ins) = self.open_fx() {
+                    ins.impulse = n;
+                }
+                self.fx.over = Over::None;
+            }
+            Fx::RoomPicked => {
+                let Some((name, path)) = self.picked.clone() else {
+                    return say(s, "Pick a recording of a room in the browser first".into());
+                };
+                self.edit();
+                let n = self.project.add_impulse(path);
+                if let Some(ins) = self.open_fx() {
+                    ins.impulse = Some(n);
+                }
+                self.fx.over = Over::None;
+                say(s, format!("It sounds as {name} does"));
+            }
             Fx::Band(b) => self.fx.band = b,
             // From the wavetable page to the knobs, whichever way they were left.
             Fx::Knobs => {
@@ -645,28 +745,39 @@ impl Create {
             }
             Fx::Pad(a, b) => self.pad_press(a, b),
             Fx::Grip => self.grip_press(),
-            Fx::Bars(n) => self.set_bars(n),
+            Fx::Bars(n) => self.set_bars(s, n),
+            Fx::Env(a, b) => self.env_press(a, b),
+            Fx::Columns => {
+                self.edit();
+                self.fx.pen = Some(self.tap);
+                self.columns_drawn(self.tap, self.tap);
+            }
             Fx::Draw => {
                 self.edit();
                 self.fx.pen = Some(self.tap);
                 self.draw_columns(None, self.tap);
             }
             Fx::KeepChain => {
-                let fx = self.project.strips[self.desk.strip].inserts.to_vec();
+                let mut fx = self.project.strips[self.desk.strip].inserts.to_vec();
+                // A strip of this project's means nothing to the next.
+                fx.iter_mut().for_each(|x| x.key = x.key.filter(|k| k.strip().is_none()));
                 self.keep(s, CHAIN, fx);
             }
             Fx::Chains => self.show(Over::Chains),
             Fx::Chain(n) => {
-                let Some(fx) = self.kept().get(usize::from(n)).map(|k| k.fx.clone()) else { return };
                 self.edit();
+                let Some(fx) = self.brought(usize::from(n)) else { return };
                 let st = &mut self.project.strips[self.desk.strip];
                 for (slot, x) in st.inserts.iter_mut().zip(fx.into_iter().chain(std::iter::repeat(Insert::new(0)))) {
                     *slot = x;
                 }
+                self.project.settle_keys(self.desk.strip);
                 self.fx.over = Over::None;
             }
             Fx::Menu(d) => self.menu_press(s, d),
             Fx::Ground => self.fx.was = self.fx.scroll,
+            Fx::Parts => self.show(Over::Parts),
+            Fx::Fm(t) => self.fm_press(s, t),
         }
     }
 
@@ -684,6 +795,7 @@ impl Create {
                 if let Some(ins) = self.open_fx() {
                     *ins = other;
                 }
+                self.project.settle_keys(at.0);
             }
             None => say(s, "Kept: turn the knobs, then A/B swaps the two".into()),
         }
@@ -696,10 +808,16 @@ impl Create {
             Fx::Node(b) => self.node_drag(b, x, y),
             Fx::Pad(a, b) => self.pad_drag(a, b, x, y),
             Fx::Grip => self.grip_drag((x, y)),
+            Fx::Env(a, b) => self.env_drag(a, b, x, y),
+            Fx::Columns => {
+                let from = self.fx.pen.replace((x, y)).unwrap_or((x, y));
+                self.columns_drawn(from, (x, y));
+            }
             Fx::Draw => {
                 let from = self.fx.pen.replace((x, y));
                 self.draw_columns(from, (x, y));
             }
+            Fx::Fm(t) => self.fm_drag(t, x, y),
             _ => {}
         }
     }
@@ -741,7 +859,7 @@ impl Create {
         let mut x = chip(p, s, Rect::new(r.x + S2, y, 84.0, TOUCH), "Mixer", false, Cr::Fx(Fx::Close)) + S3;
         p.rect(x, y + S3, 4.0, TOUCH - S3 * 2.0, 2.0, tint);
         let room = (r.w - 420.0).clamp(60.0, 150.0);
-        x += S2 + p.text_in(x + S2, y + 30.0, room, Style::new(14.0, Weight::Bold, TEXT), &st.name) + S3;
+        x += S2 + p.text_in(x + S2, y + 30.0, room, kit::TITLE, &st.name) + S3;
         let kw = 132.0;
         let filled: Vec<(usize, Cow<'static, str>, bool)> = (st.inserts.iter().enumerate())
             .filter(|x| !x.1.is_empty())
@@ -778,7 +896,8 @@ impl Create {
         let body = Rect::new(body.x, body.y + used, body.w, body.h - used);
         match self.fx.over {
             Over::Presets => return self.preset_list(p, s, body, ins.kind),
-            Over::Keys => return self.key_list(p, s, body, ins.key),
+            Over::Keys => return self.key_list(p, s, body, i, ins.key),
+            Over::Rooms => return self.room_list(p, s, body, ins.impulse),
             Over::Places(id) => return self.place_list(p, s, body, id, kind_places(kind, id)),
             _ => {}
         }
@@ -834,10 +953,14 @@ impl Create {
         chip(p, s, Rect::new(x, r.y, TOUCH + S2, TOUCH), "Delta", ins.delta, Cr::Fx(Fx::Delta));
         x += TOUCH + S2 + S1;
         let left = r.x + r.w - x;
-        if effect_kind(ins.kind).is_some_and(EffectKind::keyed) && left >= TOUCH {
-            let from = ins.key.and_then(|c| self.project.channels.get(c)).map_or("Key", |c| c.name.as_str());
+        if listens(ins.kind) && left >= TOUCH {
+            let from = ins.key.map_or("Key", |k| self.ear_name(k));
             let b = Rect::new(x, r.y, left.min(120.0), TOUCH);
             chip(p, s, b, from, ins.key.is_some(), Cr::Fx(Fx::Keys));
+        } else if effect_kind(ins.kind) == Some(&EffectKind::Space) && left >= TOUCH {
+            let room = ins.impulse.and_then(|n| self.project.impulses.get(usize::from(n)));
+            let name = room.and_then(|f| f.file_stem()).map_or("Room".into(), |f| f.to_string_lossy().into_owned());
+            chip(p, s, Rect::new(x, r.y, left.min(120.0), TOUCH), &name, room.is_some(), Cr::Fx(Fx::Rooms));
         }
         TOUCH + S2
     }
@@ -905,7 +1028,8 @@ impl Create {
         let mut y = r.y;
         // Where the board is narrow, stepped knobs stand two in a row and step only.
         let low = r.w < NARROW;
-        let across = if low { 2 } else { 1 };
+        // Two arrows and a word between them take this much.
+        let across = if low && r.w >= 2.0 * (TOUCH * 2.0 + 72.0) { 2 } else { 1 };
         let sw = (r.w - S1 * (across - 1) as f32) / across as f32;
         let bar = |y: f32, m: usize| {
             Rect::new(r.x + (m % across) as f32 * (sw + S1), y + (m / across) as f32 * (TOUCH + S1), sw, TOUCH)
@@ -920,11 +1044,14 @@ impl Create {
         let per = if paged { (room - 1).max(1) } else { steps.len().max(1) };
         let mut all = step_pages;
         let shown: Vec<&Item> = steps.iter().copied().skip(page % step_pages * per).take(per).collect();
+        // Their names stand in one column, as wide as the longest of them.
+        let name_w = |x: &&Item| p.text_width(SMALL, &x.name) + S1 + S2;
+        let label = if low { 0.0 } else { steps.iter().map(name_w).fold(64.0, f32::max).min(r.w * 0.2) };
         for (m, x) in shown.iter().enumerate() {
             let Some(names) = x.places else { continue };
             let on = (x.v.round().max(0.0) as usize).min(names.len() - 1);
             let open = Cr::Fx(Fx::Places(x.id));
-            self.steps(p, s, bar(y, m), (&x.name, low), names, on, open, |v| Cr::Fx(Fx::Choose(x.id, v)));
+            self.steps(p, s, bar(y, m), (&x.name, label), names, on, open, |v| Cr::Fx(Fx::Choose(x.id, v)));
         }
         let more = |p: &mut Painter, s: &mut State, b: Rect, page: usize, pages: usize| {
             chip(p, s, b, &format!("{}/{pages} >", page % pages + 1), false, Cr::Fx(Fx::Page));
@@ -972,15 +1099,15 @@ impl Create {
         p: &mut Painter,
         s: &mut State,
         r: Rect,
-        (name, low): (&str, bool),
+        (name, label): (&str, f32),
         names: &[&str],
         on: usize,
         open: Cr,
         t: impl Fn(u8) -> Cr,
     ) {
-        let label = if low { 0.0 } else { 64.0 };
+        let low = label == 0.0;
         if !low {
-            p.text_in(r.x + S1, r.y + r.h * 0.5 + 3.5, label - S2, SMALL, name);
+            p.text_in(r.x + S1, r.y + r.h * 0.5 + 3.5, label - S1, SMALL, name);
         }
         let r = Rect::new(r.x + label, r.y, r.w - label, r.h);
         let widest = names.iter().map(|n| p.text_width(kit::LABEL, n)).fold(TOUCH - S3, f32::max) + S3;
@@ -1125,10 +1252,21 @@ impl Create {
         self.list_rows(p, s, r, &rows);
     }
 
-    fn key_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, now: Option<usize>) {
+    fn key_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, i: usize, now: Option<Ear>) {
         let mut rows = vec![("Its own sound".to_owned(), now.is_none(), Fx::Key(None), None)];
-        let all = self.project.channels.iter().enumerate();
-        rows.extend(all.map(|(n, c)| (c.name.clone(), now == Some(n), Fx::Key(Some(n)), None)));
+        rows.extend(self.ears(i).into_iter().map(|(name, e)| (name, now == Some(e), Fx::Key(Some(e)), None)));
+        self.list_rows(p, s, r, &rows);
+    }
+
+    /// The made spaces, the recordings of rooms the project plays through, and the browser's pick to be one more.
+    fn room_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, now: Option<u16>) {
+        let mut rows = vec![("The spaces made here".to_owned(), now.is_none(), Fx::Room(None), None)];
+        rows.extend(self.project.impulses.iter().zip(0u16..).map(|(f, n)| {
+            let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            (name, now == Some(n), Fx::Room(Some(n)), None)
+        }));
+        let pick = self.picked.as_ref().map_or("A recording picked in the browser".into(), |x| format!("Take {}", x.0));
+        rows.push((pick, false, Fx::RoomPicked, None));
         self.list_rows(p, s, r, &rows);
     }
 
@@ -1304,8 +1442,8 @@ mod tests {
         assert_eq!(slot(&s).knobs, first.knobs);
         // A key makes it listen to another channel.
         tap(&mut s, Cr::Fx(Fx::Keys));
-        tap(&mut s, Cr::Fx(Fx::Key(Some(0))));
-        assert_eq!(slot(&s).key, Some(0));
+        tap(&mut s, Cr::Fx(Fx::Key(Some(Ear::Channel(0)))));
+        assert_eq!(slot(&s).key, Some(Ear::Channel(0)));
     }
 
     #[test]
@@ -1313,15 +1451,79 @@ mod tests {
         let mut a = Insert::new(of("Delay"));
         (a.knobs[2], a.mix, a.off) = (0.25, 0.5, true);
         let all = vec![
-            Kept { of: "Delay".into(), name: "Dub".into(), fx: vec![a] },
-            Kept { of: CHAIN.into(), name: "Chain 1".into(), fx: vec![Insert::new(0), a] },
+            Kept {
+                of: "Delay".into(),
+                name: "Dub".into(),
+                fx: vec![a],
+                plugins: vec![],
+                rooms: vec!["/r/hall.wav".into()],
+            },
+            Kept {
+                of: CHAIN.into(),
+                name: "Chain 1".into(),
+                fx: vec![Insert::new(0), a],
+                plugins: vec![],
+                rooms: vec![],
+            },
         ];
         let back = kept_read(&kept_text(&all));
         assert_eq!(back.len(), 2);
         for (x, y) in all.iter().zip(&back) {
-            assert_eq!((&x.of, &x.name, &x.fx), (&y.of, &y.name, &y.fx));
+            assert_eq!((&x.of, &x.name, &x.fx, &x.rooms), (&y.of, &y.name, &y.fx, &y.rooms));
         }
         assert!(kept_read("not json").is_empty());
+    }
+
+    #[test]
+    fn a_reverb_plays_through_a_picked_recording_and_a_kept_one_brings_its_room_to_another_project() {
+        let mut s = open("Space");
+        tap(&mut s, Cr::Fx(Fx::Rooms));
+        tap(&mut s, Cr::Fx(Fx::RoomPicked));
+        assert!(slot(&s).impulse.is_none(), "nothing is picked yet");
+        s.create.picked = Some(("Church".into(), "/r/church.wav".into()));
+        tap(&mut s, Cr::Fx(Fx::RoomPicked));
+        assert_eq!((slot(&s).impulse, &s.create.project.impulses[..]), (Some(0), &["/r/church.wav".into()][..]));
+        let one = *slot(&s);
+        s.create.fx.kept = Some(Vec::new());
+        s.with_create(|c, s| c.keep(s, CHAIN, vec![one]));
+        // In a project whose first room is another, it still is the church.
+        s.create.project.impulses = vec!["/r/hall.wav".into()];
+        let back = s.create.brought(0).expect("kept");
+        assert_eq!((back[0].impulse, s.create.project.impulses.len()), (Some(1), 2));
+        // Back to the made ones, by the list; undone, the church again.
+        s.create.project.strips[1].inserts[0].impulse = Some(1);
+        paint_at(&mut s, 890.0, 411.0);
+        tap(&mut s, Cr::Fx(Fx::Rooms));
+        tap(&mut s, Cr::Fx(Fx::Room(None)));
+        assert!(slot(&s).impulse.is_none());
+        tap(&mut s, Cr::Undo);
+        assert_eq!(slot(&s).impulse, Some(1));
+        // Other effects have no such button.
+        assert!(open("Delay").rect_of(Target::Create(Cr::Fx(Fx::Rooms))).is_none());
+    }
+
+    #[test]
+    fn a_warps_two_curves_and_a_replays_steps_are_drawn_by_finger() {
+        let t = Cr::Fx(Fx::Draw);
+        let mut s = open("Warp");
+        let r = s.rect_of(Target::Create(t)).expect("its curves are drawn over");
+        let before = slot(&s).knobs;
+        // Down the level's curve from end to end, wandering into the other's half.
+        s.create_press(t, (r.x + 9.0, r.y + 9.0));
+        s.create_drag(t, r.x + r.w - 9.0, r.y + r.h);
+        s.create_release(t, (r.x + r.w - 9.0, r.y + r.h));
+        let k = slot(&s).knobs;
+        assert!(k[0] > 0.95 && k[8] == 0.0 && k[..9].windows(2).all(|w| w[1] <= w[0]), "{:?}", &k[..9]);
+        assert_eq!(k[9..18], before[9..18], "the other curve stays");
+        s.create_press(t, (r.x + 9.0, r.y + r.h * 0.6));
+        s.create_release(t, (r.x + 9.0, r.y + r.h * 0.6));
+        assert!(slot(&s).knobs[9] > 0.5 && slot(&s).knobs[10] == before[10], "a tap sets one point");
+        let mut s = open("Replay");
+        let r = s.rect_of(Target::Create(t)).expect("its steps are drawn over");
+        let at = (r.x + r.w * 2.5 / 16.0, r.y + r.h * (1.0 - 5.2 / 16.0));
+        s.create_press(t, at);
+        s.create_release(t, at);
+        assert_eq!(slot(&s).knobs[2], 5.0 / 16.0, "a whole five steps back");
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! The Create view's project: a channel rack of instruments, patterns of steps and notes, a playlist of clips
 //! over bars, and a mixer of strips. Plain data kept as JSON; `render` plays it on the studio engine.
-#![allow(dead_code, unused_imports, reason = "called by the rack, roll, playlist and mixer pages as they land")]
 
 pub mod arrange;
+pub mod astray;
 pub mod balance;
 pub mod borrow;
 pub mod browse;
@@ -15,10 +15,12 @@ pub mod export;
 pub mod figures;
 pub mod file;
 pub mod gear;
+pub mod groups;
 pub mod history;
 pub mod ideas;
 pub mod import;
 pub mod join;
+pub mod keeper;
 pub mod keys;
 pub mod kits;
 pub mod knobs;
@@ -35,14 +37,17 @@ pub mod presets;
 pub mod rack;
 pub mod render;
 pub mod resample;
+mod ride;
 pub mod song;
 pub mod sound;
+mod starts;
 pub mod strips;
 pub mod suggest;
 pub mod surface;
 pub mod sync;
 pub mod synths;
 pub mod tables;
+pub mod takes;
 pub mod tie_sets;
 pub mod tools;
 
@@ -50,11 +55,12 @@ use djsugar_studio::fx::PluginRef;
 use std::path::PathBuf;
 
 pub use djsugar_studio::figure::Arp;
-pub use file::{LoadError, file_name, next_version, projects_dir};
+pub use file::{file_name, next_version, projects_dir};
+pub use groups::Group;
 pub use history::History;
-pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, SONG_PITCH, TEMPO, of_song};
+pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, STRIP_DELAY, TEMPO};
 pub use rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
-pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at, reframed};
+pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, level_at, reframed};
 pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
 /// Ticks to a beat.
@@ -214,7 +220,21 @@ impl Default for Project {
 }
 
 /// The projects a new one starts from, by name.
-pub const TEMPLATES: [&str; 4] = ["Empty", "Beat", "Trap", "House"];
+pub const TEMPLATES: [&str; 9] =
+    ["Empty", "Beat", "Trap", "House", "Drum and bass", "Boom bap", "Techno", "Reggaeton", "Whole song"];
+
+/// What each of [`TEMPLATES`] is, in a few words.
+pub const ABOUT: [&str; TEMPLATES.len()] = [
+    "No steps yet, 124 BPM",
+    "Four drums, 124 BPM",
+    "Half time with an 808, 140 BPM",
+    "Four on the floor, 124 BPM",
+    "Broken beat, 174 BPM",
+    "Swung drums, 90 BPM",
+    "Driving bass off the beat, 134 BPM",
+    "Dembow, 95 BPM",
+    "Intro to outro, laid out, 118 BPM",
+];
 
 /// A new project from template `n` of [`TEMPLATES`]: the beat's kick, snare, hat, clap and bass set apart.
 pub fn template(n: usize) -> Project {
@@ -250,7 +270,8 @@ pub fn template(n: usize) -> Project {
             pat.steps[3][4] = 100;
             pat.steps[3][12] = 100;
         }
-        _ => p.name = "New project".into(),
+        0 => p.name = "New project".into(),
+        _ => starts::dress(&mut p, n),
     }
     p
 }
@@ -309,33 +330,6 @@ impl Project {
         self.arrangements.push(Arrangement { name: format!("Arrangement {}", n + 1), ..Arrangement::default() });
         self.open_arrangement(n);
         n
-    }
-
-    /// Arrangement `n` again after the last, opened.
-    pub fn clone_arrangement(&mut self, n: usize) -> usize {
-        self.open_arrangement(n);
-        let name = self.arrangements.get(self.arrangement).map_or("", |a| a.name.as_str());
-        let copy = Arrangement {
-            name: format!("{name} copy"),
-            clips: self.clips.clone(),
-            markers: self.markers.clone(),
-            looped: self.looped,
-        };
-        self.arrangements.push(copy);
-        self.open_arrangement(self.arrangements.len() - 1);
-        self.arrangement
-    }
-
-    /// Takes arrangement `n` away, another opened when it was; the last one stays.
-    pub fn remove_arrangement(&mut self, n: usize) {
-        if n >= self.arrangements.len() || self.arrangements.len() == 1 {
-            return;
-        }
-        if n == self.arrangement {
-            self.open_arrangement(if n == 0 { 1 } else { n - 1 });
-        }
-        self.arrangements.remove(n);
-        self.arrangement -= usize::from(self.arrangement > n);
     }
 
     /// A marker put at `at`, named by its order; one already there is taken away instead.
@@ -443,6 +437,21 @@ impl Project {
         self.clips.len() - 1
     }
 
+    /// The song's step `seconds` from its start, through its tempo changes.
+    pub fn step_at(&self, seconds: f64) -> u32 {
+        // Longer than any song, in case a machine asks for the end of its tape.
+        const MOST: u32 = 1 << 20;
+        let (mut at, mut step) = (0.0, 0);
+        while step < MOST {
+            at += 15.0 / f64::from(self.bpm_at(step as f32).max(1.0));
+            if at > seconds + 1e-6 {
+                break;
+            }
+            step += 1;
+        }
+        step
+    }
+
     pub fn seconds_per_step(&self) -> f64 {
         60.0 / f64::from(self.bpm.max(20.0)) / 4.0
     }
@@ -451,22 +460,6 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn arrangements_are_cloned_and_removed_with_the_open_one_kept_whole() {
-        let mut p = Project::default();
-        p.toggle_marker(16);
-        assert_eq!(p.clone_arrangement(0), 1);
-        assert_eq!((p.clips.len(), p.markers.len(), p.arrangements[1].name.as_str()), (1, 1, "Arrangement 1 copy"));
-        p.clips.clear();
-        p.remove_arrangement(0);
-        assert_eq!((p.arrangement, p.clips.len(), p.arrangements.len()), (0, 0, 1));
-        p.remove_arrangement(0);
-        assert_eq!(p.arrangements.len(), 1);
-        p.clone_arrangement(0);
-        p.remove_arrangement(1);
-        assert_eq!((p.arrangement, p.arrangements[0].name.as_str()), (0, "Arrangement 1 copy"));
-    }
 
     #[test]
     fn scales_light_their_own_notes() {

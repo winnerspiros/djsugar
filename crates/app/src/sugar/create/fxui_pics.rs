@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use djsugar_studio::fx::{
     Block, EffectKind, EffectSpec, GATE_STEPS, Group, MOST, PARAM_EQ_BAND, PARAM_EQ_BANDS, SHAPER_POINTS, Transport,
-    comp_out, eq_curve, param_eq_curve, shaper_curve,
+    WARP_POINTS, comp_out, eq_curve, param_eq_curve, shaper_curve, warp_curve,
 };
 use djsugar_studio::loudness::Analyser;
 use djsugar_studio::param::{ParamId, Slot};
@@ -241,10 +241,17 @@ fn bands(kind: &EffectKind) -> Vec<(usize, Option<usize>, Option<usize>)> {
 /// The knobs an effect's picture sets by drawing over it, one a column: they need no dials.
 pub(super) fn drawn(kind: &EffectKind) -> Range<usize> {
     match kind {
-        EffectKind::StepGate => 0..GATE_STEPS,
+        EffectKind::StepGate | EffectKind::Replay => 0..GATE_STEPS,
+        EffectKind::Warp => 0..2 * WARP_POINTS,
         EffectKind::Shaper => 0..SHAPER_POINTS,
         _ => 0..0,
     }
+}
+
+/// Where curve `lane` of a warp is drawn in its picture `g`: the level over the time.
+fn warp_lane(g: Rect, lane: usize) -> Rect {
+    let h = (g.h - 4.0 * S2) * 0.5;
+    Rect::new(g.x + S2, g.y + S2 + lane as f32 * (h + 2.0 * S2), g.w - 2.0 * S2, h)
 }
 
 /// The two knobs an effect's picture turns by dragging it, across and up: those that shape it most.
@@ -260,7 +267,12 @@ fn pads(kind: &EffectKind, spec: &EffectSpec) -> Option<(u8, u8)> {
         EffectKind::Duck => (2, 0),
         EffectKind::Width => (2, 0),
         // Drawn, played by ear, or dragged by its own handles.
-        EffectKind::StepGate | EffectKind::Shaper | EffectKind::Multiband | EffectKind::Tuner => return None,
+        EffectKind::StepGate
+        | EffectKind::Replay
+        | EffectKind::Warp
+        | EffectKind::Shaper
+        | EffectKind::Multiband
+        | EffectKind::Tuner => return None,
         _ => {
             let mut smooth = (0..spec.descs().len()).filter(|&n| spec.choices(n).is_none());
             (smooth.next()? as u8, smooth.next()? as u8)
@@ -278,7 +290,8 @@ pub(super) fn trace(p: &mut Painter, g: Rect, n: usize, y: impl Fn(usize) -> f32
         let x = g.x + k as f32 * dx;
         if under != 0 {
             let mid = (a + b) * 0.5;
-            p.rect(x, mid.min(floor), dx + 0.5, (floor - mid).abs(), 0.0, under);
+            // Side by side to the hair: laid over one another they would show as stripes.
+            p.rect(x, mid.min(floor), dx, (floor - mid).abs(), 0.0, under);
         }
         p.line((x, a), (x + dx, b), 2.0, ink);
         a = b;
@@ -293,7 +306,7 @@ fn along(v: &[f32], u: f32) -> f32 {
 }
 
 /// The frequency lines and their numbers under `g`.
-fn freq_grid(p: &mut Painter, g: Rect) {
+pub(super) fn freq_grid(p: &mut Painter, g: Rect) {
     for f in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0] {
         let x = g.x + g.w * place_of(f);
         p.rect(x, g.y, 1.0, g.h, 0.0, GRID);
@@ -505,6 +518,8 @@ impl Create {
             EffectKind::Eq | EffectKind::ParamEq => return self.eq_picture(p, s, g, kind, &values, tint),
             EffectKind::Multiband => return self.multi_picture(p, s, g, &values, (i, k), tint),
             EffectKind::StepGate => return self.steps_picture(p, s, g, &values, tint),
+            EffectKind::Replay => return self.replay_picture(p, s, g, &values, tint),
+            EffectKind::Warp => return self.warp_picture(p, s, g, &values, tint),
             EffectKind::Shaper => return self.shaper_picture(p, s, g, &values, tint),
             EffectKind::Tune | EffectKind::Tuner => self.note_picture(p, g, (i, k), &values, tint),
             _ => {}
@@ -555,7 +570,8 @@ impl Create {
             let (d, names) = (spec.descs(), Style { colour: kit::TEXT3, ..TINY });
             let (a, b) = (usize::from(a), usize::from(b));
             let across = format!("{} >", d[a].name);
-            p.text(g.x + g.w - p.text_width(names, &across), r.y + r.h - S1, names, &across);
+            // Inside the picture: under it stand the frequencies.
+            p.text(g.x + g.w - S1 - p.text_width(names, &across), g.y + g.h - S1, names, &across);
             p.text(r.x + S1, r.y + 10.0, names, &format!("^ {}", d[b].name));
             if s.pressed(Target::Create(Cr::Fx(Fx::Pad(a as u8, b as u8)))) {
                 let at = |n: usize| self.open_knob(n as u8).and_then(|id| self.project.learned(id)).unwrap_or_default();
@@ -665,6 +681,70 @@ impl Create {
         hit(s, g, Target::Create(Cr::Fx(Fx::Draw)));
     }
 
+    /// Where each step's sound comes from, as many steps back as its bar is high, to draw over; one at the foot is live.
+    fn replay_picture(&mut self, p: &mut Painter, s: &mut State, g: Rect, v: &[f32], tint: u32) {
+        let (each, count) = (v[GATE_STEPS].max(0.01), v[GATE_STEPS + 1].round() as usize);
+        let now = self.playhead().map(|at| ((at / 4.0 / each) as usize) % count.max(1));
+        let w = g.w / GATE_STEPS as f32;
+        for (n, &x) in v[..GATE_STEPS].iter().enumerate() {
+            let b = Rect::new(g.x + n as f32 * w + 1.0, g.y, w - 2.0, g.h);
+            p.rect(b.x, b.y, b.w, b.h, kit::R1, if n % 4 == 0 { kit::INK3 } else { kit::INK2 });
+            let ink = match (n < count, now == Some(n)) {
+                (false, _) => kit::LINE,
+                (_, true) => TEXT,
+                _ => tint,
+            };
+            let h = (b.h * x.round() / GATE_STEPS as f32).max(3.0);
+            p.rect(b.x, b.y + b.h - h, b.w, h, kit::R1.min(h * 0.5), ink);
+            if x.round() > 0.0 {
+                let back = format!("{:.0}", x.round());
+                // Over its bar, or in it where that reaches the top.
+                let over = b.h - h > 16.0;
+                let ink = if over { kit::TEXT2 } else { kit::ON_ACCENT };
+                let y = b.y + b.h - h - if over { 15.0 } else { -2.0 };
+                kit::centred(p, Rect::new(b.x, y, b.w, 13.0), Style { colour: ink, ..kit::CAPTION }, &back);
+            }
+        }
+        p.text(g.x + S1, g.y + 11.0, kit::CAPTION, "Steps back");
+        hit(s, g, Target::Create(Cr::Fx(Fx::Draw)));
+    }
+
+    /// The level's curve over the one back in time, each with its points, to draw over; a line where the song is.
+    fn warp_picture(&mut self, p: &mut Painter, s: &mut State, g: Rect, v: &[f32], tint: u32) {
+        const OWN: usize = 2 * WARP_POINTS;
+        let (span, reach) = (v[OWN].max(0.01), v[OWN + 1]);
+        let now = self.playhead().map(|at| (at / 4.0 / span).fract());
+        for lane in 0..2 {
+            let r = warp_lane(g, lane);
+            p.rect(r.x, r.y - 3.0, r.w, r.h + 6.0, kit::R1, kit::INK2);
+            for k in 1..WARP_POINTS - 1 {
+                let x = r.x + r.w * k as f32 / (WARP_POINTS - 1) as f32;
+                p.rect(x, r.y - 3.0, 1.0, r.h + 6.0, 0.0, if k % 2 == 0 { kit::LINE } else { GRID });
+            }
+            let points = &v[lane * WARP_POINTS..(lane + 1) * WARP_POINTS];
+            let steps = v[OWN + 2 + lane] >= 0.5;
+            let hue = if lane == 0 { tint } else { kit::AUDIO };
+            let y_of = |x: f32| r.y + r.h * (1.0 - x);
+            let n = (r.w * 0.5).max(2.0) as usize;
+            let y = |k: usize| y_of(warp_curve(points, steps, k as f64 / n as f64));
+            trace(p, r, n, y, hue, r.y + r.h, fade(hue, 0x20));
+            // Held in steps, the last point is not heard.
+            let shown = if steps { WARP_POINTS - 1 } else { WARP_POINTS };
+            for (k, &x) in points[..shown].iter().enumerate() {
+                let cx = r.x + r.w * k as f32 / (WARP_POINTS - 1) as f32;
+                p.outlined(cx - 5.0, y_of(x) - 5.0, 10.0, 10.0, 5.0, kit::INK1, 2.0, hue);
+            }
+            let name = if lane == 0 { "Level".to_owned() } else { format!("Back, up to {reach:.2} beats") };
+            // At the end its curve mostly leaves free: a level is mostly up, the way back mostly down.
+            let y = if lane == 0 { r.y + r.h - 6.0 } else { r.y + 9.0 };
+            p.text(r.x + S2, y, Style { colour: kit::TEXT2, ..kit::CAPTION }, &name);
+            if let Some(u) = now {
+                p.rect(r.x + r.w * u, r.y - 3.0, 1.5, r.h + 6.0, 0.0, look::HEAD);
+            }
+        }
+        hit(s, g, Target::Create(Cr::Fx(Fx::Draw)));
+    }
+
     /// The shaper's curve through its points, each drawn up and down.
     fn shaper_picture(&mut self, p: &mut Painter, s: &mut State, g: Rect, v: &[f32], tint: u32) {
         let y_of = |x: f32| g.y + g.h * (0.5 - x.clamp(-1.0, 1.0) * 0.5);
@@ -682,22 +762,34 @@ impl Create {
     /// The columns of a drawn effect set to where the finger is, all those it passed over since the last touch.
     pub(super) fn draw_columns(&mut self, from: Option<(f32, f32)>, (x, y): (f32, f32)) {
         let Some((spec, _)) = self.open_spec() else { return };
-        let (g, n) = (self.fx.graph, drawn(&spec.kind).len());
+        let (mut g, mut n, mut first) = (self.fx.graph, drawn(&spec.kind).len(), 0);
         if n == 0 || g.w <= 0.0 {
             return;
         }
+        if spec.kind == EffectKind::Warp {
+            // The curve taken is drawn on until the finger lifts, wherever it goes.
+            let lane = usize::from(self.tap.1 > g.y + g.h * 0.5);
+            (g, n, first) = (warp_lane(g, lane), WARP_POINTS, lane * WARP_POINTS);
+        }
         // The shaper's points stand at the ends of their columns, the gate's steps in the middle of theirs.
         let lean = if spec.kind == EffectKind::Shaper { 0.5 } else { 0.0 };
-        let column = |x: f32| (((x - g.x) / g.w * n as f32 - lean).max(0.0) as usize).min(n - 1);
+        let column = |x: f32| match spec.kind {
+            // Its points stand on the ends of the parts, the first and last at the edges.
+            EffectKind::Warp => ((x - g.x) / g.w * (n - 1) as f32).round().clamp(0.0, (n - 1) as f32) as usize,
+            _ => (((x - g.x) / g.w * n as f32 - lean).max(0.0) as usize).min(n - 1),
+        };
         let (fx, fy) = from.unwrap_or((x, y));
         let (a, b) = (column(fx), column(x));
         let Some((i, k)) = self.insert else { return };
         let ins = &mut self.project.strips[i].inserts[usize::from(k)];
         let lo = a.min(b);
-        for (n, knob) in ins.knobs[lo..=a.max(b)].iter_mut().enumerate() {
+        for (n, knob) in ins.knobs[first + lo..=first + a.max(b)].iter_mut().enumerate() {
             // A fast finger skips columns: they take the line it went along.
             let u = if a == b { 1.0 } else { ((lo + n) as f32 - a as f32) / (b as f32 - a as f32) };
-            *knob = (1.0 - (fy + (y - fy) * u - g.y) / g.h).clamp(0.0, 1.0);
+            let v = (1.0 - (fy + (y - fy) * u - g.y) / g.h).clamp(0.0, 1.0);
+            // Whole steps back.
+            let whole = GATE_STEPS as f32;
+            *knob = if spec.kind == EffectKind::Replay { (v * whole).round() / whole } else { v };
         }
     }
 

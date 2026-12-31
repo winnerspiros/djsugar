@@ -4,7 +4,7 @@
 use super::playlist::{Hold, POINT};
 use super::playlist_menu::Menu;
 use super::*;
-use crate::create::{CHANNEL_PITCH, Point, SLOTS, level_at, of_song};
+use crate::create::{Point, SLOTS, STRIP_DELAY, TEMPO, level_at};
 use djsugar_studio::automation::{Ease, thinned};
 
 /// Done to the open automation clip.
@@ -106,10 +106,10 @@ pub(super) fn shape(n: usize, len: u32, rate: u32) -> Vec<Point> {
     out
 }
 
-/// Whether a line in the song turns knob `id`: the tempo has a lane of its own, and pitches are set as notes
-/// are laid out.
+/// Whether a line in the song turns knob `id`: the tempo has a lane of its own.
 fn rides(id: ParamId) -> bool {
-    !of_song(id) && (id.slot, id.index) != (Slot::Source, CHANNEL_PITCH)
+    // The engine takes the delay only in a new build.
+    id != TEMPO && (id.slot, id.index) != (Slot::Strip, STRIP_DELAY)
 }
 
 /// A knob being turned: the value it had last, and its moves as (step, level).
@@ -183,7 +183,7 @@ impl Create {
     /// The first track with nothing on it from step `at` for `len`, after the ones that play there.
     pub(super) fn free_track(&self, at: u32, len: u32) -> usize {
         let hit = |t: usize| self.project.clips.iter().any(|c| c.track == t && c.at < at + len && c.at + c.len > at);
-        (0..).find(|&t| !hit(t)).unwrap_or(0)
+        (0..).find(|&t| self.free(t) && !hit(t)).unwrap_or(0)
     }
 
     /// Scrolls the song so clip `i` is on the screen.
@@ -204,7 +204,7 @@ impl Create {
     /// Where the line of automation clip `i` is drawn.
     fn line_box(&self, i: usize) -> Rect {
         let g = self.lanes;
-        let c = &self.project.clips[i];
+        let Some(c) = self.project.clips.get(i) else { return Rect::new(0.0, 0.0, 0.0, 0.0) };
         let x = g.r.x + (c.at_ticks() as f32 / STEP as f32 - g.x0) * g.px;
         let (y, h) = self.track_box(c.track);
         playlist_draw::inside(Rect::new(x, y + 2.0, c.len_ticks() as f32 / STEP as f32 * g.px, h - 5.0))
@@ -248,7 +248,7 @@ impl Create {
         }
         self.begin();
         self.list.hold = Some(Hold::Draw(i));
-        self.draw_point(i, (x, y));
+        self.draw_point(i, None, (x, y));
     }
 
     /// Share `at` along clip `i` on the snap: always on one picked, near its lines on AUTO, never with the snap off.
@@ -267,7 +267,11 @@ impl Create {
 
     pub(super) fn line_drag(&mut self, hold: Hold, (x, y): (f32, f32)) {
         match hold {
-            Hold::Draw(i) => self.draw_point(i, (x, y)),
+            Hold::Draw(i) => {
+                let k = self.list.point;
+                let last = self.points(i).and_then(|v| v.get(k)).map(|q| q.at);
+                self.draw_point(i, last, (x, y));
+            }
             Hold::Point { i, k, from, .. } => {
                 let (dx, dy) = (x - self.tap.0, y - self.tap.1);
                 if dx.hypot(dy) < 6.0 && !self.touch.lane_edit {
@@ -304,8 +308,9 @@ impl Create {
         }
     }
 
-    /// A point of the automation clip `i` put under (x, y), replacing those the finger went over since the last.
-    fn draw_point(&mut self, i: usize, (x, y): (f32, f32)) {
+    /// A point of the automation clip `i` put under (x, y), replacing those the finger went over since the one it put
+    /// down before, at `last`.
+    fn draw_point(&mut self, i: usize, last: Option<f32>, (x, y): (f32, f32)) {
         let b = self.line_box(i);
         let at = ((x - b.x) / b.w.max(1.0)).clamp(0.0, 1.0);
         let level = (1.0 - (y - b.y) / b.h.max(1.0)).clamp(0.0, 1.0);
@@ -313,7 +318,9 @@ impl Create {
         let Some(points) = self.points(i) else { return };
         // The first and last points stay at the clip's ends, so a line is never lost off them.
         let ease = points.iter().rev().find(|q| q.at <= at).map_or(Ease::LINE, |q| q.ease);
-        points.retain(|q| (q.at - at).abs() > near);
+        let last = last.unwrap_or(at);
+        let over = |q: &Point| q.at > last.min(at) && q.at < last.max(at);
+        points.retain(|q| (q.at - at).abs() > near && !over(q));
         let k = points.partition_point(|q| q.at < at);
         points.insert(k, Point { at, level, ease });
         self.list.point = k;

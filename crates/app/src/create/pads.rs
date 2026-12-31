@@ -14,7 +14,6 @@ use studio::onsets::{Hit, Onsets, crossing, cut};
 pub use studio::instrument::kit::{BANK, Kit, LAYERS, Layer, Order, PADS, Pad, Played, Source, Turn};
 pub use studio::instrument::map::{Map, Zone};
 
-use super::cue;
 use super::render::{RATE, put};
 use super::sound::{Heard, hear};
 
@@ -502,13 +501,14 @@ impl Look {
     /// The parts between `cuts`, in order; none shorter than two milliseconds.
     fn between(&self, span: (f32, f32), cuts: impl Iterator<Item = f32>, end: f32) -> Vec<(f32, f32)> {
         let least = (0.002 / self.seconds.max(1e-6)) as f32;
+        let end = end.min(span.1);
         let mut at = vec![span.0];
         for c in cuts {
-            if c > at[at.len() - 1] + least {
+            if c > at[at.len() - 1] + least && c < end - least {
                 at.push(c);
             }
         }
-        at.push(end.min(span.1));
+        at.push(end);
         at.windows(2).map(|w| (w[0], w[1])).collect()
     }
 
@@ -529,15 +529,15 @@ impl Look {
         ((f64::from(share) * self.frames as f64).round() as usize).min(self.frames)
     }
 
-    /// The part between shares `span` cut at the hits taken at `sense`, or the clearest when the pads cannot
-    /// hold them all.
-    pub fn at_hits(&self, span: (f32, f32), sense: f32) -> Vec<(f32, f32)> {
+    /// The part between shares `span` cut at the hits taken at `sense`, or the clearest when that is more
+    /// than `most` slices.
+    pub fn at_hits(&self, span: (f32, f32), sense: f32, most: usize) -> Vec<(f32, f32)> {
         let (a, b) = (self.frame(span.0), self.frame(span.1));
         let within = |at: Vec<usize>| at.into_iter().filter(|f| (a..b).contains(f)).map(|f| f - a).collect::<Vec<_>>();
         let mut at = within(self.onsets.at(sense));
         let mut n = self.onsets.hits().len();
-        while at.len() >= PADS && n > 0 {
-            n = n.min(n * PADS / at.len().max(1)).saturating_sub(1);
+        while at.len() >= most && n > 0 {
+            n = n.min(n * most / at.len().max(1)).saturating_sub(1);
             at = within(self.onsets.clearest(n));
         }
         // A first hit this close to the start is the start: the breath before it is no slice.
@@ -575,13 +575,7 @@ pub fn chop(path: &Path, sense: f32) -> Option<(Kit, Look, Arc<studio::Sample>)>
         look.heard.bpm = look.heard.bpm.map(|b| whole_beats(look.seconds, b));
     }
     let bpm = look.heard.bpm.map(|b| b as f32);
-    // A file that says itself where to cut is cut there.
-    let marks = cue::read(path);
-    if (1..PADS).contains(&marks.len()) {
-        let own = look.shares(&cut(&marks, look.frames, 0));
-        return Some((Kit::slices(path, &own, bpm), look, Arc::new(s)));
-    }
-    Some((Kit::slices(path, &look.at_hits(span, sense), bpm), look, Arc::new(s)))
+    Some((Kit::slices(path, &look.at_hits(span, sense, PADS), bpm), look, Arc::new(s)))
 }
 
 /// Every slice of the loop `kit` is cut from as a WAV in a folder of its own in `dir`; how many there are.
@@ -720,6 +714,9 @@ mod tests {
         assert!(bars.len() == 2 && near(bars[1], (0.5, 0.75)), "{bars:?}");
         assert_eq!(look.every((0.0, 1.0), 0.0625, 120.0).len(), PADS, "as many as there are pads");
         assert_eq!(look.at_marks((0.0, 1.0)), [(0.0, 1.0)], "no markers, no cuts");
+        // A last line whose hit lies past the end is no cut: no slice ends before it starts.
+        let odd = look.every((0.0, 0.4999), 1.95, 120.0);
+        assert!(odd.iter().all(|p| p.1 > p.0) && odd.last().unwrap().1 <= 0.5, "{odd:?}");
         assert!((look.middle((0.0, 0.12)) - 0.0625).abs() < 0.002, "{}", look.middle((0.0, 0.12)));
         assert!((look.middle((0.01, 0.05)) - 0.03).abs() < 0.002, "no hit inside: its middle");
         assert_eq!(look.hit_near(0.13, 0.01).map(|h| (h * 16.0).round()), Some(2.0));
@@ -731,7 +728,8 @@ mod tests {
         let one = read(&kept.join("beat").join("beat 03.wav")).unwrap();
         assert!(one.len().abs_diff(long / 16) < 200 && kept.join("beat-2").is_dir());
         // Markers kept in the file are cuts too.
-        crate::create::cue::write(&path, &[long / 4, long / 2], None).unwrap();
+        use crate::create::cue::Cues;
+        crate::create::cue::write(&path, &Cues { marks: vec![long / 4, long / 2], ..Cues::default() }).unwrap();
         let marked = Look::of(&Source::File(path.clone())).unwrap().at_marks((0.0, 1.0));
         assert!(marked.len() == 3 && near(marked[1], (0.25, 0.5)), "{marked:?}");
         let _ = std::fs::remove_dir_all(dir);

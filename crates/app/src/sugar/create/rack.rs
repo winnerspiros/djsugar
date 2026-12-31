@@ -519,14 +519,23 @@ impl Create {
             Rk::PatternMove(by) => {
                 let to = i.saturating_add_signed(isize::from(by)).min(self.project.patterns.len() - 1);
                 self.project.move_pattern(i, to);
+                self.list.perf.renumber(|k| Some(crate::create::rack::carried(k, i, to)));
                 self.pattern = to;
             }
             Rk::PatternSplit => match self.project.split_pattern(i) {
                 0 => say(s, "Only one channel plays in this pattern".into()),
-                n => say(s, format!("{n} patterns more, one a channel")),
+                n => {
+                    self.list.perf.renumber(|k| Some(if k > i { k + n } else { k }));
+                    say(s, format!("{n} patterns more, one a channel"));
+                }
             },
             Rk::PatternColour(n) => self.pat().colour = n,
-            Rk::PatternRemove => self.project.remove_pattern(i),
+            Rk::PatternRemove if self.project.patterns.len() > 1 => {
+                self.project.remove_pattern(i);
+                self.list.perf.renumber(|k| (k != i).then(|| k - usize::from(k > i)));
+                self.list.perf.relight(&mut self.project);
+            }
+            Rk::PatternRemove => {}
             Rk::Longer(by) => {
                 let pat = self.pat();
                 pat.resize(pat.len.saturating_add_signed(i32::from(by)).clamp(1, MOST_STEPS));
@@ -1421,7 +1430,7 @@ impl Create {
         let beat = format!("{} beat", ideas::BEATS[self.beat % ideas::BEATS.len()].0);
         f.chip(p, s, &beat, false, Cr::Beat);
         let song = if self.browser.beat.is_some() { "Listening" } else { "Beat of a song" };
-        f.chip(p, s, song, self.browser.beat.is_some(), Cr::Browse(super::browser::Br::Beat));
+        f.chip(p, s, song, self.browser.beat.is_some(), Cr::Browse(super::browser::Br::SongBeat));
         f.title(p, "Spread evenly");
         let (hits, turn) = self.rack.even;
         f.chip(p, s, "-", false, rk(Rk::Hits(-1)));
