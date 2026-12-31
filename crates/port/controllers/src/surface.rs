@@ -69,6 +69,16 @@ impl Mackie {
     }
 
     /// Moves a motor fader.
+    /// Whether a message only tells that a fader is touched or let go of, before it moves.
+    pub fn touches([status, a, _]: [u8; 3]) -> bool {
+        matches!((status, a), (0x90, 0x68..=0x70))
+    }
+
+    /// Whether a message is of a knob or the wheel, which send steps with bit 64 set for down.
+    pub fn steps([status, a, _]: [u8; 3]) -> bool {
+        matches!((status, a), (0xB0, 0x10..=0x17 | 0x3C))
+    }
+
     pub fn fader(strip: u8, value: f32) -> [u8; 3] {
         let v = (value.clamp(0.0, 1.0) * 16383.0).round() as u16;
         [0xE0 | strip.min(8), v as u8 & 0x7F, (v >> 7) as u8]

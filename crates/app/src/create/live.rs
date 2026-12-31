@@ -568,7 +568,7 @@ impl Live {
     }
 
     /// How keyboards play, for the screen to set.
-    pub fn rules(&self) -> &Rules {
+    pub fn rules(&self) -> &Arc<Rules> {
         &self.rules
     }
 
@@ -662,12 +662,19 @@ impl Live {
                 };
                 let told: Vec<(Arc<str>, u8)> = to.iter().filter_map(|a| controls(&gear, a.channel, m)).collect();
                 let (which, up) = match m[0] & 0xf0 {
-                    0xb0 => ([0xb0, m[1]], m[2] == 0 || m[1] == 64 && m[2] < 64),
+                    // A pedal half way up is told of all the way.
+                    0xb0 => ([0xb0, m[1]], m[2] == 0),
                     0xd0 => ([0xd0, 0], m[1] == 0),
                     k => ([k, 0], m[1..] == [0, 64]),
                 };
                 let apart = seat.is_some_and(Seat::parts);
-                let same = |l: &Leaning| l.which == which && (!apart || l.from == c);
+                // On a channel not listened to, only what is held from there is meant.
+                let same = |l: &Leaning| l.which == which && (!(apart || shut) || l.from == c);
+                for l in leaning.iter().filter(|l| !up && same(l)) {
+                    if !told.iter().any(|(p, ch)| *p == l.port && *ch == l.channel) {
+                        straight(&gear, &l.port, l.channel, m);
+                    }
+                }
                 if up {
                     // Let go of, it is let go of on every synth it was held on, whatever is open by then.
                     leaning.retain(|l| {
@@ -1205,7 +1212,9 @@ mod tests {
         assert_eq!(sent(), want);
         live.aim(0);
         sink("Keys", [0xe0, 0, 90]);
-        assert!(sent().is_empty(), "a channel of the studio's own");
+        assert_eq!(sent(), [to([0xe2, 0, 90])], "the wheel is held on the synth, and moves it until it is let go of");
+        sink("Keys", [0xb0, 1, 9]);
+        assert!(sent().is_empty(), "another goes to the open channel, one of the studio's own");
         // The pedal and wheel come up with another channel open: the synth is let go of all the same.
         for m in [[0xb0, 64, 0], [0xe0, 0, 64], [0xe0, 0, 64], [0x80, 60, 0]] {
             sink("Keys", m);

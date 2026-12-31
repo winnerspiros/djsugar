@@ -91,8 +91,8 @@ pub struct Panel {
     pub(super) sounds: Option<u16>,
     pub(super) choosing: bool,
     pub(super) device: super::midi_device::Page,
-    /// The tie whose settings are open.
-    pub(super) tie: Option<usize>,
+    /// What the tie whose settings are open is of, by its key.
+    pub(super) tie: Option<String>,
 }
 
 impl Panel {

@@ -754,7 +754,6 @@ impl Create {
         self.refresh(s);
         self.finger_up(s);
         (self.tap, self.fine_drag) = (at, fine);
-        self.work_at(at);
         if !self.learn_touch(t) {
             self.press_now(s, t);
         }

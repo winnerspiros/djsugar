@@ -181,7 +181,7 @@ pub struct Learn {
     /// The parameter just learned, by which control of which device, and what that sent then: its next message tells
     /// an endless one.
     first: Option<First>,
-    /// An endless one was told since [`Learn::told`] was last asked.
+    /// What was learned turned out an endless one, or one of two bytes, since [`Learn::told`] was last asked.
     told: bool,
     /// One control may drive several parameters: learning it again adds to what it does.
     pub several: bool,
@@ -266,7 +266,7 @@ impl Learn {
         }
     }
 
-    /// Whether a control learned was told for an endless one since this was last asked: it is to be saved anew.
+    /// Whether a control learned turned out otherwise than it began since this was last asked: it is to be saved anew.
     pub fn told(&mut self) -> bool {
         std::mem::take(&mut self.told)
     }
@@ -288,7 +288,7 @@ impl Learn {
             && self.bindings[i].source == (Source::Control { channel, number: d1 - 32 })
             && self.bindings[i].port == port
         {
-            self.fresh = None;
+            (self.fresh, self.told) = (None, true);
             self.bindings[i].source = Source::Wide { channel, number: d1 - 32 };
             return Vec::new();
         }
@@ -426,11 +426,30 @@ impl Learn {
         }
     }
 
-    /// Puts `new` among the bindings, in place of what drove the same parameters.
-    pub fn take(&mut self, new: Vec<Binding>) {
-        self.bindings.retain(|b| !new.iter().any(|n| n.param == b.param));
-        self.bindings.extend(new);
-        self.fresh = None;
+    /// Has `new` be all the bindings there are. One just learned is still told from what its control sends next.
+    pub fn put(&mut self, new: Vec<Binding>) {
+        let fresh = self.fresh.map(|i| self.bindings[i].param.clone());
+        self.fresh = fresh.and_then(|p| new.iter().position(|b| b.param == p));
+        self.bindings = new;
+    }
+
+    /// Whether a message of the device `port` is from a control that is bound, whatever comes of it.
+    pub fn drives(&self, port: &str, m: &[u8]) -> bool {
+        let (Some(&status), d1) = (m.first(), m.get(1).copied().unwrap_or(0)) else { return false };
+        let ch = status & 0xF;
+        self.bindings.iter().filter(|b| b.port.is_empty() || port.is_empty() || b.port == port).any(|b| {
+            let (kind, on) = match b.source {
+                Source::Control { channel, number } => (0xB0, channel == ch && number == d1),
+                Source::Wide { channel, number } => (0xB0, channel == ch && (number == d1 || number + 32 == d1)),
+                Source::Note { channel, note } => (0x90, channel == ch && note == d1),
+                Source::Bend { channel } => (0xE0, channel == ch),
+                Source::Pressure { channel } => (0xD0, channel == ch),
+                Source::Touch { channel, note } => (0xA0, channel == ch && note == d1),
+                Source::Program { channel, number } => (0xC0, channel == ch && number == d1),
+                Source::Numbered { channel, .. } => (0xB0, channel == ch && matches!(d1, 6 | 38 | 98 | 99)),
+            };
+            on && (kind == status & 0xF0 || kind == 0x90 && status & 0xF0 == 0x80)
+        })
     }
 
     pub fn save(&self) -> String {
@@ -615,6 +634,19 @@ mod tests {
         l.message(&[0xC1, 4]);
         assert_eq!([l.message(&[0xC1, 4])[0].1, l.message(&[0xC1, 4])[0].1], [1.0, 0.0]);
         assert_eq!(Learn::load(&l.save()).bindings(), l.bindings());
+    }
+
+    #[test]
+    fn a_bound_control_is_known_by_all_it_sends() {
+        let mut l = Learn::default();
+        for (param, m) in [("a", [0xE2, 0, 9]), ("b", [0x91, 40, 9])] {
+            l.arm(param);
+            l.from("box", &m);
+        }
+        for m in [[0xE2, 5, 5], [0x91, 40, 0], [0x81, 40, 0]] {
+            assert!(l.drives("box", &m) && !l.drives("other", &m), "{m:x?}");
+        }
+        assert!(!l.drives("box", &[0x91, 41, 9]) && !l.drives("box", &[0xE1, 0, 0]) && !l.drives("box", &[]));
     }
 
     #[test]
