@@ -508,10 +508,21 @@ impl Project {
         });
     }
 
-    /// Whether strip `i` is heard alone: soloed itself, or on its way through one that is.
+    /// Whether strip `i` is heard alone: soloed itself, or playing into one that is, by its output or a send.
     pub fn soloed(&self, i: usize) -> bool {
-        let way = std::iter::successors(self.strips.get(i), |s| self.strips.get(s.output).filter(|_| s.output > 0));
-        way.take(self.strips.len()).any(|s| s.solo)
+        let (mut way, mut next) = (vec![i], 0);
+        while let Some(s) = way.get(next).and_then(|&k| self.strips.get(k)) {
+            if s.solo {
+                return true;
+            }
+            for to in s.sends.iter().map(|x| x.to).chain([s.output]) {
+                if to > 0 && !way.contains(&to) {
+                    way.push(to);
+                }
+            }
+            next += 1;
+        }
+        false
     }
 
     /// Whether strip `from` can play into strip `to` without its sound coming back to it.

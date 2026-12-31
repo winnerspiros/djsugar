@@ -756,6 +756,8 @@ mod tests {
         let b = built(&p);
         let solo = |c: usize| b.project.track(b.tracks[c].unwrap()).unwrap().strip.solo;
         assert!(solo(0) && solo(2) && !solo(4), "the bass is not on it");
+        p.strips[2].sends = vec![SendTo { to: 1, level: 0.5, pre: false }];
+        assert!(p.soloed(2) && !p.soloed(3), "now some of it is");
     }
 
     #[test]
