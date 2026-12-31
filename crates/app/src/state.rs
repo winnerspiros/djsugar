@@ -8563,6 +8563,11 @@ impl State {
         }
     }
 
+    /// Each output the MIDI clock goes to, and whether it is open and sent to.
+    pub(crate) fn clock_outputs(&self) -> Vec<djsugar_engine::midi_clock::OutputStatus> {
+        self.control.as_deref().map(|c| c.clock_outputs()).unwrap_or_default()
+    }
+
     /// The MIDI clock Create follows, while the decks are set to follow one.
     pub(crate) fn clock_in(&self) -> Option<djsugar_engine::clock_in::Reading> {
         self.control.as_deref()?.clock_in()

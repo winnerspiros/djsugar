@@ -761,6 +761,7 @@ impl Create {
     /// Keeps the studio playing the project as edited, and takes a finished export: told of and looked for.
     fn refresh(&mut self, s: &mut State) {
         self.clamp();
+        self.keys_ready(s);
         self.take_moves(s);
         self.take_keys();
         self.echo(s);

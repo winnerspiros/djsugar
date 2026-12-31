@@ -281,6 +281,11 @@ impl Live {
     pub fn sync(&mut self, p: &Project, what: What) -> bool {
         self.studio.collect();
         let plan = self.plan;
+        // Who plays what and which gear turns it change nothing of the sound.
+        if let Some((b, ..)) = self.built.as_mut().filter(|(b, ..)| b.zones != p.zones || b.ties != p.ties) {
+            b.zones.clone_from(&p.zones);
+            b.ties.clone_from(&p.ties);
+        }
         self.turn(p, what);
         // A plugin that finished loading or stopped changes how late its strip is: the graph is made anew.
         // So is it once a long sound is ready that the last one played without.
@@ -609,11 +614,14 @@ impl Live {
             // A key tied while it was down is still let go of.
             let off = m[0] & 0xf0 == 0x80 || m[0] & 0xf0 == 0x90 && m[2] == 0;
             let ends = off && sounding.iter().any(|s| (s.0, s.1) == (part, m[1] & 0x7f));
-            if !ends && (rules.is_quiet(device, m) || map.is_some_and(|x| x.message(m).is_some())) {
+            // One whose knobs work nothing here plays with all of them, as a keyboard's own.
+            let works = seat.is_none_or(|s| s.knobs);
+            if works && !ends && (rules.is_quiet(device, m) || map.is_some_and(|x| x.message(m).is_some())) {
                 return;
             }
-            // Keys on a channel not listened to are not struck, but one held from before is let go of.
-            if down && seat.and_then(|s| s.only).is_some_and(|only| only != c) {
+            // What is on a channel not listened to does nothing, but a key held from before is let go of.
+            let held = matches!(m[0] & 0xf0, 0x80 | 0x90) && !down;
+            if !held && seat.and_then(|s| s.only).is_some_and(|only| only != c) {
                 return;
             }
             // A hardware synth is sent the wheels, pedals and pressure as they are.
@@ -1211,6 +1219,20 @@ mod tests {
             })
             .collect();
         let want = [(3, 60, 100, false), (4, 60, 90, false), (0, 72, 90, true)];
+        // Set to play one key's channel elsewhere: no graph is made for that, and it is so at once.
+        let mut q = p.clone();
+        q.zones[0].to = To::Open;
+        assert!(!live.sync(&q, What::Pattern(0)));
+        // Its pads are a map's buttons, until its knobs are told to work nothing.
+        d.set("Upper", |x| (x.only, x.template) = (None, super::super::devices::Template::Named("MIDImix".into())));
+        for (knobs, plays) in [(true, false), (false, true)] {
+            d.set("Upper", |x| x.knobs = knobs);
+            live.seat(&d, super::super::gear::built_in());
+            sink("Upper", [0x90, 1, 90]);
+            let heard = live.heard();
+            let to = heard.iter().any(|h| matches!(h, Heard::Down { channel: 0, key: 1, .. }));
+            assert_eq!(to, plays, "{heard:?}");
+        }
         assert_eq!(got, want, "a fixed touch, a layer an octave up, and a channel not listened to left out");
     }
 }

@@ -442,6 +442,21 @@ impl Project {
         self.clips.len() - 1
     }
 
+    /// The song's step `seconds` from its start, through its tempo changes.
+    pub fn step_at(&self, seconds: f64) -> u32 {
+        // Longer than any song, in case a machine asks for the end of its tape.
+        const MOST: u32 = 1 << 20;
+        let (mut at, mut step) = (0.0, 0);
+        while step < MOST {
+            at += 15.0 / f64::from(self.bpm_at(step as f32).max(1.0));
+            if at > seconds + 1e-6 {
+                break;
+            }
+            step += 1;
+        }
+        step
+    }
+
     pub fn seconds_per_step(&self) -> f64 {
         60.0 / f64::from(self.bpm.max(20.0)) / 4.0
     }
