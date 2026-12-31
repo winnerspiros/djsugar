@@ -39,6 +39,7 @@ const TEMPO_OUT: u32 = 2;
 /// host that follows the page puts it after the others.
 const TONE: u32 = 3;
 const AHEAD: u32 = 4;
+const SPLIT: &CStr = c"io.github.winnerspiros.djsugar.test-split";
 const MONO: &CStr = c"io.github.winnerspiros.djsugar.test-mono";
 
 pub struct TestGain;
@@ -51,10 +52,12 @@ pub struct Shared {
     active_ahead: AtomicBool,
     offline: AtomicBool,
     mono: bool,
+    /// It also puts out twice its sound on a second output.
+    split: bool,
 }
 
 impl Shared {
-    fn new(mono: bool) -> Self {
+    fn new(mono: bool, split: bool) -> Self {
         Self {
             gain: AtomicU64::new(1.0f64.to_bits()),
             tempo_out: AtomicU64::new(0.0f64.to_bits()),
@@ -62,6 +65,7 @@ impl Shared {
             active_ahead: AtomicBool::new(false),
             offline: AtomicBool::new(false),
             mono,
+            split,
         }
     }
 
@@ -124,7 +128,7 @@ impl DefaultPluginFactory for TestGain {
     }
 
     fn new_shared(_host: HostSharedHandle<'_>) -> Result<Shared, PluginError> {
-        Ok(Shared::new(false))
+        Ok(Shared::new(false, false))
     }
 
     fn new_main_thread<'a>(_host: HostMainThreadHandle<'a>, shared: &'a Shared) -> Result<MainThread<'a>, PluginError> {
@@ -198,6 +202,16 @@ impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for Processor<'a> {
         {
             side.copy_from_slice(x);
         }
+        if self.shared.split {
+            // The gain as a level on the first output, twice that on the second.
+            for (n, level) in [(0, gain), (1, gain * 2.0)] {
+                let Some(mut port) = audio.output_port(n) else { continue };
+                if let Some(mut channels) = port.channels()?.into_f32() {
+                    channels.iter_mut().for_each(|c| c.fill(level));
+                }
+            }
+            return Ok(ProcessStatus::Continue);
+        }
         for mut port in &mut audio {
             let Some(pairs) = port.channels()?.into_f32() else {
                 continue;
@@ -249,7 +263,7 @@ impl PluginAudioProcessorParams for Processor<'_> {
 
 impl PluginAudioPortsImpl for MainThread<'_> {
     fn count(&self, is_input: bool) -> u32 {
-        if is_input { 2 } else { 1 }
+        if is_input || self.shared.split { 2 } else { 1 }
     }
 
     fn get(&self, index: u32, is_input: bool, writer: &mut AudioPortInfoWriter) {
@@ -260,6 +274,15 @@ impl PluginAudioPortsImpl for MainThread<'_> {
                 channel_count: if self.shared.mono { 1 } else { 2 },
                 flags: AudioPortFlags::IS_MAIN,
                 port_type: Some(if self.shared.mono { AudioPortType::MONO } else { AudioPortType::STEREO }),
+                in_place_pair: None,
+            });
+        } else if !is_input && self.shared.split {
+            writer.set(&AudioPortInfo {
+                id: ClapId::new(1),
+                name: b"Snare",
+                channel_count: 2,
+                flags: AudioPortFlags::empty(),
+                port_type: Some(AudioPortType::STEREO),
                 in_place_pair: None,
             });
         } else if is_input {
@@ -338,6 +361,9 @@ impl Entry for TestEntry {
                 PluginDescriptor::new(MONO.to_str().unwrap_or_default(), "DJ Sugar Test Mono")
                     .with_vendor("DJ Sugar")
                     .with_features([clack_plugin::plugin::features::AUDIO_EFFECT]),
+                PluginDescriptor::new(SPLIT.to_str().unwrap_or_default(), "DJ Sugar Test Split")
+                    .with_vendor("DJ Sugar")
+                    .with_features([clack_plugin::plugin::features::INSTRUMENT]),
             ])),
             presets: PresetDiscoveryFactoryWrapper::new(Presets(ProviderDescriptor::new(
                 "io.github.winnerspiros.djsugar.test-gain.presets",
@@ -351,7 +377,7 @@ impl Entry for TestEntry {
     }
 }
 
-pub struct Plugins([PluginDescriptor; 2]);
+pub struct Plugins([PluginDescriptor; 3]);
 
 impl PluginFactoryImpl for Plugins {
     fn plugin_count(&self) -> u32 {
@@ -364,8 +390,8 @@ impl PluginFactoryImpl for Plugins {
 
     fn create_plugin<'a>(&'a self, host_info: HostInfo<'a>, plugin_id: &CStr) -> Option<PluginInstance<'a>> {
         let d = self.0.iter().find(|d| d.id() == Some(plugin_id))?;
-        let mono = plugin_id == MONO;
-        let shared = move |_: HostSharedHandle<'_>| Ok(Shared::new(mono));
+        let (mono, split) = (plugin_id == MONO, plugin_id == SPLIT);
+        let shared = move |_: HostSharedHandle<'_>| Ok(Shared::new(mono, split));
         Some(PluginInstance::new::<TestGain>(host_info, d, shared, TestGain::new_main_thread))
     }
 }

@@ -17,6 +17,9 @@ pub const VERSION: u32 = 7;
 pub const CHANNELS: usize = 2;
 /// Channels going in: the sound, then the sidechain.
 const INPUTS: usize = 2 * CHANNELS;
+/// Stereo outputs beside the first that a plugin may have (a drum machine's single drums).
+pub const EXTRAS: usize = 15;
+const OUTPUTS: usize = (1 + EXTRAS) * CHANNELS;
 /// Parameters a slot can set without a round trip.
 pub const MAX_PARAMS: usize = 32;
 /// MIDI events one block can carry (notes for an instrument).
@@ -195,7 +198,7 @@ pub struct Shm {
 
 /// Bytes a mapping for `max_frames` takes.
 pub fn size_for(max_frames: usize) -> usize {
-    std::mem::size_of::<Header>() + (INPUTS + CHANNELS) * max_frames * std::mem::size_of::<f32>()
+    std::mem::size_of::<Header>() + (INPUTS + OUTPUTS) * max_frames * std::mem::size_of::<f32>()
 }
 
 impl Shm {
@@ -252,12 +255,13 @@ impl Shm {
 
     fn channel(&self, output: bool, ch: usize) -> *mut f32 {
         let i = if output { INPUTS + ch } else { ch };
-        assert!(ch < CHANNELS || (!output && ch < INPUTS));
+        assert!(ch < if output { OUTPUTS } else { INPUTS });
         // SAFETY: in bounds by `size_for`; the header size is a multiple of 8.
         unsafe { (self.map.as_ptr().add(std::mem::size_of::<Header>()) as *mut f32).add(i * self.max_frames) }
     }
 
-    /// Copies `data` into input (or output) channel `ch`; input [`CHANNELS`] and up are the sidechain's.
+    /// Copies `data` into input (or output) channel `ch`; input [`CHANNELS`] and up are the sidechain's,
+    /// and output [`CHANNELS`] and up the extra outputs', two each.
     pub fn write(&self, output: bool, ch: usize, data: &[f32]) {
         assert!(data.len() <= self.max_frames);
         // SAFETY: in bounds; only the side the protocol allows writes now.

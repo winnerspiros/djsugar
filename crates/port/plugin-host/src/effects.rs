@@ -19,6 +19,11 @@ pub trait Effect: Send {
     /// The next block's sidechain; none comes for a block without one. Effects that listen to none ignore it.
     fn sidechain(&mut self, _side: [&[f32]; CHANNELS]) {}
 
+    /// The sound of extra output `n` ([`Info::outputs`]) over the block just processed, at least that long.
+    fn extra(&self, _n: usize) -> Option<[&[f32]; CHANNELS]> {
+        None
+    }
+
     /// Frames it may ring for once its input stops, `u32::MAX` for ever; `None` when it does not say.
     fn tail(&mut self) -> Option<u32> {
         None
@@ -175,6 +180,8 @@ pub struct Info {
     pub latency: u32,
     /// It listens to a sidechain.
     pub sidechain: bool,
+    /// The names of its outputs beside the first, at most [`crate::shm::EXTRAS`].
+    pub outputs: Vec<String>,
 }
 
 /// A loaded effect: the audio half, the main-thread half, and its info.

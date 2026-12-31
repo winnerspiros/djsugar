@@ -38,7 +38,7 @@ use clack_host::utils::{BeatTime, SecondsTime};
 use crate::client::Transport;
 use crate::descriptor::Descriptor;
 use crate::effects::{EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow, Session, arrange};
-use crate::shm::{BEND, CHANNELS, Expression, MAX_EVENTS, MAX_PARAMS, Midi};
+use crate::shm::{BEND, CHANNELS, EXTRAS, Expression, MAX_EVENTS, MAX_PARAMS, Midi};
 
 fn text(s: Option<&CStr>) -> String {
     s.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -694,6 +694,10 @@ pub fn load(file: &Path, id: &str, session: Session<'_>) -> Result<Loaded, Strin
     if !outputs.first().is_some_and(fits) || !inputs.first().is_none_or(fits) {
         return Err(format!("{name} is not a stereo or mono effect or instrument"));
     }
+    let extras = 1..outputs.len().min(1 + EXTRAS) as u32;
+    let names: Vec<String> = extras
+        .filter_map(|i| ports.get(&handle, i, false, &mut buf).map(|p| String::from_utf8_lossy(p.name).into_owned()))
+        .collect();
     let sidechain = inputs.get(1).is_some_and(|&n| n > 0);
     // Notes go as CLAP's own events unless the plugin says it only knows MIDI.
     let clap_notes = handle.get_extension::<PluginNotePorts>().is_none_or(|ext| {
@@ -757,7 +761,14 @@ pub fn load(file: &Path, id: &str, session: Session<'_>) -> Result<Loaded, Strin
     Ok(Loaded {
         effect: Box::new(effect),
         main: Some(Box::new(main)),
-        info: Info { name, params: params.into_iter().map(|(_, p)| p).collect(), all: listed, latency, sidechain },
+        info: Info {
+            name,
+            params: params.into_iter().map(|(_, p)| p).collect(),
+            all: listed,
+            latency,
+            sidechain,
+            outputs: names,
+        },
     })
 }
 
@@ -825,6 +836,11 @@ fn fill(port: Option<&mut Vec<Vec<f32>>>, [left, right]: [&[f32]; CHANNELS]) {
 }
 
 impl Effect for ClapEffect {
+    fn extra(&self, n: usize) -> Option<[&[f32]; CHANNELS]> {
+        let port = self.output.get(1 + n)?;
+        Some([port.first()?, port.get(1).or(port.first())?])
+    }
+
     fn tail(&mut self) -> Option<u32> {
         let handle = self.processor.plugin_handle();
         let ext = handle.get_extension::<PluginTail>()?;

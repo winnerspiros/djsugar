@@ -1037,6 +1037,7 @@ pub fn load(id: &str, session: Session<'_>) -> Result<Loaded, String> {
                 all: listed,
                 latency: (latency * sample_rate as f64).round() as u32,
                 sidechain: false,
+                outputs: Vec::new(),
             },
         })
     }

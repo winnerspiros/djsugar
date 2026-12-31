@@ -121,6 +121,10 @@ fn main() {
     if info.sidechain {
         say("sidechain");
     }
+    for name in &info.outputs {
+        say(&format!("output\t{}", clean(name)));
+    }
+    let extras = info.outputs.len();
     for (i, p) in info.params.iter().enumerate() {
         shm::store_f32(&h.params[i], p.value as f32);
         say(&format!("param\t{}\t{}\t{}\t{}\t{}\t{}", p.min, p.max, p.default, p.value, p.id, clean(&p.name)));
@@ -147,7 +151,7 @@ fn main() {
     let audio_over = over.clone();
     let audio = std::thread::Builder::new()
         .name("plugin-audio".into())
-        .spawn(move || run_audio(&audio_shm, effect, &audio_over))
+        .spawn(move || run_audio(&audio_shm, effect, &audio_over, extras))
         .unwrap_or_else(|e| fail(&format!("audio thread: {e}")));
     say("ready");
 
@@ -388,7 +392,7 @@ impl StartOver {
 /// How often the plugin is asked how long it rings, in blocks.
 const ASK_TAIL: u64 = 64;
 
-fn run_audio(shm: &Shm, fx: Box<dyn Effect>, over: &StartOver) {
+fn run_audio(shm: &Shm, fx: Box<dyn Effect>, over: &StartOver, extras: usize) {
     let mut fx = Some(fx);
     let h = shm.header();
     let max = shm.max_frames();
@@ -463,6 +467,11 @@ fn run_audio(shm: &Shm, fx: Box<dyn Effect>, over: &StartOver) {
         }
         for (ch, buf) in output.iter().enumerate() {
             shm.write(true, ch, &buf[..frames]);
+        }
+        for n in 0..extras {
+            for (ch, data) in fx.extra(n).into_iter().flatten().enumerate() {
+                shm.write(true, (1 + n) * CHANNELS + ch, &data[..frames]);
+            }
         }
         if seq % ASK_TAIL == 1
             && let Some(tail) = fx.tail()

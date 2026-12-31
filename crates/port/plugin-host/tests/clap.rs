@@ -70,7 +70,7 @@ fn run(conn: &mut djsugar_plugin_host::Connection, transport: Transport) -> (Out
 #[test]
 fn scanning_finds_the_effect() {
     let found = scan(&helper(), &test_plugin(), Duration::from_secs(10)).expect("scans");
-    assert_eq!(found.len(), 2, "the stereo one and the mono one");
+    assert_eq!(found.len(), 3, "stereo, mono and with two outputs");
     let d = &found[0];
     assert_eq!(d.id, ID);
     assert_eq!(d.name, "DJ Sugar Test Gain");

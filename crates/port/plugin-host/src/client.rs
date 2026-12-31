@@ -147,6 +147,7 @@ fn read_info(info: &mut Info, line: &str) {
         Some("name") => info.name = f.next().unwrap_or_default().to_string(),
         Some("latency") => info.latency = f.next().and_then(|v| v.parse().ok()).unwrap_or(0),
         Some("sidechain") => info.sidechain = true,
+        Some("output") => info.outputs.push(f.next().unwrap_or_default().to_string()),
         Some("param") => {
             let mut num = || f.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
             let (min, max, default, value) = (num(), num(), num(), num());
@@ -555,6 +556,13 @@ impl Connection {
     /// leaves `output` as it was (the caller plays the block dry). Real-time safe.
     pub fn collect(&mut self, mut output: [&mut [f32]; CHANNELS], deadline: Duration) -> Outcome {
         self.collect_until(&mut output, Instant::now() + deadline)
+    }
+
+    /// Extra output `n` of the block just collected ([`Outcome::Wet`]), before the next is sent. Real-time safe.
+    pub fn extra(&self, n: usize, output: [&mut [f32]; CHANNELS]) {
+        for (ch, data) in output.into_iter().enumerate() {
+            self.shm.read(true, (1 + n) * CHANNELS + ch, data);
+        }
     }
 
     fn collect_until(&mut self, output: &mut [&mut [f32]; CHANNELS], end: Instant) -> Outcome {

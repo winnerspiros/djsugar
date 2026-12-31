@@ -7,6 +7,7 @@
 //! the graph makes up for. A block that does not come back in time plays dry (silent, for an instrument).
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -21,7 +22,8 @@ use djsugar_plugin_host::{
 use crate::Setup;
 use crate::fx::{Block, Effect, EffectKind, PLUGIN_KNOBS, PluginFormat, PluginRef, Transport};
 use crate::instrument::Instrument;
-use crate::mixer::Late;
+use crate::loudness::peak_of;
+use crate::mixer::{Late, Stereo};
 use crate::param::Slot;
 use crate::project::{Project, TrackSource};
 
@@ -103,6 +105,8 @@ struct Stream {
     filling: [Vec<f32>; 2],
     given: [Vec<f32>; 2],
     playing: [Vec<f32>; 2],
+    /// The same block of every extra output.
+    extras: Vec<Stereo>,
     /// The sidechain of the block being filled, and whether there is any.
     side: [Vec<f32>; 2],
     keyed: bool,
@@ -136,6 +140,7 @@ impl Stream {
             filling: block(),
             given: block(),
             playing: block(),
+            extras: Vec::new(),
             side: block(),
             keyed: false,
             at: 0,
@@ -154,7 +159,45 @@ impl Stream {
         }
     }
 
-    /// Takes `left` and `right` in and gives back what came in [`LATE`] frames ago, through the plugin.
+    /// [`Stream::run`] for an instrument: adds its sound to `left` and `right`, and its outputs past the first to
+    /// `extras` from frame `from` on, or to `left` and `right` where those end.
+    fn play(
+        &mut self,
+        (left, right): (&mut [f32], &mut [f32]),
+        (extras, from): (&mut [Stereo], usize),
+        mut t: Transport,
+        knobs: &[AtomicU32; KNOBS],
+        metres: &Metres,
+    ) {
+        let add = |out: &mut [f32], x: &[f32]| out.iter_mut().zip(x).for_each(|(o, v)| *o += v);
+        let mut done = 0;
+        while done < left.len() {
+            let n = (BLOCK - self.at).min(left.len() - done);
+            if self.at == 0 {
+                self.start = t;
+            }
+            t.beat += beats(t, n, self.rate);
+            let now = self.at..self.at + n;
+            add(&mut left[done..done + n], &self.playing[0][now.clone()]);
+            add(&mut right[done..done + n], &self.playing[1][now.clone()]);
+            for (i, x) in self.extras.iter().enumerate() {
+                let there = from + done..from + done + n;
+                let (l, r) = match extras.get_mut(i) {
+                    Some(e) => (&mut e.l[there.clone()], &mut e.r[there]),
+                    None => (&mut left[done..done + n], &mut right[done..done + n]),
+                };
+                add(l, &x.l[now.clone()]);
+                add(r, &x.r[now.clone()]);
+            }
+            self.at += n;
+            done += n;
+            if self.at == BLOCK {
+                self.turn(knobs, metres);
+            }
+        }
+    }
+
+    /// Takes a block in and gives back what came in [`LATE`] frames ago, through the plugin.
     fn run(&mut self, b: Block<'_>, knobs: &[AtomicU32; KNOBS], metres: &Metres) {
         let Block { left, right, key, transport: t } = b;
         let mut done = 0;
@@ -190,6 +233,7 @@ impl Stream {
             Some(c) if self.out => c.collect([l, r], self.deadline).is_wet(),
             _ => false,
         };
+        let fresh = wet && !self.old;
         if std::mem::take(&mut self.old) {
             self.playing.iter_mut().for_each(|side| side.fill(0.0));
         } else if !wet {
@@ -197,7 +241,14 @@ impl Stream {
                 if self.effect { to.copy_from_slice(dry) } else { to.fill(0.0) }
             }
         }
-        let silent = self.playing.iter().flatten().all(|v| v.abs() < 1e-5);
+        for (n, x) in self.extras.iter_mut().enumerate() {
+            match self.conn.as_ref().filter(|_| fresh) {
+                Some(c) => c.extra(n, [&mut x.l, &mut x.r]),
+                None => x.clear(BLOCK),
+            }
+        }
+        let silent = |x: &[f32]| peak_of(x) < 1e-5;
+        let silent = self.playing.iter().all(|x| silent(x)) && self.extras.iter().all(|x| silent(&x.l) && silent(&x.r));
         self.quiet = if silent && self.keys == 0 && self.events.is_empty() { self.quiet + BLOCK } else { 0 };
         self.out = false;
         if let Some(c) = &mut self.conn {
@@ -246,6 +297,7 @@ impl Stream {
         for side in self.filling.iter_mut().chain(&mut self.given).chain(&mut self.playing) {
             side.fill(0.0);
         }
+        self.extras.iter_mut().for_each(|x| x.clear(BLOCK));
         self.held.clear();
         self.old = self.out;
     }
@@ -364,15 +416,18 @@ impl Slotted {
                 let latency = helper.info().latency as usize;
                 let held = Late::new(latency);
                 let knobs = places(&lock(&self.plugin).knobs, &helper.info().params);
+                let extras = if self.effect { 0 } else { helper.info().outputs.len() };
+                let mut extras: Vec<Stereo> = (0..extras).map(|_| Stereo::new(BLOCK)).collect();
                 *lock(&self.helper) = Some(helper);
                 let mut s = self.stream();
                 s.held = held;
                 s.knobs = knobs;
                 s.turned = [f32::NAN; KNOBS];
                 s.out = false;
+                std::mem::swap(&mut s.extras, &mut extras);
                 let old = s.conn.replace(conn);
                 drop(s);
-                drop(old);
+                drop((old, extras));
                 self.latency.store(latency, Ordering::Relaxed);
                 Phase::Running
             }
@@ -647,6 +702,11 @@ impl Plugins {
         self.with(place, |h| h.info().name.clone())
     }
 
+    /// The names of an instrument's outputs past the first, for [`crate::Track::outputs`].
+    pub fn outputs(&self, place: Place) -> Vec<String> {
+        self.with(place, |h| h.info().outputs.clone()).unwrap_or_default()
+    }
+
     /// Its helper's process id, for a report of what is running.
     pub fn process(&self, place: Place) -> Option<u32> {
         self.with(place, Helper::id)
@@ -746,6 +806,15 @@ impl Hosted {
             Err(TryLockError::Poisoned(s)) => Some(s.into_inner()),
             Err(TryLockError::WouldBlock) => None,
         }
+    }
+
+    fn play(&mut self, out: (&mut [f32], &mut [f32]), extras: (&mut [Stereo], usize)) {
+        let (t, frames) = (self.transport, out.0.len());
+        let Some(mut s) = self.stream() else { return };
+        s.play(out, extras, t, &self.slot.knobs, &self.metres);
+        let passed = beats(t, frames, s.rate);
+        drop(s);
+        self.transport.beat += passed;
     }
 
     fn turn(&self, index: usize, value: f32) {
@@ -856,24 +925,11 @@ impl Instrument for Hosted {
     }
 
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
-        let t = self.transport;
-        let Some(mut s) = self.stream() else { return };
-        let rate = s.rate;
-        let passed = beats(t, left.len(), rate);
-        let (mut out, mut at) = ([[0.0f32; BLOCK]; 2], 0);
-        for (left, right) in left.chunks_mut(BLOCK).zip(right.chunks_mut(BLOCK)) {
-            let [l, r] = &mut out;
-            let (l, r) = (&mut l[..left.len()], &mut r[..left.len()]);
-            l.fill(0.0);
-            r.fill(0.0);
-            let transport = Transport { beat: t.beat + beats(t, at, rate), ..t };
-            s.run(Block { left: &mut *l, right: &mut *r, key: None, transport }, &self.slot.knobs, &self.metres);
-            at += left.len();
-            left.iter_mut().zip(l).for_each(|(o, v)| *o += *v);
-            right.iter_mut().zip(r).for_each(|(o, v)| *o += *v);
-        }
-        drop(s);
-        self.transport.beat += passed;
+        self.play((left, right), (&mut [], 0));
+    }
+
+    fn render_split(&mut self, out: &mut Stereo, extras: &mut [Stereo], at: Range<usize>) {
+        self.play((&mut out.l[at.clone()], &mut out.r[at.clone()]), (extras, at.start));
     }
 }
 

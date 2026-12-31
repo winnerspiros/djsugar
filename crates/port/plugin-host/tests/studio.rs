@@ -254,3 +254,28 @@ fn a_plugin_that_changes_its_delay_is_made_up_for_anew() {
     assert_eq!((touched.place, touched.id, touched.name.as_str()), (at(t, 0), TONE, "Tone"));
     assert_eq!(studio.plugins().touched(), None, "told once");
 }
+
+#[test]
+fn a_plugins_second_output_goes_to_the_strip_it_is_given() {
+    let mut p = Project::new("Split");
+    let plugin = PluginRef { id: "io.github.winnerspiros.djsugar.test-split".into(), ..gain(&[]) };
+    let t = p.add_track("Drums", TrackSource::Plugin(plugin));
+    let snare = p.add_bus("Snare");
+    let bank = Bank::default();
+    let levels = |p: &Project| {
+        let targets = [Target::Stem(t), Target::Stem(snare), Target::Master];
+        let out = djsugar_studio::renders(p, &bank, &setup(), &targets, (0, PPQ), 0.0, &mut |_| true).unwrap();
+        out.iter().map(|s| s.left[2000]).collect::<Vec<_>>()
+    };
+    // The plugin puts out 1 and 2: together on the track until the second is sent elsewhere.
+    assert_eq!(levels(&p), [3.0, 0.0, 3.0]);
+    p.track_mut(t).unwrap().outputs = vec![snare];
+    assert_eq!(levels(&p), [1.0, 2.0, 3.0]);
+    p.strip_mut(snare).unwrap().gain_db = -6.0206;
+    let after = levels(&p);
+    assert!(close(after[1], 1.0) && close(after[2], 2.0), "{after:?}");
+    let (studio, _engine) = connect(&p, &bank, setup());
+    let place = Place { strip: t, slot: Slot::Source };
+    until("the plugin loads", || is_running(&studio, place));
+    assert_eq!(studio.plugins().outputs(place), ["Snare"]);
+}
