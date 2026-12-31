@@ -38,6 +38,12 @@ fn main() {
         ("Bass", Kind::Bass, vec![(2, 0.5), (4, 0.5)]),
         ("Struck, steel strings", Kind::Struck, vec![(0, 1.0), (6, 5.0)]),
         ("Struck, vibraphone", Kind::Struck, vec![(0, 6.0)]),
+        ("Organ, three drawbars", Kind::Organ, Vec::new()),
+        (
+            "Organ, all out, chorus, fast speaker",
+            Kind::Organ,
+            (3..9).map(|b| (b, 8.0)).chain([(16, 6.0), (18, 3.0)]).collect(),
+        ),
     ];
     let only = std::env::args().nth(1).unwrap_or_default();
     for (name, kind, knobs) in cases.into_iter().filter(|c| c.0.contains(&only)) {

@@ -2,6 +2,7 @@
 //! away from their defaults. Tuned by ear to sit in a mix at their default volume.
 
 mod deep;
+mod more;
 mod quick;
 
 use super::deep::at;
@@ -61,6 +62,7 @@ pub enum Engine {
     Trio,
     Bass,
     Struck,
+    Organ,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +88,7 @@ impl Preset {
             Engine::Trio => Kind::Trio,
             Engine::Bass => Kind::Bass,
             Engine::Struck => Kind::Struck,
+            Engine::Organ => Kind::Organ,
         });
         let descs = spec.descs();
         spec.params = descs.iter().map(|d| d.default).collect();
@@ -169,12 +172,13 @@ const FIRST: [Preset; 32] = [
     ),
 ];
 
-const COUNT: usize = FIRST.len() + deep::PRESETS.len() + quick::TRIO.len() + quick::BASS.len() + quick::STRUCK.len();
+const COUNT: usize =
+    FIRST.len() + deep::PRESETS.len() + quick::TRIO.len() + quick::BASS.len() + quick::STRUCK.len() + more::ORGAN.len();
 
 /// Every preset. A song keeps them by name and the app by place, so new ones go at the end and none is renamed.
 pub static PRESETS: [Preset; COUNT] = {
     let mut out = [FIRST[0]; COUNT];
-    let parts: [&[Preset]; 5] = [&FIRST, &deep::PRESETS, &quick::TRIO, &quick::BASS, &quick::STRUCK];
+    let parts: [&[Preset]; 6] = [&FIRST, &deep::PRESETS, &quick::TRIO, &quick::BASS, &quick::STRUCK, &more::ORGAN];
     let (mut part, mut n) = (0, 0);
     while part < parts.len() {
         let mut i = 0;

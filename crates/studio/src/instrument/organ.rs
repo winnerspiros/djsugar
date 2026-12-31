@@ -1,0 +1,550 @@
+//! A drawbar organ: ninety-one tone wheels that never stop turning, nine drawbars that say how much of each a key
+//! lets through, a percussion that speaks once a phrase, the scanner's vibrato and chorus, and a turning speaker.
+//! Every key shares the wheels, so a hundred held keys cost what one does.
+
+use super::Instrument;
+use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
+use crate::dsp::{Noise, coef, db_to_gain, fast_sin, fast_tanh, key_to_hz};
+use crate::fx::{Block, Effect, Rotary, Transport};
+use crate::param::Desc;
+
+const WHEELS: usize = 91;
+/// The key the first wheel sounds.
+const LOWEST: i32 = 24;
+pub const BARS: usize = 9;
+/// Each drawbar's pitch over the key in semitones, from the sixteen foot pipe to the one foot.
+const STEPS: [i32; BARS] = [-12, 7, 0, 12, 19, 24, 28, 31, 36];
+/// A drawbar pulled all the way out.
+const OUT: f32 = 8.0;
+
+const MODELS: [&str; 3] = ["Tone wheels", "Transistors", "Pipes"];
+const PERCUSSIONS: [&str; 3] = ["Off", "Second", "Third"];
+const VIBRATOS: [&str; 7] = ["Off", "V1", "V2", "V3", "C1", "C2", "C3"];
+const SPEAKERS: [&str; 4] = ["Off", "Stopped", "Slow", "Fast"];
+
+pub const PERC: usize = 9;
+pub const PERC_LEVEL: usize = 10;
+pub const PERC_DECAY: usize = 11;
+pub const MODEL: usize = 12;
+pub const CLICK: usize = 13;
+pub const LEAK: usize = 14;
+pub const TONE: usize = 15;
+pub const VIBRATO: usize = 16;
+pub const DRIVE: usize = 17;
+pub const ROTARY: usize = 18;
+pub const DEPTH: usize = 19;
+pub const ATTACK: usize = 20;
+pub const RELEASE: usize = 21;
+pub const TUNE: usize = 22;
+pub const VELOCITY: usize = 23;
+pub const VOLUME: usize = 24;
+
+pub const KNOBS: [Knob; 25] = [
+    knob("16'", 0.0, OUT, 8.0, Shown::Plain),
+    knob("5 1/3'", 0.0, OUT, 8.0, Shown::Plain),
+    knob("8'", 0.0, OUT, 8.0, Shown::Plain),
+    knob("4'", 0.0, OUT, 0.0, Shown::Plain),
+    knob("2 2/3'", 0.0, OUT, 0.0, Shown::Plain),
+    knob("2'", 0.0, OUT, 0.0, Shown::Plain),
+    knob("1 3/5'", 0.0, OUT, 0.0, Shown::Plain),
+    knob("1 1/3'", 0.0, OUT, 0.0, Shown::Plain),
+    knob("1'", 0.0, OUT, 0.0, Shown::Plain),
+    choice("Percussion", &PERCUSSIONS, 0),
+    knob("Percussion level", 0.0, 1.0, 0.6, Shown::Percent),
+    knob("Percussion decay", 0.05, 1.0, 0.42, Shown::Time),
+    choice("Model", &MODELS, 0),
+    knob("Key click", 0.0, 1.0, 0.4, Shown::Percent),
+    knob("Leakage", 0.0, 1.0, 0.1, Shown::Percent),
+    knob("Tone", -1.0, 1.0, 0.0, Shown::Percent),
+    choice("Vibrato", &VIBRATOS, 0),
+    knob("Drive", 0.0, 1.0, 0.15, Shown::Percent),
+    choice("Speaker", &SPEAKERS, 2),
+    knob("Speaker closeness", 0.0, 1.0, 0.6, Shown::Percent),
+    knob("Attack", 0.0, 1.0, 0.0, Shown::Time),
+    knob("Release", 0.0, 1.0, 0.0, Shown::Time),
+    knob("Tune", -24.0, 24.0, 0.0, Shown::Semitones),
+    knob("Velocity", 0.0, 1.0, 0.0, Shown::Percent),
+    knob("Volume", -60.0, 6.0, -6.0, Shown::Decibels),
+];
+pub const PARAMS: [Desc; KNOBS.len()] = descs(&KNOBS);
+pub const GROUPS: [Group; 5] =
+    groups([("Drawbars", BARS), ("Percussion", 3), ("Tone", 4), ("Speaker", 4), ("Voice", 5)]);
+
+/// What makes the tones: how much of the second and third harmonic each has beside its own, the fewest
+/// milliseconds a tone takes to come in, and how long the key's noise lasts.
+struct Make {
+    second: f32,
+    third: f32,
+    rise: f32,
+    burst: f32,
+}
+
+const MAKES: [Make; MODELS.len()] = [
+    // Wheels cut almost to a sine, behind nine contacts that close one after the other.
+    Make { second: 0.015, third: 0.01, rise: 0.0, burst: 2.5 },
+    // Dividers and filters: reedy, with a clean switch.
+    Make { second: 0.4, third: 0.28, rise: 0.0, burst: 0.8 },
+    // Stopped flutes that take a breath to speak.
+    Make { second: 0.0, third: 0.07, rise: 22.0, burst: 35.0 },
+];
+
+/// One full drawbar of one key, before the volume.
+const FULL: f32 = 0.12;
+/// Frames worked out at a time: wheels come in and go over one of these.
+const STEP: usize = 16;
+/// Turns a second of the scanner behind the vibrato.
+const SCAN: f32 = 6.9;
+
+/// The wheel that sounds `over` semitones above the first; past either end the octave below or above answers.
+fn fold(mut over: i32) -> usize {
+    while over < 0 {
+        over += 12;
+    }
+    while over >= WHEELS as i32 {
+        over -= 12;
+    }
+    over as usize
+}
+
+/// How loud a drawbar is: three decibels a mark, and off when pushed in.
+fn bar_gain(v: f32) -> f32 {
+    if v >= 1.0 { db_to_gain(-3.0 * (OUT - v)) } else { v.max(0.0) * db_to_gain(-3.0 * (OUT - 1.0)) }
+}
+
+#[derive(Debug)]
+pub struct Organ {
+    rate: f32,
+    p: [f32; KNOBS.len()],
+    /// How hard each key is held; 0 when up.
+    keys: [f32; 128],
+    held: u32,
+    /// The keys or drawbars changed, the pitch did.
+    dirty: bool,
+    retune: bool,
+    bend: f32,
+    /// Each wheel's loudness: asked for, on its way there, and as last heard with the percussion on top.
+    want: [f32; WHEELS],
+    amp: [f32; WHEELS],
+    now: [f32; WHEELS],
+    /// The percussion: the wheels it rings and how much of it is left.
+    perc: [f32; WHEELS],
+    struck: f32,
+    phase: [f32; WHEELS],
+    step: [f32; WHEELS],
+    /// 1 where a wheel's third harmonic is still below what the rate can carry.
+    fits: [f32; WHEELS],
+    taper: [f32; WHEELS],
+    /// The keys' noise: how much is left, and its dull part.
+    tick: f32,
+    dull: f32,
+    noise: Noise,
+    /// The scanner's line.
+    line: Vec<f32>,
+    at: usize,
+    scan: f32,
+    rotary: Rotary,
+    /// Frames since anything sounded.
+    quiet: usize,
+}
+
+impl Organ {
+    pub fn new(rate: f32) -> Self {
+        let mut rotary = Rotary::new(rate);
+        // Its own drive stays out of the way of ours, and nothing of the sound goes round it.
+        [(1, 0.0), (3, 0.0), (4, 1.0)].into_iter().for_each(|(i, v)| rotary.set(i, v));
+        let mut o = Self {
+            rate,
+            p: PARAMS.map(|d| d.default),
+            keys: [0.0; 128],
+            held: 0,
+            dirty: true,
+            retune: true,
+            bend: 0.0,
+            want: [0.0; WHEELS],
+            amp: [0.0; WHEELS],
+            now: [0.0; WHEELS],
+            perc: [0.0; WHEELS],
+            struck: 0.0,
+            phase: std::array::from_fn(|w| (w as f32 * 0.618_034).fract()),
+            step: [0.0; WHEELS],
+            fits: [0.0; WHEELS],
+            taper: [0.0; WHEELS],
+            tick: 0.0,
+            dull: 0.0,
+            noise: Noise::default(),
+            line: vec![0.0; ((rate * 0.0008) as usize + 8).next_power_of_two()],
+            at: 0,
+            scan: 0.0,
+            rotary,
+            quiet: 0,
+        };
+        o.quiet = o.tail();
+        o.speaker();
+        o
+    }
+
+    /// Frames the speaker and the scanner still hold once the wheels are let go.
+    fn tail(&self) -> usize {
+        (self.rate * 0.12) as usize
+    }
+
+    fn speaker(&mut self) {
+        self.rotary.set(0, (self.p[ROTARY] - 1.0).max(0.0));
+        self.rotary.set(2, self.p[DEPTH]);
+    }
+
+    /// Every wheel's pitch, and how loud it is by where it sits.
+    fn tune(&mut self) {
+        self.retune = false;
+        self.dirty = true;
+        let top = self.rate * 0.45;
+        for w in 0..WHEELS {
+            let hz = key_to_hz((LOWEST + w as i32) as f32 + self.p[TUNE] + self.bend);
+            self.step[w] = hz / self.rate;
+            self.fits[w] = f32::from(3.0 * hz < top);
+            // The top octave and a half is wound quieter, as the ear wants it.
+            let wound = 1.0 - 0.4 * ((w as f32 - 72.0) / 18.0).max(0.0);
+            let tilt = (self.p[TONE] * 1.5 * (w as f32 - 45.0) / 45.0).exp2();
+            self.taper[w] = if hz < top { wound * tilt * FULL } else { 0.0 };
+        }
+    }
+
+    /// What the held keys and the drawbars ask of each wheel.
+    fn draw(&mut self) {
+        self.dirty = false;
+        let bars: [f32; BARS] = std::array::from_fn(|b| bar_gain(self.p[b]));
+        let mut want = [0.0; WHEELS];
+        for (key, &gain) in self.keys.iter().enumerate().filter(|k| *k.1 > 0.0) {
+            for (bar, over) in bars.iter().zip(STEPS) {
+                want[fold(key as i32 - LOWEST + over)] += gain * bar;
+            }
+        }
+        // A little of every wheel finds its way through the wiring, more the more is played.
+        let leak = self.p[LEAK] * 0.012 * want.iter().sum::<f32>().min(3.0);
+        for (w, (want, taper)) in want.iter_mut().zip(&self.taper).enumerate() {
+            let uneven = 0.3 + 0.7 * (w as f32 * 0.754_877).fract();
+            *want = (*want + leak * uneven) * taper;
+        }
+        self.want = want;
+    }
+}
+
+impl Instrument for Organ {
+    fn note_on(&mut self, key: u8, velocity: f32) {
+        let key = usize::from(key.min(127));
+        if self.retune {
+            self.tune();
+        }
+        let gain = 1.0 - self.p[VELOCITY] + self.p[VELOCITY] * velocity.clamp(0.0, 1.0);
+        // The percussion speaks when a phrase begins, and for the keys that join while it still rings.
+        if self.held == 0 {
+            self.perc = [0.0; WHEELS];
+            self.struck = 1.0;
+        }
+        if self.keys[key] == 0.0 {
+            self.held += 1;
+        }
+        self.keys[key] = gain.max(1e-3);
+        let harmonic = [0, 12, 19][(self.p[PERC].round() as usize).min(2)];
+        if harmonic > 0 && self.struck > 1e-3 {
+            let w = fold(key as i32 - LOWEST + harmonic);
+            self.perc[w] += gain * self.taper[w];
+        }
+        self.tick = (self.tick + 0.5 * gain).min(1.0);
+        self.dirty = true;
+        self.quiet = 0;
+    }
+
+    fn note_off(&mut self, key: u8) {
+        let key = usize::from(key.min(127));
+        if self.keys[key] > 0.0 {
+            self.keys[key] = 0.0;
+            self.held -= 1;
+            self.tick = (self.tick + 0.2).min(1.0);
+            self.dirty = true;
+        }
+    }
+
+    fn all_off(&mut self) {
+        self.keys = [0.0; 128];
+        self.held = 0;
+        self.dirty = true;
+    }
+
+    /// The wheels are everybody's: a bent key bends them all.
+    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
+        if self.keys[usize::from(key.min(127))] > 0.0 && bend != self.bend {
+            self.bend = bend;
+            self.retune = true;
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.quiet >= self.tail()
+    }
+
+    fn set(&mut self, index: usize, value: f32) {
+        let Some(d) = PARAMS.get(index) else { return };
+        let v = value.clamp(d.min, d.max);
+        if v == self.p[index] {
+            return;
+        }
+        self.p[index] = v;
+        match index {
+            TUNE | TONE => self.retune = true,
+            ROTARY | DEPTH => self.speaker(),
+            _ => self.dirty = true,
+        }
+    }
+
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if self.idle() {
+            return;
+        }
+        if self.retune {
+            self.tune();
+        }
+        if self.dirty {
+            self.draw();
+        }
+        let p = self.p;
+        let make = &MAKES[(p[MODEL].round() as usize).min(MAKES.len() - 1)];
+        let gain = if p[VOLUME] <= -60.0 { 0.0 } else { db_to_gain(p[VOLUME]) };
+        // With no click asked for, the contacts close softly.
+        let soft = make.rise.max((1.0 - p[CLICK]) * 5.0);
+        // What is left each frame of something gone, to a thousandth, in these seconds.
+        let left_of = |seconds: f32| 0.001f32.powf(1.0 / (seconds * self.rate));
+        let rise = left_of(seconds(p[ATTACK]) + soft * 0.0069);
+        let fall = left_of(seconds(p[RELEASE]) + soft * 0.0069);
+        let ring = left_of(seconds(p[PERC_DECAY]));
+        let hit = if p[PERC] >= 0.5 { p[PERC_LEVEL] * 1.4 } else { 0.0 };
+        let burst = coef(make.burst, self.rate);
+        let dulls = coef(0.064, self.rate);
+        let pipes = make.rise > 0.0;
+        let tick = p[CLICK] * if pipes { 0.5 } else { 0.25 };
+        let vibrato = p[VIBRATO].round() as usize;
+        // How far the pitch swings, as frames of the line: a third, two thirds and one in a hundred.
+        let reach = [0.0, 0.0033, 0.0066, 0.01][(vibrato + 2) % 3 + 1] * self.rate / (std::f32::consts::TAU * SCAN);
+        let drive = db_to_gain(p[DRIVE] * 24.0);
+        let back = drive.powf(-0.7);
+        let mask = self.line.len() - 1;
+        for (left, right) in left.chunks_mut(STEP).zip(right.chunks_mut(STEP)) {
+            let n = left.len();
+            let (up, down) = (1.0 - rise.powi(n as i32), 1.0 - fall.powi(n as i32));
+            self.struck *= ring.powi(n as i32);
+            if self.struck < 1e-4 {
+                self.struck = 0.0;
+            }
+            let hit = hit * self.struck;
+            let share: [f32; STEP] = std::array::from_fn(|i| (i + 1) as f32 / n as f32);
+            let mut mix = [0.0f32; STEP];
+            let mut rang = self.held > 0 || self.tick > 1e-4;
+            for w in 0..WHEELS {
+                let (want, held) = (self.want[w], self.amp[w]);
+                let mut held = held + (want - held) * if want > held { up } else { down };
+                if (want - held).abs() < 1e-5 {
+                    held = want;
+                }
+                self.amp[w] = held;
+                let (from, to) = (self.now[w], held + self.perc[w] * hit);
+                self.now[w] = to;
+                let (turn, step) = (self.phase[w], self.step[w]);
+                let next = turn + step * n as f32;
+                self.phase[w] = next - (next as i32) as f32;
+                if from == 0.0 && to == 0.0 {
+                    continue;
+                }
+                rang = true;
+                let (second, third) = (make.second * self.fits[w], make.third * self.fits[w]);
+                for (i, (m, share)) in mix.iter_mut().zip(&share).enumerate() {
+                    let s = fast_sin(turn + step * i as f32);
+                    let q = s * s;
+                    // Twice and three times the turn, from the sine itself.
+                    let tone = s + second * (2.0 * q - 1.0) + third * s * (3.0 - 4.0 * q);
+                    *m += (from + (to - from) * share) * tone;
+                }
+            }
+            self.quiet = if rang { 0 } else { self.quiet + n };
+            let mut wet = [[0.0f32; STEP]; 2];
+            for (i, &x) in mix[..n].iter().enumerate() {
+                let mut x = x;
+                if self.tick > 1e-4 {
+                    let hiss = self.noise.white();
+                    self.dull = hiss + (self.dull - hiss) * dulls;
+                    // A breath for a pipe, a spark for a contact.
+                    x += self.tick * tick * if pipes { self.dull } else { hiss - self.dull };
+                    self.tick *= burst;
+                }
+                self.at = (self.at + 1) & mask;
+                self.line[self.at] = x;
+                if vibrato > 0 {
+                    let far = 2.0 + reach * (1.0 + fast_sin(self.scan));
+                    let whole = far as usize;
+                    let (a, b) = (
+                        self.line[self.at.wrapping_sub(whole) & mask],
+                        self.line[self.at.wrapping_sub(whole + 1) & mask],
+                    );
+                    let swung = a + (b - a) * (far - whole as f32);
+                    // The chorus is the swung sound beside the straight one.
+                    x = if vibrato > 3 { (x + swung) * 0.6 } else { swung };
+                    self.scan += SCAN / self.rate;
+                    self.scan -= f32::from(self.scan >= 1.0);
+                }
+                let x = fast_tanh(x * drive) * back;
+                wet[0][i] = x;
+                wet[1][i] = x;
+            }
+            let [l, r] = &mut wet;
+            if p[ROTARY] >= 0.5 {
+                self.rotary.process(Block {
+                    left: &mut l[..n],
+                    right: &mut r[..n],
+                    key: None,
+                    transport: Transport::default(),
+                });
+            }
+            for i in 0..n {
+                left[i] += l[i] * gain;
+                right[i] += r[i] * gain;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rt_guard::assert_no_alloc;
+
+    const RATE: f32 = 48_000.0;
+    /// Nothing but the wheels: no noise, no swing, no speaker.
+    const BARE: [(usize, f32); 6] = [(CLICK, 0.0), (LEAK, 0.0), (DRIVE, 0.0), (ROTARY, 0.0), (0, 0.0), (1, 0.0)];
+
+    fn organ(knobs: &[(usize, f32)]) -> Organ {
+        let mut o = Organ::new(RATE);
+        knobs.iter().for_each(|&(i, v)| o.set(i, v));
+        o
+    }
+
+    fn render(o: &mut Organ, frames: usize) -> Vec<f32> {
+        let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+        assert_no_alloc(|| {
+            for (l, r) in l.chunks_mut(64).zip(r.chunks_mut(64)) {
+                o.render(l, r);
+            }
+        });
+        l
+    }
+
+    fn at_hz(x: &[f32], hz: f32) -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, v) in x.iter().enumerate() {
+            let hann = 1.0 - (std::f64::consts::TAU * i as f64 / x.len() as f64).cos();
+            let (s, c) = (std::f64::consts::TAU * f64::from(hz) * i as f64 / f64::from(RATE)).sin_cos();
+            re += f64::from(*v) * c * hann;
+            im += f64::from(*v) * s * hann;
+        }
+        re.hypot(im) / x.len() as f64
+    }
+
+    fn peak(x: &[f32]) -> f32 {
+        x.iter().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_drawbar_sounds_its_pipe_and_the_top_folds_back() {
+        for (bar, over) in STEPS.iter().enumerate() {
+            let mut o = organ(&[&BARE[..], &[(2, 0.0), (bar, 8.0)]].concat());
+            o.note_on(57, 1.0);
+            let x = render(&mut o, 24_000);
+            let hz = key_to_hz((57 + over) as f32);
+            let near = (-30..=30).map(|c| (at_hz(&x[2400..], hz * (c as f32 / 1200.0).exp2()), c));
+            let cents: i32 = near.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
+            assert!(cents.abs() <= 2, "{}: {cents} cents", PARAMS[bar].name);
+            assert!((0.03..0.2).contains(&peak(&x)), "{}", peak(&x));
+        }
+        // The one foot pipe of the top C would be two octaves over the last wheel: it sounds two below itself.
+        let mut o = organ(&[&BARE[..], &[(2, 0.0), (8, 8.0)]].concat());
+        o.note_on(96, 1.0);
+        let x = render(&mut o, 24_000);
+        assert!(at_hz(&x, key_to_hz(108.0)) > 20.0 * at_hz(&x, key_to_hz(120.0)).max(at_hz(&x, key_to_hz(96.0))));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn the_percussion_speaks_once_a_phrase() {
+        let silent: Vec<_> = (0..BARS).map(|b| (b, 0.0)).collect();
+        let mut o = organ(&[&BARE[..], &silent[..], &[(PERC, 2.0)]].concat());
+        o.note_on(60, 1.0);
+        let x = render(&mut o, 48_000);
+        assert!(at_hz(&x[..9600], key_to_hz(79.0)) > 1e-3, "a twelfth over the key");
+        assert!(peak(&x[..4800]) > 0.02 && peak(&x[43_200..]) < 1e-3, "and gone within the second");
+        o.note_on(64, 1.0);
+        assert!(peak(&render(&mut o, 9600)) < 1e-3, "a key joining a held one has none");
+        o.note_off(60);
+        o.note_off(64);
+        render(&mut o, 4800);
+        o.note_on(64, 1.0);
+        assert!(peak(&render(&mut o, 9600)) > 0.02, "the next phrase has");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_knob_is_heard() {
+        let play = |knobs: &[(usize, f32)]| {
+            let mut o = organ(knobs);
+            o.note_on(50, 0.5);
+            let mut x = render(&mut o, 9600);
+            o.note_off(50);
+            x.extend(render(&mut o, 4800));
+            x
+        };
+        let on = [(PERC, 1.0), (VIBRATO, 6.0), (ROTARY, 3.0), (VELOCITY, 0.5), (3, 6.0), (6, 4.0)];
+        let plain = play(&on);
+        for (i, d) in PARAMS.iter().enumerate() {
+            let was = on.iter().find(|o| o.0 == i).map_or(d.default, |o| o.1);
+            let turned = play(&[&on[..], &[(i, if was == d.max { d.min } else { d.max })]].concat());
+            assert!(turned.iter().zip(&plain).any(|(a, b)| (a - b).abs() > 1e-3), "{}", d.name);
+        }
+        assert_eq!(GROUPS.iter().map(|g| g.count).sum::<usize>(), KNOBS.len());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn it_falls_silent_and_no_setting_runs_away() {
+        let mut o = Organ::new(RATE);
+        assert!(o.idle());
+        o.note_on(60, 1.0);
+        assert!(peak(&render(&mut o, 4800)) > 0.05 && !o.idle());
+        o.note_off(60);
+        render(&mut o, 14_400);
+        assert!(o.idle(), "the speaker's echo is over");
+        for (model, name) in MODELS.iter().enumerate() {
+            for end in [0.0, 1.0] {
+                let all: Vec<_> = (0..VOLUME).map(|i| (i, PARAMS[i].from_unit(end))).collect();
+                let mut o = organ(&[&all[..], &[(MODEL, model as f32), (TUNE, 24.0 * end)]].concat());
+                (0..128).for_each(|key| o.note_on(key, 1.0));
+                let x = render(&mut o, 24_000);
+                assert!(x.iter().all(|v| v.abs() < 4.0), "{name} {end}: {}", peak(&x));
+                o.all_off();
+                let after = render(&mut o, 48_000);
+                assert!(peak(&after[43_200..]) < peak(&x).max(1e-4), "{name} {end}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_bent_key_bends_and_a_soft_key_is_softer_when_asked() {
+        let mut o = organ(&[&BARE[..], &[(VELOCITY, 1.0)]].concat());
+        o.note_on(57, 1.0);
+        o.expression(57, 12.0, 0.0, 0.0);
+        let loud = render(&mut o, 24_000);
+        assert!(at_hz(&loud[2400..], 440.0) > 20.0 * at_hz(&loud[2400..], 220.0));
+        let mut o = organ(&[&BARE[..], &[(VELOCITY, 1.0)]].concat());
+        o.note_on(57, 0.25);
+        let soft = render(&mut o, 24_000);
+        assert!(peak(&soft) < 0.4 * peak(&loud));
+    }
+}
