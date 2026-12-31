@@ -580,7 +580,6 @@ fn mix(t: Mx) -> Hint {
         Mx::Do(Tool::Clone) => ("The strip again, with its effects", "Ctrl D"),
         Mx::Do(Tool::Remove) => ("Takes the strip away", "Delete"),
         Mx::Do(Tool::Left | Tool::Right) => ("Moves the strip", "Alt Left, Right"),
-        Mx::Do(Tool::Bounce) => ("What the strip puts out as an audio clip on the song; the strip is muted", ""),
         Mx::Do(Tool::Copy) => ("Copies the strip's effects", "Ctrl C"),
         Mx::Do(Tool::Paste) => ("Puts the copied effects here", "Ctrl V"),
         Mx::Do(Tool::Bounce) => ("The strip as an audio clip on the song, playing in its place", ""),
