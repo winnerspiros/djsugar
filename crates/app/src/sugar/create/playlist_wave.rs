@@ -55,6 +55,11 @@ impl Peaks {
         self.frames
     }
 
+    /// How long the file is.
+    pub fn secs(&self) -> f64 {
+        self.frames as f64 / f64::from(self.rate.max(1.0))
+    }
+
     /// How loud the file's loudest sample is, 1 being full.
     pub fn top(&self) -> f32 {
         self.top
@@ -160,6 +165,12 @@ impl Waves {
     pub fn heard(&mut self, path: &Path) -> Option<Heard> {
         self.get(path, true);
         self.kept.get(path).and_then(|k| k.heard)
+    }
+
+    /// `path` as if this had been heard in it.
+    #[cfg(test)]
+    pub fn tell(&mut self, path: &Path, heard: Heard) {
+        self.kept.entry(path.to_owned()).or_default().heard = Some(heard);
     }
 
     fn ask(&mut self, path: &Path, tempo: bool) {

@@ -268,6 +268,7 @@ impl Create {
             let own: Vec<usize> =
                 v.iter().copied().filter(|&i| pattern_of(&self.project.clips[i]) == Some(n)).collect();
             let parts = self.project.split_pattern(n);
+            self.list.perf.renumber(|k| Some(if k > n { k + parts } else { k }));
             let mut track = own.iter().map(|&i| self.project.clips[i].track).max().unwrap_or(0);
             for k in 0..parts {
                 let copy =
@@ -293,14 +294,14 @@ impl Create {
 
     /// Cuts the chosen clips in two on the bar nearest each one's middle; the second halves play on from the cut.
     pub(super) fn split_clip(&mut self) {
-        let bar = self.project.bar_steps().max(1);
         for i in self.chosen_clips() {
             let c = &self.project.clips[i];
             if c.len < 2 {
                 continue;
             }
-            let cut = (c.at + (c.len / 2 + bar / 2) / bar * bar).clamp(c.at + 1, c.at + c.len - 1) * STEP;
+            let cut = self.bar_near(c.at + c.len / 2).clamp(c.at + 1, c.at + c.len - 1) * STEP;
             self.begin();
+            self.pin_fills();
             self.project.cut_clip(i, cut);
         }
         self.touch.lane_edit = false;
@@ -440,8 +441,11 @@ impl Create {
             Tr::Down => swap_tracks(p, n),
             Tr::Up | Tr::Under | Tr::Rename | Tr::Choose => {}
         }
-        if matches!(t, Tr::Remove) {
-            self.choose(Vec::new(), None);
+        match t {
+            Tr::Remove => self.choose(Vec::new(), None),
+            // Clips locked now are chosen no more.
+            Tr::Lock => self.choose(self.chosen_clips(), self.clip),
+            _ => {}
         }
     }
 
@@ -452,6 +456,7 @@ impl Create {
             Mk::Go => return self.go(s, from),
             _ => self.edit(),
         }
+        self.pin_fills();
         let p = &mut self.project;
         match m {
             Mk::Loop => p.looped = Some((from, to)),
@@ -490,8 +495,8 @@ impl Create {
     /// The steps the time commands work over: the loop region, else the cursor's bar.
     fn span(&self) -> (u32, u32) {
         self.project.looped.unwrap_or_else(|| {
-            let from = self.project.bar_start(self.cursor);
-            (from, from + self.project.bar_steps())
+            let (from, len) = self.bar_steps_at(self.cursor);
+            (from, from + len)
         })
     }
 
@@ -503,6 +508,7 @@ impl Create {
             return self.choose(v, None);
         }
         self.edit();
+        self.pin_fills();
         match t {
             Tm::Insert => self.project.insert_time(from, to - from),
             Tm::Delete => self.project.delete_time(from, to),
@@ -588,7 +594,7 @@ impl Create {
         }
         let clips = &self.project.clips;
         let from = v.iter().map(|&i| clips[i].at).min().unwrap_or(0);
-        let to = v.iter().map(|&i| clips[i].at + clips[i].len + 1).max().unwrap_or(from + 1);
+        let to = v.iter().map(|&i| clips[i].end_ticks().div_ceil(STEP)).max().unwrap_or(from + 1);
         let track = v.iter().map(|&i| clips[i].track).min().unwrap_or(0);
         let Some(dir) = crate::create::projects_dir().map(|d| d.join("bounces")) else { return };
         let mut p = self.whole();
@@ -608,32 +614,55 @@ impl Create {
         });
         let clip = Clip::new(track, from, to - from, Kind::Audio(PathBuf::new()));
         let from = v.iter().map(|&i| self.project.clips[i].clone()).collect();
-        self.list.bounce = Some((job, from, clip));
+        self.list.bounce = Some((job, from, clip, self.project.arrangement));
         say(s, format!("Making {name}..."));
     }
 
     /// Takes a finished bounce: the audio in place of the clips it was made from, which stay muted on their tracks.
     pub(super) fn bounced(&mut self, s: &mut State) {
+        // Not under a finger, which holds the clips by their places.
+        if self.list.hold.is_some() {
+            return;
+        }
         let Some((job, ..)) = &self.list.bounce else { return };
         let Some(got) = job.lock().ok().and_then(|mut g| g.take()) else { return };
-        let Some((_, v, mut clip)) = self.list.bounce.take() else { return };
+        let Some((_, v, mut clip, arrangement)) = self.list.bounce.take() else { return };
         let path = match got {
             Ok(path) => path,
             Err(e) => return say(s, e),
         };
         self.edit();
-        // Those still there as they were, wherever they are among the clips now.
-        for was in v {
-            if let Some(c) = self.project.clips.iter_mut().find(|c| **c == was) {
-                c.mute = true;
+        self.in_arrangement(arrangement, |c| {
+            // Those still there as they were, wherever they are among the clips now.
+            for was in v {
+                if let Some(c) = c.project.clips.iter_mut().find(|c| **c == was) {
+                    c.mute = true;
+                }
             }
-        }
-        clip.track = self.free_track(clip.at, clip.len).max(clip.track);
-        clip.kind = Kind::Audio(path);
-        self.project.clips.push(clip);
-        let i = self.project.clips.len() - 1;
-        self.choose(vec![i], Some(i));
+            clip.track = c.free_track(clip.at, clip.len).max(clip.track);
+            clip.kind = Kind::Audio(path);
+            c.project.clips.push(clip);
+            let i = c.project.clips.len() - 1;
+            c.choose(vec![i], Some(i));
+        });
         say(s, "Bounced to audio: the clips it was made from are muted".into());
+    }
+
+    /// The clips of arrangement `n`, open or not.
+    pub(super) fn clips_in(&self, n: usize) -> &[Clip] {
+        let p = &self.project;
+        if n == p.arrangement { &p.clips } else { p.arrangements.get(n).map_or(&[], |a| &a.clips) }
+    }
+
+    /// Has `f` done in arrangement `n`, or in the one open when that is gone, which is the one open afterwards.
+    pub(super) fn in_arrangement(&mut self, n: usize, f: impl FnOnce(&mut Self)) {
+        let open = self.project.arrangement;
+        self.project.open_arrangement(n);
+        f(self);
+        if self.project.arrangement != open {
+            self.project.open_arrangement(open);
+            self.choose(Vec::new(), None);
+        }
     }
 
     /// What clip `i` plays, by name.
