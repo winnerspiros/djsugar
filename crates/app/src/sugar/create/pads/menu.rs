@@ -37,6 +37,8 @@ pub enum Menu {
     Notes,
     Fill,
     Beat,
+    /// How fast a held pad is struck again and again.
+    Roll,
 }
 
 /// A row of a list: its words, whether it is what stands now, and a colour to show.
@@ -64,7 +66,25 @@ const FILTERS: [(&str, Pass); 5] = [
     ("Band pass", Pass::Band),
     ("Notch", Pass::Notch),
 ];
+/// How far apart a held pad's strikes come: a name and the engine's ticks, off first.
+const ROLLS: [(&str, u32); 9] = [
+    ("Off", 0),
+    ("1/4", 960),
+    ("1/8", 480),
+    ("1/8 triplet", 320),
+    ("1/16", 240),
+    ("1/16 triplet", 160),
+    ("1/32", 120),
+    ("1/32 triplet", 80),
+    ("1/64", 60),
+];
 const CELL: f32 = TOUCH;
+
+/// The name of roll `ticks`, short enough for its button: a triplet has a T.
+pub(super) fn roll_name(ticks: u32) -> String {
+    let name = ROLLS.iter().find(|r| r.1 == ticks).map_or("Roll", |r| r.0);
+    if ticks == 0 { "Roll".to_owned() } else { name.replace(" triplet", "T") }
+}
 
 /// The drums a layer can play that come with the app: the built-in kit's, then the designed ones.
 fn drums() -> impl Iterator<Item = Source> {
@@ -172,6 +192,7 @@ impl Create {
                 "Clear all pads",
             ]),
             Menu::Beat => plain(&BEATS.map(|b| b.0)),
+            Menu::Roll => ROLLS.iter().map(|r| (r.0.to_owned(), r.1 == self.pads.roll, None)).collect(),
         }
     }
 
@@ -269,6 +290,10 @@ impl Create {
             }
             Menu::Fill => self.fill_pad(n),
             Menu::Beat => self.beat_on_pads(s, n),
+            Menu::Roll => {
+                self.pads.roll = ROLLS.get(n).map_or(0, |r| r.1);
+                self.start(s);
+            }
         }
     }
 

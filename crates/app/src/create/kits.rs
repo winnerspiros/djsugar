@@ -2,6 +2,7 @@
 //! pad its name says.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::pads::{BANK, DEPTH, ENTRIES, Kit, PADS, Pad, Source, audio_in};
 use super::{Channel, Note, Project, Sound};
@@ -40,6 +41,24 @@ pub fn keep(kit: &Kit, name: &str, dir: &Path) -> Result<PathBuf, String> {
 
 pub fn load(path: &Path) -> Option<Kit> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// A kit with its files' sounds read, so that what plays it need not wait for them, and how many would not be.
+#[derive(Debug)]
+pub struct Read {
+    pub kit: Kit,
+    pub sounds: Vec<(PathBuf, Arc<djsugar_studio::Sample>)>,
+    pub gone: usize,
+}
+
+impl Read {
+    pub fn of(mut kit: Kit) -> Self {
+        let files: std::collections::BTreeSet<PathBuf> = kit.files().map(|f| f.clone()).collect();
+        let all = files.len();
+        let sounds: Vec<_> =
+            files.into_iter().filter_map(|f| super::pads::read(&f).map(|s| (f, Arc::new(s)))).collect();
+        Self { gone: all - sounds.len(), kit, sounds }
+    }
 }
 
 /// The words a drum sample's name has, and the pad each belongs on; the first that is there decides.

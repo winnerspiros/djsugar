@@ -388,6 +388,7 @@ fn pads(t: Pd) -> Option<(Icon, u8)> {
                 Menu::Notes => Icon::Piano,
                 Menu::Fill => Icon::Pencil,
                 Menu::Beat => Icon::Wand,
+                Menu::Roll => Icon::Loop,
             },
             1,
         ),
