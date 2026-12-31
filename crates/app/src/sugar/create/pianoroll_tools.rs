@@ -6,6 +6,7 @@ use super::pianoroll_chords::nearest;
 use crate::create::{NAMES, Note, STEP};
 
 mod more;
+pub mod presets;
 pub use more::{CHOOSE, MORE, More, props_start, space};
 
 /// What the tools know of the song.
