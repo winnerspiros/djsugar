@@ -1,6 +1,6 @@
-//! More that is done to the song's clips from their lists: chosen by what they play or where they lie, chopped on
-//! a grid, put on the snap, repeated to the end of the loop region or the song, given something else to play, and
-//! audio brought up to full level.
+//! More that is done to the song's clips from their lists: chosen by what they play or where they lie; chopped on
+//! a grid or where their sound hits, stuttered, and joined again; put on the snap, repeated to the end of the loop
+//! region or the song, deleted with the gap closed; given something else to play; audio brought up to full level.
 
 use super::playlist::{Ct, Sg, Tm, Tr};
 use super::playlist_menu::{Menu, Row, more, row, tint};
@@ -45,7 +45,7 @@ const GRIDS: [(&str, Grid); 6] = [
 /// Sounds being listened to for their hits, off this thread: the frames found in each, and the clips that asked as
 /// they were then.
 pub type Listening = (Found, Vec<Clip>);
-type Found = Arc<Mutex<Option<Vec<(PathBuf, Vec<usize>)>>>>;
+type Found = Arc<Mutex<Option<Vec<(Vec<usize>, PathBuf)>>>>;
 /// How readily a hit is taken, of 1: where the audio editor starts.
 const SENSE: f32 = 0.6;
 /// The shortest piece a cut on a hit leaves, in ticks.
@@ -226,7 +226,7 @@ impl Create {
     /// Has the sounds of the audio clips among `v` listened to for their hits, off this thread.
     fn find_hits(&mut self, s: &mut State, v: &[usize]) {
         if self.list.hits.is_some() {
-            return;
+            return say(s, "Still listening for the last ones".into());
         }
         let sound = |c: &Clip| if let Kind::Audio(path) = &c.kind { Some(path.clone()) } else { None };
         let asked: Vec<Clip> =
@@ -240,7 +240,7 @@ impl Create {
         let found = Found::default();
         let put = found.clone();
         std::thread::spawn(move || {
-            let hits = files.into_iter().map(|f| (hits_of(&f), f)).map(|(h, f)| (f, h)).collect();
+            let hits = files.into_iter().map(|f| (hits_of(&f), f)).collect();
             if let Ok(mut g) = put.lock() {
                 *g = Some(hits);
             }
@@ -252,15 +252,24 @@ impl Create {
     /// Takes the hits found since the last frame and cuts on them the clips that asked, where they still stand as
     /// they did.
     pub(super) fn hits_tick(&mut self, s: &mut State) {
-        let Some((found, _)) = &self.list.hits else { return };
+        let Some((found, asked)) = &self.list.hits else { return };
+        if found.lock().map_or(true, |g| g.is_none()) {
+            return;
+        }
+        // How long each sound is comes with its picture: one still being read is waited for.
+        let waves = &mut self.list.waves;
+        let unread = |c: &Clip| matches!(&c.kind, Kind::Audio(path) if waves.get(path, c.fit).0.is_none());
+        if asked.iter().any(unread) && waves.busy() {
+            return;
+        }
+        let Some((found, asked)) = self.list.hits.take() else { return };
         let Some(found) = found.lock().ok().and_then(|mut g| g.take()) else { return };
-        let Some((_, asked)) = self.list.hits.take() else { return };
         let mut cuts: Vec<(usize, Vec<u32>)> = Vec::new();
         for was in &asked {
             let free = |i: &usize| !cuts.iter().any(|c| c.0 == *i) && self.project.clips[*i] == *was;
             let Some(i) = (0..self.project.clips.len()).find(free) else { continue };
             let Kind::Audio(path) = &was.kind else { continue };
-            let Some((_, hits)) = found.iter().find(|f| f.0 == *path) else { continue };
+            let Some((hits, _)) = found.iter().find(|f| f.1 == *path) else { continue };
             let (Some(w), bpm) = self.list.waves.get(path, was.fit) else { continue };
             let per = playlist_wave::frames_per_step(&self.project, was, &w, bpm);
             cuts.push((i, hit_cuts(was, hits, w.frames(), per)));
@@ -369,8 +378,9 @@ impl Create {
         let (mut gains, mut unread) = (Vec::new(), false);
         for &i in v {
             let Kind::Audio(path) = &self.project.clips[i].kind else { continue };
+            let now = self.project.clips[i].gain;
             match self.list.waves.get(path, false).0.map(|w| w.top()) {
-                Some(top) if top > 0.0 => gains.push((i, full(top))),
+                Some(top) if top > 0.0 && (full(top) - now).abs() > 1e-3 => gains.push((i, full(top))),
                 Some(_) => {}
                 None => unread = true,
             }
@@ -378,7 +388,7 @@ impl Create {
         let Some(&(_, gain)) = gains.first() else {
             return say(
                 s,
-                if unread { "Its sound is still being read: try again" } else { "Nothing to hear in it" }.into(),
+                if unread { "Its sound is still being read: try again" } else { "At full level already" }.into(),
             );
         };
         self.edit();
@@ -467,9 +477,9 @@ impl Create {
                 v
             }
             Page::Chop => {
-                // With the snap off its lines are a tick apart: nothing to chop on.
                 let audio = lead.is_some_and(|c| matches!(c.kind, Kind::Audio(_)));
                 let lines = GRIDS.iter().filter(|g| match g.1 {
+                    // With the snap off its lines are a tick apart: nothing to chop on.
                     Grid::Snap => self.move_snap() >= STEP / 2,
                     Grid::Hits => audio,
                     _ => true,
@@ -1142,6 +1152,8 @@ mod tests {
         let gain = s.create.project.clips[0].gain;
         assert!((gain - 1.25).abs() < 0.01, "0.8 at its loudest: {gain}");
         assert_eq!(s.create.project.clips[1].gain, 1.0, "a pattern clip has no level of its own");
+        // Asked again it is there already, and keeps no step: one undo takes the gain back.
+        pick(&mut s, Menu::Clip, Mo::Level);
         s.create_key(Key::Char('z'), CTRL);
         assert_eq!(s.create.project.clips[0].gain, 1.0);
         let _ = std::fs::remove_dir_all(dir);
