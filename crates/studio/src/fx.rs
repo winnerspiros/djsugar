@@ -30,6 +30,14 @@ pub trait Effect: Send + std::fmt::Debug {
     fn set(&mut self, index: usize, value: f32);
     fn process(&mut self, block: Block<'_>);
     fn reset(&mut self) {}
+    /// Frames the sound comes out late by; fixed while it runs. Every other path is delayed to match.
+    fn latency(&self) -> usize {
+        0
+    }
+    /// Frames it may go on sounding, or be silent before an echo, after its input stops: not run after that.
+    fn tail(&self) -> usize {
+        48_000
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

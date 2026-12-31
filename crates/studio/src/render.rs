@@ -3,7 +3,7 @@
 
 use crate::Setup;
 use crate::engine::{Command, connect};
-use crate::mixer::Tap;
+use crate::graph::Tap;
 use crate::project::{Clip, ClipBody, Frozen, Project, SampleRef, TrackSource};
 use crate::sample::{Bank, Sample};
 use crate::tempo::Tick;
