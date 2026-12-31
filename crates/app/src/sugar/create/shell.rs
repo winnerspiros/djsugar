@@ -413,6 +413,8 @@ fn hint(t: Cr) -> (&'static str, &'static str) {
         Cr::Turn(id) if id == TEMPO_ID => ("Drag for the tempo, with Shift finely; hold to type it", ""),
         Cr::Turn(SONG_PITCH) => ("Moves the whole song up or down, drums left as they are; double tap for none", ""),
         Cr::Turn(_) => ("Drag to turn, with Shift finely; double tap to put back; hold for more", ""),
+        Cr::Sound(super::sound::Sp::InKey) => ("Puts the drum on the song's root note, or back", ""),
+        Cr::Sound(super::sound::Sp::Keep) => ("Keeps the note as a sample on a new channel, to cut and stretch", ""),
         Cr::Fx(super::fxui::Fx::Grip) => ("Drag a point to shape the hit, with Shift finely; tap to hear it", ""),
         Cr::Fx(super::fxui::Fx::Bars(_)) => ("Puts all nine drawbars at once", ""),
         Cr::Fader(_) => ("Drag for the level, with Shift finely; double tap for 0 dB", ""),

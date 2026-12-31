@@ -291,6 +291,8 @@ fn sound(t: Sp) -> Option<(Icon, u8)> {
         Sp::ToPattern => (Icon::Pattern, 2),
         Sp::Reset => (Icon::Rotate, 2),
         Sp::Stems => (Icon::Stems, 0),
+        Sp::InKey => (Icon::Key, 1),
+        Sp::Keep => (Icon::Sound, 2),
         _ => return None,
     })
 }

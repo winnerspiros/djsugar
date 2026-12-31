@@ -1,0 +1,241 @@
+//! What is done with a sound once it is designed: a kick put in the song's key, and any instrument's note kept as
+//! audio on a channel of its own, to be cut, turned round and stretched like any other sample.
+
+use std::path::{Path, PathBuf};
+
+use djsugar_studio::instrument::sampler::knob;
+use djsugar_studio::instrument::{InstrumentSpec, Kind, boom, drum};
+use djsugar_studio::{Bank, Sample};
+use sugar_layout::Rect;
+use sugar_ui::Painter;
+
+use super::pads::{Slot, answer, aside};
+use super::sound::{Sp, own_dir, stamp, write_audio};
+use super::{Cr, Create, chip, say};
+use crate::create::sound::Edit;
+use crate::create::{Sound, look};
+use crate::state::State;
+
+const RATE: f32 = 48_000.0;
+/// Seconds a note's key is held, and the most it may ring in all.
+const HELD: f32 = 4.0;
+const MOST: f32 = 10.0;
+/// Under this it is over: seventy decibels down.
+const OVER: f32 = 3e-4;
+
+/// A note being kept as audio: the channel it is of, its key, and its file once written.
+#[derive(Debug)]
+pub(super) struct Keeping {
+    name: String,
+    key: u8,
+    file: Slot<Result<PathBuf, String>>,
+}
+
+/// `key` as `spec` plays it, from its start to where it is over.
+fn note(spec: &InstrumentSpec, key: u8) -> Sample {
+    let mut inst = spec.build(&Bank::default(), RATE);
+    let (mut l, mut r) = (Vec::new(), Vec::new());
+    inst.note_on(key, 1.0);
+    let mut held = true;
+    while !inst.idle() && l.len() < (MOST * RATE) as usize {
+        if held && l.len() >= (HELD * RATE) as usize {
+            inst.note_off(key);
+            held = false;
+        }
+        let from = l.len();
+        l.resize(from + 256, 0.0);
+        r.resize(from + 256, 0.0);
+        inst.render(&mut l[from..], &mut r[from..]);
+    }
+    let end = l.iter().zip(&r).rposition(|(l, r)| l.abs().max(r.abs()) > OVER).map_or(1, |k| k + 1);
+    l.truncate(end);
+    r.truncate(end);
+    // What still rings at the end is faded, not cut.
+    let fade = 480.min(end);
+    for k in 0..fade {
+        let g = k as f32 / fade as f32;
+        l[end - 1 - k] *= g;
+        r[end - 1 - k] *= g;
+    }
+    Sample::stereo(RATE, l, r)
+}
+
+/// The nearest pitch to `now` that is the note `root` (0 for C), within the knob's `least` and `most`.
+fn nearest(now: f32, root: u8, (least, most): (f32, f32)) -> f32 {
+    let near = now - (now - f32::from(root) + 6.0).rem_euclid(12.0) + 6.0;
+    match near {
+        n if n < least => n + 12.0,
+        n if n > most => n - 12.0,
+        n => n,
+    }
+}
+
+impl Create {
+    /// The pitch knob of the open channel's drum, and what it stands at: only a drum's, which steps play at one
+    /// key. A bass line is in key by its notes.
+    fn drum_pitch(&self) -> Option<(usize, f32, (f32, f32))> {
+        let spec = self.project.channels.get(self.channel)?.spec()?;
+        let k = match spec.kind {
+            Kind::Drum if spec.value(drum::BODY) > 0.0 => drum::PITCH,
+            Kind::Boom if spec.value(boom::KEY_UP) < 0.5 => boom::PITCH,
+            _ => return None,
+        };
+        let d = spec.descs()[k];
+        Some((k, spec.value(k), (d.min, d.max)))
+    }
+
+    /// Puts the open drum on the song's root note, or back where it was made when it is on it.
+    pub(super) fn drum_in_key(&mut self) {
+        let Some((k, now, range)) = self.drum_pitch() else { return };
+        let to = nearest(now, self.project.root % 12, range);
+        self.edit();
+        let channel = &mut self.project.channels[self.channel];
+        let to = if to == now {
+            let mut plain = channel.clone();
+            plain.knobs.clear();
+            plain.spec().map_or(to, |s| s.value(k))
+        } else {
+            to
+        };
+        channel.turn(k, to);
+        self.audition();
+    }
+
+    /// Whether the open channel's note can be kept as audio: it is made here, not read from a file.
+    fn makes_its_sound(&self) -> bool {
+        self.project.channels[self.channel].spec().is_some_and(|s| {
+            !matches!(s.kind, Kind::Sampler { .. } | Kind::Zones { .. } | Kind::Drums) && s.kind.samples().is_empty()
+        }) && !matches!(self.project.channels[self.channel].sound, Sound::Table(_))
+    }
+
+    pub(super) fn keep_note(&mut self, s: &mut State) {
+        match own_dir("sounds") {
+            Some(dir) => self.keep_note_in(dir),
+            None => say(s, "No room to keep it".to_owned()),
+        }
+    }
+
+    fn keep_note_in(&mut self, dir: PathBuf) {
+        let channel = &self.project.channels[self.channel];
+        let Some(spec) = channel.spec().filter(|_| self.panel.keeping.is_none()) else { return };
+        let (name, key) = (channel.name.clone(), self.audition_key());
+        let file = aside("create-keep", move || written(&dir, &note(&spec, key)));
+        self.panel.keeping = Some(Keeping { name, key, file });
+    }
+
+    /// Puts the note kept as audio on a new channel once it is written, in tune on every key.
+    pub(super) fn keep_tick(&mut self, s: &mut State) {
+        let Some(done) = self.panel.keeping.as_ref().and_then(|k| answer(&k.file)) else { return };
+        let Some(Keeping { name, key, .. }) = self.panel.keeping.take() else { return };
+        match done {
+            Ok(path) => {
+                self.edit();
+                let c = self.project.add_channel(&format!("{name} audio"), Sound::Sample(path, Edit::default()));
+                self.project.channels[c].turn(knob::ROOT, f32::from(key));
+                self.channel = c;
+                say(s, format!("{name} is audio now, on a channel of its own"));
+                self.audition();
+            }
+            Err(e) => say(s, e),
+        }
+    }
+
+    /// The buttons for these from `(x, y)` as far as `end`; where they stop.
+    pub(super) fn keep_chips(&mut self, p: &mut Painter, s: &mut State, (mut x, y): (f32, f32), end: f32) -> f32 {
+        if let Some((_, now, _)) = self.drum_pitch()
+            && x + 118.0 <= end
+        {
+            let root = self.project.root % 12;
+            let on = (now - f32::from(root)).rem_euclid(12.0) == 0.0;
+            let name = look::name(root);
+            let label = format!("In key, {}", name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-'));
+            x = chip(p, s, Rect::new(x, y, 112.0, 36.0), &label, on, Cr::Sound(Sp::InKey)) + 6.0;
+        }
+        if self.makes_its_sound() && x + 104.0 <= end {
+            let on = self.panel.keeping.is_some();
+            x = chip(p, s, Rect::new(x, y, 98.0, 36.0), "To audio", on, Cr::Sound(Sp::Keep)) + 6.0;
+        }
+        x
+    }
+}
+
+/// `sample` in a new file in `dir`.
+fn written(dir: &Path, sample: &Sample) -> Result<PathBuf, String> {
+    let file = (0..).map(|n| dir.join(format!("sound-{}-{n}.opus", stamp()))).find(|f| !f.exists());
+    let file = file.ok_or("No room to keep it")?;
+    write_audio(&file, sample)?;
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::paint_at;
+    use super::*;
+    use crate::state::{Target, View};
+    use djsugar_studio::instrument::presets::PRESETS;
+
+    fn open(name: &str) -> State {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.section = super::super::SOUND;
+        let c = s.create.channel;
+        s.create.project.set_sound(c, Sound::Preset(PRESETS.iter().position(|p| p.name == name).unwrap() as u16));
+        s
+    }
+
+    #[test]
+    fn a_kick_goes_to_the_songs_root_the_short_way_and_back() {
+        assert_eq!(nearest(31.0, 5, (12.0, 84.0)), 29.0);
+        assert_eq!(nearest(31.0, 0, (12.0, 84.0)), 36.0);
+        assert_eq!(nearest(36.4, 0, (12.0, 84.0)), 36.0);
+        assert_eq!(nearest(12.0, 11, (12.0, 84.0)), 23.0, "not under the knob's least");
+        for (name, k) in [("Boom kick", boom::PITCH), ("Kick 909", drum::PITCH)] {
+            let mut s = open(name);
+            s.create.project.root = 9;
+            for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {
+                paint_at(&mut s, w, h);
+                assert!(s.rect_of(Target::Create(Cr::Sound(Sp::InKey))).is_some(), "{name} at {w}");
+            }
+            let pitch = |s: &State| s.create.project.channels[s.create.channel].spec().unwrap().value(k);
+            let was = pitch(&s);
+            s.with_create(|c, s| c.press(s, Cr::Sound(Sp::InKey)));
+            assert_eq!(pitch(&s), 33.0);
+            s.with_create(|c, s| c.press(s, Cr::Sound(Sp::InKey)));
+            assert_eq!(pitch(&s), was);
+        }
+        let mut s = open("808 classic");
+        paint_at(&mut s, 1920.0, 1080.0);
+        assert!(s.rect_of(Target::Create(Cr::Sound(Sp::InKey))).is_none(), "a bass line is in key by its notes");
+    }
+
+    #[test]
+    fn a_designed_note_becomes_a_sample_on_a_channel_of_its_own_in_tune() {
+        let mut s = open("808 sub");
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.rect_of(Target::Create(Cr::Sound(Sp::Keep))).is_some());
+        let was = s.create.project.channels.len();
+        let dir = std::env::temp_dir().join(format!("create-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        s.create.keep_note_in(dir.clone());
+        for _ in 0..2000 {
+            s.with_create(|c, s| c.keep_tick(s));
+            if s.create.panel.keeping.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let c = s.create.channel;
+        assert_eq!((c, s.create.project.channels.len()), (was, was + 1));
+        let ch = &s.create.project.channels[c];
+        let Sound::Sample(path, _) = &ch.sound else { panic!("a sample") };
+        assert_eq!(ch.step_key(), 36, "its own key");
+        let back = sugar_decode::file(path).unwrap();
+        let mono: Vec<f32> = back.frames.iter().map(|f| f[0]).collect();
+        let heard = Sample::mono(back.rate as f32, mono);
+        let key = djsugar_studio::pitch::note(&heard, heard.len() / 6, heard.len() / 2).expect("a note");
+        assert!((key - 36.0).abs() < 0.3, "{key}");
+        let _ = std::fs::remove_dir_all(dir);
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.rect_of(Target::Create(Cr::Sound(Sp::Keep))).is_none(), "a sample is audio already");
+    }
+}

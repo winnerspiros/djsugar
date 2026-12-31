@@ -56,6 +56,7 @@ mod rack_tracker;
 mod record;
 mod shell;
 mod sound;
+mod sound_keep;
 mod style;
 pub(crate) mod style_canvas;
 mod style_controls;
@@ -1496,7 +1497,15 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
             }
         }
         Sound::Sample(..) => (Icon::Sound, kit::AUDIO, "Sample"),
-        Sound::Studio(_) => (Icon::Sound, kit::NOTE, "Synth"),
+        Sound::Studio(spec) => match spec.kind {
+            Inst::Boom => (Icon::Bass, kit::LOWS, "Boom"),
+            Inst::Bass808 => (Icon::Bass, kit::LOWS, "808"),
+            Inst::Bass => (Icon::Bass, kit::LOWS, "Bass"),
+            Inst::Drum | Inst::Drums => (Icon::Drum, kit::DRUMS, "Drum"),
+            Inst::Organ | Inst::Piano | Inst::Epiano => (Icon::Keys, kit::AUDIO, "Keys"),
+            Inst::Struck => (Icon::Pluck, kit::AUTO, "Pluck"),
+            _ => (Icon::Sound, kit::NOTE, "Synth"),
+        },
         Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
         Sound::Table(_) => (Icon::Bass, kit::NOTE, "Table"),
