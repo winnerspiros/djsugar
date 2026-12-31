@@ -12,7 +12,7 @@ use djsugar_studio::param::Slot;
 use djsugar_studio::{Telemetry, TempoMap, automation, sequence};
 
 use super::render::Built;
-use super::{MidiOut, Project, Sound};
+use super::{MidiOut, Project, Sound, ride};
 
 /// Ticks between two looks at a knob the song turns: 48 to the beat.
 const MOVES: usize = djsugar_studio::PPQ as usize / 48;
@@ -105,16 +105,23 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
         let events = sequence::events(t, &b.project.patterns, &tempo);
         // A note's colour names its channel; the others are on the synth's own.
         let on = |e: &sequence::Event| e.channel.checked_sub(1).unwrap_or(m.channel) & 0xf;
-        let mut given = [[false; 4]; 16];
+        let (mut given, mut slides) = ([[false; 4]; 16], [false; 16]);
         for e in &events {
             let own = [e.pan, e.bend, e.modulation, e.mod_y];
             given[usize::from(on(e))].iter_mut().zip(own).for_each(|(g, v)| *g |= v != 0.0);
+            slides[usize::from(on(e))] |= e.moves;
         }
+        // Slides turn the synth's wheel, set to reach far enough for them.
+        s.set.extend((0u8..16).zip(slides).filter(|c| c.1).flat_map(|(c, _)| reach(c)).map(|m| (port, m)));
         for e in events {
             let c = on(&e);
-            if e.velocity > 0.0 {
-                let sent = own(&e, c).into_iter().zip(given[usize::from(c)]).filter(|(_, given)| *given);
+            if e.velocity > 0.0 || e.moves {
+                let far = if slides[usize::from(c)] { REACH } else { WHEEL };
+                let sent = own(&e, c, far).into_iter().zip(given[usize::from(c)]).filter(|(_, given)| *given);
                 s.lines.extend(sent.map(|(bytes, _)| Line { at: e.at, port, bytes }));
+            }
+            if e.moves {
+                continue;
             }
             let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
             let bytes = match e.velocity > 0.0 {
@@ -176,18 +183,24 @@ fn news<'a>(old: &'a Score, new: &'a Score) -> impl Iterator<Item = (&'a str, [u
     })
 }
 
-/// The semitones a synth's wheel bends by unless it is set otherwise.
-const WHEEL: f32 = 2.0;
+/// The semitones a synth's wheel bends by unless it is set otherwise, and those it is set to where notes slide.
+const WHEEL: u8 = 2;
+const REACH: u8 = 24;
+
+/// The messages that set MIDI channel `c`'s wheel to reach [`REACH`].
+fn reach(c: u8) -> [[u8; 3]; 3] {
+    [[0xb0 | c, 101, 0], [0xb0 | c, 100, 0], [0xb0 | c, 6, REACH]]
+}
 
 /// A note's own pan, fine pitch and two modulations as a synth on channel `c` is told them ahead of it: controller
 /// 10, the wheel, and the controllers for brightness and resonance. Where any note of a channel has one, every note
 /// there sends it, so none keeps the last one's.
-fn own(e: &sequence::Event, c: u8) -> [[u8; 3]; 4] {
+fn own(e: &sequence::Event, c: u8, far: u8) -> [[u8; 3]; 4] {
     let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
-    let wheel = (8192.0 + e.bend / WHEEL * 8191.0).round().clamp(0.0, 16_383.0) as u16;
+    let [low, high] = ride::wheel(e.bend, far);
     [
         [0xb0 | c, 10, (64.0 + e.pan * 64.0).round().clamp(0.0, 127.0) as u8],
-        [0xe0 | c, (wheel & 0x7f) as u8, (wheel >> 7) as u8],
+        [0xe0 | c, low, high],
         [0xb0 | c, 74, seven(e.modulation)],
         [0xb0 | c, 71, seven(e.mod_y)],
     ]
@@ -672,6 +685,15 @@ mod tests {
         assert_eq!(s.lines[0], Line { at: 24_000, port: 0, bytes: [0x92, 40, 111] });
         assert_eq!((s.lines[1].at, s.lines[1].bytes[0], s.lines.len()), (36_000, 0x82, 2));
         assert_eq!((s.live.len(), s.live[0].channel, s.live[0].on), (1, 4, 2));
+        // A slide turns the wheel up to its key, and the next note starts with it back.
+        let slide = super::super::Note { carry: true, ..super::super::Note::new(108, 12, 52, 100) };
+        p.patterns[0].notes[4].extend([slide, super::super::Note::new(192, 24, 40, 127)]);
+        let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
+        let s = score(&p, &b, 0, 48_000.0);
+        assert_eq!(s.set[4..], [(0, [0xb2, 101, 0]), (0, [0xb2, 100, 0]), (0, [0xb2, 6, 24])]);
+        let wheel: Vec<_> = s.lines.iter().filter(|l| l.bytes[0] == 0xe2).map(|l| (l.at, l.bytes[2])).collect();
+        assert_eq!((wheel[wheel.len() - 2], wheel[wheel.len() - 1]), ((30_000, 96), (48_000, 64)));
+        assert_eq!(s.lines.iter().filter(|l| l.bytes[0] == 0x92).count(), 2, "the slide strikes no key");
         p.channels[4].mute = true;
         let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
         assert!(score(&p, &b, 0, 48_000.0).lines.is_empty());

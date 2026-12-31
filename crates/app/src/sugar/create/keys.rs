@@ -187,6 +187,8 @@ static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
         key(Piano, "Zoom back", "shift+z"),
         key(Piano, "Zoom to the chosen notes", "shift+f"),
         key(Piano, "Slide notes", "s"),
+        key(Piano, "Glide notes", "shift+s"),
+        key(Piano, "Step input", "shift+t"),
         key(Piano, "Lock", "k"),
         key(Piano, "Other channels' notes", "g"),
         key(Piano, "Up a semitone", "shift+up"),

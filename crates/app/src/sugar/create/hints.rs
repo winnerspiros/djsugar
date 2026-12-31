@@ -288,6 +288,7 @@ fn browse(t: Br) -> Hint {
 }
 
 fn roll(t: Pr) -> Hint {
+    use super::pianoroll_step::St;
     use pianoroll::Menu;
     match t {
         Pr::Grid => (
@@ -339,6 +340,15 @@ fn roll(t: Pr) -> Hint {
         Pr::Second => ("Two lanes under the notes, one over the other", ""),
         Pr::Other => ("What the other lane shows", ""),
         Pr::Stretch => ("An end pulled stretches all the chosen notes, their starts too", ""),
+        Pr::Step(t) => match t {
+            St::On => ("Notes put in a step at a time, from any keyboard", "Shift T"),
+            St::Len(_) => ("How long a step is", ", and ."),
+            St::Dot => ("The step half as long again", ""),
+            St::Triplet => ("Three steps in the time of two", ""),
+            St::Rest => ("A step with nothing in it", "Right"),
+            St::Tie => ("The last step lasts one longer", "="),
+            St::Back => ("Takes the last step back", "Backspace"),
+        },
         Pr::Zoom(_) => ("That much of the pattern across the view", ""),
         Pr::FromMarker => ("Plays the pattern from the marker", "Shift Space"),
         Pr::Modes(_) => ("What a touch on the notes does", ""),
@@ -384,7 +394,8 @@ fn quick(q: Quick) -> Hint {
         Quick::Up(_) => ("Moves the notes up or down", "Shift Up, Down"),
         Quick::ToScale => ("Moves each note to the nearest in the scale", ""),
         Quick::Mute => ("Silences the chosen notes, or lets them sound", ""),
-        Quick::Slide => ("The chosen notes bend those that sound to their pitch", ""),
+        Quick::Carry => ("Notes that slide the ones they are over to their key", "S"),
+        Quick::Slide => ("Notes that glide in from the one before", "Shift S"),
         _ => ("Works on the chosen notes, or all of them", ""),
     }
 }

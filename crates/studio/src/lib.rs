@@ -24,6 +24,7 @@ pub mod render;
 pub mod sample;
 pub mod sequence;
 mod sinc;
+pub mod slides;
 pub mod tempo;
 pub mod warp;
 

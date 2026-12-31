@@ -11,6 +11,7 @@ use sugar_layout::Rect;
 
 use super::pianoroll_chords::{self as chords, CHORDS};
 use super::pianoroll_phrases as phrases;
+use super::pianoroll_step::{Hand, St, Steps};
 use super::pianoroll_tools::{self as tools, Ctx, KNOBS, More, Quick, Say, Tool};
 use super::pianoroll_touch::{ZOOM_BACK, ZOOM_CHOSEN};
 use super::{Cr, Create, LONG_PRESS, PIANO};
@@ -180,6 +181,8 @@ pub enum Pr {
     Replace,
     /// The beats the chosen notes take go round while the pattern plays.
     LoopSpan,
+    /// Notes put in a step at a time.
+    Step(St),
     Fit,
     /// The view zoomed, by place in [`super::pianoroll_touch::ZOOMS`].
     Zoom(u8),
@@ -412,6 +415,8 @@ pub struct Roll {
     /// What a new note is like: the last one touched. No length is the snap's.
     pub last: Note,
     pub slide: bool,
+    /// New notes are slides that carry those they are over.
+    pub carry: bool,
     /// Where typed notes, pasted ones and offered chords go, and where the pattern is played from, in ticks.
     pub marker: u32,
     /// The ticks of the pattern played round, when that is not all of it.
@@ -439,6 +444,7 @@ pub struct Roll {
     pub aloud: bool,
     /// The computer's keys play notes in, rather than pick tools.
     pub typing: bool,
+    pub steps: Steps,
     pub lane: usize,
     pub line: bool,
     pub together: bool,
@@ -531,6 +537,7 @@ impl Default for Roll {
             mods: Mods::default(),
             last: Note::new(0, 0, 60, 100),
             slide: false,
+            carry: false,
             marker: 0,
             part: None,
             ruled: None,
@@ -548,6 +555,7 @@ impl Default for Roll {
             follow: true,
             aloud: true,
             typing: false,
+            steps: Steps::default(),
             lane: 0,
             line: false,
             together: false,
@@ -677,7 +685,7 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 55] = [
+const TYPED: [(With, char, Pr); 57] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
     (With::None, 'n', Pr::Mode(Mode::Hits)),
@@ -688,7 +696,8 @@ const TYPED: [(With, char, Pr); 55] = [
     (With::None, 'z', Pr::Mode(Mode::Zoom)),
     (With::None, 'y', Pr::Mode(Mode::Hear)),
     (With::None, 'f', Pr::Fit),
-    (With::None, 's', Pr::Quick(Quick::Slide)),
+    (With::None, 's', Pr::Quick(Quick::Carry)),
+    (With::Shift, 's', Pr::Quick(Quick::Slide)),
     (With::None, 'k', Pr::Lock),
     (With::None, 'g', Pr::Ghosts),
     (With::None, 'l', Pr::LoopSpan),
@@ -709,6 +718,7 @@ const TYPED: [(With, char, Pr); 55] = [
     (With::Ctrl, 'u', Pr::Quick(Quick::Chop)),
     (With::Ctrl, 'g', Pr::Quick(Quick::Glue)),
     (With::Ctrl, 't', Pr::Typing),
+    (With::Shift, 't', Pr::Step(St::On)),
     (With::Alt, 'q', Pr::Tool(Tool::Quantize)),
     (With::Alt, 'u', Pr::Tool(Tool::Chop)),
     (With::Alt, 's', Pr::Tool(Tool::Strum)),
@@ -1035,13 +1045,20 @@ impl Create {
     /// Puts the chord of `keys` down at `at` and rings it; the places of the notes made. One already just there is
     /// left as it is.
     pub(super) fn put_chord(&mut self, at: u32, keys: &[u8]) -> Vec<usize> {
-        let new = Note { at, len: self.new_len(), slide: self.roll.slide, mute: false, ..self.roll.last };
+        let new = Note {
+            at,
+            len: self.new_len(),
+            slide: self.roll.slide,
+            carry: self.roll.carry,
+            mute: false,
+            ..self.roll.last
+        };
         self.roll_edit();
         self.ring(keys.to_vec());
         let Some(notes) = self.notes() else { return Vec::new() };
         let from = notes.len();
         for &pitch in keys {
-            if !notes.iter().any(|n| n.at == at && n.pitch == pitch) {
+            if !notes.iter().any(|n| (n.at, n.pitch, n.carry) == (at, pitch, new.carry)) {
                 notes.push(Note { pitch, ..new });
             }
         }
@@ -1232,6 +1249,7 @@ impl Create {
     /// The touch now down does no more: the notes are about to change under it.
     pub(super) fn drop_hold(&mut self) {
         self.roll.side = false;
+        self.key_up(Hand::Screen);
         if self.roll.hold.take().is_some() {
             (self.roll.kept, self.roll.free) = (false, false);
             self.hush();
@@ -1300,7 +1318,9 @@ impl Create {
                     self.roll.sel = (0..self.roll_notes().len()).filter(on).collect();
                 }
                 let keys = self.stamped(key);
-                self.ring(keys);
+                self.key_down(Hand::Screen, &keys);
+                // Its own keyboard is heard whether or not notes put down are.
+                (self.roll.want, self.roll.hush) = (keys, None);
                 self.roll.hold = Some(Hold::Keys);
             }
             Pr::Ruler => self.roll.hold = Some(Hold::Range { from: self.roll.grid.tick_at(at.0), moved: false }),
@@ -1383,6 +1403,7 @@ impl Create {
                 | Pr::KeepKnobs
                 | Pr::Aloud
                 | Pr::Typing
+                | Pr::Step(_)
                 | Pr::Fit
                 | Pr::Zoom(_)
                 | Pr::FromMarker
@@ -1516,9 +1537,11 @@ impl Create {
                 self.roll.sel = sel;
             }
             Pr::Quick(q) => {
-                // With nothing chosen, SLIDE sets how new notes are made.
-                if q == Quick::Slide && self.roll.sel.is_empty() {
-                    self.roll.slide ^= true;
+                // With nothing chosen, SLIDE and GLIDE set how new notes are made.
+                if matches!(q, Quick::Slide | Quick::Carry) && self.roll.sel.is_empty() {
+                    let r = &mut self.roll;
+                    let (slide, carry) = (q == Quick::Slide && !r.slide, q == Quick::Carry && !r.carry);
+                    (r.slide, r.carry) = (slide, carry);
                     return;
                 }
                 if self.roll_notes().is_empty() {
@@ -1571,6 +1594,7 @@ impl Create {
                 self.roll.want.clear();
             }
             Pr::Typing => self.roll.typing ^= true,
+            Pr::Step(t) => self.step_do(t),
             Pr::Replace => self.midi_ways(|m| m.recording.replace ^= true),
             Pr::LoopSpan => self.roll_loop(),
             Pr::Fit => {
@@ -1810,7 +1834,12 @@ impl Create {
             Some(Hold::Keys) => {
                 let keys = self.stamped(self.roll.rows.key(here.1));
                 if keys != self.roll.want {
-                    self.ring(keys);
+                    // Slid to another key, what is played in is that one now; a step put in stays what it was.
+                    if !self.roll.steps.on {
+                        self.key_up(Hand::Screen);
+                        self.key_down(Hand::Screen, &keys);
+                    }
+                    (self.roll.want, self.roll.hush) = (keys, None);
                 }
             }
             Some(Hold::Range { from, moved }) if moved || !still => {
@@ -2073,6 +2102,7 @@ impl Create {
         if t != self.roll.by {
             return true;
         }
+        self.key_up(Hand::Screen);
         self.hush();
         let still = (at.0 - self.roll.began.0).hypot(at.1 - self.roll.began.1) < 6.0;
         let g = self.roll.grid;
@@ -2445,7 +2475,7 @@ impl Create {
             return chords::named(self.roll.sel.iter().filter_map(|&i| notes.get(i)).map(|n| n.pitch));
         }
         let at = (self.roll_head()? * STEP as f32) as u32;
-        chords::named(notes.iter().filter(|n| !n.mute && n.at <= at && at < n.at + n.len).map(|n| n.pitch))
+        chords::named(notes.iter().filter(|n| !n.mute && !n.carry && n.at <= at && at < n.at + n.len).map(|n| n.pitch))
     }
 
     /// The song's key as written on its button.
@@ -2471,6 +2501,14 @@ impl Create {
             }
             Key::Enter if self.roll.open.is_some() => Pr::Done(true),
             Key::Delete if m.ctrl => Pr::Space(false),
+            // A step put in by hand: the arrows and Backspace go along the steps, and what plays in time does too.
+            Key::Right if self.roll.steps.on && m == Mods::default() => Pr::Step(St::Rest),
+            Key::Backspace if self.roll.steps.on && self.roll.sel.is_empty() => Pr::Step(St::Back),
+            Key::Char('=') if self.roll.steps.on && !m.ctrl && !m.alt => Pr::Step(St::Tie),
+            Key::Char(c @ (',' | '.')) if self.roll.steps.on && !m.ctrl && !m.alt => {
+                let len = self.roll.steps.len;
+                Pr::Step(St::Len(if c == ',' { len.saturating_add(1) } else { len.saturating_sub(1) } as u8))
+            }
             Key::Delete | Key::Backspace => Pr::Delete,
             Key::Up | Key::Down if m.alt && !m.ctrl => {
                 Pr::Quick(Quick::More(if key == Key::Up { More::KeyUp } else { More::KeyDown }))
@@ -2513,7 +2551,7 @@ impl Create {
                 self.roll.zoom((g.x + g.w * 0.5, g.y + g.h * 0.5), by, 1.0);
                 return true;
             }
-            Key::Char(c) if !m.ctrl && !m.alt && !m.meta && self.roll.typing => {
+            Key::Char(c) if !m.ctrl && !m.alt && !m.meta && (self.roll.typing || self.roll.steps.on) => {
                 let low = LOW_KEYS.find(c).map(|k| 60 + k as u8);
                 let Some(key) = low.or_else(|| HIGH_KEYS.find(c).map(|k| 72 + k as u8)) else { return false };
                 self.drop_hold();
@@ -2521,6 +2559,15 @@ impl Create {
                 self.roll.kept = false;
                 self.wake(s);
                 let keys = self.stamped(key);
+                if self.key_down(Hand::Typed(c), &keys) {
+                    keys.into_iter().for_each(|k| {
+                        if !self.roll.want.contains(&k) {
+                            self.roll.want.push(k);
+                        }
+                    });
+                    self.roll.hush = None;
+                    return true;
+                }
                 let at = self.roll.marker;
                 self.put_chord(at, &keys);
                 self.hush();
@@ -2540,6 +2587,15 @@ impl Create {
         };
         self.roll_do(act);
         true
+    }
+
+    /// A letter let go: the note it held ends.
+    pub(super) fn roll_key_up(&mut self, c: char) {
+        let low = LOW_KEYS.find(c).map(|k| 60 + k as u8);
+        let Some(key) = low.or_else(|| HIGH_KEYS.find(c).map(|k| 72 + k as u8)) else { return };
+        self.key_up(Hand::Typed(c));
+        let keys = self.stamped(key);
+        self.roll.want.retain(|k| !keys.contains(k));
     }
 
     /// Moves the chosen notes, or all, by `by` ticks, as far as the first can go.
@@ -3282,6 +3338,69 @@ pub(super) mod tests {
         s.create_key(Key::Char('t'), ctrl());
         s.create_key(Key::Char('3'), Mods::default());
         assert_eq!(s.create.section, SONG, "the other keys go on as they did");
+    }
+
+    #[test]
+    fn keys_held_together_are_one_step_and_the_marker_waits_for_the_last() {
+        use super::super::pianoroll_step::Hand::{Midi, Typed};
+        let mut s = open(DESK, &[]);
+        let plain = Mods::default();
+        assert!(s.create_key(Key::Char('t'), Mods { shift: true, ..plain }) && s.create.roll.steps.on);
+        let ch = s.create.channel;
+        for key in [60, 64, 67] {
+            s.create.step_down(Midi, ch, key, 90);
+        }
+        s.create.step_up(Midi, ch, 60);
+        s.create.step_up(Midi, ch, 64);
+        assert_eq!(s.create.roll.marker, 0, "a finger still holds the chord");
+        s.create.step_up(Midi, ch, 67);
+        assert_eq!((notes(&s), s.create.roll.marker), (vec![(0, 1, 60), (0, 1, 64), (0, 1, 67)], STEP));
+        // A rest, a letter an eighth long that repeats itself while held, and a tie.
+        s.create_key(Key::Right, plain);
+        s.create_key(Key::Char('.'), plain);
+        s.create_key(Key::Char('z'), plain);
+        s.create_key(Key::Char('z'), plain);
+        assert_eq!(s.create.roll.marker, 2 * STEP);
+        s.create_key_up(Key::Char('z'));
+        s.create_key(Key::Char('='), plain);
+        assert_eq!((notes(&s)[3..].to_vec(), s.create.roll.marker), (vec![(2, 4, 60)], 6 * STEP));
+        // Back takes the note, then the rest, then the whole chord.
+        s.create_key(Key::Backspace, plain);
+        assert_eq!((notes(&s).len(), s.create.roll.marker), (3, 2 * STEP));
+        s.create_key(Key::Char(','), plain);
+        s.create_key(Key::Backspace, plain);
+        assert_eq!((notes(&s).len(), s.create.roll.marker), (3, STEP));
+        s.create_key(Key::Backspace, plain);
+        assert_eq!((notes(&s).len(), s.create.roll.marker), (0, 0));
+        // A chord is one step to undo.
+        s.create.step_down(Typed('a'), ch, 60, 90);
+        s.create.step_down(Typed('b'), ch, 64, 90);
+        s.create.key_up(Typed('a'));
+        s.create.key_up(Typed('b'));
+        s.create_key(Key::Char('z'), ctrl());
+        assert!(notes(&s).is_empty());
+    }
+
+    #[test]
+    fn a_step_takes_dots_and_triplets_and_goes_back_only_over_its_own_pattern() {
+        use super::super::pianoroll_step::{Hand, St};
+        let mut s = open(DESK, &[]);
+        let ch = s.create.channel;
+        let step = |s: &mut State, t| swipe(s, Pr::Step(t), &[(0.0, 0.0)]);
+        step(&mut s, St::On);
+        step(&mut s, St::Dot);
+        assert_eq!(s.create.roll.steps.ticks(), STEP * 3 / 2);
+        step(&mut s, St::Triplet);
+        assert_eq!(s.create.roll.steps.ticks(), STEP * 2 / 3, "one or the other");
+        s.create.step_down(Hand::Midi, ch, 60, 90);
+        s.create.step_up(Hand::Midi, ch, 60);
+        let was = s.create.pattern;
+        s.create.project.patterns.push(s.create.project.patterns[was].clone());
+        s.create.pattern = s.create.project.patterns.len() - 1;
+        step(&mut s, St::Back);
+        assert_eq!((notes(&s).len(), s.create.roll.marker), (1, 0), "what is in another pattern stays");
+        step(&mut s, St::On);
+        assert!(!s.create.roll.steps.on);
     }
 
     #[test]

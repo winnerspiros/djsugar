@@ -472,6 +472,8 @@ pub struct Note {
     pub vel: u8,
     /// Glides from the note before instead of starting anew.
     pub slide: bool,
+    /// Not heard itself: the notes of its colour that sound as it starts slide to its key over its length.
+    pub carry: bool,
     /// Kept but not played.
     pub mute: bool,
     /// How likely each pass plays it, in percent.
@@ -498,8 +500,10 @@ impl PartialEq for Note {
 impl Note {
     /// All it holds, packed.
     fn words(&self) -> (u64, u128) {
-        let Note { at, len, pitch, vel, slide, mute, chance, pan, fine, modulation, mod_y, release, colour } = *self;
-        let small = [pitch, vel, u8::from(slide), u8::from(mute), chance, pan as u8, fine as u8, modulation, release];
+        let Note { at, len, pitch, vel, slide, carry, mute, chance, pan, fine, modulation, mod_y, release, colour } =
+            *self;
+        let ways = u8::from(slide) | u8::from(carry) << 1 | u8::from(mute) << 2;
+        let small = [pitch, vel, ways, chance, pan as u8, fine as u8, modulation, release];
         let small = small.into_iter().chain([colour, mod_y]).fold(0, |w, b| w << 8 | u128::from(b));
         (u64::from(at) << 32 | u64::from(len), small)
     }
@@ -512,6 +516,7 @@ impl Note {
             pitch,
             vel,
             slide: false,
+            carry: false,
             mute: false,
             chance: 100,
             pan: 0,

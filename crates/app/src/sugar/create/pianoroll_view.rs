@@ -13,6 +13,8 @@ use super::pianoroll::{
 };
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
 use super::pianoroll_lanes as lanes;
+use super::pianoroll_slides as slides;
+use super::pianoroll_step::{self as steps, St};
 use super::pianoroll_tools::{self as tools, CHOOSE, HUES, MORE, QUICK, Quick, Tool};
 use super::pianoroll_touch::ZOOMS;
 use super::{Cr, Create, Named, WIDE};
@@ -76,6 +78,11 @@ impl Create {
     pub(super) fn piano_roll(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let top = self.roll_bar(p, s, r);
         let mut body = Rect::new(r.x, r.y + top, r.w, r.h - top);
+        if self.roll.steps.on {
+            let h = steps::height(body.w);
+            steps::bar(p, s, &self.roll.steps, Rect::new(body.x, body.y, body.w, h));
+            (body.y, body.h) = (body.y + h, body.h - h);
+        }
         // An open tool stands beside the notes, or under them on an upright phone, so they are seen to change.
         // A tool whose settings can be kept has a button for them where its first knob would be.
         let cells = |tool: Tool| tool.knobs().len() + usize::from(tool.keeps());
@@ -123,7 +130,9 @@ impl Create {
             (key.as_str(), roll.lock, c(Pr::Menu(Menu::Key))),
             ("Phrases", false, c(Pr::Menu(Menu::Phrases))),
             ("View", false, c(Pr::Menu(Menu::View))),
-            ("Slide", roll.slide, c(Pr::Quick(Quick::Slide))),
+            ("Slide", roll.carry, c(Pr::Quick(Quick::Carry))),
+            ("Glide", roll.slide, c(Pr::Quick(Quick::Slide))),
+            ("Step", roll.steps.on, c(Pr::Step(St::On))),
         ]);
         if wide {
             // Its MUTE stands among the modes.
@@ -172,6 +181,7 @@ impl Create {
         }
         ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
         notes(p, roll, open, look::hue(ch));
+        steps::draw(p, roll);
         held(p, roll);
         self.cuts(p);
         let roll = &mut self.roll;
@@ -583,6 +593,7 @@ impl Create {
                         one("Loop the chosen", roll.part.is_some(), Pr::LoopSpan),
                         one("Hear notes", roll.aloud, Pr::Aloud),
                         one("Type notes", roll.typing, Pr::Typing),
+                        one("Step input", roll.steps.on, Pr::Step(St::On)),
                         one("Record replaces", self.midi.recording.replace, Pr::Replace),
                     ],
                 ),
@@ -758,13 +769,17 @@ fn notes(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32) {
     let mut starts = std::mem::take(&mut roll.starts);
     starts.clear();
     if open.iter().any(|n| n.slide) {
-        starts.extend(open.iter().filter(|n| !n.mute).map(|n| (n.at, n.len, n.pitch)));
+        starts.extend(open.iter().filter(|n| !n.mute && !n.carry).map(|n| (n.at, n.len, n.pitch)));
         starts.sort_unstable();
     }
     for over in [false, true] {
         for (_, n) in open.iter().enumerate().filter(|(i, _)| roll.chosen[*i] == over) {
             let Some(b) = place(roll, n) else { continue };
             shown += 1;
+            if n.carry {
+                slides::block(p, b, n, hue(n, tint), over);
+                continue;
+            }
             block(p, b, n, hue(n, tint), over, plain, &mut roll.text);
             if n.slide {
                 let k = starts.partition_point(|s| s.0 < n.at);
@@ -773,6 +788,7 @@ fn notes(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32) {
         }
     }
     (roll.shown, roll.starts) = (shown, starts);
+    slides::draw(p, roll, open, |n| hue(n, tint));
     // A chosen note's end has a grip to pull, where it is wide enough to have one.
     for n in open.iter().zip(&roll.chosen).filter(|(_, c)| **c).map(|(n, _)| n) {
         let whole = g.x_of((n.at + n.len) as f32) <= g.r.x + g.r.w;

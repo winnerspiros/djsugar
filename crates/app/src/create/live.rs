@@ -201,6 +201,8 @@ pub type Sent = (Box<str>, [u8; 3]);
 pub enum Heard {
     /// A key going down on a channel, whether the music plays, and whether the same key sounded one before it too.
     Down { channel: usize, key: u8, vel: u8, playing: bool, along: bool },
+    /// A key let go.
+    Up { channel: usize, key: u8 },
     /// A note let go of, placed in the music as it plays.
     Note(usize, Note),
     /// A strike of a roll as it fell, and the tick of the line it stands for.
@@ -651,6 +653,13 @@ impl Live {
         self.rings.get(channel).copied().flatten()
     }
 
+    /// A key of `channel` struck now, or let go at 0, told as a keyboard's is; it is heard by [`Live::audition`].
+    pub fn stroke(&self, channel: usize, key: u8, vel: u8) {
+        let Ok(channel) = u16::try_from(channel) else { return };
+        let _ = self.hear.try_send(Stroke { channel, key, vel, tick: self.studio.telemetry().tick(), along: false });
+        self.waiting.store(true, Ordering::Relaxed);
+    }
+
     /// The sounds decoded so far, to add to.
     pub fn decoded(&mut self) -> &mut Decoded {
         &mut self.decoded
@@ -866,6 +875,8 @@ impl Live {
             if s.vel > 0 {
                 let channel = usize::from(s.channel);
                 out.push(Heard::Down { channel, key: s.key, vel: s.vel, playing, along: s.along });
+            } else {
+                out.push(Heard::Up { channel: usize::from(s.channel), key: s.key });
             }
             if playing && let Some((c, n)) = self.take.stroke(s, here) {
                 out.push(Heard::Note(c, n));
@@ -1423,8 +1434,9 @@ mod tests {
         assert!(live.waiting());
         let heard = live.heard();
         assert_eq!(heard[0], Heard::Down { channel: c, key: 64, vel: 127, playing: true, along: false });
-        let Heard::Note(to, n) = heard[1] else { panic!("{heard:?}") };
-        assert_eq!((to, n.pitch, n.vel, heard.len()), (c, 64, 127, 2));
+        assert_eq!(heard[1], Heard::Up { channel: c, key: 64 });
+        let Heard::Note(to, n) = heard[2] else { panic!("{heard:?}") };
+        assert_eq!((to, n.pitch, n.vel, heard.len()), (c, 64, 127, 3));
         assert!(!live.waiting());
         assert_eq!(live.moved().last(), Some(&("Keys".into(), [0xB0, 1, 9])), "a knob turned reaches MIDI learn");
         // A key learned as it is pressed plays no more, but is let go of.
@@ -1433,7 +1445,7 @@ mod tests {
         sink("Keys", [0x80, 50, 0]);
         sink("Keys", [0x90, 50, 90]);
         let heard = live.heard();
-        assert_eq!(heard.len(), 2, "down and its note, not down again: {heard:?}");
+        assert_eq!(heard.len(), 3, "down, up and its note, not down again: {heard:?}");
         // A pad plays its channel of the rack, on the key its steps play.
         sink("Pads", [0x99, 38, 90]);
         assert_eq!(live.heard()[0], Heard::Down { channel: 2, key: 42, vel: 90, playing: true, along: false });
@@ -1464,7 +1476,7 @@ mod tests {
             .iter()
             .map(|h| match h {
                 Heard::Down { channel, key, vel, along, .. } => (*channel, *key, *vel, *along),
-                Heard::Note(..) | Heard::Rolled(..) => panic!("{h:?}"),
+                Heard::Up { .. } | Heard::Note(..) | Heard::Rolled(..) => panic!("{h:?}"),
             })
             .collect();
         let want = [(3, 60, 100, false), (4, 60, 90, false), (0, 72, 90, true)];

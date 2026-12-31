@@ -47,9 +47,11 @@ pub const PROPS: &[Knob] = &[
     pc("Chance", 1, 100, 100),
     int("Release", 0, 127, 64),
     list("Colour", HUES, 0),
-    list("Slide", OFF_ON, 0),
+    list("Joins", JOINED, 0),
     int("Mod Y", 0, 127, 0),
 ];
+/// How a note joins the others: alone, sliding those that sound to its key, or gliding in from the one before.
+const JOINED: &[&str] = &["Alone", "Slide", "Glide"];
 
 pub const ECHO: &[Knob] = &[
     int("Times", 1, 8, 3),
@@ -142,7 +144,7 @@ pub fn props_of(n: &Note, c: &Ctx) -> [i32; KNOBS] {
         n.chance.into(),
         n.release.into(),
         n.colour.into(),
-        n.slide.into(),
+        if n.carry { 1 } else { i32::from(n.slide) * 2 },
         n.mod_y.into(),
     ];
     let mut k = [0; KNOBS];
@@ -200,7 +202,7 @@ pub fn props(part: &mut [Note], k: &[i32; KNOBS], c: &Ctx) {
             n.colour = k[12].clamp(0, NOTE_COLOURS.len() as i32 - 1) as u8;
         }
         if turned(13) {
-            n.slide = k[13] > 0;
+            (n.carry, n.slide) = (k[13] == 1, k[13] == 2);
         }
         if turned(14) {
             n.mod_y = k[14].clamp(0, 127) as u8;
@@ -443,6 +445,8 @@ fn invert(chord: &mut [Note], up: bool) {
 /// Of notes that start together on a key the longest stays, and a note that runs into the next on its key ends
 /// where that one starts.
 fn tidy(part: &mut Vec<Note>) {
+    // A slide on a key is no second note on it.
+    let slides: Vec<Note> = part.extract_if(.., |n| n.carry).collect();
     part.sort_by_key(|n| (n.pitch, n.at, std::cmp::Reverse(n.len)));
     part.dedup_by_key(|n| (n.pitch, n.at));
     for i in 1..part.len() {
@@ -451,6 +455,7 @@ fn tidy(part: &mut Vec<Note>) {
             part[i - 1].len = b.at - a.at;
         }
     }
+    part.extend(slides);
     part.sort_by_key(|n| (n.at, n.pitch));
 }
 
@@ -514,7 +519,7 @@ mod tests {
         let b = Note { modulation: 9, chance: 50, ..n(PPQ * 5, STEP, 67) };
         let notes = [b, a];
         let own = props_start(&notes, &[], &C).expect("there are notes");
-        assert_eq!(own, [2, 4, 5, 2, 7, 64, 90, -20, 0, 15, 100, 30, 4, 1, 0], "the earlier note's");
+        assert_eq!(own, [2, 4, 5, 2, 7, 64, 90, -20, 0, 15, 100, 30, 4, 2, 0], "the earlier note's");
         let run = |set: &[(&str, i32)]| Tool::Props.run(&notes, &[], &knobs(Tool::Props, set, own), &C).0;
         assert_eq!(run(&[]), [a, b], "nothing turned, nothing changed");
         let moved = run(&[("Bar", 1), ("Tick", 0), ("Key", 60)]);
@@ -523,8 +528,10 @@ mod tests {
             run(&[("Steps long", 4), ("And longer", 0), ("Velocity", 127), ("Pan", 63), ("Mod X", 127), ("Mod Y", 90)]);
         assert!(set.iter().all(|n| (n.len, n.vel, n.pan, n.modulation, n.mod_y) == (STEP * 4, 127, 63, 127, 90)));
         assert_eq!((set[1].chance, set[1].colour, set[0].fine), (50, 0, 15), "the rest are their own");
-        let set = run(&[("Fine pitch", -100), ("Chance", 1), ("Release", 127), ("Colour", 16), ("Slide", 0)]);
+        let set = run(&[("Fine pitch", -100), ("Chance", 1), ("Release", 127), ("Colour", 16), ("Joins", 0)]);
         assert!(set.iter().all(|n| (n.fine, n.chance, n.release, n.colour, n.slide) == (-100, 1, 127, 16, false)));
+        let set = run(&[("Joins", 1)]);
+        assert!(set.iter().all(|n| n.carry && !n.slide), "slides now, and glide no more");
         let one = Tool::Props.run(&notes, &[0], &knobs(Tool::Props, &[("Key", 127)], props_of(&b, &C)), &C);
         assert_eq!((one.0[0], one.0[1].pitch, one.1), (a, 127, vec![1]), "only the chosen note");
         assert!(props_start(&[], &[], &C).is_none());

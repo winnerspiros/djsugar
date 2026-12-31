@@ -163,6 +163,13 @@ impl Wheels {
         }
     }
 
+    /// The sounding note of `e`'s key, moved to where a slide has it.
+    fn slide(&mut self, i: &mut dyn Instrument, e: &Event) {
+        self.moves[usize::from(e.key & 127)] = [e.bend, e.mod_y, e.modulation];
+        self.tell(i, e.key);
+        i.pan(e.key, e.pan);
+    }
+
     fn turn(&mut self, i: &mut dyn Instrument, wheel: usize, v: f32) {
         if self.by[wheel] == v {
             return;
@@ -1144,7 +1151,9 @@ impl Source {
                 continue;
             }
             let Some(e) = e else { break };
-            if e.velocity > 0.0 {
+            if e.moves {
+                self.wheels.slide(src.as_mut(), e);
+            } else if e.velocity > 0.0 {
                 start(src.as_mut(), &mut self.wheels, e);
                 self.held |= 1 << (e.key & 127);
             } else {
@@ -1173,10 +1182,19 @@ impl Source {
     fn chase(&mut self, pos: u64) {
         let Some((src, _)) = &mut self.play else { return };
         let mut seen = 0u128;
+        // Where a slide has a key by then.
+        let mut slid: [Option<&Event>; 128] = [None; 128];
         for e in self.events[..self.cursor].iter().rev().take(CHASED) {
-            let bit = 1 << (e.key & 127);
+            let (bit, slid) = (1 << (e.key & 127), &mut slid[usize::from(e.key & 127)]);
+            if e.moves {
+                *slid = slid.or(Some(e));
+                continue;
+            }
             if seen & bit == 0 && e.velocity > 0.0 && e.at < pos {
                 start(src.as_mut(), &mut self.wheels, e);
+                if let Some(e) = slid {
+                    self.wheels.slide(src.as_mut(), e);
+                }
                 self.held |= bit;
             }
             seen |= bit;
