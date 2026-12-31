@@ -10,7 +10,7 @@ use djsugar_studio::fx::{EffectKind, EffectSpec, Group};
 use djsugar_studio::param::{Desc, INSERT_MIX, ParamId, STRIP_GAIN, Slot};
 use serde_json::{Value, json};
 use sugar_layout::Rect;
-use sugar_ui::{Painter, Style, Weight, rgb};
+use sugar_ui::{Painter, Style, rgb};
 
 use super::fxui_pics::drawn;
 use super::kit::{self, S1, S2, S3, S4};
@@ -748,7 +748,7 @@ impl Create {
         let mut x = chip(p, s, Rect::new(r.x + S2, y, 84.0, TOUCH), "Mixer", false, Cr::Fx(Fx::Close)) + S3;
         p.rect(x, y + S3, 4.0, TOUCH - S3 * 2.0, 2.0, tint);
         let room = (r.w - 420.0).clamp(60.0, 150.0);
-        x += S2 + p.text_in(x + S2, y + 30.0, room, Style::new(14.0, Weight::Bold, TEXT), &st.name) + S3;
+        x += S2 + p.text_in(x + S2, y + 30.0, room, kit::TITLE, &st.name) + S3;
         let kw = 132.0;
         let filled: Vec<(usize, Cow<'static, str>, bool)> = (st.inserts.iter().enumerate())
             .filter(|x| !x.1.is_empty())
