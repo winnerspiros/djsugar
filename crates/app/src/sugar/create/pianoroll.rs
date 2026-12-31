@@ -122,6 +122,8 @@ pub enum Pr {
     SameColour,
     /// The chosen notes, or all, kept as a phrase; one put in at the marker, or taken away while FORGET is on.
     Keep,
+    /// The same kept as a MIDI file, for other programs too.
+    KeepMidi,
     Phrase(u16),
     Forget,
     /// Notes written down from a sound: the open channel's, or the one picked in the browser.
@@ -1261,11 +1263,16 @@ impl Create {
                 let on = self.roll_notes().iter().enumerate().filter(|(_, n)| n.colour == of);
                 self.roll.sel = on.map(|(i, _)| i).collect();
             }
-            Pr::Keep => {
+            Pr::Keep | Pr::KeepMidi => {
                 let name = self.project.channels[self.channel].name.clone();
                 let notes = self.roll_notes();
                 let some: Vec<Note> = self.roll.sel.iter().map(|&i| notes[i]).collect();
-                let kept = phrases::keep(&name, if some.is_empty() { notes } else { &some });
+                let notes = if some.is_empty() { notes } else { &some };
+                let kept = if t == Pr::KeepMidi {
+                    phrases::keep_midi(&name, notes, self.project.bpm).map(|p| p.display().to_string())
+                } else {
+                    phrases::keep(&name, notes)
+                };
                 self.roll.told = Some(kept.map_or_else(|e| e, |name| format!("Kept as {name}")));
                 self.roll.phrases = phrases::list();
             }
@@ -2620,6 +2627,27 @@ mod tests {
         swipe(&mut s, Pr::Forget, &[(0.0, 0.0)]);
         swipe(&mut s, Pr::Phrase(0), &[(0.0, 0.0)]);
         assert!(s.create.roll.phrases.is_empty() && notes(&s).len() == 5);
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(here);
+    }
+
+    #[test]
+    fn notes_are_kept_as_a_midi_file_and_put_in_from_one() {
+        let here = std::env::temp_dir().join(format!("dj-roll-midi-{}", std::process::id()));
+        crate::store::keep_in(Some(here.clone()));
+        let mut s = open(DESK, &[(2, 1, 60), (3, 1, 64), (8, 1, 67)]);
+        s.create.roll.sel = vec![1, 2];
+        swipe(&mut s, Pr::Menu(Menu::Phrases), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.rect_of(Target::Create(Cr::Roll(Pr::KeepMidi))).is_some(), "the list has the button");
+        swipe(&mut s, Pr::KeepMidi, &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        let told = s.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+        assert!(told.starts_with("Kept as ") && told.ends_with("Bass 1.mid"), "where the file is: {told}");
+        assert_eq!(s.create.roll.phrases.first().map(|p| p.0.as_str()), Some("Bass 1.mid"));
+        s.create.roll.marker = 12 * STEP;
+        swipe(&mut s, Pr::Phrase(0), &[(0.0, 0.0)]);
+        assert_eq!(notes(&s)[3..], [(12, 1, 64), (17, 1, 67)], "at the marker, from its first note");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(here);
     }

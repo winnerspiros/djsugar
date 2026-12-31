@@ -397,7 +397,8 @@ impl Create {
                     (_, true) => "A TAP TAKES IT AWAY FOR GOOD",
                     _ => "A TAP PUTS IT IN AT THE MARKER",
                 };
-                let mut acts = vec![one("KEEP THESE NOTES", false, Pr::Keep)];
+                let mut acts =
+                    vec![one("KEEP THESE NOTES", false, Pr::Keep), one("KEEP AS A MIDI FILE", false, Pr::KeepMidi)];
                 if !kept.is_empty() {
                     acts.push(one("FORGET", roll.forget, Pr::Forget));
                 }
