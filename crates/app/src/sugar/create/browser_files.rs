@@ -344,6 +344,9 @@ mod tests {
                 (s.create.files, s.create.sheet.tab, s.create.section) = (true, tab, RACK);
                 picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-{name}.ppm"));
             }
+            s.create.sheet.tab = EXPORT;
+            s.create.out.made = vec!["/Music/New beat.ogg".into()];
+            picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-exported.ppm"));
             s.create.sheet.tab = DEVICES;
             s.with_create(|c, s| {
                 use super::super::midi_device::Zn;
