@@ -112,6 +112,8 @@ pub struct Project {
     pub strips: Vec<Strip>,
     /// Outside effects that slots name by place.
     pub plugins: Vec<PluginRef>,
+    /// Recordings of spaces that slots play through, named by place too.
+    pub impulses: Vec<PathBuf>,
     pub root: u8,
     pub scale: usize,
     /// Every way through the mixer waits for the effects and plugins that hold sound back; off, keys played live are
@@ -160,6 +162,7 @@ impl Default for Project {
             stage: Vec::new(),
             tracks: Vec::new(),
             plugins: Vec::new(),
+            impulses: Vec::new(),
             strips: vec![Strip::new("Master"), Strip::new("Drums"), Strip::new("Bass"), Strip::new("FX")],
             root: 0,
             scale: 2,

@@ -233,6 +233,9 @@ impl Stream {
             Some(c) if self.out => c.collect([l, r], self.deadline).is_wet(),
             _ => false,
         };
+        // One value that is no number would sound on in every echo and filter after this slot.
+        let whole = |x: &[f32]| x.iter().sum::<f32>().is_finite();
+        let wet = wet && self.playing.iter().all(|x| whole(x));
         let fresh = wet && !self.old;
         if std::mem::take(&mut self.old) {
             self.playing.iter_mut().for_each(|side| side.fill(0.0));
@@ -245,6 +248,9 @@ impl Stream {
             match self.conn.as_ref().filter(|_| fresh) {
                 Some(c) => c.extra(n, [&mut x.l, &mut x.r]),
                 None => x.clear(BLOCK),
+            }
+            if !(whole(&x.l) && whole(&x.r)) {
+                x.clear(BLOCK);
             }
         }
         let silent = |x: &[f32]| peak_of(x) < 1e-5;

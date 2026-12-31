@@ -729,7 +729,7 @@ impl Effect for Amp {
         scale(b.left, b.right, db_to_gain(first * gain), &mut self.drive);
         // More gain is more level: most of that is taken back.
         let (back, second, rest, at_rest) =
-            (db_to_gain(-6.0 * gain), db_to_gain(second * gain), coef(8.0, 4.0 * self.rate), bend(lean));
+            (db_to_gain(-18.0 * gain), db_to_gain(second * gain), coef(8.0, 4.0 * self.rate), bend(lean));
         for (ch, x) in [&mut *b.left, &mut *b.right].into_iter().enumerate() {
             let centre = &mut self.centre[ch];
             self.over.run(ch, x, |x| {

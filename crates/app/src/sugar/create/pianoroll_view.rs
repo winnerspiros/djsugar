@@ -136,7 +136,7 @@ impl Create {
         }
         rows(p, roll, &self.project, sound, r.x, open);
         lines(p, roll, &self.project, pat);
-        ghosts(p, roll, pat, ch, self.project.channels[ch].step_key());
+        ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
         notes(p, roll, open, look::hue(ch));
         held(p, roll);
         let head = head.map(|at| roll.grid.x_of(at * STEP as f32)).filter(|x| *x >= g.x && *x < g.x + g.w);
@@ -497,8 +497,8 @@ fn place(roll: &Roll, n: &Note) -> Option<Rect> {
 }
 
 /// The channel's steps, played beside its notes, and the other channels' notes in their own hues, to write against.
-fn ghosts(p: &mut Painter, roll: &Roll, pat: &Pattern, ch: usize, key: u8) {
-    for b in pat.step_notes(ch, key).filter_map(|n| place(roll, &n)) {
+fn ghosts(p: &mut Painter, roll: &Roll, pat: &Pattern, ch: usize, (key, pitched): (u8, bool)) {
+    for b in pat.step_notes(ch, key, pitched).filter_map(|n| place(roll, &n)) {
         p.outlined(b.x, b.y, b.w, b.h, 3.0, 0, 1.0, fade(look::hue(ch), 0xb0));
     }
     if !roll.ghosts {
