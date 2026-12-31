@@ -1,7 +1,6 @@
-//! A drawbar organ: ninety-one tone wheels that never stop turning, nine drawbars that say how much of each a key
-//! lets through, a percussion that speaks once a phrase, the scanner's vibrato and chorus, and a turning speaker.
-//! Every key shares the wheels, so a hundred held keys cost what one does. The lowest keys can be the pedals, with
-//! two drawbars of their own, and a note's modulation turns the speaker fast.
+//! A drawbar organ: ninety-one tone wheels that never stop, nine drawbars for how much of each a key lets through, a
+//! percussion once a phrase, the scanner's vibrato and chorus, and a turning speaker a note's modulation speeds up.
+//! Every key shares the wheels, so a hundred cost what one does; the lowest can be pedals with two drawbars of their own.
 
 use super::Instrument;
 use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
