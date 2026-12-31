@@ -32,9 +32,8 @@ const CELL: (f32, f32) = (1500.0, 3000.0);
 const HOLDS: f32 = 0.6;
 
 /// Turn Peak reduction until the meter moves and Gain until it is as loud as before: that is all of it. The grip is
-/// gentle and wide, three to one, or ten to one with Limit. After a short peak the level is back at once; after a
-/// long loud stretch part of the reduction lets go at once and the rest over seconds, so a voice is evened out
-/// without the breaths between its lines coming up.
+/// gentle, three to one, or ten to one with Limit. A short peak is over at once; after a long loud stretch part of the
+/// reduction lets go over seconds, so a voice is evened out without the breaths between its lines coming up.
 #[derive(Debug)]
 pub struct Opto {
     rate: f32,
