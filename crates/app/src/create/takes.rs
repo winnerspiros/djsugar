@@ -104,7 +104,7 @@ impl Project {
     /// that play on from one another joined. Gives a clip that plays it, or the first there is.
     pub fn comp_take(&mut self, i: usize, take: usize, (from, to): (u32, u32)) -> usize {
         let Some(s) = self.stack(i) else { return i };
-        let Some(path) = s.takes.get(take) else { return i };
+        let Some(path) = s.takes.get(take).filter(|_| to > from) else { return i };
         for &k in &s.clips {
             self.clips[k].takes.clone_from(&s.takes);
         }
@@ -118,7 +118,9 @@ impl Project {
         self.join_takes(all);
         let at = from.max(s.from);
         let here = |c: &Clip| c.track == s.track && origin(c) == Some(s.origin) && c.takes == s.takes;
-        self.clips.iter().position(|c| here(c) && (c.at_ticks()..c.end_ticks()).contains(&at)).unwrap_or(0)
+        let over = |c: &Clip| here(c) && (c.at_ticks()..c.end_ticks()).contains(&at);
+        // Over a gap none plays: then any piece of it.
+        self.clips.iter().position(over).or_else(|| self.clips.iter().position(here)).unwrap_or(i)
     }
 
     /// Cuts the pieces of `s` at both ticks; the pieces there are then.
@@ -383,5 +385,21 @@ mod tests {
         let c = &p.clips[i];
         assert_eq!((c.at, c.len, c.offset, c.gain, c.fades, c.take_of()), (4, 32, 2, 1.0, (1, 1), Some((4, 4))));
         assert_eq!(p.clips.len(), 2);
+    }
+
+    #[test]
+    fn a_sweep_where_nothing_plays_changes_nothing_and_stays_with_its_own_clips() {
+        let mut p = Project { clips: vec![Clip::new(0, 0, 16, Kind::Pattern(0))], ..Project::default() };
+        for at in [16, 48] {
+            let mut c = Clip::new(1, at, 16, Kind::Audio("/a".into()));
+            c.offset = at - 16;
+            c.takes = vec!["/a".into(), "/b".into()];
+            p.clips.push(c);
+        }
+        let was = p.clone();
+        let step = |s: u32| s * crate::create::STEP;
+        assert_eq!((p.comp_take(1, 1, (step(80), step(64))), &p), (1, &was), "past its end");
+        let k = p.comp_take(2, 1, (step(36), step(44)));
+        assert!(k > 0 && p.clips[k].track == 1, "over the gap: {k}");
     }
 }
