@@ -7,7 +7,7 @@ use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
-use super::rack_card::{Card, cut_to, wipe};
+use super::rack_card::{Card, cut_to, whole, wipe};
 use super::rack_dice::{DICE, Dice, Thrown};
 use super::rack_graph::Graph;
 use super::rack_pick::{Picks, groups};
@@ -639,7 +639,7 @@ impl Create {
             Rk::PatternRemove => self.project.remove_pattern(i),
             Rk::Longer(by) => {
                 let pat = self.pat();
-                cut_to(pat, pat.len.saturating_add_signed(i32::from(by)).clamp(1, MOST_STEPS));
+                cut_to(pat, whole(pat).saturating_add_signed(i32::from(by)).clamp(1, MOST_STEPS));
             }
             Rk::Turn(by) => self.work(Work::Turn(by)),
             Rk::Hits(by) => {
@@ -1063,7 +1063,7 @@ impl Create {
         x += nw + kit::S1;
         let c = self.channel;
         let bar = self.project.bar_steps().max(1);
-        let long = steps::length(self.project.patterns[self.pattern].len, bar);
+        let long = steps::length(whole(&self.project.patterns[self.pattern]), bar);
         let (from, to) = self.rack.seen;
         let flips = to > 0 && to - from < self.project.patterns[self.pattern].len as usize && !self.rack.tracker.on;
         line.clear();
@@ -1438,7 +1438,7 @@ impl Create {
             f.chip(p, s, label, false, t);
         }
         f.title(p, "Length");
-        let long = steps::length(pat.len, bar as u32);
+        let long = steps::length(whole(pat), bar as u32);
         let longer = |by| Cr::Rack(Rk::Longer(by));
         f.chip(p, s, "- Bar", false, longer(-bar));
         f.chip(p, s, "-", false, longer(-1));
@@ -1449,7 +1449,7 @@ impl Create {
         for bars in [1u8, 2, 4, 8, 16] {
             if u32::from(bars) * bar as u32 <= MOST_STEPS {
                 let label = steps::length(u32::from(bars) * bar as u32, bar as u32);
-                f.chip(p, s, &label, pat.len == u32::from(bars) * bar as u32, Cr::Rack(Rk::LongAs(bars)));
+                f.chip(p, s, &label, whole(pat) == u32::from(bars) * bar as u32, Cr::Rack(Rk::LongAs(bars)));
             }
         }
         f.line();
@@ -1486,8 +1486,8 @@ impl Create {
             p.text_in(b.x + 18.0, b.y + b.h * 0.5 + 4.0, b.w - 150.0, BODY, &self.named(Named::Pattern(i), &q.name));
             let what = match used {
                 0 => "Empty".to_owned(),
-                1 => format!("{}, 1 channel", steps::length(q.len, bar as u32)),
-                n => format!("{}, {n} channels", steps::length(q.len, bar as u32)),
+                1 => format!("{}, 1 channel", steps::length(whole(q), bar as u32)),
+                n => format!("{}, {n} channels", steps::length(whole(q), bar as u32)),
             };
             let tw = p.text_width(SMALL, &what).min(120.0);
             p.text_in(b.x + b.w - tw - 10.0, b.y + b.h * 0.5 + 3.5, tw, SMALL, &what);

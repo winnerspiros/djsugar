@@ -101,6 +101,7 @@ impl Create {
                     self.rack.card.step = Some((c, next));
                 }
             }
+            // What a pattern plays is its length, though it was written as notes past its steps.
             Rk::Length => self.rack.card.long = Some((self.project.patterns[self.pattern].clone(), false)),
             Rk::LongAs(bars) => {
                 self.edit();
@@ -120,9 +121,9 @@ impl Create {
                 self.edit();
                 let bar = self.project.bar_steps().max(1);
                 let pat = &mut self.project.patterns[self.pattern];
-                let len = pat.len.div_ceil(2);
+                let len = whole(pat).div_ceil(2);
                 // Whole bars stay whole.
-                cut_to(pat, if pat.len > bar { len.next_multiple_of(bar) } else { len });
+                cut_to(pat, if whole(pat) > bar { len.next_multiple_of(bar) } else { len });
             }
             Rk::Fit => {
                 self.edit();
@@ -150,7 +151,7 @@ impl Create {
             return true;
         }
         let Some((was, changed)) = self.rack.card.long.take() else { return false };
-        let from = was.len;
+        let from = whole(&was);
         // By beats, or by steps with Shift.
         let by = if self.fine_drag { 1.0 } else { steps::BEAT as f32 };
         let to = if dx.abs() < PER_STEP * 0.5 {
@@ -158,14 +159,16 @@ impl Create {
         } else {
             (((from as f32 + dx / PER_STEP) / by).round() * by).clamp(1.0, MOST_STEPS as f32) as u32
         };
-        let differs = to != self.project.patterns[self.pattern].len;
+        let differs = to != whole(&self.project.patterns[self.pattern]);
         if differs {
             if !changed {
                 self.edit();
             }
             let pat = &mut self.project.patterns[self.pattern];
             pat.clone_from(&was);
-            cut_to(pat, to);
+            if to != from {
+                cut_to(pat, to);
+            }
         }
         self.rack.card.long = Some((was, changed || differs));
         true
@@ -260,9 +263,14 @@ pub(super) fn wipe(p: &mut Pattern, c: usize, k: usize) {
     }
 }
 
+/// The steps `p` lasts: more than it has when its notes run on past them.
+pub(super) fn whole(p: &Pattern) -> u32 {
+    p.ticks() / STEP
+}
+
 /// `p` twice as long, its second half the first again; false when that is more than a pattern holds.
 pub(super) fn twice(p: &mut Pattern) -> bool {
-    let whole = (p.ticks() / STEP) as usize;
+    let whole = whole(p) as usize;
     if whole * 2 > MOST_STEPS as usize {
         return false;
     }
@@ -429,6 +437,7 @@ mod tests {
         assert_eq!(s.create.pattern, 1);
         s.pointer_up(1, at.1);
         assert_eq!(s.create.project.patterns[0].steps[0][2], 90, "neither pattern is touched");
+        assert!(s.create.rack.card.step.is_none());
     }
 
     #[test]
@@ -464,5 +473,24 @@ mod tests {
         s.create_key(Key::Escape, Mods::default());
         s.create_key(Key::Char('y'), ctrl);
         assert_eq!(s.create.project.swing, 0.5);
+    }
+
+    #[test]
+    fn a_pattern_written_past_its_steps_grows_without_losing_a_note() {
+        let mut s = state(DESK);
+        s.create.project.patterns[0].notes[4] = vec![Note::new(0, STEP, 40, 90), Note::new(60 * STEP, STEP, 43, 90)];
+        let was = s.create.project.clone();
+        s.create.rack_open(Page::Pattern);
+        rk(&mut s, Rk::Longer(16));
+        let p = &s.create.project.patterns[0];
+        assert_eq!((p.len, p.notes[4].len()), (80, 2), "a bar more than the four it plays");
+        s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
+        paint_at(&mut s, DESK.0, DESK.1);
+        let at = mid(&s, Cr::Rack(Rk::Length));
+        drag(&mut s, at, &[(at.0 + 120.0, at.1), (at.0, at.1)]);
+        assert_eq!(s.create.project.patterns, was.patterns);
+        rk(&mut s, Rk::LongAs(1));
+        let p = &s.create.project.patterns[0];
+        assert_eq!((p.ticks(), p.notes[4].len()), (16 * STEP, 1), "one bar asked for is one bar");
     }
 }

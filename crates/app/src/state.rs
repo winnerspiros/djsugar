@@ -14690,6 +14690,11 @@ impl State {
         self.drags.iter().any(|d| d.id == CONTEXT)
     }
 
+    /// The fingers down on targets `on` stay down for nothing more: held still, they open nothing.
+    pub(crate) fn fingers_spent(&mut self, on: impl Fn(Target) -> bool) {
+        self.drags.iter_mut().filter(|d| d.target.is_some_and(&on)).for_each(|d| d.moved = true);
+    }
+
     /// Where the fingers down on targets `on` are.
     pub(crate) fn fingers_on(&self, on: impl Fn(Target) -> bool) -> Vec<(f32, f32)> {
         self.drags.iter().filter(|d| d.target.is_some_and(&on)).map(|d| d.last).collect()

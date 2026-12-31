@@ -773,13 +773,16 @@ impl Create {
         }
     }
 
+    /// Whether `t` stood for a channel taken away since the picture it is on was drawn.
+    fn gone(&self, t: Cr) -> bool {
+        let there = self.project.channels.len();
+        matches!(t, Cr::Channel(c) | Cr::Mute(c) | Cr::Route(c) | Cr::Step(c, _) if c >= there)
+    }
+
     fn press_now(&mut self, s: &mut State, t: Cr) {
         (self.grab, self.touch.lane_edit) = (None, false);
         self.rack_let_go();
-        // A touch between a channel's going and the next picture finds nothing where it stood.
-        if let Cr::Channel(c) | Cr::Mute(c) | Cr::Route(c) | Cr::Step(c, _) = t
-            && c >= self.project.channels.len()
-        {
+        if self.gone(t) {
             return;
         }
         // A touch anywhere takes the name typed so far.
@@ -1716,6 +1719,7 @@ impl State {
     /// `t` held at `at`, or right clicked: the finger lifting then does nothing more.
     pub(crate) fn create_hold(&mut self, t: Cr, at: (f32, f32)) {
         self.with_create(|c, s| match t {
+            t if c.gone(t) => {}
             Cr::Turn(id) => {
                 c.grab = None;
                 c.knob_menu(s, t, id);
@@ -1862,6 +1866,12 @@ impl State {
                 let done = c.key(s, key, m);
                 if done {
                     c.rack_let_go();
+                    s.fingers_spent(|t| {
+                        matches!(
+                            t,
+                            Target::Create(Cr::Channel(_) | Cr::Mute(_) | Cr::Route(_) | Cr::Step(..) | Cr::Rack(_))
+                        )
+                    });
                 }
                 done
             })
