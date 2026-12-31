@@ -61,6 +61,7 @@ impl EffectKind {
             EffectKind::Resonator => STRINGS,
             EffectKind::Stereo => STEREO,
             EffectKind::Space => SPACE,
+            EffectKind::Grain => super::grain::GRAIN_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }

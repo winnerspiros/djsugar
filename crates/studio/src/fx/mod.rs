@@ -7,6 +7,7 @@ mod drive;
 mod dynamics;
 mod eq;
 mod filter;
+mod grain;
 mod hush;
 mod kit;
 mod linear;
@@ -29,6 +30,7 @@ pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
+pub use grain::*;
 pub use hush::*;
 pub use linear::*;
 pub use modulation::*;
@@ -229,6 +231,7 @@ effects! {
     LiveEq "EQ live" Eq LIVE_PARAMS LiveEq;
     LinearEq "EQ linear" Eq PARAM_EQ_PARAMS LinearEq;
     Hush "Hush" Dynamics HUSH_PARAMS Hush;
+    Grain "Grain" Delay GRAIN_PARAMS Grain;
 }
 
 impl EffectKind {
@@ -353,6 +356,7 @@ impl EffectSpec {
             (EffectKind::StepGate, 22) => &STEP_MOVES,
             (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) => &SWITCH,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
+            (EffectKind::Grain, 9) => &SWITCH,
             _ => return None,
         })
     }
