@@ -1,6 +1,7 @@
 //! The piano roll: notes drawn, painted, cut, muted and chosen by touch or mouse, their levels set in the lane
 //! under them, chords stamped, and the tools with knobs heard as they turn. What is drawn is in `pianoroll_view`.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,7 @@ use djsugar_studio::instrument::{DRUM_KEYS, DRUM_PARTS, Kind as Inst};
 use sugar_layout::Rect;
 
 use super::pianoroll_chords::{self as chords, CHORDS};
+use super::pianoroll_phrases as phrases;
 use super::pianoroll_tools::{self as tools, Ctx, KNOBS, Quick, Say, Tool};
 use super::{Create, LONG_PRESS, PIANO};
 use crate::create::render::What;
@@ -77,6 +79,8 @@ pub enum Menu {
     Key,
     Chord,
     Tools,
+    /// Phrases kept, to put in at the marker.
+    Phrases,
     View,
     Lane,
 }
@@ -114,6 +118,10 @@ pub enum Pr {
     /// The chosen notes, and new ones, given a colour; and those of that colour chosen.
     Colour(u8),
     SameColour,
+    /// The chosen notes, or all, kept as a phrase; one put in at the marker, or taken away while FORGET is on.
+    Keep,
+    Phrase(u16),
+    Forget,
     /// Notes written down from a sound: the open channel's, or the one picked in the browser.
     Listen,
     Quick(Quick),
@@ -337,6 +345,10 @@ pub struct Roll {
     want: Vec<u8>,
     rung: Vec<(usize, u8)>,
     hush: Option<Instant>,
+    /// The phrases as last looked for, whether a tap on one takes it away, and what is to be told of them.
+    pub phrases: Vec<(String, PathBuf)>,
+    pub forget: bool,
+    told: Option<String>,
     /// Asked to write a sound down, and the writing under way.
     asked: bool,
     listening: Option<Listening>,
@@ -404,6 +416,9 @@ impl Default for Roll {
             want: Vec::new(),
             rung: Vec::new(),
             hush: None,
+            phrases: Vec::new(),
+            forget: false,
+            told: None,
             asked: false,
             listening: None,
             deaf: false,
@@ -894,6 +909,9 @@ impl Create {
     /// Starts writing the asked for sound down, and puts what was heard in as notes. A channel's own sound is
     /// written into a new one, to play its tune with another instrument.
     pub(super) fn roll_heard(&mut self, s: &mut State) {
+        if let Some(said) = self.roll.told.take() {
+            super::say(s, said);
+        }
         if std::mem::take(&mut self.roll.asked) {
             let own = match self.project.channels.get(self.channel).map(|c| &c.sound) {
                 Some(Sound::Sample(path, _)) => Some(path.clone()),
@@ -1003,6 +1021,9 @@ impl Create {
                 self.roll.menu = if self.roll.menu == Some(m) { None } else { Some(m) };
                 (self.roll.menu_x, self.roll.list_y) = (at.0, 0.0);
                 self.bars.more = false;
+                if m == Menu::Phrases {
+                    (self.roll.phrases, self.roll.forget) = (phrases::list(), false);
+                }
             }
             Pr::Away => self.roll.menu = None,
             Pr::Knob(k) => {
@@ -1097,6 +1118,28 @@ impl Create {
                 let of = self.roll.last.colour;
                 let on = self.roll_notes().iter().enumerate().filter(|(_, n)| n.colour == of);
                 self.roll.sel = on.map(|(i, _)| i).collect();
+            }
+            Pr::Keep => {
+                let name = self.project.channels[self.channel].name.clone();
+                let notes = self.roll_notes();
+                let some: Vec<Note> = self.roll.sel.iter().map(|&i| notes[i]).collect();
+                let kept = phrases::keep(&name, if some.is_empty() { notes } else { &some });
+                self.roll.told = Some(kept.map_or_else(|e| e, |name| format!("Kept as {name}")));
+                self.roll.phrases = phrases::list();
+            }
+            Pr::Forget => self.roll.forget ^= true,
+            Pr::Phrase(n) => {
+                let Some((name, path)) = self.roll.phrases.get(usize::from(n)).cloned() else { return };
+                if self.roll.forget {
+                    let gone = std::fs::remove_file(&path);
+                    self.roll.told = Some(gone.map_or_else(|e| e.to_string(), |()| format!("{name} is gone")));
+                    self.roll.phrases = phrases::list();
+                } else if let Some(v) = phrases::read(&path) {
+                    self.put_at_marker(v);
+                    self.ring_chosen();
+                } else {
+                    self.roll.told = Some(format!("{name} could not be read"));
+                }
             }
             Pr::Listen => self.roll.asked = self.roll.listening.is_none(),
             Pr::Feel(n) => {
@@ -1706,7 +1749,11 @@ impl Create {
 
     /// What was copied is put in at the marker, chosen, and the marker goes past it.
     pub(super) fn roll_paste(&mut self) {
-        let v = self.roll.copied.clone();
+        self.put_at_marker(self.roll.copied.clone());
+    }
+
+    /// Puts `v` in at the marker, chosen, and moves the marker past it.
+    fn put_at_marker(&mut self, v: Vec<Note>) {
         let len = v.iter().map(|n| n.at + n.len).max().unwrap_or(0);
         let at = self.roll.marker;
         self.add_notes(v.into_iter().map(|n| Note { at: n.at + at, ..n }).collect());
@@ -2202,6 +2249,7 @@ mod tests {
                 Menu::Key,
                 Menu::Chord,
                 Menu::Tools,
+                Menu::Phrases,
                 Menu::View,
                 Menu::Lane,
             ];
@@ -2290,6 +2338,27 @@ mod tests {
         s.create_key(Key::Char('t'), ctrl());
         s.create_key(Key::Char('3'), Mods::default());
         assert_eq!(s.create.section, SONG, "the other keys go on as they did");
+    }
+
+    #[test]
+    fn phrases_are_kept_put_in_and_forgotten() {
+        let here = std::env::temp_dir().join(format!("dj-roll-phrases-{}", std::process::id()));
+        crate::store::keep_in(Some(here.clone()));
+        let mut s = open(DESK, &[(2, 1, 60), (3, 1, 64), (8, 1, 67)]);
+        s.create.roll.sel = vec![0, 1];
+        swipe(&mut s, Pr::Menu(Menu::Phrases), &[(0.0, 0.0)]);
+        swipe(&mut s, Pr::Keep, &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(s.toast.as_ref().map(|t| t.0.as_str()), Some("Kept as Bass 1"));
+        s.create.roll.marker = 12 * STEP;
+        swipe(&mut s, Pr::Phrase(0), &[(0.0, 0.0)]);
+        assert_eq!(notes(&s)[3..], [(12, 1, 60), (13, 1, 64)]);
+        assert_eq!(s.create.roll.marker, 14 * STEP);
+        swipe(&mut s, Pr::Forget, &[(0.0, 0.0)]);
+        swipe(&mut s, Pr::Phrase(0), &[(0.0, 0.0)]);
+        assert!(s.create.roll.phrases.is_empty() && notes(&s).len() == 5);
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(here);
     }
 
     #[test]

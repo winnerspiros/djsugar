@@ -99,6 +99,7 @@ impl Create {
             ("TOOLS", false, c(Pr::Menu(Menu::Tools))),
             (chord, roll.chord > 0, c(Pr::Menu(Menu::Chord))),
             (key.as_str(), roll.lock, c(Pr::Menu(Menu::Key))),
+            ("PHRASES", false, c(Pr::Menu(Menu::Phrases))),
             ("VIEW", false, c(Pr::Menu(Menu::View))),
             ("SLIDE", roll.slide, c(Pr::Quick(Quick::Slide))),
         ]);
@@ -375,6 +376,20 @@ impl Create {
                     ("FEEL", names(&feels, usize::MAX, Pr::Feel)),
                     ("MAKE NOTES", catch),
                 ]
+            }
+            Menu::Phrases => {
+                let kept = roll.phrases.iter().enumerate();
+                let kept: Vec<Entry> = kept.map(|(k, p)| one(&p.0, roll.forget, Pr::Phrase(k as u16))).collect();
+                let title = match (kept.is_empty(), roll.forget) {
+                    (true, _) => "NONE KEPT YET",
+                    (_, true) => "A TAP TAKES IT AWAY FOR GOOD",
+                    _ => "A TAP PUTS IT IN AT THE MARKER",
+                };
+                let mut acts = vec![one("KEEP THESE NOTES", false, Pr::Keep)];
+                if !kept.is_empty() {
+                    acts.push(one("FORGET", roll.forget, Pr::Forget));
+                }
+                vec![("PHRASES", acts), (title, kept)]
             }
             Menu::View => vec![
                 ("ROWS", names(&FOLDS, roll.fold, Pr::Fold)),

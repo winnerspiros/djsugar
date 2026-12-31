@@ -23,6 +23,7 @@ mod mixer;
 mod pianoroll;
 mod pianoroll_chords;
 mod pianoroll_listen;
+mod pianoroll_phrases;
 mod pianoroll_tools;
 mod pianoroll_view;
 mod sound;
