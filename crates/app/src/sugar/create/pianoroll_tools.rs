@@ -9,7 +9,7 @@ mod more;
 pub use more::{CHOOSE, MORE, More, props_start};
 
 /// What the tools know of the song.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Ctx {
     /// Ticks to a snap, a bar, and the pattern.
     pub snap: u32,
@@ -19,6 +19,8 @@ pub struct Ctx {
     pub scale: usize,
     /// The lane shown, of [`super::pianoroll::LANES`]: what LEVELS and LFO work on.
     pub lane: usize,
+    /// Where the notes of the pattern's other channels start, in order: what QUANTIZE can follow.
+    pub others: Vec<u32>,
 }
 
 /// Notes and the places in them of the chosen ones, in order.
@@ -134,6 +136,7 @@ const ORDERS: &[&str] = &["Up", "Down", "Up down", "Down up", "Out in", "Random"
 const STRUMS: &[&str] = &["Up", "Down", "In turns"];
 const SIDES: &[&str] = &["Before", "After"];
 const LIMITS: &[&str] = &["Octave", "Edge", "Remove"];
+const FOLLOWS: &[&str] = &["Grid", "Channels"];
 const FITS: &[&str] = &["Off", "Nearest", "Down", "Up"];
 const SHAPES: &[&str] = &["Sine", "Triangle", "Saw up", "Saw down", "Square", "Steps"];
 
@@ -189,6 +192,8 @@ impl Tool {
             pc("Lengths", 0, 100, 0),
             pc("Swing", 0, 100, 0),
             pc("Reach", 5, 100, 100),
+            pc("Ends", 0, 100, 0),
+            list("Follow", FOLLOWS, 0),
         ];
         const CHOP: &[Knob] = &[
             list("Step", RATES, 0),
@@ -437,25 +442,39 @@ fn chords(notes: &[Note]) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// Starts and ends drawn a share of the way to the grid, every other step of it late by the swing; notes further
-/// from their step than the reach stay where they were played.
+/// Starts, lengths and ends drawn a share of the way to the grid, every other step of it late by the swing, or to
+/// where the other channels' notes start; notes further from there than the reach stay where they were played.
 fn quantize(part: &mut [Note], k: &[i32; KNOBS], c: &Ctx) {
     let grid = rate(k[0], c);
-    let (starts, lengths, reach) = (share(k[1]), share(k[2]), share(k[4]) * grid as f32 * 0.5);
+    let (starts, lengths, ends, follow) = (share(k[1]), share(k[2]), share(k[5]), k[6] > 0);
+    let reach = (share(k[4]) * grid as f32 * 0.5).max(0.5);
     let late = |step: u32| if step % 2 == 1 { grid as f32 * 0.5 * share(k[3]) } else { 0.0 };
+    let near = |a: &f32, b: &f32, t: f32| (a - t).abs().total_cmp(&(b - t).abs());
+    let to = |t: u32| {
+        let at = t as f32;
+        let to = if follow {
+            let after = c.others.partition_point(|&o| o < t);
+            let sides = [after.checked_sub(1), Some(after)].into_iter().flatten();
+            sides.filter_map(|i| c.others.get(i)).map(|&o| o as f32).min_by(|a, b| near(a, b, at))
+        } else {
+            // The nearest step as swung, of the one under it and its neighbours.
+            let under = t / grid;
+            (under.saturating_sub(1)..=under + 1).map(|s| (s * grid) as f32 + late(s)).min_by(|a, b| near(a, b, at))
+        };
+        // Past the last step of the grid there is always another; what the others play can be bars away.
+        to.filter(|to| (to - at).abs() <= reach || k[4] == 100 && !follow).unwrap_or(at)
+    };
     for n in part {
-        // The nearest step as swung, of the one under it and its neighbours.
-        let at = n.at as f32;
-        let under = n.at / grid;
-        let to = (under.saturating_sub(1)..=under + 1)
-            .map(|s| (s * grid) as f32 + late(s))
-            .min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()))
-            .unwrap_or(at);
-        if (to - at).abs() <= reach.max(0.5) || k[4] == 100 {
-            n.at = (at + (to - at) * starts).round() as u32;
-        }
+        let end = n.at + n.len;
+        n.at = (n.at as f32 + (to(n.at) - n.at as f32) * starts).round() as u32;
         let len = round_to(n.len, grid).max(grid) as f32;
         n.len = (n.len as f32 + (len - n.len as f32) * lengths).round().max(1.0) as u32;
+        if ends > 0.0 {
+            // An end drawn onto the start goes on to the step after it.
+            let (was, on) = ((n.at + n.len) as f32, to(end));
+            let on = if on <= n.at as f32 { (n.at + grid) as f32 } else { on };
+            n.len = ((was + (on - was) * ends).round() as u32).saturating_sub(n.at).max(1);
+        }
     }
 }
 
@@ -904,7 +923,7 @@ mod tests {
     use super::*;
     use crate::create::PPQ;
 
-    const C: Ctx = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0 };
+    const C: Ctx = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0, others: Vec::new() };
 
     fn n(at: u32, len: u32, pitch: u8) -> Note {
         Note::new(at, len, pitch, 100)
@@ -963,6 +982,24 @@ mod tests {
         assert_eq!(at(&run(Tool::Quantize, &[n(20, 20, 60)], &[("Starts", 50)])), [(22, 20, 60)]);
         assert_eq!(at(&run(Tool::Quantize, &[n(20, 20, 60)], &[("Swing", 50)])), [(30, 20, 60)]);
         assert_eq!(at(&run(Tool::Quantize, &[n(34, 20, 60)], &[("Reach", 50)])), [(34, 20, 60)], "past its reach");
+    }
+
+    #[test]
+    fn quantize_draws_ends_to_the_grid_and_follows_the_other_channels() {
+        let run = |v: &[Note], set: &[(&str, i32)]| at(&run(Tool::Quantize, v, set));
+        assert_eq!(run(&[n(2, 27, 60)], &[("Starts", 0), ("Ends", 100)]), [(2, 22, 60)], "the start stays");
+        assert_eq!(run(&[n(2, 27, 60)], &[("Ends", 100)]), [(0, 24, 60)]);
+        assert_eq!(run(&[n(0, 28, 60)], &[("Ends", 50)]), [(0, 26, 60)]);
+        assert_eq!(run(&[n(0, 5, 60)], &[("Ends", 100)]), [(0, 24, 60)], "no note is lost");
+        let c = Ctx { others: vec![3, 27, 80], ..C };
+        let mut k = Tool::Quantize.start();
+        k[6] = 1;
+        let v = [n(0, 20, 60), n(24, 20, 62), n(48, 20, 64), n(90, 6, 65)];
+        let got = |k: &[i32; KNOBS], c: &Ctx| at(&Tool::Quantize.run(&v, &[], k, c).0);
+        assert_eq!(got(&k, &c), [(3, 20, 60), (27, 20, 62), (48, 20, 64), (80, 6, 65)], "one plays with none near");
+        k[4] = 50;
+        assert_eq!(got(&k, &c)[3], (90, 6, 65), "past the reach");
+        assert_eq!(got(&k, &C), at(&v), "nothing to follow");
     }
 
     #[test]

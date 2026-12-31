@@ -337,7 +337,7 @@ mod tests {
     use super::*;
     use crate::create::PPQ;
 
-    const C: Ctx = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0 };
+    const C: Ctx = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0, others: Vec::new() };
 
     fn n(at: u32, len: u32, pitch: u8) -> Note {
         Note::new(at, len, pitch, 100)
