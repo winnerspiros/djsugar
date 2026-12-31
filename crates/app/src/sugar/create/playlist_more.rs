@@ -17,6 +17,8 @@ pub enum Page {
     Chop,
     Place,
     Patterns,
+    /// Everything the song plays, each once, with how many clips play it.
+    Sources,
 }
 
 /// The lines a chopped clip is cut on.
@@ -62,6 +64,8 @@ pub enum Mo {
     Muted,
     Others,
     After,
+    /// The clips of one thing the song plays, by its place in [`sources`]; a pattern is also the one placed next.
+    Source(u16),
     Chop(Grid),
     /// The chosen clips' starts put on the snap, their ends as well when true.
     Snap(bool),
@@ -72,6 +76,8 @@ pub enum Mo {
     Sound,
     /// The chosen audio clips as loud as their sound goes before it clips.
     Level,
+    /// The chosen clips deleted, and what comes after them on their tracks moved up to where they were.
+    Close,
 }
 
 impl Create {
@@ -87,6 +93,7 @@ impl Create {
             Mo::Muted => all.filter(|&i| clips[i].mute).collect(),
             Mo::Others => all.filter(|i| !v.contains(i)).collect(),
             Mo::After => all.filter(|&i| clips[i].at >= self.cursor).collect(),
+            Mo::Source(n) => return self.choose_source(s, usize::from(n)),
             _ if v.is_empty() => return,
             Mo::Chop(g) => return self.chop_clips(s, &v, g),
             Mo::Snap(ends) => return self.on_snap(s, &v, ends),
@@ -97,9 +104,33 @@ impl Create {
                 return self.swap(s, &v, &Kind::Audio(path));
             }
             Mo::Level => return self.level(s, &v),
+            Mo::Close => return self.close_up(s, &v),
         };
         self.choose(found, self.clip);
         say(s, clips_of(self.chosen_clips().len()) + " chosen");
+    }
+
+    /// Chooses the clips that play source `n` of the song and shows the first; a pattern is also what the next
+    /// touch places, in the song or not.
+    fn choose_source(&mut self, s: &mut State, n: usize) {
+        let clips = &self.project.clips;
+        let Some(kind) = sources(&self.project).into_iter().nth(n) else { return };
+        let on: Vec<usize> = (0..clips.len()).filter(|&i| same(&clips[i].kind, &kind)).collect();
+        let name = self.kind_name(s, &kind);
+        if let Kind::Pattern(k) = kind {
+            (self.place, self.pattern) = (0, k);
+        }
+        let Some(&first) = on.first() else {
+            return say(s, format!("{name} is not in the song yet: the next touch places it"));
+        };
+        self.choose(on, Some(first));
+        self.show_clip(first);
+        say(s, format!("{}: {} chosen", name, clips_of(self.chosen_clips().len())));
+    }
+
+    /// What a clip of `kind` is called when it has no name of its own.
+    fn kind_name(&self, s: &State, kind: &Kind) -> String {
+        self.clip_look(s, &Clip::new(0, 0, 1, kind.clone())).0.into_owned()
     }
 
     /// Cuts each of clips `v` on every line of `grid` that crosses it, and chooses the pieces.
@@ -301,6 +332,33 @@ impl Create {
         say(s, if gains.len() == 1 { format!("Gain {db:+.1} dB") } else { clips_of(gains.len()) + " at full level" });
     }
 
+    /// Deletes clips `v` and moves what comes later on each of their tracks earlier by the room they leave: no gap
+    /// stays, and nothing is moved onto a clip that reached under one of them.
+    fn close_up(&mut self, s: &mut State, v: &[usize]) {
+        self.edit();
+        let clips = &mut self.project.clips;
+        let span = |c: &Clip| (c.at_ticks(), c.end_ticks());
+        let gone: Vec<(usize, (u32, u32))> = v.iter().map(|&i| (clips[i].track, span(&clips[i]))).collect();
+        let mut at = 0;
+        clips.retain(|_| {
+            at += 1;
+            !v.contains(&(at - 1))
+        });
+        let mut tracks: Vec<usize> = gone.iter().map(|g| g.0).collect();
+        tracks.sort_unstable();
+        tracks.dedup();
+        for t in tracks {
+            let kept: Vec<(u32, u32)> = clips.iter().filter(|c| c.track == t).map(span).collect();
+            let room = apart(gone.iter().filter(|g| g.0 == t).map(|g| g.1).collect(), &kept);
+            for c in clips.iter_mut().filter(|c| c.track == t) {
+                let by: u32 = room.iter().filter(|r| r.1 <= c.at_ticks()).map(|r| r.1 - r.0).sum();
+                c.set_ticks(c.at_ticks() - by, c.len_ticks(), c.offset_ticks());
+            }
+        }
+        self.choose(Vec::new(), None);
+        say(s, clips_of(v.len()) + " deleted, the gap closed");
+    }
+
     /// The rows a clip's own list gets from here.
     pub(super) fn more_clip_rows(&self) -> Vec<Row> {
         let p = &self.project;
@@ -325,7 +383,7 @@ impl Create {
         out
     }
 
-    pub(super) fn more_rows(&self, page: Page) -> Vec<Row> {
+    pub(super) fn more_rows(&self, s: &State, page: Page) -> Vec<Row> {
         let p = &self.project;
         let lead = self.clip.and_then(|i| p.clips.get(i));
         match page {
@@ -342,6 +400,7 @@ impl Create {
                         ),
                     ]);
                 }
+                v.push(more("By what they play", Menu::More(Page::Sources)));
                 let what = if p.looped.is_some() { "the loop region" } else { "the cursor's bar" };
                 v.extend([
                     row("Muted clips", false, Sg::More(Mo::Muted)),
@@ -370,7 +429,19 @@ impl Create {
                         false,
                         Sg::More(Mo::Fill),
                     ),
+                    row("Delete and close the gap  (Shift+Del)", false, Sg::More(Mo::Close)),
                 ]
+            }
+            Page::Sources => {
+                let all = sources(p).into_iter().enumerate().take(usize::from(u16::MAX));
+                all.map(|(n, kind)| {
+                    let count = p.clips.iter().filter(|c| same(&c.kind, &kind)).count();
+                    let label = format!("{}  x{count}", self.kind_name(s, &kind));
+                    let colour = if let Kind::Pattern(k) = kind { tint(p.patterns[k].colour) } else { 0 };
+                    let on = lead.is_some_and(|c| same(&c.kind, &kind));
+                    Row { tint: colour, ..row(label, on, Sg::More(Mo::Source(n as u16))) }
+                })
+                .collect()
             }
             Page::Patterns => {
                 let now = lead.and_then(|c| if let Kind::Pattern(n) = c.kind { Some(n) } else { None });
@@ -398,6 +469,21 @@ fn same(a: &Kind, b: &Kind) -> bool {
         (Kind::Automation { param: x, .. }, Kind::Automation { param: y, .. }) => x == y,
         _ => false,
     }
+}
+
+/// What the song can play, each once: every pattern, then the sounds, knobs and cues its clips have, in the order
+/// they first come.
+fn sources(p: &Project) -> Vec<Kind> {
+    let mut out: Vec<Kind> = (0..p.patterns.len()).map(Kind::Pattern).collect();
+    for c in p.clips.iter().filter(|c| !matches!(c.kind, Kind::Pattern(_))) {
+        if !out.iter().any(|k| same(k, &c.kind)) {
+            out.push(match &c.kind {
+                Kind::Automation { param, .. } => Kind::Automation { param: *param, points: Vec::new() },
+                kind => kind.clone(),
+            });
+        }
+    }
+    out
 }
 
 /// The ticks of the song inside clip `c` that `grid`'s lines fall on, in order; bars and beats follow the metre
@@ -440,6 +526,27 @@ fn hit_cuts(c: &Clip, hits: &[usize], frames: usize, per: f64) -> Vec<u32> {
     let mut out: Vec<u32> = hits.iter().filter_map(heard).collect();
     out.sort_unstable();
     out.dedup_by(|later, kept| *later - *kept < LEAST);
+    out
+}
+
+/// The stretches of `spans` that none of `kept` lies over, joined where they meet, in order.
+fn apart(mut spans: Vec<(u32, u32)>, kept: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    spans.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (mut from, to) in spans {
+        from = from.max(out.last().map_or(0, |l| l.1));
+        let mut over: Vec<(u32, u32)> = kept.iter().copied().filter(|k| k.0 < to && k.1 > from).collect();
+        over.sort_unstable();
+        for (a, z) in over.into_iter().chain([(to, to)]) {
+            if a > from {
+                match out.last_mut().filter(|l| l.1 == from) {
+                    Some(l) => l.1 = a,
+                    None => out.push((from, a)),
+                }
+            }
+            from = from.max(z);
+        }
+    }
     out
 }
 
@@ -517,7 +624,75 @@ mod tests {
         pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Snap));
         assert_eq!(places(&s).iter().filter(|c| c.0 == 0).count(), 5, "half notes over ten beats");
         s.create.list.snap = super::super::playlist::SNAPS_OF_SONG.len() - 1;
-        assert!(!s.create.more_rows(Page::Chop).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Chop(Grid::Snap)))));
+        assert!(!s.create.more_rows(&s, Page::Chop).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Chop(Grid::Snap)))));
+    }
+
+    /// The lists of this file as pictures on a landscape phone and a desktop, written where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn more_shots() {
+        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+            let pages = [
+                ("clip", Menu::Clip),
+                ("choose", Menu::More(Page::Choose)),
+                ("chop", Menu::More(Page::Chop)),
+                ("place", Menu::More(Page::Place)),
+                ("patterns", Menu::More(Page::Patterns)),
+            ];
+            for (name, menu) in pages {
+                let size = (w as f32 / scale, h as f32 / scale);
+                let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = View::Create;
+                s.create.section = SONG;
+                s.create.project = crate::create::template(2);
+                let audio = Clip::new(1, 16, 32, Kind::Audio("Break.wav".into()));
+                s.create.project.clips = vec![pattern(0, 0, 16), audio, pattern(0, 32, 16), pattern(2, 16, 48)];
+                for n in ["Verse", "Chorus", "Fill"] {
+                    let k = s.create.project.add_pattern();
+                    s.create.project.patterns[k].name = n.into();
+                }
+                paint_at(&mut s, size.0, size.1);
+                let lead = if name == "patterns" { 0 } else { 1 };
+                s.create.choose(vec![lead, 2], Some(lead));
+                s.create.open_menu(menu, (size.0 * 0.3, size.1 * 0.25));
+                paint_at(&mut s, size.0, size.1);
+                super::super::tests::shot(&mut s, (w, h, scale), &format!("{dir}/more_{name}_{tag}.ppm"));
+            }
+        }
+    }
+
+    #[test]
+    fn deleted_clips_leave_no_gap_and_nothing_lands_on_a_clip_that_lay_under_them() {
+        assert_eq!(apart(vec![(10, 20), (20, 30), (50, 60)], &[]), [(10, 30), (50, 60)]);
+        assert_eq!(apart(vec![(10, 30), (15, 40)], &[(0, 12), (20, 25), (38, 90)]), [(12, 20), (25, 38)]);
+        assert_eq!(apart(vec![(10, 20)], &[(5, 25)]), []);
+        let mut s = song(vec![
+            pattern(0, 0, 16),
+            pattern(0, 16, 16),
+            pattern(0, 32, 16),
+            pattern(0, 64, 8),
+            pattern(1, 0, 16),
+            pattern(1, 8, 16),
+            pattern(1, 48, 16),
+            pattern(2, 40, 16),
+        ]);
+        // Track 0 loses bars 2 and 3; track 1 a clip that another reaches half under.
+        s.create.choose(vec![1, 2, 4], Some(1));
+        pick(&mut s, Menu::More(Page::Place), Mo::Close);
+        let steps = |s: &State| places(s).iter().map(|c| (c.0, c.1 / STEP, c.2 / STEP)).collect::<Vec<_>>();
+        assert_eq!(
+            steps(&s),
+            [(0, 0, 16), (0, 32, 8), (1, 0, 16), (1, 40, 16), (2, 40, 16)],
+            "two bars closed on the first track; half a bar on the second, where a clip lay under the one deleted"
+        );
+        assert!(s.create.chosen_clips().is_empty());
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(s.create.project.clips.len(), 8, "one step back");
+        s.create.choose(vec![0], Some(0));
+        assert!(s.create_key(Key::Delete, SHIFT));
+        assert_eq!(steps(&s)[..3], [(0, 0, 16), (0, 16, 16), (0, 48, 8)]);
     }
 
     #[test]
@@ -573,7 +748,7 @@ mod tests {
         assert_eq!(s.create.project.clips.len(), 2);
         // A pattern clip has no such row.
         s.create.choose(vec![1], Some(1));
-        assert!(!s.create.more_rows(Page::Chop).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Chop(Grid::Hits)))));
+        assert!(!s.create.more_rows(&s, Page::Chop).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Chop(Grid::Hits)))));
         assert!(!s.create.moving());
         s.create.list.hits = Some((Arc::default(), Vec::new()));
         assert!(s.create.moving(), "the view keeps coming round while a sound is listened to");
@@ -634,6 +809,39 @@ mod tests {
         s.create.choose(vec![6], Some(6));
         pick(&mut s, Menu::More(Page::Choose), Mo::Alike);
         assert_eq!(s.create.chosen_clips(), [4, 5, 6]);
+    }
+
+    #[test]
+    fn everything_the_song_plays_is_listed_once_with_its_clips_to_choose() {
+        let ride = |n| Kind::Automation {
+            param: ParamId::new(n, Slot::Strip, STRIP_GAIN),
+            points: vec![crate::create::Point::new(0.5, 0.5)],
+        };
+        let mut s = song(vec![
+            pattern(0, 0, 16),
+            Clip::new(1, 0, 16, Kind::Audio("loops/Break.wav".into())),
+            pattern(0, 400, 16),
+            Clip::new(2, 0, 16, ride(1)),
+            Clip::new(1, 32, 16, Kind::Audio("loops/Break.wav".into())),
+            Clip::new(2, 16, 16, ride(1)),
+        ]);
+        let fill = s.create.project.add_pattern();
+        s.create.project.patterns[fill].name = "Fill".into();
+        let rows: Vec<String> = s.create.more_rows(&s, Page::Sources).into_iter().map(|r| r.label).collect();
+        let break_row = rows.iter().position(|l| l == "Break  x2").expect("the sound, once, with its two clips");
+        assert_eq!(
+            rows.iter().filter(|l| l.ends_with("x2")).count(),
+            3,
+            "the pattern, the sound and the knob: {rows:?}"
+        );
+        assert!(rows.contains(&"Fill  x0".to_owned()), "a pattern nothing plays yet is there to be placed");
+        pick(&mut s, Menu::More(Page::Sources), Mo::Source(break_row as u16));
+        assert_eq!(s.create.chosen_clips(), [1, 4]);
+        pick(&mut s, Menu::More(Page::Sources), Mo::Source(0));
+        assert_eq!(s.create.chosen_clips(), [0, 2]);
+        pick(&mut s, Menu::More(Page::Sources), Mo::Source(fill as u16));
+        assert_eq!((s.create.place, s.create.pattern), (0, fill), "the next touch places it");
+        assert_eq!(s.create.chosen_clips(), [0, 2], "and what was chosen stays");
     }
 
     #[test]

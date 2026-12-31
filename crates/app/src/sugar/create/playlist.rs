@@ -163,6 +163,11 @@ pub enum Mk {
     Double,
     Earlier,
     Later,
+    /// Its clips silent, or heard again.
+    Mute,
+    /// A point of the tempo lane there, or the next metre from there on.
+    Tempo,
+    Metre,
     Cut,
     Remove,
 }
@@ -1300,6 +1305,7 @@ impl Create {
                 self.go(s, end);
                 return true;
             }
+            Key::Delete | Key::Backspace if m.shift && self.clip.is_some() => Sg::More(Mo::Close),
             Key::Char(c) if m.ctrl => match c.to_ascii_lowercase() {
                 'a' => Sg::Clip(Ct::All),
                 'c' => Sg::Clip(Ct::Copy),
