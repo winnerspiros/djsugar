@@ -7,11 +7,11 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::kit::{self, Look, S1, S2, S3, TOUCH};
-use super::pianoroll::{FOLDS, Hold, LANES, MODES, Menu, Mode, Pr, Roll, SNAPS, level, quick, rest, unit};
+use super::pianoroll::{FOLDS, Hold, LANES, MODES, Menu, Mode, Pr, Roll, SNAPS, drum, level, quick, rest, unit};
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
 use super::pianoroll_tools::{QUICK, Quick, Tool};
 use super::{Cr, Create, WIDE};
-use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, ideas, in_scale, look};
+use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 use crate::theme;
@@ -103,6 +103,7 @@ impl Create {
         ]);
         if wide {
             // Its MUTE stands among the modes.
+            row.push(("NOTES", false, c(Pr::Menu(Menu::Notes))));
             row.extend(&edits[..2]);
         } else {
             row.push((ch, false, c(Pr::Menu(Menu::Channel))));
@@ -123,7 +124,8 @@ impl Create {
         let open = &pat.notes[ch];
         let roll = &mut self.roll;
         (roll.area, roll.lane_r) = (Rect::new(r.x, top, r.w, room + SEAM), v);
-        roll.settle(g, open, &self.project, pat.ticks());
+        let sound = &self.project.channels[ch].sound;
+        roll.settle(g, open, &self.project, sound, pat.ticks());
         self.bars.areas[1] = Rect::new(r.x, r.y, r.w, r.h);
         roll.chosen.clear();
         roll.chosen.resize(open.len(), false);
@@ -132,7 +134,7 @@ impl Create {
                 *c = true;
             }
         }
-        rows(p, roll, &self.project, r.x, open);
+        rows(p, roll, &self.project, sound, r.x, open);
         lines(p, roll, &self.project, pat);
         ghosts(p, roll, pat, ch, self.project.channels[ch].step_key());
         notes(p, roll, open, look::hue(ch));
@@ -284,7 +286,7 @@ impl Create {
         };
         let one = |l: &str, on: bool, pr: Pr| (l.to_owned(), on, pr);
         match menu {
-            Menu::Mode => {
+            Menu::Mode | Menu::Notes => {
                 let modes: Vec<&str> = MODES.iter().map(|m| m.0).collect();
                 let on = MODES.iter().position(|m| m.2 == roll.mode).unwrap_or(0);
                 let chosen = vec![
@@ -301,7 +303,11 @@ impl Create {
                 let mut colours = vec![one("CHANNEL'S", roll.last.colour == 0, Pr::Colour(0))];
                 colours.extend((1..COLOURS.len()).map(|k| one(mark(k), false, Pr::Colour(k as u8))));
                 colours.push(one("CHOOSE ALL OF IT", false, Pr::SameColour));
-                vec![("A TOUCH", names(&modes, on, Pr::Mode)), ("CHOSEN NOTES", chosen), ("COLOUR", colours)]
+                let mut parts = vec![("CHOSEN NOTES", chosen), ("COLOUR", colours)];
+                if menu == Menu::Mode {
+                    parts.insert(0, ("A TOUCH", names(&modes, on, Pr::Mode)));
+                }
+                parts
             }
             Menu::Channel => {
                 let chs = self.project.channels.iter().enumerate();
@@ -386,7 +392,7 @@ impl Create {
 }
 
 /// The rows, lit where they are in the scale, and the keys beside them, lit for the notes chosen or heard.
-fn rows(p: &mut Painter, roll: &Roll, project: &Project, x: f32, open: &[Note]) {
+fn rows(p: &mut Painter, roll: &Roll, project: &Project, sound: &Sound, x: f32, open: &[Note]) {
     let g = roll.grid;
     let (r, root, scale) = (g.r, project.root % 12, project.scale);
     p.rect(r.x, r.y, r.w, r.h, 0.0, look::GROUND);
@@ -405,8 +411,11 @@ fn rows(p: &mut Painter, roll: &Roll, project: &Project, x: f32, open: &[Note]) 
             continue;
         }
         look::key(p, x, top, KEYS - 2.0, h, key, lit >> key & 1 == 1);
-        // Folded, neighbours are not a semitone apart: every key has its name.
-        if roll.fold > 0 && key % 12 != 0 && h > 9.0 {
+        // A kit's keys are its drums; folded, neighbours are not a semitone apart and every key has its name.
+        if let Some(name) = drum(sound, key).filter(|_| h > 9.0) {
+            p.rect(x, top, KEYS - 2.0, h - 1.0, 0.0, kit::INK3);
+            p.text_in(x + 3.0, top + h * 0.5 + 3.5, KEYS - 6.0, TINY, name);
+        } else if roll.fold > 0 && key % 12 != 0 && h > 9.0 {
             let ink = if look::black(key) { rgb(0xb8b4ac) } else { rgb(0x55524c) };
             p.text(x + 4.0, top + h * 0.5 + 3.5, Style { colour: ink, ..TINY }, NAMES[usize::from(key % 12)]);
         }

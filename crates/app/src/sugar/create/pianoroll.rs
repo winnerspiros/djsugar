@@ -4,6 +4,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use djsugar_studio::instrument::presets::{Engine, PRESETS};
+use djsugar_studio::instrument::{DRUM_KEYS, DRUM_PARTS, Kind as Inst};
 use sugar_layout::Rect;
 
 use super::pianoroll_chords::{self as chords, CHORDS};
@@ -62,12 +64,14 @@ const SIXTEENTHS: usize = 5;
 pub const LANES: [&str; 6] = ["VEL", "PAN", "MOD", "PITCH", "CHANCE", "REL"];
 
 /// Which rows are shown: every key, the scale's, or those with notes.
-pub const FOLDS: [&str; 3] = ["All keys", "Scale keys", "Used keys"];
+pub const FOLDS: [&str; 3] = ["All keys", "Scale keys", "Used keys, drums"];
 
 /// The lists the tool row opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
+    /// What a touch does, and what is done with chosen notes; the second alone where the modes have buttons.
     Mode,
+    Notes,
     Channel,
     Snap,
     Key,
@@ -454,6 +458,18 @@ pub fn set_level(n: &mut Note, lane: usize, u: f32) {
     }
 }
 
+/// The drum `sound` plays on `key`, for a kit.
+pub fn drum(sound: &Sound, key: u8) -> Option<&'static str> {
+    let kit = match sound {
+        Sound::Drum(_) => true,
+        Sound::Preset(n) => PRESETS.get(usize::from(*n)).is_some_and(|p| matches!(p.engine, Engine::Drums)),
+        Sound::Studio(spec) => matches!(spec.kind, Inst::Drums),
+        _ => false,
+    };
+    let part = DRUM_KEYS.iter().position(|&k| k == key).filter(|_| kit)?;
+    DRUM_PARTS.get(part).copied()
+}
+
 /// The quick command `q` as pressed.
 pub fn quick(q: Quick) -> Pr {
     Pr::Quick(QUICK.iter().position(|x| x.1 == q).unwrap_or(0) as u8)
@@ -528,7 +544,7 @@ impl Roll {
     }
 
     /// The row heights, the rows shown and the view settled before they are drawn in `r`.
-    pub fn settle(&mut self, r: Rect, notes: &[Note], project: &Project, len: u32) {
+    pub fn settle(&mut self, r: Rect, notes: &[Note], project: &Project, sound: &Sound, len: u32) {
         self.grid.r = r;
         if self.grid.row == 0.0 {
             self.grid.row = if r.h < 420.0 { 24.0 } else { 18.0 };
@@ -540,7 +556,7 @@ impl Roll {
             let (root, scale) = (project.root, project.scale);
             match self.fold {
                 1 => self.rows.fill(|k| used[usize::from(k)] || in_scale(k, root, scale)),
-                2 => self.rows.fill(|k| used[usize::from(k)]),
+                2 => self.rows.fill(|k| used[usize::from(k)] || drum(sound, k).is_some()),
                 _ => self.rows.fill(|_| true),
             }
         }
@@ -2057,6 +2073,10 @@ mod tests {
         s.create.roll_do(Pr::Fold(2));
         paint_at(&mut s, DESK.0, DESK.1);
         assert_eq!(s.create.roll.rows.keys, [63]);
+        s.create.project.channels[4].sound = Sound::Drum(0);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(s.create.roll.rows.keys, [63, 50, 46, 45, 42, 39, 38, 37, 36], "a kit shows its drums");
+        assert_eq!(drum(&Sound::Drum(0), 38), Some("Snare"));
     }
 
     #[test]
@@ -2112,8 +2132,17 @@ mod tests {
     #[test]
     fn every_list_opens_on_every_screen_and_its_buttons_are_big_enough() {
         for (w, h) in [PHONE, DESK, UPRIGHT, (1200.0, 700.0)] {
-            let menus =
-                [Menu::Mode, Menu::Channel, Menu::Snap, Menu::Key, Menu::Chord, Menu::Tools, Menu::View, Menu::Lane];
+            let menus = [
+                Menu::Mode,
+                Menu::Notes,
+                Menu::Channel,
+                Menu::Snap,
+                Menu::Key,
+                Menu::Chord,
+                Menu::Tools,
+                Menu::View,
+                Menu::Lane,
+            ];
             for m in menus {
                 let mut s = open((w, h), &[(0, 1, 60)]);
                 swipe(&mut s, Pr::Menu(m), &[(0.0, 0.0)]);
