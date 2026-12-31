@@ -17,6 +17,8 @@ use crate::create::render::What;
 use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
 use crate::state::{Key, Mods, State, Target};
 
+mod record;
+
 /// What a touch on the notes does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -135,6 +137,8 @@ pub enum Pr {
     Follow,
     Aloud,
     Typing,
+    /// A take clears the notes it comes to, rather than playing over them.
+    Replace,
     Fit,
     LaneKind(u8),
     /// Drags in the lane draw a straight line.
@@ -381,6 +385,9 @@ pub struct Roll {
     /// left be.
     ticked: Option<Instant>,
     seen: bool,
+    /// A take clears the open channel's notes as it comes to them, and the take doing so.
+    pub replace: bool,
+    wipe: record::Wipe,
     /// Kept between frames so that painting one allocates nothing: which notes are chosen, where notes start
     /// in order, and a line of text.
     pub chosen: Vec<bool>,
@@ -451,6 +458,8 @@ impl Default for Roll {
             deaf: false,
             spread: None,
             ticked: None,
+            replace: false,
+            wipe: record::Wipe::default(),
             seen: true,
             chosen: Vec::new(),
             starts: Vec::new(),
@@ -906,6 +915,7 @@ impl Create {
 
     /// Each frame: keys start and stop sounding, the view follows the playhead, or a pointer held past its edge.
     pub(super) fn roll_tick(&mut self) {
+        self.roll_replace();
         let now = crate::clock::now();
         if self.roll.hush.is_some_and(|t| now >= t) {
             self.roll.want.clear();
@@ -1328,6 +1338,7 @@ impl Create {
                 self.roll.want.clear();
             }
             Pr::Typing => self.roll.typing ^= true,
+            Pr::Replace => self.roll.replace ^= true,
             Pr::Fit => self.roll.fit = true,
             Pr::LaneKind(n) => {
                 self.roll.lane = usize::from(n) % LANES.len();
@@ -2791,6 +2802,45 @@ mod tests {
         let away = s.create.roll.grid.x0;
         run(&mut s, 5);
         assert_eq!(s.create.roll.grid.x0, away, "scrolled away by hand it stays");
+    }
+
+    #[test]
+    fn a_take_that_replaces_clears_the_old_notes_as_it_comes_to_them() {
+        for replace in [true, false] {
+            let mut s = open(PHONE, &[(0, 1, 60), (3, 1, 62), (12, 1, 64)]);
+            let (live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
+            live.play();
+            s.create.live = Some(live);
+            s.create.recording = true;
+            if replace {
+                swipe(&mut s, Pr::Replace, &[(0.0, 0.0)]);
+            }
+            s.create.roll.sel = vec![2];
+            let mut run = |s: &mut State, n: usize| {
+                for _ in 0..n {
+                    let (mut l, mut r) = (vec![0.0f32; 800], vec![0.0f32; 800]);
+                    voice.render(&mut l, &mut r);
+                    paint_at(s, PHONE.0, PHONE.1);
+                }
+            };
+            run(&mut s, 45);
+            if !replace {
+                assert_eq!(notes(&s).len(), 3, "played over, all stay");
+                continue;
+            }
+            assert_eq!(notes(&s), [(12, 1, 64)], "those it came to are gone, the one ahead stands");
+            assert!(s.create.roll.sel.is_empty(), "none is chosen by a place that has moved");
+            s.create.project.record(0, 4, 72, 100, 2 * STEP);
+            let len = s.create.project.patterns[0].ticks() / STEP;
+            run(&mut s, len as usize * 8);
+            assert_eq!(notes(&s), [(2, 1, 72)], "a round on, what the take put in is all there is");
+            undo(&mut s);
+            assert_eq!(notes(&s).len(), 2, "each note cleared comes back by undo");
+            s.create.recording = false;
+            s.create.project.record(0, 4, 74, 100, 0);
+            run(&mut s, len as usize * 8);
+            assert_eq!(notes(&s).len(), 3, "not recording, nothing is cleared");
+        }
     }
 
     /// A song of hundreds of bars whose last note ends on the bar: its overview has less than a pixel for it.

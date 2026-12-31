@@ -414,7 +414,14 @@ impl Create {
                         one("LANE SIZE", roll.lane_size > 0.0, Pr::LaneSize),
                     ],
                 ),
-                ("PLAY", vec![one("HEAR NOTES", roll.aloud, Pr::Aloud), one("TYPE NOTES", roll.typing, Pr::Typing)]),
+                (
+                    "PLAY",
+                    vec![
+                        one("HEAR NOTES", roll.aloud, Pr::Aloud),
+                        one("TYPE NOTES", roll.typing, Pr::Typing),
+                        one("RECORD REPLACES", roll.replace, Pr::Replace),
+                    ],
+                ),
             ],
             Menu::Lane => vec![
                 ("LANE", names(&LANES, roll.lane, Pr::LaneKind)),
