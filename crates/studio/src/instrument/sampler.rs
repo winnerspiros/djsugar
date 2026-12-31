@@ -579,7 +579,8 @@ impl Sampler {
         let looping = if b - a < 8 { Looping::Off } else { looping };
         let fade = match looping {
             Looping::Forward | Looping::Held => {
-                ((self.p[LOOP_FADE] * 0.001 * z.sample.rate) as usize).min(a).min((b - a) / 2)
+                let fade = if z.region.loop_fade > 0.0 { z.region.loop_fade } else { self.p[LOOP_FADE] };
+                ((fade * 0.001 * z.sample.rate) as usize).min(a).min((b - a) / 2)
             }
             _ => 0,
         };
@@ -650,6 +651,7 @@ impl Sampler {
         let own = f64::from(s.rate / rate);
         let root = r.root.map_or(p[ROOT], f32::from);
         let key = (f32::from(v.key) - root) * r.track + r.tune + p[TUNE];
+        let touch = r.touch.unwrap_or(p[VELOCITY_VOLUME]);
         let cut = 1000.0 / (CUT * rate);
         let slide = (CHUNK as f32 * -4.6 / (p[GLIDE] * 0.001 * rate).max(1.0)).exp();
         let edge = if v.track.repeats() || z.to >= s.len() { 0.0 } else { EDGE * 0.001 * s.rate };
@@ -750,10 +752,8 @@ impl Sampler {
                     *e *= (left as f32 / edge).clamp(0.0, 1.0);
                 }
             }
-            let level = volume
-                * z.gain
-                * (1.0 - p[VELOCITY_VOLUME] * (1.0 - v.velocity))
-                * (1.0 - p[LFO_VOLUME] * (0.5 - 0.5 * wave));
+            let level =
+                volume * z.gain * (1.0 - touch * (1.0 - v.velocity)) * (1.0 - p[LFO_VOLUME] * (0.5 - 0.5 * wave));
             // The side it leans to stays as it is, the other falls; both ride straight to where they go.
             let to = (level * (1.0 - v.pan).min(1.0), level * (1.0 + v.pan).min(1.0));
             let from = v.gains.replace(to).unwrap_or(to);

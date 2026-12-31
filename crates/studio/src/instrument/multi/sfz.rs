@@ -127,9 +127,11 @@ fn region(s: &Said, shift: i32) -> Option<Region> {
         track: f("pitch_keytrack").unwrap_or(100.0) / 100.0,
         tune: cents / 100.0 + f("transpose").unwrap_or(0.0),
         gain_db: f("volume").unwrap_or(0.0).clamp(-144.0, 24.0),
+        touch: f("amp_veltrack").map(|t| (t / 100.0).clamp(0.0, 1.0)),
         pan: (f("pan").unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0),
         looping,
         loop_frames: loop_frames.map(|(a, b)| (a, b + 1)),
+        loop_fade: ms("loop_crossfade", 0.0),
         reverse: s.get("direction").is_some_and(|d| d == "reverse"),
         one_shot: s.get("loop_mode").or_else(|| s.get("loopmode")).is_some_and(|m| m == "one_shot"),
         choke: 0,
@@ -250,7 +252,7 @@ mod tests {
             <region> sample=piano soft C4.wav key=c4 tune=-50
             <region> sample=piano soft G4.wav lokey=62 hikey=g5 pitch_keycenter=67 loop_mode=loop_sustain loop_start=10 loop_end=99
             <group> volume=0
-            <region> sample=hat closed.wav key=42 group=1 off_by=1 loop_mode=one_shot
+            <region> sample=hat closed.wav key=42 amp_veltrack=50 group=1 off_by=1 loop_mode=one_shot
             <region> sample=hat open.wav key=46 group=1 off_by=1 seq_length=2 seq_position=2 cutoff=800 fil_type=hpf_2p
             <region> sample=*sine key=50
             <region> sample=up.wav key=51 trigger=release
@@ -264,6 +266,7 @@ mod tests {
         assert_eq!(r[0].envelope.unwrap().release, 500.0);
         assert_eq!((r[1].keys, r[1].root), ((62, 79), Some(67)));
         assert_eq!((r[1].looping, r[1].loop_frames), (Some(Looping::Held), Some((10, 100))));
+        assert_eq!((r[2].touch, r[3].touch), (Some(0.5), None));
         assert!(r[2].one_shot && r[2].choke == 1 && r[3].choke == 1 && r[0].choke == 0);
         assert_eq!((r[2].velocities, r[2].gain_db), ((1, 127), 0.0), "the group before is forgotten");
         assert_eq!((r[3].turn, r[3].tone.unwrap().pass), (Some((1, 2)), Pass::High));

@@ -7,6 +7,7 @@ mod drums;
 mod front;
 pub mod kit;
 pub mod knobs;
+pub mod map;
 pub mod multi;
 pub mod presets;
 pub mod region;

@@ -27,6 +27,7 @@ mod pads;
 mod rack_drop;
 mod record;
 mod sound;
+mod zones;
 use crate::create::arrange;
 use crate::create::ideas;
 use crate::create::live::Live;
@@ -209,6 +210,7 @@ pub enum Cr {
     Sound(sound::Sp),
     /// The pads, slices and multi-samples of the SOUND section.
     Pads(pads::Pd),
+    Zones(zones::Zn),
     /// An empty pattern's invite: the starter beat put in its steps.
     Starter,
     /// Ideas: a progression or melody in the scale, the feel humanize gives, the last phrase played, a beat.
@@ -428,6 +430,7 @@ pub struct Create {
     vel_lane: Rect,
     panel: sound::Panel,
     pads: Box<pads::Panel>,
+    zones: Box<zones::Panel>,
     editor: edit::Editor,
     rec: record::Recorder,
     /// The next progression, melody seed, feel and beat the idea buttons give; keys heard lately.
@@ -546,6 +549,7 @@ impl Default for Create {
             vel_lane: Rect::new(0.0, 0.0, 0.0, 0.0),
             panel: sound::Panel::default(),
             pads: Box::default(),
+            zones: Box::default(),
             editor: edit::Editor::default(),
             rec: record::Recorder::default(),
             idea: [0; 4],
@@ -609,6 +613,7 @@ impl Create {
         self.job.is_some()
             || self.panel.busy()
             || self.pads.busy()
+            || self.zones.busy()
             || self.desk.busy()
             || self.rec.busy()
             || self.editor.busy()
@@ -1065,6 +1070,7 @@ impl Create {
         }
         self.sound_tick(s);
         self.pads_tick(s);
+        self.zones_tick(s);
         self.ed_tick(s);
         self.rec_tick(s);
         self.desk_tick(s);
@@ -1129,6 +1135,7 @@ impl Create {
         match t {
             Cr::Sound(t) => self.sound_press(s, t),
             Cr::Pads(t) => self.pads_press(s, t),
+            Cr::Zones(t) => self.zones_press(s, t),
             Cr::Edit(t) => self.ed_press(s, t),
             Cr::Rec(t) => self.rec_press(s, t),
             Cr::Play => self.play(s),
@@ -1881,6 +1888,7 @@ impl Create {
         match (t, self.grab) {
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
+            (Cr::Zones(t), _) => self.zones_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
             (Cr::Volume(c), Some(Grab::Level(v))) => self.project.channels[c].volume = level(v, dx / 80.0, 0.0),
@@ -2001,6 +2009,9 @@ impl Create {
         }
         if let Cr::Pads(t) = t {
             return self.pads_release(s, t, at);
+        }
+        if let Cr::Zones(t) = t {
+            return self.zones_release(t);
         }
         if let Cr::Edit(t) = t {
             self.ed_release(t, at);

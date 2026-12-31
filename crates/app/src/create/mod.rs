@@ -16,6 +16,7 @@ mod play;
 pub mod plugins;
 pub mod rack;
 pub mod render;
+pub mod resample;
 pub mod song;
 pub mod sound;
 pub mod strips;

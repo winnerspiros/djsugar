@@ -98,6 +98,7 @@ impl Sound {
             Sound::Sample(p, e) if e.is_plain() => json!({"sample": p.to_string_lossy()}),
             Sound::Sample(p, e) => json!({"sample": p.to_string_lossy(), "edit": e.to_json()}),
             Sound::Kit(k) => json!({"kit": k}),
+            Sound::Zones(m) => json!({"zones": m}),
             Sound::Multi(p, n) => json!({"multi": p.to_string_lossy(), "of": n}),
             Sound::Preset(n) => json!({"preset": PRESETS[usize::from(*n).min(PRESETS.len() - 1)].name}),
             Sound::Studio(spec) => json!({"studio": spec}),
@@ -113,6 +114,8 @@ impl Sound {
             Sound::Sample(p.into(), v.get("edit").map(sound::Edit::from_json).unwrap_or_default())
         } else if let Some(k) = v.get("kit") {
             Sound::Kit(serde_json::from_value(k.clone()).unwrap_or_default())
+        } else if let Some(m) = v.get("zones") {
+            Sound::Zones(serde_json::from_value(m.clone()).unwrap_or_default())
         } else if let Some(p) = v.get("multi").and_then(Value::as_str) {
             Sound::Multi(p.into(), v.int("of") as u16)
         } else if let Some(name) = v.get("preset").and_then(Value::as_str) {
@@ -544,6 +547,7 @@ impl Project {
             match &mut c.sound {
                 Sound::Sample(p, _) | Sound::Multi(p, _) if !p.as_os_str().is_empty() => f(p),
                 Sound::Kit(k) => k.files().for_each(&mut *f),
+                Sound::Zones(m) => m.files().for_each(&mut *f),
                 _ => {}
             }
         }
@@ -613,6 +617,10 @@ mod tests {
         p.add_channel("Pad", Sound::Preset(17));
         p.add_channel("Drum pads", Sound::Kit(pads::Kit::drums()));
         p.add_channel("Piano", Sound::Multi("/music/piano.sf2".into(), 3));
+        let mut map = pads::Map::default();
+        map.add("Low", pads::Source::File("/music/low.wav".into()), 36);
+        map.add("High", pads::Source::Of { file: "/music/piano.sf2".into(), preset: 1, sound: 4 }, 72);
+        p.add_channel("Own keys", Sound::Zones(map));
         p.add_channel("Own", Sound::Studio(InstrumentSpec { params: vec![1.5], ..InstrumentSpec::new(Inst::Bass808) }));
         let midi = MidiOut { port: "Minitaur".into(), channel: 3, program: Some(7), bank: Some(130) };
         p.add_channel("Hard", Sound::Midi(midi));

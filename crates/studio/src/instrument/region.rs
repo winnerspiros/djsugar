@@ -85,11 +85,15 @@ pub struct Region {
     /// Semitones.
     pub tune: f32,
     pub gain_db: f32,
+    /// How much softer touches play it softer, 0 to 1; none takes the knob's.
+    pub touch: Option<f32>,
     /// -1 to 1.
     pub pan: f32,
     /// None takes the Loop knob's; its frames count from the sample's start, none the whole region.
     pub looping: Option<Looping>,
     pub loop_frames: Option<(usize, usize)>,
+    /// Milliseconds its loop's end fades into what comes before its start; 0 takes the Loop fade knob's.
+    pub loop_fade: f32,
     pub reverse: bool,
     /// Plays to its end however short the note.
     pub one_shot: bool,
@@ -118,9 +122,11 @@ impl Default for Region {
             track: 1.0,
             tune: 0.0,
             gain_db: 0.0,
+            touch: None,
             pan: 0.0,
             looping: None,
             loop_frames: None,
+            loop_fade: 0.0,
             reverse: false,
             one_shot: false,
             choke: 0,

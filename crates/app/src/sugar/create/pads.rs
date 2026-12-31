@@ -10,6 +10,7 @@ use sugar_ui::{Painter, Style};
 
 use super::kit::{self, S1, S2};
 use super::rack_drop::Browsed;
+use super::zones::Zn;
 use super::{
     Cr, Create, DIM, LABEL, Note, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say, stem,
 };
@@ -83,27 +84,27 @@ const PAD_DIALS: [Dial; 7] =
     [Dial::Level, Dial::Pan, Dial::Pitch, Dial::Attack, Dial::Decay, Dial::Release, Dial::Tone];
 const LAYER_DIALS: [Dial; 4] = [Dial::LayerLevel, Dial::LayerPitch, Dial::LayerPan, Dial::Touch];
 /// Points a finger goes to turn a dial all the way.
-const TURN: f32 = 200.0;
+pub(super) const TURN: f32 = 200.0;
 /// How near a cut a finger takes hold of it.
-const NEAR: f32 = 24.0;
+pub(super) const NEAR: f32 = 24.0;
 /// How long a pad stays lit once hit.
 const FLASH: Duration = Duration::from_millis(220);
 /// Sounds whose looks are kept.
 const LOOKS: usize = 12;
 /// A button's height, and a row of them with its gap.
-const CHIP: f32 = 36.0;
+pub(super) const CHIP: f32 = 36.0;
 const LINE: f32 = 42.0;
-const DIAL_H: f32 = 62.0;
+pub(super) const DIAL_H: f32 = 62.0;
 const FILE_ROW: f32 = 48.0;
 /// The width of the switch to the instrument's knobs.
 const KNOBS: f32 = 66.0;
 
-type Slot<T> = Arc<Mutex<Option<T>>>;
+pub(super) type Slot<T> = Arc<Mutex<Option<T>>>;
 type Chopped = Option<(Kit, Look, Arc<djsugar_studio::Sample>)>;
 type Opened = (Option<Arc<Loaded>>, Vec<String>, Vec<((u8, u8), (u8, u8))>);
 
 /// Work done beside the screen, its answer taken once there.
-fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
+pub(super) fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
     let slot = Arc::new(Mutex::new(None));
     let out = slot.clone();
     let _ = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
@@ -115,7 +116,7 @@ fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'stati
     slot
 }
 
-fn answer<T>(slot: &Slot<T>) -> Option<T> {
+pub(super) fn answer<T>(slot: &Slot<T>) -> Option<T> {
     slot.lock().ok()?.take()
 }
 
@@ -134,6 +135,7 @@ struct Open {
     n: u16,
     names: Vec<String>,
     map: Vec<((u8, u8), (u8, u8))>,
+    loaded: Option<Arc<Loaded>>,
 }
 
 pub struct Panel {
@@ -220,8 +222,13 @@ impl Panel {
         Kit::key(self.chosen)
     }
 
-    fn look(&self, of: &Source) -> Option<&Look> {
+    pub(super) fn look(&self, of: &Source) -> Option<&Look> {
         self.looks.iter().find(|l| l.0 == *of)?.1.as_ref()
+    }
+
+    /// The wave as last drawn, and the shares of the sound at its sides.
+    pub(super) fn wave_at(&self) -> (Rect, (f32, f32)) {
+        (self.wave, self.seen)
     }
 
     fn keep_look(&mut self, of: Source, look: Option<Look>) {
@@ -331,18 +338,36 @@ fn source_name(s: &Source) -> String {
     match s {
         Source::Drum(n) => part_name(*n).to_owned(),
         Source::File(f) => stem(f),
+        Source::Of { file, sound, .. } => format!("{} {}", stem(file), sound + 1),
     }
 }
 
+/// A dial in `b` at `u` of its way, lit from `zero`: three quarters of a turn from the bottom left.
+pub(super) fn draw_dial(p: &mut Painter, b: Rect, name: &str, (u, zero): (f32, f32), value: &str) {
+    let (cx, cy, rad) = (b.x + b.w * 0.5, b.y + 31.0, 14.0);
+    p.arc(cx, cy, rad, 3.5, 0.625, 0.75, kit::INK4);
+    p.arc(cx, cy, rad, 3.5, 0.625 + 0.75 * u.min(zero), 0.75 * (u - zero).abs(), SUGAR);
+    let (sin, cos) = ((0.625 + 0.75 * u) * std::f32::consts::TAU).sin_cos();
+    p.line((cx + sin * 4.0, cy - cos * 4.0), (cx + sin * 9.0, cy - cos * 9.0), 2.0, TEXT);
+    kit::centred(p, Rect::new(b.x, b.y, b.w, 14.0), kit::CAPTION, name);
+    kit::centred(p, Rect::new(b.x, b.y + DIAL_H - 15.0, b.w, 12.0), SMALL, value);
+}
+
 /// Buttons in a row over `r`, on to a next one when they do not fit; returns the height taken.
-fn row(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Pd)]) -> f32 {
+pub(super) fn row<T: Copy>(
+    p: &mut Painter,
+    s: &mut State,
+    r: Rect,
+    items: &[(&str, bool, T)],
+    to: impl Fn(T) -> Cr,
+) -> f32 {
     let (mut x, mut y) = (r.x, r.y);
     for &(label, on, t) in items {
         let w = (p.text_width(LABEL, label) + 18.0).max(TOUCH).min(r.w);
         if x + w > r.x + r.w + 0.5 {
             (x, y) = (r.x, y + LINE);
         }
-        x = chip(p, s, Rect::new(x, y, w, CHIP), label, on, Cr::Pads(t)) + 6.0;
+        x = chip(p, s, Rect::new(x, y, w, CHIP), label, on, to(t)) + 6.0;
     }
     y + LINE - r.y
 }
@@ -364,7 +389,10 @@ impl Create {
 
     /// Whether the open channel is pads or a multi-sample, which the SOUND section shows here.
     pub(super) fn pads_open(&self) -> bool {
-        self.project.channels.get(self.channel).is_some_and(|c| matches!(c.sound, Sound::Kit(_) | Sound::Multi(..)))
+        self.project
+            .channels
+            .get(self.channel)
+            .is_some_and(|c| matches!(c.sound, Sound::Kit(_) | Sound::Multi(..) | Sound::Zones(_)))
     }
 
     /// Changes the chosen pad, kept for undo.
@@ -632,9 +660,19 @@ impl Create {
     pub(super) fn onto_chosen_pad(&mut self, s: &mut State, f: &Path) {
         if self.kit().is_some() {
             self.add_layer(s, &stem(f), Source::File(f.to_owned()));
+        } else if self.zones_open() {
+            self.add_zone(stem(f), f.to_owned(), None);
         } else {
             self.new_channel(&stem(f), Browsed::File(f.to_owned()));
         }
+    }
+
+    /// The open multi-sample's zones to lay out by hand, once it is loaded.
+    pub(super) fn opened_map(&self) -> Option<pads::Map> {
+        let o = &self.pads.open;
+        let same =
+            matches!(&self.project.channels[self.channel].sound, Sound::Multi(p, n) if (p, *n) == (&o.path, o.n));
+        Some(o.loaded.as_ref().filter(|_| same)?.map(&o.path, o.n))
     }
 
     /// The loop the kit is cut from and pad `i`'s part of it.
@@ -710,12 +748,14 @@ impl Create {
         }
     }
 
-    /// On a channel of one sample: it cut across the pads of a new channel. Returns where the next button goes.
+    /// What else a channel's sound can become: one sample cut across pads or put on zones, an instrument recorded.
+    /// Returns where the next button goes.
     pub(super) fn to_pads_chip(&self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
         if !matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
-            return r.x;
+            return self.to_keys_chip(p, s, r);
         }
-        chip(p, s, r, "TO PADS", self.pads.chopping.is_some(), Cr::Pads(Pd::ChopOpen)) + 6.0
+        let x = chip(p, s, r, "TO PADS", self.pads.chopping.is_some(), Cr::Pads(Pd::ChopOpen)) + 6.0;
+        chip(p, s, Rect { x, ..r }, "TO ZONES", false, Cr::Zones(Zn::OfSample)) + 6.0
     }
 
     fn chop(&mut self, s: &mut State, name: String, path: PathBuf) {
@@ -823,7 +863,7 @@ impl Create {
                 return say(s, format!("{} has nothing that can be played", stem(&path)));
             }
             if let Some(live) = &mut self.live {
-                live.decoded().keep_multi(&path, n, loaded);
+                live.decoded().keep_multi(&path, n, loaded.clone());
             }
             let name = names.get(usize::from(n)).cloned().unwrap_or_else(|| stem(&path));
             let sound = Sound::Multi(path.clone(), n);
@@ -833,7 +873,7 @@ impl Create {
                 self.project.channels[channel].name = name;
                 self.audition();
             }
-            self.pads.open = Open { path, n, names, map };
+            self.pads.open = Open { path, n, names, map, loaded };
         }
     }
 
@@ -863,8 +903,10 @@ impl Create {
     pub(super) fn pads_section(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let r = Rect::new(r.x + S2, r.y + S2, r.w - 2.0 * S2, r.h - 2.0 * S2);
         self.pads.lists = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
-        if self.kit().is_none() {
-            return self.multi_view(p, s, r);
+        match &self.project.channels[self.channel].sound {
+            Sound::Kit(_) => {}
+            Sound::Zones(_) => return self.zones_view(p, s, r),
+            _ => return self.multi_view(p, s, r),
         }
         let grid = Rect::new(r.x, r.y, (r.w * 0.44).min(r.h * 1.4), r.h);
         self.pad_grid(p, s, grid);
@@ -960,28 +1002,23 @@ impl Create {
         for (n, &d) in all.iter().enumerate() {
             let b = Rect::new(r.x + (n % across) as f32 * w, r.y + (n / across) as f32 * DIAL_H, w, DIAL_H);
             let v = reading(pad, self.pads.layer, d);
-            let (u, (lo, hi, _)) = (unit(d, v), range(d));
-            // Three quarters of a turn from the bottom left; one that goes both ways is lit from its middle.
+            let (lo, hi, _) = range(d);
             let zero = if lo < 0.0 { -lo / (hi - lo) } else { 0.0 };
-            let (cx, cy, rad) = (b.x + b.w * 0.5, b.y + 31.0, 14.0);
-            p.arc(cx, cy, rad, 3.5, 0.625, 0.75, kit::INK4);
-            p.arc(cx, cy, rad, 3.5, 0.625 + 0.75 * u.min(zero), 0.75 * (u - zero).abs(), SUGAR);
-            let turn = (0.625 + 0.75 * u) * std::f32::consts::TAU;
-            p.line(
-                (cx + turn.sin() * 4.0, cy - turn.cos() * 4.0),
-                (cx + turn.sin() * 9.0, cy - turn.cos() * 9.0),
-                2.0,
-                TEXT,
-            );
-            kit::centred(p, Rect::new(b.x, b.y, b.w, 14.0), kit::CAPTION, dial_name(d));
-            kit::centred(p, Rect::new(b.x, b.y + DIAL_H - 15.0, b.w, 12.0), SMALL, &said(d, v));
+            draw_dial(p, b, dial_name(d), (unit(d, v), zero), &said(d, v));
             hit(s, b, Target::Create(Cr::Pads(Pd::Dial(d))));
         }
         all.len().div_ceil(across) as f32 * DIAL_H
     }
 
     /// Draws `source` between shares `seen`, the parts in `bright` lit; what holds the picture is kept for touches.
-    fn draw_wave(&mut self, p: &mut Painter, r: Rect, source: &Source, seen: (f32, f32), bright: (f32, f32)) {
+    pub(super) fn draw_wave(
+        &mut self,
+        p: &mut Painter,
+        r: Rect,
+        source: &Source,
+        seen: (f32, f32),
+        bright: (f32, f32),
+    ) {
         self.want_look(source);
         (self.pads.wave, self.pads.seen) = (r, seen);
         p.rect(r.x, r.y, r.w, r.h, kit::R2, kit::INK0);
@@ -1023,7 +1060,7 @@ impl Create {
             ("CLEAR", false, Pd::Clear),
         ];
         let mut y = r.y + self.dials(p, s, r, &PAD_DIALS) + S1;
-        y += row(p, s, Rect::new(r.x, y, r.w, CHIP), &items);
+        y += row(p, s, Rect::new(r.x, y, r.w, CHIP), &items, Cr::Pads);
         let wave = Rect::new(r.x, y, r.w, (r.y + r.h - y).min(200.0));
         if wave.h < TOUCH {
             return;
@@ -1063,7 +1100,7 @@ impl Create {
         if matches!(pad.layers.get(open).map(|l| &l.source), Some(Source::Drum(_))) {
             items.push(("NEXT DRUM", false, Pd::NextDrum));
         }
-        let mut y = r.y + row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &items);
+        let mut y = r.y + row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &items, Cr::Pads);
         if pad.layers.is_empty() {
             let why = match &self.picked {
                 Some((name, _)) => format!("Empty: + PICKED puts {name} here"),
@@ -1097,7 +1134,7 @@ impl Create {
             self.kit().and_then(|k| Some((k.cut.clone()?, k.span()?, k.fit, k.bpm, k.pads.len())))
         else {
             let label = if self.pads.chopping.is_some() { "CUTTING..." } else { "CUT TO PADS" };
-            row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &[(label, self.picked.is_some(), Pd::Chop)]);
+            row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &[(label, self.picked.is_some(), Pd::Chop)], Cr::Pads);
             let name = self.picked.as_ref().map_or("nothing yet: pick a loop, song or stem in BROWSE", |x| &x.0);
             p.text_in(r.x, r.y + LINE + 16.0, r.w, SMALL, &format!("Cuts the picked sound at its hits: {name}"));
             return;
@@ -1114,7 +1151,7 @@ impl Create {
             (&tempo, fit, Pd::Fit),
             ("TO NOTES", false, Pd::ToNotes),
         ];
-        let y = r.y + row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &items) + 14.0;
+        let y = r.y + row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &items, Cr::Pads) + 14.0;
         p.text_in(r.x, y - 4.0, r.w, SMALL, &format!("{} - {n} slices", stem(&file)));
         let wave = Rect::new(r.x, y, r.w, (r.y + r.h - y).clamp(TOUCH, 260.0));
         let room = (span.1 - span.0) * 0.02;
@@ -1199,8 +1236,11 @@ impl Create {
             self.pads.opening = Some((self.channel, path.clone(), n, aside("create-multi", work)));
         }
         let left = Rect::new(r.x, r.y, r.w * 0.4, r.h);
-        p.text_in(left.x, left.y + 24.0, left.w - KNOBS - 6.0, kit::CAPTION, "SFZ, SOUNDFONTS, FOLDERS OF NOTES");
+        p.text_in(left.x, left.y + 24.0, left.w - 2.0 * KNOBS - 12.0, kit::CAPTION, "SFZ, SOUNDFONTS, FOLDERS");
         self.knobs_chip(p, s, Rect::new(left.x + left.w - KNOBS, left.y, KNOBS, 40.0));
+        let own = Rect::new(left.x + left.w - 2.0 * KNOBS - 6.0, left.y, KNOBS, 40.0);
+        let (label, t) = if path.as_os_str().is_empty() { ("EMPTY", Zn::New) } else { ("ZONES", Zn::Own) };
+        chip(p, s, own, label, false, Cr::Zones(t));
         let list = Rect::new(left.x, left.y + 46.0, left.w, left.h - 46.0);
         let files = self.pads.files.clone().unwrap_or_default();
         if files.is_empty() {
@@ -1543,7 +1583,8 @@ mod tests {
                             let keys = (20 + k * 9, 28 + k * 9);
                             [(keys, (1, 60)), (keys, (61, 127))]
                         });
-                        s.create.pads.open = Open { path: "/x/Piano.sf2".into(), n: 1, names, map: map.collect() };
+                        s.create.pads.open =
+                            Open { path: "/x/Piano.sf2".into(), n: 1, names, map: map.collect(), loaded: None };
                     }
                     _ => {
                         for t in [Pd::Hit(2), Pd::AddDrum, Pd::NextDrum, Pd::AddDrum, Pd::Step(4), Pd::Step(12)] {

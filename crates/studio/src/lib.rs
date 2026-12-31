@@ -8,6 +8,7 @@ pub mod engine;
 pub mod fx;
 pub mod graph;
 pub mod instrument;
+pub mod loops;
 pub mod loudness;
 pub mod meters;
 pub mod mixer;

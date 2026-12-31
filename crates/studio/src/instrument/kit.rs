@@ -20,6 +20,22 @@ pub enum Source {
     /// One of the built-in drums, by its place in [`super::DRUM_PARTS`].
     Drum(u8),
     File(PathBuf),
+    /// One of the sounds of a multi-sample, by its place there.
+    Of {
+        file: PathBuf,
+        preset: u16,
+        sound: u32,
+    },
+}
+
+impl Source {
+    /// The file it is in, to be read or changed.
+    pub fn file_mut(&mut self) -> Option<&mut PathBuf> {
+        match self {
+            Source::Drum(_) => None,
+            Source::File(f) | Source::Of { file: f, .. } => Some(f),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -340,7 +356,7 @@ impl Kit {
     /// Every place that names a file, to be read or changed.
     pub fn files(&mut self) -> impl Iterator<Item = &mut PathBuf> {
         let layers = self.pads.iter_mut().flat_map(|p| &mut p.layers);
-        let files = layers.filter_map(|l| if let Source::File(f) = &mut l.source { Some(f) } else { None });
+        let files = layers.filter_map(|l| l.source.file_mut());
         self.cut.iter_mut().chain(files)
     }
 
@@ -401,7 +417,7 @@ mod tests {
         assert_eq!(k.pads.len(), BANK);
         let r = k.regions(|s| match s {
             Source::Drum(n) => Some((u32::from(*n), 100)),
-            Source::File(_) => None,
+            _ => None,
         });
         let keys: Vec<u8> = r.iter().map(|r| r.keys.0).collect();
         let mut want = super::super::DRUM_KEYS.to_vec();
