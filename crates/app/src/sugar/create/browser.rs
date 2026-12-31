@@ -60,7 +60,7 @@ pub enum Br {
 
 /// What a row is.
 #[derive(Clone, Debug, PartialEq)]
-enum Pick {
+pub(super) enum Pick {
     Sound(Sound),
     /// A sound of the player's own.
     Own(PathBuf),
@@ -116,7 +116,7 @@ pub struct Browser {
     pub(super) changes: u32,
     rows: Vec<Row>,
     made: Option<Made>,
-    chosen: Option<Pick>,
+    pub(super) chosen: Option<Pick>,
     /// Not wanted: sounds are heard as they are.
     as_is: bool,
     asked: u64,

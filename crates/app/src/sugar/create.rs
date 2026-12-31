@@ -34,6 +34,7 @@ mod midi_panel;
 mod midi_tied;
 mod midi_touch;
 mod mixer;
+mod mixer_auto;
 mod mixer_follow;
 mod pads;
 mod pianoroll;

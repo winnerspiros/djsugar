@@ -228,6 +228,7 @@ fn rack(t: Rk) -> Option<(Icon, u8)> {
 fn mix(t: Mx) -> Option<(Icon, u8)> {
     use super::mixer::Tool;
     Some(match t {
+        Mx::Auto(_) => (Icon::Wand, 0),
         Mx::Add => (Icon::Plus, 0),
         Mx::Routes => (Icon::Route, 0),
         Mx::Link => (Icon::Link, 0),
