@@ -2,7 +2,7 @@
 //! a grid or where their sound hits, stuttered, and joined again; put on the snap, repeated to the end of the loop
 //! region or the song, deleted with the gap closed; given something else to play; audio brought up to full level.
 
-use super::pianoroll_chords::{KNOWN, offered};
+use super::pianoroll_chords::{KNOWN, named, offered};
 use super::playlist::{Ct, Sg, Tm, Tr};
 use super::playlist_menu::{Menu, Row, more, row, tint};
 use super::playlist_wave::Peaks;
@@ -179,6 +179,8 @@ pub enum Mo {
     /// name played on the open channel, as a clip of a pattern of its own.
     Chords(u8),
     PlayChords,
+    /// The chords the leading pattern clip plays, bar by bar, written on the markers.
+    ReadChords,
 }
 
 impl Create {
@@ -198,6 +200,7 @@ impl Create {
             Mo::Find | Mo::FindOn => return self.find_action(s, m == Mo::FindOn),
             Mo::Chords(n) => return self.write_chords(s, usize::from(n)),
             Mo::PlayChords => return self.play_chords(s),
+            Mo::ReadChords => return self.read_chords(s),
             Mo::Only | Mo::Unmute => return self.mute_but(s, if m == Mo::Only { &v } else { &[] }, m == Mo::Only),
             _ if v.is_empty() => return,
             Mo::Chop(g) => return self.chop_clips(s, &v, g, false),
@@ -312,6 +315,51 @@ impl Create {
             }
         }
         say(s, format!("{}, a bar each: Build > Chords plays them", names.join("  ")));
+    }
+
+    /// Names the chord the leading pattern clip plays in each of its bars on a marker there: what its tuned
+    /// channels sound together, drums left out. A bar with no chord to name is left as it is.
+    fn read_chords(&mut self, s: &mut State) {
+        let p = &self.project;
+        let Some(c) = self.clip.and_then(|i| p.clips.get(i)) else { return };
+        let Kind::Pattern(n) = c.kind else { return };
+        let Some(pat) = p.patterns.get(n) else { return };
+        let round = pat.ticks().max(1);
+        let tuned = |ch: usize| p.channels.get(ch).is_some_and(|x| !matches!(x.sound, Sound::Drum(_) | Sound::Kit(_)));
+        let bars: Vec<(u32, u32)> = {
+            let lines = p.beats(i64::from(c.at), i64::from(c.at + c.len)).into_iter().filter(|b| b.1);
+            let starts: Vec<u32> = lines.map(|b| b.0 as u32).collect();
+            starts.iter().enumerate().map(|(k, &a)| (a, starts.get(k + 1).copied().unwrap_or(c.at + c.len))).collect()
+        };
+        let mut found: Vec<(u32, String)> = Vec::new();
+        for (from, to) in bars {
+            // The bar as the pattern counts its own time, which comes round along the clip.
+            let start = (from.saturating_sub(c.at) * STEP + c.offset_ticks()) % round;
+            let len = (to - from) * STEP;
+            let sounds = |note: &&Note| {
+                let at = (note.at % round + round - start) % round;
+                at < len || at + note.len > round
+            };
+            let keys = (0..pat.notes.len()).filter(|&ch| tuned(ch)).flat_map(|ch| pat.notes[ch].iter().filter(sounds));
+            if let Some(name) = named(keys.map(|x| x.pitch)) {
+                found.push((from, name));
+            }
+        }
+        if found.is_empty() {
+            return say(s, "No chord to name in it: two keys or more of a tuned channel make one".into());
+        }
+        self.edit();
+        let markers = &mut self.project.markers;
+        for (at, chord) in &found {
+            match markers.iter_mut().find(|m| m.at == *at) {
+                Some(m) => m.name = format!("{} {chord}", section_of(&m.name)).trim_start().to_owned(),
+                None => {
+                    let i = markers.partition_point(|m| m.at < *at);
+                    markers.insert(i, Marker { at: *at, name: chord.clone() });
+                }
+            }
+        }
+        say(s, format!("{} bars named by their chords", found.len()));
     }
 
     /// Plays the chords the markers name on the open channel: a pattern of its own, each chord held to the next
@@ -1128,6 +1176,9 @@ impl Create {
                     .enumerate()
                     .map(|(n, names)| row(names.join("  "), false, Sg::More(Mo::Chords(n as u8))))
                     .collect();
+                if lead.is_some_and(|c| matches!(c.kind, Kind::Pattern(_))) {
+                    v.push(row("Name the chords this clip plays", false, Sg::More(Mo::ReadChords)));
+                }
                 if p.markers.iter().any(|m| chord_of(&m.name).is_some()) {
                     let on = p.channels.get(self.channel).map_or("", |c| c.name.as_str());
                     v.push(row(format!("Play the markers' chords on {on}"), false, Sg::More(Mo::PlayChords)));
@@ -1234,9 +1285,8 @@ fn progressions(p: &Project) -> Vec<Vec<String>> {
 /// A chord: its root from C and its steps over it.
 type Chord = (u8, &'static [u8]);
 
-/// The chord a marker's name ends in ("Am", "Verse F#m7", "Bb").
-fn chord_of(name: &str) -> Option<Chord> {
-    let word = name.split_whitespace().next_back()?;
+/// The key a word starts with, from C ("F#", "Bb", "A"), and what comes after it.
+fn key_of(word: &str) -> Option<(u8, &str)> {
     let letter = word.chars().next().filter(|c| ('A'..='G').contains(c))?;
     let natural = NAMES.iter().position(|n| n.len() == 1 && n.starts_with(letter))? as i32;
     let (bent, rest) = match word[1..].chars().next() {
@@ -1244,8 +1294,18 @@ fn chord_of(name: &str) -> Option<Chord> {
         Some('b') => (-1, &word[2..]),
         _ => (0, &word[1..]),
     };
-    let steps = KNOWN.iter().find(|k| k.1 == rest)?.0;
-    Some(((natural + bent).rem_euclid(12) as u8, steps))
+    Some(((natural + bent).rem_euclid(12) as u8, rest))
+}
+
+/// The chord a marker's name ends in ("Am", "Verse F#m7", "Bb"; "C/E" is C whatever its bass).
+fn chord_of(name: &str) -> Option<Chord> {
+    let word = name.split_whitespace().next_back()?;
+    let (chord, bass) = word.split_once('/').map_or((word, None), |(c, b)| (c, Some(b)));
+    if bass.is_some_and(|b| !matches!(key_of(b), Some((_, "")))) {
+        return None;
+    }
+    let (root, rest) = key_of(chord)?;
+    Some((root, KNOWN.iter().find(|k| k.1 == rest)?.0))
 }
 
 /// A marker's name without the chord it ends in: the section it names, if any.
@@ -2337,19 +2397,34 @@ mod tests {
         assert_eq!(now, named(&[(0, "C"), (16, "Verse Am"), (32, "F"), (48, "G"), (64, "C"), (80, "Am")]));
 
         // Played on the open channel: a pattern of its own, each chord held to the next marker.
-        s.create.channel = 2;
+        s.create.project.add_channel("Keys", Sound::Synth { wave: 0, attack: 4, release: 80, glide: 0 });
+        let keys = s.create.project.channels.len() - 1;
+        s.create.channel = keys;
         pick(&mut s, Menu::More(Page::Chords), Mo::PlayChords);
         let clip = s.create.project.clips.last().unwrap().clone();
         let Kind::Pattern(n) = clip.kind else { panic!("a pattern clip") };
         assert_eq!((clip.track, clip.at, clip.len, n), (1, 0, 96, s.create.project.patterns.len() - 1));
         let pat = &s.create.project.patterns[n];
         assert_eq!((pat.name.as_str(), pat.len), ("Chords", 96));
-        let heard: Vec<(u32, u32, u8)> = pat.notes[2].iter().map(|x| (x.at / STEP, x.len / STEP, x.pitch)).collect();
+        let heard: Vec<(u32, u32, u8)> = pat.notes[keys].iter().map(|x| (x.at / STEP, x.len / STEP, x.pitch)).collect();
         assert_eq!(heard.len(), 18, "six triads");
         assert_eq!(heard[..6], [(0, 16, 52), (0, 16, 55), (0, 16, 60), (16, 16, 52), (16, 16, 57), (16, 16, 60)]);
-        assert!(pat.notes.iter().enumerate().all(|(c, x)| c == 2 || x.is_empty()), "on no other channel");
+        assert!(pat.notes.iter().enumerate().all(|(c, x)| c == keys || x.is_empty()), "on no other channel");
         s.create_key(Key::Char('z'), CTRL);
         assert_eq!(s.create.project.patterns.len(), n, "one step: the pattern and its clip");
+        // Read back from the clip it made, bar by bar: the same chords, on markers that had none.
+        s.create_key(Key::Char('y'), CTRL);
+        s.create.project.markers.clear();
+        s.create.choose(vec![1], Some(1));
+        pick(&mut s, Menu::More(Page::Chords), Mo::ReadChords);
+        let read = named(&[(0, "C/E"), (16, "Am/E"), (32, "F"), (48, "G"), (64, "C/G"), (80, "Am")]);
+        assert_eq!(names(&s), read, "as they are turned, the bass after the stroke");
+        assert_eq!((chord_of("C/E"), chord_of("Am/E"), chord_of("C/x")), (chord_of("C"), chord_of("Am"), None));
+        // A clip of drums has no chord in it, and says so.
+        let drums = s.create.project.markers.len();
+        s.create.choose(vec![0], Some(0));
+        pick(&mut s, Menu::More(Page::Chords), Mo::ReadChords);
+        assert_eq!(s.create.project.markers.len(), drums);
         // In a minor key the progressions are the minor ones.
         (s.create.project.root, s.create.project.scale) = (9, 2);
         assert_eq!(s.create.more_rows(&s, Page::Chords)[0].label, "Am  F  C  G");
