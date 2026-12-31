@@ -1,9 +1,149 @@
-//! What each of the piano roll's tools does, in a line, for the hint bar, with the key that opens it.
+//! What each control of the piano roll does, in a line, for the hint bar: said as the pointer comes over it.
 
-use super::super::pianoroll_tools::{More, Tool};
+use super::super::pianoroll_tools::{More, Quick, Tool};
+use super::{Menu, Mode, Pr};
 
-/// What `t` does, and its key.
-pub fn tool_hint(t: Tool) -> (&'static str, &'static str) {
+/// What `t` does and the key that does it too, where one key does on every machine.
+pub fn hint(t: Pr) -> (&'static str, &'static str) {
+    match t {
+        Pr::Grid => (
+            "Draw notes, right drag to erase; pull an end for the length, with Shift for all chosen; Alt and the wheel for the level; hold for a box",
+            "",
+        ),
+        Pr::Keys => ("Hear a key; drag to scroll, with Ctrl to zoom", ""),
+        Pr::Lane => ("Draw how loud each note is, or what the lane shows", ""),
+        Pr::Ruler => ("Tap for the marker, twice to play from it; drag for the part that loops", ""),
+        Pr::Overview => ("The whole pattern: drag to the part to see", ""),
+        Pr::Seam => ("Drag to give the lane more room, or less", ""),
+        Pr::Menu(m) => (menu(m), ""),
+        Pr::Mode(m) => mode(m),
+        Pr::Channel(_) => ("Opens this channel's notes", ""),
+        Pr::Snap(_) => ("Notes land on this: a bar down to a sixty-fourth, triplets, or anywhere", ""),
+        Pr::Root(_) => ("The song's key starts on this note", ""),
+        Pr::Scale(_) => ("The song's scale: its rows are lit", ""),
+        Pr::Lock => ("Notes drawn and moved land on the scale", "K"),
+        Pr::Chord(_) => ("A touch puts down this whole chord", ""),
+        Pr::Voicing(_) => ("How a stamped chord's notes are set out", ""),
+        Pr::Offer(_) => ("Puts this chord of the key in at the cursor", ""),
+        Pr::Next(_) => ("A chord that goes well after the one at the cursor", ""),
+        Pr::WholeTune => ("Chords, a bass and a melody, each on a channel of its own", ""),
+        Pr::Progression(_) => ("Puts in these chords one after another", ""),
+        Pr::Feel(_) => ("Shifts and weighs the notes for this feel", ""),
+        Pr::Catch => ("Puts in what was last played on the keys, though nothing recorded", ""),
+        Pr::Steps => ("Turns the channel's steps into notes", ""),
+        Pr::Colour(_) => ("Gives the chosen notes, and new ones, this colour", ""),
+        Pr::SameColour => ("Chooses every note of the colour new notes take", ""),
+        Pr::Keep => ("Keeps the chosen notes as a phrase for any pattern of any project", ""),
+        Pr::KeepMidi => ("Keeps the chosen notes as a MIDI file other programs read", ""),
+        Pr::Phrase(_) => ("Puts this phrase in at the cursor", ""),
+        Pr::Forget => ("A tap then takes away for good, until this is off", ""),
+        Pr::Listen => ("Writes a sound down as notes: the channel's sample, or the browser's pick", ""),
+        Pr::Quick(q) => quick(q),
+        Pr::Tool(tool) => self::tool(tool),
+        Pr::Knob(_) => ("Drag or turn the wheel; the notes change as it moves", ""),
+        Pr::Reset => ("Puts the tool's knobs back where they start", ""),
+        Pr::Another => ("Another idea of the same kind", ""),
+        Pr::Done(true) => ("Keeps what the tool did", "Enter"),
+        Pr::Done(false) => ("Puts the notes back as they were", "Escape"),
+        Pr::Fold(_) => ("Shows every key, the scale's, or only those with notes", ""),
+        Pr::Ghosts => ("Shows the other channels' notes behind these", "G"),
+        Pr::Names => ("Names the pattern's chords along the ruler", ""),
+        Pr::Backdrop => ("Draws the browser's picked sound behind the notes", ""),
+        Pr::Follow => ("The view turns the page as the playhead leaves it", ""),
+        Pr::Aloud => ("Notes are heard as they are drawn and moved", ""),
+        Pr::Typing => ("The computer's letters play notes in at the cursor", ""),
+        Pr::Replace => ("A take clears the notes it comes to, rather than playing over them", ""),
+        Pr::LoopSpan => ("Plays the beats of the chosen notes round and round", "Shift L"),
+        Pr::Fit => ("Fits all the notes in view", "F"),
+        Pr::LaneKind(_) => ("What the lane under the notes shows and sets", ""),
+        Pr::Line => ("A drag in the lane draws a straight line", ""),
+        Pr::LaneSize => ("The lane tall, short, or away", ""),
+        Pr::Copy => ("Copies the chosen notes, or all", ""),
+        Pr::Cut => ("Cuts the chosen notes out, to paste", ""),
+        Pr::Paste => ("Puts what was copied in at the cursor", ""),
+        Pr::Dup => ("Puts the chosen notes again right after themselves", ""),
+        Pr::Delete => ("Takes the chosen notes away", "Delete"),
+        Pr::All => ("Chooses every note", ""),
+        Pr::Invert => ("Chooses the notes that are not chosen", ""),
+        Pr::Space(true) => ("Opens a gap as long as the chosen notes, or a bar at the cursor", ""),
+        Pr::Space(false) => ("Takes the chosen notes out and closes the gap", ""),
+        Pr::MarkHere => ("Puts a marker at the cursor, or takes away the one there", "M"),
+        Pr::Mark(_) => ("Tap to go to this marker; tap again to name it", "Ctrl Left, Right"),
+        Pr::Preset(_) => ("Sets the tool's knobs like this", ""),
+        Pr::KeepKnobs => ("Keeps the knobs as they stand, to set them again later", ""),
+        Pr::SendTo(_) => ("Sends the chosen notes to this channel", ""),
+        Pr::Copying => ("Notes sent to another channel also stay here", ""),
+        Pr::FindKey => ("Tells the song's key from its notes, and sets it", ""),
+        Pr::Rekey => ("When the key is changed, every channel's notes go with it", ""),
+        // The ground round a list and the list's own say nothing; nor does a button that has no line yet.
+        _ => ("", ""),
+    }
+}
+
+fn menu(m: Menu) -> &'static str {
+    match m {
+        Menu::Mode => "What a touch does, and what can be done with the chosen notes",
+        Menu::Notes => "What can be done with the chosen notes",
+        Menu::Channel => "The channel whose notes are open",
+        Menu::Snap => "What notes land on",
+        Menu::Key => "The song's key and scale",
+        Menu::Chord => "Chords: of the key, in a row, or stamped by a touch",
+        Menu::Tools => "Everything that changes notes: with knobs, or at once",
+        Menu::Ideas => "Chords, melodies and bass lines that fit the song",
+        Menu::Phrases => "Phrases kept, to put in anywhere",
+        Menu::View => "What is shown, heard and looped",
+        Menu::Lane => "What the lane shows, and how it is drawn in",
+        Menu::Presets => "Ready-made settings of this tool, and your own",
+    }
+}
+
+fn mode(m: Mode) -> (&'static str, &'static str) {
+    match m {
+        Mode::Draw => ("A touch puts a note down; a drag moves it", "P"),
+        Mode::Paint => ("A drag lays notes one after another", "B"),
+        Mode::Erase => ("A sweep takes away every note it crosses", "D"),
+        Mode::Mute => ("A sweep mutes notes, or brings them back", "T"),
+        Mode::Slice => ("A line cuts every note it crosses", "C"),
+        Mode::Select => ("A drag draws a box round the notes to choose", "E"),
+        Mode::Zoom => ("A drag shows that part; a tap comes closer", "Z"),
+        Mode::Hear => ("A drag plays the notes it passes", "Y"),
+    }
+}
+
+fn quick(q: Quick) -> (&'static str, &'static str) {
+    match q {
+        Quick::Quantize => ("Puts starts and lengths on the snap", ""),
+        Quick::Starts => ("Puts only the starts on the snap", "Shift Q"),
+        Quick::Legato => ("Draws each note out to the next", ""),
+        Quick::Chop => ("Cuts the notes at every snap", ""),
+        Quick::Glue => ("Joins notes that touch on a key", ""),
+        Quick::Short => ("Makes every note one snap long", "Shift D"),
+        Quick::Flip => ("Plays the notes backwards", ""),
+        Quick::Double => ("Twice as long and as far apart", ""),
+        Quick::Half => ("Half as long and as far apart", ""),
+        Quick::Up(1) => ("A semitone up", "Shift Up"),
+        Quick::Up(-1) => ("A semitone down", "Shift Down"),
+        Quick::Up(by) if by > 0 => ("An octave up", ""),
+        Quick::Up(_) => ("An octave down", ""),
+        Quick::ToScale => ("Moves the notes onto the song's scale", ""),
+        Quick::Mute => ("Mutes the chosen notes, or brings them back", "Alt M"),
+        Quick::Slide => ("The chosen notes glide in from the note before; with none chosen, new ones do", "S"),
+        Quick::More(More::InvertUp) => ("Each chord's lowest note goes over its highest", ""),
+        Quick::More(More::InvertDown) => ("Each chord's highest note goes under its lowest", ""),
+        Quick::More(More::KeyUp) => ("A step up the song's scale", "Alt Up"),
+        Quick::More(More::KeyDown) => ("A step down the song's scale", "Alt Down"),
+        Quick::More(More::OctaveOver) => ("Every note again an octave higher", ""),
+        Quick::More(More::OctaveUnder) => ("Every note again an octave lower", ""),
+        Quick::More(More::Tidy) => ("Takes away doubled notes and ends those that run into the next", ""),
+        Quick::More(More::Tops) => ("Chooses each chord's highest note: the tune", ""),
+        Quick::More(More::Bass) => ("Chooses each chord's lowest note: the bass", ""),
+        Quick::More(More::EveryOther) => ("Chooses every other start", ""),
+        Quick::More(More::Muted) => ("Chooses the notes that are muted", ""),
+        Quick::More(More::Chance) => ("Chooses half of the notes, by chance", ""),
+    }
+}
+
+fn tool(t: Tool) -> (&'static str, &'static str) {
     match t {
         Tool::Quantize => ("Draws notes to the grid: how far, their ends too, with swing", "Alt Q"),
         Tool::Chop => ("Cuts notes into even pieces, a rhythm, or a fading roll", "Alt U"),
@@ -31,44 +171,31 @@ pub fn tool_hint(t: Tool) -> (&'static str, &'static str) {
     }
 }
 
-/// What a command done at once does, of those in [`More`].
-pub fn more_hint(m: More) -> (&'static str, &'static str) {
-    match m {
-        More::InvertUp => ("Each chord's lowest note goes over its highest", ""),
-        More::InvertDown => ("Each chord's highest note goes under its lowest", ""),
-        More::KeyUp => ("A step up the song's scale", "Alt Up"),
-        More::KeyDown => ("A step down the song's scale", "Alt Down"),
-        More::OctaveOver => ("Every note again an octave higher", ""),
-        More::OctaveUnder => ("Every note again an octave lower", ""),
-        More::Tidy => ("Takes away doubled notes and ends those that run into the next", ""),
-        More::Tops => ("Chooses each chord's highest note: the tune", ""),
-        More::Bass => ("Chooses each chord's lowest note: the bass", ""),
-        More::EveryOther => ("Chooses every other start", ""),
-        More::Muted => ("Chooses the notes that are muted", ""),
-        More::Chance => ("Chooses half of the notes, by chance", ""),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::{Pr, keys_of};
+    use super::super::{MODES, keys_of};
     use super::*;
-    use crate::sugar::create::pianoroll_tools::{CHOOSE, MORE, Quick};
+    use crate::sugar::create::pianoroll_tools::{CHOOSE, MORE, QUICK};
 
     #[test]
-    fn every_tool_says_what_it_does_and_names_its_real_key() {
-        for t in Tool::ALL {
-            let (says, key) = tool_hint(t);
+    fn every_mode_tool_and_command_says_what_it_does_and_names_its_real_key() {
+        let mut all: Vec<Pr> = MODES.iter().map(|m| Pr::Mode(m.1)).collect();
+        all.extend(Tool::ALL.map(Pr::Tool));
+        all.extend(QUICK.iter().map(|q| Pr::Quick(q.1)));
+        all.extend(MORE.iter().chain(&CHOOSE).map(|m| Pr::Quick(Quick::More(m.1))));
+        all.extend([Pr::Lock, Pr::Ghosts, Pr::LoopSpan, Pr::Fit, Pr::MarkHere, Pr::Delete]);
+        for t in all {
+            let (says, key) = hint(t);
             assert!(says.len() > 8 && says.len() < 90 && !says.ends_with('.'), "{t:?}: {says}");
-            // The hint bar writes a key's parts with a space between, the roll's lists with a plus.
-            let real = keys_of(Pr::Tool(t)).map(|k| k.replace('+', " "));
-            assert_eq!(real.as_deref(), Some(key), "{t:?} is said to be on {key}");
+            if !key.is_empty() && key != "Delete" {
+                assert_eq!(
+                    keys_of(t).map(|k| k.replace('+', " ")).as_deref(),
+                    Some(key),
+                    "{t:?} is said to be on {key}"
+                );
+            }
         }
-        for (_, m) in MORE.iter().chain(&CHOOSE) {
-            let (says, key) = more_hint(*m);
-            assert!(says.len() > 8 && says.len() < 90 && !says.ends_with('.'), "{m:?}: {says}");
-            let real = keys_of(Pr::Quick(Quick::More(*m))).map(|k| k.replace('+', " "));
-            assert_eq!(real.unwrap_or_default(), key, "{m:?} is said to be on {key}");
-        }
+        assert_eq!(hint(Pr::Done(true)).1, "Enter");
+        assert_eq!(hint(Pr::Away), ("", ""));
     }
 }

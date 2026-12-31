@@ -31,6 +31,10 @@ impl Create {
                 d.again(&path);
             }
         }
+        // Not under a finger, whose clips go back to how they were taken, nor under a performance.
+        if self.list.hold.is_some() || self.launch {
+            return;
+        }
         let Some((asked, told)) = &self.list.astray else { return };
         let (asked, got) = match told.try_recv() {
             Ok(got) => (*asked, got),
@@ -101,6 +105,17 @@ mod tests {
             found: [("/away/Astray Vox.wav".to_owned(), wav)].into(),
             gone: vec!["Astray Kick.wav".into()],
         };
+        // Found while clips are launched, they are put right once that is over: the performance goes on.
+        s.create.project.clips[0] = clip(0, "/away/Astray Vox.wav");
+        s.create.project.clips[0].launched = true;
+        let (tell, told) = channel();
+        tell.send(got.clone()).unwrap();
+        (s.create.list.astray, s.create.launch) = (Some((false, told)), true);
+        paint_at(&mut s, 1600.0, 1000.0);
+        assert!(s.create.project.clips[0].launched && s.create.list.astray.is_some());
+        s.create.launch = false;
+        paint_at(&mut s, 1600.0, 1000.0);
+        assert_eq!(s.create.project.clips[0].kind, Kind::Audio(dir.join("sounds/Astray Vox.wav")));
         assert!(told_of(&got).unwrap().ends_with("Astray Vox.wav; Astray Kick.wav is not there"));
         assert_eq!(told_of(&astray::Astray::default()), None);
         let _ = std::fs::remove_dir_all(dir);

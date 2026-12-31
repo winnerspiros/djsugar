@@ -13,6 +13,7 @@ use std::io::{self, Write};
 
 use bits::Bits;
 use block::{Block, Coder, Shape};
+use mask::{PAST, sudden};
 use sugar_opus::ogg;
 
 /// The rates taken.
@@ -106,7 +107,8 @@ impl<W: Write> OggVorbisWriter<W> {
         // The next block's middle is two blocks in; whether it is cut is seen five short blocks past it.
         while self.pending[0].len() >= used + 3 * LONG {
             let here = [&self.pending[0][used..], &self.pending[1][used..]];
-            let next_short = here.iter().any(|x| sudden(x, 2 * LONG));
+            let near = 2 * LONG - (5 + PAST) * SHORT - 1..2 * LONG + 5 * SHORT;
+            let next_short = here.iter().any(|x| sudden::<SHORT>(&x[near.clone()]));
             let shape = Shape { was_short: self.was_short, short: self.is_short, next_short };
             let mid = self.at * LONG as u64;
             // The quantizer gives way as the bits run over, and grows finer as they are left.
@@ -127,8 +129,13 @@ impl<W: Write> OggVorbisWriter<W> {
     /// Takes in a coded block whose middle is sample `mid`: written, or kept until the books are made.
     fn spend(&mut self, mid: i64, mut block: Block) -> io::Result<()> {
         block.end = mid.max(0) as u64;
-        self.over = self.count(self.over, &block);
-        let Some(waiting) = &mut self.waiting else { return self.packet(&block) };
+        if self.waiting.is_none() {
+            let packet = self.coder.packet(&block);
+            self.over = self.count(self.over, block.shape, packet.len() as u32 * 8);
+            return self.packet(packet, block.end);
+        }
+        self.over = self.count(self.over, block.shape, self.coder.cost(&block));
+        let Some(waiting) = &mut self.waiting else { return Ok(()) };
         waiting.push(block);
         match waiting.len() {
             LEARN => self.start(),
@@ -142,16 +149,15 @@ impl<W: Write> OggVorbisWriter<W> {
         }
     }
 
-    /// `over` once `block` is spent too: a song may save or borrow a few seconds' worth.
-    fn count(&self, over: f32, block: &Block) -> f32 {
-        let bits = self.coder.cost(block) as f32;
-        let time = if block.shape.short { SHORT } else { LONG } as f32 / self.rate as f32;
-        (over + bits / (self.kbits * 1000) as f32 - time).clamp(-4.0, 3.0)
+    /// `over` once a block of `bits` is spent too: a song may save or borrow a few seconds' worth.
+    fn count(&self, over: f32, shape: Shape, bits: u32) -> f32 {
+        let time = if shape.short { SHORT } else { LONG } as f32 / self.rate as f32;
+        (over + bits as f32 / (self.kbits * 1000) as f32 - time).clamp(-4.0, 3.0)
     }
 
     /// What the blocks kept back take with the books there are now.
     fn recount(&mut self) {
-        self.over = self.waiting.iter().flatten().fold(0.0, |over, b| self.count(over, b));
+        self.over = self.waiting.iter().flatten().fold(0.0, |over, b| self.count(over, b.shape, self.coder.cost(b)));
     }
 
     /// Makes the books from the blocks kept back, writes them, and then those blocks.
@@ -162,19 +168,16 @@ impl<W: Write> OggVorbisWriter<W> {
         let blocks = self.waiting.take().unwrap_or_default();
         self.ogg.packet(&self.coder.header(), 0, 0)?;
         self.ogg.flush(0, 0)?;
-        blocks.iter().try_for_each(|b| self.packet(b))
+        blocks.iter().try_for_each(|b| self.packet(self.coder.packet(b), b.end))
     }
 
-    /// Holds `block`'s packet and writes the one held before. Nothing follows one that ends the sound.
-    fn packet(&mut self, block: &Block) -> io::Result<()> {
-        if let Some((packet, end)) = self.held.take() {
-            if end >= self.samples {
-                self.held = Some((packet, end));
-                return Ok(());
-            }
-            self.ogg.packet(&packet, end, 0)?;
+    /// Holds a packet and writes the one held before. Nothing follows one that ends the sound.
+    fn packet(&mut self, packet: Vec<u8>, end: u64) -> io::Result<()> {
+        match self.held.replace((packet, end)) {
+            Some(last) if last.1 >= self.samples => self.held = Some(last),
+            Some((packet, end)) => self.ogg.packet(&packet, end, 0)?,
+            None => {}
         }
-        self.held = Some((self.coder.packet(block), block.end));
         Ok(())
     }
 
@@ -193,21 +196,6 @@ impl<W: Write> OggVorbisWriter<W> {
         }
         self.ogg.finish()
     }
-}
-
-/// Whether something starts so suddenly near sample `mid` that a long block would smear noise out ahead of it.
-fn sudden(x: &[f32], mid: usize) -> bool {
-    const BEFORE: usize = 6;
-    let from = mid - (5 + BEFORE) * SHORT;
-    // What is new in each stretch: the difference of neighbours leaves the bass out, which has no edges.
-    let mut power = [0.0f32; 10 + BEFORE];
-    for (p, i) in power.iter_mut().zip((from..).step_by(SHORT)) {
-        *p = x[i - 1..i + SHORT].windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
-    }
-    (BEFORE..power.len()).any(|i| {
-        let before = power[i - BEFORE..i].iter().sum::<f32>() / BEFORE as f32;
-        power[i] > 10.0 * before + 1e-5
-    })
 }
 
 #[cfg(test)]

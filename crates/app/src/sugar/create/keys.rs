@@ -331,6 +331,8 @@ static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
         key(Wave, "Next marker", "ctrl+right"),
         key(Wave, "Pull the end earlier", "shift+left"),
         key(Wave, "Pull the end later", "shift+right"),
+        key(Wave, "Pull the end far earlier", "ctrl+shift+left"),
+        key(Wave, "Pull the end far later", "ctrl+shift+right"),
         key(Wave, "Name a part", "n"),
         key(Wave, "Markers and parts", "f"),
         key(Wave, "Brush", "b"),

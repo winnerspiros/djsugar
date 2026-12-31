@@ -20,7 +20,7 @@ use crate::state::{Key, Mods, State, Target};
 mod hints;
 mod key;
 mod marks;
-pub use hints::{more_hint, tool_hint};
+pub use hints::hint;
 mod record;
 mod send;
 mod span;
