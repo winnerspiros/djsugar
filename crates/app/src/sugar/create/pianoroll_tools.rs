@@ -88,6 +88,7 @@ pub enum Tool {
     Props,
     Echo,
     Euclid,
+    Stretch,
 }
 
 /// How a knob's value reads.
@@ -138,7 +139,7 @@ const SHAPES: &[&str] = &["Sine", "Triangle", "Saw up", "Saw down", "Square", "S
 pub const KNOBS: usize = 14;
 
 impl Tool {
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 17] = [
         Tool::Quantize,
         Tool::Chop,
         Tool::Strum,
@@ -155,6 +156,7 @@ impl Tool {
         Tool::Props,
         Tool::Echo,
         Tool::Euclid,
+        Tool::Stretch,
     ];
 
     pub fn name(self) -> &'static str {
@@ -175,6 +177,7 @@ impl Tool {
             Tool::Props => "Properties",
             Tool::Echo => "Echo",
             Tool::Euclid => "Even hits",
+            Tool::Stretch => "Stretch",
         }
     }
 
@@ -273,6 +276,7 @@ impl Tool {
             Tool::Props => more::PROPS,
             Tool::Echo => more::ECHO,
             Tool::Euclid => more::EUCLID,
+            Tool::Stretch => more::STRETCH,
         }
     }
 
@@ -305,6 +309,7 @@ impl Tool {
             Tool::Props => more::props(&mut part, k, c),
             Tool::Echo => part = more::echo(&part, k, c),
             Tool::Euclid => part = more::euclid(&part, k, c),
+            Tool::Stretch => more::stretch(&mut part, k, c),
         }
         // A riff is new: what was there stays beside it.
         join(if self == Tool::Riff { notes.to_vec() } else { rest }, part)

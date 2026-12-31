@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use super::super::pianoroll_chords::along;
-use super::{Ctx, KNOBS, Knob, OFF_ON, Picked, RATES, Say, int, join, list, pc, rate, share, split, times};
+use super::{Ctx, KNOBS, Knob, OFF_ON, Picked, RATES, Say, int, join, list, pc, rate, round_to, share, split, times};
 use crate::create::{COLOURS, Note, STEP};
 
 /// The note colours by name, as [`COLOURS`] has them.
@@ -39,6 +39,8 @@ pub const ECHO: &[Knob] = &[
     pc("Side to side", 0, 100, 0),
     list("Round the end", OFF_ON, 0),
 ];
+
+pub const STRETCH: &[Knob] = &[pc("Time", 25, 400, 100), pc("Lengths", 10, 400, 100), list("To the snap", OFF_ON, 0)];
 
 pub const EUCLID: &[Knob] = &[
     int("Hits", 1, 32, 5),
@@ -183,6 +185,20 @@ pub fn euclid(part: &[Note], k: &[i32; KNOBS], c: &Ctx) -> Vec<Note> {
         }
     }
     out
+}
+
+/// The notes drawn out or pushed together in time from the first one's start, their lengths with them and by
+/// a share of their own besides; then, if asked, put on the snap.
+pub fn stretch(part: &mut [Note], k: &[i32; KNOBS], c: &Ctx) {
+    let Some(from) = part.first().map(|n| n.at) else { return };
+    let (time, long, grid) = (share(k[0]).max(0.01), share(k[1]).max(0.01), c.snap.max(1));
+    for n in part {
+        n.at = from + ((n.at - from) as f32 * time).round() as u32;
+        n.len = ((n.len as f32 * time * long).round() as u32).max(1);
+        if k[2] > 0 {
+            (n.at, n.len) = (round_to(n.at, grid), round_to(n.len, grid).max(grid));
+        }
+    }
 }
 
 /// A command of this file done at once.
@@ -402,6 +418,25 @@ mod tests {
         assert_eq!(at(&v), [(0, 48, 60), (0, 48, 60), (192, 48, 60)], "the second comes round");
         assert_eq!(run(&[("Keys up", 12), ("Times", 8)]).len(), 6, "none past the top key");
         assert_eq!(run(&[("Fade", 90), ("Times", 8)]).len(), 3, "none too quiet to hear");
+    }
+
+    #[test]
+    fn a_stretch_scales_time_from_the_first_note() {
+        let notes = [n(100, 30, 60), n(148, 20, 62), n(196, 48, 64)];
+        let run = |set: &[(&str, i32)]| {
+            Tool::Stretch.run(&notes, &[], &knobs(Tool::Stretch, set, Tool::Stretch.start()), &C).0
+        };
+        assert_eq!(run(&[]), notes, "at its start it changes nothing");
+        assert_eq!(at(&run(&[("Time", 200)])), [(100, 60, 60), (196, 40, 62), (292, 96, 64)]);
+        assert_eq!(at(&run(&[("Time", 50), ("Lengths", 200)])), [(100, 30, 60), (124, 20, 62), (148, 48, 64)]);
+        assert_eq!(at(&run(&[("Time", 50), ("To the snap", 1)])), [(96, 24, 60), (120, 24, 62), (144, 24, 64)]);
+        let (v, sel) =
+            Tool::Stretch.run(&notes, &[1, 2], &knobs(Tool::Stretch, &[("Time", 400)], Tool::Stretch.start()), &C);
+        assert_eq!(
+            (at(&v), sel),
+            (vec![(100, 30, 60), (148, 80, 62), (340, 192, 64)], vec![1, 2]),
+            "from the first chosen"
+        );
     }
 
     #[test]
