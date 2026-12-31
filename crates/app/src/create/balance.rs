@@ -120,6 +120,8 @@ pub struct Part {
     ducks: bool,
     /// How many effects there is still a slot for; none where the strip's are switched off.
     slots: usize,
+    /// The gain from its sound to the master's entry, by its faders and trims.
+    gain: f32,
 }
 
 /// How far the listening is, in thousandths, and whether to stop it.
@@ -187,8 +189,8 @@ const CUT_Q: f32 = 1.4;
 /// How far a bass dips under the kick, in dB, and how long it takes to come back, in ms.
 const DUCK: f32 = 4.0;
 const DUCK_BACK: f32 = 120.0;
-/// The kick's level it dips from, in dB.
-const DUCK_FROM: f32 = -30.0;
+/// How far under the kick's hardest hit it still dips, in dB.
+const DUCK_FROM: f32 = -24.0;
 
 /// What plays in the song, muted parts left out.
 fn sources(p: &Project, clips: &[Clip]) -> Vec<From> {
@@ -269,6 +271,9 @@ fn named(name: &str) -> Option<Role> {
     let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     if words.iter().any(|w| KITS.contains(w)) {
         return Some(Role::Drums);
+    }
+    if words.concat().contains("bassdrum") {
+        return Some(Role::Kick);
     }
     let kind = browse::told(name, "").kind.map(|k| browse::KINDS[usize::from(k)].0);
     match kind {
@@ -366,6 +371,7 @@ impl Part {
             placed: own.is_some_and(|s| p.strips[s].pan != 0.0),
             shaped: false,
             ducks: false,
+            gain: reach(p, strip_of(p, from)),
             slots: own.map_or(SLOTS, |s| match p.strips[s].fx_off {
                 true => 0,
                 false => p.strips[s].inserts.iter().filter(|x| x.is_empty()).count(),
@@ -384,6 +390,7 @@ impl Part {
                 let Some(c) = channel(p, id) else { return part };
                 let ch = &p.channels[c];
                 part.name.clone_from(&ch.name);
+                part.gain *= ch.volume;
                 part.placed |= ch.pan != 0.0;
                 part.rides |= automated(p, ParamId::new(c as u16, Slot::Source, CHANNEL_VOLUME));
                 part.steered |= automated(p, ParamId::new(c as u16, Slot::Source, CHANNEL_PAN));
@@ -557,7 +564,8 @@ fn level(parts: &[Part], moves: &mut [Move], ear: &Bands) {
             let mut w = weighed(x, &shape(m));
             // Quieter by the dip while the kick it goes under sounds.
             if let Some(kick) = m.duck.and_then(|j| parts.get(j)) {
-                let hits = w.iter_mut().zip(&kick.sound.peaks).filter(|(_, p)| 2.0 * db(**p) > DUCK_FROM);
+                let least = kick.sound.top() * power(DUCK_FROM).sqrt();
+                let hits = w.iter_mut().zip(&kick.sound.peaks).filter(|(_, p)| **p > least);
                 hits.for_each(|(w, _)| *w *= power(-DUCK));
             }
             w
@@ -628,7 +636,7 @@ fn place(parts: &[Part], moves: &mut [Move]) {
     free.sort_by(|&a, &b| power_of(b).total_cmp(&power_of(a)));
     // What stands to a side already, and how far.
     let mut stand: Vec<(usize, f32)> = (0..parts.len())
-        .filter(|&i| parts[i].role.spread() > 0.0 && !free.contains(&i))
+        .filter(|i| !free.contains(i))
         .map(|i| (i, (parts[i].sound.leans() / 12.0).clamp(-1.0, 1.0)))
         .filter(|x| x.1.abs() > 0.05)
         .collect();
@@ -866,10 +874,10 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
         });
         let knobs: Vec<(usize, f32)> = equalizer(m).into_iter().enumerate().collect();
         let eq = (m.low_cut.is_some() || !m.cuts.is_empty()).then(|| insert(&EffectKind::Eq, &knobs));
-        let duck = key.map(|key| Insert {
-            key: Some(key),
-            ..insert(&EffectKind::Duck, &[(0, DUCK), (2, DUCK_BACK), (3, DUCK_FROM)])
-        });
+        // The key is the kick before its faders.
+        let from = m.duck.and_then(|j| parts.get(j)).map_or(0.0, |k| 2.0 * db(k.sound.top() / k.gain.max(1e-3)));
+        let knobs = [(0, DUCK), (2, DUCK_BACK), (3, (from + DUCK_FROM).clamp(-60.0, -6.0))];
+        let duck = key.map(|key| Insert { key: Some(key), ..insert(&EffectKind::Duck, &knobs) });
         // After what the strip has already; when its last slot is taken, in those left free before.
         let slots = &mut p.strips[s].inserts;
         let next = slots.iter().rposition(|i| !i.is_empty()).map_or(0, |k| k + 1);
@@ -1090,6 +1098,27 @@ mod tests {
     }
 
     #[test]
+    fn a_part_goes_to_the_side_that_is_free_and_a_bass_dips_under_a_soft_kick() {
+        let mut lead = steady(Role::Lead, -20.0, (1000.0, 2500.0));
+        (lead.placed, lead.sound.sides) = (true, [0.01, 1.0]);
+        let chords = steady(Role::Chords, -20.0, (300.0, 2000.0));
+        assert_eq!(plan(&[lead, chords], ALL)[1].pan, Some(-0.3), "the lead has the right");
+        // A kick recorded far down and lifted by its trim is heard far down by what ducks under it.
+        let p = Project::default();
+        let mut kick = Part::new(&p, From::Channel(p.engine_ids().0[0]));
+        kick.sound = steady(Role::Kick, -20.0, (40.0, 100.0)).sound;
+        (kick.role, kick.gain) = (Role::Kick, 10.0);
+        let mut bass = Part::new(&p, From::Channel(p.engine_ids().0[4]));
+        (bass.role, bass.sound) = (Role::Bass, kick.sound.clone());
+        let mut to = p.clone();
+        let parts = [kick, bass];
+        apply(&mut to, &parts, &plan(&parts, ALL));
+        let duck = to.strips[2].inserts.iter().find(|x| x.key == Some(0)).expect("a duck keyed by the kick");
+        let from = render::insert_descs(duck.kind)[3].from_unit(duck.knobs[3]);
+        assert!((from + 60.0).abs() < 5.0, "from under its hits at -40 dB: {from}");
+    }
+
+    #[test]
     fn effects_go_in_the_slots_there_are_and_are_not_promised_without() {
         let mut p = Project::default();
         let last = SLOTS - 1;
@@ -1120,6 +1149,7 @@ mod tests {
             ("Sub bass", Role::Bass),
             ("Riser", Role::Effect),
             ("Kick Drum 01", Role::Kick),
+            ("Bass Drum", Role::Kick),
             ("Bass guitar", Role::Bass),
             ("808 kit", Role::Drums),
             ("Steel drum", Role::Drums),

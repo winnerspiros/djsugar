@@ -140,16 +140,24 @@ impl Create {
         true
     }
 
-    /// Keeps a step of undo with the mixer as it is without an auto mix that is only being heard.
+    /// `p`, a copy of the project, with the mixer as it is without an auto mix that is only being heard.
+    pub(super) fn unmixed(&self, mut p: Project) -> Project {
+        if let Some(before) = self.desk.auto.as_ref().and_then(|a| a.before.as_ref()) {
+            before.put_back(&mut p);
+        }
+        p
+    }
+
+    /// The project to save: whole, and without an auto mix nobody has said yes to.
+    pub(super) fn settled(&self) -> Project {
+        self.unmixed(self.whole())
+    }
+
+    /// Keeps a step of undo, without an auto mix that is only being heard.
     pub(super) fn automix_step(&mut self) {
-        match self.desk.auto.as_ref().and_then(|a| a.before.as_ref()) {
-            Some(before) => {
-                let now = Before::of(&self.project);
-                before.put_back(&mut self.project);
-                self.history.keep(&self.project);
-                now.put_back(&mut self.project);
-            }
-            None => self.history.keep(&self.project),
+        match &self.desk.auto {
+            Some(a) if a.before.is_some() => self.history.keep(&self.unmixed(self.project.clone())),
+            _ => self.history.keep(&self.project),
         }
     }
 
@@ -197,7 +205,11 @@ impl Create {
             if let Some((watch, _)) = &a.job {
                 watch.stop.store(true, Ordering::Relaxed);
             }
-            self.desk.auto = None;
+            // A knob of the gear makes no step of its own: back from here is the old mix, whatever moved.
+            if a.after && a.before.is_some() {
+                self.automix_step();
+            }
+            (self.desk.auto, self.dirty) = (None, true);
             return say(s, word.into());
         }
         let Some((_, slot)) = &a.job else { return };
@@ -457,6 +469,14 @@ mod tests {
             c.edit();
             c.project.channels[4].volume = 0.1;
         });
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.desk.auto.is_none() && !was.holds(&s.create.project));
+        tap(&mut s, Cr::Undo);
+        assert!(was.holds(&s.create.project));
+        // So does a knob of the gear, which makes no step itself; and what is saved meanwhile is the old mix.
+        let mut s = mixed();
+        assert!(!was.holds(&s.create.project) && was.holds(&s.create.settled()));
+        s.create.project.strips[1].volume = 0.33;
         paint_at(&mut s, 890.0, 411.0);
         assert!(s.create.desk.auto.is_none() && !was.holds(&s.create.project));
         tap(&mut s, Cr::Undo);

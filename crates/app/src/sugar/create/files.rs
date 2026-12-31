@@ -271,7 +271,7 @@ impl Create {
         {
             crate::log::note(&format!("Create could not back up {}: {e}", path.display()));
         }
-        match self.whole().save(&path) {
+        match self.settled().save(&path) {
             Ok(()) => {
                 say(s, format!("Saved {}", stem(&path)));
                 self.path = Some(path);
@@ -296,7 +296,7 @@ impl Create {
         let Some(dir) = projects_dir() else { return };
         self.dirty = false;
         self.shelf.saved = Some(crate::clock::now());
-        let p = self.whole();
+        let p = self.settled();
         self.shelf.saving = Some(std::thread::spawn(move || p.save(&dir.join(AUTOSAVE_NAME)).is_ok()));
     }
 

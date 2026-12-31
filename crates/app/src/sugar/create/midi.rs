@@ -709,7 +709,7 @@ impl Create {
 
     /// Adds a MIDI file to the open project, its first pattern opened in the piano roll.
     pub(super) fn midi_in(&mut self, s: &mut State, path: &std::path::Path) {
-        let before = self.project.clone();
+        let before = self.unmixed(self.project.clone());
         match std::fs::read(path).ok().and_then(|b| midi::import(&mut self.project, &b)) {
             Some(pat) => {
                 self.history.keep(&before);
