@@ -45,7 +45,11 @@ pub(super) struct Heard {
 
 /// Plays one note of `spec` in the middle of its range.
 fn play(spec: &InstrumentSpec) -> Note {
-    let key = if spec.kind == Kind::Drums { DRUM_KEYS[0] } else { 48 };
+    let key = match spec.kind {
+        Kind::Drums => DRUM_KEYS[0],
+        Kind::Drum => djsugar_studio::instrument::drum::HOME,
+        _ => 48,
+    };
     let mut inst = spec.build(&Bank::default(), RATE);
     let n = ((HELD + RING) * RATE) as usize;
     let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
@@ -219,7 +223,8 @@ mod tests {
 
     #[test]
     fn every_knob_of_every_instrument_is_on_a_page_a_finger_can_turn() {
-        for kind in [Kind::Synth, Kind::Drums, Kind::Bass808, Kind::Trio, Kind::Bass, Kind::Deep { table: None }] {
+        let older = [Kind::Synth, Kind::Drums, Kind::Bass808, Kind::Trio, Kind::Bass, Kind::Deep { table: None }];
+        for kind in older.into_iter().chain([Kind::Organ, Kind::Drum]) {
             let spec = InstrumentSpec::new(kind.clone());
             let parts = spec.groups().len().max(1);
             for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {

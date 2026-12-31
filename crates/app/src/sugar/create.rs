@@ -469,6 +469,8 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Trio", Inst::Trio),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
+            ("Organ", Inst::Organ),
+            ("Drum designer", Inst::Drum),
         ] {
             v.push((name.to_owned(), Sound::Studio(InstrumentSpec::new(kind))));
         }
@@ -1831,6 +1833,7 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
                 Family::Kit => (Icon::Drum, kit::DRUMS, "Kit"),
                 Family::Strings => (Icon::Pad, kit::LOWS, "Strings"),
                 Family::Fx => (Icon::Wand, kit::AUTO, "Effect"),
+                Family::Drum => (Icon::Drum, kit::DRUMS, "Drum"),
             }
         }
         Sound::Sample(..) => (Icon::Sound, kit::AUDIO, "Sample"),
