@@ -1,16 +1,23 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass.
 
+pub mod deep;
 mod drums;
+pub mod knobs;
 pub mod presets;
 mod sampler;
 mod synth;
+pub mod wavetable;
+
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+pub use deep::{DEEP_PARAMS, Deep};
 pub use drums::{BASS_PARAMS, Bass808, DRUM_PARAMS, DrumMachine, KEYS as DRUM_KEYS, PARTS as DRUM_PARTS};
 pub use sampler::{FIRST_SLICE_KEY, SAMPLER_PARAMS, Sampler};
 pub use synth::{SYNTH_PARAMS, Synth};
 
+use self::wavetable::Table;
 use crate::fx::Transport;
 use crate::param::Desc;
 use crate::sample::Bank;
@@ -59,6 +66,11 @@ pub enum Kind {
     },
     Drums,
     Bass808,
+    /// Wavetables, FM and a modulation matrix; `table` is a bank sample read as a wavetable of its own.
+    Deep {
+        #[serde(default)]
+        table: Option<u32>,
+    },
 }
 
 impl Kind {
@@ -66,6 +78,7 @@ impl Kind {
     pub fn samples(&self) -> Vec<u32> {
         match self {
             Kind::Sampler { sample, .. } => vec![*sample],
+            Kind::Deep { table } => table.iter().copied().collect(),
             Kind::Synth | Kind::Drums | Kind::Bass808 => Vec::new(),
         }
     }
@@ -82,6 +95,7 @@ impl InstrumentSpec {
             Kind::Sampler { .. } => &SAMPLER_PARAMS,
             Kind::Drums => &DRUM_PARAMS,
             Kind::Bass808 => &BASS_PARAMS,
+            Kind::Deep { .. } => &DEEP_PARAMS,
         }
     }
 
@@ -98,6 +112,10 @@ impl InstrumentSpec {
             }
             Kind::Drums => Box::new(DrumMachine::new(rate)),
             Kind::Bass808 => Box::new(Bass808::new(rate)),
+            Kind::Deep { table } => {
+                let own = table.and_then(|id| Table::from_sample(bank.get(id)?)).map(Arc::new);
+                Box::new(Deep::new(rate, own))
+            }
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -151,7 +169,13 @@ mod tests {
         let rate = 48_000.0;
         let mut bank = Bank::default();
         bank.insert(1, crate::Sample::mono(rate, (0..24_000).map(|i| (i as f32 * 0.05).sin()).collect()));
-        let kinds = [Kind::Synth, Kind::Sampler { sample: 1, slices: Vec::new() }, Kind::Drums, Kind::Bass808];
+        let kinds = [
+            Kind::Synth,
+            Kind::Sampler { sample: 1, slices: Vec::new() },
+            Kind::Drums,
+            Kind::Bass808,
+            Kind::Deep { table: Some(1) },
+        ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);
             let (l, _) = play(inst.as_mut(), 36, 9600);
