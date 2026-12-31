@@ -380,7 +380,11 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     let into =
         |strip: usize| if strip == 0 { Output::Master } else { Output::Bus(strips[strip.min(strips.len() - 1)]) };
     let whole: Vec<u32> = p.patterns.iter().map(|q| q.ticks() / STEP).collect();
-    let alone = |strip: usize| p.strips.get(strip).is_some_and(|s| s.solo);
+    // A strip heard alone plays all that comes into it, through other strips too.
+    let alone = |strip: usize| {
+        let on = std::iter::successors(p.strips.get(strip), |s| p.strips.get(s.output).filter(|_| s.output > 0));
+        on.take(p.strips.len()).any(|s| s.solo)
+    };
     let mut tracks = vec![None; p.channels.len()];
     for (ci, ch) in p.channels.iter().enumerate() {
         let file = match &ch.sound {
@@ -742,6 +746,16 @@ mod tests {
         assert!(out.iter().any(|v| v.abs() > 0.2), "the kick is heard");
         p.channels[c].sound = Sound::Multi("/no/such.sf2".into(), 0);
         assert!(built(&p).tracks[c].is_none());
+    }
+
+    #[test]
+    fn a_strip_heard_alone_plays_what_comes_through_others_too() {
+        let mut p = Project::default();
+        let own = p.add_strip("Hat");
+        (p.channels[2].strip, p.strips[own].output, p.strips[1].solo) = (own, 1, true);
+        let b = built(&p);
+        let solo = |c: usize| b.project.track(b.tracks[c].unwrap()).unwrap().strip.solo;
+        assert!(solo(0) && solo(2) && !solo(4), "the bass is not on it");
     }
 
     #[test]
