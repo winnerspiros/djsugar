@@ -415,8 +415,8 @@ pub struct Crush {
     step: f32,
     held: [f32; 2],
     noise: Noise,
-    before: Biquad,
-    after: Biquad,
+    before: Svf,
+    after: Svf,
     wet: Glide,
 }
 
@@ -429,8 +429,8 @@ impl Crush {
             step: 1.0,
             held: [0.0; 2],
             noise: Noise::default(),
-            before: Biquad::default(),
-            after: Biquad::default(),
+            before: Svf::default(),
+            after: Svf::default(),
             wet: Glide::default(),
         }
     }
@@ -440,8 +440,9 @@ impl Effect for Crush {
     fn set(&mut self, i: usize, v: f32) {
         if store(&mut self.p, &CRUSH_PARAMS, i, v) && i == 1 {
             let top = (self.p[1] * 0.45).min(self.rate * 0.45);
-            self.before.set(Shape::LowPass, top, 0.707, 0.0, self.rate);
-            self.after.set(Shape::LowPass, top, 0.707, 0.0, self.rate);
+            // Filters that take a jump of Rate in their stride, as flat in their pass band as can be.
+            self.before.set(top, 0.296, self.rate);
+            self.after.set(top, 0.296, self.rate);
         }
     }
 
@@ -453,7 +454,7 @@ impl Effect for Crush {
         dry[1][..n].copy_from_slice(b.right);
         let smooth = smooth >= 0.5;
         if smooth {
-            self.before.process(b.left, b.right);
+            self.before.process(b.left, b.right, |o| o.low);
         }
         let (steps, step) = ((bits - 1.0).exp2(), (rate / self.rate).min(1.0));
         for (l, r) in b.left.iter_mut().zip(b.right.iter_mut()) {
@@ -467,7 +468,7 @@ impl Effect for Crush {
             [*l, *r] = self.held;
         }
         if smooth {
-            self.after.process(b.left, b.right);
+            self.after.process(b.left, b.right, |o| o.low);
         }
         let wet = self.wet.to(wet, n);
         blend(b.left, &dry[0], wet);

@@ -662,28 +662,24 @@ mod tests {
                 let key = Some((&y[n * MOST..][..m], &x[n * MOST..][..m]));
                 fx.process(Block { left: l, right: r, key, transport });
             }
-            // The equalizers, the resonator and the chains can add tens of dB by their knobs alone; for the rest,
-            // nothing a knob does in a moment may come out far over what went in.
-            use EffectKind::{
-                Eq, Graphic, Heat, LinearEq, LiveEq, Lows, Master, Multiband, ParamEq, Resonator, Strip, Voice,
-            };
-            let adds = matches!(
-                k,
-                Eq | ParamEq
-                    | LinearEq
-                    | Graphic
-                    | LiveEq
-                    | Multiband
-                    | Resonator
-                    | Heat
-                    | Strip
-                    | Voice
-                    | Lows
-                    | Master
-            );
+            // What it gives with its knobs standing at their ends, all at the top, all at the bottom and six ways
+            // at random, is as loud as it may be asked to be; nothing a knob does in a moment may come out far over
+            // that, or over what went in.
+            let mut most = peak(&x).max(peak(&y));
+            for way in 0..8 {
+                let mut still = spec.build(RATE).unwrap();
+                for (i, d) in descs.iter().enumerate() {
+                    let top = if way < 2 { way == 0 } else { dice.white() > 0.0 };
+                    still.set(i, if top { d.max } else { d.min });
+                }
+                still.prepare();
+                let (mut sl, mut sr) = (x.clone(), y.clone());
+                run(still.as_mut(), &mut sl, &mut sr, Some((&y, &x)));
+                most = most.max(peak(&sl)).max(peak(&sr));
+            }
             let top = peak(&l).max(peak(&r));
-            if !(l.iter().chain(&r).all(|v| v.is_finite()) && (adds || top < 8.0)) {
-                loud.push(format!("{k:?}: {top}"));
+            if !(l.iter().chain(&r).all(|v| v.is_finite()) && top < 8.0 * most) {
+                loud.push(format!("{k:?}: {top} over {most}"));
             }
         }
         assert!(loud.is_empty(), "{loud:?}");
