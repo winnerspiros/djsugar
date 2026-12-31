@@ -14,6 +14,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::fxui::{Dial, Fx, db_text, dial, pan_text};
 use super::fxui_pics::correlation_ink;
 use super::kit::{self, S1, S2, S3, S4};
+use super::mixer_follow::Fo;
 use super::{Cr, Create, DIM, Grab, Named, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::live::Live;
 use crate::create::render::{self, What};
@@ -40,12 +41,12 @@ const NAMES: f32 = 128.0;
 pub(super) const SAFE: u32 = kit::LEVELS[0];
 pub(super) const HOT: u32 = kit::LEVELS[1];
 pub(super) const OVER: u32 = kit::LEVELS[2];
-const SENDS: u32 = kit::AUDIO;
+pub(super) const SENDS: u32 = kit::AUDIO;
 const MUTED: u32 = kit::REC;
 const SOLOED: u32 = kit::AUTO;
 
 const TITLE: Style = Style { colour: DIM, ..kit::LABEL };
-const NAME: Style = Style::new(12.5, Weight::Semibold, TEXT);
+pub(super) const NAME: Style = Style::new(12.5, Weight::Semibold, TEXT);
 pub(super) const VALUE: Style = Style::new(11.0, Weight::Semibold, TEXT);
 pub(super) const TINY: Style = Style::new(9.0, Weight::Semibold, kit::TEXT3);
 const BIG: Style = Style::new(26.0, Weight::Semibold, TEXT);
@@ -117,6 +118,8 @@ pub enum Mx {
     /// The master's tools: measure, auto-master, the target, an equalizer that evens it out, a reference; and the
     /// next way of drawing the sound.
     Loud(u8),
+    /// The strip's time and its knobs that follow a sound.
+    Follow(Fo),
 }
 
 /// What a strip is picked for.
@@ -189,6 +192,7 @@ pub struct Desk {
     /// The song the master is brought to sound like: its name and what was measured of it.
     reference: Option<(String, Report)>,
     pub(super) target: usize,
+    pub(super) follow: super::mixer_follow::Page,
     /// What the LEVEL page draws: the spectrum, the wave or the stereo field.
     view: u8,
 }
@@ -230,7 +234,7 @@ pub(super) fn cut(r: Rect, room: Rect) -> Option<Rect> {
     (w >= S2 && h >= S2).then(|| Rect::new(x, y, w, h))
 }
 
-fn touch(s: &mut State, r: Rect, room: Rect, t: Cr) {
+pub(super) fn touch(s: &mut State, r: Rect, room: Rect, t: Cr) {
     if let Some(r) = cut(r, room) {
         hit(s, r, Target::Create(t));
     }
@@ -424,6 +428,7 @@ impl Create {
             }
             Mx::Do(t) => self.strip_tool(s, i, t),
             Mx::Loud(n) => self.loud_press(s, n),
+            Mx::Follow(t) => self.follow_press(s, i, t),
         }
     }
 
@@ -535,6 +540,7 @@ impl Create {
         let i = self.chosen();
         match (m, self.grab) {
             (Mx::Slot(k), _) if dy.abs() > 12.0 || self.desk.carried.is_some() => self.desk.carried = Some((k, dy)),
+            (Mx::Follow(t), Some(Grab::Level(v))) => self.follow_drag(i, t, v, dx),
             (Mx::Feed(to), Some(Grab::Level(v))) => self.send_level(i, to, v - dy / 120.0),
             (Mx::Cross(row, to), Some(Grab::Level(v))) => {
                 self.send_level(row + 1 - self.project.channels.len(), to, v - dy / 120.0);
@@ -850,7 +856,9 @@ impl Create {
         let mut y = r.y + HEAD;
         if list > 0.0 {
             let b = Rect::new(r.x + S2, y, r.w - S4, list - S1);
-            p.rect(b.x, b.y, b.w, b.h, kit::R1, kit::INK0);
+            if self.filled(i).next().is_some() {
+                p.rect(b.x, b.y, b.w, b.h, kit::R1, kit::INK0);
+            }
             for (n, k) in self.filled(i).enumerate() {
                 let ins = &st.inserts[k];
                 let on = !ins.off && !st.fx_off;
@@ -1067,8 +1075,8 @@ impl Create {
         p.rect(r.x, r.y, 1.0, r.h, 0.0, kit::LINE_SOFT);
         let r = Rect::new(r.x + S2, r.y, r.w - S4, r.h);
         let two = r.h >= TWO;
-        let names = ["Effects", "Routes", "Strip", "Level"];
-        let names = &names[..if two { 3 } else { 4 }];
+        let names = ["Effects", "Routes", "Strip", "Follow", "Level"];
+        let names = &names[..if two { 4 } else { 5 }];
         self.desk.tab = self.desk.tab.min(names.len() as u8 - 1);
         let loud = if two { 380.0 } else { 0.0 };
         // The room under the tabs is drawn first: what scrolls slides under them.
@@ -1084,6 +1092,7 @@ impl Create {
             (None, 0) => self.slots(p, s, at, room, i),
             (None, 1) => self.routes(p, s, at, room, i),
             (None, 2) => self.strip_page(p, s, at, room, i),
+            (None, 3) => self.follow_page(p, s, at, room, i),
             _ => {
                 self.loudness_panel(p, s, Rect::new(room.x, room.y + S1, room.w, room.h - S2));
                 room.y
@@ -1112,6 +1121,19 @@ impl Create {
             p.rect(r.x - S2, y, r.w + S4, 1.0, 0.0, kit::LINE_SOFT);
             self.loudness_panel(p, s, Rect::new(r.x, y + S2, r.w, loud - S4));
         }
+    }
+
+    /// Shows what strip `i` follows.
+    pub(super) fn show_follow_page(&mut self, i: usize) {
+        (self.section, self.insert) = (super::MIXER, None);
+        (self.desk.strip, self.desk.tab, self.desk.open, self.desk.ask) = (i, 3, true, None);
+        self.desk.at[usize::from(SIDE)].1 = 0.0;
+    }
+
+    #[cfg(test)]
+    pub(super) fn scroll_column(&mut self, to: f32) {
+        (self.desk.tab, self.desk.open) = (3, true);
+        self.desk.at[usize::from(SIDE)].1 = to;
     }
 
     /// The chosen strip's filled slots, each with its light, its name (opened by a tap, carried by a drag) and how
@@ -1159,7 +1181,7 @@ impl Create {
     }
 
     /// A button that scrolls with its pane: drawn while any of it shows.
-    fn wide_button(&self, p: &mut Painter, s: &mut State, b: Rect, room: Rect, label: &str, t: Cr) {
+    pub(super) fn wide_button(&self, p: &mut Painter, s: &mut State, b: Rect, room: Rect, label: &str, t: Cr) {
         if cut(b, room).is_none() {
             return;
         }
@@ -1445,7 +1467,7 @@ impl Create {
 
 /// A switch in a pane that scrolls: drawn and touched while all of it shows.
 #[allow(clippy::too_many_arguments, reason = "a switch's look is all of these")]
-fn toggle_in(p: &mut Painter, s: &mut State, r: Rect, room: Rect, label: &str, on: bool, tint: u32, t: Cr) {
+pub(super) fn toggle_in(p: &mut Painter, s: &mut State, r: Rect, room: Rect, label: &str, on: bool, tint: u32, t: Cr) {
     if cut(r, room).is_some_and(|c| c.h >= r.h * 0.5) {
         toggle(p, s, r, label, on, tint, t);
     }
@@ -1516,7 +1538,7 @@ mod tests {
             })
             .find(|h| h.rect.w < TOUCH - 0.5 || h.rect.h < TOUCH - 0.5);
         assert!(small.is_none(), "every strip control is at least a touch: {small:?}");
-        s.create.desk.tab = 3;
+        s.create.desk.tab = 4;
         paint_at(&mut s, 890.0, 411.0);
         assert!(s.rect_of(Target::Create(Cr::Mix(Mx::Loud(1)))).is_some(), "auto-master is beside the strips");
         s.create.project.strips[0].inserts[0] = Insert::new(of("EQ"));
@@ -1732,9 +1754,18 @@ mod tests {
             ("ask".into(), Box::new(|s| (s.create.desk.tab, s.create.desk.ask) = (1, Some(Ask::Send)))),
             ("strip".into(), Box::new(|s| s.create.desk.tab = 2)),
             (
+                "follow".into(),
+                Box::new(|s| {
+                    let gain = ParamId::new(1, Slot::Strip, djsugar_studio::param::STRIP_GAIN);
+                    s.with_create(|c, s| c.follow_new(s, gain));
+                    s.with_create(|c, s| c.follow_press(s, 1, Fo::From(0)));
+                }),
+            ),
+            ("follow_none".into(), Box::new(|s| s.create.desk.tab = 3)),
+            (
                 "level".into(),
                 Box::new(|s| {
-                    (s.create.desk.tab, s.create.desk.strip) = (3, 0);
+                    (s.create.desk.tab, s.create.desk.strip) = (4, 0);
                     s.create.desk.report = Some(report.clone());
                 }),
             ),

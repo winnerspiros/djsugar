@@ -3,6 +3,7 @@
 
 mod blur;
 mod convolve;
+mod dehum;
 mod delay;
 mod double;
 mod drive;
@@ -38,6 +39,7 @@ use serde::{Deserialize, Serialize};
 
 pub use blur::*;
 pub use convolve::*;
+pub use dehum::*;
 pub use delay::*;
 pub use double::*;
 pub use drive::*;
@@ -272,6 +274,7 @@ effects! {
     Rider "Rider" Dynamics RIDER_PARAMS Rider;
     Tilt "Tilt" Eq TILT_PARAMS Tilt;
     Formant "Formant" Pitch FORMANT_PARAMS Formant;
+    Dehum "Dehum" Eq DEHUM_PARAMS Dehum;
 }
 
 impl EffectKind {
@@ -407,6 +410,7 @@ impl EffectSpec {
             (EffectKind::Blur, 3) => &SWITCH,
             (EffectKind::Rig, 2) => &AMP_VOICES,
             (EffectKind::Rig, 8) => &SPEAKERS,
+            (EffectKind::Dehum, 0) => &MAINS,
             _ => return None,
         })
     }

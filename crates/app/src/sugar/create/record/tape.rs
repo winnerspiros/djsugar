@@ -25,6 +25,8 @@ struct Kept {
     /// Whether what comes is kept, or only its level told.
     on: bool,
     gain: f32,
+    /// Lanes to a frame, one after another in all that is held.
+    lanes: usize,
     frames: Vec<[f32; 2]>,
     /// The input's count at the first frame kept.
     from: u64,
@@ -39,10 +41,11 @@ struct Kept {
 }
 
 impl Kept {
-    fn new(on: bool, gain: f32, most: usize) -> Kept {
+    fn new(on: bool, gain: f32, most: usize, lanes: usize) -> Kept {
         Kept {
             on,
             gain,
+            lanes,
             frames: Vec::new(),
             from: 0,
             peaks: Vec::new(),
@@ -66,10 +69,11 @@ impl Kept {
         if self.frames.is_empty() {
             self.from = came;
         }
-        let first = self.frames.len() / PEAK;
+        let block = PEAK * self.lanes;
+        let first = self.frames.len() / block;
         self.frames.extend(x.iter().map(|f| f.map(|v| v * self.gain)));
         self.peaks.truncate(first);
-        self.peaks.extend(self.frames[first * PEAK..].chunks(PEAK).map(top));
+        self.peaks.extend(self.frames[first * block..].chunks(block).map(top));
     }
 }
 
@@ -91,6 +95,8 @@ pub struct Tape {
     pub rate: u32,
     pub name: String,
     pub channels: usize,
+    /// Picks of the input's channels taken at once.
+    pub lanes: usize,
     /// Whether the count is only brought up to date at each look, so its latest is nearest the truth.
     pub looked: bool,
     thread: Option<std::thread::JoinHandle<Option<MasterFeed>>>,
@@ -105,14 +111,15 @@ impl std::fmt::Debug for Tape {
 impl Tape {
     /// Runs `input`, the main mix at `rate`.
     pub fn new(mut input: Input, rate: u32) -> Result<Tape, String> {
-        let kept = Arc::new(Mutex::new(Kept::new(false, 1.0, 0)));
+        let kept = Arc::new(Mutex::new(Kept::new(false, 1.0, 0, 1)));
         let (stop, away) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (came, lost, rate, name, channels, looked) = match &input {
             Input::Line(l) => (l.came.clone(), l.lost.clone(), l.rate, l.name.clone(), l.channels, false),
             Input::Mix(_) => (Arc::default(), Arc::default(), rate, "All that plays".into(), 2, true),
         };
+        let lanes = if let Input::Line(l) = &input { l.lanes } else { 1 };
         if let Ok(mut k) = kept.lock() {
-            k.most = BEFORE * rate as usize;
+            (k.most, k.lanes) = (BEFORE * rate as usize * lanes, lanes);
         }
         let thread = std::thread::Builder::new().name("tape".into()).spawn({
             let (kept, stop, came, away) = (kept.clone(), stop.clone(), came.clone(), away.clone());
@@ -140,7 +147,7 @@ impl Tape {
                             last = true;
                         }
                     }
-                    total += x.len() as u64;
+                    total += (x.len() / lanes) as u64;
                     if last {
                         break;
                     }
@@ -157,28 +164,33 @@ impl Tape {
             }
         });
         let thread = Some(thread.map_err(|e| e.to_string())?);
-        Ok(Tape { kept, stop, lost, away, came, rate, name, channels, looked, thread })
+        Ok(Tape { kept, stop, lost, away, came, rate, name, channels, lanes, looked, thread })
     }
 
     /// Keeps what comes from now on, starting anew.
     pub fn keep(&self) {
         if let Ok(mut k) = self.kept.lock() {
-            *k = Kept::new(true, k.gain, k.most);
+            *k = Kept::new(true, k.gain, k.most, k.lanes);
         }
     }
 
     /// Stops keeping, and hands over what was: the sound, and the input's count at its first frame.
-    pub fn cut(&self) -> (Vec<[f32; 2]>, u64) {
+    pub fn cut(&self) -> (Vec<Vec<[f32; 2]>>, u64) {
         // What has come but was not looked for yet belongs to the take.
         std::thread::sleep(LOOK * 2);
-        let Ok(mut k) = self.kept.lock() else { return (Vec::new(), 0) };
+        let Ok(mut k) = self.kept.lock() else { return (vec![Vec::new()], 0) };
         k.on = false;
-        (std::mem::take(&mut k.frames), k.from)
+        let all = std::mem::take(&mut k.frames);
+        if self.lanes == 1 {
+            return (vec![all], k.from);
+        }
+        ((0..self.lanes).map(|n| all.iter().skip(n).step_by(self.lanes).copied().collect()).collect(), k.from)
     }
 
-    /// Hands over what came in the last [`BEFORE`] seconds while nothing was kept.
+    /// Hands over what came in the last [`BEFORE`] seconds while nothing was kept, all lanes together.
     pub fn before(&self) -> Vec<[f32; 2]> {
-        self.kept.lock().map_or(Vec::new(), |mut k| std::mem::take(&mut k.before).into())
+        let all: Vec<[f32; 2]> = self.kept.lock().map_or(Vec::new(), |mut k| std::mem::take(&mut k.before).into());
+        together(&all, self.lanes)
     }
 
     pub fn gain(&self, g: f32) {
@@ -197,7 +209,7 @@ impl Tape {
 
     /// Seconds kept so far.
     pub fn seconds(&self) -> f32 {
-        self.kept.lock().map_or(0.0, |k| k.frames.len() as f32 / self.rate as f32)
+        self.kept.lock().map_or(0.0, |k| (k.frames.len() / k.lanes) as f32 / self.rate as f32)
     }
 
     /// The loudest sample of each of `n` spans of `per` input frames from count `from`, for drawing.
@@ -284,6 +296,11 @@ pub fn passes(beats: &[Beat], (out, rate): (f64, f64), late: f64, looped: (u64, 
     made.filter(|p| p.to > p.from).collect()
 }
 
+/// The lanes of each frame summed.
+pub fn together(x: &[[f32; 2]], lanes: usize) -> Vec<[f32; 2]> {
+    x.chunks_exact(lanes).map(|f| f.iter().fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]])).collect()
+}
+
 /// Seconds the input lies behind the mix's count, by the middle of many buffers.
 fn apart(beats: &[Beat], (out, rate): (f64, f64)) -> f64 {
     let mut d: Vec<f64> = beats.iter().map(|b| b.came as f64 / rate - b.out as f64 / out).collect();
@@ -332,6 +349,20 @@ mod tests {
     }
 
     #[test]
+    fn several_inputs_at_once_are_told_apart() {
+        let (line, mut feed) = Line::fed(8_000, 3);
+        let tape = Tape::new(Input::Line(line), 48_000).unwrap();
+        tape.keep();
+        let x: Vec<[f32; 2]> = (0..3_000).map(|i| [(i % 3) as f32 * 0.1, 0.0]).collect();
+        feed(&x);
+        let (all, _) = tape.cut();
+        assert_eq!(all.iter().map(Vec::len).collect::<Vec<_>>(), [1_000; 3]);
+        assert!(all.iter().enumerate().all(|(n, l)| l.iter().all(|f| f[0] == n as f32 * 0.1)));
+        assert_eq!(tape.came.load(Ordering::Acquire), 1_000);
+        assert!((together(&x, 3)[0][0] - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
     fn each_time_round_the_loop_is_a_pass_in_time_with_the_input() {
         let looped = (24_000, 72_100);
         let b = beats(192, 900, looped, 44_100.0, 0.05);
@@ -367,7 +398,7 @@ mod tests {
 
     #[test]
     fn a_tape_keeps_what_comes_only_when_told_and_tells_its_level() {
-        let (line, mut feed) = Line::fed(8_000);
+        let (line, mut feed) = Line::fed(8_000, 1);
         let tape = Tape::new(Input::Line(line), 48_000).unwrap();
         feed(&[[0.5, -0.8]; 1_000]);
         std::thread::sleep(LOOK * 4);
@@ -380,7 +411,8 @@ mod tests {
         std::thread::sleep(LOOK * 4);
         tape.columns(1_000.0, 1_000.0, 4, &mut cols);
         assert_eq!(cols, [0.2, 0.2, 0.2, 0.0]);
-        let (x, from) = tape.cut();
+        let (mut x, from) = tape.cut();
+        let x = x.remove(0);
         assert_eq!((x.len(), x[0], from), (2_000, [0.125, 0.2], 1_000));
         assert!(!tape.is_away());
         std::thread::sleep(AWAY + LOOK * 10);

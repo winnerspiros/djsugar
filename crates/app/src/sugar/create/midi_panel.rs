@@ -114,7 +114,7 @@ impl Create {
     }
 
     /// Sets how keys, pads and takes work, kept for the next time.
-    fn midi_ways(&mut self, set: impl FnOnce(&mut super::midi::Desk)) {
+    pub(super) fn midi_ways(&mut self, set: impl FnOnce(&mut super::midi::Desk)) {
         set(&mut self.midi);
         if let Some(f) = super::midi::ways_file().filter(|_| !cfg!(test)) {
             let _ = std::fs::write(f, self.midi.ways());
