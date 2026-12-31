@@ -124,6 +124,8 @@ pub enum Ct {
     SplitHere,
     /// Cut along the box last drawn, what was in it chosen.
     SplitBox,
+    /// Its sound file looked for.
+    Find,
     Unique,
     Merge,
     /// A clip for each channel its pattern plays, a track each.
@@ -466,6 +468,8 @@ pub struct List {
     /// The song gliding on along after a finger let go of it, in points, and when it was last moved on.
     pub(super) pan: crate::listen::motion::Scroll,
     panned: Option<std::time::Instant>,
+    /// A search for the project's sounds that are not there, and whether it was asked for.
+    pub(super) astray: Option<(bool, std::sync::mpsc::Receiver<crate::create::astray::Astray>)>,
     /// The leading clip's song as Flow read its sections.
     pub(super) form: playlist_more::Form,
 }
@@ -518,6 +522,7 @@ impl Default for List {
             hits: None,
             pan: Default::default(),
             panned: None,
+            astray: None,
             form: None,
         }
     }
@@ -1647,6 +1652,7 @@ impl Create {
         self.bounced(s);
         self.match_tick(s);
         self.stems_tick(s);
+        self.astray_tick(s);
         self.more_tick(s);
         self.ahead_tick();
         // Shown beside another view it goes with the playhead as well.

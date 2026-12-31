@@ -382,7 +382,10 @@ impl Create {
                 out.push(more(format!("Rides {}", self.knob_name(*param)), Menu::Knobs(true)));
                 out.push(more("Shapes", Menu::Shape));
             }
-            Kind::Audio(_) => {
+            Kind::Audio(path) => {
+                if self.list.waves.lost(path) {
+                    out.push(row("Find its file", false, Sg::Clip(Ct::Find)));
+                }
                 out.push(plain("Open in the editor", Cr::Edit(edit::Ed::Clip)));
                 own.extend([
                     row("Backwards", c.reverse, Sg::Clip(Ct::Reverse)),

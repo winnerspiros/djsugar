@@ -191,6 +191,10 @@ impl Create {
                 self.touch.lane_edit = false;
                 return self.cut_box();
             }
+            Ct::Find => {
+                say(s, "Looking for it...".into());
+                return self.look_for_sounds(true);
+            }
             Ct::Bounce => return self.bounce(s),
             Ct::Stems => return self.split_stems(s),
             Ct::Halve => return self.right_tempo(s, 0.5),

@@ -203,6 +203,7 @@ impl Create {
         self.song_left();
         self.project = p;
         (self.path, self.files, self.cursor) = (path, false, 0);
+        self.look_for_sounds(false);
         self.clamp();
     }
 

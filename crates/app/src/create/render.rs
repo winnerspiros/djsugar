@@ -203,6 +203,8 @@ pub struct Decoded {
     build: u64,
     /// Drawn wavetables as the studio reads them.
     drawn: Vec<(Arc<Sheet>, Arc<studio::Sample>)>,
+    /// A file is there that was not at the last build.
+    anew: bool,
 }
 
 /// Drawn wavetables kept, the last used last.
@@ -288,6 +290,13 @@ impl Decoded {
         self.sounds.keep(path, n, loaded);
     }
 
+    /// The file at `path`, which could not be read, is there now: it is read again and the next build made for it.
+    pub fn again(&mut self, path: &Path) {
+        self.files.forget(path);
+        self.heard.remove(path);
+        self.anew = true;
+    }
+
     /// Takes in what the crew has done since the last look; true when a build would find more than the last did.
     pub fn collect(&mut self) -> bool {
         let Some((got, again)) = self.crew.as_mut().map(Crew::collect) else { return false };
@@ -301,7 +310,7 @@ impl Decoded {
                 Got::Stretch(key, s) => self.clips.put(key, s, self.build),
             }
         }
-        new || again
+        new || again || std::mem::take(&mut self.anew)
     }
 
     /// A drawn wavetable's cycles as a sample, the same one while it is not drawn on.
