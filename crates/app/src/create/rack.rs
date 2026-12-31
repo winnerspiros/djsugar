@@ -133,6 +133,52 @@ pub struct Play {
     pub swing: f32,
     /// Ticks played late, or early below 0.
     pub shift: i32,
+    /// The chord each key plays, of [`Play::CHORDS`]; 0 for the key alone.
+    pub chord: u8,
+}
+
+impl Play {
+    /// The chords a channel can make of every key: a name and the semitones over the key. The last two take
+    /// theirs from the song's scale, so every key plays the chord that belongs on it.
+    pub const CHORDS: [(&'static str, &'static [i8]); 17] = [
+        ("Off", &[0]),
+        ("Octave", &[0, 12]),
+        ("Fifth", &[0, 7]),
+        ("Power", &[0, 7, 12]),
+        ("Major", &[0, 4, 7]),
+        ("Minor", &[0, 3, 7]),
+        ("Sus 2", &[0, 2, 7]),
+        ("Sus 4", &[0, 5, 7]),
+        ("Diminished", &[0, 3, 6]),
+        ("Augmented", &[0, 4, 8]),
+        ("Major 7", &[0, 4, 7, 11]),
+        ("Minor 7", &[0, 3, 7, 10]),
+        ("Seventh", &[0, 4, 7, 10]),
+        ("Major 9", &[0, 4, 7, 11, 14]),
+        ("Minor 9", &[0, 3, 7, 10, 14]),
+        ("In key", &[]),
+        ("Sevenths in key", &[]),
+    ];
+
+    pub fn chord_name(&self) -> &'static str {
+        Self::CHORDS[usize::from(self.chord).min(Self::CHORDS.len() - 1)].0
+    }
+
+    /// The semitones its chord puts over `key`, in a song of `scale` on `root`.
+    pub fn chord_over(&self, key: u8, root: u8, scale: usize) -> Vec<i32> {
+        let shape = usize::from(self.chord).min(Self::CHORDS.len() - 1);
+        let fixed = Self::CHORDS[shape].1;
+        if !fixed.is_empty() {
+            return fixed.iter().map(|s| i32::from(*s)).collect();
+        }
+        // Every other step of the scale from the key's own, or from the one below a key outside it.
+        let steps = super::SCALES[scale.min(super::SCALES.len() - 1)].1;
+        let over = (key + 12 - root % 12) % 12;
+        let first = steps.iter().rposition(|s| *s <= over).unwrap_or(0);
+        let tones = if shape + 1 == Self::CHORDS.len() { 4 } else { 3 };
+        let step = |at: usize| i32::from(steps[at % steps.len()]) + 12 * (at / steps.len()) as i32;
+        (0..tones).map(|k| step(first + 2 * k) - step(first)).collect()
+    }
 }
 
 impl Default for Play {
@@ -150,6 +196,7 @@ impl Default for Play {
             mono: false,
             swing: 1.0,
             shift: 0,
+            chord: 0,
         }
     }
 }

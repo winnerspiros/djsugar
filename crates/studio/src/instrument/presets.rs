@@ -69,6 +69,26 @@ pub enum Engine {
     Organ,
     Drum,
     Epiano,
+    Piano,
+}
+
+impl Engine {
+    /// What a browser calls the instrument behind a preset.
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::Synth => "Classic",
+            Engine::Bass808 => "808",
+            Engine::Drums => "Kit",
+            Engine::Deep => "Deep",
+            Engine::Trio => "Trio",
+            Engine::Bass => "Bass",
+            Engine::Struck => "Struck",
+            Engine::Organ => "Organ",
+            Engine::Drum => "Drum",
+            Engine::Epiano => "Electric",
+            Engine::Piano => "Piano",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -97,6 +117,7 @@ impl Preset {
             Engine::Organ => Kind::Organ,
             Engine::Drum => Kind::Drum,
             Engine::Epiano => Kind::Epiano,
+            Engine::Piano => Kind::Piano,
         });
         let descs = spec.descs();
         spec.params = descs.iter().map(|d| d.default).collect();
@@ -181,8 +202,17 @@ const FIRST: [Preset; 32] = [
 ];
 
 /// The presets as they came, set by set.
-const PARTS: [&[Preset]; 8] =
-    [&FIRST, &deep::PRESETS, &quick::TRIO, &quick::BASS, &quick::STRUCK, &more::ORGAN, &more::DRUM, &more::EPIANO];
+const PARTS: [&[Preset]; 9] = [
+    &FIRST,
+    &deep::PRESETS,
+    &quick::TRIO,
+    &quick::BASS,
+    &quick::STRUCK,
+    &more::ORGAN,
+    &more::DRUM,
+    &more::EPIANO,
+    &more::PIANO,
+];
 
 const COUNT: usize = {
     let (mut part, mut n) = (0, 0);
