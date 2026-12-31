@@ -31,6 +31,7 @@ pub enum Shown {
     Milliseconds,
     /// Milliseconds from one string to the next, up or down across them.
     Strum,
+    Seconds,
     Decibels,
     Cents,
     Semitones,
@@ -142,6 +143,7 @@ impl Shown {
             Shown::Milliseconds => ms(v),
             Shown::Strum if v.abs() < 0.5 => "All at once".to_owned(),
             Shown::Strum => format!("{:.0} ms {}", v.abs(), if v < 0.0 { "down" } else { "up" }),
+            Shown::Seconds => ms(v * 1000.0),
             Shown::Decibels if v <= -60.0 => "Off".to_owned(),
             Shown::Decibels => format!("{v:+.1} dB"),
             Shown::Cents => format!("{v:+.0} cents"),

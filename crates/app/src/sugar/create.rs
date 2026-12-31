@@ -24,10 +24,12 @@ mod export;
 mod files;
 mod fxui;
 mod fxui_bars;
+mod fxui_fm;
 mod fxui_grips;
 mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fxui_plug;
+mod fxui_shape;
 mod fxui_synth;
 mod hardware;
 mod kit;
@@ -500,7 +502,9 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Boom", Inst::Boom),
             ("Deep synth", Inst::Deep { table: None }),
             ("FM synth", Inst::Fm),
+            ("Analog synth", Inst::Analog),
             ("Trio", Inst::Trio),
+            ("Additive synth", Inst::Partials { image: None }),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
             ("Tone wheel organ", Inst::Organ),
@@ -570,7 +574,7 @@ impl Create {
     }
 
     fn edit(&mut self) {
-        self.automix_step();
+        self.history.keep(&self.project);
         self.dirty = true;
     }
 
@@ -765,7 +769,7 @@ impl Create {
             && let Some(live) = &mut self.live
         {
             live.plan(plan);
-            live.sync(&self.project, what);
+            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
             live.play();
         }
     }
@@ -810,15 +814,14 @@ impl Create {
             // Only the click follows while playing: the start and count-in hold until the next play.
             let held = if live.playing() { live.planned() } else { plan };
             live.plan(Plan { click, ..held });
-        }
-        if let Some(moved) = self.live.as_mut().and_then(|l| l.plugin_windows(&self.project)) {
-            if moved.edit {
-                self.edit();
+            if let Some(moved) = live.plugin_windows(&self.project) {
+                if moved.edit {
+                    self.history.keep(&self.project);
+                    self.dirty = true;
+                }
+                self.project = moved.project;
             }
-            self.project = moved.project;
-        }
-        if let Some(live) = &mut self.live {
-            live.sync(&self.project, what);
+            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
         }
         self.aim_keys();
         self.sound_tick(s);
@@ -836,8 +839,12 @@ impl Create {
     }
 
     fn press(&mut self, s: &mut State, t: Cr) {
+        // Where the finger came down, whatever the gear presses meanwhile.
+        let (at, fine) = (self.tap, self.fine_drag);
         self.refresh(s);
         self.finger_up(s);
+        (self.tap, self.fine_drag) = (at, fine);
+        self.work_at(at);
         if !self.learn_touch(t) {
             self.press_now(s, t);
         }
@@ -890,7 +897,6 @@ impl Create {
                 self.project.sig = SIGS[at % SIGS.len()];
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
-            Cr::Undo | Cr::Redo if self.automix_end() => say(s, "Auto mix let go: the mix is as it was".into()),
             Cr::Undo => {
                 self.history.undo(&mut self.project);
                 self.roll.sel.clear();
@@ -1167,6 +1173,7 @@ impl Create {
                 self.project.channels[c].mute ^= true;
             }
             (Cr::Sound(t), _) => self.sound_release(s, t),
+            (Cr::Fx(fxui::Fx::Fm(fxui_fm::Fm::Route(n))), _) => self.fm_pick(n),
             (Cr::Item(i), Some(_)) => self.browse_tap(s, i),
             (Cr::Out(t), _) => self.export_press(s, t),
             (Cr::Midi(t), _) => self.midi_press(s, t),
@@ -1628,6 +1635,8 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
         Sound::Table(_) | Sound::Wave(_) => (Icon::Bass, kit::NOTE, "Table"),
+        Sound::Partials(_) => (Icon::Spectrum, kit::NOTE, "Partials"),
+        Sound::Grains(_) => (Icon::Steps, kit::NOTE, "Grains"),
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }
