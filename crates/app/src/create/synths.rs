@@ -67,7 +67,7 @@ fn set_up(port: u16, m: &MidiOut) -> Vec<(u16, [u8; 3])> {
     let bank =
         m.bank.into_iter().flat_map(|b| [[0xb0 | ch, 0, (b >> 7) as u8 & 0x7f], [0xb0 | ch, 32, b as u8 & 0x7f]]);
     // The sound picked first, as it brings its own knobs.
-    let knobs = m.controls.iter().filter_map(|(n, v)| Some([0xb0 | ch, *n, (*v)?]));
+    let knobs = m.controls.iter().filter_map(|(n, v)| Some([0xb0 | ch, *n, (*v)?.round() as u8]));
     bank.chain(m.program.map(|n| [0xc0 | ch, n & 0x7f, 0])).chain(knobs).map(|b| (port, b)).collect()
 }
 
@@ -102,8 +102,10 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
         }
         // Its knobs as the song turns them, looked at as often as a cable has room for.
         let end = t.strip.automation.iter().filter_map(|l| l.points.last()).map(|p| p.tick).max().unwrap_or(-1);
+        // The end itself too, wherever it falls between two looks.
+        let looks = (0..=end).step_by(MOVES).chain((end >= 0).then_some(end));
         let mut told: HashMap<u8, u8> = HashMap::new();
-        for (id, tick, v) in automation::moves(&t.strip.automation, (0..=end).step_by(MOVES)) {
+        for (id, tick, v) in automation::moves(&t.strip.automation, looks) {
             let v = v.round().clamp(0.0, 127.0) as u8;
             if id.slot == Slot::Source && told.insert(id.index, v) != Some(v) {
                 s.lines.push(Line { at: tempo.sample_at(tick as f64) as u64, port, bytes: [0xb0 | c, id.index, v] });
@@ -225,19 +227,37 @@ struct Hand {
 }
 
 impl Hand {
-    /// Goes to `frame`: every note let go of, the next line the first from there, the knobs put where the song has
-    /// them by then.
-    fn seek(&mut self, s: &Score, frame: u64, mut out: impl FnMut(u16, [u8; 3])) {
+    /// Lets go of every note.
+    fn release(&mut self, mut out: impl FnMut(u16, [u8; 3])) {
         for ((port, ch, key), _) in self.down.drain() {
             out(port, [0x80 | ch, key, 64]);
         }
+    }
+
+    /// Goes to `frame`: the next line is the first from there, and the knobs the song turns are put where it has them
+    /// by then, or, before it turns them, where they were put by hand.
+    fn chase(&mut self, s: &Score, frame: u64, mut out: impl FnMut(u16, [u8; 3])) {
         self.next = s.lines.partition_point(|l| l.at < frame);
         let mut seen = std::collections::HashSet::new();
-        for l in s.lines[..self.next].iter().rev().filter(|l| l.bytes[0] & 0xf0 == 0xb0) {
+        let turns = |l: &&Line| l.bytes[0] & 0xf0 == 0xb0;
+        for l in s.lines[..self.next].iter().rev().filter(turns) {
             if seen.insert((l.port, l.bytes[0], l.bytes[1])) {
                 out(l.port, l.bytes);
             }
         }
+        for l in s.lines[self.next..].iter().filter(turns) {
+            let same = |(p, b): &&(u16, [u8; 3])| *p == l.port && b[..2] == l.bytes[..2];
+            if seen.insert((l.port, l.bytes[0], l.bytes[1]))
+                && let Some((p, b)) = s.set.iter().find(same)
+            {
+                out(*p, *b);
+            }
+        }
+    }
+
+    fn seek(&mut self, s: &Score, frame: u64, mut out: impl FnMut(u16, [u8; 3])) {
+        self.release(&mut out);
+        self.chase(s, frame, out);
     }
 
     fn play(&mut self, s: &Score, to: u64, mut out: impl FnMut(u16, [u8; 3])) {
@@ -472,17 +492,22 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
             Ok(Say::Score(s)) => {
                 // The same synths go on with the edited song from where it is; notes held are let go of.
                 let was = std::mem::replace(&mut score, s);
-                hand.seek(&was, 0, |p, b| ports.send(&was.ports[usize::from(p)], b));
+                hand.release(|p, b| ports.send(&was.ports[usize::from(p)], b));
                 fingers.follow(&score, &was.ports, |p, b| ports.send(p, b));
                 news(&was, &score).for_each(|(p, b)| ports.send(p, b));
                 let from = ear.now.map_or(score.from, |p| p.frame as u64);
-                hand.next = score.lines.partition_point(|l| l.at < from);
+                if telemetry.playing() {
+                    // What was set anew by hand gives way to where the song has it now.
+                    hand.chase(&score, from, |p, b| ports.send(&score.ports[usize::from(p)], b));
+                } else {
+                    hand.next = score.lines.partition_point(|l| l.at < from);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 let mut out = |p: u16, b: [u8; 3]| ports.send(&score.ports[usize::from(p)], b);
                 fingers.stop(&mut out);
-                return hand.seek(&score, 0, out);
+                return hand.release(out);
             }
         }
         let (now, playing) = (Instant::now(), telemetry.playing());
@@ -493,7 +518,7 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
         }
         if !playing {
             if std::mem::take(&mut ear).now.is_some() {
-                hand.seek(&score, 0, &mut out);
+                hand.release(&mut out);
             }
             fingers.play(now, None, (0, None), score.rate, &mut out);
             continue;
@@ -562,7 +587,7 @@ mod tests {
             channel: 2,
             program: Some(5),
             bank: Some(130),
-            controls: vec![(74, Some(9)), (71, None)],
+            controls: vec![(74, Some(9.4)), (71, None)],
         };
         p.set_sound(4, Sound::Midi(m));
         p.patterns[0].notes[4] = vec![super::super::Note::new(96, 48, 40, 127)];
@@ -599,6 +624,27 @@ mod tests {
         let (mut h, mut got) = (Hand::default(), Vec::new());
         h.seek(&s, 48_000, |_, b| got.push(b));
         assert!(matches!(got[..], [[0xb0, 74, 62..=65]]), "{got:?}");
+        // Turned by hand before the song turns it from the second bar on, from the start it is as it was put.
+        let mut q = p.clone();
+        if let Sound::Midi(m) = &mut q.channels[4].sound {
+            m.turn(74, 90.0);
+        }
+        q.clips.last_mut().unwrap().at = 16;
+        if let Kind::Automation { points, .. } = &mut q.clips.last_mut().unwrap().kind {
+            *points = vec![Point::new(0.0, 1.0), Point::new(0.9973, 0.5), Point::new(0.9973, 0.0)];
+        }
+        let b2 = to_studio(&q, &clips(&q, What::Song), 0, &mut Decoded::default());
+        let late = score(&q, &b2, 0, 48_000.0);
+        got.clear();
+        h.seek(&late, 0, |_, b| got.push(b));
+        assert_eq!(got, [[0xb0, 74, 90]]);
+        // Let go of alone, its knobs stay; an edited song has them where it is by now.
+        got.clear();
+        h.release(|_, b| got.push(b));
+        assert!(got.is_empty());
+        h.chase(&late, 150_000, |_, b| got.push(b));
+        assert!(matches!(got[..], [[0xb0, 74, 60..=127]]), "{got:?}");
+        assert_eq!(late.lines.iter().rev().find(|l| l.bytes[0] == 0xb0).unwrap().bytes[2], 0, "its last point is told");
         // Turned by hand where the song leaves it, only that knob is told; another sound tells them all.
         let with = |f: &dyn Fn(&mut MidiOut)| {
             let mut q = p.clone();

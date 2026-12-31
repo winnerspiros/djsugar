@@ -87,6 +87,12 @@ impl Hands {
 
     /// What one channel message does to the notes, told to `out`.
     pub fn message(&mut self, [status, a, b]: [u8; 3], mut out: impl FnMut(Play)) {
+        if self.apart && std::mem::take(&mut self.mpe) && (self.ch[0].pedal || self.ch[15].pedal) {
+            // The pedal that held every channel's notes speaks for its own alone from here.
+            for h in self.ch[1..15].iter_mut().filter(|h| !h.pedal) {
+                bits(std::mem::take(&mut h.kept)).for_each(|key| out(Play::Off { key }));
+            }
+        }
         let (c, a, b) = (usize::from(status & 0xf), a & 0x7f, b & 0x7f);
         let (bit, unit) = (1u128 << a, f32::from(b) / 127.0);
         match status & 0xf0 {
@@ -374,6 +380,21 @@ pub fn on_grid(n: Note, grid: u32, span: u32) -> Note {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_master_pedals_notes_are_let_go_of_when_each_channel_becomes_a_player() {
+        let mut h = Hands::default();
+        let mut got = Vec::new();
+        // Two keys on channels of their own, held on by the first channel's pedal alone.
+        for m in [[0x91, 60, 90], [0x92, 64, 90], [0xb0, 64, 127], [0x81, 60, 0], [0x82, 64, 0]] {
+            h.message(m, |p| got.push(p));
+        }
+        assert!(got.iter().all(|p| !matches!(p, Play::Off { .. })), "{got:?}");
+        got.clear();
+        h.apart = true;
+        h.message([0xb0, 64, 0], |p| got.push(p));
+        assert_eq!(got, [Play::Off { key: 60 }, Play::Off { key: 64 }]);
+    }
 
     fn all(h: &mut Hands, m: &[[u8; 3]]) -> Vec<Play> {
         let mut out = Vec::new();

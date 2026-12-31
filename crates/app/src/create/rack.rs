@@ -12,6 +12,7 @@ use djsugar_studio::instrument::wavetable::{OWN, Sheet, TABLES};
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
+use super::devices::To;
 use super::pads::Kit;
 use super::render::TICK;
 use super::sound::{Edit, Slicing};
@@ -56,7 +57,7 @@ pub struct MidiOut {
     pub program: Option<u8>,
     pub bank: Option<u16>,
     /// Its knobs: MIDI controllers, and where those turned stand. The others are not sent.
-    pub controls: Vec<(u8, Option<u8>)>,
+    pub controls: Vec<(u8, Option<f32>)>,
 }
 
 pub const DRUMS: [&str; 6] = ["Kick", "Snare", "Clap", "Hat", "Open hat", "Tom"];
@@ -693,7 +694,11 @@ impl Project {
         if c >= self.channels.len() || self.channels.len() == 1 {
             return;
         }
-        self.channels.remove(c);
+        let gone = self.channels.remove(c).id;
+        // Its number may be another's one day: the keys that played it play what is open.
+        for z in self.zones.iter_mut().filter(|z| z.to == To::Channel(gone)) {
+            z.to = To::Open;
+        }
         for p in &mut self.patterns {
             p.rows(|r| r.drop_row(c));
         }
@@ -900,6 +905,21 @@ mod tests {
     #[test]
     fn moving_cloning_and_removing_a_channel_keeps_what_names_it() {
         let mut p = Project::default();
+        // Keys and controls of the gear: those of the channel taken away go, the rest go along.
+        let mut q = Project::default();
+        let last = q.add_channel("New", Sound::Bass808);
+        q.add_zone("Keys", false);
+        q.zones[0].to = To::Channel(q.channels[last].id);
+        let tie = |strip: usize| {
+            let id = ParamId::new(strip as u16, Slot::Source, 0);
+            format!("{}\tcc 0 1\tabsolute\t0\t1\t0\t", id.pack())
+        };
+        let open = usize::from(super::super::links::OPEN);
+        q.ties = vec![tie(last), tie(2), tie(open)];
+        q.remove_channel(1);
+        assert_eq!(q.ties, [tie(last - 1), tie(1), tie(open)]);
+        q.remove_channel(last - 1);
+        assert_eq!((q.zones[0].to, q.ties.len()), (To::Open, 2));
         p.channels[0].layers = vec![4];
         p.strips[2].inserts[0] = Insert { key: Some(0), ..Insert::new(6) };
         p.clips.push(Clip::new(1, 0, 16, ride(4)));
