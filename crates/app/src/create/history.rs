@@ -19,6 +19,8 @@ struct Kept {
     strips: Arc<[Arc<Strip>]>,
     clips: Arc<[Clip]>,
     arrangements: Arc<[Arc<Arrangement>]>,
+    /// Which of the songs opened it is of.
+    song: u64,
 }
 
 /// Whether two parts are alike: at once when they are one, as steps beside each other mostly share them.
@@ -74,6 +76,7 @@ impl Kept {
                 .filter(|w| w.clips[..] == p.clips[..])
                 .map_or_else(|| p.clips.as_slice().into(), |w| w.clips.clone()),
             arrangements: shared(&p.arrangements, was.map(|w| &w.arrangements)),
+            song: 0,
         }
     }
 
@@ -262,14 +265,33 @@ pub struct History {
     ahead: Vec<Kept>,
     /// Counts every change here, for a list drawn from it to know when it is old.
     pub stamp: u64,
+    /// The song open now, by when it was opened, and the newest: undo can go back to one before it.
+    song: u64,
+    newest: u64,
 }
 
 impl History {
+    /// Another song takes this one's place, kept as the step back from it.
+    pub fn another(&mut self) {
+        self.newest += 1;
+        self.song = self.newest;
+    }
+
+    /// Tells one opened song from the next.
+    pub fn song(&self) -> u64 {
+        self.song
+    }
+
+    /// The project as it is now, of the song open.
+    fn kept(&self, now: &Project, was: Option<&Kept>) -> Kept {
+        Kept { song: self.song, ..Kept::new(now, was) }
+    }
+
     /// Keeps `before` as the step back from an edit about to be made.
     pub fn keep(&mut self, before: &Project) {
         self.stamp += 1;
         let last = self.back.last();
-        let kept = Kept::new(before, last);
+        let kept = self.kept(before, last);
         if last.is_none_or(|l| !l.same(&kept)) {
             self.back.push(kept);
             if self.back.len() > MOST {
@@ -282,10 +304,11 @@ impl History {
     /// Back over the last edit; false when there is none. Kept steps that changed nothing are passed over.
     pub fn undo(&mut self, now: &mut Project) -> bool {
         self.stamp += 1;
-        let here = Kept::new(now, self.back.last());
+        let here = self.kept(now, self.back.last());
         while let Some(k) = self.back.pop() {
             if !k.same(&here) {
                 k.restore(now);
+                self.song = k.song;
                 self.ahead.push(here);
                 return true;
             }
@@ -296,15 +319,16 @@ impl History {
     pub fn redo(&mut self, now: &mut Project) -> bool {
         let Some(k) = self.ahead.pop() else { return false };
         self.stamp += 1;
-        let here = Kept::new(now, Some(&k));
+        let here = self.kept(now, Some(&k));
         k.restore(now);
+        self.song = k.song;
         self.back.push(here);
         true
     }
 
     /// The project as it is, sharing with a step beside it.
     fn here(&self, now: &Project) -> Kept {
-        Kept::new(now, self.back.last().or(self.ahead.last()))
+        self.kept(now, self.back.last().or(self.ahead.last()))
     }
 
     /// Every edit, oldest first, in a few words each, and how many of them stand: the rest are undone.
@@ -333,6 +357,7 @@ impl History {
             self.back.push(std::mem::replace(&mut here, k));
         }
         here.restore(now);
+        self.song = here.song;
         true
     }
 }
@@ -422,6 +447,24 @@ mod tests {
         let own = a.patterns.iter().zip(b.patterns.iter()).filter(|(x, y)| !Arc::ptr_eq(x, y)).count();
         assert_eq!(own, 1, "only the pattern edited is kept again");
         assert!(Arc::ptr_eq(&a.channels, &b.channels) && Arc::ptr_eq(&a.clips, &b.clips));
+    }
+
+    #[test]
+    fn it_knows_which_song_undo_came_to() {
+        let (mut p, mut h) = (Project::default(), History::default());
+        let first = h.song();
+        h.keep(&p);
+        p.bpm = 99.0;
+        h.keep(&p);
+        h.another();
+        p = Project { bpm: 140.0, ..Project::default() };
+        let second = h.song();
+        h.keep(&p);
+        p.bpm = 141.0;
+        assert!(h.undo(&mut p) && first != second && h.song() == second);
+        assert!(h.undo(&mut p) && p.bpm == 99.0 && h.song() == first);
+        assert!(h.redo(&mut p) && h.song() == second);
+        assert!(h.jump(0, &mut p) && h.song() == first);
     }
 
     #[test]
