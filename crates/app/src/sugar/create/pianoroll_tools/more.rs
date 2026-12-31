@@ -257,10 +257,11 @@ pub fn quick(m: More, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
         }
         More::OctaveOver | More::OctaveUnder => {
             let by = if m == More::OctaveOver { 12 } else { -12 };
-            let there = |at: u32, key: i32| part.iter().any(|n| n.at == at && i32::from(n.pitch) == key);
+            // The notes are in time then key order: one already there is found by halving.
+            let there = |at: u32, key: u8| part.binary_search_by_key(&(at, key), |n| (n.at, n.pitch)).is_ok();
             let copy = |n: &Note| {
-                let key = i32::from(n.pitch) + by;
-                ((0..128).contains(&key) && !there(n.at, key)).then_some(Note { pitch: key as u8, ..*n })
+                let key = u8::try_from(i32::from(n.pitch) + by).ok().filter(|k| *k < 128)?;
+                (!there(n.at, key)).then_some(Note { pitch: key, ..*n })
             };
             let copies: Vec<Note> = part.iter().filter_map(copy).collect();
             part.extend(copies);
@@ -455,6 +456,25 @@ mod tests {
             "one that starts before stays whole"
         );
         assert_eq!(space(&notes, 600, 96, false), notes, "past the last note there is nothing to move");
+    }
+
+    /// Each command on ten thousand notes, a dense MIDI file's worth.
+    #[test]
+    #[ignore = "a measurement"]
+    fn more_speed() {
+        let notes: Vec<Note> = (0..10_000u32).map(|i| n(i / 3 * 12, 24, (30 + i % 60) as u8)).collect();
+        for (name, m) in MORE.iter().chain(&CHOOSE) {
+            let from = std::time::Instant::now();
+            for _ in 0..20 {
+                std::hint::black_box(quick(*m, &notes, &[], &C));
+            }
+            eprintln!("{name}: {:.2} ms over 10000 notes", from.elapsed().as_secs_f64() * 50.0);
+        }
+        let from = std::time::Instant::now();
+        for _ in 0..20 {
+            std::hint::black_box(space(&notes, 4_000, 96, false));
+        }
+        eprintln!("Delete space: {:.2} ms over 10000 notes", from.elapsed().as_secs_f64() * 50.0);
     }
 
     #[test]
