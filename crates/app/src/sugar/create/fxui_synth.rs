@@ -13,7 +13,7 @@ use super::fxui::{Fx, Item, Over};
 use super::fxui_pics::{peaks, trace};
 use super::kit::{self, S1, S2, S3};
 use super::mixer::{TINY, cut};
-use super::{Cr, Create, SMALL, TOUCH, chip, fade, hit, sound};
+use super::{Cr, Create, TOUCH, chip, fade, hit, sound};
 use crate::create::knobs::CHANNEL_KNOB;
 use crate::create::look;
 use crate::state::{State, Target};
@@ -145,6 +145,10 @@ impl Create {
                 })
             })
             .collect();
+        // A sound of samples has its own picture; the knobs have all the room.
+        if !spec.kind.samples().is_empty() {
+            return self.board(p, s, body, &items, tint);
+        }
         // The picture beside the knobs on a phone held across, over them where it is tall.
         let (pic, board) = if body.h < 420.0 {
             let w = (body.w * 0.34).floor();
@@ -161,9 +165,6 @@ impl Create {
     fn note_heard(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec, tint: u32) {
         kit::well(p, r);
         hit(s, r, Target::Create(Cr::Sound(sound::Sp::Hear)));
-        if !spec.kind.samples().is_empty() {
-            return kit::centred(p, r, SMALL, "Tap to hear it");
-        }
         let heard = &mut self.heard_note;
         if let Some((of, job)) = &heard.job
             && let Some(note) = job.lock().ok().and_then(|mut g| g.take())

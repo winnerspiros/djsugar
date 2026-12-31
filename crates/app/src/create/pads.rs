@@ -53,35 +53,113 @@ fn audio_in(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// Whether a multi-sample is a folder, or a text that names its samples.
-pub fn has_parts(path: &Path) -> bool {
-    path.is_dir() || has(path, "sfz")
+/// Whether a file of a multi-sample is a text, not a sound.
+pub fn is_text(path: &Path) -> bool {
+    !crate::library::is_audio(path) && !has(path, "sf2")
 }
 
-/// Copies such a multi-sample with all it plays into a folder of its own in `into`, laid out as it was; its new
-/// place, or none when there is nothing there to copy.
-pub fn copy(path: &Path, into: &Path) -> std::io::Result<Option<PathBuf>> {
-    let Some((_, mut files, texts)) = regions(path) else { return Ok(None) };
-    files.extend(texts);
-    files.retain(|f| f.is_file());
-    // The folder over them all.
-    let mut root = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
-    while let Some(up) = root.parent().filter(|_| !files.iter().all(|f| f.starts_with(root))) {
-        root = up;
-    }
-    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let own = (1..).map(|n| into.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }));
-    let Some(own) = own.into_iter().find(|p| !p.exists()) else { return Ok(None) };
-    for f in &files {
-        let to = own.join(f.strip_prefix(root).unwrap_or(f));
-        std::fs::create_dir_all(to.parent().unwrap_or(&own))?;
-        std::fs::copy(f, to)?;
-    }
-    Ok(Some(own.join(path.strip_prefix(root).unwrap_or(path))))
+/// What a multi-sample is made of, to go somewhere else in a folder of its own.
+#[derive(Debug, Default)]
+pub struct Parts {
+    /// The multi-sample's own place in that folder; empty when it is the folder.
+    pub own: String,
+    /// Its files and their places, laid out as they were.
+    pub files: Vec<(PathBuf, String)>,
+    /// The texts that had to be changed to name a sound at its new place, and where they go.
+    pub texts: Vec<(String, String)>,
+    /// What it names that is not there.
+    pub gone: Vec<PathBuf>,
 }
 
-/// The regions a multi-sample file or folder says, the files they play, and the texts that say so.
-type Said = (Vec<Region>, Vec<PathBuf>, Vec<PathBuf>);
+/// Everything the multi-sample at `path` plays, to take along; none when nothing in it can be read.
+pub fn parts(path: &Path) -> Option<Parts> {
+    let called = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().replace(['\\', ':'], "_");
+    if has(path, "sf2") {
+        return path.is_file().then(|| Parts {
+            own: called(path),
+            files: vec![(path.to_owned(), called(path))],
+            ..Parts::default()
+        });
+    }
+    let Said { names, files, mut texts, .. } = regions(path)?;
+    let dir = if path.is_dir() { path } else { path.parent()? };
+    // A sound named by its whole place, or by a name not every system can write, is put beside the text instead.
+    let moved = |n: &str| !path.is_dir() && (Path::new(n).is_absolute() || n.contains(':'));
+    let mut root = dir;
+    let stays = |root: &Path| {
+        let mut all = names.iter().zip(&files).filter(|(n, _)| !moved(n)).map(|(_, f)| f).chain(&texts);
+        all.all(|f| f.starts_with(root))
+    };
+    // The folder over all that keep their places.
+    while !stays(root) {
+        root = root.parent()?;
+    }
+    let place = |f: &Path| {
+        let parts = f.strip_prefix(root).unwrap_or(f).iter();
+        parts.map(|p| p.to_string_lossy().replace(['\\', ':'], "_")).collect::<Vec<_>>().join("/")
+    };
+    let mut out = Parts { own: place(path), ..Parts::default() };
+    let beside = place(dir);
+    let mut said: Vec<(String, String)> = Vec::new();
+    for (name, file) in names.iter().zip(&files) {
+        if !file.is_file() {
+            out.gone.push(file.clone());
+            continue;
+        }
+        if !moved(name) {
+            // Two names, by their capitals, may mean one file.
+            if !out.files.iter().any(|f| f.0 == *file) {
+                out.files.push((file.clone(), place(file)));
+            }
+            continue;
+        }
+        let own = called(file);
+        let at = |n: usize| if n == 1 { own.clone() } else { format!("{n} {own}") };
+        let within = |name: &str| if beside.is_empty() { name.to_owned() } else { format!("{beside}/{name}") };
+        let free = |name: &String| {
+            let to = within(name);
+            let kept = names.iter().zip(&files).filter(|(n, _)| !moved(n)).map(|(_, f)| place(f));
+            !kept.chain(out.files.iter().map(|f| f.1.clone())).any(|f| f.eq_ignore_ascii_case(&to))
+        };
+        let to = (1..).map(at).find(free)?;
+        out.files.push((file.clone(), within(&to)));
+        said.push((name.clone(), to));
+    }
+    // The longest first, so that none is changed inside another.
+    said.sort_by_key(|s| std::cmp::Reverse(s.0.len()));
+    let mut found = vec![false; said.len()];
+    texts.sort();
+    texts.dedup();
+    for text in &texts {
+        let Ok(was) = std::fs::read(text) else { continue };
+        let was = String::from_utf8_lossy(&was);
+        let mut now = was.clone().into_owned();
+        for ((name, to), found) in said.iter().zip(&mut found) {
+            for name in [name.clone(), name.replace('/', "\\")] {
+                *found |= now.contains(&name);
+                now = now.replace(&name, to);
+            }
+        }
+        if now == was {
+            out.files.push((text.clone(), place(text)));
+        } else {
+            out.texts.push((place(text), now));
+        }
+    }
+    // One whose name no text has in one piece would not be found where it goes.
+    let lost = said.iter().zip(found).filter(|(_, found)| !found);
+    out.gone.extend(lost.map(|((name, _), _)| PathBuf::from(name)));
+    Some(out)
+}
+
+/// The regions a multi-sample file or folder says, the files they play with the names it has for them, and the
+/// texts that say so.
+struct Said {
+    regions: Vec<Region>,
+    names: Vec<String>,
+    files: Vec<PathBuf>,
+    texts: Vec<PathBuf>,
+}
 
 /// `path` with its steps back up taken, so that places in one folder start with it.
 fn straight(path: &Path) -> PathBuf {
@@ -100,7 +178,7 @@ fn regions(path: &Path) -> Option<Said> {
     if path.is_dir() {
         let files = audio_in(path);
         let names: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
-        return multi::from_names(&names).map(|m| (m.regions, files, Vec::new()));
+        return multi::from_names(&names).map(|m| Said { regions: m.regions, names, files, texts: Vec::new() });
     }
     let dir = path.parent()?;
     let text = |p: &Path| std::fs::read(p).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
@@ -110,11 +188,12 @@ fn regions(path: &Path) -> Option<Said> {
         if plain.exists() {
             return plain;
         }
-        name.split('/').fold(dir.to_owned(), |at, part| {
+        let near = name.split('/').fold(dir.to_owned(), |at, part| {
             let same = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().eq_ignore_ascii_case(part);
             let found = std::fs::read_dir(&at).into_iter().flatten().flatten().find(same);
             found.map_or_else(|| at.join(part), |e| e.path())
-        })
+        });
+        straight(&near)
     };
     let texts = std::cell::RefCell::new(vec![path.to_owned()]);
     let m = multi::from_sfz(&text(path)?, &|name| {
@@ -123,7 +202,8 @@ fn regions(path: &Path) -> Option<Said> {
         texts.borrow_mut().push(file);
         got
     });
-    Some((m.regions, m.files.iter().map(|f| find(f)).collect(), texts.into_inner()))
+    let files = m.files.iter().map(|f| find(f)).collect();
+    Some(Said { regions: m.regions, names: m.files, files, texts: texts.into_inner() })
 }
 
 /// Loads preset `n` of the multi-sample at `path`; none when nothing in it can be played.
@@ -135,7 +215,7 @@ pub fn load(path: &Path, n: u16) -> Option<Loaded> {
         let (regions, sounds) = font.load(place);
         return (!regions.is_empty()).then(|| Loaded { regions, sounds: sounds.into_iter().map(Arc::new).collect() });
     }
-    let (mut regions, files, _) = regions(path)?;
+    let Said { mut regions, files, .. } = regions(path)?;
     let mut sounds = Vec::new();
     let mut places: Vec<Option<(u32, multi::Marks)>> = Vec::new();
     for f in &files {
@@ -163,7 +243,7 @@ pub fn load(path: &Path, n: u16) -> Option<Loaded> {
 
 /// The keys and velocities each region of preset `n` covers, without decoding a sound.
 pub fn map(path: &Path, n: u16) -> Vec<((u8, u8), (u8, u8))> {
-    let all = if has(path, "sf2") { load(path, n).map(|l| l.regions) } else { regions(path).map(|r| r.0) };
+    let all = if has(path, "sf2") { load(path, n).map(|l| l.regions) } else { regions(path).map(|r| r.regions) };
     let mut v: Vec<_> = all.unwrap_or_default().iter().map(|r| (r.keys, r.velocities)).collect();
     v.sort_unstable();
     v.dedup();
@@ -487,12 +567,6 @@ mod tests {
         assert_eq!((l.regions.len(), l.sounds.len(), l.regions[0].sample), (1, 1, 0), "the one that is there");
         assert_eq!(load(&found[2], 0).unwrap().regions.len(), 2);
         assert_eq!(map(&found[2], 0), [((0, 54), (1, 127)), ((55, 127), (1, 127))]);
-        // Copied with all it plays, it plays the same from its new place.
-        for (from, sounds) in [(&found[0], 1), (&found[2], 2)] {
-            let to = copy(from, &dir.join("Kept")).unwrap().unwrap();
-            assert!(to != *from && load(&to, 0).is_some_and(|l| l.sounds.len() == sounds), "{}", to.display());
-        }
-        assert!(copy(&dir.join("gone.sfz"), &dir).unwrap().is_none());
         assert!(load(&found[1], 0).is_none() && presets(&found[1]).is_empty());
         assert_eq!(presets(&found[2]), ["Keys"]);
         let _ = std::fs::remove_dir_all(dir);
