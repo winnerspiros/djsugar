@@ -2,6 +2,7 @@
 //! effects, where it goes, its own switches and tools), the routing of every channel and strip as one grid, and
 //! the master's loudness: LUFS, true peak, correlation and spectrum of the song, EQ moves and auto-master.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use djsugar_studio::fx::{EffectKind, EffectSpec};
@@ -19,7 +20,7 @@ use super::mixer_follow::Fo;
 use super::{Cr, Create, DIM, Grab, Named, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::live::Live;
 use crate::create::render::{self, What};
-use crate::create::{COLOURS, Ear, Group, Insert, NOWHERE, Project, SLOTS, SendTo, Strip, look};
+use crate::create::{COLOURS, Clip, Ear, Group, Insert, Kind, NOWHERE, Project, SLOTS, SendTo, Strip, look};
 use crate::state::{Key, Mods, State, Target};
 
 pub(super) mod groups;
@@ -76,6 +77,7 @@ enum Task {
     Measure,
     Master,
     Reference,
+    Bounce,
 }
 
 #[derive(Debug)]
@@ -84,6 +86,8 @@ enum Done {
     /// The master's new chain and fader, and the song through them.
     Mastered(Vec<Insert>, f32, Report),
     Reference(String, Report),
+    /// What the strip of this id put out, as a file with the gain it needs, and how many steps it is of.
+    Bounced(u16, (PathBuf, f32), u32),
     Failed(String),
 }
 
@@ -164,6 +168,8 @@ pub enum Tool {
     Right,
     Copy,
     Paste,
+    /// What the strip puts out as an audio clip on the song.
+    Bounce,
 }
 
 /// Panes that scroll: the strips, the routing grid, the column, the auto mix's list.
@@ -384,6 +390,7 @@ impl Create {
                 say(s, format!("{name}: {:.1} LUFS. Auto master now aims for its sound", report.integrated));
                 self.desk.reference = Some((name, report));
             }
+            Done::Bounced(id, made, len) => self.put_bounce(s, id, made, len),
             Done::Failed(why) => say(s, why),
         }
     }
@@ -552,8 +559,9 @@ impl Create {
                     self.project.settle_keys(i);
                 }
             }
+            Tool::Bounce if i > 0 => self.bounce_strip(s, i),
             // The master stays first and is always there.
-            Tool::Remove | Tool::Left | Tool::Right => {}
+            Tool::Remove | Tool::Left | Tool::Right | Tool::Bounce => {}
         }
     }
 
@@ -757,6 +765,47 @@ impl Create {
             }
         });
         self.desk.job = Some((task, slot));
+    }
+
+    /// Plays the song through strip `i` into an audio file, off the screen's thread: what arming the
+    /// strip and recording it would give, without the wait.
+    fn bounce_strip(&mut self, s: &mut State, i: usize) {
+        if self.desk.busy() {
+            return say(s, "One thing at a time: the mixer is still at work".into());
+        }
+        if self.project.clips.is_empty() {
+            return say(s, "Put something on the song first: its strips are made into audio from there".into());
+        }
+        let Some(dir) = crate::create::projects_dir().map(|d| d.join("bounces")) else { return };
+        // A bar past the song's end, for echoes to ring out.
+        let len = self.project.song_steps() + self.project.bar_steps();
+        let mut p = self.whole();
+        // Played for itself, whatever is soloed or muted.
+        p.strips[i].mute = false;
+        p.clips.retain(|c| !c.mute);
+        let (id, name) = (p.engine_ids().1[i], p.strips[i].name.clone());
+        say(s, format!("Making {name} into audio..."));
+        self.start_task(Task::Bounce, move || {
+            match super::playlist_do::render_bounce(&p, Some(i), (0, len), &dir, &name) {
+                Ok(made) => Done::Bounced(id, made, len),
+                Err(why) => Done::Failed(why),
+            }
+        });
+    }
+
+    /// Puts what strip `id` put out on the song, through a strip that stands in for it: the mix stays as it was.
+    fn put_bounce(&mut self, s: &mut State, id: u16, (path, gain): (PathBuf, f32), len: u32) {
+        let Some(i) = self.project.engine_ids().1.iter().position(|&n| n == id) else { return };
+        let was = self.project.strips[i].name.clone();
+        let name = format!("{was} audio");
+        self.edit();
+        let track = self.free_track(0, len);
+        self.project.clips.push(Clip { name: name.clone(), gain, ..Clip::new(track, 0, len, Kind::Audio(path)) });
+        let new = self.project.stand_in(i, &name);
+        self.project.track_mut(track).strip = new;
+        self.desk.linked.clear();
+        self.desk.strip += usize::from(self.desk.strip >= new);
+        say(s, format!("{name} is on the song now, through a strip of its own; {was} is muted"));
     }
 
     /// What the master is measured on: the song, or the open pattern while there is no song.
@@ -1500,6 +1549,7 @@ impl Create {
             ("Move", Cr::Mix(Mx::Do(Tool::Right)), i > 0 && i + 1 < self.project.strips.len()),
             ("Copy FX", Cr::Mix(Mx::Do(Tool::Copy)), true),
             ("Paste FX", Cr::Mix(Mx::Do(Tool::Paste)), self.desk.copied.is_some()),
+            ("To audio", Cr::Mix(Mx::Do(Tool::Bounce)), i > 0),
             ("Keep chain", Cr::Fx(Fx::KeepChain), self.filled(i).next().is_some()),
             ("Chains", Cr::Fx(Fx::Chains), true),
         ];
@@ -2092,5 +2142,39 @@ pub(super) mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn a_strip_becomes_an_audio_clip_that_sounds_as_it_did() {
+        let dir = std::env::temp_dir().join(format!("djsugar-strip-bounce-{}", std::process::id()));
+        crate::store::keep_in(Some(dir.clone()));
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.section = super::super::MIXER;
+        s.create.project = crate::create::template(1);
+        s.create.desk.strip = 1;
+        s.create.project.strips[1].volume = 0.5;
+        s.create.project.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: false }];
+        let energy = |s: &State| {
+            let sound = render::render(&s.create.project, What::Song, render::RATE);
+            sound.iter().map(|v| v * v).sum::<f32>().sqrt()
+        };
+        let before = energy(&s);
+        s.with_create(|c, s| c.strip_tool(s, 1, Tool::Bounce));
+        for _ in 0..2000 {
+            if !s.create.desk.busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            s.with_create(|c, s| c.desk_tick(s));
+        }
+        let p = &s.create.project;
+        let clip = p.clips.last().unwrap();
+        assert!(matches!(&clip.kind, crate::create::Kind::Audio(path) if path.starts_with(&dir)), "{:?}", clip.kind);
+        assert!(p.strips[1].mute && clip.at == 0);
+        let after = energy(&s);
+        assert!((after / before - 1.0).abs() < 0.05, "{before} then {after}");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

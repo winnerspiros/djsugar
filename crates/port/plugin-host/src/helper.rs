@@ -38,6 +38,7 @@ fn stay_in_background() {}
 
 fn main() {
     stay_in_background();
+    leave_no_dump();
     let mut shm_path = None;
     let mut test = None;
     let mut clap = None;
@@ -551,6 +552,16 @@ fn say(line: &str) {
 fn fail(msg: &str) -> ! {
     say(&format!("error {}", clean(msg)));
     std::process::exit(2);
+}
+
+/// A crash ends the helper there and then: Linux would otherwise hold it until the system's crash reporter has read
+/// all its memory, a second or many, before the app sees it gone and starts the plugin again.
+fn leave_no_dump() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: a plain call about this process, with a number for its one argument.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong);
+    }
 }
 
 /// Real-time priority for the helper's audio thread.

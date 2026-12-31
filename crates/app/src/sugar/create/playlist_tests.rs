@@ -1222,7 +1222,8 @@ fn chosen_clips_bounce_to_audio_in_their_place() {
     let mut p = crate::create::Project::default();
     p.clips.push(Clip::new(1, 16, 16, Kind::Pattern(0)));
     let dir = std::env::temp_dir().join(format!("create-bounce-{}", std::process::id()));
-    let path = playlist_do::render_bounce(&p, (0, 32), &dir, "Kick").unwrap();
+    let (path, gain) = playlist_do::render_bounce(&p, None, (0, 32), &dir, "Kick").unwrap();
+    assert!(gain >= 1.0);
     let got = sugar_decode::file(&path).unwrap();
     let want = 32.0 * p.seconds_per_step();
     assert!((got.frames.len() as f64 / f64::from(got.rate) - want).abs() < 0.01, "as long as the clips");
@@ -1231,7 +1232,7 @@ fn chosen_clips_bounce_to_audio_in_their_place() {
     s.create.project = p;
     let made = Clip::new(0, 0, 32, Kind::Audio(PathBuf::new()));
     s.create.list.bounce =
-        Some((Arc::new(Mutex::new(Some(Ok(path.clone())))), s.create.project.clips[..2].to_vec(), made, 0));
+        Some((Arc::new(Mutex::new(Some(Ok((path.clone(), gain))))), s.create.project.clips[..2].to_vec(), made, 0));
     paint_at(&mut s, DESK.0, DESK.1);
     let c = &s.create.project.clips;
     assert!(c[0].mute && c[1].mute && c[2].kind == Kind::Audio(path), "the clips it was made from stay, muted");

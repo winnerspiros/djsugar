@@ -317,8 +317,6 @@ impl Grid {
     }
 }
 
-type Job = Arc<Mutex<Option<Result<PathBuf, String>>>>;
-
 /// Create's own state, one field of `State`.
 #[derive(Debug)]
 pub struct Create {
