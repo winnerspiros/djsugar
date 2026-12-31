@@ -226,7 +226,8 @@ pub fn passes(beats: &[Beat], (out, rate): (f64, f64), late: f64, looped: (u64, 
     // While the song runs on, the mix's count and the song's place keep their distance.
     let apart = |b: &Beat| (b.out + u64::from(b.frames)) as i64 - b.at as i64;
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    for (i, b) in beats.iter().enumerate().filter(|(_, b)| b.playing) {
+    // Before the song is first heard (a late effect holds it back) its place stands still.
+    for (i, b) in beats.iter().enumerate().filter(|(_, b)| b.playing && b.at > 0) {
         match runs.last_mut() {
             Some((a, z)) if apart(&beats[*a]) == apart(b) => *z = i,
             _ => runs.push((i, i)),
@@ -290,6 +291,15 @@ mod tests {
         for (p, played) in got.iter().zip([0.0, 72_100.0, 120_200.0, 168_300.0]) {
             assert!((p.input - want(played)).abs() < 44.0, "{p:?} is off by {} frames", p.input - want(played));
         }
+    }
+
+    #[test]
+    fn a_song_held_back_by_a_late_effect_starts_when_it_is_heard() {
+        let mut b = beats(256, 300, (0, u64::MAX), 48_000.0, 0.0);
+        b.iter_mut().for_each(|b| b.at = b.at.saturating_sub(1_000));
+        let got = passes(&b, (48_000.0, 48_000.0), 0.0, (0, u64::MAX), false);
+        assert_eq!((got.len(), got[0].from), (1, 0));
+        assert!((got[0].input - 11_000.0).abs() < 60.0, "{got:?}");
     }
 
     #[test]
