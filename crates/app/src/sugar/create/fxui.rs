@@ -160,6 +160,8 @@ pub struct Panel {
     pub(super) graph: Rect,
     /// The grip held on a designed drum's picture, and where it stood when it was taken.
     pub(super) grip: Option<(usize, (f32, f32))>,
+    /// The finger on it has turned a knob.
+    pub(super) gripped: bool,
     /// How far a drawbar goes from in to out; 0 while none are shown.
     pub(super) travel: f32,
 }

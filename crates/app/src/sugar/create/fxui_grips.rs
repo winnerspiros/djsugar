@@ -185,9 +185,7 @@ impl Create {
         let all = grips(&spec);
         let n = (0..all.len()).min_by(|&a, &b| near(&all[a]).total_cmp(&near(&all[b])));
         self.fx.grip = n.filter(|&n| near(&all[n]) <= REACH).map(|n| (n, point(g, &all[n])));
-        if self.fx.grip.is_some() {
-            self.edit();
-        }
+        self.fx.gripped = false;
     }
 
     /// The grip taken goes along with the finger.
@@ -205,6 +203,10 @@ impl Create {
             let Some(k) = k else { continue };
             let Some(v) = found(&spec, n, k, tall, to.clamp(0.0, 1.0)) else { continue };
             if let Some((id, knob)) = self.knob_of_sound(k).and_then(|id| Some((id, self.project.knob(id)?))) {
+                // A tap to hear it changes nothing: what was undone can still be put in again.
+                if !std::mem::replace(&mut self.fx.gripped, true) {
+                    self.edit();
+                }
                 self.project.set_learned(id, knob.place(v));
             }
             // The other knob goes from where this one left the grip.
@@ -342,6 +344,24 @@ mod tests {
 
     fn now(s: &State) -> InstrumentSpec {
         s.create.project.channels[s.create.channel].spec().unwrap()
+    }
+
+    #[test]
+    fn a_tap_to_hear_it_changes_nothing() {
+        let mut s = open(Kind::Boom);
+        paint_at(&mut s, 1920.0, 1080.0);
+        let (t, from) = (Cr::Fx(Fx::Grip), point(s.create.fx.graph, &grips(&now(&s))[1]));
+        s.create_press(t, from);
+        s.create_drag(t, from.0 + 30.0, from.1 - 30.0);
+        s.create_release(t, from);
+        let shaped = now(&s);
+        s.with_create(|c, s| c.press(s, Cr::Undo));
+        let (r, plain) = (point(s.create.fx.graph, &grips(&now(&s))[1]), now(&s));
+        s.create_press(t, r);
+        s.create_release(t, r);
+        assert_eq!(now(&s), plain);
+        s.with_create(|c, s| c.press(s, Cr::Redo));
+        assert_eq!(now(&s), shaped, "what was undone comes back after a listen");
     }
 
     #[test]
