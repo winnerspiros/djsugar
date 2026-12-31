@@ -2,7 +2,7 @@
 //! chords, arpeggio, gate, echoes, how many voices, cutting and being cut by its group, swing and shift.
 
 use djsugar_studio as studio;
-use studio::figure::Arp;
+use studio::figure::{self, Arp};
 use studio::instrument::Kind as Inst;
 use studio::tempo::swing;
 
@@ -32,9 +32,9 @@ impl Voice {
     }
 }
 
-/// Channel `from`'s part of pattern `pat`, `whole` steps long, as channel `v` plays it, itself or one layered under
-/// it, and the engine's ticks it repeats after.
-pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (Vec<studio::Note>, i64) {
+/// The steps and notes of channel `from`'s part of `pat`, `whole` steps long, as they are given to channel `v`, and
+/// the engine's ticks they repeat after.
+fn given(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (Vec<figure::Slid>, i64) {
     let Voice { on, key, pitched, ring } = v;
     let ch = &p.channels[on];
     let round = pat.loop_in(from, whole).max(1) * STEP;
@@ -55,7 +55,7 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
         (raised(studio::Note { start: at, len: held, ..engine(&n) }, i32::from(h.pitch), pitched), false)
     });
     let written = pat.notes[from].iter().filter(|n| !n.mute && n.at < round).map(|n| (engine(n), n.slide));
-    let mut all: Vec<(studio::Note, bool)> = steps.chain(written).collect();
+    let mut all: Vec<figure::Slid> = steps.chain(written).collect();
     all.sort_by_key(|n| (n.0.start, n.0.key));
     let play = &ch.play;
     if play.glide {
@@ -69,6 +69,39 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
             before.len = before.len.max(to - before.start);
         }
     }
+    (all, len)
+}
+
+/// What channel `c`'s chord and arpeggio make of its part of `pat`, as notes to keep in their place.
+pub fn worked_out(p: &Project, pat: &Pattern, c: usize) -> Vec<Note> {
+    let (given, _) = given(p, pat, pat.ticks() / STEP, c, Voice::new(p, c, None));
+    let figure = p.channels[c].play.figure((p.root, p.scale), 0.0, p.channels[c].pitched());
+    let ours = |t: i64| (t.max(0) as f64 / TICK as f64).round() as u32;
+    let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
+    let note = |(n, slide): figure::Slid| Note {
+        slide,
+        chance: (n.chance * 100.0).round() as u8,
+        pan: (n.pan * 64.0).round().clamp(-64.0, 63.0) as i8,
+        fine: (n.bend * 100.0).round().clamp(-100.0, 100.0) as i8,
+        modulation: seven(n.modulation),
+        release: (n.release * 128.0).round().min(127.0) as u8,
+        ..Note::new(
+            ours(n.start),
+            ours(n.start + n.len).saturating_sub(ours(n.start)).max(1),
+            n.key,
+            seven(n.velocity).max(1),
+        )
+    };
+    figure.run(figure.chords(given)).into_iter().map(note).collect()
+}
+
+/// Channel `from`'s part of pattern `pat`, `whole` steps long, as channel `v` plays it, itself or one layered under
+/// it, and the engine's ticks it repeats after.
+pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (Vec<studio::Note>, i64) {
+    let Voice { on, pitched, .. } = v;
+    let (mut all, len) = given(p, pat, whole, from, v);
+    let ch = &p.channels[on];
+    let play = &ch.play;
     // The song's swing comes after, on every note alike.
     let figure = play.figure((p.root, p.scale), 0.0, pitched);
     all = figure.run(figure.chords(all));
@@ -166,13 +199,7 @@ fn raised(n: studio::Note, by: i32, pitched: bool) -> studio::Note {
 }
 
 /// Ends each note where the next one of the channel starts (one voice), or where any of its cut group does.
-fn cut(
-    p: &Project,
-    (pat, whole): (&Pattern, u32),
-    (from, on): (usize, usize),
-    len: i64,
-    all: &mut [(studio::Note, bool)],
-) {
+fn cut(p: &Project, (pat, whole): (&Pattern, u32), (from, on): (usize, usize), len: i64, all: &mut [figure::Slid]) {
     let group = p.channels[on].play.cut;
     let mut stops: Vec<i64> = all.iter().filter(|n| !n.1).map(|n| n.0.start).collect();
     for (c, _) in p.channels.iter().enumerate().filter(|(c, o)| group > 0 && *c != on && o.play.cut == group && !o.mute)
@@ -196,7 +223,7 @@ fn cut(
 }
 
 /// Channel `ch` moved by `pitch` semitones, put on its notes: whole semitones as other keys where keys are pitches, else as a bend.
-fn tune(ch: &Channel, pitch: f32, pitched: bool, all: &mut [(studio::Note, bool)]) {
+fn tune(ch: &Channel, pitch: f32, pitched: bool, all: &mut [figure::Slid]) {
     if pitch == 0.0 || matches!(ch.sound, Sound::Drum(_)) {
         return;
     }
@@ -278,6 +305,24 @@ mod tests {
         assert_eq!(heard(&p, 4), [(0, 28, 60), (24, 12, 72), (48, 28, 60), (72, 12, 72)]);
         p.channels[4].play.gate = 50;
         assert_eq!(heard(&p, 4)[1], (24, 6, 72), "the channel's gate shortens it further");
+    }
+
+    #[test]
+    fn what_an_arpeggio_plays_is_worked_out_as_notes_that_sound_the_same() {
+        let mut p = bass(&[Note { pan: -20, ..Note::new(0, 192, 60, 100) }, Note::new(192, 96, 55, 80)]);
+        let play = &mut p.channels[4].play;
+        super::super::figures::ARPS[7].put(play);
+        super::super::figures::STAMPS[1].put(play);
+        let before = notes(&p, &p.patterns[0], 4, 4, None).0;
+        let out = worked_out(&p, &p.patterns[0], 4);
+        assert!(out.iter().any(|n| n.slide) && out[0].pan == -20);
+        (p.channels[4].play, p.patterns[0].notes[4]) = (Play::default(), out);
+        let after = notes(&p, &p.patterns[0], 4, 4, None).0;
+        assert_eq!(after.len(), before.len());
+        for (a, b) in after.iter().zip(&before) {
+            assert_eq!((a.start, a.key), (b.start, b.key));
+            assert!((a.len - b.len).abs() <= TICK && (a.velocity - b.velocity).abs() < 0.01, "{a:?} {b:?}");
+        }
     }
 
     #[test]

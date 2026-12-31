@@ -7,6 +7,7 @@ use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
+use super::rack_arp::{self as arp, Bench, Fg, Grip};
 use super::rack_steps::{self as steps, Lane, PLAIN, Row, Sweep, Work};
 use super::rack_tracker::Tracker;
 use super::{
@@ -15,7 +16,7 @@ use super::{
 };
 use crate::create::tools::{FILLS, Fill, fill};
 use crate::create::{
-    Arp, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, COLOURS, Channel, MOST_STEPS, PPQ, Pattern, STEP, ideas, look,
+    CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, COLOURS, Channel, MOST_STEPS, PPQ, Pattern, STEP, ideas, look,
 };
 use crate::state::{Key, Mods, State, Target};
 
@@ -74,12 +75,14 @@ pub enum Rk {
     /// Steps made notes, or notes steps.
     ToNotes,
     ToSteps,
-    /// How the channel plays: a knob of [`KNOBS`], the arpeggio's order, one note at a time, every note gliding, a layer.
+    /// How the channel plays: a knob of [`KNOBS`] or, from [`Rk::ARP`] on, of the arpeggio's page, one note at a
+    /// time, every note gliding, a layer.
     Knob(u8),
-    Arp(u8),
     Mono,
     Glide,
     Layer(usize),
+    /// Its chord and arpeggio.
+    Figure(Fg),
     /// The channel itself.
     Colour(u8),
     Clone,
@@ -95,17 +98,28 @@ pub enum Rk {
     Unused,
 }
 
+impl Rk {
+    /// The first of the arpeggio page's knobs.
+    pub const ARP: u8 = 100;
+}
+
 /// The sheet's pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Pattern,
     Steps,
     Play,
+    Arp,
     Channel,
 }
 
-const PAGES: [(&str, Page); 4] =
-    [("Pattern", Page::Pattern), ("Steps", Page::Steps), ("Play", Page::Play), ("Channel", Page::Channel)];
+const PAGES: [(&str, Page); 5] = [
+    ("Pattern", Page::Pattern),
+    ("Steps", Page::Steps),
+    ("Play", Page::Play),
+    ("Arp", Page::Arp),
+    ("Channel", Page::Channel),
+];
 
 /// The sheet's width; with this much beside it, a beat of steps, the rows make room instead of lying under it.
 const SHEET: f32 = 380.0;
@@ -119,30 +133,44 @@ const LANES_WIDE: f32 = 760.0;
 /// The widest and narrowest a step is drawn.
 const CELL: (f32, f32) = (TOUCH, 84.0);
 /// The step lengths an arpeggio and an echo take, in ticks.
-const RATES: [(&str, u32); 8] = [
+pub(super) const RATES: [(&str, u32); 14] = [
+    ("1/64", PPQ / 16),
+    ("1/32T", PPQ / 12),
     ("1/32", PPQ / 8),
+    ("1/16T", PPQ / 6),
     ("1/16", PPQ / 4),
     ("1/8T", PPQ / 3),
+    ("1/16D", PPQ * 3 / 8),
     ("1/8", PPQ / 2),
+    ("1/4T", PPQ * 2 / 3),
     ("1/8D", PPQ * 3 / 4),
     ("1/4", PPQ),
     ("1/4D", PPQ * 3 / 2),
     ("1/2", PPQ * 2),
+    ("1/1", PPQ * 4),
 ];
 
 /// A knob of how a channel plays: its name, its value 0 to 1, how that is set, and it in words.
-struct Knob {
-    name: &'static str,
-    get: fn(&Channel) -> f32,
-    set: fn(&mut Channel, f32),
-    text: fn(&Channel) -> String,
+pub(super) struct Knob {
+    pub name: &'static str,
+    pub get: fn(&Channel) -> f32,
+    pub set: fn(&mut Channel, f32),
+    pub text: fn(&Channel) -> String,
 }
 
-fn rate(ticks: u32) -> usize {
+/// Knob `n` of how a channel plays, on either page.
+fn knob(n: u8) -> &'static Knob {
+    match n.checked_sub(Rk::ARP) {
+        Some(k) => &arp::KNOBS[usize::from(k)],
+        None => &KNOBS[usize::from(n)],
+    }
+}
+
+pub(super) fn rate(ticks: u32) -> usize {
     RATES.iter().position(|r| r.1 >= ticks).unwrap_or(RATES.len() - 1)
 }
 
-fn of(u: f32, most: f32) -> f32 {
+pub(super) fn of(u: f32, most: f32) -> f32 {
     (u * most).round()
 }
 
@@ -159,11 +187,11 @@ macro_rules! tracking {
 }
 
 /// The knobs' groups on the page: each one's name and how many of [`KNOBS`] are in it.
-const GROUPS: [(&str, usize); 5] =
-    [("Level", 3), ("Time and voices", 5), ("Chord and arpeggio", 3), ("Echo", 4), ("Root, and what a key moves", 5)];
+const GROUPS: [(&str, usize); 4] =
+    [("Level", 3), ("Time and voices", 5), ("Echo", 4), ("Root, and what a key moves", 5)];
 
 /// How a channel plays, a knob each, in the order the PLAY page shows them.
-const KNOBS: [Knob; 20] = [
+const KNOBS: [Knob; 17] = [
     Knob { name: "Volume", get: |c| c.volume, set: |c, u| c.volume = u, text: |c| format!("{:.0}%", c.volume * 100.0) },
     Knob {
         name: "Pan",
@@ -210,24 +238,6 @@ const KNOBS: [Knob; 20] = [
         get: |c| f32::from(c.play.voices) / 16.0,
         set: |c, u| c.play.voices = of(u, 16.0) as u8,
         text: |c| if c.play.voices == 0 { "All".into() } else { format!("{}", c.play.voices) },
-    },
-    Knob {
-        name: "Chord",
-        get: |c| f32::from(c.play.chord) / (crate::create::Play::CHORDS.len() - 1) as f32,
-        set: |c, u| c.play.chord = of(u, (crate::create::Play::CHORDS.len() - 1) as f32) as u8,
-        text: |c| c.play.chord_name().into(),
-    },
-    Knob {
-        name: "Rate",
-        get: |c| rate(c.play.arp_step) as f32 / (RATES.len() - 1) as f32,
-        set: |c, u| c.play.arp_step = RATES[of(u, (RATES.len() - 1) as f32) as usize].1,
-        text: |c| RATES[rate(c.play.arp_step)].0.into(),
-    },
-    Knob {
-        name: "Octaves",
-        get: |c| f32::from(c.play.octaves.max(1) - 1) / 3.0,
-        set: |c, u| c.play.octaves = 1 + of(u, 3.0) as u8,
-        text: |c| format!("{}", c.play.octaves.max(1)),
     },
     Knob {
         name: "Repeats",
@@ -291,6 +301,8 @@ enum Hold {
     Draw(f32, f32),
     /// A knob, from the value it had.
     Turn(f32),
+    /// The arpeggio's pattern.
+    Figure(Grip),
     /// The sheet, from where it was scrolled.
     Scroll(f32),
 }
@@ -327,6 +339,7 @@ pub struct Panel {
     bars: Rect,
     line: String,
     pub(super) tracker: Tracker,
+    pub(super) arp: Bench,
 }
 
 impl Default for Panel {
@@ -355,12 +368,18 @@ impl Default for Panel {
             bars: none,
             line: String::new(),
             tracker: Tracker::default(),
+            arp: Bench::default(),
         }
     }
 }
 
 #[cfg(test)]
 impl Panel {
+    /// The sheet scrolled down to `y`.
+    pub(super) fn show_from(&mut self, y: f32) {
+        self.scroll = y;
+    }
+
     pub(super) fn for_shots(&mut self, name: &str, sheet: Option<Page>) {
         self.sheet = sheet;
         self.graph = name == "rack-graph";
@@ -476,9 +495,10 @@ impl Create {
                 self.edit();
                 self.rack.hold = Some(Hold::Turn(self.project.swing));
             }
+            Rk::Figure(t) => self.rack.hold = self.figure_press(s, t).map(Hold::Figure),
             Rk::Knob(n) => {
                 self.edit();
-                self.rack.hold = Some(Hold::Turn((KNOBS[usize::from(n)].get)(&self.project.channels[c])));
+                self.rack.hold = Some(Hold::Turn((knob(n).get)(&self.project.channels[c])));
             }
             _ => {
                 self.edit();
@@ -555,7 +575,6 @@ impl Create {
                 let ch = &self.project.channels[c];
                 steps::to_steps(&mut self.project.patterns[i], c, ch.step_key(), ch.pitched());
             }
-            Rk::Arp(n) => self.project.channels[c].play.arp = Arp::ALL[usize::from(n) % Arp::ALL.len()],
             Rk::Mono => self.project.channels[c].play.mono ^= true,
             Rk::Glide => self.project.channels[c].play.glide ^= true,
             Rk::Layer(k) => {
@@ -755,10 +774,11 @@ impl Create {
             Hold::Turn(from) => {
                 let u = (from + (dx - dy) / 200.0).clamp(0.0, 1.0);
                 match t {
-                    Cr::Rack(Rk::Knob(n)) => (KNOBS[usize::from(n)].set)(&mut self.project.channels[self.channel], u),
+                    Cr::Rack(Rk::Knob(n)) => (knob(n).set)(&mut self.project.channels[self.channel], u),
                     _ => self.project.swing = u,
                 }
             }
+            Hold::Figure(grip) => self.rack.hold = Some(Hold::Figure(self.figure_drag(grip, (x, y)))),
             Hold::Scroll(from) => self.rack.scroll = (from - dy).clamp(0.0, self.rack.over),
         }
         true
@@ -801,7 +821,7 @@ impl Create {
             }
             Cr::Rack(Rk::Knob(n)) => {
                 self.edit();
-                let k = &KNOBS[usize::from(n)];
+                let k = knob(n);
                 let plain = Channel::new("", crate::create::Sound::Bass808);
                 (k.set)(&mut self.project.channels[self.channel], (k.get)(&plain));
             }
@@ -1317,6 +1337,7 @@ impl Create {
             Page::Pattern => self.pattern_page(p, s, &mut f),
             Page::Steps => self.steps_page(p, s, &mut f),
             Page::Play => self.play_page(p, s, &mut f),
+            Page::Arp => self.arp_page(p, s, &mut f),
             Page::Channel => self.channel_page(p, s, &mut f),
         }
         let tall = f.end() + self.rack.scroll - top;
@@ -1434,20 +1455,18 @@ impl Create {
     fn play_page(&self, p: &mut Painter, s: &mut State, f: &mut Leaf) {
         let c = self.channel;
         let ch = &self.project.channels[c];
-        let mut from = 0;
-        for (n, (title, many)) in GROUPS.iter().enumerate() {
+        let (mut from, tint) = (0, self.tint(c));
+        for (group, (title, many)) in GROUPS.iter().enumerate() {
             f.title(p, title);
-            if n == 2 {
-                for (n, a) in Arp::ALL.iter().enumerate() {
-                    f.chip(p, s, a.name(), ch.play.arp == *a, Cr::Rack(Rk::Arp(n as u8)));
+            for (n, k) in KNOBS.iter().enumerate().skip(from).take(*many) {
+                // The document's own knobs are turned as any other is: learned, automated, typed in.
+                match DOCUMENT.get(n) {
+                    Some(&id) => f.dial(p, s, k, ch, tint, knob_of(c, id)),
+                    None => f.knob(p, s, ch, tint, n as u8),
                 }
-                f.line();
-            }
-            for n in from..from + many {
-                self.play_knob(p, s, f, n);
             }
             from += many;
-            if n == 1 {
+            if group == 1 {
                 f.line();
                 f.chip(p, s, "One note at a time", ch.play.mono, Cr::Rack(Rk::Mono));
                 f.chip(p, s, "Glide", ch.play.glide, Cr::Rack(Rk::Glide));
@@ -1457,20 +1476,6 @@ impl Create {
         for (k, other) in self.project.channels.iter().enumerate().filter(|(k, _)| *k != c) {
             f.chip(p, s, &other.name, ch.layers.contains(&k), Cr::Rack(Rk::Layer(k)));
         }
-    }
-
-    /// Knob `n` of [`KNOBS`], its name and value under it.
-    fn play_knob(&self, p: &mut Painter, s: &mut State, f: &mut Leaf, n: usize) {
-        let Some(b) = f.place(70.0, 68.0) else { return };
-        let (k, ch) = (&KNOBS[n], &self.project.channels[self.channel]);
-        look::knob(p, b.x + b.w * 0.5, b.y + 22.0, 17.0, (k.get)(ch), self.tint(self.channel), k.name);
-        kit::centred(p, Rect::new(b.x, b.y + 50.0, b.w, 14.0), SMALL, &(k.text)(ch));
-        // The document's own knobs are turned as any other is: learned, automated, typed in.
-        let t = match DOCUMENT.get(n) {
-            Some(&id) => knob_of(self.channel, id),
-            None => Target::Create(Cr::Rack(Rk::Knob(n as u8))),
-        };
-        hit(s, b, t);
     }
 
     fn channel_page(&self, p: &mut Painter, s: &mut State, f: &mut Leaf) {
@@ -1529,7 +1534,7 @@ impl Create {
 
 /// The sheet's page as it is laid out: things set along it one after another, onto a new row when the next would
 /// pass its end, and only those wholly on the screen drawn.
-struct Leaf {
+pub(super) struct Leaf {
     r: Rect,
     x: f32,
     y: f32,
@@ -1542,15 +1547,19 @@ impl Leaf {
         Leaf { r, x: r.x, y: r.y - scroll, row: 0.0 }
     }
 
+    pub(super) fn width(&self) -> f32 {
+        self.r.w
+    }
+
     /// Starts a new row, unless this one is empty.
-    fn line(&mut self) {
+    pub(super) fn line(&mut self) {
         if self.row > 0.0 {
             (self.x, self.y, self.row) = (self.r.x, self.y + self.row + kit::S1, 0.0);
         }
     }
 
     /// Room for a thing `w` by `h`; none when it would not show whole.
-    fn place(&mut self, w: f32, h: f32) -> Option<Rect> {
+    pub(super) fn place(&mut self, w: f32, h: f32) -> Option<Rect> {
         if self.x + w > self.r.x + self.r.w + 0.5 {
             self.line();
         }
@@ -1559,22 +1568,35 @@ impl Leaf {
         (b.y >= self.r.y - 0.5 && b.y + h <= self.r.y + self.r.h + 0.5).then_some(b)
     }
 
-    fn chip(&mut self, p: &mut Painter, s: &mut State, label: &str, on: bool, t: Cr) {
+    pub(super) fn chip(&mut self, p: &mut Painter, s: &mut State, label: &str, on: bool, t: Cr) {
         let w = (p.text_width(LABEL, label) + 20.0).clamp(TOUCH, self.r.w);
         if let Some(b) = self.place(w, TOUCH) {
             chip(p, s, b, label, on, t);
         }
     }
 
+    /// Knob `k` of how `ch` plays, its name under it and its value under that, turned by a drag on `t`.
+    fn dial(&mut self, p: &mut Painter, s: &mut State, k: &Knob, ch: &Channel, tint: u32, t: Target) {
+        let Some(b) = self.place(70.0, 68.0) else { return };
+        look::knob(p, b.x + b.w * 0.5, b.y + 22.0, 17.0, (k.get)(ch), tint, k.name);
+        kit::centred(p, Rect::new(b.x, b.y + 50.0, b.w, 14.0), SMALL, &(k.text)(ch));
+        hit(s, b, t);
+    }
+
+    /// [`Leaf::dial`] for the knob the rack calls `n`.
+    pub(super) fn knob(&mut self, p: &mut Painter, s: &mut State, ch: &Channel, tint: u32, n: u8) {
+        self.dial(p, s, knob(n), ch, tint, Target::Create(Cr::Rack(Rk::Knob(n))));
+    }
+
     /// Words between two buttons, in the middle of `w`.
-    fn word(&mut self, p: &mut Painter, text: &str, w: f32) {
+    pub(super) fn word(&mut self, p: &mut Painter, text: &str, w: f32) {
         if let Some(b) = self.place(w, TOUCH) {
             kit::centred(p, b, Style { weight: Weight::Semibold, ..BODY }, text);
         }
     }
 
     /// A caption over what follows it, on rows of their own.
-    fn title(&mut self, p: &mut Painter, text: &str) {
+    pub(super) fn title(&mut self, p: &mut Painter, text: &str) {
         self.line();
         if let Some(b) = self.place(self.r.w, 20.0) {
             p.text_in(b.x + kit::S1, b.y + 14.0, b.w - kit::S2, kit::CAPTION, text);
@@ -1742,16 +1764,15 @@ mod tests {
         open(&mut s, Page::Play);
         rk(&mut s, Rk::Layer(5));
         assert_eq!(s.create.project.channels[1].layers, [5]);
-        rk(&mut s, Rk::Arp(1));
         rk(&mut s, Rk::Mono);
-        assert!(s.create.project.channels[1].play.mono && s.create.project.channels[1].play.arp == Arp::Up);
+        assert!(s.create.project.channels[1].play.mono);
     }
 
     #[test]
     fn every_knob_of_how_a_channel_plays_turns_and_goes_back() {
         let mut ch = Channel::new("A", Sound::Drum(0));
         let plain = ch.clone();
-        for k in &KNOBS {
+        for k in KNOBS.iter().chain(&arp::KNOBS) {
             let was = (k.get)(&ch);
             for u in [0.0, 1.0] {
                 (k.set)(&mut ch, u);

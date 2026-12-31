@@ -61,7 +61,7 @@ impl Spread {
 
     pub fn name(self) -> &'static str {
         match self {
-            Spread::Close => "Close",
+            Spread::Close => "Tight",
             Spread::Open => "Open",
             Spread::Wide => "Wide",
         }
