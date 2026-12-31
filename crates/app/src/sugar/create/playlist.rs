@@ -292,6 +292,9 @@ impl Kn {
     }
 }
 
+/// An arrangement by the song it is of, as the history counts them, and its number there.
+pub(super) type Home = (u64, u32);
+
 /// A number typed on the song: where the open automation clip's point is, a point of the tempo lane, a knob of the
 /// chosen audio clips.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -396,6 +399,9 @@ pub(super) enum Hold {
     Turn(Kn),
 }
 
+/// A bounce under way: its file and the gain a clip of it needs, or why there is none.
+pub(super) type Bounced = std::sync::Arc<std::sync::Mutex<Option<Result<(std::path::PathBuf, f32), String>>>>;
+
 /// The SONG section's own state.
 #[derive(Debug)]
 pub struct List {
@@ -456,7 +462,7 @@ pub struct List {
     tapped: Option<(Kn, std::time::Instant)>,
     /// The playhead was on the screen at the last frame, so the view goes with it.
     pub(super) follows: bool,
-    pub(super) bounce: Option<(Job, Vec<Clip>, Clip, usize)>,
+    pub(super) bounce: Option<(Bounced, Vec<Clip>, Clip, Home)>,
     /// Audio is fitted to the tempo and key as it lands; files put down and not yet listened to, with their length
     /// in seconds; a song being split into its stems.
     pub(super) matching: bool,

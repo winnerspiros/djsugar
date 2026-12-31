@@ -82,6 +82,7 @@ impl EffectKind {
             K::Lush => "A lead or a pad made wide and deep.",
             K::Sift => "Tells hits from notes: turn the drums of a loop down, or keep only them.",
             K::Throw => "Throws a word or a hit into an echo that rings on.",
+            K::Warp => "Two curves drawn over a few beats: how loud the sound is, and how far back it is heard.",
             _ => "",
         }
     }
@@ -95,7 +96,7 @@ mod tests {
     fn the_effects_say_what_they_are_for_in_one_short_sentence() {
         let said: Vec<&str> = EffectKind::ALL.iter().map(EffectKind::about).filter(|s| !s.is_empty()).collect();
         // One that joins the list without a sentence shows nothing; all of these have theirs.
-        assert!(said.len() >= 75, "{}", said.len());
+        assert!(said.len() >= 76, "{}", said.len());
         for s in &said {
             let first = s.chars().next().unwrap();
             assert!(first.is_uppercase() && s.ends_with('.') && s.len() <= 96, "{s}");

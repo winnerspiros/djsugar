@@ -5,7 +5,7 @@ mod names;
 mod sf2;
 mod sfz;
 
-pub use names::from_names;
+pub use names::{from_names, key_in};
 pub use sf2::SoundFont;
 pub use sfz::from_sfz;
 
