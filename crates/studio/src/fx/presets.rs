@@ -364,6 +364,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn every_preset_turns_knobs_that_are_there_within_their_ranges_and_is_heard() {
         for kind in EffectKind::ALL {
             let descs = EffectSpec::new(kind.clone()).descs();

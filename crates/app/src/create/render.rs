@@ -80,7 +80,15 @@ pub fn click(sp: &mut studio::Project, p: &Project, shift: i64, at: u32, steps: 
 
 fn track(id: u16, name: &str, source: studio::TrackSource) -> studio::Track {
     let frozen: Option<Box<Frozen>> = None;
-    studio::Track { id, name: name.to_owned(), source, clips: Vec::new(), strip: studio::Strip::default(), frozen }
+    studio::Track {
+        id,
+        name: name.to_owned(),
+        source,
+        clips: Vec::new(),
+        strip: studio::Strip::default(),
+        outputs: Vec::new(),
+        frozen,
+    }
 }
 
 /// The engine's tempo map for the tempo and metre lanes, the song's step `shift` before the engine's.

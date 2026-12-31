@@ -16,6 +16,8 @@ pub mod wavetable;
 
 use std::sync::Arc;
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 pub use deep::{DEEP_PARAMS, Deep};
@@ -29,6 +31,7 @@ pub use synth::{SYNTH_PARAMS, Synth};
 use self::knobs::{Group, Knob, Shown};
 use self::wavetable::Table;
 use crate::fx::Transport;
+use crate::mixer::Stereo;
 use crate::param::Desc;
 use crate::sample::Bank;
 
@@ -58,6 +61,11 @@ pub trait Instrument: Send + std::fmt::Debug {
     /// Turns knob `index`, while voices sound too.
     fn set(&mut self, index: usize, value: f32);
     fn render(&mut self, left: &mut [f32], right: &mut [f32]);
+    /// [`Instrument::render`] over the frames `at` of `out`, for an instrument with several outputs: those past the
+    /// first are added to `extras` as far as there are any, the rest to `out`.
+    fn render_split(&mut self, out: &mut Stereo, _extras: &mut [Stereo], at: Range<usize>) {
+        self.render(&mut out.l[at.clone()], &mut out.r[at]);
+    }
 }
 
 /// Which built-in instrument a track plays, with its knob values (missing ones take their defaults).

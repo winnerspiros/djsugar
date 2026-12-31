@@ -1,14 +1,6 @@
-//! The song as the audio thread runs it. Every track has a source (its instrument's notes and its audio clips),
-//! and every track, bus and the master a strip; strips may feed any other, so long as nothing feeds itself.
-//!
-//! It is built from a [`Project`] off the audio thread and runs in blocks of up to [`BLOCK`] frames, allocating
-//! nothing. Each source and strip is a task that starts once what it hears is done, on one core or several, and
-//! hears its inputs in one fixed order, so the sound is the same to the last bit however the tasks fall.
-//!
-//! - Late sound is made up for: an effect or instrument that holds its sound back has every path that meets it
-//!   held back as long, sidechains and the automation of what it feeds included.
-//! - What is silent sleeps: an instrument with no voice sounding, and a strip once its effects have rung out.
-//! - An edit goes on from the graph before it: instruments, effects and delays that are still there move over.
+//! The song as the audio thread runs it, built from a [`Project`] on another thread: a source per track (its notes and
+//! clips) and a strip per track, bus and the master. Each is a task that starts once what it hears is done, on one
+//! core or several, and hears its inputs in one fixed order: the sound is the same to the last bit either way.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -18,6 +10,7 @@ use std::time::Instant;
 use crate::automation::{self, Compiled};
 use crate::fx::{KeyTap, Transport};
 use crate::instrument::{Instrument, Kind};
+use crate::loudness::peak_of;
 use crate::meters::Meters;
 use crate::mixer::{Late, SUB, Stereo, StripNode, build_strip};
 use crate::param::{ParamId, STRIP_TRIM, Slot};
@@ -124,7 +117,9 @@ struct Source {
     spans: Vec<Span>,
     lanes: Vec<Compiled>,
     out: Stereo,
-    /// `out` is all zeros.
+    /// The instrument's outputs past the first that go to other strips.
+    extras: Vec<Stereo>,
+    /// `out` and `extras` are all zeros.
     quiet: bool,
     /// The clips' own cuts: a stop, a jump, or an edit of the one that sounds.
     mend: Mend,
@@ -135,6 +130,8 @@ struct Source {
 enum From {
     /// A track's own sound.
     Source(usize),
+    /// The second number of the outputs past the first of a track's instrument.
+    Extra(usize, usize),
     /// What a strip hears, before its effects.
     Input(usize),
     /// After its effects, before its fader.
@@ -143,9 +140,14 @@ enum From {
 }
 
 impl From {
+    /// Straight from a track's instrument, before any strip.
+    fn raw(self) -> bool {
+        matches!(self, Self::Source(_) | Self::Extra(..))
+    }
+
     fn strip(self) -> usize {
         match self {
-            Self::Source(i) | Self::Input(i) | Self::Dry(i) | Self::Out(i) => i,
+            Self::Source(i) | Self::Extra(i, _) | Self::Input(i) | Self::Dry(i) | Self::Out(i) => i,
         }
     }
 }
@@ -165,10 +167,10 @@ struct Input {
     quiet: usize,
 }
 
-/// A sidechain on its way to a slot.
+/// A sidechain on its way to a slot or a follower.
 #[derive(Debug)]
 struct KeyIn {
-    slot: usize,
+    ear: usize,
     from: From,
     late: Late,
     buf: Stereo,
@@ -243,12 +245,12 @@ struct Route {
     to: usize,
 }
 
-/// A sidechain into slot `slot` of strip `to`.
+/// A sidechain into ear `ear` of strip `to` ([`StripNode::ears`]).
 #[derive(Clone, Copy, Debug)]
 struct KeyRoute {
     from: From,
     to: usize,
-    slot: usize,
+    ear: usize,
 }
 
 /// The routes of a project among the nodes, outputs first, and its sidechains. One that would make a strip feed
@@ -295,7 +297,7 @@ fn routes(strips: &[(u16, &Strip)], nodes: &[Node]) -> (Vec<Route>, Vec<KeyRoute
     }
     let mut keys = Vec::new();
     for (i, node) in nodes.iter().enumerate() {
-        for (slot, k) in node.strip.inserts.iter().enumerate().filter_map(|(n, x)| Some((n, x.key?))) {
+        for (ear, k) in node.strip.ears() {
             let from = match k.tap {
                 KeyTap::PreFx if k.from < node_tracks(nodes) => From::Source(k.from),
                 KeyTap::PreFx => From::Input(k.from),
@@ -303,7 +305,7 @@ fn routes(strips: &[(u16, &Strip)], nodes: &[Node]) -> (Vec<Route>, Vec<KeyRoute
                 KeyTap::PostFader => From::Out(k.from),
             };
             if matches!(from, From::Source(_)) || joins(k.from, i) {
-                keys.push(KeyRoute { from, to: i, slot });
+                keys.push(KeyRoute { from, to: i, ear });
             }
         }
     }
@@ -354,7 +356,7 @@ impl Graph {
                 };
                 Source {
                     id: t.id,
-                    late: play.as_ref().map_or(0, |(i, _)| i.latency()),
+                    late: play.as_ref().filter(|_| p.compensate).map_or(0, |(i, _)| i.latency()),
                     play,
                     values,
                     events: events(t, &p.patterns, &tempo),
@@ -363,6 +365,7 @@ impl Graph {
                     spans: spans(t, bank, &tempo, rate),
                     lanes: Vec::new(),
                     out: Stereo::new(BLOCK),
+                    extras: t.outputs.iter().map(|_| Stereo::new(BLOCK)).collect(),
                     quiet: true,
                     mend: Mend::default(),
                 }
@@ -395,15 +398,22 @@ impl Graph {
             let level = send.map_or(1.0, |n| nodes[a].strip.sends[n].level);
             nodes[b].inputs.push(Input::new(from, send, level));
         }
-        for &KeyRoute { from, to: i, slot } in &keys {
-            nodes[i].keys.push(KeyIn { slot, from, late: Late::new(0), buf: Stereo::new(BLOCK), quiet: usize::MAX });
+        for (i, t) in p.tracks.iter().enumerate() {
+            for (k, id) in t.outputs.iter().enumerate() {
+                // An output to a strip that is gone stays with its track.
+                let to = strips.iter().position(|s| s.0 == *id).unwrap_or(i);
+                nodes[to].inputs.push(Input::new(From::Extra(i, k), None, 1.0));
+            }
+        }
+        for &KeyRoute { from, to: i, ear } in &keys {
+            nodes[i].keys.push(KeyIn { ear, from, late: Late::new(0), buf: Stereo::new(BLOCK), quiet: usize::MAX });
         }
         let edges: Vec<(usize, usize)> = {
             let all = nodes.iter().enumerate().flat_map(|(i, n)| {
                 n.inputs.iter().map(|x| x.from).chain(n.keys.iter().map(|k| k.from)).map(move |f| (f, i))
             });
             let task = |i: usize| sources.len() + i;
-            all.map(|(f, i)| (if let From::Source(s) = f { s } else { task(f.strip()) }, task(i))).collect()
+            all.map(|(f, i)| (if f.raw() { f.strip() } else { task(f.strip()) }, task(i))).collect()
         };
         let plan = Plan::new(sources.len() + nodes.len(), &edges);
         let mut g = Self {
@@ -440,7 +450,7 @@ impl Graph {
     /// How late the sound at `f` is, once its strip's own lateness is known.
     fn late_at(&self, f: From) -> usize {
         match f {
-            From::Source(i) => self.sources[i].late,
+            From::Source(i) | From::Extra(i, _) => self.sources[i].late,
             From::Input(i) => self.nodes[i].late,
             From::Dry(i) | From::Out(i) => self.nodes[i].late + self.nodes[i].strip.latency(),
         }
@@ -450,10 +460,10 @@ impl Graph {
     fn settle_late(&mut self, i: usize) {
         let n = &self.nodes[i];
         let inputs = n.inputs.iter().map(|x| self.late_at(x.from));
-        let keys = n.keys.iter().map(|k| self.late_at(k.from).saturating_sub(n.strip.key_latency(k.slot)));
+        let keys = n.keys.iter().map(|k| self.late_at(k.from).saturating_sub(n.strip.key_latency(k.ear)));
         let late = inputs.chain(keys).max().unwrap_or(0);
         let inputs: Vec<usize> = n.inputs.iter().map(|x| late - self.late_at(x.from)).collect();
-        let key = |k: &KeyIn| late + n.strip.key_latency(k.slot) - self.late_at(k.from);
+        let key = |k: &KeyIn| late + n.strip.key_latency(k.ear) - self.late_at(k.from);
         let keys: Vec<usize> = n.keys.iter().map(key).collect();
         let n = &mut self.nodes[i];
         n.late = late;
@@ -474,11 +484,11 @@ impl Graph {
         for i in 0..self.nodes.len() {
             for x in 0..self.nodes[i].inputs.len() {
                 let from = self.nodes[i].inputs[x].from;
-                let open = matches!(from, From::Source(_)) || down[from.strip()] || up[i];
+                let open = from.raw() || down[from.strip()] || up[i];
                 let input = &mut self.nodes[i].inputs[x];
                 input.open = open;
                 input.level = if open { input.level } else { 0.0 };
-                if open && !matches!(from, From::Source(_)) {
+                if open && !from.raw() {
                     self.nodes[from.strip()].heard = true;
                 }
             }
@@ -497,7 +507,7 @@ impl Graph {
             }
             let Some(n) = self.nodes.iter_mut().find(|n| n.strip.id == id.strip) else { continue };
             let before = match id.slot {
-                Slot::Insert(slot) => n.strip.key_latency(usize::from(slot).min(n.strip.inserts.len())),
+                Slot::Insert(slot) => n.strip.held_before(usize::from(slot)),
                 _ if id.index == STRIP_TRIM => 0,
                 _ => n.strip.latency(),
             };
@@ -559,7 +569,7 @@ impl Graph {
             }
             for f in self.nodes[i].inputs.iter().map(|x| x.from).chain(self.nodes[i].keys.iter().map(|k| k.from)) {
                 match f {
-                    From::Source(s) => self.needed[s] = true,
+                    From::Source(s) | From::Extra(s, _) => self.needed[s] = true,
                     _ => open.push(f.strip()),
                 }
             }
@@ -664,7 +674,7 @@ impl Graph {
             }
             let (new, was) = (&mut self.nodes[i], &mut old.nodes[o]);
             for k in &mut new.keys {
-                if let Some(o) = was.keys.iter_mut().find(|o| o.slot == k.slot && o.late.frames() == k.late.frames()) {
+                if let Some(o) = was.keys.iter_mut().find(|o| o.ear == k.ear && o.late.frames() == k.late.frames()) {
                     std::mem::swap(&mut k.late, &mut o.late);
                     k.quiet = o.quiet;
                 }
@@ -712,7 +722,7 @@ impl Graph {
         let sources = self.sources.len();
         self.nodes.iter().enumerate().map(move |(i, n)| {
             let own = if i < sources { took(i) } else { 0 };
-            (n.strip.id, own + took(sources + i))
+            (n.strip.id, took(sources + i).saturating_add(own))
         })
     }
 
@@ -783,9 +793,10 @@ impl Parts<'_> {
         let sound = |f: From, send: Option<usize>| -> Option<(&Stereo, Option<&[f32; STEPS]>)> {
             // SAFETY: `f` is another part, since nothing hears itself, and has run. Each field is borrowed alone.
             unsafe {
-                if let From::Source(s) = f {
-                    let s = self.sources.add(s);
-                    return (!(*s).quiet).then(|| (&(*s).out, None));
+                if f.raw() {
+                    let s = self.sources.add(f.strip());
+                    let at = if let From::Extra(_, k) = f { &(&(*s).extras)[k] } else { &(*s).out };
+                    return (!(*s).quiet).then_some((at, None));
                 }
                 let from = self.nodes.add(f.strip());
                 if (*from).quiet {
@@ -816,20 +827,6 @@ fn turn(strip: &mut StripNode, id: ParamId, v: f32) {
 fn transport(tempo: &TempoMap, clock: Clock, offset: usize, late: usize) -> Transport {
     let tick = tempo.tick_at(clock.heard(offset, late) as f64);
     Transport { bpm: tempo.bpm_at(tick as i64), beat: tick / PPQ as f64, playing: clock.playing }
-}
-
-/// The loudest sample.
-fn peak(x: &[f32]) -> f32 {
-    let mut top = [0.0f32; 8];
-    let (chunks, rest) = x.as_chunks::<8>();
-    let rest = rest.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    for c in chunks {
-        for (t, v) in top.iter_mut().zip(c) {
-            let a = v.abs();
-            *t = if a > *t { a } else { *t };
-        }
-    }
-    top.iter().fold(rest, |m, v| m.max(*v))
 }
 
 /// Plays the note `e` starts, with its own bend, modulation and pan.
@@ -867,12 +864,12 @@ impl Source {
     fn run(&mut self, tempo: &TempoMap, clock: Clock, n: usize) {
         if !self.sounds(clock, n) {
             if !self.quiet {
-                self.out.clear(BLOCK);
+                self.hush(BLOCK);
                 self.quiet = true;
             }
             return;
         }
-        self.out.clear(n);
+        self.hush(n);
         for from in (0..n).step_by(SUB) {
             let to = (from + SUB).min(n);
             if clock.playing {
@@ -892,10 +889,15 @@ impl Source {
             }
         }
         self.mend.run(&mut self.out.l[..n], &mut self.out.r[..n]);
-        self.quiet = peak(&self.out.l[..n]).max(peak(&self.out.r[..n])) == 0.0;
+        let silent = |s: &Stereo| peak_of(&s.l[..n]).max(peak_of(&s.r[..n])) == 0.0;
+        self.quiet = silent(&self.out) && self.extras.iter().all(silent);
         if self.quiet {
-            self.out.clear(BLOCK);
+            self.hush(BLOCK);
         }
+    }
+
+    fn hush(&mut self, n: usize) {
+        self.extras.iter_mut().chain([&mut self.out]).for_each(|s| s.clear(n));
     }
 
     /// The frames `from..to` of the instrument, each note at its exact frame.
@@ -905,7 +907,7 @@ impl Source {
         while let Some(e) = self.events.get(self.cursor).filter(|e| clock.playing && e.at < end) {
             let at = (e.at.saturating_sub(clock.pos) as usize).clamp(from, to);
             if at > from {
-                src.render(&mut self.out.l[from..at], &mut self.out.r[from..at]);
+                src.render_split(&mut self.out, &mut self.extras, from..at);
                 from = at;
             }
             if e.velocity > 0.0 {
@@ -922,7 +924,7 @@ impl Source {
             self.cursor += 1;
         }
         if to > from {
-            src.render(&mut self.out.l[from..to], &mut self.out.r[from..to]);
+            src.render_split(&mut self.out, &mut self.extras, from..to);
         }
     }
 
@@ -1116,14 +1118,14 @@ impl Node {
                 levels[step] = s.level;
             }
             let keys = &self.keys;
-            let key = |slot: usize, _| {
-                let k = keys.iter().find(|k| k.slot == slot)?;
+            let key = |ear: usize| {
+                let k = keys.iter().find(|k| k.ear == ear)?;
                 Some((&k.buf.l[at.clone()], &k.buf.r[at.clone()]))
             };
             self.strip.run_inserts(at.clone(), key, transport(tempo, clock, from, self.late));
             if !fed {
                 let b = &self.strip.buf;
-                loudest = loudest.max(peak(&b.l[at.clone()])).max(peak(&b.r[at.clone()]));
+                loudest = loudest.max(peak_of(&b.l[at.clone()])).max(peak_of(&b.r[at.clone()]));
             }
             if let Some(copy) = &mut self.dry {
                 copy.set(&self.strip.buf, at.clone());
@@ -1242,6 +1244,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn what_is_late_meets_the_rest_in_time() {
         let mut p = Project::new("Late");
         let bank = bank();
@@ -1266,6 +1269,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_sidechain_waits_for_the_slot_it_keys() {
         let mut p = Project::new("Key");
         let bank = bank();
@@ -1285,6 +1289,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_fader_ride_stays_on_the_sound_it_was_drawn_over() {
         let mut p = Project::new("Ride");
         let bank = bank();
@@ -1303,6 +1308,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn strips_feed_any_other_and_a_loop_is_left_out() {
         let mut p = Project::new("Routes");
         let bank = bank();
@@ -1321,6 +1327,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_solo_keeps_what_feeds_it_and_what_it_feeds() {
         let mut p = Project::new("Solo");
         let bank = bank();
@@ -1439,6 +1446,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn an_edit_elsewhere_leaves_a_clip_alone_and_a_stop_leads_out_of_it() {
         let mut p = Project::new("Clip");
         let bank = bank();
@@ -1484,6 +1492,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn the_playhead_shows_what_is_heard() {
         let mut p = Project::new("Heard");
         let bank = bank();
@@ -1502,6 +1511,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_drawn_mute_is_seen_on_the_meter() {
         let mut p = Project::new("Mute");
         let bank = bank();

@@ -660,14 +660,14 @@ impl Create {
     }
 
     fn analyze(&mut self) {
-        let (project, what) = (self.project.clone(), self.measured_part());
+        let (project, what) = (self.whole(), self.measured_part());
         self.start_task(Task::Measure, move || Done::Measured(measured(&project, what)));
     }
 
     /// Masters the song: a chain worked out from the mix as it reaches a bare master, then heard through and
     /// corrected until it is as loud as the target.
     fn master(&mut self) {
-        let (mut project, what) = (self.project.clone(), self.measured_part());
+        let (mut project, what) = (self.whole(), self.measured_part());
         let target = TARGETS[self.desk.target];
         let reference = self.desk.reference.as_ref().map(|r| r.1.clone());
         self.start_task(Task::Master, move || {

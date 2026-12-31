@@ -22,6 +22,7 @@ fn start_from(effect: &str, state: Option<Vec<u8>>) -> (Connection, Helper) {
         max_frames: 1024,
         title: None,
         state,
+        offline: false,
     })
     .expect("helper starts")
 }
@@ -135,6 +136,7 @@ fn an_unknown_effect_fails_to_start() {
         max_frames: 1024,
         title: None,
         state: None,
+        offline: false,
     })
     .err()
     .expect("refused");

@@ -622,7 +622,7 @@ impl Create {
     }
 
     /// The project with its plugins' sounds as they are now, to save or write out.
-    fn whole(&self) -> Project {
+    pub(super) fn whole(&self) -> Project {
         let mut p = self.project.clone();
         if let Some(live) = &self.live {
             live.keep_plugins(&mut p);
