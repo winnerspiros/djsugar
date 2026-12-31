@@ -71,8 +71,16 @@ impl Choices {
         let there = there.and_then(|t| serde_json::from_slice::<Value>(&t).ok());
         let known = known();
         if let (Some(there), Some(all)) = (&there, v.as_object_mut()) {
-            for (k, mine) in all {
+            let twice = named_twice(&all["desks"], &known["desks"], &there["desks"]);
+            for (k, mine) in all.iter_mut() {
                 join(mine, &known[k.as_str()], &there[k.as_str()]);
+            }
+            if let Some(desks) = all["desks"].as_array_mut() {
+                for (name, stand) in twice {
+                    let free = |n: &String| desks.iter().all(|d| d[0] != **n);
+                    let name = (2..).map(|k| format!("{name} {k}")).find(free).unwrap_or_default();
+                    desks.push(json!([name, stand]));
+                }
             }
         }
         (there, v)
@@ -180,6 +188,17 @@ fn know(v: Value) {
     let mut all = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     all.retain(|k| k.0 != dir);
     all.push((dir, v));
+}
+
+/// The layouts another copy of the app gave a name that one of these was given too, neither knowing of the other: both
+/// are the player's, so theirs goes on under another.
+fn named_twice(mine: &Value, known: &Value, there: &Value) -> Vec<(String, Value)> {
+    let find = |of: &Value, n: &str| of.as_array()?.iter().find(|d| d[0] == *n).map(|d| d[1].clone());
+    let theirs = there.as_array().into_iter().flatten().filter_map(|d| Some((d[0].as_str()?, &d[1])));
+    theirs
+        .filter(|(n, v)| !n.is_empty() && find(known, n).is_none() && find(mine, n).is_some_and(|m| m != **v))
+        .map(|(n, v)| (n.to_owned(), v.clone()))
+        .collect()
 }
 
 /// Makes `mine` what it should be once `there`, written by another copy of the app, is counted in: what stands as it was
@@ -404,6 +423,18 @@ mod tests {
         std::fs::rename(dir.join("kept"), &file).unwrap();
         ours.save();
         assert_eq!(Choices::load().versions, 100);
+        // One name given to two layouts while neither copy could know: both are kept, and by both copies.
+        let mut other = ours.clone();
+        other.keep_desk("Twice", json!("theirs"));
+        std::fs::write(&file, other.to_json().to_string()).unwrap();
+        ours.keep_desk("Twice", json!("ours"));
+        for _ in 0..2 {
+            ours.save();
+            let v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let got = Choices::from_json(&v);
+            assert_eq!((got.desk("Twice"), got.desk("Twice 2")), (Some(&json!("ours")), Some(&json!("theirs"))));
+            assert_eq!(got.desk("Twice 3"), None);
+        }
         // One let go here is gone there.
         ours.recent.retain(|r| r.0 != Path::new("/a"));
         ours.save();

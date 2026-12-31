@@ -360,6 +360,8 @@ pub struct Desk {
     wide: bool,
     /// The view last asked to the front in its own window, and how many times one was.
     front: (u8, u32),
+    /// Another copy of the app changed the list of layouts since it was drawn: what was touched is not what is there.
+    pub(super) stirred: bool,
 }
 
 impl Default for Desk {
@@ -381,6 +383,7 @@ impl Default for Desk {
             menu: None,
             wide: false,
             front: (0, 0),
+            stirred: false,
         }
     }
 }
@@ -911,7 +914,10 @@ impl Create {
                 }
             }
             Wn::Keep => {
-                self.shelf.choices.meet();
+                self.meet_choices();
+                if self.mine().count() >= MINE {
+                    return say(s, format!("{MINE} layouts are kept already: let one go first"));
+                }
                 let n = (1..).find(|n| self.shelf.choices.desk(&format!("Layout {n}")).is_none()).unwrap_or(1);
                 self.shelf.choices.keep_desk(&format!("Layout {n}"), self.windows.stand.to_json());
                 self.shelf.choices.save();
@@ -946,10 +952,20 @@ impl Create {
         }
     }
 
+    /// Takes in what another copy of the app chose, before a name is picked.
+    fn meet_choices(&mut self) {
+        let names = |c: &Self| c.mine().map(|d| d.0.clone()).collect::<Vec<_>>();
+        let (was, every) = (names(self), self.shelf.choices.every);
+        self.shelf.choices.meet();
+        self.windows.stirred = names(self) != was;
+        // Edits made while it was off are written too.
+        self.dirty |= self.shelf.choices.every != every && self.shelf.unsaved;
+    }
+
     /// Layout `n` of the player's is called `name` from now on, numbered when another is already.
     pub(super) fn layout_renamed(&mut self, n: usize, name: &str) {
         let Some(old) = self.mine().nth(n).map(|d| d.0.clone()).filter(|o| o != name) else { return };
-        self.shelf.choices.meet();
+        self.meet_choices();
         let desks = &mut self.shelf.choices.desks;
         let free = |x: &str| desks.iter().all(|d| d.0 != x);
         let name = std::iter::once(name.to_owned())
@@ -1602,6 +1618,46 @@ mod tests {
         press(&mut next, Wn::Mine(0));
         assert_eq!(shown(&next), [RACK, SONG, MIXER]);
         assert_eq!(shown(&desk()), [RACK, SONG, MIXER], "as they were left");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn layouts_another_copy_changed_are_not_taken_for_those_drawn() {
+        let (mut s, dir) = super::super::files::tests::state("meeting");
+        paint_at(&mut s, DESK.0, DESK.1);
+        let file = dir.join("create-shell.json");
+        let other = |f: &dyn Fn(&mut Value)| {
+            let mut v = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            f(&mut v);
+            std::fs::write(&file, v.to_string()).unwrap();
+        };
+        let names = |s: &State| s.create.mine().map(|d| d.0.clone()).collect::<Vec<_>>();
+        press(&mut s, Wn::Menu);
+        for _ in 0..3 {
+            press(&mut s, Wn::Keep);
+            s.with_create(|c, _| c.typed_end(false));
+            paint_at(&mut s, DESK.0, DESK.1);
+        }
+        other(&|v| v["desks"].as_array_mut().unwrap().retain(|d| d[0] != "Layout 1"));
+        press(&mut s, Wn::Name(2));
+        s.type_text("Late");
+        press(&mut s, Wn::Forget(1));
+        assert_eq!(names(&s), ["Layout 2", "Late"], "the list moved under the finger, so none is let go");
+        press(&mut s, Wn::Forget(0));
+        assert_eq!(names(&s), ["Late"]);
+        // The other fills the list and turns the autosave on.
+        s.create.shelf.choices.every = 0;
+        s.create.shelf.choices.save();
+        other(&|v| {
+            v["every"] = json!(30);
+            let one = v["desks"].as_array().unwrap().iter().find(|d| d[0] == "Late").unwrap()[1].clone();
+            v["desks"].as_array_mut().unwrap().extend((1..MINE).map(|n| json!([format!("Theirs {n}"), one])));
+        });
+        (s.create.shelf.unsaved, s.create.dirty) = (true, false);
+        tap(&mut s, Cr::Win(Wn::Keep));
+        assert_eq!((names(&s).len(), s.typing()), (MINE, false), "no more than can be shown");
+        assert!(s.create.shelf.choices.every == 30 && s.create.dirty, "edits made while it was off are written");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -435,7 +435,12 @@ impl Create {
         if let Some(n) = on(here).or_else(|| on(At::All)) {
             // Its own keys go through as they came: a view may read more into them.
             if matches!(COMMANDS[n].act, Act::Key) && COMMANDS[n].shipped() == Some(chord) {
-                return self.shell_key(s, key, m);
+                // The view's own command was taken off these keys, so the view is not to read them.
+                let off = |c: &Command| c.at == here && c.shipped() == Some(chord);
+                self.keys.by_name = COMMANDS[n].at != here && COMMANDS.iter().any(off);
+                let done = self.shell_key(s, key, m);
+                self.keys.by_name = false;
+                return done;
             }
             return self.run(s, n);
         }

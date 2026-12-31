@@ -954,7 +954,13 @@ impl Create {
         // A touch anywhere takes the name typed so far.
         // (The words that find an action are no name: a touch picks from the list, it does not press Enter.)
         if let Some(what) = self.naming.as_ref().map(|n| n.0) {
+            self.windows.stirred = false;
             self.typed_end(what != Named::Action);
+            if self.windows.stirred
+                && matches!(t, Cr::Win(windows::Wn::Mine(_) | windows::Wn::Name(_) | windows::Wn::Forget(_)))
+            {
+                return;
+            }
             // The lists of files are in another order now: what was touched is not what is there.
             if matches!((what, t), (Named::File(..), Cr::File(_))) {
                 self.shelf.moved = true;
