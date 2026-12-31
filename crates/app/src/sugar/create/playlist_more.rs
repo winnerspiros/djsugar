@@ -5,7 +5,7 @@
 use super::playlist::{Ct, Sg, Tm, Tr};
 use super::playlist_menu::{Menu, Row, more, row, tint};
 use super::*;
-use crate::create::Project;
+use crate::create::{Pattern, Point, Project};
 use djsugar_studio::onsets::Onsets;
 use djsugar_studio::sample::Sample;
 use std::path::Path;
@@ -67,6 +67,8 @@ pub enum Mo {
     /// The clips of one thing the song plays, by its place in [`sources`]; a pattern is also the one placed next.
     Source(u16),
     Chop(Grid),
+    /// The chosen clips that play on from one another made one again.
+    Join,
     /// The chosen clips' starts put on the snap, their ends as well when true.
     Snap(bool),
     /// The chosen clips again and again, to the end of the loop region or of the song.
@@ -96,6 +98,7 @@ impl Create {
             Mo::Source(n) => return self.choose_source(s, usize::from(n)),
             _ if v.is_empty() => return,
             Mo::Chop(g) => return self.chop_clips(s, &v, g),
+            Mo::Join => return self.join(s, &v),
             Mo::Snap(ends) => return self.on_snap(s, &v, ends),
             Mo::Fill => return self.fill(s, &v),
             Mo::Play(n) => return self.swap(s, &v, &Kind::Pattern(usize::from(n))),
@@ -164,6 +167,45 @@ impl Create {
         all.extend(before..self.project.clips.len());
         self.choose(all, self.clip);
         say(s, format!("{pieces} pieces"));
+    }
+
+    /// Makes one clip of each run among clips `v` that plays on from piece to piece, as a chop left them or as a
+    /// pattern laid end to end comes round.
+    fn join(&mut self, s: &mut State, v: &[usize]) {
+        let p = &self.project;
+        let mut order = v.to_vec();
+        order.sort_by_key(|&i| (p.clips[i].track, p.clips[i].at_ticks()));
+        // Each run becomes its first piece; the rest of it goes.
+        let (mut runs, mut gone): (Vec<(usize, Clip)>, Vec<usize>) = (Vec::new(), Vec::new());
+        for &i in &order {
+            let whole = runs.last().and_then(|(_, a)| glued(p, a, &p.clips[i]));
+            match (whole, runs.last_mut()) {
+                (Some(whole), Some(run)) => {
+                    run.1 = whole;
+                    gone.push(i);
+                }
+                _ => runs.push((i, p.clips[i].clone())),
+            }
+        }
+        if gone.is_empty() {
+            return say(s, "None of them plays on from another".into());
+        }
+        self.edit();
+        let left = runs.len();
+        for (i, c) in runs {
+            self.project.clips[i] = c;
+        }
+        let stays = |i: &usize| !gone.contains(i);
+        let moved = |i: usize| i - gone.iter().filter(|&&g| g < i).count();
+        let chosen: Vec<usize> = v.iter().copied().filter(stays).map(moved).collect();
+        let lead = self.clip.filter(stays).map(moved);
+        let mut at = 0;
+        self.project.clips.retain(|_| {
+            at += 1;
+            !gone.contains(&(at - 1))
+        });
+        self.choose(chosen, lead);
+        say(s, format!("{} joined into {left}", clips_of(v.len())));
     }
 
     /// Has the sounds of the audio clips among `v` listened to for their hits, off this thread.
@@ -417,7 +459,11 @@ impl Create {
                     Grid::Hits => audio,
                     _ => true,
                 });
-                lines.map(|&(l, g)| row(l, false, Sg::More(Mo::Chop(g)))).collect()
+                let mut v: Vec<Row> = lines.map(|&(l, g)| row(l, false, Sg::More(Mo::Chop(g)))).collect();
+                if self.list.sel.len() > 1 {
+                    v.push(row("Join what plays on", false, Sg::More(Mo::Join)));
+                }
+                v
             }
             Page::Place => {
                 let to = self.chosen_clips().iter().filter_map(|&i| p.clips.get(i)).map(Clip::end_ticks).max();
@@ -469,6 +515,51 @@ fn same(a: &Kind, b: &Kind) -> bool {
         (Kind::Automation { param: x, .. }, Kind::Automation { param: y, .. }) => x == y,
         _ => false,
     }
+}
+
+/// Clips `a` and `b` as one, when `b` starts where `a` ends on its track and plays on from where `a` stops (a
+/// pattern may have come round), alike in all else: the inverse of a cut.
+fn glued(p: &Project, a: &Clip, b: &Clip) -> Option<Clip> {
+    // A fade where they meet was made to be heard: such two stay apart.
+    let meet = a.track == b.track && b.at_ticks() == a.end_ticks() && (a.fades.1, b.fades.0) == (0, 0);
+    if !meet || !same(&a.kind, &b.kind) {
+        return None;
+    }
+    let (la, lb) = (a.len_ticks(), b.len_ticks());
+    let mut whole = a.clone();
+    whole.set_ticks(a.at_ticks(), la + lb, a.offset_ticks());
+    whole.fades.1 = b.fades.1;
+    match (&a.kind, &b.kind) {
+        (Kind::Automation { param, points: first }, Kind::Automation { points: second, .. }) => {
+            let share = la as f32 / (la + lb) as f32;
+            let mut points: Vec<Point> = first.iter().map(|q| Point { at: q.at * share, ..*q }).collect();
+            let rest = second.iter().map(|q| Point { at: share + q.at * (1.0 - share), ..*q });
+            // Where a cut left a point on each side of it, the later one carries the line on.
+            let seam = |x: &Point, y: &Point| (x.at - y.at).abs() < 1e-5 && x.level == y.level;
+            if let (Some(x), Some(y)) = (points.last(), rest.clone().next())
+                && seam(x, &y)
+            {
+                points.pop();
+            }
+            points.extend(rest);
+            whole.kind = Kind::Automation { param: *param, points };
+        }
+        _ => {
+            let turn = match a.kind {
+                Kind::Pattern(n) => p.patterns.get(n).map_or(0, Pattern::ticks),
+                _ => 0,
+            };
+            let (stops, starts) = (a.offset_ticks() + la, b.offset_ticks());
+            if stops != starts && (turn == 0 || stops % turn != starts % turn) {
+                return None;
+            }
+        }
+    }
+    // `b` with what joining changes laid over it is the whole clip only when nothing else of it differs.
+    let mut like = b.clone();
+    (like.at, like.len, like.offset, like.fine) = (whole.at, whole.len, whole.offset, whole.fine);
+    (like.fades, like.kind) = (whole.fades, whole.kind.clone());
+    (like == whole).then_some(whole)
 }
 
 /// What the song can play, each once: every pattern, then the sounds, knobs and cues its clips have, in the order
@@ -811,6 +902,50 @@ mod tests {
         s.create.choose(vec![6], Some(6));
         pick(&mut s, Menu::More(Page::Choose), Mo::Alike);
         assert_eq!(s.create.chosen_clips(), [4, 5, 6]);
+    }
+
+    #[test]
+    fn pieces_that_play_on_from_one_another_are_joined_into_the_clip_they_were() {
+        let ride = Kind::Automation {
+            param: ParamId::new(1, Slot::Strip, STRIP_GAIN),
+            points: vec![Point::new(0.0, 0.2), Point::new(0.3, 0.9), Point::new(1.0, 0.1)],
+        };
+        let mut sound = Clip::new(0, 4, 32, Kind::Audio("a.wav".into()));
+        (sound.fades, sound.offset, sound.gain) = ((4, 3), 3, 0.7);
+        let line = Clip::new(1, 0, 32, ride);
+        let mut s = song(vec![sound.clone(), line.clone(), pattern(2, 0, 16), pattern(2, 16, 16), pattern(3, 32, 16)]);
+        for i in [0, 1] {
+            s.create.choose(vec![i], Some(i));
+            pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Beat));
+            assert_eq!(s.create.chosen_clips().len(), 8);
+            pick(&mut s, Menu::More(Page::Chop), Mo::Join);
+            assert_eq!(s.create.project.clips.len(), 5, "eight pieces, one clip again");
+            assert_eq!(s.create.chosen_clips(), [i]);
+        }
+        assert_eq!(s.create.project.clips[0], sound, "as it was: its fades, where it plays from, its gain");
+        let Kind::Automation { points, .. } = &s.create.project.clips[1].kind else { panic!("a line") };
+        let Kind::Automation { points: was, .. } = &line.kind else { panic!("a line") };
+        for k in 0..=64 {
+            let f = k as f32 / 64.0;
+            let (now, then) = (crate::create::level_at(points, f), crate::create::level_at(was, f));
+            assert!((now - then).abs() < 1e-3, "the line at {f}: {now} for {then}");
+        }
+
+        // A piece turned by hand since is not of the run any more: what is before it joins, and what is after.
+        s.create.choose(vec![0], Some(0));
+        pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Bar));
+        let third = s.create.project.clips.iter().position(|c| c.track == 0 && c.at == 16).unwrap();
+        s.create.project.clips[third].gain = 0.2;
+        s.create.choose((0..s.create.project.clips.len()).collect(), None);
+        pick(&mut s, Menu::More(Page::Chop), Mo::Join);
+        assert_eq!(places(&s)[..2], [(0, 4 * STEP, 12 * STEP), (0, 16 * STEP, 16 * STEP)], "bars 2 on are apart still");
+        // A pattern laid end to end comes round where the next clip starts: one long clip of it; another track's
+        // clip stays its own.
+        assert_eq!(places(&s)[3..], [(1, 0, 32 * STEP), (2, 0, 32 * STEP), (3, 32 * STEP, 16 * STEP)]);
+        let n = s.create.project.clips.len();
+        pick(&mut s, Menu::More(Page::Chop), Mo::Join);
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(s.create.project.clips.len(), n + 1, "nothing more to join kept no step: undo took the join back");
     }
 
     #[test]
