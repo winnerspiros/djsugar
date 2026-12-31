@@ -1982,7 +1982,9 @@ pub(super) mod tests {
             (
                 "mixes".into(),
                 Box::new(|s| {
-                    ["Verse", "Louder drums"].map(|name| s.create.project.keep_mix(name));
+                    for name in ["Verse", "Louder drums"] {
+                        s.create.project.keep_mix(name);
+                    }
                     (s.create.desk.ask, s.create.desk.open) = (Some(Ask::Mixes), true);
                 }),
             ),
