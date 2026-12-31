@@ -487,7 +487,7 @@ impl Create {
                 Some(Ask::Duck) => self.duck_under(s, i, to),
                 None => {}
             },
-            Mx::Keys(t) => self.keys_press(t),
+            Mx::Keys(t) => self.keyed_press(t),
             Mx::Group(t) => self.group_press(s, t),
             Mx::InStep => {
                 self.edit();

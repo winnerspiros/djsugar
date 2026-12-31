@@ -41,7 +41,7 @@ impl Create {
         self.project.strips[to].inserts.iter().any(|x| !x.is_empty() && x.key == Some(ear))
     }
 
-    pub(super) fn keys_press(&mut self, t: Ky) {
+    pub(super) fn keyed_press(&mut self, t: Ky) {
         match t {
             Ky::Open(i, k) => {
                 self.desk.strip = i;

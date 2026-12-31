@@ -668,6 +668,11 @@ fn mix(t: Mx) -> Hint {
         Mx::Cross(..) => ("Joins the row to the column, or parts them", ""),
         Mx::Ground(_) => ("Drag to scroll", ""),
         Mx::Loud(_) => ("Measures the master and makes it as loud as it should be", ""),
+        Mx::Keys(_) => ("The strip keys an effect on another, or ducks it", ""),
+        Mx::Group(_) => ("The group of strips: folded, joined, or taken apart", ""),
+        Mx::InStep => ("Every strip waits for the slowest effect, so all play together", ""),
+        Mx::Hold => ("How long the meters' peaks stay", ""),
+        Mx::Map | Mx::Node(_) => ("What plays into what, drawn as a map", ""),
         Mx::Follow(_) => ("Knobs that follow a sound, and the strip's time", ""),
         Mx::Auto(_) => ("Sets levels, sides and room for every part, to hear before you keep it", ""),
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]

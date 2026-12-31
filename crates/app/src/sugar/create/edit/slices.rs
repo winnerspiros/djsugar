@@ -7,9 +7,9 @@ use djsugar_studio::Sample;
 use djsugar_studio::warp::{Kind, Warp};
 
 use super::super::{Cr, kit};
-use super::whence::Moved;
 use super::ops::{Done, Op};
 use super::row::{Item, button, plain, stepper};
+use super::whence::Moved;
 use super::{Act, Ed, Par, Session, doc};
 use crate::create::{Project, look};
 use kit::Look;
