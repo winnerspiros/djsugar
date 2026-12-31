@@ -6,13 +6,15 @@
 //! and nobody waits for one that keeps up. That makes every plugin late by [`LATE`] frames on top of its own, which
 //! the graph makes up for. A block that does not come back in time plays dry (silent, for an instrument).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
+use djsugar_plugin_host::shm::BEND;
 use djsugar_plugin_host::{
-    Action, Connection, Editor, Helper, Limits, Midi, Options, Param, Plugin, Policy, Status,
+    Action, Connection, Editor, Expression, Helper, Limits, Meter, Midi, Options, Param, Plugin, Policy, Status,
     Transport as HostTransport, spawn,
 };
 
@@ -56,6 +58,26 @@ pub enum Phase {
 pub struct Knob {
     pub name: String,
     pub value: f32,
+    /// The value as the plugin words it ("2.4 kHz"); empty where it has no words.
+    pub text: String,
+}
+
+/// A parameter moved in a plugin's own window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Touched {
+    pub place: Place,
+    pub id: u32,
+    pub name: String,
+}
+
+/// The song's metres: from which quarter note on, beats to a bar and the note a beat is.
+type Metres = Arc<Vec<(f64, u32, u32)>>;
+
+fn metre_at(metres: &Metres, beat: f64) -> Option<Meter> {
+    let i = metres.partition_point(|m| m.0 <= beat).max(1) - 1;
+    let &(from, beats, unit) = metres.get(i)?;
+    let bar = f64::from(beats) * 4.0 / f64::from(unit.max(1));
+    Some(Meter { beats, unit, bar: from + ((beat - from) / bar).floor() * bar })
 }
 
 fn unit(p: &Param, v: f32) -> f32 {
@@ -100,6 +122,8 @@ struct Stream {
     /// Notes held, and frames of silence since.
     keys: u128,
     quiet: usize,
+    /// How each key was last bent, pressed and slid, to send only what changed.
+    played: Box<[[f32; 3]; 128]>,
 }
 
 impl Stream {
@@ -126,11 +150,12 @@ impl Stream {
             turned: [f32::NAN; KNOBS],
             keys: 0,
             quiet: 0,
+            played: Box::new([[0.0; 3]; 128]),
         }
     }
 
     /// Takes `left` and `right` in and gives back what came in [`LATE`] frames ago, through the plugin.
-    fn run(&mut self, b: Block<'_>, knobs: &[AtomicU32; KNOBS]) {
+    fn run(&mut self, b: Block<'_>, knobs: &[AtomicU32; KNOBS], metres: &Metres) {
         let Block { left, right, key, transport: t } = b;
         let mut done = 0;
         while done < left.len() {
@@ -152,13 +177,13 @@ impl Stream {
             self.at += n;
             done += n;
             if self.at == BLOCK {
-                self.turn(knobs);
+                self.turn(knobs, metres);
             }
         }
     }
 
     /// Takes up the block the helper has and hands it the one just filled.
-    fn turn(&mut self, knobs: &[AtomicU32; KNOBS]) {
+    fn turn(&mut self, knobs: &[AtomicU32; KNOBS], metres: &Metres) {
         self.at = 0;
         let [l, r] = &mut self.playing;
         let wet = match &mut self.conn {
@@ -186,7 +211,8 @@ impl Stream {
                     c.set_param(param, min + (max - min) * v);
                 }
             }
-            let t = HostTransport { bpm: self.start.bpm, beat: self.start.beat, playing: self.start.playing };
+            let Transport { bpm, beat, playing } = self.start;
+            let t = HostTransport { bpm, beat, playing, meter: metre_at(metres, beat) };
             let side = std::mem::take(&mut self.keyed).then_some([&self.side[0][..], &self.side[1][..]]);
             self.out = c.send_keyed([&self.filling[0], &self.filling[1]], side, t, &self.events).is_ok();
         }
@@ -202,9 +228,18 @@ impl Stream {
     }
 
     fn event(&mut self, data: [u8; 3]) {
+        self.push(Midi { frame: self.at as u32, data });
+    }
+
+    fn push(&mut self, m: Midi) {
         if self.events.len() < MAX_EVENTS {
-            self.events.push(Midi { frame: self.at as u32, data });
+            self.events.push(m);
         }
+    }
+
+    /// Plays key `key` as `value` (0 to 1) says.
+    fn express(&mut self, key: u8, kind: Expression, value: f32) {
+        self.push(Midi::expression(self.at as u32, key, kind, value));
     }
 
     fn reset(&mut self) {
@@ -226,6 +261,8 @@ struct Slotted {
     effect: bool,
     /// Knob values asked for, as `f32` bits; NaN leaves the plugin's own.
     knobs: [AtomicU32; KNOBS],
+    /// What its window is called after its own name: the strip and the slot.
+    title: Mutex<String>,
     /// What the project's knobs were last, to tell a turned one from one the plugin's window moved.
     spec: Mutex<Vec<f32>>,
     /// Only ever tried, never waited for, by the audio thread.
@@ -233,6 +270,8 @@ struct Slotted {
     helper: Mutex<Option<Helper>>,
     phase: Mutex<Phase>,
     latency: AtomicUsize,
+    /// Frames it may ring for.
+    tail: AtomicUsize,
     policy: Mutex<Policy>,
     /// Set when it started or stopped, for the app to build the graph anew.
     changed: Arc<AtomicBool>,
@@ -245,10 +284,21 @@ impl std::fmt::Debug for Slotted {
 }
 
 /// What starting a helper takes.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Start {
     helper: Option<PathBuf>,
     rate: f32,
+    offline: bool,
+}
+
+/// How long a strip waits for a plugin to ring out. One that does not say gets ten seconds; one that says little gets
+/// a second, as many say nothing rings when something does.
+fn ring(tail: Option<u32>, rate: f32) -> usize {
+    match tail {
+        None => (rate * 10.0) as usize,
+        Some(u32::MAX) => usize::MAX,
+        Some(t) => (t as usize).max(rate as usize),
+    }
 }
 
 impl Slotted {
@@ -267,12 +317,14 @@ impl Slotted {
             given: Mutex::new(p.state.clone()),
             place: Mutex::new(place),
             effect,
+            title: Mutex::default(),
             knobs: std::array::from_fn(|i| AtomicU32::new(first(i).to_bits())),
             spec: Mutex::new(params.to_vec()),
             stream: Mutex::new(Stream::new(effect, setup)),
             helper: Mutex::new(None),
             phase: Mutex::new(Phase::Starting),
             latency: AtomicUsize::new(0),
+            tail: AtomicUsize::new(ring(None, setup.sample_rate)),
             policy: Mutex::new(Policy::new(limits)),
             changed: changed.clone(),
         })
@@ -293,9 +345,9 @@ impl Slotted {
     /// Starts a helper on a thread of its own; the slot plays dry meanwhile.
     fn start(self: &Arc<Self>, start: Start) {
         *lock(&self.phase) = Phase::Starting;
-        let (weak, p) = (Arc::downgrade(self), lock(&self.plugin).clone());
+        let (weak, p, title) = (Arc::downgrade(self), lock(&self.plugin).clone(), lock(&self.title).clone());
         let begun = std::thread::Builder::new().name("plugin-start".into()).spawn(move || {
-            let started = launch(&p, &start);
+            let started = launch(&p, title, &start);
             // The slot may be gone by now: then so is the helper.
             if let Some(slot) = weak.upgrade() {
                 slot.install(started);
@@ -383,6 +435,20 @@ impl Slotted {
         Ok(())
     }
 
+    /// Takes up what a running plugin says of its delay and its tail: both can change as it plays.
+    fn listen(&self, rate: f32) {
+        let Some((latency, tail)) = lock(&self.helper).as_ref().map(|h| (h.latency() as usize, h.tail())) else {
+            return;
+        };
+        self.tail.store(ring(tail, rate), Ordering::Relaxed);
+        if self.latency.swap(latency, Ordering::Relaxed) != latency {
+            let held = Late::new(latency);
+            let old = std::mem::replace(&mut self.stream().held, held);
+            drop(old);
+            self.changed.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// What to do about a helper that crashed or hangs; `None` when it is well.
     fn check(&self) -> Option<(Action, &'static str)> {
         let mut helper = lock(&self.helper);
@@ -407,7 +473,7 @@ fn places(ids: &[u32], params: &[Param]) -> Vec<Option<(usize, f32, f32)>> {
     ids.iter().take(KNOBS).map(find).collect()
 }
 
-fn launch(p: &PluginRef, start: &Start) -> Result<(Connection, Helper), String> {
+fn launch(p: &PluginRef, title: String, start: &Start) -> Result<(Connection, Helper), String> {
     let helper = start.helper.clone().ok_or("this build runs no plugins")?;
     let plugin = match p.format {
         PluginFormat::Clap => Plugin::Clap { file: p.file.clone(), id: p.id.clone() },
@@ -419,9 +485,10 @@ fn launch(p: &PluginRef, start: &Start) -> Result<(Connection, Helper), String> 
         plugin,
         sample_rate: start.rate as u32,
         max_frames: BLOCK,
-        title: None,
+        title: Some(format!("{{name}} · {title}")),
         state: p.state.clone(),
         picks: p.knobs.iter().copied().take(KNOBS).enumerate().collect(),
+        offline: start.offline,
     };
     spawn(&opts).map_err(|e| e.to_string())
 }
@@ -433,7 +500,10 @@ pub struct Plugins {
     slots: Mutex<Vec<Arc<Slotted>>>,
     changed: Arc<AtomicBool>,
     looked: Mutex<Option<Instant>>,
-    start: Mutex<Option<(Option<PathBuf>, f32)>>,
+    start: Mutex<Option<Start>>,
+    metres: Mutex<Metres>,
+    /// The moves seen in each plugin's window, by its helper's process.
+    touches: Mutex<HashMap<u32, u32>>,
 }
 
 impl Plugins {
@@ -454,8 +524,18 @@ impl Plugins {
                 wanted.push((Place { strip: t.id, slot: Slot::Source }, p, &[]));
             }
         }
-        let start = Start { helper: setup.plugin_helper.clone(), rate: setup.sample_rate };
-        *lock(&self.start) = Some((start.helper.clone(), start.rate));
+        let start = Start { helper: setup.plugin_helper.clone(), rate: setup.sample_rate, offline: setup.offline };
+        *lock(&self.start) = Some(start.clone());
+        let quarter = crate::PPQ as f64;
+        let metres = p.tempo.meters().iter().map(|m| (m.tick as f64 / quarter, m.beats, m.unit)).collect();
+        *lock(&self.metres) = Arc::new(metres);
+        let title = |at: Place| {
+            let strip = p.strip_name(at.strip).unwrap_or_default();
+            match at.slot {
+                Slot::Insert(n) => format!("{strip} · FX {}", n + 1),
+                _ => strip.to_string(),
+            }
+        };
         let mut slots = lock(&self.slots);
         let mut free: Vec<Option<Arc<Slotted>>> = slots.drain(..).map(Some).collect();
         let mut kept: Vec<Option<Arc<Slotted>>> = vec![None; wanted.len()];
@@ -488,6 +568,7 @@ impl Plugins {
                 }
                 None => {
                     let s = Slotted::new(p, params, place, setup, &self.changed);
+                    *lock(&s.title) = title(place);
                     s.start(start.clone());
                     s
                 }
@@ -509,8 +590,8 @@ impl Plugins {
     pub(crate) fn hosted(&self, place: Place) -> Option<Hosted> {
         let slot = self.at(place)?;
         let latency = LATE + slot.latency.load(Ordering::Relaxed);
-        let rate = lock(&self.start).as_ref().map_or(48_000.0, |s| s.1);
-        Some(Hosted { slot, latency, ring: (rate * 10.0) as usize, transport: Transport::default() })
+        let metres = lock(&self.metres).clone();
+        Some(Hosted { slot, latency, metres, transport: Transport::default() })
     }
 
     /// Whether a plugin finished loading or stopped since this last asked: load the project again
@@ -527,15 +608,15 @@ impl Plugins {
             return;
         }
         *looked = Some(Instant::now());
-        let Some((helper, rate)) = lock(&self.start).clone() else { return };
+        let Some(start) = lock(&self.start).clone() else { return };
         for s in lock(&self.slots).iter() {
             match s.check() {
                 Some((Action::Disable, why)) => s.stop(why.into()),
                 Some((_, why)) => {
                     s.stop(why.into());
-                    s.start(Start { helper: helper.clone(), rate });
+                    s.start(start.clone());
                 }
-                None => {}
+                None => s.listen(start.rate),
             }
         }
     }
@@ -547,11 +628,11 @@ impl Plugins {
     /// Starts a stopped plugin again with the sound it was last known to have.
     pub fn restart(&self, place: Place) {
         let start = lock(&self.start).clone();
-        if let (Some(s), Some((helper, rate))) = (self.at(place), start)
+        if let (Some(s), Some(start)) = (self.at(place), start)
             && matches!(*lock(&s.phase), Phase::Stopped(_))
         {
             lock(&s.policy).reset();
-            s.start(Start { helper, rate });
+            s.start(start);
         }
     }
 
@@ -604,13 +685,30 @@ impl Plugins {
         let helper = lock(&slot.helper);
         let Some(h) = &*helper else { return Vec::new() };
         let (seq, values) = h.param_values();
-        let params = &h.info().params;
+        let (params, texts) = (&h.info().params, h.param_texts());
         let knob = |id: &u32| {
             let i = params.iter().position(|p| p.id == *id)?;
             let value = if seq == 0 { params[i].value as f32 } else { values[i] };
-            Some(Knob { name: params[i].name.clone(), value: unit(&params[i], value) })
+            Some(Knob { name: params[i].name.clone(), value: unit(&params[i], value), text: texts[i].clone() })
         };
         ids.iter().take(KNOBS).filter_map(knob).collect()
+    }
+
+    /// The parameter last moved in any plugin's window since this last asked: what "make automation" and "learn" of
+    /// the last knob touched are about, and what a new knob may be given to.
+    pub fn touched(&self) -> Option<Touched> {
+        let mut seen = lock(&self.touches);
+        let mut last = None;
+        for s in lock(&self.slots).iter() {
+            let helper = lock(&s.helper);
+            let Some(h) = &*helper else { continue };
+            let (count, id) = h.touched();
+            if count != 0 && seen.insert(h.id(), count) != Some(count) {
+                let name = h.info().all.iter().find(|p| p.0 == id).map(|p| p.1.clone()).unwrap_or_default();
+                last = Some(Touched { place: *lock(&s.place), id, name });
+            }
+        }
+        last
     }
 
     /// The plugin's whole sound as it is now, to keep as [`PluginRef::state`] when the project is saved. A project
@@ -636,8 +734,7 @@ pub struct Hosted {
     slot: Arc<Slotted>,
     /// What the graph was built for: a plugin still loading adds its own when it is there ([`Plugins::changed`]).
     latency: usize,
-    /// How long an effect may ring.
-    ring: usize,
+    metres: Metres,
     transport: Transport,
 }
 
@@ -648,12 +745,6 @@ impl Hosted {
             Ok(s) => Some(s),
             Err(TryLockError::Poisoned(s)) => Some(s.into_inner()),
             Err(TryLockError::WouldBlock) => None,
-        }
-    }
-
-    fn send(&self, data: [u8; 3]) {
-        if let Some(mut s) = self.stream() {
-            s.event(data);
         }
     }
 
@@ -671,7 +762,7 @@ impl Effect for Hosted {
 
     fn process(&mut self, b: Block<'_>) {
         if let Some(mut s) = self.stream() {
-            s.run(b, &self.slot.knobs);
+            s.run(b, &self.slot.knobs, &self.metres);
         }
     }
 
@@ -686,12 +777,9 @@ impl Effect for Hosted {
     }
 
     fn tail(&self) -> usize {
-        self.ring
+        self.slot.tail.load(Ordering::Relaxed).saturating_add(self.latency)
     }
 }
-
-/// How far a bent note may go, in semitones: what plugins take the whole pitch wheel for unless told.
-const BEND: f32 = 2.0;
 
 fn seven(v: f32) -> u8 {
     (v * 127.0).round().clamp(0.0, 127.0) as u8
@@ -702,6 +790,7 @@ impl Instrument for Hosted {
         if let Some(mut s) = self.stream() {
             s.event([0x90, key & 127, seven(velocity).max(1)]);
             s.keys |= 1 << (key & 127);
+            s.played[usize::from(key & 127)] = [0.0; 3];
         }
     }
 
@@ -724,12 +813,29 @@ impl Instrument for Hosted {
         }
     }
 
-    /// The wheel bends every note of the plugin alike; pressure is the key's own, and the slide is MIDI's timbre.
+    /// Each note on its own, where the plugin can; the wheel and the timbre controller stand in where it can't.
     fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
-        let wheel = ((bend / BEND).clamp(-1.0, 1.0) * 8191.0 + 8192.0) as u16;
-        self.send([0xE0, (wheel & 127) as u8, (wheel >> 7) as u8]);
-        self.send([0xA0, key & 127, seven(pressure)]);
-        self.send([0xB0, 74, seven(slide)]);
+        let Some(mut s) = self.stream() else { return };
+        let key = key & 127;
+        let was = std::mem::replace(&mut s.played[usize::from(key)], [bend, pressure, slide]);
+        for (i, (kind, v)) in [
+            (Expression::Bend, 0.5 + bend / (2.0 * BEND)),
+            (Expression::Pressure, pressure),
+            (Expression::Slide, slide),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if s.played[usize::from(key)][i] != was[i] {
+                s.express(key, kind, v);
+            }
+        }
+    }
+
+    fn pan(&mut self, key: u8, pan: f32) {
+        if let Some(mut s) = self.stream() {
+            s.express(key & 127, Expression::Pan, 0.5 + pan * 0.5);
+        }
     }
 
     fn transport(&mut self, t: Transport) {
@@ -738,7 +844,7 @@ impl Instrument for Hosted {
 
     fn idle(&self) -> bool {
         // While the song plays a plugin may start by itself.
-        !self.transport.playing && self.stream().is_some_and(|s| s.events.is_empty() && s.quiet > self.ring / 10)
+        !self.transport.playing && self.stream().is_some_and(|s| s.events.is_empty() && s.quiet > s.rate as usize)
     }
 
     fn latency(&self) -> usize {
@@ -761,7 +867,7 @@ impl Instrument for Hosted {
             l.fill(0.0);
             r.fill(0.0);
             let transport = Transport { beat: t.beat + beats(t, at, rate), ..t };
-            s.run(Block { left: &mut *l, right: &mut *r, key: None, transport }, &self.slot.knobs);
+            s.run(Block { left: &mut *l, right: &mut *r, key: None, transport }, &self.slot.knobs, &self.metres);
             at += left.len();
             left.iter_mut().zip(l).for_each(|(o, v)| *o += *v);
             right.iter_mut().zip(r).for_each(|(o, v)| *o += *v);

@@ -53,6 +53,7 @@ fn start_from(state: Option<Vec<u8>>) -> (djsugar_plugin_host::Connection, djsug
         max_frames: 1024,
         title: None,
         state,
+        offline: false,
     })
     .expect("the CLAP plugin loads")
 }
@@ -69,7 +70,7 @@ fn run(conn: &mut djsugar_plugin_host::Connection, transport: Transport) -> (Out
 #[test]
 fn scanning_finds_the_effect() {
     let found = scan(&helper(), &test_plugin(), Duration::from_secs(10)).expect("scans");
-    assert_eq!(found.len(), 1);
+    assert_eq!(found.len(), 2, "the stereo one and the mono one");
     let d = &found[0];
     assert_eq!(d.id, ID);
     assert_eq!(d.name, "DJ Sugar Test Gain");
@@ -99,15 +100,16 @@ fn a_knob_takes_the_parameter_picked_for_it() {
         state: None,
         // Tone (id 3) on the first knob.
         picks: vec![(0, 3)],
+        offline: false,
     })
     .expect("the CLAP plugin loads");
     let info = helper.info();
     let names: Vec<&str> = info.params.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["Tone", "Gain", "Tempo out"]);
+    assert_eq!(names, ["Tone", "Gain", "Tempo out", "Look ahead"]);
     assert_eq!(info.params[0].id, 3);
     // Every parameter, to pick from, in the plugin's own order.
     let all: Vec<&str> = info.all.iter().map(|(_, n)| n.as_str()).collect();
-    assert_eq!(all, ["Tone", "Gain", "Tempo out"]);
+    assert_eq!(all, ["Tone", "Gain", "Tempo out", "Look ahead"]);
 }
 
 #[test]
@@ -117,7 +119,7 @@ fn the_plugin_describes_itself() {
     assert_eq!(info.name, "DJ Sugar Test Gain");
     assert_eq!(info.latency, 64);
     // In its remote controls page's order, not its own.
-    assert_eq!(info.params.len(), 3);
+    assert_eq!(info.params.len(), 4);
     assert_eq!(info.params[0].name, "Gain");
     assert_eq!(info.params[2].name, "Tone");
     assert_eq!((info.params[0].min, info.params[0].max), (0.0, 2.0));
@@ -193,7 +195,7 @@ fn the_plugins_own_presets_are_listed_and_load() {
 fn the_deck_tempo_reaches_the_plugin() {
     let (mut conn, _helper) = start();
     conn.set_param(1, 1.0); // the test plugin writes the tempo it sees into sample 0
-    let t = Transport { bpm: 124.0, beat: 17.5, playing: true };
+    let t = Transport { bpm: 124.0, beat: 17.5, playing: true, ..Transport::default() };
     let (out, got, _) = run(&mut conn, t);
     assert_eq!(out, Outcome::Wet);
     assert_eq!(got[0], 124.0);
@@ -209,6 +211,7 @@ fn a_missing_plugin_id_fails_to_start() {
         max_frames: 1024,
         title: None,
         state: None,
+        offline: false,
     })
     .err()
     .expect("refused");
@@ -252,4 +255,97 @@ fn a_sidechain_reaches_the_plugin_only_in_the_blocks_that_bring_one() {
         let want = if keyed { 0.25 + 0.3 } else { 0.25 };
         assert!(l.iter().chain(&r).all(|v| (v - want).abs() < 1e-6), "{} for {want}", l[9]);
     }
+}
+
+/// Runs blocks until `done`, as the audio thread would, for up to ten seconds.
+fn keep_running(conn: &mut djsugar_plugin_host::Connection, what: &str, mut done: impl FnMut() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < end, "{what}");
+        run(conn, Transport::default());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_plugin_is_started_over_when_its_latency_changes() {
+    let (mut conn, helper) = start();
+    assert_eq!(helper.latency(), 64);
+    let at = |name: &str| helper.info().params.iter().position(|p| p.name == name).unwrap();
+    conn.set_param(at("Gain"), 0.5);
+    conn.set_param(at("Look ahead"), 1.0);
+    keep_running(&mut conn, "the new latency is told", || helper.latency() == 512);
+    // It plays on with the settings it had, in the same process.
+    keep_running(&mut conn, "it plays again", || {
+        let (_, values) = helper.param_values();
+        values[at("Gain")] == 0.5
+    });
+    let (out, got, input) = run(&mut conn, Transport::default());
+    assert_eq!(out, Outcome::Wet);
+    assert!(got.iter().zip(&input).all(|(y, x)| (y - x * 0.5).abs() < 1e-6));
+}
+
+#[test]
+fn a_mono_plugin_gets_the_middle_and_is_heard_on_both_sides() {
+    let (mut conn, _helper) = spawn(&Options {
+        picks: Vec::new(),
+        helper: helper(),
+        plugin: Plugin::Clap { file: test_plugin(), id: "io.github.winnerspiros.djsugar.test-mono".into() },
+        sample_rate: 48_000,
+        max_frames: 1024,
+        title: None,
+        state: None,
+        offline: false,
+    })
+    .expect("the mono plugin loads");
+    let (left, right) = (vec![0.2; FRAMES], vec![0.4; FRAMES]);
+    let (mut l, mut r) = (vec![0.0; FRAMES], vec![0.0; FRAMES]);
+    let out = conn.process([&left, &right], [&mut l, &mut r], Transport::default(), DEADLINE);
+    assert_eq!(out, Outcome::Wet);
+    assert!(l.iter().chain(&r).all(|v| (v - 0.3).abs() < 1e-6), "{} {}", l[0], r[0]);
+}
+
+#[test]
+fn expressions_the_metre_and_the_render_mode_reach_the_plugin() {
+    use djsugar_plugin_host::{Expression, Meter, Midi};
+    for offline in [false, true] {
+        let (mut conn, helper) = spawn(&Options {
+            picks: Vec::new(),
+            helper: helper(),
+            plugin: Plugin::Clap { file: test_plugin(), id: ID.into() },
+            sample_rate: 48_000,
+            max_frames: 1024,
+            title: None,
+            state: None,
+            offline,
+        })
+        .unwrap();
+        let tempo_out = helper.info().params.iter().position(|p| p.name == "Tempo out").unwrap();
+        conn.set_param(tempo_out, 1.0);
+        let t = Transport { bpm: 90.0, meter: Some(Meter { beats: 7, unit: 8, bar: 0.0 }), ..Transport::default() };
+        let silent = vec![0.0; FRAMES];
+        let (mut l, mut r) = (vec![0.0; FRAMES], vec![0.0; FRAMES]);
+        // Three semitones down.
+        let bend = Midi::expression(5, 60, Expression::Bend, 0.5 - 3.0 / 96.0);
+        let events = [Midi::note_on(5, 0, 60, 100), bend];
+        let out = conn.process_events([&silent, &silent], [&mut l, &mut r], t, &events, DEADLINE);
+        assert_eq!(out, Outcome::Wet);
+        assert_eq!(l[..2], [90.0, 60.0]);
+        assert!((l[2] + 3.0).abs() < 0.01, "bent by {}", l[2]);
+        assert!((l[3] - 7.08).abs() < 1e-3, "the metre {}", l[3]);
+        assert_eq!(l[4], f32::from(u8::from(offline)));
+        assert_eq!(helper.tail(), Some(1000));
+    }
+}
+
+#[test]
+fn the_plugins_words_for_its_values_and_the_knob_last_touched_come_back() {
+    let (mut conn, helper) = start();
+    let at = |name: &str| helper.info().params.iter().position(|p| p.name == name).unwrap();
+    assert_eq!(helper.touched().0, 0);
+    conn.set_param(at("Gain"), 1.25);
+    keep_running(&mut conn, "the new value is worded", || helper.param_texts()[at("Gain")] == "1.25");
+    conn.set_param(at("Tone"), 0.9);
+    keep_running(&mut conn, "the touch is told", || helper.touched().0 != 0);
+    assert_eq!(helper.touched().1, helper.info().params[at("Tone")].id);
 }

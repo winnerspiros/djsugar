@@ -4,14 +4,14 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use djsugar_plugin_host::Transport;
 use djsugar_plugin_host::effects::{self, Effect, MainThread, Plugin};
 use djsugar_plugin_host::shm::{self, CHANNELS, MAX_EVENTS, MAX_PARAMS, Midi, Shm};
 use djsugar_plugin_host::window::EditorWindow;
+use djsugar_plugin_host::{Meter, Transport};
 
 /// macOS: makes this helper a background (accessory) app before any plugin code runs. The helper sits inside
 /// DJSugar.app, so once a plugin touches AppKit on load (many instruments do) macOS would otherwise show it
@@ -108,11 +108,14 @@ fn main() {
     let shm = Arc::new(Shm::open(&shm_path).unwrap_or_else(|e| fail(&format!("shared memory: {e}"))));
     let h = shm.header();
     let sample_rate = h.sample_rate.load(Ordering::Relaxed);
-    let loaded = effects::load(&plugin, sample_rate, shm.max_frames(), &picks).unwrap_or_else(|e| fail(&e));
+    let offline = h.offline.load(Ordering::Relaxed) != 0;
+    let session = effects::Session { sample_rate, max_frames: shm.max_frames(), picks: &picks, offline };
+    let loaded = effects::load(&plugin, session).unwrap_or_else(|e| fail(&e));
 
     // Describe it, and start the shared parameters at its current values,
     // so DJ Sugar changes only what the DJ touches.
     let info = &loaded.info;
+    h.latency.store(info.latency, Ordering::Relaxed);
     say(&format!("name\t{}", clean(&info.name)));
     say(&format!("latency\t{}", info.latency));
     if info.sidechain {
@@ -140,16 +143,19 @@ fn main() {
     }
     let effect = loaded.effect;
     let audio_shm = shm.clone();
+    let over = Arc::new(StartOver::default());
+    let audio_over = over.clone();
     let audio = std::thread::Builder::new()
         .name("plugin-audio".into())
-        .spawn(move || run_audio(&audio_shm, effect))
+        .spawn(move || run_audio(&audio_shm, effect, &audio_over))
         .unwrap_or_else(|e| fail(&format!("audio thread: {e}")));
     say("ready");
 
     // Main thread: serve the plugin's main-thread requests, and its editor window,
     // until DJ Sugar lets go. Exiting without tearing the plugin down is deliberate:
     // a plugin can't crash on the way out if it is never asked to clean up.
-    let title = title.unwrap_or_else(|| info.name.clone());
+    // `{name}` in it is the plugin's own name for itself.
+    let title = title.map_or_else(|| info.name.clone(), |t| t.replace("{name}", &info.name));
     let mut editor = EditorWindow::new(title);
     while !audio.is_finished() {
         let m: &mut dyn MainThread = match main.as_mut() {
@@ -161,6 +167,7 @@ fn main() {
             params.loaded(h);
         }
         params.step(m, h);
+        over.step(m, h);
         let wait = m.next_idle().map_or(IDLE, |d| d.min(IDLE)).max(Duration::from_millis(1));
         editor.step(m, &h.editor, &h.editor_shown, wait);
         if editor.wants_run() {
@@ -186,6 +193,7 @@ fn main() {
             params.loaded(h);
         }
         params.step(m, h);
+        over.step(m, h);
         win.step_in(m, &h.editor, &h.editor_shown, el);
         m.next_idle().map_or(IDLE, |d| d.min(IDLE)).max(Duration::from_millis(1))
     })
@@ -234,12 +242,14 @@ struct ParamSync {
     /// The shared values DJ Sugar last set.
     set: Vec<f32>,
     now: Vec<f64>,
+    /// The values the shared texts were made for.
+    worded: Vec<f64>,
     next: std::time::Instant,
 }
 
 impl ParamSync {
     fn new(set: Vec<f32>) -> Self {
-        Self { now: vec![0.0; set.len()], set, next: std::time::Instant::now() }
+        Self { now: vec![0.0; set.len()], worded: vec![f64::NAN; set.len()], set, next: std::time::Instant::now() }
     }
 
     /// A sound was loaded: it set the plugin's values, so knob moves not
@@ -252,6 +262,12 @@ impl ParamSync {
     }
 
     fn step(&mut self, m: &mut dyn MainThread, h: &shm::Header) {
+        if let Some(id) = m.touched() {
+            h.touched.store(id, Ordering::Relaxed);
+            // Never 0 again after the first: that says nothing was touched.
+            let count = h.touches.load(Ordering::Relaxed).wrapping_add(1).max(1);
+            h.touches.store(count, Ordering::Release);
+        }
         if self.set.is_empty() || std::time::Instant::now() < self.next {
             return;
         }
@@ -266,6 +282,10 @@ impl ParamSync {
         if m.param_values(&mut self.now) {
             for (i, v) in self.now.iter().enumerate() {
                 shm::store_f32(&h.values[i], *v as f32);
+                if *v != self.worded[i] {
+                    self.worded[i] = *v;
+                    word(&h.texts[i], &m.param_text(i, *v).unwrap_or_default());
+                }
             }
             h.values_seq.fetch_add(1, Ordering::Release);
         }
@@ -312,7 +332,64 @@ impl MainThread for NoMain {
     }
 }
 
-fn run_audio(shm: &Shm, mut fx: Box<dyn Effect>) {
+/// Keeps as much of `text` as fits, whole characters only.
+fn word(slot: &[AtomicU64; shm::TEXT / 8], text: &str) {
+    let mut bytes = [0u8; shm::TEXT];
+    let mut end = text.len().min(shm::TEXT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    bytes[..end].copy_from_slice(&text.as_bytes()[..end]);
+    for (w, b) in slot.iter().zip(bytes.as_chunks::<8>().0) {
+        w.store(u64::from_le_bytes(*b), Ordering::Relaxed);
+    }
+}
+
+/// Swaps the plugin's audio half for a new one when the plugin asks to be started over: the audio thread drops the old
+/// one where it ran, the main thread starts the new one, and blocks play dry in between.
+#[derive(Default)]
+struct StartOver {
+    /// Asked of the audio thread, and its answer that the old half is gone.
+    asked: AtomicBool,
+    dropped: AtomicBool,
+    new: Mutex<Option<Box<dyn Effect>>>,
+}
+
+impl StartOver {
+    /// The main thread's part.
+    fn step(&self, m: &mut dyn MainThread, h: &shm::Header) {
+        if self.dropped.swap(false, Ordering::AcqRel) {
+            let params: Vec<f32> = h.params.iter().map(shm::load_f32).collect();
+            let (fx, latency) = m.restart(&params).unwrap_or_else(|e| fail(&e));
+            h.latency.store(latency, Ordering::Relaxed);
+            *self.new.lock().unwrap_or_else(|e| e.into_inner()) = Some(fx);
+        } else if !self.asked.load(Ordering::Relaxed) && m.wants_restart() {
+            self.asked.store(true, Ordering::Release);
+        }
+    }
+
+    /// The audio thread's part, before each block.
+    fn swap(&self, fx: &mut Option<Box<dyn Effect>>) {
+        if self.asked.load(Ordering::Acquire) && fx.is_some() {
+            *fx = None;
+            self.dropped.store(true, Ordering::Release);
+        }
+        while fx.is_none() {
+            *fx = self.new.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if fx.is_some() {
+                self.asked.store(false, Ordering::Release);
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+/// How often the plugin is asked how long it rings, in blocks.
+const ASK_TAIL: u64 = 64;
+
+fn run_audio(shm: &Shm, fx: Box<dyn Effect>, over: &StartOver) {
+    let mut fx = Some(fx);
     let h = shm.header();
     let max = shm.max_frames();
     // All buffers up front: nothing allocates per block.
@@ -333,6 +410,8 @@ fn run_audio(shm: &Shm, mut fx: Box<dyn Effect>) {
         if seq == h.seq_out.load(Ordering::Relaxed) {
             continue;
         }
+        over.swap(&mut fx);
+        let Some(fx) = &mut fx else { continue };
         let start = Instant::now();
         let frames = (h.frames.load(Ordering::Relaxed) as usize).min(max);
         if !promoted && frames > 0 {
@@ -367,6 +446,10 @@ fn run_audio(shm: &Shm, mut fx: Box<dyn Effect>) {
             bpm: shm::load_f64(&h.bpm),
             beat: shm::load_f64(&h.beat),
             playing: h.playing.load(Ordering::Relaxed) != 0,
+            meter: match h.meter.load(Ordering::Relaxed) {
+                0 => None,
+                m => Some(Meter { beats: m >> 16, unit: m & 0xFFFF, bar: shm::load_f64(&h.bar) }),
+            },
         };
         {
             let [l, r] = &mut output[..] else { unreachable!() };
@@ -380,6 +463,12 @@ fn run_audio(shm: &Shm, mut fx: Box<dyn Effect>) {
         }
         for (ch, buf) in output.iter().enumerate() {
             shm.write(true, ch, &buf[..frames]);
+        }
+        if seq % ASK_TAIL == 1
+            && let Some(tail) = fx.tail()
+        {
+            h.tail
+                .store(tail.min(shm::TAIL_UNKNOWN - 1).max(if tail == u32::MAX { tail } else { 0 }), Ordering::Relaxed);
         }
         h.process_ns.store(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         h.seq_out.store(seq, Ordering::Release);
