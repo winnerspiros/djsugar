@@ -282,11 +282,11 @@ fn named(name: &str) -> Option<Role> {
         Some("Hat" | "Cymbal") => return Some(Role::Hat),
         Some("Perc") => return Some(Role::Perc),
         Some("808" | "Bass") => return Some(Role::Bass),
+        Some("Vocal") => return Some(Role::Voice),
         _ => {}
     }
     let word = WORDS.iter().find(|(_, says)| words.iter().any(|w| says.contains(w)));
     word.map(|x| x.0).or(match kind {
-        Some("Vocal") => Some(Role::Voice),
         Some("Loop") => Some(Role::Drums),
         Some(_) => Some(Role::Effect),
         None => None,
@@ -378,6 +378,11 @@ impl Part {
             }),
         };
         if let Some(s) = own {
+            // A fader that follows how loud something plays is turned by that.
+            let follows = |index| p.strips[s].followers.iter().any(|f| f.slot == Slot::Strip && f.index == index);
+            part.rides |= follows(STRIP_GAIN);
+            part.steered |= follows(STRIP_PAN);
+            part.ducks |= follows(STRIP_GAIN);
             let on = p.strips[s].inserts.iter().filter(|x| !x.is_empty() && !x.off);
             for ins in on {
                 let kind = super::effect_kind(ins.kind);
@@ -757,56 +762,6 @@ fn meets(a: &Sound, b: &Sound, ga: f32, gb: f32) -> bool {
     top > 0.0 && hits.iter().filter(|x| **x).count() * 10 > hits.len() * 3
 }
 
-/// The mixer and what plays into it as they stood, to go back to and hear the difference.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Before {
-    strips: Vec<super::Strip>,
-    /// Each channel's id, volume, pan and strip, and each track's strip.
-    channels: Vec<(u16, f32, f32, usize)>,
-    tracks: Vec<usize>,
-}
-
-impl Before {
-    pub fn of(p: &Project) -> Self {
-        let channels = p.channels.iter().zip(p.engine_ids().0).map(|(c, id)| (id, c.volume, c.pan, c.strip));
-        Before {
-            strips: p.strips.clone(),
-            channels: channels.collect(),
-            tracks: p.tracks.iter().map(|t| t.strip).collect(),
-        }
-    }
-
-    /// Whether `p` still stands so.
-    pub fn holds(&self, p: &Project) -> bool {
-        let same =
-            |((c, id), was): ((&super::Channel, u16), &(u16, f32, f32, usize))| *was == (id, c.volume, c.pan, c.strip);
-        p.strips == self.strips
-            && p.channels.len() == self.channels.len()
-            && p.channels.iter().zip(p.engine_ids().0).zip(&self.channels).all(same)
-            && p.tracks.iter().map(|t| t.strip).eq(self.tracks.iter().copied())
-    }
-
-    pub fn put_back(&self, p: &mut Project) {
-        p.strips.clone_from(&self.strips);
-        for &(id, volume, pan, strip) in &self.channels {
-            if let Some(c) = channel(p, id) {
-                let ch = &mut p.channels[c];
-                (ch.volume, ch.pan, ch.strip) = (volume, pan, strip);
-            }
-        }
-        for t in 0..p.tracks.len().max(self.tracks.len()) {
-            let strip = self.tracks.get(t).copied().unwrap_or(0);
-            if p.track(t).strip != strip {
-                p.track_mut(t).strip = strip;
-            }
-        }
-        // Plain tracks made only to have a strip go again.
-        while p.tracks.len() > self.tracks.len() && p.tracks.last() == Some(&super::Track::default()) {
-            p.tracks.pop();
-        }
-    }
-}
-
 /// An effect with some of its knobs set, in their own units.
 fn insert(kind: &EffectKind, set: &[(usize, f32)]) -> Insert {
     let n = EffectKind::ALL.iter().position(|k| k == kind).map_or(0, |k| k as u8 + 1);
@@ -1021,7 +976,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
-    fn it_goes_back_whole_and_leaves_what_is_ridden_or_muted_alone() {
+    fn it_leaves_what_is_ridden_or_muted_alone() {
         let mut p = song();
         let lead = p.channels.iter().position(|c| c.name == "Lead").unwrap();
         let ride = ParamId::new(lead as u16, Slot::Source, CHANNEL_VOLUME);
@@ -1041,12 +996,9 @@ mod tests {
         assert_eq!(moves[at(&parts, "Hat")].pan, None, "it has its place");
         let bass = &moves[at(&parts, "Bass")];
         assert!(bass.cuts.is_empty() && bass.low_cut.is_none(), "its equalizer is somebody's: {bass:?}");
-        let before = Before::of(&p);
         apply(&mut p, &parts, &moves);
         assert_ne!(p.strips, was.strips);
-        assert!(!before.holds(&p) && Before::of(&p).holds(&p));
-        before.put_back(&mut p);
-        assert!(before.holds(&p) && p == was);
+        assert_eq!((&p.clips, &p.patterns), (&was.clips, &was.patterns), "only the mixer is moved");
         // Only what is asked for.
         let only = plan(&parts, Jobs { levels: false, pan: true, room: false });
         assert!(only.iter().all(|m| m.level == 0.0 && !m.makes_room()) && only.iter().any(|m| m.pan.is_some()));
@@ -1141,6 +1093,7 @@ mod tests {
     fn names_and_sounds_say_what_a_part_does() {
         for (name, role) in [
             ("Main Vox", Role::Voice),
+            ("Lead Vox", Role::Voice),
             ("piano 2", Role::Chords),
             ("BD_03", Role::Kick),
             ("Clap", Role::Snare),

@@ -611,7 +611,7 @@ impl Create {
         let (what, plan) = (self.what(), self.plan(true));
         if let Some(live) = &mut self.live {
             live.plan(plan);
-            live.sync(&self.project, what);
+            live.sync(super::mixer_auto::played(&mut self.desk.auto, &self.project), what);
             live.play();
         }
         // After the song's own start, so no note is of where it was before.
