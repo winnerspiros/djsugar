@@ -1,6 +1,9 @@
 //! Sounds of the player's own: a channel's sound kept under a name, to put on any channel of any project.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Once, OnceLock};
+
+use djsugar_studio::instrument::presets::{PRESETS, Traits};
 
 use super::{Channel, Project};
 
@@ -45,6 +48,31 @@ pub fn save(p: &Project, c: usize, dir: &Path) -> Result<PathBuf, String> {
 /// The channel a kept sound is.
 pub fn load(path: &Path) -> Option<Channel> {
     Project::load(path).ok()?.channels.into_iter().next()
+}
+
+/// The words each ready-made preset is told by, in their order; none until they have all been heard once, which the
+/// first to ask sets going on a thread of its own.
+pub fn traits() -> Option<&'static [Traits]> {
+    static HEARD: OnceLock<Vec<Traits>> = OnceLock::new();
+    static ASKED: Once = Once::new();
+    ASKED.call_once(|| {
+        let listen = || drop(HEARD.set(djsugar_studio::instrument::presets::listen()));
+        if let Err(e) = std::thread::Builder::new().name("create-traits".into()).spawn(listen) {
+            crate::log::note(&format!("Presets are not told by their sound: {e}"));
+        }
+    });
+    HEARD.get().map(Vec::as_slice)
+}
+
+/// What a search finds a preset by: its name, its family, what plays it and, once heard, what it sounds like.
+pub fn said_of(n: usize) -> String {
+    let Some(p) = PRESETS.get(n) else { return String::new() };
+    let mut said = format!("{} {} {}", p.name, p.family.name(), p.engine.name());
+    for word in traits().and_then(|t| t.get(n)).into_iter().flat_map(|t| t.names()) {
+        said.push(' ');
+        said.push_str(word);
+    }
+    said
 }
 
 #[cfg(test)]

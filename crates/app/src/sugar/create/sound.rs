@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use djsugar_studio::instrument::FIRST_SLICE_KEY;
-use djsugar_studio::instrument::presets::{Family, PRESETS};
+use djsugar_studio::instrument::presets::{Family, PRESETS, Preset, Trait, Traits, of};
 use djsugar_studio::instrument::sampler::knob;
 use djsugar_studio::pitch::{self, Sung};
 use sugar_layout::Rect;
@@ -16,6 +16,7 @@ use sugar_ui::{Painter, Style};
 
 use super::{BODY, Cr, Create, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
 use crate::create::look;
+use crate::create::presets;
 use crate::create::sound::{Edit, Heard, Slicing, hear, key_shift};
 use crate::create::{Note, SCALES, STEP, Sound, ear};
 use crate::state::{State, Target};
@@ -29,6 +30,9 @@ pub enum Sp {
     Star(u16),
     /// The favourites, of every family.
     Starred,
+    /// The row of words presets are told by, and one of them: only those it fits are shown.
+    Words,
+    Trait(u8),
     /// The previous or next preset.
     Step(i8),
     Hear,
@@ -101,6 +105,9 @@ pub struct Panel {
     grid: Rect,
     scroll: f32,
     find: bool,
+    /// The words that must fit a preset for it to be shown, and whether they stand to choose from.
+    wanted: Traits,
+    words: bool,
     /// The favourite presets by their places, read from the store when first looked at.
     stars: Option<Vec<u16>>,
     look: Option<Look>,
@@ -119,7 +126,8 @@ impl std::fmt::Debug for Panel {
 
 impl Panel {
     pub fn busy(&self) -> bool {
-        self.heard.is_some() || self.looking.is_some() || self.split.is_some()
+        let listening = !self.wanted.is_empty() && presets::traits().is_none();
+        listening || self.heard.is_some() || self.looking.is_some() || self.split.is_some()
     }
 }
 
@@ -137,6 +145,9 @@ fn family_index(f: Family) -> u8 {
 
 /// What `Panel::family` is while the favourites are shown.
 const STARRED: u8 = Family::ALL.len() as u8;
+
+/// While every family is shown.
+const ANY: u8 = STARRED + 1;
 
 /// The favourite presets, by name, in the store.
 fn stars_file() -> Option<PathBuf> {
@@ -239,8 +250,23 @@ impl Create {
     pub(super) fn sound_press(&mut self, s: &mut State, t: Sp) {
         let ch = self.channel;
         match t {
-            Sp::Family(f) => (self.panel.family, self.panel.scroll) = (f, 0.0),
-            Sp::Starred => (self.panel.family, self.panel.scroll) = (STARRED, 0.0),
+            // The one shown tapped again shows them all.
+            Sp::Family(_) | Sp::Starred => {
+                let to = if let Sp::Family(f) = t { f } else { STARRED };
+                self.panel.family = if self.panel.family == to { ANY } else { to };
+                self.panel.scroll = 0.0;
+            }
+            Sp::Words => {
+                // Shut, they ask for nothing.
+                (self.panel.words, self.panel.wanted) = (!self.panel.words, Traits::default());
+                self.panel.scroll = 0.0;
+            }
+            Sp::Trait(n) => {
+                if let Some(w) = Trait::ALL.get(usize::from(n)) {
+                    self.panel.wanted = self.panel.wanted.with(*w, !self.panel.wanted.has(*w));
+                    self.panel.scroll = 0.0;
+                }
+            }
             Sp::Star(n) => {
                 let stars = self.stars();
                 match stars.iter().position(|k| *k == n) {
@@ -258,8 +284,13 @@ impl Create {
             // Picked when the finger lifts, so the grid can be dragged along.
             Sp::Preset(_) => self.grab = Some(super::Grab::Level(self.panel.scroll)),
             Sp::Step(by) => {
-                let at = preset_of(&self.project.channels[ch].sound).map_or(0, |i| i as i32 + i32::from(by));
-                self.set_preset(s, at.rem_euclid(PRESETS.len() as i32) as usize);
+                // From one to the next of those shown; past an end, round to the other.
+                let all = self.shown();
+                let at = preset_of(&self.project.channels[ch].sound).and_then(|n| all.iter().position(|a| a.0 == n));
+                let to = at.map_or(0, |i| (i as i32 + i32::from(by)).rem_euclid(all.len() as i32) as usize);
+                if let Some(&(n, _)) = all.get(to) {
+                    self.set_preset(s, n);
+                }
             }
             Sp::Hear => {
                 self.start(s);
@@ -655,6 +686,24 @@ impl Create {
         }
     }
 
+    /// The presets of the family chosen, or the favourites, or them all: those that every chosen word fits.
+    fn shown(&mut self) -> Vec<(usize, &'static Preset)> {
+        let mut all: Vec<(usize, &'static Preset)> = match Family::ALL.get(usize::from(self.panel.family)) {
+            Some(family) => of(*family).collect(),
+            None if self.panel.family == STARRED => {
+                self.stars().iter().filter_map(|k| Some((usize::from(*k), PRESETS.get(usize::from(*k))?))).collect()
+            }
+            None => PRESETS.iter().enumerate().collect(),
+        };
+        let wanted = self.panel.wanted;
+        if !wanted.is_empty()
+            && let Some(told) = presets::traits()
+        {
+            all.retain(|a| told.get(a.0).is_some_and(|t| t.fit(wanted)));
+        }
+        all
+    }
+
     fn presets(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let current = preset_of(&self.project.channels[self.channel].sound);
         let (mut x, mut y) = (r.x + 8.0, r.y);
@@ -675,26 +724,37 @@ impl Create {
         }
         // The favourites and the steps from preset to preset, on a row of their own where the families leave no room.
         let w = 48.0;
-        if x + 3.0 * w + 20.0 > r.x + r.w {
+        if x + 4.0 * w + 26.0 > r.x + r.w {
             y += 42.0;
         }
-        let starred = self.panel.family >= STARRED;
+        let starred = self.panel.family == STARRED;
+        let words = Rect::new(r.x + r.w - 4.0 * w - 26.0, y, w, 36.0);
+        chip(p, s, words, "Tags", self.panel.words, Cr::Sound(Sp::Words));
         let favourites = Rect::new(r.x + r.w - 3.0 * w - 20.0, y, w, 36.0);
         chip(p, s, favourites, "", starred, Cr::Sound(Sp::Starred));
         star(p, (favourites.x + w * 0.5, y + 18.0), 8.0, starred);
         chip(p, s, Rect::new(r.x + r.w - 2.0 * w - 14.0, y, w, 36.0), "<", false, Cr::Sound(Sp::Step(-1)));
         chip(p, s, Rect::new(r.x + r.w - w - 8.0, y, w, 36.0), ">", false, Cr::Sound(Sp::Step(1)));
         y += 44.0;
+        if self.panel.words {
+            let mut x = r.x + 8.0;
+            for (n, t) in Trait::ALL.iter().enumerate() {
+                let w = (p.text_width(LABEL, t.name()) + 20.0).max(TOUCH);
+                if x + w > r.x + r.w - 8.0 {
+                    (x, y) = (r.x + 8.0, y + 42.0);
+                }
+                let on = self.panel.wanted.has(*t);
+                x = chip(p, s, Rect::new(x, y, w, 36.0), t.name(), on, Cr::Sound(Sp::Trait(n as u8))) + 6.0;
+            }
+            y += 44.0;
+        }
         let stars = self.stars().clone();
         // Big tiles, as many across as fit at a thumb's width.
         let cols = ((r.w - 16.0) / 170.0).floor().max(2.0);
         let tw = (r.w - 16.0 - (cols - 1.0) * 6.0) / cols;
         // Whole rows only, scrolled a row at a time, over the hint's line while no preset plays here.
         let line = ROW + 6.0;
-        let all: Vec<_> = match Family::ALL.get(usize::from(self.panel.family)) {
-            Some(family) => djsugar_studio::instrument::presets::of(*family).collect(),
-            None => stars.iter().filter_map(|k| Some((usize::from(*k), PRESETS.get(usize::from(*k))?))).collect(),
-        };
+        let (wanted, all) = (self.panel.wanted, self.shown());
         let low = r.y + r.h - if current.is_none() { 22.0 } else { 0.0 };
         let fit = ((low - y + 6.0) / line).floor().max(1.0);
         let rows = (all.len() as f32 / cols).ceil();
@@ -737,7 +797,12 @@ impl Create {
             star(p, (corner.x + TOUCH * 0.5, corner.y + corner.h * 0.5), 7.0, stars.contains(&(i as u16)));
             hit(s, corner, Target::Create(Cr::Sound(Sp::Star(i as u16))));
         }
-        let hint = match (starred && all.is_empty(), current) {
+        if all.is_empty() && !wanted.is_empty() {
+            let room = Rect::new(r.x, y, r.w, (low - y).max(0.0));
+            kit::empty(p, room, kit::Icon::Search, "None sounds like that", "Tap a word again to leave it out");
+        }
+        let hint = match (starred && all.is_empty() && wanted.is_empty(), current) {
+            _ if !wanted.is_empty() && presets::traits().is_none() => "Listening to every preset...",
             (true, _) => "Tap a preset's star to keep it here",
             (false, None) => "Tap a preset to hear it and play it on this channel",
             _ => "",
@@ -960,7 +1025,10 @@ mod tests {
     fn every_preset_of_a_family_is_reached_by_dragging_the_grid() {
         let mut s = state();
         for f in 0..Family::ALL.len() {
-            press(&mut s, Sp::Family(f as u8));
+            // The one shown pressed again would show them all.
+            if usize::from(s.create.panel.family) != f {
+                press(&mut s, Sp::Family(f as u8));
+            }
             let of: Vec<usize> = djsugar_studio::instrument::presets::of(Family::ALL[f]).map(|p| p.0).collect();
             let mut seen = std::collections::HashSet::new();
             for _ in 0..of.len() + 1 {
@@ -993,6 +1061,39 @@ mod tests {
         assert_eq!(edit_of(&s, c).gain, 0.0, "one step back");
         press(&mut s, Sp::Reset);
         assert!(edit_of(&s, c).is_plain());
+    }
+
+    #[test]
+    fn words_narrow_the_presets_to_those_they_fit_and_steps_stay_among_them() {
+        let mut s = state();
+        press(&mut s, Sp::Words);
+        let n = |t: Trait| Trait::ALL.iter().position(|x| *x == t).unwrap() as u8;
+        let pad = family_index(Family::Pad);
+        press(&mut s, Sp::Family(pad));
+        let every = s.create.shown().len();
+        press(&mut s, Sp::Trait(n(Trait::Wide)));
+        press(&mut s, Sp::Trait(n(Trait::Dark)));
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        while presets::traits().is_none() {
+            assert!(s.create.panel.busy(), "it is drawn again once they are heard");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let some: Vec<usize> = s.create.shown().iter().map(|a| a.0).collect();
+        assert!(!some.is_empty() && some.len() < every / 2, "{} of {every}", some.len());
+        for _ in 0..some.len() + 1 {
+            press(&mut s, Sp::Step(1));
+            let at = preset_of(&s.create.project.channels[s.create.channel].sound).unwrap();
+            assert!(some.contains(&at), "{}", PRESETS[at].name);
+        }
+        // Nothing is both; and with the family let go, all of them are looked through.
+        press(&mut s, Sp::Trait(n(Trait::Bright)));
+        assert!(s.create.shown().is_empty());
+        press(&mut s, Sp::Step(1));
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        press(&mut s, Sp::Words);
+        press(&mut s, Sp::Family(pad));
+        assert_eq!(s.create.shown().len(), PRESETS.len());
+        assert!(presets::said_of(some[0]).contains("Pad") && presets::said_of(some[0]).contains("Wide"));
     }
 
     #[test]

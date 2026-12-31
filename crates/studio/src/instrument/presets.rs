@@ -6,6 +6,9 @@ mod more;
 mod partials;
 mod quick;
 mod six;
+mod traits;
+
+pub use traits::{Trait, Traits, listen};
 
 use super::deep::at;
 use super::{InstrumentSpec, Kind};

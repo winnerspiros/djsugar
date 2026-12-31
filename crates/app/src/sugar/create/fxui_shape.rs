@@ -536,5 +536,15 @@ mod tests {
                 shot(&mut s, "layouts");
             }
         }
+        let mut s = open(Kind::Six, "Voice");
+        s.create.fx.knobs = false;
+        use super::super::sound::Sp;
+        for t in [Sp::Words, Sp::Trait(5), Sp::Family(3)] {
+            s.with_create(|c, s| c.sound_press(s, t));
+        }
+        while crate::create::presets::traits().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        shot(&mut s, "presets");
     }
 }

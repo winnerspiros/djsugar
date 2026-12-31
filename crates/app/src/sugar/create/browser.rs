@@ -99,6 +99,8 @@ struct Made {
     dir: Option<PathBuf>,
     songs: usize,
     found: usize,
+    /// The presets were heard, so what they sound like can be searched.
+    heard: bool,
     kept: u32,
 }
 
@@ -259,6 +261,7 @@ impl Create {
             dir: b.dir.clone(),
             songs: if matches!(self.browse, SONGS | STEMS) { s.entries.len() + self.stems.len() } else { 0 },
             found,
+            heard: self.browse == SOUNDS && !self.find.trim().is_empty() && presets::traits().is_some(),
             kept: b.changes,
         };
         if self.browser.made.as_ref() == Some(&now) {
@@ -299,7 +302,11 @@ impl Create {
                 };
                 let family = m.family.map(|f| Family::ALL[usize::from(f)]);
                 let ours = sounds().iter().filter(|(_, k)| family.is_none() || of(k) == family);
-                rows.extend(ours.filter(|(n, k)| has(n) || has(sound_kind(k).0)).map(|(n, k)| {
+                let found = |(n, k): &&(String, Sound)| match k {
+                    Sound::Preset(i) if !m.words.is_empty() => has(&presets::said_of(usize::from(*i))),
+                    _ => has(&format!("{n} {}", sound_kind(k).0)),
+                };
+                rows.extend(ours.filter(found).map(|(n, k)| {
                     let (side, tint) = sound_kind(k);
                     row(n.clone(), side, tint, Pick::Sound(k.clone()))
                 }));
