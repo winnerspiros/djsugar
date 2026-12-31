@@ -19,6 +19,8 @@ pub enum Shown {
     Pan,
     /// A key, shown as the frequency it sounds.
     Pitch,
+    /// A key by its name; none at 0.
+    Key,
     /// 0 to 1 for no time to ten seconds, see [`seconds`].
     Time,
     /// Octaves above one a second, shown in Hz.
@@ -129,6 +131,12 @@ impl Shown {
                 p => format!("{p} right"),
             },
             Shown::Pitch => hz(key_to_hz(v)),
+            Shown::Key if v < 0.5 => "None".to_owned(),
+            Shown::Key => {
+                let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+                let key = v.round() as usize;
+                format!("{}{}", names[key % 12], key as i32 / 12 - 1)
+            }
             Shown::Time => ms(seconds(v) * 1000.0),
             Shown::Rate => hz(v.exp2()),
             Shown::Hz => hz(v),
@@ -170,6 +178,7 @@ mod tests {
         assert_eq!(Shown::Choice(&["A", "B"]).text(1.0), "B");
         assert_eq!(Shown::Decibels.text(-60.0), "Off");
         assert_eq!((Shown::Key.text(60.0), Shown::Key.text(61.0)), ("C4".into(), "C#4".into()));
+        assert_eq!((Shown::Key.text(60.0), Shown::Key.text(0.0)), ("C4".into(), "None".into()));
         assert_eq!((Shown::Strum.text(-12.0), Shown::Strum.text(0.0)), ("12 ms down".into(), "All at once".into()));
         assert_eq!(groups([("a", 3), ("b", 2)])[1], Group { name: "b", first: 3, count: 2 });
     }

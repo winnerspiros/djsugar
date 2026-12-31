@@ -211,7 +211,7 @@ const FIRST: [Preset; 32] = [
 ];
 
 /// The presets as they came, set by set.
-const PARTS: [&[Preset]; 12] = [
+const PARTS: [&[Preset]; 13] = [
     &FIRST,
     &deep::PRESETS,
     &quick::TRIO,
@@ -224,6 +224,7 @@ const PARTS: [&[Preset]; 12] = [
     &boom::BOOM,
     &pluck::PLUCK,
     &fm::PRESETS,
+    &more::ORGAN_MORE,
 ];
 
 const COUNT: usize = {

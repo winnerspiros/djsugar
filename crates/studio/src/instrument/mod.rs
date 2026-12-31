@@ -19,7 +19,7 @@ pub mod presets;
 pub mod region;
 pub mod sampler;
 pub mod shape;
-mod struck;
+pub mod struck;
 mod synth;
 mod trio;
 pub mod wavetable;

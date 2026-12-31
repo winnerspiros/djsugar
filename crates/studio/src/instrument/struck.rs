@@ -299,7 +299,7 @@ impl Struck {
         v.bent = v.bend;
         let hz = (key_to_hz(f32::from(v.key) + v.bend + p[TUNE]) * (1.0 + p[TOUCH].round())).clamp(8.2, rate * 0.2);
         let mute = p[MUTE];
-        let longer = longer(p, hz) * 0.01f32.powf(mute);
+        let longer = longer(p, hz) * muted(p);
         if v.model >= FIRST_BAR {
             let r = &RINGS[v.model - FIRST_BAR];
             for i in 0..TONES {
@@ -427,6 +427,20 @@ const TOGETHER: f32 = 0.012;
 /// longer than high ones.
 fn longer(p: &[f32; KNOBS.len()], hz: f32) -> f32 {
     (4.0 * p[DECAY] - 2.0).exp2() * (262.0 / hz).powf(0.5)
+}
+
+/// Seconds the note `key` rings for before it is a thousandth as loud, with the knobs `at` gives by their places.
+pub fn rings(at: impl Fn(usize) -> f32, key: f32) -> f32 {
+    let p: [f32; KNOBS.len()] = std::array::from_fn(at);
+    let hz = key_to_hz(key + p[TUNE]) * (1.0 + p[TOUCH].round());
+    let model = p[MODEL].round() as usize;
+    let own = STRINGS.get(model).map_or_else(|| RINGS[model.min(MODELS.len() - 1) - FIRST_BAR].seconds, |w| w.seconds);
+    own * longer(&p, hz) * muted(&p)
+}
+
+/// How much of its ring the palm leaves.
+fn muted(p: &[f32; KNOBS.len()]) -> f32 {
+    0.01f32.powf(p[MUTE])
 }
 
 impl Struck {
@@ -791,6 +805,23 @@ mod tests {
             s.note_off(key);
             render(&mut s, 96_000);
             assert!(s.idle(), "{model} at {key}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn it_rings_as_long_as_it_says() {
+        for (model, decay, mute) in [(0.0, 0.3, 0.0), (1.0, 0.3, 0.3), (6.0, 0.3, 0.0), (5.0, 0.6, 0.0)] {
+            let knobs = [(MODEL, model), (DECAY, decay), (MUTE, mute), (VELOCITY, 0.0), (BODY, 0.0)];
+            let mut s = struck(&knobs);
+            let said = rings(|i| s.p[i], 48.0);
+            s.note_on(48, 1.0);
+            let x = render(&mut s, (RATE * said * 0.6) as usize);
+            let hz = f64::from(key_to_hz(48.0));
+            // From a tenth of the way to a half: two fifths of the sixty decibels.
+            let at = |u: f32| at_hz(&x[(RATE * said * u) as usize..][..4800], hz);
+            let fell = 20.0 * (at(0.1) / at(0.5)).log10();
+            assert!((fell - 24.0).abs() < 3.0, "{model}: {fell} dB of 24 in {said} s");
         }
     }
 
