@@ -51,6 +51,10 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn hurry(&mut self, _key: u8, _by: f32) {}
     /// Every sounding note let go at once (stop, loop wrap, seek).
     fn all_off(&mut self);
+    /// The music stopped: what would ring on under a pedal or by itself is let go too.
+    fn quiet(&mut self) {
+        self.all_off();
+    }
     /// A sounding note bent (semitones), pressed and slid (0 to 1); instruments without expression ignore it.
     fn expression(&mut self, _key: u8, _bend: f32, _pressure: f32, _slide: f32) {}
     /// A sounding note placed left (-1) to right (1); instruments without voices of their own ignore it.

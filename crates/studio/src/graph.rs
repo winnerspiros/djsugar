@@ -686,6 +686,16 @@ impl Graph {
         }
     }
 
+    /// The music stopped: every note let go, pedals too.
+    pub fn quiet(&mut self) {
+        for s in &mut self.sources {
+            s.held = 0;
+            if let Some((i, _)) = &mut s.play {
+                i.quiet();
+            }
+        }
+    }
+
     pub fn set_param(&mut self, id: ParamId, v: f32) {
         match id.slot {
             Slot::Source => {
