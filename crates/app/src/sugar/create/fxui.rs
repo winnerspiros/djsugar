@@ -971,11 +971,14 @@ impl Create {
         let per = if paged { (room - 1).max(1) } else { steps.len().max(1) };
         let mut all = step_pages;
         let shown: Vec<&Item> = steps.iter().copied().skip(page % step_pages * per).take(per).collect();
+        // Their names stand in one column, as wide as the longest of them.
+        let name_w = |x: &&Item| p.text_width(SMALL, &x.name) + S1 + S2;
+        let label = if low { 0.0 } else { steps.iter().map(name_w).fold(64.0, f32::max).min(r.w * 0.2) };
         for (m, x) in shown.iter().enumerate() {
             let Some(names) = x.places else { continue };
             let on = (x.v.round().max(0.0) as usize).min(names.len() - 1);
             let open = Cr::Fx(Fx::Places(x.id));
-            self.steps(p, s, bar(y, m), (&x.name, low), names, on, open, |v| Cr::Fx(Fx::Choose(x.id, v)));
+            self.steps(p, s, bar(y, m), (&x.name, label), names, on, open, |v| Cr::Fx(Fx::Choose(x.id, v)));
         }
         let more = |p: &mut Painter, s: &mut State, b: Rect, page: usize, pages: usize| {
             chip(p, s, b, &format!("{}/{pages} >", page % pages + 1), false, Cr::Fx(Fx::Page));
@@ -1023,15 +1026,15 @@ impl Create {
         p: &mut Painter,
         s: &mut State,
         r: Rect,
-        (name, low): (&str, bool),
+        (name, label): (&str, f32),
         names: &[&str],
         on: usize,
         open: Cr,
         t: impl Fn(u8) -> Cr,
     ) {
-        let label = if low { 0.0 } else { 64.0 };
+        let low = label == 0.0;
         if !low {
-            p.text_in(r.x + S1, r.y + r.h * 0.5 + 3.5, label - S2, SMALL, name);
+            p.text_in(r.x + S1, r.y + r.h * 0.5 + 3.5, label - S1, SMALL, name);
         }
         let r = Rect::new(r.x + label, r.y, r.w - label, r.h);
         let widest = names.iter().map(|n| p.text_width(kit::LABEL, n)).fold(TOUCH - S3, f32::max) + S3;
