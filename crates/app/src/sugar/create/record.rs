@@ -211,7 +211,7 @@ impl Recorder {
     }
 
     /// The inputs there are now, the one used last still picked.
-    fn look(&mut self) {
+    pub fn look(&mut self) {
         let first = self.inputs.is_empty();
         let was = self.inputs.get(self.input).cloned();
         self.inputs = djsugar_engine::karaoke::voice::microphones();
@@ -246,8 +246,22 @@ impl Recorder {
 
     /// Milliseconds this input was measured to come late.
     fn measured(&self) -> Option<f64> {
-        let name = self.inputs.get(self.input)?;
-        self.late.iter().find(|l| l.0 == *name).map(|l| l.1)
+        self.late_of(self.inputs.get(self.input)?)
+    }
+
+    /// The inputs offered and the one picked.
+    pub fn inputs(&self) -> (Vec<String>, usize) {
+        (self.inputs.clone(), self.input)
+    }
+
+    /// Milliseconds the input called `name` was measured to come late.
+    pub fn late_of(&self, name: &str) -> Option<f64> {
+        self.late.iter().find(|l| l.0 == name).map(|l| l.1)
+    }
+
+    #[cfg(test)]
+    pub fn offer(&mut self, names: &[&str]) {
+        self.inputs = names.iter().copied().chain([ALL_THAT_PLAYS]).map(str::to_owned).collect();
     }
 
     fn all_that_plays(&self) -> bool {

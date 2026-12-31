@@ -327,7 +327,9 @@ impl Create {
 
     /// While learning, a touch on `t` waits for a control to tie it to; whether it was one that can be.
     pub(super) fn learn_touch(&mut self, t: Cr) -> bool {
-        if !self.learning || matches!(t, Cr::Learn | Cr::Files | Cr::More | Cr::Shield | Cr::Midi(_) | Cr::Sheet(_)) {
+        if !self.learning
+            || matches!(t, Cr::Learn | Cr::Files | Cr::More | Cr::Shield | Cr::Midi(_) | Cr::Audio(_) | Cr::Sheet(_))
+        {
             return false;
         }
         let Some(tie) = self.tie_of(t) else { return false };

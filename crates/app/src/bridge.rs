@@ -420,6 +420,16 @@ impl Bridge {
         self.engine.set_outputs(&setup);
     }
 
+    /// Opens the outputs anew through the driver and buffer the settings `s` say now.
+    pub fn reopen(&self, s: &crate::settings::Settings, outs: &[crate::settings::Out]) {
+        use crate::settings::{BUFFERS, Opt};
+        djsugar_engine::set_phone_effects(!s.on(Opt::LowLatency));
+        djsugar_engine::set_driver(usize::from(s.get(Opt::Driver)));
+        let frames = BUFFERS.get(usize::from(s.get(Opt::Buffer))).copied().flatten();
+        self.audio.borrow_mut().base.buffer_frames = frames;
+        self.set_outputs(outs);
+    }
+
     /// Listens to the microphone on device `mic` (empty the system's), or not at all.
     pub fn set_mic(&self, mic: Option<String>) {
         let mut a = self.audio.borrow_mut();

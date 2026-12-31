@@ -14,6 +14,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod audio_panel;
 mod browser;
 mod browser_beat;
 mod browser_files;
@@ -196,6 +197,7 @@ pub enum Cr {
     Sheet(browser_files::Sh),
     Out(export::Ex),
     Midi(midi_panel::Md),
+    Audio(audio_panel::Au),
     /// The rest of the SONG section: its lists, tools, tracks and knobs.
     Song(playlist::Sg),
     /// A name touched, to type a new one over it.
@@ -301,6 +303,7 @@ pub struct Create {
     midi: Box<midi::Desk>,
     browser: Box<browser::Browser>,
     sheet: browser_files::Sheet,
+    cards: audio_panel::Panel,
     out: export::Sheet,
     tap: (f32, f32),
     grab: Option<Grab>,
@@ -405,6 +408,7 @@ impl Default for Create {
             midi: Box::new(midi::Desk::kept()),
             browser: Box::default(),
             sheet: Default::default(),
+            cards: Default::default(),
             out: Default::default(),
             tap: (0.0, 0.0),
             grab: None,
@@ -499,6 +503,7 @@ impl Create {
     pub fn moving(&self) -> bool {
         self.out.busy()
             || self.sheet.busy()
+            || self.cards.busy()
             || self.browser.busy()
             || self.midi_waiting()
             || self.midi.panel.busy()
@@ -872,7 +877,7 @@ impl Create {
             }
             Cr::Export => self.open_sheet(Some(browser_files::EXPORT)),
             // Pressed when the finger lifts, so the page can be dragged along by them.
-            Cr::Out(_) | Cr::Midi(_) => self.grab = Some(Grab::Level(self.sheet.scroll)),
+            Cr::Out(_) | Cr::Midi(_) | Cr::Audio(_) => self.grab = Some(Grab::Level(self.sheet.scroll)),
             Cr::Sheet(t) => self.sheet_press(s, t),
             Cr::Browse(t) => self.browser_press(s, t),
             Cr::Metre => {
@@ -1000,7 +1005,7 @@ impl Create {
             (Cr::Fx(t), _) => self.fx_drag(t, x, y),
             (Cr::Item(_), Some(Grab::Level(from))) => self.scroll[3] = (from - dy).max(0.0),
             (Cr::File(f), Some(Grab::Level(from))) => self.file_drag(f, from, dy),
-            (Cr::Sheet(browser_files::Sh::Body) | Cr::Out(_) | Cr::Midi(_), Some(Grab::Level(from))) => {
+            (Cr::Sheet(browser_files::Sh::Body) | Cr::Out(_) | Cr::Midi(_) | Cr::Audio(_), Some(Grab::Level(from))) => {
                 self.sheet.scroll = (from - dy).max(0.0);
             }
             (Cr::Rack(_) | Cr::Channel(_) | Cr::Mute(_), Some(Grab::Level(from))) => {
@@ -1055,6 +1060,7 @@ impl Create {
             (Cr::Item(i), Some(_)) => self.browse_tap(s, i),
             (Cr::Out(t), _) => self.export_press(s, t),
             (Cr::Midi(t), _) => self.midi_press(s, t),
+            (Cr::Audio(t), _) => self.audio_press(s, t),
             (Cr::File(f), _) => self.file_tap(s, f),
             _ => {}
         }
