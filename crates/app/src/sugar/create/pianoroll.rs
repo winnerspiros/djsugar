@@ -17,7 +17,9 @@ use crate::create::render::What;
 use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
 use crate::state::{Key, Mods, State, Target};
 
+mod key;
 mod record;
+mod send;
 
 /// What a touch on the notes does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +138,8 @@ pub enum Pr {
     Done(bool),
     Fold(u8),
     Ghosts,
+    /// The pattern's chords written along the ruler.
+    Names,
     Follow,
     Aloud,
     Typing,
@@ -156,6 +160,11 @@ pub enum Pr {
     Invert,
     /// Time put in, or taken out, where the chosen notes are, or a bar of it at the marker.
     Space(bool),
+    /// The chosen notes sent to another channel, and whether a copy of them stays.
+    SendTo(usize),
+    Copying,
+    /// The song's key told from its notes.
+    FindKey,
 }
 
 /// The part of a note touched.
@@ -345,6 +354,10 @@ pub struct Roll {
     pub lock: bool,
     pub fold: usize,
     pub ghosts: bool,
+    /// The chords of the pattern are named along the ruler; and the keys sounding in each beat, kept between
+    /// frames.
+    pub names: bool,
+    pub chord_keys: Vec<u128>,
     pub follow: bool,
     /// Notes are heard as they are put down and moved.
     pub aloud: bool,
@@ -379,6 +392,8 @@ pub struct Roll {
     pub phrases: Vec<(String, PathBuf)>,
     pub forget: bool,
     told: Option<String>,
+    /// Notes sent to another channel leave a copy here.
+    pub copying: bool,
     /// Asked to write a sound down, and the writing under way.
     asked: bool,
     listening: Option<Writing>,
@@ -430,6 +445,8 @@ impl Default for Roll {
             lock: false,
             fold: 0,
             ghosts: true,
+            names: true,
+            chord_keys: Vec::new(),
             follow: true,
             aloud: true,
             typing: false,
@@ -455,6 +472,7 @@ impl Default for Roll {
             phrases: Vec::new(),
             forget: false,
             told: None,
+            copying: false,
             asked: false,
             listening: None,
             deaf: false,
@@ -543,7 +561,7 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 44] = [
+const TYPED: [(With, char, Pr); 45] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
     (With::None, 'd', Pr::Mode(Mode::Erase)),
@@ -587,6 +605,7 @@ const TYPED: [(With, char, Pr); 44] = [
     (With::Alt, 'd', Pr::Tool(Tool::Echo)),
     (With::Alt, 'h', Pr::Tool(Tool::Euclid)),
     (With::Alt, 't', Pr::Tool(Tool::Stretch)),
+    (With::Alt, 'n', Pr::Tool(Tool::Harmony)),
     (With::Alt, 'm', Pr::Quick(Quick::Mute)),
 ];
 
@@ -1162,7 +1181,15 @@ impl Create {
         self.roll.kept = false;
         let shuts = matches!(
             t,
-            Pr::Mode(_) | Pr::Channel(_) | Pr::Snap(_) | Pr::Tool(_) | Pr::LaneKind(_) | Pr::Fit | Pr::Listen
+            Pr::Mode(_)
+                | Pr::Channel(_)
+                | Pr::Snap(_)
+                | Pr::Tool(_)
+                | Pr::LaneKind(_)
+                | Pr::Fit
+                | Pr::Listen
+                | Pr::SendTo(_)
+                | Pr::FindKey
         );
         if shuts {
             self.roll.menu = None;
@@ -1179,8 +1206,10 @@ impl Create {
                 | Pr::Voicing(_)
                 | Pr::Fold(_)
                 | Pr::Ghosts
+                | Pr::Names
                 | Pr::Follow
                 | Pr::Replace
+                | Pr::Copying
                 | Pr::Aloud
                 | Pr::Typing
                 | Pr::Fit
@@ -1341,6 +1370,7 @@ impl Create {
             Pr::Done(keep) => self.shut_tool(keep),
             Pr::Fold(n) => (self.roll.fold, self.roll.centre) = (n.into(), true),
             Pr::Ghosts => self.roll.ghosts ^= true,
+            Pr::Names => self.roll.names ^= true,
             Pr::Follow => self.roll.follow ^= true,
             Pr::Aloud => {
                 self.roll.aloud ^= true;
@@ -1372,6 +1402,9 @@ impl Create {
                 let sel = std::mem::take(&mut self.roll.sel);
                 self.roll.sel = (0..self.roll_notes().len()).filter(|i| sel.binary_search(i).is_err()).collect();
             }
+            Pr::SendTo(to) => self.roll_send(to),
+            Pr::Copying => self.roll.copying ^= true,
+            Pr::FindKey => self.roll_find_key(),
             Pr::Space(insert) => {
                 let (snap, notes) = (ctx.snap.max(1), self.roll_notes());
                 let sel = || self.roll.sel.iter().filter_map(|&i| notes.get(i));
@@ -2595,6 +2628,64 @@ mod tests {
         assert_eq!(s.create.project.channels[ch + 1].name, "Bass stem notes");
         undo(&mut s);
         assert_eq!(s.create.project.channels.len(), ch + 1, "one step of undo");
+    }
+
+    #[test]
+    fn chosen_notes_are_sent_to_another_channel_moved_or_copied() {
+        let mut s = open(DESK, &[(0, 4, 60), (0, 4, 64), (0, 4, 67), (4, 4, 72)]);
+        s.create.project.patterns[0].notes[3].clear();
+        let there = |s: &State| -> Vec<(u32, u8)> {
+            s.create.project.patterns[0].notes[3].iter().map(|n| (n.at / STEP, n.pitch)).collect()
+        };
+        s.create.roll.sel = vec![2, 3];
+        swipe(&mut s, Pr::Menu(Menu::Notes), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        let listed = |s: &State, c: usize| s.rect_of(Target::Create(Cr::Roll(Pr::SendTo(c)))).is_some();
+        assert!(listed(&s, 3) && listed(&s, 0) && !listed(&s, 4), "every channel but the open one");
+        swipe(&mut s, Pr::SendTo(3), &[(300.0, 300.0)]);
+        assert_eq!((notes(&s), there(&s)), (vec![(0, 4, 60), (0, 4, 64)], vec![(0, 67), (4, 72)]));
+        assert!(s.create.roll.menu.is_none() && s.create.roll.sel.is_empty());
+        paint_at(&mut s, DESK.0, DESK.1);
+        let name = s.create.project.channels[3].name.clone();
+        assert_eq!(s.toast.as_ref().map(|t| t.0.clone()), Some(format!("2 notes moved to {name}")));
+        undo(&mut s);
+        assert!(notes(&s).len() == 4 && there(&s).is_empty(), "one step of undo");
+        s.create.roll_do(Pr::Copying);
+        s.create.roll.sel = vec![0];
+        s.create.roll_do(Pr::SendTo(3));
+        assert_eq!((notes(&s).len(), there(&s), s.create.roll.sel.clone()), (4, vec![(0, 60)], vec![0]), "a copy");
+        s.create.roll.sel.clear();
+        s.create.roll_do(Pr::Copying);
+        s.create.roll_do(Pr::SendTo(3));
+        assert!(notes(&s).is_empty() && there(&s).len() == 5, "none chosen: all of them");
+        s.create.roll_do(Pr::SendTo(4));
+        s.create.roll_do(Pr::SendTo(99));
+        assert_eq!(there(&s).len(), 5, "to itself or to no channel nothing goes");
+    }
+
+    #[test]
+    fn the_key_is_found_from_the_notes_and_set() {
+        let mut s = open(DESK, &[]);
+        let was = (s.create.project.root, s.create.project.scale);
+        s.create.project.patterns.iter_mut().flat_map(|p| &mut p.notes).for_each(Vec::clear);
+        swipe(&mut s, Pr::Menu(Menu::Key), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.rect_of(Target::Create(Cr::Roll(Pr::FindKey))).is_some(), "the list has it");
+        swipe(&mut s, Pr::FindKey, &[(300.0, 300.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(s.toast.as_ref().map(|t| t.0.as_str()), Some("There are too few notes to tell the key"));
+        assert_eq!((s.create.project.root, s.create.project.scale), was);
+        let tune = [(0, 62), (4, 66), (8, 69), (12, 62)].map(|(at, key)| Note::new(at * STEP, 4 * STEP, key, 100));
+        s.create.project.patterns[0].notes[4] = tune.to_vec();
+        // A kit's notes are drums, not notes of the key.
+        let kit = s.create.project.channels.iter().position(|c| matches!(c.sound, Sound::Drum(_))).expect("a drum");
+        s.create.project.patterns[0].notes[kit] = [61, 63, 68].map(|k| Note::new(0, 96 * STEP, k, 127)).to_vec();
+        s.create.roll_do(Pr::FindKey);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!((s.create.project.root, s.create.project.scale), (2, 1));
+        assert_eq!(s.toast.as_ref().map(|t| t.0.as_str()), Some("The key is D Major"));
+        undo(&mut s);
+        assert_eq!((s.create.project.root, s.create.project.scale), was, "undo puts the key back");
     }
 
     #[test]
