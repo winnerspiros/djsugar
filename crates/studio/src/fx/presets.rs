@@ -71,6 +71,11 @@ impl EffectKind {
             EffectKind::Strip => super::strip::STRIP_PRESETS,
             EffectKind::Vinyl => super::vinyl::VINYL_PRESETS,
             EffectKind::Blur => super::blur::BLUR_PRESETS,
+            EffectKind::Rig => super::rig::RIG_PRESETS,
+            EffectKind::Pump => super::pump::PUMP_PRESETS,
+            EffectKind::Rider => super::rider::RIDER_PRESETS,
+            EffectKind::Tilt => super::tilt::TILT_PRESETS,
+            EffectKind::Formant => super::formant::FORMANT_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }

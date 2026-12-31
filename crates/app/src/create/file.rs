@@ -154,12 +154,14 @@ impl Play {
         json!({
             "arp": self.arp.name(), "arp_step": self.arp_step, "octaves": self.octaves, "echoes": self.echoes,
             "echo_step": self.echo_step, "echo_fall": self.echo_fall, "echo_pitch": self.echo_pitch, "gate": self.gate,
-            "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift,
+            "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift, "chord": self.chord_name(),
+            "voices": self.voices,
+            "glide": self.glide, "root": self.root, "track": self.track, "track_mid": self.track_mid,
         })
     }
 
     fn from_json(v: &Value) -> Self {
-        let (d, arp) = (Play::default(), v.text("arp"));
+        let (d, arp, chord) = (Play::default(), v.text("arp"), v.text("chord"));
         let int = |k: &str, or: i64, a: i64, b: i64| v.get(k).and_then(Value::as_i64).unwrap_or(or).clamp(a, b);
         Play {
             arp: Arp::ALL.into_iter().find(|a| a.name() == arp).unwrap_or_default(),
@@ -169,11 +171,20 @@ impl Play {
             echo_step: int("echo_step", d.echo_step.into(), 1, i64::from(PPQ) * 4) as u32,
             echo_fall: v.num("echo_fall", d.echo_fall).clamp(0.0, 1.0),
             echo_pitch: int("echo_pitch", 0, -24, 24) as i8,
-            gate: int("gate", 0, 0, 100) as u8,
+            gate: int("gate", 0, 0, 200) as u8,
             cut: int("cut", 0, 0, 99) as u8,
             mono: v.on("mono"),
             swing: v.num("swing", 1.0).clamp(0.0, 1.0),
             shift: int("shift", 0, -i64::from(STEP), i64::from(STEP)) as i32,
+            chord: Play::CHORDS.iter().position(|c| c.0 == chord).unwrap_or(0) as u8,
+            voices: int("voices", 0, 0, 64) as u8,
+            glide: v.on("glide"),
+            root: int("root", 60, 0, 127) as u8,
+            track: std::array::from_fn(|i| {
+                let by = v.get("track").and_then(|t| t.get(i)).and_then(Value::as_f64).unwrap_or(0.0);
+                (by as f32).clamp(-1.0, 1.0)
+            }),
+            track_mid: int("track_mid", 60, 0, 127) as u8,
         }
     }
 }
@@ -255,11 +266,12 @@ impl Note {
 
 impl Pattern {
     fn to_json(&self) -> Value {
-        // Only the steps that have something besides velocity: [step, pan, fine, pitch, shift, modulation, chance].
+        // Only the steps that have something besides velocity: [step, pan, fine, pitch, shift, modulation, chance, release].
         let hits = |row: &Vec<Hit>| {
             let odd = row.iter().enumerate().filter(|(_, h)| **h != Hit::default());
             Value::Array(
-                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance])).collect(),
+                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.release]))
+                    .collect(),
             )
         };
         json!({
@@ -293,6 +305,7 @@ impl Pattern {
                     shift: item(h, 4, 0, (-i64::from(STEP), i64::from(STEP))) as i8,
                     modulation: item(h, 5, 0, (0, 127)) as u8,
                     chance: item(h, 6, 100, (1, 100)) as u8,
+                    release: item(h, 7, 64, (0, 127)) as u8,
                 };
             }
         }
@@ -676,6 +689,12 @@ mod tests {
             mono: true,
             swing: 0.25,
             shift: -5,
+            chord: 11,
+            voices: 3,
+            glide: true,
+            root: 48,
+            track: [0.5, -1.0, 0.25],
+            track_mid: 64,
         };
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {
@@ -689,7 +708,7 @@ mod tests {
             colour: 4,
             ..pat.notes[4][0]
         };
-        *pat.hit_mut(1, 4) = Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, chance: 44 };
+        *pat.hit_mut(1, 4) = Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, chance: 44, release: 100 };
         (pat.loops[2], pat.colour) = (12, 5);
         p.clips.push(Clip { offset: 3, colour: 2, ..Clip::new(1, 16, 16, Kind::Audio("/music/b.flac".into())) });
         let points = vec![Point { ease: Ease::Steps(3), ..Point::new(0.0, 0.2) }, Point::new(1.0, 0.9)];
@@ -735,7 +754,16 @@ mod tests {
         p.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: true }];
         (p.strips[1].output, p.strips[3].output) = (2, NOWHERE);
         let follow = Follow::new(Ear::Channel(0), Slot::Insert(0), 1, 0.9, 0.1);
-        let back = Follow { quiet: -30.0, loud: -3.0, attack: 5.0, release: 90.0, from: Ear::Strip(3), ..follow };
+        let back = Follow {
+            quiet: -30.0,
+            loud: -3.0,
+            attack: 5.0,
+            release: 90.0,
+            from: Ear::Strip(3),
+            formula: "level * a".into(),
+            abc: [0.1, 0.2, 0.3],
+            ..follow.clone()
+        };
         (p.strips[2].followers, p.strips[2].delay, p.compensate) = (vec![follow, back], -12.5, false);
         (p.strips[2].solo, p.strips[2].width, p.strips[2].trim) = (true, 1.5, -3.0);
         (p.sig, p.swing, p.about) = ((3, 4), 0.3, "For Ana".into());

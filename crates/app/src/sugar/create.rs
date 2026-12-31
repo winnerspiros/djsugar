@@ -465,6 +465,7 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
             ("Organ", Inst::Organ),
+            ("Piano", Inst::Piano),
             ("Electric piano", Inst::Epiano),
             ("Drum designer", Inst::Drum),
         ] {
@@ -850,9 +851,12 @@ impl Create {
             }
             Cr::Loop => {
                 self.edit();
-                let clip = self.clip.and_then(|i| self.project.clips.get(i));
-                self.project.looped = match (self.project.looped, clip) {
-                    (None, Some(c)) => Some((c.at, c.at + c.len)),
+                // Round all the chosen clips.
+                let v = self.chosen_clips();
+                let clips = v.iter().filter_map(|&i| self.project.clips.get(i));
+                let ends = clips.clone().map(|c| c.at).min().zip(clips.map(|c| c.end_ticks().div_ceil(STEP)).max());
+                self.project.looped = match (self.project.looped, ends) {
+                    (None, Some(ends)) => Some(ends),
                     _ => None,
                 };
             }
