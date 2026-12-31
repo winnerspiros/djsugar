@@ -6,6 +6,7 @@ use super::playlist::{Ar, Ct, Hold, Kn, List, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, T
 use super::playlist_auto::{Au, EASES, RATES, SHAPES};
 use super::playlist_perf::{MOTIONS, SYNC};
 use super::*;
+use crate::create::look;
 
 /// The lists that open over the song.
 #[derive(Clone, Copy, Debug, PartialEq)]

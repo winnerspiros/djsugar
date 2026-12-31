@@ -1009,7 +1009,7 @@ impl Create {
     }
 
     /// Rows with an optional way to forget each, scrolled together.
-    fn rows(&mut self, p: &mut Painter, s: &mut State, r: Rect, rows: &[(String, bool, Fx, Option<Fx>)]) {
+    fn list_rows(&mut self, p: &mut Painter, s: &mut State, r: Rect, rows: &[(String, bool, Fx, Option<Fx>)]) {
         // Short names stand closer.
         let longest = rows.iter().map(|x| p.text_width(kit::LABEL, &x.0)).fold(0.0, f32::max);
         let cols = ((r.w / (longest + 40.0).clamp(120.0, 280.0)).floor() as usize).max(1);
@@ -1042,7 +1042,7 @@ impl Create {
         if rows.is_empty() {
             return kit::centred(p, r, SMALL, "No presets yet: turn the knobs, then KEEP");
         }
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 
     /// The places of stepped knob `id` to pick from.
@@ -1054,14 +1054,14 @@ impl Create {
         let on = (knob.value(at) - knob.desc.min).round() as usize;
         let row = |(k, x): (usize, &&str)| ((*x).to_owned(), k == on, Fx::Choose(id, k as u8), None);
         let rows: Vec<_> = names.iter().enumerate().map(row).collect();
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 
     fn key_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, now: Option<usize>) {
         let mut rows = vec![("Its own sound".to_owned(), now.is_none(), Fx::Key(None), None)];
         let all = self.project.channels.iter().enumerate();
         rows.extend(all.map(|(n, c)| (c.name.clone(), now == Some(n), Fx::Key(Some(n)), None)));
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 
     fn chain_list(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
@@ -1078,7 +1078,7 @@ impl Create {
         if rows.is_empty() {
             return kit::centred(p, r, SMALL, "No chains kept yet: KEEP CHAIN on a strip keeps its effects");
         }
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 }
 

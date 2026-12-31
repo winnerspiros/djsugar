@@ -4,6 +4,7 @@
 use super::playlist::{CLIP_TITLE, Hold, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG};
 use super::playlist_menu::{Menu, roomy, tint};
 use super::*;
+use crate::create::look;
 use crate::create::{Pattern, Point};
 use djsugar_studio::automation::Ease;
 

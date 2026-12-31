@@ -22,7 +22,6 @@ impl Create {
             Sg::Look(l) => self.look_do(l),
             Sg::Pattern(n) => {
                 (self.place, self.pattern) = (0, usize::from(n).min(self.project.patterns.len() - 1));
-                self.note = None;
             }
             Sg::Audio => {
                 self.place = 1;

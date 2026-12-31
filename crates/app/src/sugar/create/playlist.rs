@@ -543,27 +543,27 @@ impl Create {
         match self.list.tool {
             Tool::Erase => {
                 self.list.hold = Some(Hold::Erase);
-                self.sweep(at);
+                self.tool_over(at);
             }
             Tool::Mute => {
                 let on = found.is_some_and(|i| !self.project.clips[i].mute);
                 self.list.hold = Some(Hold::Mute(on));
-                self.sweep(at);
+                self.tool_over(at);
             }
             Tool::Slice => {
                 let tick = nearest(tick, self.move_snap()).max(0) as u32;
                 self.list.hold = Some(Hold::Slice { tick, from: track, to: track });
             }
-            Tool::Select if found.is_none() => self.lasso(at, mods.shift || mods.ctrl),
+            Tool::Select if found.is_none() => self.box_clips(at, mods.shift || mods.ctrl),
             _ => match found {
                 Some(i) => self.take_clip(i, at, mods),
-                None if mods.ctrl => self.lasso(at, mods.shift),
+                None if mods.ctrl => self.box_clips(at, mods.shift),
                 None => self.put_clip(at),
             },
         }
     }
 
-    fn lasso(&mut self, at: (f32, f32), add: bool) {
+    fn box_clips(&mut self, at: (f32, f32), add: bool) {
         let g = self.lanes;
         let from = (g.step_at(at.0) * STEP as f32, g.row_at(at.1));
         if !add {
@@ -655,7 +655,7 @@ impl Create {
     }
 
     /// The MUTE and ERASE tools over the clip under the finger.
-    fn sweep(&mut self, at: (f32, f32)) {
+    fn tool_over(&mut self, at: (f32, f32)) {
         let Some(i) = self.clip_at(at) else { return };
         match self.list.hold {
             Some(Hold::Erase) => {
@@ -793,7 +793,7 @@ impl Create {
                     }
                 }
             }
-            Hold::Mute(_) | Hold::Erase => self.sweep((x, y)),
+            Hold::Mute(_) | Hold::Erase => self.tool_over((x, y)),
             Hold::Ruler { from, moved } if moved || dx.abs() >= 6.0 => {
                 self.begin();
                 self.list.hold = Some(Hold::Ruler { from, moved: true });
@@ -997,10 +997,10 @@ impl Create {
                 {
                     // The tool goes on with what it is doing.
                 } else if placed {
-                    self.take_back();
-                    self.lasso(at, false);
+                    self.undo_touch();
+                    self.box_clips(at, false);
                 } else if let Some(i) = self.clip_at(at) {
-                    self.take_back();
+                    self.undo_touch();
                     if !self.is_chosen(i) {
                         self.choose(vec![i], Some(i));
                     }
@@ -1011,7 +1011,7 @@ impl Create {
                 }
             }
             Cr::Ruler => {
-                self.take_back();
+                self.undo_touch();
                 let g = self.lanes;
                 let on =
                     |m: &crate::create::Marker| (0.0..60.0).contains(&(at.0 - g.r.x - (m.at as f32 - g.x0) * g.px));
@@ -1019,7 +1019,7 @@ impl Create {
                 self.open_menu(found.map_or(Menu::Time, |i| Menu::Marker(i as u16)), at);
             }
             Cr::Song(Sg::Header(n) | Sg::Light(n)) => {
-                self.take_back();
+                self.undo_touch();
                 self.open_menu(Menu::Track(n), at);
             }
             _ => {}
@@ -1027,7 +1027,7 @@ impl Create {
     }
 
     /// Lets go of what is held and undoes what the touch did so far.
-    fn take_back(&mut self) {
+    fn undo_touch(&mut self) {
         if self.touch.lane_edit {
             self.history.undo(&mut self.project);
             (self.clip, self.list.sel) = (None, Vec::new());
@@ -1109,15 +1109,22 @@ impl Create {
 
     /// A second finger on the song starts a pinch: what the first one began is taken back.
     pub(super) fn pinch_starts(&mut self) {
-        self.take_back();
+        if self.section == PIANO {
+            self.touch.pinch = None;
+            return self.roll_pinch_starts();
+        }
+        self.undo_touch();
         (self.grab, self.touch.pinch) = (None, None);
     }
 
     /// Two fingers on the song zoom it by the gap between them, across or, held one over the other, down the
-    /// tracks, and move it with their middle; false elsewhere.
+    /// tracks, and move it with their middle; the piano roll takes its own, any other section none.
     pub(crate) fn pinch(&mut self, a: (f32, f32), b: (f32, f32)) -> bool {
+        if self.section == PIANO {
+            self.roll_pinch(a, b);
+        }
         if self.section != SONG {
-            return false;
+            return self.section == PIANO;
         }
         let gap = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
         let mid = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
