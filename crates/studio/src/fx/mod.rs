@@ -29,6 +29,7 @@ mod stereo;
 mod strip;
 #[cfg(test)]
 mod testkit;
+mod tilt;
 mod vinyl;
 mod vocoder;
 
@@ -60,6 +61,7 @@ pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use strip::*;
+pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
 
@@ -266,6 +268,7 @@ effects! {
     Rig "Rig" Drive RIG_PARAMS Rig;
     Pump "Pump" Dynamics PUMP_PARAMS Pump;
     Rider "Rider" Dynamics RIDER_PARAMS Rider;
+    Tilt "Tilt" Eq TILT_PARAMS Tilt;
 }
 
 impl EffectKind {
