@@ -559,6 +559,40 @@ impl Project {
         used.len()
     }
 
+    /// Writes out in pattern `i` what channels on a shorter loop repeat, so each repeat can be changed; how many had one.
+    pub fn write_loops(&mut self, i: usize) -> usize {
+        let Some(p) = self.patterns.get_mut(i) else { return 0 };
+        let whole = p.ticks() / STEP;
+        let mut done = 0;
+        for c in 0..p.steps.len() {
+            let round = p.loop_of(c);
+            p.loops[c] = 0;
+            if round >= whole {
+                continue;
+            }
+            done += 1;
+            for k in round as usize..p.steps[c].len() {
+                let from = k % round as usize;
+                p.steps[c][k] = p.steps[c][from];
+                let h = p.hit(c, from);
+                if h != p.hit(c, k) {
+                    *p.hit_mut(c, k) = h;
+                }
+            }
+            let (row, round) = (&mut p.notes[c], round * STEP);
+            row.retain(|n| n.at < round);
+            let one = row.clone();
+            for rep in 1..(whole * STEP).div_ceil(round) {
+                let again = one.iter().map(|n| Note { at: n.at + rep * round, ..*n });
+                // A note is cut at the end, or the pattern would grow.
+                let cut =
+                    again.filter(|n| n.at < whole * STEP).map(|n| Note { len: n.len.min(whole * STEP - n.at), ..n });
+                row.extend(cut);
+            }
+        }
+        done
+    }
+
     /// Channel `c`'s steps in pattern `i` turned into notes that play the same; how many.
     pub fn steps_to_notes(&mut self, i: usize, c: usize) -> usize {
         let Some(key) = self.channels.get(c).map(Channel::step_key) else { return 0 };
@@ -665,6 +699,26 @@ mod tests {
         let n = p.patterns[0].notes[0][1];
         assert_eq!((n.at, n.pitch, n.vel, n.chance), (4 * STEP + 3, DRUM_KEYS[0] + 2, 100, 50));
         assert!(p.patterns[0].steps[0].iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn written_out_loops_play_what_they_did() {
+        let mut p = Project::default();
+        p.patterns[0].loops[0] = 6;
+        p.patterns[0].hit_mut(0, 4).pan = 20;
+        p.patterns[0].loops[4] = 5;
+        p.patterns[0].notes[4] = vec![Note::new(0, 48, 40, 90), Note::new(200, 24, 45, 90)];
+        assert_eq!(p.write_loops(0), 2);
+        let q = &p.patterns[0];
+        let kicks: Vec<usize> = (0..16).filter(|&k| q.steps[0][k] > 0).collect();
+        assert_eq!((kicks, q.hit(0, 10).pan, q.loops[0]), (vec![0, 4, 6, 10, 12], 20, 0));
+        let at: Vec<(u32, u32)> = q.notes[4].iter().map(|n| (n.at, n.len)).collect();
+        assert_eq!(
+            at,
+            [(0, 48), (120, 48), (240, 48), (360, 24)],
+            "cut at the end, and what lay past the loop is gone"
+        );
+        assert_eq!(q.ticks(), 16 * STEP);
     }
 
     #[test]

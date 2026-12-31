@@ -554,51 +554,33 @@ impl Project {
             c.takes.iter_mut().for_each(&mut *f);
         }
     }
-
-    /// Copies the project and every file it plays into folder `dir`, the copy naming its own: a song to move or keep.
-    /// Gives its file, and the files that were not found.
-    pub fn collect(&self, dir: &Path) -> std::io::Result<(PathBuf, Vec<PathBuf>)> {
-        let sounds = dir.join("Sounds");
-        std::fs::create_dir_all(&sounds)?;
-        let (mut moved, mut lost) = (std::collections::HashMap::new(), Vec::new());
-        for from in self.files() {
-            // A folder of samples, or a text naming others, goes with them all.
-            if pads::has_parts(&from) {
-                match pads::copy(&from, &sounds)? {
-                    Some(to) => drop(moved.insert(from, to)),
-                    None => lost.push(from),
-                }
-                continue;
-            }
-            if !from.is_file() {
-                lost.push(from);
-                continue;
-            }
-            let stem = from.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let ext = from.extension().unwrap_or_default().to_string_lossy().into_owned();
-            // Two files of one name get their own.
-            let names = (1..).map(|n| if n == 1 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") });
-            let taken = |p: &PathBuf| moved.values().any(|m: &PathBuf| m == p);
-            let Some(to) = names.map(|n| sounds.join(n)).find(|p| !taken(p)) else { continue };
-            std::fs::copy(&from, &to)?;
-            moved.insert(from, to);
-        }
-        let mut copy = self.clone();
-        copy.each_file(&mut |p| {
-            if let Some(to) = moved.get(p) {
-                p.clone_from(to);
-            }
-        });
-        let file = dir.join(format!("{}.json", file_name(&self.name)));
-        copy.save(&file)?;
-        Ok((file, lost))
-    }
 }
 
 /// `name` as a file can be called.
 pub fn file_name(name: &str) -> String {
     let safe: String = name.chars().map(|c| if c.is_alphanumeric() || " -()".contains(c) { c } else { '_' }).collect();
     if safe.trim().is_empty() { "Untitled".into() } else { safe.trim().to_owned() }
+}
+
+/// The versions of one project kept as they were saved over.
+const BACKUPS: usize = 10;
+
+/// Keeps the file at `path` in a Backups folder beside it before it is written over or taken away, `now` in seconds;
+/// the oldest of its backups past [`BACKUPS`] go.
+pub fn back_up(path: &Path, now: u64) -> std::io::Result<PathBuf> {
+    let dir = path.with_file_name("Backups");
+    std::fs::create_dir_all(&dir)?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let to = dir.join(format!("{stem}~{now}.json"));
+    std::fs::copy(path, &to)?;
+    let ours = |p: &PathBuf| p.file_stem().and_then(|s| s.to_str()?.rsplit_once('~')).is_some_and(|s| s.0 == stem);
+    let mut kept: Vec<PathBuf> = std::fs::read_dir(&dir)?.flatten().map(|e| e.path()).filter(ours).collect();
+    // The times are of one length, so by name is by age.
+    kept.sort();
+    for old in kept.iter().rev().skip(BACKUPS) {
+        std::fs::remove_file(old)?;
+    }
+    Ok(to)
 }
 
 /// The next free version of `path` beside it: "Song.json" to "Song v2.json", "Song v2.json" to "Song v3.json".
@@ -754,27 +736,33 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_song_collects_versions_and_refuses_newer_files() {
+    fn a_saved_song_keeps_versions_and_backups_and_refuses_newer_files() {
         let dir = std::env::temp_dir().join(format!("create-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for d in ["a", "b"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
             std::fs::write(dir.join(d).join("kick.wav"), d).unwrap();
         }
-        let mut p = Project { name: "My: song".into(), ..Project::default() };
+        let mut p = Project::default();
         for d in ["a", "b"] {
             p.add_channel(d, Sound::Sample(dir.join(d).join("kick.wav"), sound::Edit::default()));
         }
         p.clips.push(Clip::new(1, 0, 16, Kind::Audio(dir.join("a/kick.wav"))));
         p.clips.push(Clip::new(1, 16, 16, Kind::Audio(dir.join("gone.wav"))));
-        let (file, lost) = p.collect(&dir.join("out")).unwrap();
-        assert_eq!((file.file_name().unwrap().to_str().unwrap(), lost), ("My_ song.json", vec![dir.join("gone.wav")]));
-        let back = Project::load(&file).unwrap();
-        let names: Vec<String> = back.files().iter().map(|f| std::fs::read_to_string(f).unwrap_or_default()).collect();
-        assert_eq!(names, ["a", "b", ""], "each its own file, the clip sharing the first");
-        assert!(back.files()[0].starts_with(dir.join("out")));
+        let files: Vec<PathBuf> = p.files().iter().map(|f| f.strip_prefix(&dir).unwrap().to_owned()).collect();
+        assert_eq!(files, [PathBuf::from("a/kick.wav"), "b/kick.wav".into(), "gone.wav".into()], "each once");
+        assert_eq!(file_name(" My: song "), "My_ song");
 
         let song = dir.join("Song.json");
+        for n in 0..12 {
+            std::fs::write(&song, n.to_string()).unwrap();
+            back_up(&song, 1_000_000_000 + n).unwrap();
+        }
+        let mut kept: Vec<PathBuf> =
+            std::fs::read_dir(dir.join("Backups")).unwrap().map(|e| e.unwrap().path()).collect();
+        kept.sort();
+        assert_eq!((kept.len(), std::fs::read_to_string(&kept[0]).unwrap()), (BACKUPS, "2".to_owned()), "the last ten");
+        std::fs::remove_file(&song).unwrap();
         assert_eq!(next_version(&song), dir.join("Song v2.json"));
         p.save(&dir.join("Song v3.json")).unwrap();
         assert_eq!(next_version(&dir.join("Song v2.json")), dir.join("Song v4.json"));

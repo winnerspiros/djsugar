@@ -14,11 +14,11 @@ use studio::param::{
     STRIP_TRIM, STRIP_WIDTH, Slot,
 };
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use super::Sound;
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, Decoded, TICK, What};
 use super::{Channel, Project};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use super::Sound;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use studio::fx::PluginRef;
 
@@ -322,6 +322,11 @@ impl Live {
     /// The sounds decoded so far, to add to.
     pub fn decoded(&mut self) -> &mut Decoded {
         &mut self.decoded
+    }
+
+    /// What the studio's engine tells of itself.
+    pub fn telemetry(&self) -> &Arc<studio::Telemetry> {
+        self.studio.telemetry()
     }
 
     /// What MIDI keyboards send, played at once on the aimed track and kept for [`Live::heard`]; an MPE

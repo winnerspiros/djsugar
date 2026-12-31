@@ -228,7 +228,10 @@ impl Decoded {
         } else {
             Heard::default()
         };
-        let (s, slices) = edit.apply(&raw, heard, bpm, root, minor);
+        let (s, mut slices) = edit.apply(&raw, heard, bpm, root, minor);
+        if edit.slicing == Slicing::Marks {
+            slices = edit.marked(&super::cue::read(path), raw.len(), s.len());
+        }
         let done = (Arc::new(s), slices);
         self.edited.insert(key.to_owned(), done.clone());
         Some(done)
@@ -514,17 +517,7 @@ pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
 
-pub use djsugar_engine::audio_out::{AudioFormat as Format, OPUS_RATE};
-
-/// Interleaved stereo `frames` at `rate` written to `path` as Opus at `kbits`.
-pub fn write_opus(path: &Path, rate: u32, kbits: u32, frames: &[f32]) -> Result<(), String> {
-    let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    let file = std::io::BufWriter::new(std::fs::File::create(path).map_err(err)?);
-    let mut w = sugar_opus::OggOpusWriter::new(file, rate, kbits * 1000).map_err(err)?;
-    let (left, right): (Vec<f32>, Vec<f32>) = frames.as_chunks::<2>().0.iter().map(|f| (f[0], f[1])).unzip();
-    w.push(&left, &right).map_err(err)?;
-    std::io::Write::flush(&mut w.finish().map_err(err)?).map_err(err)
-}
+pub use djsugar_engine::audio_out::AudioFormat as Format;
 
 /// A file name in `dir` from `name` that is not taken yet.
 fn free(dir: &Path, name: &str, ext: &str) -> PathBuf {
@@ -541,10 +534,14 @@ fn free(dir: &Path, name: &str, ext: &str) -> PathBuf {
 /// What is played written in `dir` as `format`, named `name`; its file.
 pub fn export(p: &Project, what: What, dir: &Path, name: &str, format: Format) -> Result<PathBuf, String> {
     let rate = format.rate(RATE);
-    let frames = render(p, what, rate);
+    keep(dir, name, format, rate, &render(p, what, rate))
+}
+
+/// Interleaved stereo `frames` at `rate` written in `dir` as `format`, named `name`; its file.
+pub fn keep(dir: &Path, name: &str, format: Format, rate: u32, frames: &[f32]) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = free(dir, name, format.extension());
-    djsugar_engine::audio_out::write_file(&path, format, rate, &frames)
+    djsugar_engine::audio_out::write_file(&path, format, rate, frames)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }
