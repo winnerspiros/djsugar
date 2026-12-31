@@ -22,16 +22,16 @@ use crate::state::{Key, Mods, State, Target};
 
 pub mod doc;
 mod ops;
-mod pins;
 mod repair;
 pub mod row;
 mod spectrum;
 mod view;
+mod whence;
 
 use doc::{Doc, History, Peak, Piece};
 use ops::{Done, Drawn, Op, Voices};
-use pins::Played;
 use view::{EFFECT, KNOB, LEAST, OVER, RULER, TOLD};
+use whence::{Followed, Played};
 
 /// What a press in the editor touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -200,8 +200,8 @@ const TABS: [&str; 7] = ["Edit", "Level", "Time", "Clean", "Effect", "Slice", "K
 #[derive(Clone, Debug, PartialEq)]
 enum Home {
     Channel(PathBuf),
-    /// The pads that played this.
-    Pads(Box<Played>),
+    /// The pads that played this; none known yet while it is being opened.
+    Pads(PathBuf, Option<Box<Played>>),
     /// The arrangement's clip that played this file from this step.
     Clip(PathBuf, u32),
     Nowhere,
@@ -425,10 +425,6 @@ fn write(path: &Path, d: &Doc, r: Range<usize>) -> Result<(), String> {
 
 impl Session {
     fn new(home: Home, name: String, doc: Doc) -> Session {
-        let mut doc = doc;
-        if let Home::Pads(played) = &home {
-            doc.pins = played.pins(doc.len());
-        }
         Session {
             home,
             name,
@@ -844,8 +840,7 @@ impl Create {
             }
             Ed::Pad => {
                 if let Some(path) = self.pad_file() {
-                    let home = Home::Pads(Box::new(Played::new(path.clone(), self.parts_of(&path))));
-                    self.ed_open(home, super::stem(&path), path);
+                    self.ed_open(Home::Pads(path.clone(), None), super::stem(&path), path);
                 }
                 return;
             }
@@ -1182,6 +1177,7 @@ impl Create {
         let Some(e) = self.editor.open.as_deref() else { return };
         let (d, name, home) = (e.doc().clone(), e.name.clone(), e.home.clone());
         let Some(path) = files.first().cloned() else { return };
+        let mut parts = Vec::new();
         if to == Where::File {
             let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             s.scan();
@@ -1191,7 +1187,7 @@ impl Create {
         let per = self.project.seconds_per_step();
         let ticks = |frames: usize| (d.secs(frames) / per * f64::from(STEP)).round() as u32;
         let told = match to {
-            Where::Home => match self.ed_home(&home, &d, &path) {
+            Where::Home => match self.ed_home(&home, &d, &path, &mut parts) {
                 true => format!("{name} is kept"),
                 false => {
                     self.channel = self.project.add_channel(&name, Sound::Sample(path.clone(), Default::default()));
@@ -1246,7 +1242,7 @@ impl Create {
             e.kept = e.hist.id();
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
-                Home::Pads(was) => Home::Pads(Box::new(was.kept(&d, path))),
+                Home::Pads(..) => Home::Pads(path.clone(), Some(Box::new(Played::kept(path, &d, parts)))),
                 _ => Home::Channel(path),
             };
         }
@@ -1255,7 +1251,7 @@ impl Create {
     }
 
     /// The channel or clip that played the file the document was read from plays `path` now; false when it is gone.
-    fn ed_home(&mut self, home: &Home, d: &Doc, path: &Path) -> bool {
+    fn ed_home(&mut self, home: &Home, d: &Doc, path: &Path, parts: &mut Vec<Followed>) -> bool {
         let secs = d.secs(d.len());
         let same = |was: &Path| sugar_decode::seconds(was).is_some_and(|w| (w - secs).abs() < 0.01);
         match home {
@@ -1276,10 +1272,11 @@ impl Create {
                 }
                 found
             }
-            Home::Pads(played) => {
+            Home::Pads(_, None) => false,
+            Home::Pads(_, Some(played)) => {
                 let ids = self.project.engine_ids().0;
                 let all = self.project.channels.iter_mut().zip(ids).filter_map(|(c, id)| match &mut c.sound {
-                    Sound::Kit(k) => played.put(k, id, d, path).then_some(()),
+                    Sound::Kit(k) => played.put(k, id, d, path, parts).then_some(()),
                     _ => None,
                 });
                 all.count() > 0
@@ -1309,7 +1306,16 @@ impl Create {
     pub(super) fn ed_tick(&mut self, s: &mut State) {
         if let Some((home, name, slot)) = self.editor.opening.take() {
             match taken(&slot) {
-                Some(Ok(d)) => self.editor.open = Some(Box::new(Session::new(home, name, d))),
+                Some(Ok(d)) => {
+                    let home = match home {
+                        Home::Pads(path, _) => {
+                            let played = Played::new(path.clone(), self.parts_of(&path), &d);
+                            Home::Pads(path, Some(Box::new(played)))
+                        }
+                        home => home,
+                    };
+                    self.editor.open = Some(Box::new(Session::new(home, name, d)));
+                }
                 Some(Err(e)) => say(s, e),
                 None => self.editor.opening = Some((home, name, slot)),
             }
@@ -1345,10 +1351,7 @@ impl Create {
             (Ok(Got::Work(done)), _) => {
                 let mut d = e.doc().clone();
                 let n = done.sound.len();
-                if done.slower != 1.0 {
-                    d.slowed(&job.span, done.slower);
-                }
-                d.rework(job.span.clone(), doc::whole(done.sound), &done.moved);
+                d.rework(job.span.clone(), doc::whole(done.sound), &done.moved, done.slower);
                 if let Some(t) = &done.tail {
                     d.mix(job.span.start + n, t);
                 }

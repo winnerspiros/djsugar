@@ -1,7 +1,7 @@
 //! What the editor can do to a span of sound: each [`Op`] is plain data, worked off the screen's thread, so it can
 //! be heard first, applied, or done again to another span.
 
-use super::doc::Moved;
+use super::whence::Moved;
 use djsugar_studio::Sample;
 use djsugar_studio::dsp::db_to_gain;
 use djsugar_studio::fx::{Block, EffectSpec, MOST};

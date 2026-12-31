@@ -1,7 +1,7 @@
 //! The audio editor's document: sound held as pieces of shared buffers, so a cut, a paste or an undo moves
 //! pointers and never the sound itself, with markers and a loop that stay on the sound they were put on.
 
-use super::pins::Pin;
+use super::whence::{Moved, Whence};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -68,29 +68,8 @@ pub struct Doc {
     pub marks: Vec<usize>,
     /// The part a sampler goes round while a key is held.
     pub looped: Option<Looped>,
-    /// Parts something else plays, such as a loop's slices: each stays with its sound through every edit, and one
-    /// whose sound is cut out is empty where the cut was.
-    pub pins: Vec<Pin>,
-    /// How many times as long as at first the sound lasts by having been stretched or sped up, not cut.
-    pub slower: f64,
-}
-
-/// Sound inside a span that was reworked: where it was in the span, where it is now, and whether it runs backwards.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Moved {
-    pub was: Range<usize>,
-    pub now: Range<usize>,
-    pub back: bool,
-}
-
-impl Moved {
-    /// Where the place `m` of the old span is now, as near as it can be.
-    fn to(&self, m: usize) -> usize {
-        let m = m.clamp(self.was.start, self.was.end) - self.was.start;
-        let share = m as f64 / self.was.len().max(1) as f64;
-        let at = (if self.back { 1.0 - share } else { share } * self.now.len() as f64).round() as usize;
-        self.now.start + at.min(self.now.len())
-    }
+    /// Where the sound it was opened with is in it.
+    pub whence: Whence,
 }
 
 impl PartialEq for Doc {
@@ -125,7 +104,8 @@ pub fn length(pieces: &[Piece]) -> usize {
 impl Doc {
     pub fn new(s: Sample) -> Doc {
         let rate = s.rate;
-        Doc { rate, pieces: whole(s), marks: Vec::new(), looped: None, pins: Vec::new(), slower: 1.0 }
+        let whence = Whence::new(s.len());
+        Doc { rate, pieces: whole(s), marks: Vec::new(), looped: None, whence }
     }
 
     pub fn len(&self) -> usize {
@@ -159,6 +139,7 @@ impl Doc {
     pub fn replace(&mut self, r: Range<usize>, new: Vec<Piece>) {
         let r = self.clamped(r);
         let (was, now) = (r.len(), length(&new));
+        self.whence.replaced(&r, now, &[], 1.0);
         let mut pieces = cut(&self.pieces, &(0..r.start));
         let tail = cut(&self.pieces, &(r.end..self.len()));
         pieces.extend(new);
@@ -171,12 +152,6 @@ impl Doc {
             m if m > r.start => Some(r.start + ((m - r.start) as f64 * now as f64 / was as f64) as usize),
             m => Some(m),
         };
-        for Pin { at, .. } in &mut self.pins {
-            let start = to(at.start).unwrap_or(r.start);
-            // What is put in where a part ends is not of it.
-            let end = if at.end == r.start { at.end } else { to(at.end).unwrap_or(r.start) };
-            *at = start.min(end)..end;
-        }
         self.marks = self.marks.iter().filter_map(|m| to(*m)).collect();
         self.marks.dedup();
         self.looped = self.looped.take().and_then(|l| {
@@ -185,39 +160,14 @@ impl Doc {
         });
     }
 
-    /// Says that `r` is about to be made to last so many `times` as long by being slower: what is all but wholly in it
-    /// is slower too.
-    pub fn slowed(&mut self, r: &Range<usize>, times: f64) {
-        let in_it = |p: &Range<usize>| {
-            let share = r.end.min(p.end).saturating_sub(r.start.max(p.start));
-            share > 0 && share * 10 >= p.len() * 9
-        };
-        if in_it(&(0..self.len())) {
-            self.slower *= times;
-        }
-        self.pins.iter_mut().filter(|p| in_it(&p.at)).for_each(|p| p.slower *= times);
-    }
-
-    /// `r` replaced with `new`, the same sound reworked, in which what was in each of `moved` is now where that says;
-    /// with none, all of it is in proportion.
-    pub fn rework(&mut self, r: Range<usize>, new: Vec<Piece>, moved: &[Moved]) {
+    /// `r` replaced with `new`, the same sound reworked and so many times `slower`, in which what was in each of
+    /// `moved` is now where that says; with none, all of it is in proportion.
+    pub fn rework(&mut self, r: Range<usize>, new: Vec<Piece>, moved: &[Moved], slower: f64) {
         let r = self.clamped(r);
-        let before = self.pins.clone();
-        self.replace(r.clone(), new);
-        let inside = |p: &Pin| p.at.start >= r.start && p.at.end <= r.end;
-        for (p, was) in self.pins.iter_mut().zip(before).filter(|(_, was)| inside(was)) {
-            let (a, b) = (was.at.start - r.start, was.at.end - r.start);
-            // All the pieces it has a share of, from the first of them now to the last; the nearest when it has none.
-            let over = |m: &&Moved| m.was.start < b && m.was.end > a;
-            let near = moved.iter().min_by_key(|m| m.was.start.saturating_sub(b).max(a.saturating_sub(m.was.end)));
-            let over: Vec<&Moved> = moved.iter().filter(over).collect();
-            let own = if over.is_empty() { near.into_iter().collect() } else { over };
-            let ends = own.iter().flat_map(|m| [m.to(a), m.to(b)]);
-            if let (Some(x), Some(y)) = (ends.clone().min(), ends.max()) {
-                p.at = r.start + x..r.start + y;
-            }
-            p.back ^= !own.is_empty() && own.iter().all(|m| m.back);
-        }
+        let mut whence = std::mem::take(&mut self.whence);
+        whence.replaced(&r, length(&new), moved, slower);
+        self.replace(r, new);
+        self.whence = whence;
     }
 
     /// Only `r` kept.
@@ -226,8 +176,7 @@ impl Doc {
         self.pieces = cut(&self.pieces, &r);
         self.marks.retain(|m| r.contains(m));
         self.marks.iter_mut().for_each(|m| *m -= r.start);
-        let to = |m: usize| m.clamp(r.start, r.end) - r.start;
-        self.pins.iter_mut().for_each(|p| p.at = to(p.at.start)..to(p.at.end));
+        self.whence.cropped(&r);
         self.looped = self.looped.take().and_then(|l| {
             let (a, b) = (l.span.start.max(r.start), l.span.end.min(r.end));
             (b > a + 1).then(|| Looped { span: a - r.start..b - r.start, ..l })
@@ -407,14 +356,6 @@ impl History {
 mod tests {
     use super::*;
 
-    fn pins(at: &[Range<usize>]) -> Vec<Pin> {
-        at.iter().map(|at| Pin { at: at.clone(), back: false, slower: 1.0 }).collect()
-    }
-
-    fn places(d: &Doc) -> Vec<Range<usize>> {
-        d.pins.iter().map(|p| p.at.clone()).collect()
-    }
-
     fn ramp(n: usize) -> Sample {
         Sample::mono(1000.0, (0..n).map(|i| i as f32).collect())
     }
@@ -426,12 +367,11 @@ mod tests {
     #[test]
     fn cuts_and_pastes_move_sound_and_marks_without_copying_it() {
         let mut d = Doc::new(ramp(10));
-        (d.marks, d.pins) = (vec![2, 5, 8], pins(&[0..4, 4..5, 5..10]));
+        d.marks = vec![2, 5, 8];
         let clip = d.slice(3..6);
         d.replace(3..6, Vec::new());
         assert_eq!(heard(&d), [0.0, 1.0, 2.0, 6.0, 7.0, 8.0, 9.0]);
         assert_eq!(d.marks, [2, 5], "the one cut out goes, the one after moves");
-        assert_eq!(places(&d), [0..3, 3..3, 3..7], "a part cut out is empty where the cut was");
         d.replace(1..1, clip.clone());
         assert_eq!(heard(&d), [0.0, 3.0, 4.0, 5.0, 1.0, 2.0, 6.0, 7.0, 8.0, 9.0]);
         assert!(Arc::ptr_eq(&d.pieces[0].buf, &clip[0].buf), "still the same buffer");
@@ -453,29 +393,6 @@ mod tests {
         assert_eq!(d.looped, looped(0..30));
         d.replace(0..30, Vec::new());
         assert_eq!(d.looped, None);
-    }
-
-    #[test]
-    fn parts_stay_with_their_sound_when_it_is_trimmed_turned_round_or_worked_in_pieces() {
-        let mut d = Doc::new(ramp(100));
-        d.pins = pins(&[10..40, 40..90, 95..100]);
-        let moved = |was, now, back| Moved { was, now, back };
-        let was = d.clone();
-        d.rework(0..100, whole(ramp(80)), &[moved(10..90, 0..80, false)]);
-        assert_eq!(places(&d), [0..30, 30..80, 80..80], "ends taken off move the rest along");
-        d = was.clone();
-        d.rework(0..100, whole(ramp(100)), &[moved(0..100, 0..100, true)]);
-        assert_eq!(places(&d), [60..90, 10..60, 0..5], "turned round, each is where its sound went");
-        d = was.clone();
-        let halves = [moved(0..40, 0..10, false), moved(40..100, 10..70, false)];
-        d.rework(0..100, whole(ramp(70)), &halves);
-        assert_eq!(places(&d), [3..10, 10..60, 65..70], "each piece as it was worked");
-        d = was.clone();
-        d.rework(0..100, whole(ramp(100)), &[moved(0..50, 0..50, true), moved(50..100, 50..100, true)]);
-        assert_eq!(places(&d), [10..40, 0..100, 50..55], "one over two pieces is all of what it has of both");
-        d = was;
-        d.replace(40..40, whole(ramp(5)));
-        assert_eq!(places(&d), [10..40, 45..95, 100..105], "put in between two, it is neither's");
     }
 
     #[test]

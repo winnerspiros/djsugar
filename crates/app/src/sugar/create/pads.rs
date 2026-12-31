@@ -1576,6 +1576,14 @@ mod tests {
         press(&mut s, Pd::Cell(0, 3));
         assert_eq!(s.create.pad_step_at(3, 36), Some(100));
         press(&mut s, Pd::Cell(0, 3));
+        // In a pattern made shorter, notes past its end are heard and so are on its next page.
+        let far = 20 * STEP;
+        s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(far, STEP, 36, 77));
+        assert_eq!((s.create.pad_step_at(15, 36), s.create.pad_step_at(20, 36)), (None, Some(77)));
+        s.create.pads.step_page = 1;
+        press(&mut s, Pd::Cell(0, 4));
+        assert_eq!(s.create.pad_step_at(20, 36), None);
+        s.create.pads.step_page = 0;
         s.create.project.patterns[pattern].steps[c][3] = 90;
         press(&mut s, Pd::Hit(2));
         take(&mut s, Menu::Fill, 6);
