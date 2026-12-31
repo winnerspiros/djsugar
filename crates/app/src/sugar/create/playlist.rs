@@ -163,6 +163,11 @@ pub enum Mk {
     Double,
     Earlier,
     Later,
+    /// Its clips silent, or heard again.
+    Mute,
+    /// A point of the tempo lane there, or the next metre from there on.
+    Tempo,
+    Metre,
     Cut,
     Remove,
 }
