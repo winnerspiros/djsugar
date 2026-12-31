@@ -397,11 +397,12 @@ pub struct Hit {
     pub modulation: u8,
     pub mod_y: u8,
     pub chance: u8,
+    pub release: u8,
 }
 
 impl Default for Hit {
     fn default() -> Self {
-        Hit { pan: 0, fine: 0, pitch: 0, shift: 0, modulation: 0, mod_y: 0, chance: 100 }
+        Hit { pan: 0, fine: 0, pitch: 0, shift: 0, modulation: 0, mod_y: 0, chance: 100, release: 64 }
     }
 }
 
@@ -492,6 +493,7 @@ impl Pattern {
                 modulation: h.modulation,
                 mod_y: h.mod_y,
                 chance: h.chance,
+                release: h.release,
                 ..Note::new(
                     (k as u32 * STEP).saturating_add_signed(i32::from(h.shift)),
                     STEP,

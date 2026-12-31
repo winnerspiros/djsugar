@@ -5,7 +5,7 @@ use djsugar_studio as studio;
 use studio::instrument::Kind as Inst;
 use studio::tempo::swing;
 
-use super::rack::{Arp, Channel, Note, Pattern, Sound};
+use super::rack::{Arp, Channel, Hit, Note, Pattern, Sound};
 use super::render::TICK;
 use super::{NOTE_COLOURS, Project, STEP};
 
@@ -42,8 +42,8 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
     // The steps in front, so a note on the same place is the one sorted after.
     let steps = pat.steps[from].iter().zip(0..).filter(|(v, k)| **v > 0 && k * STEP < round).map(|(&vel, k)| {
         let h = pat.hit(from, k as usize);
-        let (pan, fine, modulation, mod_y, chance) = (h.pan, h.fine, h.modulation, h.mod_y, h.chance);
-        let n = Note { pan, fine, modulation, mod_y, chance, ..Note::new(0, 1, key, vel) };
+        let Hit { pan, fine, modulation, mod_y, chance, release, .. } = h;
+        let n = Note { pan, fine, modulation, mod_y, chance, release, ..Note::new(0, 1, key, vel) };
         let at = i64::from(k) * STEPS + i64::from(h.shift) * TICK;
         (raised(studio::Note { start: at, len: held, ..engine(&n) }, i32::from(h.pitch), pitched), false)
     });
