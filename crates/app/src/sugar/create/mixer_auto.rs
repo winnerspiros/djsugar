@@ -74,13 +74,14 @@ fn hertz(f: f32) -> String {
 }
 
 /// What `m` does, in words.
-fn words(m: &Move, parts: &[Part], jobs: Jobs) -> (String, String) {
+fn words(m: &Move, of: &Part, parts: &[Part], jobs: Jobs) -> (String, String) {
     let level = if m.level == 0.0 { "0 dB".to_owned() } else { format!("{:+.1} dB", m.level) };
     let name = |i: usize| parts.get(i).map_or("", |x| x.name.as_str());
     let mut room: Vec<String> = m.duck.map(|k| format!("Dips under {}", name(k))).into_iter().collect();
     room.extend(m.low_cut.map(|f| format!("Low cut at {}", hertz(f))));
     room.extend(m.cuts.iter().map(|c| format!("{:.1} dB at {} for {}", c.gain, hertz(c.freq), name(c.to))));
     let room = match jobs.room {
+        _ if let Some(why) = of.held => [why.to_owned()].into_iter().chain(room).collect::<Vec<_>>().join(", "),
         true if room.is_empty() => "Has its room".to_owned(),
         true => room.join(", "),
         false => "Its sound left as it was".to_owned(),
@@ -169,6 +170,11 @@ impl Create {
     /// Takes the parts once heard and mixes them.
     pub(super) fn automix_tick(&mut self, s: &mut State) {
         let Some(a) = &mut self.desk.auto else { return };
+        // Undo can bring back another song, and a part may be gone or play something else by now.
+        if a.parts.iter().any(|x| x.now(&self.project).is_none()) {
+            self.desk.auto = None;
+            return say(s, "The song's parts changed. Start Auto mix again".into());
+        }
         let Some((_, slot)) = &a.job else { return };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         a.job = None;
@@ -185,7 +191,7 @@ impl Create {
     fn automix_plan(&mut self) {
         let Some(a) = &mut self.desk.auto else { return };
         a.moves = balance::plan(&a.parts, a.jobs);
-        a.said = a.moves.iter().map(|m| words(m, &a.parts, a.jobs)).collect();
+        a.said = a.moves.iter().zip(&a.parts).map(|(m, x)| words(m, x, &a.parts, a.jobs)).collect();
         a.heard = None;
     }
 
@@ -393,6 +399,11 @@ mod tests {
         assert!(s.create.desk.auto.is_some() && s.create.project == Project::default());
         tap(&mut s, am(Am::Go));
         assert!(s.create.desk.auto.is_none() && s.create.project == Project::default(), "let go without a trace");
+        // A part that plays something else by now needs hearing again.
+        let mut s = mixed();
+        s.with_create(|c, _| c.project.set_sound(0, Sound::Drum(5)));
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.desk.auto.is_none());
         // Another song opened while the first is listened to is left alone.
         tap(&mut s, am(Am::Go));
         s.with_create(|c, _| c.put_project(crate::create::template(3), None));
