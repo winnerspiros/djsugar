@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use sugar_ui::{Painter, Style, Weight};
+use sugar_ui::{Painter, Style};
 
 use super::super::pianoroll::Roll;
 use super::super::pianoroll_chords::named;
@@ -12,7 +12,7 @@ use crate::create::{Pattern, Project, STEP};
 
 /// The least room, in pixels, a beat or a bar needs for its chord to be written in it.
 const ROOM: f32 = 40.0;
-const NAME: Style = Style::new(10.0, Weight::Semibold, kit::NOTE);
+const NAME: Style = Style { colour: kit::NOTE, ..kit::CAPTION };
 
 /// The keys that sound in each `unit` ticks of `pat` from unit `from` up to `to`, a bit each, into `out`: every
 /// pitched channel's that is not muted.

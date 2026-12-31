@@ -19,8 +19,10 @@ use crate::create::render::What;
 use crate::create::{Kind, NAMES, NOTE_COLOURS, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
 use crate::state::{Key, Mods, State, Target};
 
+mod hints;
 mod key;
 mod marks;
+pub use hints::hint;
 mod record;
 mod send;
 mod span;
@@ -700,7 +702,7 @@ const TYPED: [(With, char, Pr); 57] = [
     (With::Shift, 's', Pr::Quick(Quick::Slide)),
     (With::None, 'k', Pr::Lock),
     (With::None, 'g', Pr::Ghosts),
-    (With::None, 'l', Pr::LoopSpan),
+    (With::Shift, 'l', Pr::LoopSpan),
     (With::None, 'm', Pr::MarkHere),
     (With::Shift, 'z', Pr::Zoom(ZOOM_BACK)),
     (With::Shift, 'f', Pr::Zoom(ZOOM_CHOSEN)),
@@ -3067,6 +3069,31 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn every_tools_panel_fits_every_screen_with_room_left_for_the_notes() {
+        for size in [PHONE, DESK, UPRIGHT] {
+            for tool in Tool::ALL {
+                let mut s = open(size, &[(0, 4, 60), (0, 4, 64), (0, 4, 67), (8, 2, 72)]);
+                s.create.roll_do(Pr::Tool(tool));
+                assert_eq!(s.create.roll.open.as_ref().map(|o| o.tool), Some(tool), "{tool:?} opens on notes");
+                paint_at(&mut s, size.0, size.1);
+                let g = s.create.roll.grid.r;
+                assert!(g.w >= 240.0 && g.h >= 48.0, "{size:?} {tool:?}: the notes are still seen: {g:?}");
+                let inside = |r: Rect| r.y + r.h <= size.1 + 0.5 && r.x + r.w <= size.0 + 0.5 && r.x >= -0.5;
+                for k in 0..tool.knobs().len() {
+                    let r = s.rect_of(Target::Create(Cr::Roll(Pr::Knob(k as u8)))).expect("each knob is drawn");
+                    // A knob with a dice beside it gives the dice its square.
+                    assert!(inside(r) && r.h >= 47.5 && r.w >= 80.0, "{size:?} {tool:?} knob {k}: {r:?}");
+                }
+                let presets = s.rect_of(Target::Create(Cr::Roll(Pr::Menu(Menu::Presets))));
+                assert_eq!(presets.is_some(), tool.keeps(), "{tool:?}: a tool that keeps settings has the button");
+                assert!(presets.is_none_or(|r| inside(r) && r.h >= 47.5), "{size:?} {tool:?}: {presets:?}");
+                let keep = s.rect_of(Target::Create(Cr::Roll(Pr::Done(true)))).expect("Keep is there");
+                assert!(inside(keep) && keep.h >= 47.5, "{size:?} {tool:?}: {keep:?}");
+            }
+        }
+    }
+
+    #[test]
     fn every_list_opens_on_every_screen_and_its_buttons_are_big_enough() {
         for (w, h) in [PHONE, DESK, UPRIGHT, (1200.0, 700.0)] {
             let menus = [
@@ -3649,8 +3676,9 @@ pub(super) mod tests {
         let mut s = open(PHONE, &[(0, 1, 60), (5, 2, 62), (12, 1, 64)]);
         assert_eq!(s.create.plan(true).part, None, "a pattern plays whole");
         s.create.roll.sel = vec![1];
-        s.create_key(Key::Char('l'), Mods::default());
-        assert_eq!(s.create.roll.part, Some((4 * STEP, 8 * STEP)), "the beat the note is in");
+        s.create_key(Key::Char('l'), shift());
+        assert_eq!(s.create.roll_looped(), Some((4 * STEP, 8 * STEP)), "the beat the note is in");
+        assert_eq!(s.create.plan(true).part, Some((4 * STEP, 8 * STEP)));
         let (mut live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
         live.plan(s.create.plan(true));
         live.sync(&s.create.project, s.create.what());
@@ -3668,16 +3696,39 @@ pub(super) mod tests {
         };
         run(&mut s, 150);
         assert!(s.create.roll_head().is_some(), "and it is playing");
-        s.create_key(Key::Char('l'), Mods::default());
-        assert_eq!((s.create.roll.part, s.create.plan(true).part), (None, None), "let go");
+        s.create_key(Key::Char('l'), shift());
+        assert_eq!((s.create.roll_looped(), s.create.plan(true).part), (None, None), "let go");
         s.create.roll.sel.clear();
         s.create.roll.marker = 5 * STEP;
-        s.create_key(Key::Char('l'), Mods::default());
+        s.create_key(Key::Char('l'), shift());
         let bar = s.create.project.bar_steps();
-        assert_eq!(s.create.roll.part, Some((0, bar * STEP)), "none chosen: the cursor's bar");
+        assert_eq!(s.create.roll_looped(), Some((0, bar * STEP)), "none chosen: the cursor's bar");
         s.create.pattern = s.create.project.add_pattern();
         paint_at(&mut s, PHONE.0, PHONE.1);
-        assert_eq!(s.create.roll.part, None, "another pattern is not looped");
+        assert_eq!(s.create.roll_looped(), None, "another pattern is not looped");
+        let was = s.create.song;
+        s.create_key(Key::Char('l'), Mods::default());
+        assert_ne!(s.create.song, was, "L alone is still pattern or song, as everywhere in Create");
+    }
+
+    #[test]
+    fn a_take_that_replaces_clears_only_the_part_that_goes_round() {
+        let mut s = open(PHONE, &[(1, 1, 60), (5, 1, 62), (12, 1, 64)]);
+        s.create.roll.sel = vec![1];
+        s.create_key(Key::Char('l'), shift());
+        let (mut live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
+        live.plan(s.create.plan(true));
+        live.sync(&s.create.project, s.create.what());
+        live.play();
+        s.create.live = Some(live);
+        s.create.recording = true;
+        swipe(&mut s, Pr::Replace, &[(0.0, 0.0)]);
+        for _ in 0..150 {
+            let (mut l, mut r) = (vec![0.0f32; 800], vec![0.0f32; 800]);
+            voice.render(&mut l, &mut r);
+            paint_at(&mut s, PHONE.0, PHONE.1);
+        }
+        assert_eq!(notes(&s), [(1, 1, 60), (12, 1, 64)], "the note in the looped beat goes, those outside it stay");
     }
 
     #[test]

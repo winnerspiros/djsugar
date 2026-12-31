@@ -10,7 +10,7 @@ use djsugar_studio::fx::{EffectKind, EffectSpec, Group};
 use djsugar_studio::param::{Desc, INSERT_MIX, ParamId, STRIP_GAIN, Slot};
 use serde_json::{Value, json};
 use sugar_layout::Rect;
-use sugar_ui::{Painter, Style, Weight, rgb};
+use sugar_ui::{Painter, Style, rgb};
 
 use super::fxui_pics::drawn;
 use super::kit::{self, S1, S2, S3, S4};
@@ -808,7 +808,7 @@ impl Create {
         let mut x = chip(p, s, Rect::new(r.x + S2, y, 84.0, TOUCH), "Mixer", false, Cr::Fx(Fx::Close)) + S3;
         p.rect(x, y + S3, 4.0, TOUCH - S3 * 2.0, 2.0, tint);
         let room = (r.w - 420.0).clamp(60.0, 150.0);
-        x += S2 + p.text_in(x + S2, y + 30.0, room, Style::new(14.0, Weight::Bold, TEXT), &st.name) + S3;
+        x += S2 + p.text_in(x + S2, y + 30.0, room, kit::TITLE, &st.name) + S3;
         let kw = 132.0;
         let filled: Vec<(usize, Cow<'static, str>, bool)> = (st.inserts.iter().enumerate())
             .filter(|x| !x.1.is_empty())
@@ -992,11 +992,14 @@ impl Create {
         let per = if paged { (room - 1).max(1) } else { steps.len().max(1) };
         let mut all = step_pages;
         let shown: Vec<&Item> = steps.iter().copied().skip(page % step_pages * per).take(per).collect();
+        // Their names stand in one column, as wide as the longest of them.
+        let name_w = |x: &&Item| p.text_width(SMALL, &x.name) + S1 + S2;
+        let label = if low { 0.0 } else { steps.iter().map(name_w).fold(64.0, f32::max).min(r.w * 0.2) };
         for (m, x) in shown.iter().enumerate() {
             let Some(names) = x.places else { continue };
             let on = (x.v.round().max(0.0) as usize).min(names.len() - 1);
             let open = Cr::Fx(Fx::Places(x.id));
-            self.steps(p, s, bar(y, m), (&x.name, low), names, on, open, |v| Cr::Fx(Fx::Choose(x.id, v)));
+            self.steps(p, s, bar(y, m), (&x.name, label), names, on, open, |v| Cr::Fx(Fx::Choose(x.id, v)));
         }
         let more = |p: &mut Painter, s: &mut State, b: Rect, page: usize, pages: usize| {
             chip(p, s, b, &format!("{}/{pages} >", page % pages + 1), false, Cr::Fx(Fx::Page));
@@ -1044,15 +1047,15 @@ impl Create {
         p: &mut Painter,
         s: &mut State,
         r: Rect,
-        (name, low): (&str, bool),
+        (name, label): (&str, f32),
         names: &[&str],
         on: usize,
         open: Cr,
         t: impl Fn(u8) -> Cr,
     ) {
-        let label = if low { 0.0 } else { 64.0 };
+        let low = label == 0.0;
         if !low {
-            p.text_in(r.x + S1, r.y + r.h * 0.5 + 3.5, label - S2, SMALL, name);
+            p.text_in(r.x + S1, r.y + r.h * 0.5 + 3.5, label - S1, SMALL, name);
         }
         let r = Rect::new(r.x + label, r.y, r.w - label, r.h);
         let widest = names.iter().map(|n| p.text_width(kit::LABEL, n)).fold(TOUCH - S3, f32::max) + S3;

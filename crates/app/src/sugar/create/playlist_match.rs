@@ -248,9 +248,14 @@ impl Create {
             && let Some(frames) = self.list.waves.get(path, now.fit).0.map(|w| w.frames() as f64)
             && let (Some(before), Some(after)) = (self.frames_a_tick(&was, path), self.frames_a_tick(&now, path))
         {
-            let from = f64::from(was.offset_ticks()) * before;
-            let from =
-                if was.reverse == now.reverse { from } else { frames - from - f64::from(was.len_ticks()) * before };
+            let mut from = f64::from(was.offset_ticks()) * before;
+            if was.reverse != now.reverse {
+                // What is past the sound's end is silence: left out, or turned round it would be other sound.
+                let heard = ((frames - from) / before).round().max(1.0) as u32;
+                now.resize(was.len_ticks().min(heard));
+                now.fades = (now.fades.0.min(now.len), now.fades.1.min(now.len.saturating_sub(now.fades.0)));
+                from = frames - from - f64::from(now.len_ticks()) * before;
+            }
             now.set_ticks(now.at_ticks(), now.len_ticks(), (from / after).round().max(0.0) as u32);
         }
         self.project.clips[i] = now;

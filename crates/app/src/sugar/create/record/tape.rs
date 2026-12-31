@@ -2,6 +2,7 @@
 //! in time: which part of it was played along with which part of the song.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ use djsugar_engine::MasterFeed;
 use djsugar_engine::capture::Line;
 
 use super::booth::Beat;
+use super::safe::Safe;
 
 /// What is recorded: an input device, or all that the main mix plays.
 pub enum Input {
@@ -38,6 +40,8 @@ struct Kept {
     /// The most of it held, in frames.
     most: usize,
     level: f32,
+    /// Where the take is written as it comes, to be found again if the app goes.
+    safe: Option<PathBuf>,
     /// When the screen last asked for the level.
     looked: Instant,
 }
@@ -55,6 +59,7 @@ impl Kept {
             before: VecDeque::new(),
             most,
             level: 0.0,
+            safe: None,
             looked: Instant::now(),
         }
     }
@@ -141,6 +146,7 @@ impl Tape {
                     m.set_active(true);
                 }
                 let (mut flat, mut x, mut total) = (Vec::new(), Vec::new(), 0u64);
+                let (mut safe, mut fresh): (Option<Safe>, _) = (None, Vec::new());
                 loop {
                     let mut last = stop.load(Ordering::Acquire);
                     x.clear();
@@ -155,10 +161,27 @@ impl Tape {
                     }
                     if let Ok(mut k) = kept.lock() {
                         k.hear(&x, total);
+                        let place = k.safe.as_ref().filter(|_| k.on);
+                        if place != safe.as_ref().map(|s| &s.path) {
+                            safe = place.and_then(|p| Safe::begin(p, rate).ok());
+                        }
+                        // Written only once the lock is let go: a disk may be slow.
+                        fresh.clear();
+                        if let Some(s) = &safe {
+                            let new = k.frames.get(s.frames * lanes..).unwrap_or_default();
+                            if lanes == 1 { fresh.extend(new) } else { fresh = together(new, lanes) }
+                        }
                         if !k.on && !k.waits && k.looked.elapsed() > AWAY {
                             away.store(true, Ordering::Release);
                             last = true;
                         }
+                    }
+                    if safe.as_mut().is_some_and(|s| s.put(&fresh).is_err()) {
+                        // No room: the take is held in memory all the same.
+                        if let Ok(mut k) = kept.lock() {
+                            k.safe = None;
+                        }
+                        safe = None;
                     }
                     total += (x.len() / lanes) as u64;
                     if last {
@@ -181,16 +204,16 @@ impl Tape {
     }
 
     /// Keeps what comes from now on, starting anew.
-    pub fn keep(&self) {
+    pub fn keep(&self, safe: Option<PathBuf>) {
         if let Ok(mut k) = self.kept.lock() {
-            *k = Kept::new(true, k.gain, k.most, k.lanes);
+            *k = Kept { safe, ..Kept::new(true, k.gain, k.most, k.lanes) };
         }
     }
 
     /// Keeps what comes from the first sound on; silence before it is left out.
-    pub fn wait(&self) {
+    pub fn wait(&self, safe: Option<PathBuf>) {
         if let Ok(mut k) = self.kept.lock() {
-            *k = Kept { waits: true, ..Kept::new(false, k.gain, k.most, k.lanes) };
+            *k = Kept { waits: true, safe, ..Kept::new(false, k.gain, k.most, k.lanes) };
         }
     }
 
@@ -203,7 +226,7 @@ impl Tape {
         // What has come but was not looked for yet belongs to the take.
         std::thread::sleep(LOOK * 2);
         let Ok(mut k) = self.kept.lock() else { return (vec![Vec::new()], 0) };
-        (k.on, k.waits) = (false, false);
+        (k.on, k.waits, k.safe) = (false, false, None);
         let all = std::mem::take(&mut k.frames);
         if self.lanes == 1 {
             return (vec![all], k.from);
@@ -374,7 +397,7 @@ mod tests {
     fn several_inputs_at_once_are_told_apart() {
         let (line, mut feed) = Line::fed(8_000, 3);
         let tape = Tape::new(Input::Line(line), 48_000).unwrap();
-        tape.keep();
+        tape.keep(None);
         let x: Vec<[f32; 2]> = (0..3_000).map(|i| [(i % 3) as f32 * 0.1, 0.0]).collect();
         feed(&x);
         let (all, _) = tape.cut();
@@ -443,7 +466,7 @@ mod tests {
         assert_eq!(tape.level(), 0.8);
         assert_eq!((tape.before().len(), tape.before().len()), (1_000, 0), "what came before is handed over once");
         tape.gain(0.5);
-        tape.keep();
+        tape.keep(None);
         feed(&[[0.25, 0.4]; 2_000]);
         let mut cols = Vec::new();
         std::thread::sleep(LOOK * 4);

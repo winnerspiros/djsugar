@@ -203,6 +203,15 @@ impl Clip {
         self.fine = (a.1, l.1, o.1);
     }
 
+    /// Longer or shorter by its end, what it plays left where it is in time: an automation line is cut or held level.
+    pub fn resize(&mut self, len: u32) {
+        let (was, len) = (self.len_ticks(), len.max(1));
+        if let Kind::Automation { points, .. } = &mut self.kind {
+            *points = reframed(points, was, 0, len);
+        }
+        self.set_ticks(self.at_ticks(), len, self.offset_ticks());
+    }
+
     /// Which take plays, from 1, and how many there are.
     pub fn take_of(&self) -> Option<(usize, usize)> {
         let Kind::Audio(path) = &self.kind else { return None };
@@ -492,7 +501,7 @@ impl Project {
         self.markers.retain(|m| m.at < from || m.at >= to);
         let (bpm, sig) = (self.bpm_at(to as f32), self.sig_at(to));
         let (glides, changes) =
-            (self.tempo.iter().any(|q| q.0 > from), self.metre.iter().any(|m| m.0 >= from && m.0 <= to));
+            (self.tempo.iter().any(|q| q.0 >= from), self.metre.iter().any(|m| m.0 >= from && m.0 <= to));
         self.tempo.retain(|q| q.0 < from || q.0 > to);
         self.metre.retain(|m| m.0 < from || m.0 > to);
         let sooner = |x: &mut u32| *x -= if *x >= to { len } else { 0 };
@@ -625,6 +634,19 @@ mod tests {
         let mut p = song.clone();
         p.double_time(32, 64);
         check(&p, &[0, 32, 32, 64, 96], "twice");
+        // The song's last change of tempo, on the very start of what is moved or taken out: what follows keeps it.
+        let last = Project { tempo: vec![(31, 120.0), (32, 80.0)], metre: Vec::new(), ..song.clone() };
+        for (at, slow) in [(0, vec![(0, 32), (64, 128)]), (96, vec![(32, 128)])] {
+            let mut p = last.clone();
+            p.move_section((32, 64), at);
+            for t in 0..128 {
+                let want = if slow.iter().any(|r| (r.0..r.1).contains(&t)) { 80.0 } else { 120.0 };
+                assert_eq!(p.bpm_at(t as f32).round(), want, "moved to {at}, step {t}: {:?}", p.tempo);
+            }
+        }
+        let mut p = last;
+        p.delete_time(32, 64);
+        assert_eq!((p.bpm_at(20.0), p.bpm_at(40.0)), (120.0, 80.0), "{:?}", p.tempo);
         let mut p = Project { tempo: Vec::new(), metre: Vec::new(), ..song.clone() };
         p.move_section((32, 64), 96);
         assert!(p.tempo.is_empty() && p.metre.is_empty(), "a steady song gets no points");

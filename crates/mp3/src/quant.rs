@@ -31,6 +31,8 @@ const SCALE_BITS: [(u32, u32); 16] = [
 ];
 /// What one bit adds to the scale factors of the highest bands, where most sounds ask for finer steps.
 const PRESET: [u32; 22] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0];
+/// How much coarser than it asks the highest band may be told, in quarters of a doubling.
+const LAST: i32 = 8;
 /// The most a granule may take: its length is told in 12 bits.
 const LONGEST: usize = 4095;
 
@@ -80,26 +82,33 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
-    /// The shape for steps of at most `want[band]`, in quarters of a doubling.
-    pub(crate) fn new(want: &[i32], b: Bands<'_>) -> Shape {
+    /// The shape for steps of at most `want[band]`, in quarters of a doubling, those of hidden bands as they come.
+    pub(crate) fn new(want: &[(i32, bool)], b: Bands<'_>) -> Shape {
         let (half, end) = b.halves();
-        let gain = want.iter().copied().max().unwrap_or(0);
+        let top = want.iter().map(|w| w.0).max().unwrap_or(0);
+        // The highest band has no factor to be finer by. When it is heard the rest give way, up to a point: as it is
+        // the widest, noise there is as loud as in all of them.
+        let last = want[end..].iter().filter(|w| !w.1).map(|w| w.0 + LAST).min();
+        let gain = last.map_or(top, |l| l.min(top));
         // A window that is quieter than the rest as a whole is lifted as one.
         let mut windows = [0u32; 3];
         if b.short() {
             for (w, lift) in windows.iter_mut().enumerate() {
-                let top = want.iter().skip(w).step_by(3).copied().max().unwrap_or(gain);
+                let top = want.iter().skip(w).step_by(3).map(|w| w.0).max().unwrap_or(gain);
                 *lift = ((gain - top) / 8).clamp(0, 7) as u32;
             }
         }
-        let under = |k: usize| gain - want[k] - if b.short() { 8 * windows[k % 3] as i32 } else { 0 };
+        let under = |k: usize| match want[k] {
+            (_, true) => 0,
+            (w, false) => gain - w - if b.short() { 8 * windows[k % 3] as i32 } else { 0 },
+        };
         let most = |k: usize| if k < half { 15 } else { 7 };
         // Finer than asked costs bits all over: steps of half a doubling do unless some band lies too far down.
         let unit = if (0..end).any(|k| under(k) > 2 * most(k) + 2) { 4 } else { 2 };
         let mut factors: Vec<u32> = (0..end).map(|k| ((under(k) + unit / 2) / unit).clamp(0, most(k)) as u32).collect();
-        let preset = !b.short() && (half..end).all(|k| factors[k] >= PRESET[k]);
+        let preset = !b.short() && (half..end).all(|k| want[k].1 || factors[k] >= PRESET[k]);
         if preset {
-            (half..end).for_each(|k| factors[k] -= PRESET[k]);
+            (half..end).for_each(|k| factors[k] = factors[k].saturating_sub(PRESET[k]));
         }
         let bits = |f: &[u32]| f.iter().max().map_or(0, |m| u32::BITS - m.leading_zeros());
         let need = (bits(&factors[..half]), bits(&factors[half..]));
@@ -371,14 +380,19 @@ mod tests {
     fn a_shape_keeps_within_a_quarter_of_a_doubling_of_what_was_asked() {
         let long: [usize; 23] = std::array::from_fn(|i| (i * i * 576 / 484).next_multiple_of(2).min(576));
         let b = Bands { cut: Cut::Long, edges: &long, long: &long };
-        let want: Vec<i32> = (0..22).map(|k| 180 - (k * 7) % 11).collect();
+        let want: Vec<(i32, bool)> = (0..22).map(|k| (180 - (k * 7) % 11, false)).collect();
         let s = Shape::new(&want, b);
-        for (k, w) in want.iter().enumerate().take(21) {
+        for (k, (w, _)) in want.iter().enumerate().take(21) {
             assert!((s.step(k, 0, false) - w).abs() <= 1, "band {k}: {} for {w}", s.step(k, 0, false));
         }
         // Far apart, the steps go by a whole doubling, and by fewer bits where the upper bands ask for more.
-        let far: Vec<i32> = (0..22).map(|k| if k == 0 { 200 } else { 200 - 2 * k }).collect();
+        let far: Vec<(i32, bool)> = (0..22).map(|k| (200 - 2 * k, k == 21)).collect();
         let s = Shape::new(&far, b);
         assert!(s.preset && s.bits(b) < 11 * 4 + 10 * 3, "{s:?}");
+        // A silent band asks for nothing, however fine a step would suit it.
+        let mut gap = want.clone();
+        gap[15] = (-60, true);
+        let s = Shape::new(&gap, b);
+        assert!(s.unit == 2 && s.factors[15] == 0, "{s:?}");
     }
 }

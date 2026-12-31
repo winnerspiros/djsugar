@@ -28,7 +28,7 @@ impl Create {
         let len = self.project.patterns.get(self.pattern).map_or(0, |p| p.ticks()).max(1) as f32;
         let on = Some((self.pattern, self.channel));
         // What goes round: the pattern, or the part of it that is looped.
-        let (a, b) = self.roll.part.map_or((0.0, len), |(a, b)| (a as f32, b as f32));
+        let (a, b) = self.roll_looped().map_or((0.0, len), |(a, b)| (a as f32, b as f32));
         let to = a + (head * STEP as f32 + AHEAD - a).rem_euclid((b - a).max(1.0));
         if self.roll.wipe.on != on {
             // From a little behind where it starts, for a note right on the first beat.

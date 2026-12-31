@@ -157,7 +157,7 @@ impl Create {
             let plain = if turned { 110.0 } else { 0.0 };
             let steps = Rect::new(body.x, body.y, body.w - plain, TOUCH);
             let names: Vec<&str> = parts.iter().map(|x| x.0).collect();
-            self.steps(p, s, steps, ("Section", true), &names, part, Cr::Fx(Fx::Parts), |n| Cr::Fx(Fx::Part(n)));
+            self.steps(p, s, steps, ("Section", 0.0), &names, part, Cr::Fx(Fx::Parts), |n| Cr::Fx(Fx::Part(n)));
             if turned {
                 let b = Rect::new(body.x + body.w - plain + S1, body.y, plain - S1, TOUCH);
                 chip(p, s, b, "As it came", false, Cr::Fx(Fx::Plain));

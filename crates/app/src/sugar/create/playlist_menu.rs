@@ -98,6 +98,7 @@ impl Create {
     /// Does row `n` of the open list; one that opens another list leaves it open.
     pub(super) fn menu_pick(&mut self, s: &mut State, n: usize) {
         let Some(act) = self.list.rows.get(n).map(|r| r.act) else { return };
+        self.finder_picked(n);
         if let Cr::Song(Sg::Menu(m)) = act {
             return self.open_menu(m, self.list.menu_at);
         }
@@ -572,8 +573,10 @@ impl Create {
         let mut items: Vec<(String, bool, Cr)> = Vec::new();
         match &c.kind {
             Kind::Audio(_) => {
+                // Upright on a phone the knobs stand as near as fingers allow, for the buttons after them.
+                let wide = if r.w < 500.0 { TOUCH + 2.0 } else { 62.0 };
                 for k in Kn::ALL {
-                    let b = Rect::new(x, r.y + 2.0, 60.0, r.h - 4.0);
+                    let b = Rect::new(x, r.y + 2.0, wide - 2.0, r.h - 4.0);
                     let (label, value) = k.shown(&c);
                     let value = self.named(Named::Song(Typed::Knob(k)), &value).into_owned();
                     let lit = if self.list.hold == Some(Hold::Turn(k)) { 1.0 } else { 0.0 };
@@ -587,7 +590,7 @@ impl Create {
                     look::dial(p, mid, 13.0, (0.5, k.unit(k.of(&c))), tint, lit);
                     centre(p, b.y + b.h - 1.5, Style { colour: TEXT, ..kit::CAPTION }, &value);
                     hit(s, kit::touch(b), Target::Create(Cr::Song(Sg::Turn(k))));
-                    x += 62.0;
+                    x += wide;
                 }
                 items.extend([
                     ("Rev".into(), c.reverse, Cr::Song(Sg::Clip(Ct::Reverse))),
