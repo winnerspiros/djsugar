@@ -209,7 +209,16 @@ pub struct Plan {
 impl Live {
     /// A studio for `p` at `rate`, and the voice to hand the main mix.
     pub fn start(p: &Project, what: What, rate: f32) -> (Live, Box<dyn djsugar_engine::Voice>) {
-        let mut decoded = Decoded::default();
+        Live::start_with(p, what, rate, Decoded::live())
+    }
+
+    /// The same with the sounds in `decoded` made ready before.
+    pub fn start_with(
+        p: &Project,
+        what: What,
+        rate: f32,
+        mut decoded: Decoded,
+    ) -> (Live, Box<dyn djsugar_engine::Voice>) {
         let plan = Plan::default();
         let (b, span) = build(p, what, plan, &mut decoded);
         // The audio thread waits for these, so they run beside it.
@@ -260,7 +269,12 @@ impl Live {
         let plan = self.plan;
         self.turn(p, what);
         // A plugin that finished loading or stopped changes how late its strip is: the graph is made anew.
-        if !self.plugins_changed() && self.built.as_ref().is_some_and(|(b, w, n)| b == p && *w == what && *n == plan) {
+        // So is it once a long sound is ready that the last one played without.
+        let ready = self.decoded.collect();
+        if !ready
+            && !self.plugins_changed()
+            && self.built.as_ref().is_some_and(|(b, w, n)| b == p && *w == what && *n == plan)
+        {
             return false;
         }
         let (b, span) = build(p, what, plan, &mut self.decoded);
@@ -505,6 +519,11 @@ impl Live {
         for (vel, tick) in [(vel, tick), (0, tick + (studio::PPQ / 4) as f64)] {
             let _ = self.hear.try_send(Stroke { channel, key, vel, tick });
         }
+    }
+
+    /// Whether long sounds are still read or stretched for it.
+    pub fn loading(&self) -> bool {
+        self.decoded.busy()
     }
 
     /// The sounds decoded so far, to add to.
