@@ -54,7 +54,7 @@ impl Effect for Width {
     }
 }
 
-pub const STEREO_PARAMS: [Desc; 8] = [
+pub const STEREO_PARAMS: [Desc; 9] = [
     desc("Takes", 0.0, 5.0, 0.0),
     desc("Flip left", 0.0, 1.0, 0.0),
     desc("Flip right", 0.0, 1.0, 0.0),
@@ -63,6 +63,7 @@ pub const STEREO_PARAMS: [Desc; 8] = [
     desc("Spread", 0.0, 1.0, 0.0),
     desc("Spread low cut", 20.0, 2000.0, 250.0),
     desc("Output", -24.0, 12.0, 0.0),
+    desc("DC cut", 0.0, 1.0, 0.0),
 ];
 
 /// Which part of the sound a [`Stereo`] takes, on both sides.
@@ -76,11 +77,13 @@ const SPREAD: [(f32, f32); 3] = [(3.1, 0.6), (5.3, -0.55), (8.9, 0.5)];
 #[derive(Debug)]
 pub struct Stereo {
     rate: f32,
-    p: [f32; 8],
+    p: [f32; 9],
     lines: [Ring; 2],
     far: [Glide; 2],
     pass: [Vec<f32>; 3],
     cut: Pole,
+    /// What stands still in the sound, an offset from zero, is under this.
+    still: Pole,
     /// Left and right to left and right.
     gains: [Glide; 4],
     spread: Glide,
@@ -95,6 +98,7 @@ impl Stereo {
             far: [Glide::default(); 2],
             pass: SPREAD.map(|(ms, _)| vec![0.0; ((ms * 0.001 * rate) as usize).max(MOST) + MOST]),
             cut: Pole::default(),
+            still: Pole::default(),
             gains: [Glide::default(); 4],
             spread: Glide::default(),
         }
@@ -109,8 +113,15 @@ impl Effect for Stereo {
     }
 
     fn process(&mut self, b: Block<'_>) {
-        let [takes, flip_left, flip_right, delay, turn, spread, _, out] = self.p;
+        let [takes, flip_left, flip_right, delay, turn, spread, _, out, dc] = self.p;
         let n = b.left.len();
+        if dc >= 0.5 {
+            // An offset eats headroom and clicks at every cut: it goes first, under 5 Hz.
+            self.still.set(5.0, self.rate);
+            for (l, r) in b.left.iter_mut().zip(b.right.iter_mut()) {
+                [*l, *r] = self.still.high([*l, *r]);
+            }
+        }
         let (mut x, mut y) = ([0.0; MOST], [0.0; MOST]);
         let delays = [(-delay).max(0.0), delay.max(0.0)].map(|ms| (ms * 0.001 * self.rate).round());
         for (k, (from, to)) in [&*b.left, &*b.right].into_iter().zip([&mut x, &mut y]).enumerate() {
@@ -169,6 +180,7 @@ impl Effect for Stereo {
         self.lines.iter_mut().for_each(Ring::clear);
         self.pass.iter_mut().for_each(|p| p.fill(0.0));
         self.cut.clear();
+        self.still.clear();
     }
 
     fn tail(&self) -> usize {
@@ -222,5 +234,16 @@ mod tests {
         let sides: f32 = l.iter().zip(&r).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
         assert!(sides > 0.5 * x.iter().map(|v| 4.0 * v * v).sum::<f32>());
         assert!(l.iter().zip(&r).zip(&x).all(|((a, b), x)| (0.5 * (a + b) - x).abs() < 1e-5));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn an_offset_is_taken_out_and_the_sound_left() {
+        let x: Vec<f32> = sine(50.0, 0.3, 96_000).iter().map(|v| v + 0.2).collect();
+        let mean = |x: &[f32]| x[48_000..].iter().sum::<f32>() / 48_000.0;
+        let (kept, _) = through(made(EffectKind::Stereo, &[]).as_mut(), &x);
+        let (cut, _) = through(made(EffectKind::Stereo, &[(8, 1.0)]).as_mut(), &x);
+        assert!((mean(&kept) - 0.2).abs() < 1e-3 && mean(&cut).abs() < 1e-3, "{} {}", mean(&kept), mean(&cut));
+        assert!((level_at(&cut[48_000..], 50.0) - 0.3).abs() < 0.003);
     }
 }
