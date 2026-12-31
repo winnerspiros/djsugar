@@ -6,7 +6,7 @@ mod bits;
 mod block;
 mod book;
 mod floor;
-mod mask;
+pub mod mask;
 mod mdct;
 
 use std::io::{self, Write};

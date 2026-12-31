@@ -1419,7 +1419,8 @@ impl Create {
 
     /// Lets go of what is held and undoes what the touch did so far.
     fn undo_touch(&mut self) {
-        if self.touch.lane_edit {
+        // With an edit of the gear's on top of the touch's own, that is not the one to take back.
+        if self.touch.lane_edit && !self.midi.edited {
             self.history.undo(&mut self.project);
             (self.clip, self.list.sel) = (None, Vec::new());
         }
@@ -1625,10 +1626,10 @@ impl Create {
                 'g' => Sg::Clip(Ct::Group),
                 'u' => Sg::Clip(Ct::Unique),
                 'e' => Sg::Clip(Ct::SplitHere),
-                'k' => Sg::More(Mo::Find),
                 'j' => Sg::Clip(Ct::Bounce),
                 _ => return false,
             },
+            Key::Char('k' | 'K') if m.alt => Sg::More(Mo::Find),
             Key::Char(c) if !m.alt => match c.to_ascii_lowercase() {
                 'm' if m.shift => Sg::Clip(Ct::Mute),
                 'c' if m.shift => Sg::More(Mo::Alike),
@@ -1661,7 +1662,7 @@ impl Create {
         self.more_tick(s);
         self.ahead_tick();
         // Shown beside another view it goes with the playhead as well.
-        if self.section != SONG && self.shell.other != Some(SONG) {
+        if !self.shows(SONG) {
             return;
         }
         let last = self.list.panned.replace(std::time::Instant::now());

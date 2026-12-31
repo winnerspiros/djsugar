@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use sugar_layout::Rect;
 use sugar_ui::Painter;
 
+use super::files::Fl;
 use super::kit::Icon;
 use super::{Cr, Create, Grab, MIDI_DEPTH, MIDI_LOOK, RACK, SUGAR, hit, kit, say, stem};
 use crate::create::render::What;
@@ -29,8 +30,6 @@ pub enum Sh {
     /// The song, or the open pattern, as a MIDI file.
     MidiSong,
     MidiPattern,
-    /// A kept project's channels and patterns added to this one.
-    Add(usize),
     /// A MIDI file as a song of its own.
     AsSong(usize),
 }
@@ -83,7 +82,7 @@ impl Sheet {
     }
 }
 
-fn templates_dir() -> Option<PathBuf> {
+pub(super) fn templates_dir() -> Option<PathBuf> {
     crate::create::projects_dir().map(|d| d.join("templates"))
 }
 
@@ -138,6 +137,7 @@ impl Create {
 
     fn show_tab(&mut self, tab: u8) {
         (self.sheet.tab, self.sheet.scroll) = (tab, 0.0);
+        self.shelf.menu = None;
         match tab {
             PROJECT | PARTS | UNDO | BACKUPS => {
                 self.open_files();
@@ -189,11 +189,6 @@ impl Create {
             Sh::Bundle => self.bundle(s),
             Sh::MidiSong => self.midi_out(s, What::Song),
             Sh::MidiPattern => self.midi_out(s, What::Pattern(self.pattern)),
-            Sh::Add(i) => {
-                if let Some(p) = self.recent(i) {
-                    self.add_project(s, &p);
-                }
-            }
             Sh::AsSong(i) => {
                 let Some(path) = self.midis.get(i).cloned() else { return };
                 match std::fs::read(&path).ok().and_then(|b| crate::create::midi::song(&b, &stem(&path))) {
@@ -278,6 +273,7 @@ impl Create {
             AUDIO => self.audio_page(p, s, page),
             _ => self.sync_page(p, s, page),
         }
+        self.file_menu(p, s, r);
     }
 
     /// What can be done with the project, over new ones to start, those kept and MIDI files to read in.
@@ -286,6 +282,7 @@ impl Create {
         let h = if r.w >= super::WIDE { 40.0 } else { kit::TOUCH };
         let packing = if self.sheet.bundling.is_some() { "Packing..." } else { "Save with its sounds" };
         let actions = [
+            ("New song", false, Target::Create(Cr::File(Fl::New))),
             ("Save", false, Target::Create(Cr::Save)),
             ("Save as a new version", false, t(Sh::Version)),
             (packing, self.sheet.bundling.is_some(), t(Sh::Bundle)),

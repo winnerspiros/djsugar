@@ -17,6 +17,8 @@ const FLAT_KEYS: [[u8; 6]; 2] = [[5, 10, 3, 8, 1, 1], [2, 7, 0, 5, 10, 3]];
 /// The key a chord played from the markers is laid about, and how hard it is struck.
 pub(super) const CHORD_KEY: i32 = 55;
 const CHORD_VEL: u8 = 92;
+/// The C a bass line's roots are counted from.
+const BASS_KEY: i32 = 36;
 
 impl Create {
     /// The rows of the chords' list: the progressions of the key, and what reads and plays the markers' chords.
@@ -33,6 +35,7 @@ impl Create {
         if p.markers.iter().any(|m| chord_of(&m.name).is_some()) {
             let on = p.channels.get(self.channel).map_or("", |c| c.name.as_str());
             v.push(row(format!("Play the markers' chords on {on}"), false, Sg::More(Mo::PlayChords)));
+            v.push(row(format!("Play their bass on {on}"), false, Sg::More(Mo::PlayBass)));
         }
         v
     }
@@ -103,8 +106,8 @@ impl Create {
 
     /// Plays the chords the markers name on the open channel: a pattern of its own, each chord held to the next
     /// one (a marker that names none does not stop it) and laid near the one before, on a clip under the song from
-    /// the first chord on, for as long as a pattern can be.
-    pub(super) fn play_chords(&mut self, s: &mut State) {
+    /// the first chord on, for as long as a pattern can be. With `bass`, only their roots, low.
+    pub(super) fn play_chords(&mut self, s: &mut State, bass: bool) {
         let p = &self.project;
         let end = p.looped.map_or(p.song_steps(), |l| l.1).max(p.markers.last().map_or(0, |m| m.at + p.bar_steps()));
         let named: Vec<(u32, Chord)> = p.markers.iter().filter_map(|m| Some((m.at, chord_of(&m.name)?))).collect();
@@ -115,7 +118,7 @@ impl Create {
         let (mut notes, mut about, mut played) = (Vec::new(), CHORD_KEY, 0);
         for (k, &(from, (root, steps))) in named.iter().enumerate().filter(|n| n.1.0 < last) {
             let to = named.get(k + 1).map_or(end, |n| n.0).min(last);
-            let keys = voiced(root, steps, about);
+            let keys = if bass { vec![BASS_KEY + i32::from(root)] } else { voiced(root, steps, about) };
             about = keys.iter().sum::<i32>() / keys.len().max(1) as i32;
             let len = (to - from).max(1) * STEP;
             notes.extend(keys.iter().map(|&k| Note::new((from - first) * STEP, len, k.clamp(0, 127) as u8, CHORD_VEL)));
@@ -125,7 +128,7 @@ impl Create {
         self.edit();
         let p = &mut self.project;
         let n = p.add_pattern();
-        p.patterns[n].name = "Chords".into();
+        p.patterns[n].name = if bass { "Bass line" } else { "Chords" }.into();
         p.patterns[n].resize(last - first);
         if let Some(slot) = p.patterns[n].notes.get_mut(channel) {
             *slot = notes;
@@ -136,7 +139,8 @@ impl Create {
         self.choose(vec![i], Some(i));
         self.show_clip(i);
         let rest = if played < named.len() { ", as far as one pattern goes" } else { "" };
-        say(s, format!("{played} chords on {name}{rest}: open the clip to play them your way"));
+        let what = if bass { "roots" } else { "chords" };
+        say(s, format!("{played} {what} on {name}{rest}: open the clip to play them your way"));
     }
 }
 

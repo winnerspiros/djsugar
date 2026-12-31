@@ -59,6 +59,9 @@ impl Create {
         if self.clip.and_then(|i| self.project.clips.get(i)).is_some_and(|c| matches!(c.kind, Kind::Audio(_))) {
             items.push(("Edit", false, Cr::Edit(edit::Ed::Clip)));
         }
+        if self.has_takes() {
+            items.push(("Takes", self.rec.lanes.open, Cr::Rec(record::Rc::Takes)));
+        }
         items.push(("Record", self.rec.open, Cr::Rec(record::Rc::Open)));
         items.extend([
             ("Time", lit(Menu::Time), menu(Menu::Time)),

@@ -9,6 +9,8 @@ use std::path::Path;
 /// The most markers read from a file, and bytes of their names.
 const MOST: usize = 10_000;
 const WORDS: u64 = 1 << 20;
+/// The most chunks looked through for one: a broken file may be made of millions.
+const CHUNKS: usize = 4096;
 
 /// Goes to the chunk `id` of a WAV file; its length, and how long the file says it is itself.
 pub(super) fn find(f: &mut File, id: &[u8; 4]) -> io::Result<Option<(u32, u32)>> {
@@ -20,7 +22,10 @@ pub(super) fn find(f: &mut File, id: &[u8; 4]) -> io::Result<Option<(u32, u32)>>
     }
     let whole = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
     let mut chunk = [0; 8];
-    while f.read_exact(&mut chunk).is_ok() {
+    for _ in 0..CHUNKS {
+        if f.read_exact(&mut chunk).is_err() {
+            break;
+        }
         let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
         if &chunk[..4] == id {
             return Ok(Some((len, whole)));
@@ -132,13 +137,14 @@ pub fn looped(path: &Path) -> Option<Looped> {
 /// The markers in a WAV file, in order, for a sound to be cut at: where its parts start when it has only those.
 /// None in any other file.
 pub fn read(path: &Path) -> Vec<usize> {
-    let all = cues(path);
-    if !all.marks.is_empty() {
-        return all.marks;
+    let mut all = cues(path);
+    // One on the very start parts nothing.
+    all.marks.retain(|m| *m > 0);
+    if all.marks.is_empty() {
+        all.marks = all.parts.iter().map(|p| p.span.start).filter(|m| *m > 0).collect();
+        all.marks.dedup();
     }
-    let mut starts: Vec<usize> = all.parts.iter().map(|p| p.span.start).collect();
-    starts.dedup();
-    starts
+    all.marks
 }
 
 /// All that is marked in a WAV file; nothing in any other file.
@@ -200,7 +206,10 @@ fn marked(path: &Path) -> io::Result<Cues> {
 fn find_list(f: &mut File) -> io::Result<Option<u32>> {
     f.seek(SeekFrom::Start(12))?;
     let mut head = [0; 12];
-    while f.read_exact(&mut head).is_ok() {
+    for _ in 0..CHUNKS {
+        if f.read_exact(&mut head).is_err() {
+            break;
+        }
         let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
         if &head[..4] == b"LIST" && &head[8..] == b"adtl" {
             return Ok(Some(len.saturating_sub(4)));
@@ -224,8 +233,12 @@ mod tests {
             let l = Looped { span: 100..1_900, root: 57 };
             let part = |span, name: &str| Part { span, name: name.into() };
             let all = Cues {
-                marks: vec![10, 700, 2_000],
-                names: BTreeMap::from([(700, "Drop it".into()), (2_000, "\u{39a}\u{3ad}\u{3bb}\u{3b1}".into())]),
+                marks: vec![0, 10, 700, 2_000],
+                names: BTreeMap::from([
+                    (0, "In".into()),
+                    (700, "Drop it".into()),
+                    (2_000, "\u{39a}\u{3ad}\u{3bb}\u{3b1}".into()),
+                ]),
                 parts: vec![part(0..900, "Verse"), part(900..1_500, "")],
                 looped: Some(l),
             };
