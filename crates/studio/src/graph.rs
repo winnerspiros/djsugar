@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
-use crate::automation::Compiled;
+use crate::automation::{self, Compiled};
 use crate::fx::{KeyTap, PluginRef, Transport};
 use crate::instrument::{Instrument, Kind};
 use crate::meters::Meters;
@@ -379,7 +379,7 @@ impl Graph {
             let copy = |f: From| listened.contains(&f).then(|| Stereo::new(BLOCK));
             (g.nodes[i].input, g.nodes[i].dry) = (copy(From::Input(i)), copy(From::Dry(i)));
         }
-        g.automate(strips.iter().map(|s| s.1));
+        g.automate(automation::compile(strips.iter().flat_map(|s| &s.1.automation), |id| p.value_of(id)));
         let at = |t: i64| g.tempo.sample_at(t as f64).round().max(0.0) as u64;
         g.looped = p.looped.filter(|(a, b)| b > a).map(|(a, b)| (at(a), at(b)));
         g
@@ -433,8 +433,8 @@ impl Graph {
         }
     }
 
-    fn automate<'a>(&mut self, strips: impl Iterator<Item = &'a Strip>) {
-        let lanes: Vec<Compiled> = strips.flat_map(|s| &s.automation).filter_map(|l| l.compile(&self.tempo)).collect();
+    /// Gives each source and strip the automation of its knobs.
+    fn automate(&mut self, lanes: Vec<Compiled>) {
         for lane in lanes {
             let id = lane.param;
             if id.slot == Slot::Source {
@@ -793,10 +793,11 @@ impl Source {
         for from in (0..n).step_by(SUB) {
             let to = (from + SUB).min(n);
             if clock.playing {
-                let at = clock.heard(from, 0) as f64;
+                let tick = tempo.tick_at(clock.heard(from, 0) as f64);
                 for i in 0..self.lanes.len() {
-                    let v = self.lanes[i].value_at(at);
-                    self.set(self.lanes[i].param.index, v);
+                    if let Some(v) = self.lanes[i].step(tick) {
+                        self.set(self.lanes[i].param.index, v);
+                    }
                 }
             }
             if let Some((i, _)) = &mut self.play {
@@ -846,19 +847,8 @@ impl Source {
     /// The audio clips from sample `pos` of the song, over the frames `from..to`.
     fn clips(&mut self, pos: u64, from: usize, to: usize) {
         let end = pos + (to - from) as u64;
-        let (left, right) = (&mut self.out.l[from..to], &mut self.out.r[from..to]);
         for s in self.spans.iter().take_while(|s| s.start < end).filter(|s| s.end > pos) {
-            let a = s.start.max(pos);
-            let first = (a - s.start + s.offset) as usize;
-            let k = (a - pos) as usize;
-            let frames = (s.end.min(end) - a) as usize;
-            let (l, r) = (s.sample.left.get(first..).unwrap_or(&[]), s.sample.right.get(first..).unwrap_or(&[]));
-            for (o, x) in left[k..k + frames].iter_mut().zip(l) {
-                *o += x * s.gain;
-            }
-            for (o, x) in right[k..k + frames].iter_mut().zip(r) {
-                *o += x * s.gain;
-            }
+            s.mix(pos, &mut self.out.l[from..to], &mut self.out.r[from..to]);
         }
     }
 
@@ -1004,7 +994,9 @@ impl Node {
             let at = from..(from + SUB).min(n);
             if clock.playing {
                 for (late, lane) in &mut self.lanes {
-                    turn(&mut self.strip, lane.param, lane.value_at(clock.heard(from, *late) as f64));
+                    if let Some(v) = lane.step(tempo.tick_at(clock.heard(from, *late) as f64)) {
+                        turn(&mut self.strip, lane.param, v);
+                    }
                 }
             }
             for (levels, s) in self.sends.iter_mut().zip(&self.strip.sends) {
