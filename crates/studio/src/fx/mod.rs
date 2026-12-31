@@ -42,6 +42,7 @@ mod testkit;
 mod tilt;
 mod vinyl;
 mod vocoder;
+mod voice;
 
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +84,7 @@ pub use tame::*;
 pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
+pub use voice::*;
 
 use crate::param::{Desc, desc};
 use crate::sample::Sample;
@@ -297,6 +299,7 @@ effects! {
     Looper "Loop" Beat LOOP_PARAMS Looper;
     Sweep "Sweep" Filter SWEEP_PARAMS Sweep;
     Rise "Rise" Beat RISE_PARAMS Rise;
+    Voice "Voice" Dynamics VOICE_PARAMS Voice;
 }
 
 impl EffectKind {

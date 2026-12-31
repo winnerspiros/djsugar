@@ -84,6 +84,7 @@ impl EffectKind {
             EffectKind::Looper => super::looper::LOOP_PRESETS,
             EffectKind::Sweep => super::sweep::SWEEP_PRESETS,
             EffectKind::Rise => super::rise::RISE_PRESETS,
+            EffectKind::Voice => super::voice::VOICE_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
