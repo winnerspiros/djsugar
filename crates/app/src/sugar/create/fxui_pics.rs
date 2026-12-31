@@ -13,7 +13,7 @@ use djsugar_studio::fx::{
 use djsugar_studio::loudness::Analyser;
 use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
-use sugar_ui::{Painter, Style, Weight, rgb};
+use sugar_ui::{Painter, Style, Weight};
 
 use super::fxui::{Fx, hz};
 use super::kit::{self, S1, S2, S3, S4};
@@ -22,7 +22,7 @@ use super::{Cr, Create, Grab, SMALL, TEXT, TOUCH, fade, hit};
 use crate::create::{Insert, KNOBS, effect_kind, look};
 use crate::state::{State, Target};
 
-const GRID: u32 = rgb(0x1d2025);
+const GRID: u32 = look::SIXTEENTH;
 /// The decibels either side of flat an equalizer's picture spans.
 const EQ_DB: f32 = 24.0;
 /// Points across the live spectrum, and what it falls a frame in dB.
@@ -281,7 +281,7 @@ pub(super) fn trace(p: &mut Painter, g: Rect, n: usize, y: impl Fn(usize) -> f32
             let mid = (a + b) * 0.5;
             p.rect(x, mid.min(floor), dx + 0.5, (floor - mid).abs(), 0.0, under);
         }
-        p.rect(x, a.min(b) - 1.0, dx + 0.6, (a - b).abs() + 2.0, 0.0, ink);
+        p.line((x, a), (x + dx, b), 2.0, ink);
         a = b;
     }
 }
@@ -599,7 +599,7 @@ impl Create {
             let rad = if held { 11.0 } else { 9.0 };
             let ink = if on { look::hue(b) } else { kit::TEXT3 };
             p.glow(x - rad, y - rad, rad * 2.0, rad * 2.0, rad, 10.0, fade(ink, if held { 0x90 } else { 0x30 }));
-            p.outlined(x - rad, y - rad, rad * 2.0, rad * 2.0, rad, rgb(0x141416), 2.0, ink);
+            p.outlined(x - rad, y - rad, rad * 2.0, rad * 2.0, rad, kit::INK1, 2.0, ink);
             let label = if many { format!("{}", b + 1) } else { ["C", "L", "1", "2", "H"][b].to_owned() };
             let c = Rect::new(x - rad, y - rad, rad * 2.0, rad * 2.0);
             kit::centred(p, c, Style::new(9.0, Weight::Bold, if on { TEXT } else { kit::TEXT3 }), &label);
@@ -630,7 +630,7 @@ impl Create {
             let t = Target::Create(Cr::Fx(Fx::Node(b as u8)));
             let held = s.lit(t) || usize::from(self.fx.band()) == b;
             let (cx, rad) = (x + w * 0.5, if held { 11.0 } else { 9.0 });
-            p.outlined(cx - rad, y - rad, rad * 2.0, rad * 2.0, rad, rgb(0x141416), 2.0, ink);
+            p.outlined(cx - rad, y - rad, rad * 2.0, rad * 2.0, rad, kit::INK1, 2.0, ink);
             let label = ["1", "2", "3"][b];
             kit::centred(
                 p,
@@ -672,7 +672,7 @@ impl Create {
         trace(p, g, n, |k| y_of(shaper_curve(v, k as f32 / n as f32)), tint, y_of(0.0), fade(tint, 0x24));
         for (k, &x) in v[..SHAPER_POINTS].iter().enumerate() {
             let cx = g.x + g.w * (k + 1) as f32 / SHAPER_POINTS as f32;
-            p.outlined(cx - 6.0, y_of(x) - 6.0, 12.0, 12.0, 6.0, rgb(0x141416), 2.0, tint);
+            p.outlined(cx - 6.0, y_of(x) - 6.0, 12.0, 12.0, 6.0, kit::INK1, 2.0, tint);
         }
         hit(s, g, Target::Create(Cr::Fx(Fx::Draw)));
     }
@@ -769,7 +769,7 @@ impl Create {
         if let Some(t) = threshold {
             let y = g.y + g.h - up(t);
             p.rect(g.x, y - 1.0, g.w, 2.0, 1.0, TEXT);
-            p.text(g.x + S1, y - S1, Style { colour: TEXT, ..TINY }, "THRESHOLD");
+            p.text(g.x + S1, y - S1, Style { colour: TEXT, ..TINY }, "Threshold");
         }
         let less = self.past.all.get((self.past.at + PAST - 1) % PAST).map_or(0.0, |x| x.1);
         let t = format!("{less:.1} dB");
@@ -872,11 +872,8 @@ fn probe_picture(p: &mut Painter, g: Rect, shown: &Shown, ear: &Ear, tint: u32) 
             let (w, h) = (g.w / rows as f32, g.h / *bands as f32);
             for (n, &db) in v.iter().enumerate() {
                 let u = ((db + 15.0) / 21.0).clamp(0.0, 1.0);
-                let ink = look::mix(
-                    rgb(0x0c0d10),
-                    if u > 0.8 { look::mix(tint, TEXT, (u - 0.8) * 2.0) } else { tint },
-                    u * u,
-                );
+                let ink =
+                    look::mix(kit::INK0, if u > 0.8 { look::mix(tint, TEXT, (u - 0.8) * 2.0) } else { tint }, u * u);
                 let (m, b) = (n / bands, n % bands);
                 p.rect(g.x + m as f32 * w, g.y + g.h - (b + 1) as f32 * h, w + 0.4, h + 0.4, 0.0, ink);
             }

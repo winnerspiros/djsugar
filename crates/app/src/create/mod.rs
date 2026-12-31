@@ -38,7 +38,7 @@ pub const PPQ: u32 = 96;
 /// Ticks to a step of the rack: a sixteenth.
 pub const STEP: u32 = PPQ / 4;
 /// The colours a clip can be given, after its kind's own.
-pub const COLOURS: [u32; 9] = [0, 0xff6b6b, 0xffb35c, 0xf5e663, 0x9be38f, 0x5fd4c8, 0x7fb8ff, 0xb48cff, 0xff8fd0];
+pub const COLOURS: [u32; 9] = [0, 0xff7b7b, 0xffa54b, 0xf8d64c, 0x69e189, 0x48ded3, 0x6ab3fd, 0xb092fe, 0xfe7fc0];
 
 /// A named place on the playlist's ruler, in steps.
 #[derive(Clone, Debug, PartialEq)]

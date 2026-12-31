@@ -53,7 +53,10 @@ fn vs(@builtin(vertex_index) v: u32, q: Quad) -> Out {
     let half = q.rect.zw * 0.5;
     let pad = 1.0 + q.shape.z;
     let local = (corner * 2.0 - 1.0) * (half + pad);
-    let px = q.rect.xy + half + local;
+    // A line's box is turned about its middle, by the cosine and sine in its stroke.
+    let turned = q.shape.w > 0.2 && q.shape.w < 0.3;
+    let t = select(vec2(1.0, 0.0), unpack2x16snorm(q.stroke), turned);
+    let px = q.rect.xy + half + vec2(t.x * local.x - t.y * local.y, t.y * local.x + t.x * local.y);
     var o: Out;
     o.pos = to_clip(px);
     o.local = local;

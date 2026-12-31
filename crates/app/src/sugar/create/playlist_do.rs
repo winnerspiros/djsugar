@@ -26,7 +26,7 @@ impl Create {
             Sg::Audio => {
                 self.place = 1;
                 if self.picked.is_none() {
-                    say(s, "Pick a sound in BROWSE, then tap the song where it goes".into());
+                    say(s, "Pick a sound in Browse, then tap the song where it goes".into());
                     if self.bars.strip.is_some() || !self.list.roomy {
                         self.section = BROWSE;
                     }
@@ -100,7 +100,7 @@ impl Create {
         let now = self.stage_now().or(self.list.perf.last()).unwrap_or(0.0).min(end(&self.project));
         let clips = self.list.perf.take(&self.project, now);
         if clips.is_empty() {
-            return say(s, "Nothing has been launched yet: tap clips while LAUNCH is on".into());
+            return say(s, "Nothing has been launched yet: tap clips while Launch is on".into());
         }
         if self.live.as_ref().is_some_and(Live::playing) {
             self.play(s);
@@ -429,7 +429,7 @@ impl Create {
             Tm::Delete => "taken out",
             _ => "doubled",
         };
-        say(s, format!("{bars} bars {what}: UNDO brings the song back"));
+        say(s, format!("{bars} bars {what}: Undo brings the song back"));
     }
 
     fn arr_do(&mut self, s: &mut State, a: Ar) {

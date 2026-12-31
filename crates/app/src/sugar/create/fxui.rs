@@ -15,7 +15,8 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::fxui_pics::drawn;
 use super::kit::{self, S1, S2, S3, S4};
 use super::mixer::{SAFE, TINY, VALUE, cut, tint_of, toggle};
-use super::{Cr, Create, DIM, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
+use super::{Cr, Create, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
+use crate::create::look;
 use crate::create::{Insert, KNOBS, SLOTS, effect_kind};
 use crate::state::{State, Target};
 
@@ -233,30 +234,12 @@ pub(super) fn dial(p: &mut Painter, s: &mut State, r: Rect, room: Rect, d: &Dial
     let t = Target::Create(Cr::Turn(id));
     let k = (r.w - S2).min(r.h - 28.0).clamp(26.0, 84.0);
     let (cx, cy) = (r.x + r.w * 0.5, r.y + DIAL_TOP + k * 0.5);
-    let rad = k * 0.5;
-    let thick = (k * 0.09).max(3.0);
-    let lit = s.lit(t);
-    let u = d.at.clamp(0.0, 1.0);
-    p.text_in(
-        r.x + (r.w - p.text_width(TINY, d.name).min(r.w)) * 0.5,
-        r.y + 9.0,
-        r.w,
-        Style { colour: DIM, ..TINY },
-        d.name,
-    );
-    p.arc(cx, cy, rad, thick, 0.625, 0.75, kit::INK0);
-    let (a, b) = if d.centred { (u.min(0.5), u.max(0.5)) } else { (0.0, u) };
-    if b - a > 0.003 {
-        p.arc(cx, cy, rad, thick, 0.625 + a * 0.75, (b - a) * 0.75, if lit { TEXT } else { d.tint });
-    }
-    let body = rad - thick - 2.0;
-    p.disc(cx, cy + 1.5, body, fade(rgb(0x000000), 0x90), 0);
-    p.gradient(cx - body, cy - body, body * 2.0, body * 2.0, body, rgb(0x3a3a3f), rgb(0x1e1e21), 1.0, kit::LINE);
-    let (sn, cs) = ((0.625 + u * 0.75) * std::f32::consts::TAU).sin_cos();
-    let dot = (body * 0.2).max(2.5);
-    p.disc(cx + sn * body * 0.62, cy - cs * body * 0.62, dot, TEXT, TEXT);
-    let vw = p.text_width(VALUE, d.text).min(r.w);
-    p.text_in(r.x + (r.w - vw) * 0.5, cy + rad + 11.0, r.w, VALUE, d.text);
+    let name = Style { colour: kit::TEXT2, ..kit::CAPTION };
+    let push = kit::lift(s, t);
+    kit::centred(p, Rect::new(r.x - S1, r.y, r.w + S2, 12.0), name, d.name);
+    look::dial(p, (cx, cy), k * 0.5, (if d.centred { 0.5 } else { 0.0 }, d.at), d.tint, push);
+    let value = Style { colour: look::mix(TEXT, d.tint, push), ..kit::CAPTION };
+    kit::centred(p, Rect::new(r.x - S1, cy + k * 0.5 + 1.0, r.w + S2, 14.0), value, d.text);
     hit(s, touched, t);
 }
 
@@ -443,7 +426,7 @@ impl Create {
         p.text(x + w - S3 - vw, y + 28.0, kit::TITLE, &typed);
         let bw = (w - S2 * 2.0 - S1 * 3.0) / 4.0;
         for (n, (label, d)) in
-            [("TYPE", Dm::Type), ("RESET", Dm::Reset), ("AUTOMATE", Dm::Automate), ("LEARN", Dm::Learn)]
+            [("Type", Dm::Type), ("Reset", Dm::Reset), ("Automate", Dm::Automate), ("Learn", Dm::Learn)]
                 .into_iter()
                 .enumerate()
         {
@@ -718,7 +701,7 @@ impl Create {
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         hit(s, r, Target::Create(Cr::Fx(Fx::Ground)));
         let y = r.y + S1;
-        let mut x = chip(p, s, Rect::new(r.x + S2, y, 84.0, TOUCH), "< MIXER", false, Cr::Fx(Fx::Close)) + S3;
+        let mut x = chip(p, s, Rect::new(r.x + S2, y, 84.0, TOUCH), "Mixer", false, Cr::Fx(Fx::Close)) + S3;
         p.rect(x, y + S3, 4.0, TOUCH - S3 * 2.0, 2.0, tint);
         let room = (r.w - 420.0).clamp(60.0, 150.0);
         x += S2 + p.text_in(x + S2, y + 30.0, room, Style::new(14.0, Weight::Bold, TEXT), &st.name) + S3;
@@ -740,7 +723,7 @@ impl Create {
             kit::button(p, s, Rect::new(x, y, w, TOUCH), label, look, Target::Create(Cr::Fx(Fx::Slot(*n as u8))));
             x += w + S1;
         }
-        let name = if ins.is_empty() { "PICK".into() } else { self.slot_name(&ins) };
+        let name = if ins.is_empty() { "Pick".into() } else { self.slot_name(&ins) };
         let change = Rect::new(r.x + r.w - kw - S2, y, kw, TOUCH);
         chip(p, s, change, &format!("{name}  v"), self.fx.over == Over::Picker, Cr::Fx(Fx::Pick));
         let body = Rect::new(r.x + S2, y + TOUCH + S1, r.w - S4, r.h - TOUCH - S2 - S1);
@@ -772,7 +755,7 @@ impl Create {
             let gh = (body.h - self.knob_room(&spec, body.w) - S2).clamp(body.h * 0.35, body.h * 0.7).floor();
             (Rect::new(body.x, body.y, body.w, gh), Rect::new(body.x, body.y + gh + S2, body.w, body.h - gh - S2))
         };
-        p.outlined(graph.x, graph.y, graph.w, graph.h, kit::R3, rgb(0x0c0d10), 1.0, kit::LINE_SOFT);
+        kit::well(p, graph);
         self.fx_picture(p, s, graph, &ins, &spec, (i, k), tint);
         self.fx_knobs(p, s, knobs, &ins, &spec, (i, k), tint);
     }
@@ -785,14 +768,14 @@ impl Create {
         let plain = ins.knobs == Insert::new(ins.kind).knobs;
         let name = on.map_or(if plain { "As it starts" } else { "Own setting" }, |n| all[n].0.as_str()).to_owned();
         let mut x = r.x;
-        toggle(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "ON", !ins.off, SAFE, Cr::Fx(Fx::On));
+        toggle(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "On", !ins.off, SAFE, Cr::Fx(Fx::On));
         x += TOUCH + S1;
         // The mix, dragged across its own bar.
         let mix = Rect::new(x, r.y, 92.0, TOUCH);
         let id = ParamId::new(i as u16, Slot::Insert(k), INSERT_MIX);
         p.outlined(mix.x, mix.y + 2.0, mix.w, mix.h - 4.0, kit::R2, kit::INK0, 1.0, kit::LINE_SOFT);
         p.rect(mix.x + 1.0, mix.y + mix.h - 9.0, (mix.w - 2.0) * ins.mix, 6.0, 3.0, fade(tint, 0xc0));
-        kit::centred(p, Rect::new(mix.x, mix.y, mix.w, mix.h - S2), VALUE, &format!("MIX {:.0}%", ins.mix * 100.0));
+        kit::centred(p, Rect::new(mix.x, mix.y, mix.w, mix.h - S2), VALUE, &format!("Mix {:.0}%", ins.mix * 100.0));
         hit(s, mix, Target::Create(Cr::Turn(id)));
         x += mix.w + S2;
         if !all.is_empty() {
@@ -806,16 +789,16 @@ impl Create {
             chip(p, s, Rect::new(x, r.y, TOUCH, TOUCH), ">", false, Cr::Fx(Fx::Step(1)));
             x += TOUCH + S1;
         }
-        chip(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "KEEP", false, Cr::Fx(Fx::Keep));
+        chip(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "Keep", false, Cr::Fx(Fx::Keep));
         x += TOUCH + S1;
         let compared = self.fx.other.as_ref().is_some_and(|o| o.0 == (i, k));
         chip(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "A/B", compared, Cr::Fx(Fx::Other));
         x += TOUCH + S1;
-        chip(p, s, Rect::new(x, r.y, TOUCH + S2, TOUCH), "DELTA", ins.delta, Cr::Fx(Fx::Delta));
+        chip(p, s, Rect::new(x, r.y, TOUCH + S2, TOUCH), "Delta", ins.delta, Cr::Fx(Fx::Delta));
         x += TOUCH + S2 + S1;
         let left = r.x + r.w - x;
         if effect_kind(ins.kind).is_some_and(EffectKind::keyed) && left >= TOUCH {
-            let from = ins.key.and_then(|c| self.project.channels.get(c)).map_or("KEY", |c| c.name.as_str());
+            let from = ins.key.and_then(|c| self.project.channels.get(c)).map_or("Key", |c| c.name.as_str());
             let b = Rect::new(x, r.y, left.min(120.0), TOUCH);
             chip(p, s, b, from, ins.key.is_some(), Cr::Fx(Fx::Keys));
         }
@@ -1019,9 +1002,9 @@ impl Create {
         };
         let now = open.kind;
         if !open.is_empty() {
-            tile(p, s, None, "REMOVE", false, Fx::Kind(0));
+            tile(p, s, None, "Remove", false, Fx::Kind(0));
         }
-        tile(p, s, None, "CANCEL", false, Fx::Shut);
+        tile(p, s, None, "Cancel", false, Fx::Shut);
         let mut shelves: Vec<Group> = Vec::new();
         for g in EffectKind::ALL.iter().filter_map(EffectKind::group) {
             if !shelves.contains(&g) {
@@ -1080,7 +1063,7 @@ impl Create {
             .map(|(n, (name, mine))| (name, on == Some(n), Fx::Preset(n as u16), mine.map(|k| Fx::Forget(k as u16))))
             .collect();
         if rows.is_empty() {
-            return kit::centred(p, r, SMALL, "No presets yet: turn the knobs, then KEEP");
+            return kit::centred(p, r, SMALL, "No presets yet: turn the knobs, then Keep");
         }
         self.list_rows(p, s, r, &rows);
     }
@@ -1116,7 +1099,7 @@ impl Create {
             })
             .collect();
         if rows.is_empty() {
-            return kit::centred(p, r, SMALL, "No chains kept yet: KEEP CHAIN on a strip keeps its effects");
+            return kit::centred(p, r, SMALL, "No chains kept yet: Keep chain on a strip keeps its effects");
         }
         self.list_rows(p, s, r, &rows);
     }

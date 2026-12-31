@@ -70,7 +70,7 @@ impl Create {
     /// The switch between the open channel's presets and its knobs, where it has any.
     pub(super) fn knobs_chip(&self, p: &mut Painter, s: &mut State, r: Rect) {
         if !self.project.channels[self.channel].descs().is_empty() {
-            chip(p, s, r, "KNOBS", self.fx.knobs, Cr::Fx(Fx::Knobs));
+            chip(p, s, r, "Knobs", self.fx.knobs, Cr::Fx(Fx::Knobs));
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.plug_chip(p, s, Rect::new(r.x - r.w - S2, r.y, r.w, r.h));
@@ -121,7 +121,7 @@ impl Create {
                 }
                 match parts.get(n) {
                     Some(x) => chip(p, s, b, x.0, n == part, Cr::Fx(Fx::Part(n as u8))),
-                    None => chip(p, s, b, "AS IT CAME", false, Cr::Fx(Fx::Plain)),
+                    None => chip(p, s, b, "As it came", false, Cr::Fx(Fx::Plain)),
                 };
             }
             body = Rect::new(body.x + PARTS + S3, body.y, body.w - PARTS - S3, body.h);
@@ -155,7 +155,7 @@ impl Create {
 
     /// One note of `spec` drawn in `r`: its loudness from the key down to its end, and its wave; a tap plays it.
     fn note_heard(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec, tint: u32) {
-        p.outlined(r.x, r.y, r.w, r.h, kit::R3, sugar_ui::rgb(0x0c0d10), 1.0, kit::LINE_SOFT);
+        kit::well(p, r);
         hit(s, r, Target::Create(Cr::Sound(sound::Sp::Hear)));
         if !spec.kind.samples().is_empty() {
             return kit::centred(p, r, SMALL, "Tap to hear it");
@@ -190,7 +190,7 @@ impl Create {
         }
         let off = top.x + top.w * HELD / (HELD + RING);
         p.rect(off, top.y, 1.0, top.h, 0.0, kit::TEXT3);
-        p.text(off + S1, top.y + 9.0, Style { colour: kit::TEXT2, ..TINY }, "KEY UP");
+        p.text(off + S1, top.y + 9.0, Style { colour: kit::TEXT2, ..TINY }, "Key up");
         let mid = low + half * 0.5;
         p.rect(top.x, mid, top.w, 1.0, 0.0, kit::LINE);
         let last = note.wave.len() - 1;

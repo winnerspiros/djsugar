@@ -25,13 +25,13 @@ pub enum Lane {
 
 impl Lane {
     pub const ALL: [(&str, Lane); 7] = [
-        ("VELOCITY", Lane::Velocity),
-        ("PAN", Lane::Pan),
-        ("PITCH", Lane::Pitch),
-        ("FINE", Lane::Fine),
-        ("SHIFT", Lane::Shift),
-        ("MOD", Lane::Mod),
-        ("CHANCE", Lane::Chance),
+        ("Velocity", Lane::Velocity),
+        ("Pan", Lane::Pan),
+        ("Pitch", Lane::Pitch),
+        ("Fine", Lane::Fine),
+        ("Shift", Lane::Shift),
+        ("Mod", Lane::Mod),
+        ("Chance", Lane::Chance),
     ];
 
     /// Whether its bars stand from the middle, where nothing is changed.

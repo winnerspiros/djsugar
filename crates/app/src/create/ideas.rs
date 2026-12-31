@@ -68,7 +68,7 @@ fn mix(seed: u32) -> u32 {
 /// across sixteen steps; 0 is off.
 pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
     (
-        "HOUSE",
+        "House",
         [
             [110, 0, 0, 0, 110, 0, 0, 0, 110, 0, 0, 0, 110, 0, 0, 0],
             [0; 16],
@@ -77,7 +77,7 @@ pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
         ],
     ),
     (
-        "TRAP",
+        "Trap",
         [
             [120, 0, 0, 0, 0, 0, 0, 90, 0, 0, 110, 0, 0, 0, 0, 0],
             [0, 0, 0, 0, 0, 0, 0, 0, 110, 0, 0, 0, 0, 0, 0, 0],
@@ -86,7 +86,7 @@ pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
         ],
     ),
     (
-        "BREAKS",
+        "Breaks",
         [
             [115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0],
             [0, 0, 0, 0, 110, 0, 0, 40, 0, 50, 0, 0, 110, 0, 0, 0],
@@ -95,7 +95,7 @@ pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
         ],
     ),
     (
-        "GARAGE",
+        "Garage",
         [
             [115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 110, 0, 0, 0, 0, 0],
             [0, 0, 0, 0, 105, 0, 0, 0, 0, 0, 0, 0, 105, 0, 0, 0],
@@ -104,7 +104,7 @@ pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
         ],
     ),
     (
-        "DEMBOW",
+        "Dembow",
         [
             [115, 0, 0, 0, 110, 0, 0, 0, 115, 0, 0, 0, 110, 0, 0, 0],
             [0, 0, 0, 100, 0, 0, 100, 0, 0, 0, 0, 100, 0, 0, 100, 0],
@@ -117,7 +117,7 @@ pub const BEATS: [(&str, [[u8; 16]; 4]); 5] = [
 /// Humanizing by feel: how far notes drift in time (ticks), lean late (+) or early (-), and how much
 /// velocity spreads.
 pub const FEELS: [(&str, u32, i32, u8); 4] =
-    [("TIGHT", 1, 0, 6), ("LOOSE", 4, 0, 18), ("LAID BACK", 2, 4, 10), ("PUSHED", 2, -3, 12)];
+    [("Tight", 1, 0, 6), ("Loose", 4, 0, 18), ("Laid back", 2, 4, 10), ("Pushed", 2, -3, 12)];
 
 /// Gives `notes` the feel `which`, the same each time for the same notes.
 pub fn feel(notes: &mut [Note], which: usize) {

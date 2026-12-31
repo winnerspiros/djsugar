@@ -40,22 +40,22 @@ pub enum Quick {
 }
 
 pub const QUICK: [(&str, Quick); 16] = [
-    ("QUANTIZE", Quick::Quantize),
-    ("STARTS", Quick::Starts),
-    ("LEGATO", Quick::Legato),
-    ("CHOP", Quick::Chop),
-    ("GLUE", Quick::Glue),
-    ("SHORT", Quick::Short),
-    ("REVERSE", Quick::Flip),
-    ("x2 LONG", Quick::Double),
-    ("/2 LONG", Quick::Half),
-    ("-OCT", Quick::Up(-12)),
+    ("Quantize", Quick::Quantize),
+    ("Starts", Quick::Starts),
+    ("Legato", Quick::Legato),
+    ("Chop", Quick::Chop),
+    ("Glue", Quick::Glue),
+    ("Short", Quick::Short),
+    ("Reverse", Quick::Flip),
+    ("x2 Long", Quick::Double),
+    ("/2 Long", Quick::Half),
+    ("-Oct", Quick::Up(-12)),
     ("-1", Quick::Up(-1)),
     ("+1", Quick::Up(1)),
-    ("+OCT", Quick::Up(12)),
-    ("FIT SCALE", Quick::ToScale),
-    ("MUTE", Quick::Mute),
-    ("SLIDE", Quick::Slide),
+    ("+Oct", Quick::Up(12)),
+    ("Fit scale", Quick::ToScale),
+    ("Mute", Quick::Mute),
+    ("Slide", Quick::Slide),
 ];
 
 /// A tool with knobs, its changes heard and seen as they turn.
@@ -142,99 +142,99 @@ impl Tool {
 
     pub fn name(self) -> &'static str {
         match self {
-            Tool::Quantize => "QUANTIZE",
-            Tool::Chop => "CHOP",
-            Tool::Strum => "STRUM",
-            Tool::Arp => "ARPEGGIO",
-            Tool::Flam => "FLAM",
-            Tool::Claw => "CLAW",
-            Tool::Joins => "JOINS",
-            Tool::Limit => "LIMIT",
-            Tool::Flip => "FLIP",
-            Tool::Random => "RANDOM",
-            Tool::Levels => "LEVELS",
+            Tool::Quantize => "Quantize",
+            Tool::Chop => "Chop",
+            Tool::Strum => "Strum",
+            Tool::Arp => "Arpeggio",
+            Tool::Flam => "Flam",
+            Tool::Claw => "Claw",
+            Tool::Joins => "Joins",
+            Tool::Limit => "Limit",
+            Tool::Flip => "Flip",
+            Tool::Random => "Random",
+            Tool::Levels => "Levels",
             Tool::Lfo => "LFO",
-            Tool::Riff => "RIFF MAKER",
+            Tool::Riff => "Riff maker",
         }
     }
 
     pub fn knobs(self) -> &'static [Knob] {
         const KEY: Say = Say::Key;
         const QUANTIZE: &[Knob] = &[
-            list("GRID", RATES, 0),
-            pc("STARTS", 0, 100, 100),
-            pc("LENGTHS", 0, 100, 0),
-            pc("SWING", 0, 100, 0),
-            pc("REACH", 5, 100, 100),
+            list("Grid", RATES, 0),
+            pc("Starts", 0, 100, 100),
+            pc("Lengths", 0, 100, 0),
+            pc("Swing", 0, 100, 0),
+            pc("Reach", 5, 100, 100),
         ];
         const CHOP: &[Knob] = &[
-            list("STEP", RATES, 0),
-            list("RHYTHM", RHYTHMS, 0),
-            pc("GATE", 10, 100, 100),
-            pc("FADE", -100, 100, 0),
-            list("FROM BAR", OFF_ON, 0),
+            list("Step", RATES, 0),
+            list("Rhythm", RHYTHMS, 0),
+            pc("Gate", 10, 100, 100),
+            pc("Fade", -100, 100, 0),
+            list("From bar", OFF_ON, 0),
         ];
         const STRUM: &[Knob] = &[
-            Knob { name: "TIME", lo: 0, hi: 48, start: 5, say: Say::Ticks },
-            list("WAY", STRUMS, 0),
-            pc("CURVE", -100, 100, 0),
-            pc("VELOCITY", -100, 100, 0),
-            list("KEEP ENDS", OFF_ON, 1),
+            Knob { name: "Time", lo: 0, hi: 48, start: 5, say: Say::Ticks },
+            list("Way", STRUMS, 0),
+            pc("Curve", -100, 100, 0),
+            pc("Velocity", -100, 100, 0),
+            list("Keep ends", OFF_ON, 1),
         ];
         const ARP: &[Knob] = &[
-            list("STEP", RATES, 5),
-            list("ORDER", ORDERS, 0),
-            int("OCTAVES", 1, 4, 1),
-            pc("GATE", 5, 150, 90),
-            int("REPEAT", 1, 4, 1),
-            pc("ACCENT", 0, 100, 0),
+            list("Step", RATES, 5),
+            list("Order", ORDERS, 0),
+            int("Octaves", 1, 4, 1),
+            pc("Gate", 5, 150, 90),
+            int("Repeat", 1, 4, 1),
+            pc("Accent", 0, 100, 0),
         ];
         const FLAM: &[Knob] = &[
-            Knob { name: "TIME", lo: 1, hi: 24, start: 4, say: Say::Ticks },
-            list("SIDE", SIDES, 0),
-            int("HITS", 1, 4, 1),
-            pc("VELOCITY", 5, 100, 60),
+            Knob { name: "Time", lo: 1, hi: 24, start: 4, say: Say::Ticks },
+            list("Side", SIDES, 0),
+            int("Hits", 1, 4, 1),
+            pc("Velocity", 5, 100, 60),
         ];
         const CLAW: &[Knob] =
-            &[list("PERIOD", RATES, 9), pc("CUT", 0, 75, 25), list("FILL GAP", OFF_ON, 0), pc("BEND", -100, 100, 0)];
-        const JOINS: &[Knob] = &[pc("LENGTH", 5, 120, 100), list("LAST NOTE", OFF_ON, 0)];
+            &[list("Period", RATES, 9), pc("Cut", 0, 75, 25), list("Fill gap", OFF_ON, 0), pc("Bend", -100, 100, 0)];
+        const JOINS: &[Knob] = &[pc("Length", 5, 120, 100), list("Last note", OFF_ON, 0)];
         const LIMIT: &[Knob] = &[
-            Knob { name: "LOWEST", lo: 0, hi: 127, start: 48, say: KEY },
-            Knob { name: "HIGHEST", lo: 0, hi: 127, start: 72, say: KEY },
-            list("PAST IT", LIMITS, 0),
-            int("TRANSPOSE", -24, 24, 0),
-            list("SCALE", FITS, 0),
+            Knob { name: "Lowest", lo: 0, hi: 127, start: 48, say: KEY },
+            Knob { name: "Highest", lo: 0, hi: 127, start: 72, say: KEY },
+            list("Past it", LIMITS, 0),
+            int("Transpose", -24, 24, 0),
+            list("Scale", FITS, 0),
         ];
-        const FLIP: &[Knob] = &[list("TIME", OFF_ON, 1), list("PITCH", OFF_ON, 0), list("KEEP STARTS", OFF_ON, 0)];
+        const FLIP: &[Knob] = &[list("Time", OFF_ON, 1), list("Pitch", OFF_ON, 0), list("Keep starts", OFF_ON, 0)];
         const RANDOM: &[Knob] = &[
-            pc("VELOCITY", 0, 100, 25),
-            pc("TIME", 0, 100, 0),
-            pc("LENGTH", 0, 100, 0),
-            pc("PAN", 0, 100, 0),
-            pc("FINE PITCH", 0, 100, 0),
-            pc("MOD", 0, 100, 0),
-            int("OCTAVES", 0, 2, 0),
-            int("ROLL", 1, 99, 1),
+            pc("Velocity", 0, 100, 25),
+            pc("Time", 0, 100, 0),
+            pc("Length", 0, 100, 0),
+            pc("Pan", 0, 100, 0),
+            pc("Fine pitch", 0, 100, 0),
+            pc("Mod", 0, 100, 0),
+            int("Octaves", 0, 2, 0),
+            int("Roll", 1, 99, 1),
         ];
         const LEVELS: &[Knob] =
-            &[pc("FROM", 0, 200, 100), pc("TO", 0, 200, 100), pc("OFFSET", -100, 100, 0), pc("CURVE", -100, 100, 0)];
+            &[pc("From", 0, 200, 100), pc("To", 0, 200, 100), pc("Offset", -100, 100, 0), pc("Curve", -100, 100, 0)];
         const LFO: &[Knob] = &[
-            list("SHAPE", SHAPES, 0),
-            list("PERIOD", RATES, 11),
-            pc("MIDDLE", 0, 100, 50),
-            pc("DEPTH", -100, 100, 50),
-            pc("PHASE", 0, 100, 0),
-            pc("END DEPTH", 0, 100, 100),
+            list("Shape", SHAPES, 0),
+            list("Period", RATES, 11),
+            pc("Middle", 0, 100, 50),
+            pc("Depth", -100, 100, 50),
+            pc("Phase", 0, 100, 0),
+            pc("End depth", 0, 100, 100),
         ];
         const RIFF: &[Knob] = &[
-            int("BARS", 1, 8, 2),
-            pc("BUSY", 10, 100, 60),
-            pc("LEAPS", 0, 100, 30),
-            int("OCTAVE", 1, 8, 5),
-            int("RANGE", 1, 3, 1),
-            int("STACK", 1, 4, 1),
-            pc("ANSWER", 0, 100, 60),
-            int("ROLL", 1, 99, 1),
+            int("Bars", 1, 8, 2),
+            pc("Busy", 10, 100, 60),
+            pc("Leaps", 0, 100, 30),
+            int("Octave", 1, 8, 5),
+            int("Range", 1, 3, 1),
+            int("Stack", 1, 4, 1),
+            pc("Answer", 0, 100, 60),
+            int("Roll", 1, 99, 1),
         ];
         match self {
             Tool::Quantize => QUANTIZE,
@@ -918,19 +918,19 @@ mod tests {
         let v = [n(20, 20, 60), n(30, 3, 62)];
         assert_eq!(at(&quick(Quick::Quantize, &v, &[], &C).0), [(24, 24, 60), (24, 24, 62)]);
         assert_eq!(quick(Quick::Starts, &v, &[1], &C).0[1].len, 3, "lengths kept, the chosen one alone moved");
-        assert_eq!(at(&run(Tool::Quantize, &[n(20, 20, 60)], &[("STARTS", 50)])), [(22, 20, 60)]);
-        assert_eq!(at(&run(Tool::Quantize, &[n(20, 20, 60)], &[("SWING", 50)])), [(30, 20, 60)]);
-        assert_eq!(at(&run(Tool::Quantize, &[n(34, 20, 60)], &[("REACH", 50)])), [(34, 20, 60)], "past its reach");
+        assert_eq!(at(&run(Tool::Quantize, &[n(20, 20, 60)], &[("Starts", 50)])), [(22, 20, 60)]);
+        assert_eq!(at(&run(Tool::Quantize, &[n(20, 20, 60)], &[("Swing", 50)])), [(30, 20, 60)]);
+        assert_eq!(at(&run(Tool::Quantize, &[n(34, 20, 60)], &[("Reach", 50)])), [(34, 20, 60)], "past its reach");
     }
 
     #[test]
     fn chop_cuts_by_rhythm_gate_and_bar() {
         assert_eq!(quick(Quick::Chop, &[n(0, 96, 60)], &[], &C).0.len(), 4);
-        let v = run(Tool::Chop, &[n(0, 96, 60)], &[("RHYTHM", 1), ("GATE", 50)]);
+        let v = run(Tool::Chop, &[n(0, 96, 60)], &[("Rhythm", 1), ("Gate", 50)]);
         assert_eq!(at(&v), [(0, 12, 60), (24, 6, 60), (36, 6, 60), (48, 12, 60), (72, 6, 60), (84, 6, 60)]);
-        let v = run(Tool::Chop, &[n(10, 40, 60)], &[("FROM BAR", 1)]);
+        let v = run(Tool::Chop, &[n(10, 40, 60)], &[("From bar", 1)]);
         assert_eq!(at(&v), [(10, 14, 60), (24, 24, 60), (48, 2, 60)], "cut on the bar's own steps");
-        let v = run(Tool::Chop, &[n(0, 96, 60)], &[("FADE", 100)]);
+        let v = run(Tool::Chop, &[n(0, 96, 60)], &[("Fade", 100)]);
         assert!(v[0].vel > v[1].vel && v[3].vel == 1);
     }
 
@@ -938,7 +938,7 @@ mod tests {
     fn strum_spreads_a_chord_and_turns() {
         let mut v = chord(0, 96);
         v.extend(chord(96, 96));
-        let out = run(Tool::Strum, &v, &[("TIME", 6), ("WAY", 2)]);
+        let out = run(Tool::Strum, &v, &[("Time", 6), ("Way", 2)]);
         assert_eq!(at(&out)[..3], [(0, 96, 60), (6, 90, 64), (12, 84, 67)]);
         assert_eq!(at(&out)[3..], [(96, 96, 67), (102, 90, 64), (108, 84, 60)]);
     }
@@ -948,28 +948,28 @@ mod tests {
         let keys =
             |set: &[(&str, i32)]| -> Vec<u8> { run(Tool::Arp, &chord(0, 144), set).iter().map(|n| n.pitch).collect() };
         assert_eq!(keys(&[]), [60, 64, 67, 60, 64, 67]);
-        assert_eq!(keys(&[("ORDER", 1)]), [67, 64, 60, 67, 64, 60]);
-        assert_eq!(keys(&[("ORDER", 2)]), [60, 64, 67, 64, 60, 64]);
-        assert_eq!(keys(&[("ORDER", 4)]), [60, 67, 64, 60, 67, 64]);
-        assert_eq!(keys(&[("OCTAVES", 2)]), [60, 64, 67, 72, 76, 79]);
-        assert_eq!(keys(&[("REPEAT", 2)]), [60, 60, 64, 64, 67, 67]);
-        assert_eq!(keys(&[("ORDER", 6)]).len(), 18, "the whole chord each step");
+        assert_eq!(keys(&[("Order", 1)]), [67, 64, 60, 67, 64, 60]);
+        assert_eq!(keys(&[("Order", 2)]), [60, 64, 67, 64, 60, 64]);
+        assert_eq!(keys(&[("Order", 4)]), [60, 67, 64, 60, 67, 64]);
+        assert_eq!(keys(&[("Octaves", 2)]), [60, 64, 67, 72, 76, 79]);
+        assert_eq!(keys(&[("Repeat", 2)]), [60, 60, 64, 64, 67, 67]);
+        assert_eq!(keys(&[("Order", 6)]).len(), 18, "the whole chord each step");
     }
 
     #[test]
     fn flams_claws_and_joins() {
-        let v = run(Tool::Flam, &[n(48, 24, 60)], &[("HITS", 2)]);
+        let v = run(Tool::Flam, &[n(48, 24, 60)], &[("Hits", 2)]);
         assert_eq!(at(&v), [(40, 4, 60), (44, 4, 60), (48, 24, 60)]);
         assert!(v[0].vel < v[1].vel && v[1].vel < v[2].vel, "each louder up to the note");
         assert_eq!(run(Tool::Flam, &[n(0, 24, 60)], &[]).len(), 1, "nothing before the pattern starts");
         let four: Vec<Note> = (0..8).map(|i| n(i * STEP, STEP, 60 + i as u8)).collect();
         let v = run(Tool::Claw, &four, &[]);
         assert_eq!(at(&v)[2..4], [(48, 24, 62), (72, 24, 64)], "the last sixteenth of each beat closed up");
-        let v = run(Tool::Claw, &four, &[("FILL GAP", 1)]);
+        let v = run(Tool::Claw, &four, &[("Fill gap", 1)]);
         assert_eq!((v.len(), v[1].at, v[3].at), (6, 32, 96), "or the rest spread over it");
         let mut l = chord(0, 5);
         l.push(n(48, 5, 72));
-        let v = run(Tool::Joins, &l, &[("LENGTH", 50), ("LAST NOTE", 1)]);
+        let v = run(Tool::Joins, &l, &[("Length", 50), ("Last note", 1)]);
         assert_eq!(v.iter().map(|n| n.len).collect::<Vec<_>>(), [24, 24, 24, 168]);
         assert_eq!(quick(Quick::Legato, &l, &[], &C).0[0].len, 48);
     }
@@ -979,18 +979,18 @@ mod tests {
         let v = [n(0, 24, 40), n(24, 24, 61), n(48, 24, 90)];
         let keys = |set: &[(&str, i32)]| -> Vec<u8> { run(Tool::Limit, &v, set).iter().map(|n| n.pitch).collect() };
         assert_eq!(keys(&[]), [52, 61, 66]);
-        assert_eq!(keys(&[("PAST IT", 1)]), [48, 61, 72]);
-        assert_eq!(keys(&[("PAST IT", 2)]), [61]);
-        assert_eq!(keys(&[("PAST IT", 2), ("SCALE", 3)]), [62]);
-        assert_eq!(keys(&[("PAST IT", 2), ("TRANSPOSE", -12)]), [49]);
+        assert_eq!(keys(&[("Past it", 1)]), [48, 61, 72]);
+        assert_eq!(keys(&[("Past it", 2)]), [61]);
+        assert_eq!(keys(&[("Past it", 2), ("Scale", 3)]), [62]);
+        assert_eq!(keys(&[("Past it", 2), ("Transpose", -12)]), [49]);
     }
 
     #[test]
     fn flips_stretches_glue_and_transposes() {
         let v = [n(0, 24, 60), n(72, 48, 64)];
         assert_eq!(at(&run(Tool::Flip, &v, &[])), [(0, 48, 64), (96, 24, 60)]);
-        assert_eq!(at(&run(Tool::Flip, &v, &[("KEEP STARTS", 1)])), [(0, 48, 64), (72, 24, 60)]);
-        assert_eq!(at(&run(Tool::Flip, &v, &[("TIME", 0), ("PITCH", 1)])), [(0, 24, 64), (72, 48, 60)]);
+        assert_eq!(at(&run(Tool::Flip, &v, &[("Keep starts", 1)])), [(0, 48, 64), (72, 24, 60)]);
+        assert_eq!(at(&run(Tool::Flip, &v, &[("Time", 0), ("Pitch", 1)])), [(0, 24, 64), (72, 48, 60)]);
         assert_eq!(at(&quick(Quick::Double, &v, &[], &C).0), [(0, 48, 60), (144, 96, 64)]);
         assert_eq!(at(&quick(Quick::Half, &v, &[], &C).0), [(0, 12, 60), (36, 24, 64)]);
         let g = [n(0, 24, 60), n(24, 24, 60), n(60, 12, 60), n(24, 24, 62), n(96, 24, 60)];
@@ -1004,8 +1004,8 @@ mod tests {
     fn levels_ramp_and_the_lfo_swings_a_lane() {
         let v: Vec<Note> = (0..5).map(|i| n(i * PPQ, STEP, 60)).collect();
         let vel = |v: &[Note]| v.iter().map(|n| n.vel).collect::<Vec<_>>();
-        assert_eq!(vel(&run(Tool::Levels, &v, &[("FROM", 0)])), [1, 25, 50, 75, 100]);
-        let w = vel(&run(Tool::Lfo, &v, &[("DEPTH", 100)]));
+        assert_eq!(vel(&run(Tool::Levels, &v, &[("From", 0)])), [1, 25, 50, 75, 100]);
+        let w = vel(&run(Tool::Lfo, &v, &[("Depth", 100)]));
         assert_eq!((w[0], w[1], w[3]), (64, 127, 1), "a bar's sine: middle, top, bottom");
     }
 

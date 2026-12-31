@@ -353,7 +353,7 @@ impl Create {
         } else {
             #[cfg(target_os = "android")]
             if !crate::android::mic() {
-                say(s, "Allow DJ Sugar to use the microphone, then tap REC".into());
+                say(s, "Allow DJ Sugar to use the microphone, then tap Rec".into());
                 return false;
             }
             Line::open(&r.inputs[r.input], r.pick).map(|(l, heard)| (Input::Line(l), Some(heard)))
@@ -579,7 +579,7 @@ impl Create {
         self.clip = Some(put(&mut self.project, on, files, made.origin, made.span));
         self.section = SONG;
         let told = if n > 1 {
-            format!("{n} takes are on the song: TAKE steps through them")
+            format!("{n} takes are on the song: Take steps through them")
         } else {
             "The take is on the song".into()
         };
@@ -674,16 +674,16 @@ impl Create {
         let c = &self.rec;
         let on = |b: bool, tint: u32| if b { Look::On(tint) } else { Look::Plain };
         let rec = c.recording();
-        let label = if rec { format!("STOP {:.1}s", c.seconds()) } else { "RECORD".into() };
+        let label = if rec { format!("Stop {:.1}s", c.seconds()) } else { "Record".into() };
         let name = c.inputs.get(c.input).map_or("Input", String::as_str);
         let name: String = name.chars().take(22).collect();
         let pick = match c.pick.or(c.picks.first().copied()) {
-            Some(Pick::Two(i)) => format!("IN {}+{}", i + 1, i + 2),
-            Some(Pick::One(i)) => format!("IN {}", i + 1),
-            None => "IN".into(),
+            Some(Pick::Two(i)) => format!("In {}+{}", i + 1, i + 2),
+            Some(Pick::One(i)) => format!("In {}", i + 1),
+            None => "In".into(),
         };
-        let gain = format!("GAIN {:+.0}", c.gain);
-        let nudge = format!("EARLIER {} ms", c.nudge);
+        let gain = format!("Gain {:+.0}", c.gain);
+        let nudge = format!("Earlier {} ms", c.nudge);
         let cr = Cr::Rec;
         let mut items = vec![
             row::button(label, Look::On(kit::REC), cr(Rc::Take)),
@@ -693,13 +693,13 @@ impl Create {
             items.push(row::plain(pick, cr(Rc::Channels)));
         }
         if !c.all_that_plays() {
-            items.push(row::button("HEAR", on(c.hear, kit::AUDIO), cr(Rc::Hear)));
+            items.push(row::button("Hear", on(c.hear, kit::AUDIO), cr(Rc::Hear)));
         }
         items.extend([
             row::stepper(gain, cr(Rc::Gain(-1)), cr(Rc::Gain(1))),
-            row::button("PUNCH IN", on(c.punch.0, kit::REC), cr(Rc::PunchIn)),
-            row::button("PUNCH OUT", on(c.punch.1, kit::REC), cr(Rc::PunchOut)),
-            row::button("LOOP TAKES", on(c.looped, kit::REC), cr(Rc::Loop)),
+            row::button("Punch in", on(c.punch.0, kit::REC), cr(Rc::PunchIn)),
+            row::button("Punch out", on(c.punch.1, kit::REC), cr(Rc::PunchOut)),
+            row::button("Loop takes", on(c.looped, kit::REC), cr(Rc::Loop)),
             row::stepper(nudge, cr(Rc::Nudge(-1)), cr(Rc::Nudge(1))),
         ]);
         items

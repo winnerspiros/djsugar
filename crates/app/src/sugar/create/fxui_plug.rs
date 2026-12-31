@@ -41,9 +41,9 @@ pub(super) fn shelf(instrument: bool) -> Vec<(String, Pl)> {
     let ours = all.iter().enumerate().filter(|x| x.1.instrument == instrument);
     let mut out: Vec<(String, Pl)> = ours.map(|(n, f)| (f.name.clone(), Pl::Put(n as u16))).collect();
     match (plugins::scanning(), plugins::failed().len()) {
-        (Some((done, of)), _) => out.push((format!("LOOKING {done}/{of}"), Pl::Again)),
-        (None, 0) => out.push(("LOOK AGAIN".into(), Pl::Again)),
-        (None, n) => out.push((format!("{n} FAILED: RETRY"), Pl::Again)),
+        (Some((done, of)), _) => out.push((format!("Looking {done}/{of}"), Pl::Again)),
+        (None, 0) => out.push(("Look again".into(), Pl::Again)),
+        (None, n) => out.push((format!("{n} failed: retry"), Pl::Again)),
     }
     out
 }
@@ -172,7 +172,7 @@ impl Create {
         let at = self.plug_at();
         let mut x = r.x;
         if let Some(ins) = ins {
-            toggle(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "ON", !ins.off, SAFE, Cr::Fx(Fx::On));
+            toggle(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "On", !ins.off, SAFE, Cr::Fx(Fx::On));
             x += TOUCH + S2;
         }
         let under = Rect::new(r.x, r.y + TOUCH + S2, r.w, r.h - TOUCH - S2);
@@ -191,7 +191,7 @@ impl Create {
                             p,
                             s,
                             b,
-                            if open { "CLOSE WINDOW" } else { "OPEN WINDOW" },
+                            if open { "Close window" } else { "Open window" },
                             open,
                             Cr::Fx(Fx::Plug(Pl::Window)),
                         );
@@ -203,7 +203,7 @@ impl Create {
                 (format!("{:.0}% of a core", load * 100.0), if load > 0.6 { OVER } else { kit::TEXT2 })
             }
             Some(Phase::Stopped(why)) => {
-                chip(p, s, Rect::new(x, r.y, 116.0, TOUCH), "START AGAIN", false, Cr::Fx(Fx::Plug(Pl::Restart)));
+                chip(p, s, Rect::new(x, r.y, 116.0, TOUCH), "Start again", false, Cr::Fx(Fx::Plug(Pl::Restart)));
                 x += 116.0 + S2;
                 (why, OVER)
             }
@@ -215,7 +215,7 @@ impl Create {
                 p,
                 s,
                 Rect::new(x, r.y, 92.0, TOUCH),
-                "KNOBS...",
+                "Knobs...",
                 self.fx.over == Over::Parameters,
                 Cr::Fx(Fx::Plug(Pl::Parameters)),
             );
@@ -273,7 +273,7 @@ impl Create {
     /// The way to the outside instruments, where the computer may have some.
     pub(super) fn plug_chip(&self, p: &mut Painter, s: &mut State, r: Rect) {
         if !plugins::list().is_empty() || plugins::scanning().is_some() {
-            chip(p, s, r, "PLUGINS", self.fx.over == Over::Instruments, Cr::Fx(Fx::Plug(Pl::Shelf)));
+            chip(p, s, r, "Plugins", self.fx.over == Over::Instruments, Cr::Fx(Fx::Plug(Pl::Shelf)));
         }
     }
 

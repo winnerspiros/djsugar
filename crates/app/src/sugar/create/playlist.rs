@@ -22,25 +22,25 @@ pub enum Tool {
 
 /// The tools by name, with the key that picks each.
 pub(super) const TOOLS_OF_SONG: [(&str, Tool, char); 7] = [
-    ("DRAW", Tool::Draw, 'p'),
-    ("PAINT", Tool::Paint, 'b'),
-    ("SELECT", Tool::Select, 'e'),
-    ("SLICE", Tool::Slice, 'c'),
-    ("SLIP", Tool::Slip, 's'),
-    ("MUTE", Tool::Mute, 't'),
-    ("ERASE", Tool::Erase, 'd'),
+    ("Draw", Tool::Draw, 'p'),
+    ("Paint", Tool::Paint, 'b'),
+    ("Select", Tool::Select, 'e'),
+    ("Slice", Tool::Slice, 'c'),
+    ("Slip", Tool::Slip, 's'),
+    ("Mute", Tool::Mute, 't'),
+    ("Erase", Tool::Erase, 'd'),
 ];
 
 /// The song's snaps in ticks; 0 is AUTO (placed on the bar, moved by the finest line drawn), 1 no snap.
 pub(super) const SNAPS_OF_SONG: [(&str, u32); 8] = [
-    ("AUTO", 0),
-    ("BAR", u32::MAX),
+    ("Auto", 0),
+    ("Bar", u32::MAX),
     ("1/2", PPQ * 2),
     ("1/4", PPQ),
     ("1/8", PPQ / 2),
     ("1/16", STEP),
     ("1/8 T", PPQ / 3),
-    ("OFF", 1),
+    ("Off", 1),
 ];
 
 /// A track's row by default, and the heights offered.
@@ -52,7 +52,7 @@ const ROW_HIGH: f32 = 160.0;
 const EDGE: f32 = 12.0;
 const NEAR: f32 = 16.0;
 /// A clip's title bar, which always moves it.
-pub(super) const CLIP_TITLE: f32 = 14.0;
+pub(super) const CLIP_TITLE: f32 = super::style_canvas::CLIP_HEAD;
 /// Within this of the song's sides a held clip scrolls it, and how many points a second it goes there.
 const SIDE: f32 = 28.0;
 const GLIDE: f32 = 520.0;
@@ -246,12 +246,12 @@ impl Kn {
     pub(super) fn shown(self, c: &Clip) -> (&'static str, String) {
         let v = self.of(c);
         match self {
-            Kn::Gain if v < 0.001 => ("GAIN", "off".into()),
-            Kn::Gain => ("GAIN", format!("{:+.1} dB", 20.0 * v.log10())),
-            Kn::Pan if v.abs() < 0.01 => ("PAN", "centre".into()),
-            Kn::Pan => ("PAN", format!("{:.0}{}", v.abs() * 100.0, if v < 0.0 { "L" } else { "R" })),
-            Kn::Pitch => ("PITCH", format!("{v:+.0} st")),
-            Kn::Speed => ("SPEED", format!("{:.0}%", v * 100.0)),
+            Kn::Gain if v < 0.001 => ("Gain", "off".into()),
+            Kn::Gain => ("Gain", format!("{:+.1} dB", 20.0 * v.log10())),
+            Kn::Pan if v.abs() < 0.01 => ("Pan", "centre".into()),
+            Kn::Pan => ("Pan", format!("{:.0}{}", v.abs() * 100.0, if v < 0.0 { "L" } else { "R" })),
+            Kn::Pitch => ("Pitch", format!("{v:+.0} st")),
+            Kn::Speed => ("Speed", format!("{:.0}%", v * 100.0)),
         }
     }
 }

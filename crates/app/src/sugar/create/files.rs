@@ -17,7 +17,7 @@ use crate::sugar::hit;
 /// Edits are kept in the autosave this long after the last one written.
 const AUTOSAVE: Duration = Duration::from_secs(30);
 const AUTOSAVE_NAME: &str = "Autosave.json";
-const PAGES: [&str; 4] = ["OPEN", "UNDO", "BACKUPS", "PARTS"];
+const PAGES: [&str; 4] = ["Open", "Undo", "Backups", "Parts"];
 /// The lists there are: a place for each [`List`].
 const LISTS: usize = 7;
 /// Room for a list's caption.
@@ -267,9 +267,9 @@ impl Create {
         let page = usize::from(self.shelf.page);
         kit::tabs(p, s, tabs, &PAGES, (page, page as f32), |i| t(Fl::Page(i as u8)));
         let end = r.x + r.w - S2;
-        chip(p, s, Rect::new(end - 72.0, tabs.y, 72.0, TOUCH), "SAVE", false, Cr::Save);
+        chip(p, s, Rect::new(end - 72.0, tabs.y, 72.0, TOUCH), "Save", false, Cr::Save);
         // The open pattern written out as a MIDI file.
-        chip(p, s, Rect::new(end - 72.0 - S1 - 96.0, tabs.y, 96.0, TOUCH), "SAVE MIDI", false, Cr::MidiOut);
+        chip(p, s, Rect::new(end - 72.0 - S1 - 96.0, tabs.y, 96.0, TOUCH), "Save MIDI", false, Cr::MidiOut);
         let top = tabs.y + TOUCH + S2;
         self.shelf.areas = [Rect::new(0.0, 0.0, 0.0, 0.0); LISTS];
         let body = Rect::new(r.x + S2, top, r.w - 2.0 * S2, r.y + r.h - top);
@@ -285,13 +285,13 @@ impl Create {
         let [a, b, c] = columns(r);
         let sh = &mut self.shelf;
         let rows: Vec<Row> = TEMPLATES.iter().map(|n| Row::new(n, "")).collect();
-        list(p, s, a, ("NEW FROM", ""), &rows, List::New, (&mut sh.scroll, &mut sh.areas));
+        list(p, s, a, ("New from", ""), &rows, List::New, (&mut sh.scroll, &mut sh.areas));
         let rows: Vec<Row> = sh.recent.iter().map(|k| Row::new(&k.name, &k.age)).collect();
         list(
             p,
             s,
             b,
-            ("RECENT", "Nothing kept yet: Save keeps a project"),
+            ("Recent", "Nothing kept yet: Save keeps a project"),
             &rows,
             List::Recent,
             (&mut sh.scroll, &mut sh.areas),
@@ -303,7 +303,7 @@ impl Create {
             p,
             s,
             c,
-            ("MIDI FILES", "No .mid files found"),
+            ("MIDI files", "No .mid files found"),
             &rows,
             List::Midi,
             (&mut self.shelf.scroll, &mut self.shelf.areas),
@@ -324,14 +324,14 @@ impl Create {
             faint: i >= *stands,
             ..Row::new(n, "")
         }));
-        list(p, s, r, ("EVERY EDIT, NEWEST LAST", ""), &rows, List::Steps, (&mut sh.scroll, &mut sh.areas));
+        list(p, s, r, ("Every edit, newest last", ""), &rows, List::Steps, (&mut sh.scroll, &mut sh.areas));
     }
 
     /// The versions saved over; one opens as an unsaved song, so saving it never writes over a backup.
     pub(super) fn backups_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let sh = &mut self.shelf;
         let rows: Vec<Row> = sh.backups.iter().map(|k| Row::new(&k.name, &k.age)).collect();
-        let words = ("SAVED OVER, NEWEST FIRST", "Each save keeps the one before it here");
+        let words = ("Saved over, newest first", "Each save keeps the one before it here");
         list(p, s, r, words, &rows, List::Backups, (&mut sh.scroll, &mut sh.areas));
     }
 
@@ -346,13 +346,13 @@ impl Create {
             p,
             s,
             a,
-            ("TAKE FROM", "Nothing kept yet: Save keeps a project"),
+            ("Take from", "Nothing kept yet: Save keeps a project"),
             &rows,
             List::Songs,
             (&mut sh.scroll, &mut sh.areas),
         );
         let Some((_, other)) = &sh.other else {
-            p.text(b.x + S1, b.y + 14.0, CAPTION, "PATTERNS");
+            p.text(b.x + S1, b.y + 14.0, CAPTION, "Patterns");
             p.text_in(b.x + S1, b.y + HEAD + 20.0, b.w - S2, SMALL, "Pick a song to see its patterns");
             return;
         };
@@ -367,7 +367,7 @@ impl Create {
             p,
             s,
             b,
-            ("PATTERNS, ADDED WITH THEIR CHANNELS", ""),
+            ("Patterns, added with their channels", ""),
             &rows,
             List::Patterns,
             (&mut sh.scroll, &mut sh.areas),

@@ -32,14 +32,14 @@ pub enum Mode {
 
 /// The modes and how each reads.
 pub const MODES: [(&str, Mode); 8] = [
-    ("DRAW", Mode::Draw),
-    ("PAINT", Mode::Paint),
-    ("ERASE", Mode::Erase),
-    ("MUTE", Mode::Mute),
-    ("SLICE", Mode::Slice),
-    ("SELECT", Mode::Select),
-    ("ZOOM", Mode::Zoom),
-    ("HEAR", Mode::Hear),
+    ("Draw", Mode::Draw),
+    ("Paint", Mode::Paint),
+    ("Erase", Mode::Erase),
+    ("Mute", Mode::Mute),
+    ("Slice", Mode::Slice),
+    ("Select", Mode::Select),
+    ("Zoom", Mode::Zoom),
+    ("Hear", Mode::Hear),
 ];
 
 /// The snaps and their ticks: the first follows the zoom, and a bar is as long as the song's.
@@ -63,7 +63,7 @@ const BAR_SNAP: usize = 1;
 const SIXTEENTHS: usize = 5;
 
 /// The lane under the notes: which of their levels it shows and sets.
-pub const LANES: [&str; 6] = ["VEL", "PAN", "MOD", "PITCH", "CHANCE", "REL"];
+pub const LANES: [&str; 6] = ["Vel", "Pan", "Mod", "Pitch", "Chance", "Rel"];
 
 /// Which rows are shown: every key, the scale's, or those with notes.
 pub const FOLDS: [&str; 3] = ["All keys", "Scale keys", "Used keys, drums"];
@@ -2200,7 +2200,7 @@ mod tests {
         assert_eq!((vel[0], vel[2]), (127, 1));
         assert!((55..75).contains(&vel[1]), "the one between is on the line: {vel:?}");
         s.create_key(Key::Char(']'), Mods::default());
-        assert_eq!(LANES[s.create.roll.lane], "PAN");
+        assert_eq!(LANES[s.create.roll.lane], "Pan");
         s.create.roll.sel = vec![1];
         swipe(&mut s, Pr::Lane, &[a, (b.0, v.y)]);
         let pan: Vec<i8> = s.create.roll_notes().iter().map(|n| n.pan).collect();
@@ -2223,7 +2223,7 @@ mod tests {
             }
             let r = s.create.roll.sliders[1];
             swipe(&mut s, Pr::Knob(1), &[(r.x + r.w * 0.2, r.y + 20.0)]);
-            assert_eq!(notes(&s)[0].2, 67, "DOWN");
+            assert_eq!(notes(&s)[0].2, 67, "Down");
             s.create_key(Key::Escape, Mods::default());
             assert_eq!(notes(&s), [(0, 4, 60), (0, 4, 64), (0, 4, 67)], "put back");
             s.create_key(Key::Char('a'), alt());
