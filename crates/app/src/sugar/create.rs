@@ -646,8 +646,8 @@ impl Create {
         if let Named::Tag(n) = what {
             return self.tag_preset(n, name);
         }
-        if let Named::Flag(i) = what {
-            return self.ed_named(i, name);
+        if let Named::Flag(_) = what {
+            return self.ed_named(name);
         }
         if let Named::File(list, i) = what {
             return self.file_renamed(list, i, name);
@@ -856,14 +856,15 @@ impl Create {
             // Only the click follows while playing: the start and count-in hold until the next play.
             let held = if live.playing() { live.planned() } else { plan };
             live.plan(Plan { click, ..held });
-            if let Some(moved) = live.plugin_windows(&self.project) {
-                if moved.edit {
-                    self.history.keep(&self.project);
-                    self.dirty = true;
-                }
-                self.project = moved.project;
+        }
+        if let Some(moved) = self.live.as_mut().and_then(|l| l.plugin_windows(&self.project)) {
+            if moved.edit {
+                self.edit();
             }
-            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
+            self.project = moved.project;
+        }
+        if let Some(live) = &mut self.live {
+            live.sync(self.rec.heard(mixer_auto::played(&mut self.desk.auto, &self.project), self.clip), what);
         }
         self.aim_keys();
         self.sound_tick(s);
@@ -944,13 +945,17 @@ impl Create {
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
+                let lanes = self.lanes_mark();
                 self.dirty |= self.history.undo(&mut self.project);
+                self.lanes_find(lanes);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
             }
             Cr::Redo => {
+                let lanes = self.lanes_mark();
                 self.dirty |= self.history.redo(&mut self.project);
+                self.lanes_find(lanes);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
@@ -1149,7 +1154,7 @@ impl Create {
                 self.presets_drag(from, dy)
             }
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
-            (Cr::Rec(t), _) => self.rec_drag(t, x),
+            (Cr::Rec(record::Rc::Lane(record::lanes::Ln::Sweep(_))), _) => self.lanes_drag(x),
             (Cr::Fader(_), Some(Grab::Level(_))) => self.fader_drag(dy),
             (Cr::Turn(id), Some(Grab::Level(v))) => self.turn_drag(id, v, (dx, dy)),
             (Cr::Mix(m), _) => self.mix_drag(m, x, y),
@@ -1180,12 +1185,12 @@ impl Create {
         if let Cr::Pads(t) = t {
             return self.pads_release(s, t, at);
         }
-        if let Cr::Rec(_) = t {
-            self.rec_release();
+        if let Cr::Edit(t) = t {
+            self.ed_release(s, t, at);
             return true;
         }
-        if let Cr::Edit(t) = t {
-            self.ed_release(t, at);
+        if let Cr::Rec(record::Rc::Lane(record::lanes::Ln::Sweep(_))) = t {
+            self.lanes_release(at.0);
             return true;
         }
         if self.touch.pinch.take().is_some() {
@@ -1254,8 +1259,9 @@ impl Create {
         }
         match key {
             Key::Escape if self.windows_shut() => {}
+            Key::Escape if self.list.menu.is_none() && !self.files && self.lanes_key() => {}
             Key::Escape if self.shell.asking => self.shell.asking = false,
-            Key::Tab if !m.ctrl && !m.alt => return self.next_view(m.shift),
+            Key::Tab if !m.ctrl && !m.alt && !self.editing() => return self.next_view(m.shift),
             Key::Char('w') if m.ctrl => return self.shut_this(),
             Key::Char('t') if m.ctrl && m.shift => self.shell_press(shell::Sh::Tap),
             _ => return self.view_key(s, key, m),

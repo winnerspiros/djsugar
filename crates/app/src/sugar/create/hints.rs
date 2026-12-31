@@ -4,7 +4,6 @@
 use super::audio_panel::Au;
 use super::browser::Br;
 use super::browser_files::{self, Sh as File};
-use super::edit::{Act, Ed, Lane};
 use super::export::Ex;
 use super::files::{Fl, List};
 use super::files_kept::Do;
@@ -110,7 +109,7 @@ pub(super) fn hint(t: Cr) -> Hint {
         Cr::Wave(t) => (wave(t), ""),
         Cr::Audio(t) => (audio(t), ""),
         Cr::Pads(t) => super::pads::hint(t),
-        Cr::Edit(t) => edit(t),
+        Cr::Edit(t) => super::edit::hints::hint(t),
         Cr::Rec(t) => rec(t),
     }
 }
@@ -798,114 +797,6 @@ fn audio(t: Au) -> &'static str {
         Au::Tone => "A short tone out of the device picked",
         Au::Measure => "Listens for how late the input comes, so takes land in time",
     }
-}
-
-fn edit(t: Ed) -> Hint {
-    match t {
-        Ed::Channel => ("Opens the channel's sound in the audio editor", ""),
-        Ed::Clip => ("Opens the clip's sound in the audio editor", ""),
-        Ed::Done => ("Leaves the editor", "Escape"),
-        Ed::Play => ("Hears the selection, or from the cursor", "Space"),
-        Ed::Loop => ("Round and round", ""),
-        Ed::Rec => ("Records into the editor", ""),
-        Ed::Spectrum => ("Shows how high and low the sound is, not how loud", ""),
-        Ed::Snap => ("The selection lands on hits, beats or quiet crossings", ""),
-        Ed::Zoom => ("Zooms to the selection, or to all", ""),
-        Ed::All => ("Selects all of it", "Ctrl A"),
-        Ed::History => ("Every change to the sound", ""),
-        Ed::Go(_) => ("Goes to just after this change", ""),
-        Ed::Tab(_) => ("Another set of tools", ""),
-        Ed::Wave => ("Drag to select; two fingers or the wheel zoom", ""),
-        Ed::Overview => ("The whole sound; drag to go along it", ""),
-        Ed::Cut => ("Cuts the selection", "Ctrl X"),
-        Ed::Copy => ("Copies the selection", "Ctrl C"),
-        Ed::Paste => ("Puts it in at the cursor", "Ctrl V"),
-        Ed::PasteMix => ("Lays it over what is there", ""),
-        Ed::Delete => ("Takes the selection out", "Delete"),
-        Ed::Crop => ("Keeps only the selection", ""),
-        Ed::Do(act) => act_hint(act),
-        Ed::Try(_) => ("Hears what it would do, without doing it", ""),
-        Ed::Step(..) => ("Less or more of it", ""),
-        Ed::Curve => ("How the fade bends", ""),
-        Ed::Effect(_) => ("The effect before or after", ""),
-        Ed::Knob(_) => ("Drag to turn the effect's knob", ""),
-        Ed::KnobPage => ("More of its knobs", ""),
-        Ed::Preset(_) => ("The effect's ready-made settings", ""),
-        Ed::Draw(Lane::Volume) => ("Draw the volume over the sound", ""),
-        Ed::Draw(Lane::Pan) => ("Draw left and right over the sound", ""),
-        Ed::Draw(Lane::Pitch) => ("Draw higher and lower over the sound", ""),
-        Ed::Each => ("Works on each slice by itself", ""),
-        Ed::Again => ("The last thing done, once more here", ""),
-        Ed::More => ("More of these tools", ""),
-        Ed::Learn => ("The selection is only noise: takes its print, to clean by", ""),
-        Ed::Mark | Ed::Unmark => ("A mark at the cursor, or no longer", ""),
-        Ed::Beats | Ed::Hits | Ed::Notes | Ed::Grid => ("Marks where the sound should be cut", ""),
-        Ed::SetLoop => ("A held note goes round the selection", ""),
-        Ed::Like => ("Other sounds can be matched to this one's tone", ""),
-        Ed::Scrub => ("Drag the sound under your finger to hear it", ""),
-        Ed::Picked => ("Opens the picked song", ""),
-        Ed::Bounce(_) => ("Opens the song as this strip plays it", ""),
-        Ed::Keys => ("The keys that work here", ""),
-        Ed::Channels => ("Works on both sides, or on one", ""),
-        Ed::Keep => ("The channel or clip plays the edited sound", "Ctrl S"),
-        Ed::NewChannel => ("The sound on a channel of its own", ""),
-        Ed::ToSong => ("The sound on the song, at the cursor", ""),
-        Ed::ToFile => ("Writes the sound to a file", ""),
-        Ed::Kind(_) => ("What the sound is, so stretching suits it", ""),
-        Ed::Vowels => ("A voice moved in pitch keeps its own character", ""),
-        Ed::Pad => ("Opens the chosen pad's sound", ""),
-        Ed::Quantize => ("Pulls the marked hits onto the grid", ""),
-        Ed::Warp => ("Dragging a marker moves the sound under it in time", ""),
-        Ed::Tune => ("The notes of the tune, to drag to other keys", ""),
-        Ed::InKey => ("Every note to the nearest of the key", ""),
-        Ed::InTune => ("Every note right in tune", ""),
-        Ed::Region => ("Names what is selected as a part", ""),
-        Ed::Flags | Ed::FlagPage => ("The markers and parts, as a list", ""),
-        Ed::Flag(_) => ("Goes there", ""),
-        Ed::Unflag(_) => ("Takes the marker away", ""),
-        Ed::Files => ("Each part a file of its own", ""),
-        #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
-        _ => ("", ""),
-    }
-}
-
-fn act_hint(t: Act) -> Hint {
-    let say = match t {
-        Act::Gain => "Louder or softer",
-        Act::Normalize => "As loud as it goes before it clips",
-        Act::Loudness => "To an even loudness",
-        Act::FadeIn => "Comes in",
-        Act::FadeOut => "Dies away",
-        Act::Reverse => "Turns it round",
-        Act::Invert => "Turns the wave upside down",
-        Act::Centre => "Takes out a constant push to one side of the wave",
-        Act::Swap => "Left and right trade places",
-        Act::Mono => "Both sides the same",
-        Act::Width => "Wider or narrower",
-        Act::Silence => "Makes it silent",
-        Act::Stretch => "Longer or shorter at the same pitch",
-        Act::Speed => "Faster and higher, or slower and lower",
-        Act::FitTempo => "To the song's tempo",
-        Act::FitKey => "To the song's key",
-        Act::Denoise => "Takes the learned noise out",
-        Act::Declick => "Takes clicks out",
-        Act::Declip => "Mends peaks that were cut off",
-        Act::Dehum => "Takes mains hum out",
-        Act::Gate => "Silences what is softer than a level",
-        Act::TrimEnds => "Takes the silence off both ends",
-        Act::Erase => "Takes only the boxed notes or noise out",
-        Act::Isolate => "Keeps only what is in the box",
-        Act::BoxGain => "Only the box louder or softer",
-        Act::Effect => "Runs it through the effect",
-        Act::Match => "Gives it the tone kept from the other sound",
-        Act::Round => "Blends the loop's ends so it goes round without a click",
-        Act::Drawn => "Applies the drawn line",
-        Act::Voice => "Keeps only the voice",
-        Act::NoVoice => "Takes the voice out",
-        #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
-        _ => "",
-    };
-    (say, "")
 }
 
 fn rec(t: Rc) -> Hint {
