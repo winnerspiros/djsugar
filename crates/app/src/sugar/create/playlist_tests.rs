@@ -738,6 +738,17 @@ fn a_tap_on_the_ruler_carries_the_song_there_while_it_plays() {
     // Past the screen's side the view goes with it.
     let g = s.create.lanes;
     assert!((g.x0..g.x0 + g.r.w / g.px).contains(&at), "{} to {at}", g.x0);
+    // And under the piano roll, with the roll the view in hand.
+    (s.create.section, s.create.shell.other) = (PIANO, Some(SONG));
+    paint_at(&mut s, DESK.0, DESK.1);
+    s.create.song_x = 0.0;
+    paint_at(&mut s, DESK.0, DESK.1);
+    s.with_create(|c, s| c.go(s, 120));
+    listen(&mut *v, 9_600);
+    paint_at(&mut s, DESK.0, DESK.1);
+    paint_at(&mut s, DESK.0, DESK.1);
+    let (at, g) = (s.create.playhead().unwrap(), s.create.lanes);
+    assert!((g.x0..g.x0 + g.r.w / g.px).contains(&at), "{} to {at}", g.x0);
 }
 
 #[test]

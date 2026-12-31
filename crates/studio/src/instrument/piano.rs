@@ -135,6 +135,8 @@ struct Voice {
     key: u8,
     on: bool,
     held: bool,
+    /// Damped whatever the pedal and the key: the music stopped.
+    hushed: bool,
     started: u64,
     velocity: f32,
     pan: f32,
@@ -216,6 +218,7 @@ impl Piano {
         let was = v.main.count;
         v.main.im.iter_mut().chain(&mut v.twin.im).for_each(|x| *x *= 0.5);
         let velocity = velocity.clamp(0.0, 1.0);
+        v.hushed = false;
         (v.key, v.on, v.held, v.started, v.velocity, v.level) = (key, true, true, self.count, velocity, 1.0);
         (v.main.count, v.twin.count) = (MAIN, TWIN);
         Self::tune(p, rate, v);
@@ -285,6 +288,12 @@ impl Instrument for Piano {
         }
     }
 
+    fn quiet(&mut self) {
+        for v in &mut self.voices {
+            (v.held, v.hushed, v.next) = (false, true, None);
+        }
+    }
+
     fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
         self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.bend = bend);
     }
@@ -326,7 +335,7 @@ impl Instrument for Piano {
                     Self::tune(&p, rate, v);
                 }
                 // The damper: slower on the long strings of the bass, and none at the top.
-                let damped = !v.held && !pedal && v.key < OPEN;
+                let damped = v.hushed || !v.held && !pedal && v.key < OPEN;
                 let slow = 1.0 + ((60.0 - f32::from(v.key)) / 30.0).clamp(0.0, 1.5);
                 let falls = match (v.cut, damped) {
                     (true, _) => cuts,
@@ -457,6 +466,19 @@ mod tests {
         x.set(PEDAL, 0.0);
         render(&mut x, 48_000);
         assert!(x.idle(), "and stops when the pedal comes up");
+        // Stopping the music lifts it, and a top key's note ends too; the next note is held as before.
+        let mut x = piano(&[&BARE[..], &[(PEDAL, 1.0)]].concat());
+        [60, 100].iter().for_each(|&k| x.note_on(k, 0.8));
+        render(&mut x, 4800);
+        x.all_off();
+        render(&mut x, 48_000);
+        assert!(!x.idle(), "round a loop the pedal stays down");
+        x.quiet();
+        render(&mut x, 48_000);
+        assert!(x.idle());
+        x.note_on(60, 0.8);
+        x.note_off(60);
+        assert!(peak(&render(&mut x, 24_000)[19_200..]) > 0.01);
         // Apart, the strings swell and sink: the loudness of the first partial is no longer one slope.
         let swell = |apart: f32| {
             let mut x = piano(&[&BARE[..], &[(DETUNE, apart), (MODEL, 2.0)]].concat());
