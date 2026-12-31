@@ -82,11 +82,17 @@ impl Lane {
 
     /// A step's value in as few letters as say it.
     pub fn short(self, vel: u8, h: &Hit) -> String {
+        let share = |v: f32| match v.round() {
+            0.0 => "0%".into(),
+            v => format!("{v:+}%"),
+        };
         match self {
             Lane::Pan if h.pan == 0 => "C".into(),
+            Lane::Pitch if h.pitch == 0 => "0".into(),
+            Lane::Fine if h.fine == 0 => "0".into(),
             Lane::Fine => format!("{:+}", h.fine),
-            Lane::Release => format!("{:+.0}%", f32::from(h.release) / 64.0 * 100.0 - 100.0),
-            Lane::Shift => format!("{:+.0}%", f32::from(h.shift) / STEP as f32 * 100.0),
+            Lane::Release => share(f32::from(h.release) / 64.0 * 100.0 - 100.0),
+            Lane::Shift => share(f32::from(h.shift) / STEP as f32 * 100.0),
             lane => lane.text(vel, h),
         }
     }
@@ -378,6 +384,7 @@ mod tests {
                 assert!(v > 0, "a step never goes off by its lane");
             }
             assert!(!l.text(PLAIN, &Hit::default()).is_empty());
+            assert!(!l.short(PLAIN, &Hit::default()).contains('+'), "{name}: nothing is not more");
         }
         assert_eq!([Lane::Pan, Lane::Release, Lane::Pitch, Lane::Chance].map(Lane::plain), [0.5, 0.5, 0.5, 1.0]);
     }

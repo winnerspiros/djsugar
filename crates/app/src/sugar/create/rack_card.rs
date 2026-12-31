@@ -191,10 +191,15 @@ impl Create {
         let x = (at.x + (at.w - w) * 0.5).clamp(r.x + kit::S1, (r.x + r.w - w - kit::S1).max(r.x + kit::S1));
         let under = at.y + at.h + kit::S1;
         let over = at.y - h - kit::S1;
-        let y = match under + h <= r.y + r.h {
-            true => under,
-            false if over >= r.y => over,
-            false => (r.y + r.h - h).max(r.y),
+        let (x, y) = if under + h <= r.y + r.h {
+            (x, under)
+        } else if over >= r.y {
+            (x, over)
+        } else {
+            // Neither under nor over it: beside it, so the step stays in sight.
+            let (left, right) = (at.x - w - kit::S1, at.x + at.w + kit::S1);
+            let x = if right + w <= r.x + r.w { right } else { left.max(r.x) };
+            (x, (at.y + (at.h - h) * 0.5).clamp(r.y, (r.y + r.h - h).max(r.y)))
         };
         let b = Rect::new(x, y, w, h);
         kit::sheet(p, b);

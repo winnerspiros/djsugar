@@ -450,6 +450,17 @@ impl Create {
         self.rack.picks.from = from;
     }
 
+    /// The knob `id` was put back where it starts, and so are the same of those chosen with its channel.
+    pub(super) fn pick_back(&mut self, id: ParamId) {
+        self.pick_turn(id);
+        let u = self.project.start(id);
+        for (other, _) in std::mem::take(&mut self.rack.picks.from) {
+            if let Some(k) = self.project.channels.iter().position(|c| c.id == other) {
+                self.project.set_learned(ParamId { strip: k as u16, ..id }, u);
+            }
+        }
+    }
+
     /// A finger down on channel `c`'s route: dragged up or down it goes to another strip, tapped the strips open.
     pub(super) fn route_press(&mut self, c: usize) {
         self.rack.picks.route = Some((c, self.project.channels[c].strip, false));
@@ -718,6 +729,27 @@ mod tests {
         let v: Vec<f32> = s.create.project.channels.iter().map(|c| c.volume).collect();
         assert!(v[0] < 0.75 && (v[0] - v[1] - 0.3).abs() < 0.02, "{v:?}");
         assert_eq!(v[3], far);
+        s.create_reset(t);
+        let v: Vec<f32> = s.create.project.channels.iter().map(|c| c.volume).collect();
+        assert_eq!((v[0], v[0], v[3]), (v[1], 0.8, far), "back where they start, both");
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.create_wheel(at.0, at.1, -1.0));
+        let v: Vec<f32> = s.create.project.channels.iter().map(|c| c.volume).collect();
+        assert!(v[0] < 0.8 && (v[0] - v[1]).abs() < 1e-5 && v[3] == far, "by the wheel too: {v:?}");
+    }
+
+    #[test]
+    fn the_list_of_what_is_shown_is_dragged_along_by_its_rows() {
+        let mut s = state(PHONE);
+        for (c, name) in ["One", "Two", "Three", "Four"].into_iter().enumerate() {
+            s.create.project.channels[c].group = name.into();
+        }
+        s.create.rack_open(Page::Show);
+        paint_at(&mut s, PHONE.0, PHONE.1);
+        let at = mid(&s, Cr::Rack(Rk::Show(2)));
+        drag(&mut s, at, &[(at.0, at.1 - 60.0)]);
+        paint_at(&mut s, PHONE.0, PHONE.1);
+        assert!(mid(&s, Cr::Rack(Rk::Show(3))).1 < at.1, "the next one stands higher than this one did");
     }
 
     #[test]
