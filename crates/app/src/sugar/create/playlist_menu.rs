@@ -512,7 +512,7 @@ impl Create {
                 }
             }
             Kind::Automation { param, .. } => items.extend([
-                (self.knob_name(*param).to_uppercase(), true, Cr::Song(Sg::Menu(Menu::Knobs(true)))),
+                (self.knob_name(*param), true, Cr::Song(Sg::Menu(Menu::Knobs(true)))),
                 ("Shapes".into(), false, Cr::Song(Sg::Menu(Menu::Shape))),
                 ("Point".into(), false, Cr::Song(Sg::Menu(Menu::Ease))),
                 ("Flip".into(), false, Cr::Song(Sg::Auto(Au::Flip))),

@@ -1046,7 +1046,7 @@ impl Create {
         self.pads.layer = self.pads.layer.min(pad.layers.len().saturating_sub(1));
         let open = self.pads.layer;
         let order = format!("Plays {}", pad.order.name());
-        let mut items = vec![("+ Drum", false, Pd::AddDrum), ("+ Picked", self.picked.is_some(), Pd::AddPicked)];
+        let mut items = vec![("Add drum", false, Pd::AddDrum), ("Add picked", self.picked.is_some(), Pd::AddPicked)];
         if !pad.layers.is_empty() {
             items.extend([(order.as_str(), pad.order != Order::Touch, Pd::Order), ("Remove", false, Pd::RemoveLayer)]);
         }
@@ -1056,8 +1056,8 @@ impl Create {
         let mut y = r.y + row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &items);
         if pad.layers.is_empty() {
             let why = match &self.picked {
-                Some((name, _)) => format!("Empty: + Picked puts {name} here"),
-                None => "Empty: + Drum adds a built-in one, Browse picks a song or stem".to_owned(),
+                Some((name, _)) => format!("Empty: Add picked puts {name} here"),
+                None => "Empty: Add drum adds a built-in one, Browse picks a song or stem".to_owned(),
             };
             p.text_in(r.x, y + 16.0, r.w, SMALL, &why);
             return;

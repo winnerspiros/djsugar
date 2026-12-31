@@ -1,7 +1,9 @@
 //! The mark each of Create's buttons is known by, wherever it stands: in the transport, a tool row, a list or a sheet.
 
 use super::style::Icon;
-use super::{Cr, edit::Ed, fxui::Fx, mixer::Mx, pianoroll, playlist, rack::Rk, record::Rc, sound::Sp};
+use super::{
+    Cr, edit::Ed, fxui::Fx, mixer::Mx, pianoroll, playlist, playlist_auto, rack::Rk, record::Rc, shell::Sh, sound::Sp,
+};
 
 /// The mark `t` is known by, and the group of a tool row it stands with: what is chosen or placed, what is done to
 /// it, helpers, how the view goes, and what goes out. None for those that show a value or a name instead.
@@ -42,6 +44,7 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Edit(t) => edit(t)?,
         Cr::Rec(t) => rec(t)?,
         Cr::Sound(t) => sound(t)?,
+        Cr::Shell(Sh::Tap) => (Icon::Tempo, 0),
         _ => return None,
     })
 }
@@ -57,6 +60,10 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Menu(Menu::Chord) => (Icon::Chord, 1),
         Pr::Menu(Menu::Tools) => (Icon::Tools, 2),
         Pr::Menu(Menu::View) => (Icon::Eye, 3),
+        Pr::Menu(Menu::Phrases) => (Icon::Note, 2),
+        Pr::Menu(Menu::Lane) => (Icon::Steps, 3),
+        Pr::Quick(super::pianoroll_tools::Quick::Mute) => (Icon::Mute, 1),
+        Pr::Quick(super::pianoroll_tools::Quick::Slide) => (Icon::Slide, 1),
         Pr::Mode(m) => {
             let mark = match m {
                 Mode::Draw => Icon::Pencil,
@@ -112,6 +119,7 @@ fn song(t: playlist::Sg) -> Option<(Icon, u8)> {
         ),
         Sg::Menu(Menu::Tool) => (Icon::Pencil, 0),
         Sg::Menu(Menu::Snap) => (Icon::Snap, 0),
+        Sg::Menu(Menu::Place) => (Icon::Pattern, 0),
         Sg::Menu(Menu::Clip) => (Icon::Select, 1),
         Sg::Menu(Menu::Fade) => (Icon::Fade, 1),
         Sg::Menu(Menu::Shape | Menu::Ease) => (Icon::Slide, 1),
@@ -162,6 +170,7 @@ fn song(t: playlist::Sg) -> Option<(Icon, u8)> {
             },
             1,
         ),
+        Sg::Auto(playlist_auto::Au::Flip) => (Icon::Reverse, 1),
         Sg::Automate => (Icon::Slide, 1),
         Sg::StopAll => (Icon::Stop, 3),
         _ => return None,
@@ -208,7 +217,8 @@ fn mix(t: Mx) -> Option<(Icon, u8)> {
 
 fn fx(t: Fx) -> Option<(Icon, u8)> {
     Some(match t {
-        Fx::Close => (Icon::Left, 0),
+        Fx::Close | Fx::Shut => (Icon::Left, 0),
+        Fx::Pick => (Icon::More, 0),
         Fx::On => (Icon::Power, 0),
         Fx::Keep | Fx::KeepChain => (Icon::Save, 1),
         Fx::Presets | Fx::Chains => (Icon::Browse, 1),
