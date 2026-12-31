@@ -11,7 +11,7 @@ use crate::param::{
 };
 use crate::project::{Output, Project, Strip};
 
-/// Frames the graph runs at a time; automation and live notes take effect on these steps.
+/// Frames a strip runs at a time: automation moves on these steps.
 pub const SUB: usize = 64;
 
 /// How long an RMS level looks back, in seconds.
@@ -24,8 +24,8 @@ pub(crate) struct Stereo {
 }
 
 impl Stereo {
-    pub(crate) fn new() -> Self {
-        Self { l: vec![0.0; SUB], r: vec![0.0; SUB] }
+    pub(crate) fn new(frames: usize) -> Self {
+        Self { l: vec![0.0; frames], r: vec![0.0; frames] }
     }
 
     pub(crate) fn clear(&mut self, n: usize) {
@@ -33,10 +33,22 @@ impl Stereo {
         self.r[..n].fill(0.0);
     }
 
-    pub(crate) fn add(&mut self, from: &Stereo, n: usize, gl: f32, gr: f32) {
-        for i in 0..n {
-            self.l[i] += from.l[i] * gl;
-            self.r[i] += from.r[i] * gr;
+    /// Takes over the frames `at` of `from`.
+    pub(crate) fn set(&mut self, from: &Stereo, at: Range<usize>) {
+        self.l[at.clone()].copy_from_slice(&from.l[at.clone()]);
+        self.r[at.clone()].copy_from_slice(&from.r[at]);
+    }
+
+    /// Adds the frames `at` of `from`, their level going from one to the other.
+    pub(crate) fn add(&mut self, from: &Stereo, at: Range<usize>, (was, to): (f32, f32)) {
+        let sides = [(&mut self.l[at.clone()], &from.l[at.clone()]), (&mut self.r[at.clone()], &from.r[at])];
+        for (out, x) in sides {
+            if was == to {
+                out.iter_mut().zip(x).for_each(|(o, x)| *o += x * to);
+                continue;
+            }
+            let step = (to - was) / x.len().max(1) as f32;
+            out.iter_mut().zip(x).enumerate().for_each(|(i, (o, x))| *o += x * (was + step * (i + 1) as f32));
         }
     }
 }
@@ -78,7 +90,7 @@ impl Late {
     }
 }
 
-/// What keys an insert: a place among the tracks and where on it to listen.
+/// What keys an insert: a place among the tracks and then the buses, and where on it to listen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Key {
     pub(crate) from: usize,
@@ -232,7 +244,6 @@ fn plugin_effect(_: (u16, u8), _: &crate::Setup) -> Box<dyn Effect> {
 
 #[derive(Debug)]
 pub(crate) struct SendNode {
-    pub(crate) bus: usize,
     pub(crate) level: f32,
     pub(crate) pre: bool,
 }
@@ -288,8 +299,6 @@ pub(crate) struct StripNode {
     pub(crate) solo: bool,
     pub(crate) inserts: Vec<Insert>,
     pub(crate) sends: Vec<SendNode>,
-    /// A bus index, or the master.
-    pub(crate) output: Option<usize>,
     pub(crate) buf: Stereo,
     trim: f32,
     gain: f32,
@@ -312,33 +321,21 @@ pub(crate) fn fader_gain(db: f32) -> f32 {
     if db <= -60.0 { 0.0 } else { db_to_gain(db) }
 }
 
-pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, setup: &crate::Setup, own_bus: Option<usize>) -> StripNode {
-    let bus_index = |b: u16| p.buses.iter().position(|x| x.id == b);
-    // A bus feeds only later buses, so the graph has no loops.
-    let later = |i: usize| own_bus.is_none_or(|o| i > o);
+pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, setup: &crate::Setup) -> StripNode {
     let key = |f: &EffectSpec| {
-        let from = p.tracks.iter().position(|t| Some(t.id) == f.sidechain)?;
+        let from = p.tracks.iter().map(|t| t.id).chain(p.buses.iter().map(|b| b.id));
+        let from = from.into_iter().position(|id| Some(id) == f.sidechain)?;
         Some(Key { from, tap: f.key_tap })
     };
     let inserts = s.inserts.iter().enumerate().map(|(n, f)| Insert::new(f, (id, n as u8), key(f), setup)).collect();
-    let sends = s
-        .sends
-        .iter()
-        .filter_map(|x| bus_index(x.bus).filter(|&i| later(i)).map(|bus| (bus, x)))
-        .map(|(bus, x)| SendNode { bus, level: fader_gain(x.level_db), pre: x.pre_fader })
-        .collect();
-    let output = match s.output {
-        Output::Master | Output::None => None,
-        Output::Bus(b) => bus_index(b).filter(|&i| later(i)),
-    };
+    let sends = s.sends.iter().map(|x| SendNode { level: fader_gain(x.level_db), pre: x.pre_fader }).collect();
     let trim = db_to_gain(s.trim_db);
     let mut strip = StripNode {
         id,
         solo: s.solo,
         inserts,
         sends,
-        output,
-        buf: Stereo::new(),
+        buf: Stereo::new(crate::graph::BLOCK),
         trim,
         gain: fader_gain(s.gain_db),
         pan: s.pan,
@@ -406,7 +403,6 @@ impl StripNode {
     }
 
     /// The frames its inserts hold the sound back by, passed by or not; the same for the strip's life.
-    #[allow(dead_code, reason = "the graph's delay compensation and sleep read it")]
     pub(crate) fn latency(&self) -> usize {
         self.key_latency(self.inserts.len())
     }
@@ -417,7 +413,6 @@ impl StripNode {
     }
 
     /// The frames its inserts may sound on for once its input stops.
-    #[allow(dead_code, reason = "the graph's delay compensation and sleep read it")]
     pub(crate) fn tail(&self) -> usize {
         let running = self.inserts.iter().filter(|i| i.on && self.fx_on);
         running.fold(self.latency(), |sum, i| sum.saturating_add(i.fx.tail()))
@@ -474,7 +469,6 @@ impl StripNode {
     }
 
     /// Lets the levels fall over `frames` the strip slept through.
-    #[allow(dead_code, reason = "the graph's sleep calls it")]
     pub(crate) fn rest(&mut self, frames: usize) {
         self.levels.settle(0, 0.0, frames);
         self.levels.settle(1, 0.0, frames);
@@ -508,27 +502,6 @@ impl StripNode {
         self.heard = old.heard;
         self.heard_trim = old.heard_trim;
         std::mem::swap(&mut self.levels, &mut old.levels);
-    }
-}
-
-/// Sends, fader and output into `buses`, which hold the buses from index `first` on (a bus feeds only later ones).
-pub(crate) fn route(
-    s: &mut StripNode,
-    n: usize,
-    heard: bool,
-    (buses, first): (&mut [Stereo], usize),
-    master: &mut Stereo,
-) {
-    for x in s.sends.iter().filter(|x| x.pre) {
-        buses[x.bus - first].add(&s.buf, n, x.level, x.level);
-    }
-    s.fader(0..n, heard);
-    for x in s.sends.iter().filter(|x| !x.pre) {
-        buses[x.bus - first].add(&s.buf, n, x.level, x.level);
-    }
-    match s.output {
-        Some(b) => buses[b - first].add(&s.buf, n, 1.0, 1.0),
-        None => master.add(&s.buf, n, 1.0, 1.0),
     }
 }
 
@@ -580,7 +553,7 @@ mod tests {
     const RATE: f32 = 48_000.0;
 
     fn strip(s: &Strip) -> StripNode {
-        build_strip(s, 1, &Project::new("S"), &Setup::new(RATE), None)
+        build_strip(s, 1, &Project::new("S"), &Setup::new(RATE))
     }
 
     /// The strip's output for `steps` steps of a left and a right level.
@@ -593,7 +566,7 @@ mod tests {
                 }
                 s.run_inserts(0..SUB, |_, _| None, Transport::default());
                 s.fader(0..SUB, true);
-                out.extend(s.buf.l.iter().copied().zip(s.buf.r.iter().copied()));
+                out.extend(s.buf.l[..SUB].iter().copied().zip(s.buf.r[..SUB].iter().copied()));
             }
         });
         out
