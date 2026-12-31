@@ -49,12 +49,15 @@ impl Create {
     /// The bars a progression is written over, in steps: the loop region, else four bars from the cursor's.
     fn chord_bars(&self) -> Vec<u32> {
         let p = &self.project;
-        let (from, to) = p.looped.unwrap_or_else(|| {
-            let from = p.bar_start(self.cursor);
-            (from, from + 4 * p.bar_steps().max(1))
-        });
-        let bars = p.beats(i64::from(from), i64::from(to)).into_iter().filter(|b| b.1).map(|b| b.0 as u32);
-        bars.take(64).collect()
+        let bars = |from: u32, to: u32| p.beats(i64::from(from), i64::from(to)).into_iter().filter(|b| b.1);
+        match p.looped {
+            Some((from, to)) => bars(from, to).map(|b| b.0 as u32).take(64).collect(),
+            // Four bars as the metre lane has them there, whatever their lengths.
+            None => {
+                let from = p.bar_start(self.cursor);
+                bars(from, from + 4 * 256).map(|b| b.0 as u32).take(4).collect()
+            }
+        }
     }
 
     /// Writes progression `n` of the song's key along it: a marker a bar named by its chord, round and round over
@@ -63,7 +66,7 @@ impl Create {
         let Some(names) = progressions(&self.project).into_iter().nth(n) else { return };
         let bars = self.chord_bars();
         if bars.is_empty() {
-            return;
+            return say(s, "No bar starts in the loop region: make it a bar or longer".into());
         }
         self.edit();
         for (k, &at) in bars.iter().enumerate() {
@@ -124,10 +127,12 @@ impl Create {
         let Kind::Pattern(n) = c.kind else { return };
         let Some(pat) = p.patterns.get(n) else { return };
         let round = pat.ticks().max(1);
-        let tuned = |ch: usize| p.channels.get(ch).is_some_and(|x| !matches!(x.sound, Sound::Drum(_) | Sound::Kit(_)));
+        let heard = |x: &crate::create::Channel| !x.mute && !matches!(x.sound, Sound::Drum(_) | Sound::Kit(_));
+        let tuned = |ch: usize| p.channels.get(ch).is_some_and(heard);
         let bars: Vec<(u32, u32)> = {
-            let lines = p.beats(i64::from(c.at), i64::from(c.at + c.len)).into_iter().filter(|b| b.1);
-            let starts: Vec<u32> = lines.map(|b| b.0 as u32).collect();
+            // From where the clip starts, then from every bar line inside it.
+            let lines = p.beats(i64::from(c.at) + 1, i64::from(c.at + c.len)).into_iter().filter(|b| b.1);
+            let starts: Vec<u32> = [c.at].into_iter().chain(lines.map(|b| b.0 as u32)).collect();
             starts.iter().enumerate().map(|(k, &a)| (a, starts.get(k + 1).copied().unwrap_or(c.at + c.len))).collect()
         };
         let mut found: Vec<(u32, String)> = Vec::new();
@@ -137,7 +142,7 @@ impl Create {
             let len = (to - from) * STEP;
             let sounds = |note: &&Note| {
                 let at = (note.at % round + round - start) % round;
-                at < len || at + note.len > round
+                !note.mute && (at < len || at + note.len > round)
             };
             let keys = (0..pat.notes.len()).filter(|&ch| tuned(ch)).flat_map(|ch| pat.notes[ch].iter().filter(sounds));
             if let Some(name) = named(keys.map(|x| x.pitch)) {
@@ -210,7 +215,10 @@ pub(super) fn triad_of(pitches: &[u8; 12]) -> Option<(u8, bool)> {
 
 /// Writes `chord` on the marker at step `at`, after the section it names if any; with none there, on a new one.
 fn name_chord(markers: &mut Vec<Marker>, at: u32, chord: &str) {
+    // "Marker 3" names nothing, and is numbered anew whenever a marker is put in: the chord takes its place.
+    let unnamed = |name: &str| name.strip_prefix("Marker ").is_some_and(|n| n.parse::<u32>().is_ok());
     match markers.iter_mut().find(|m| m.at == at) {
+        Some(m) if unnamed(section_of(&m.name)) => chord.clone_into(&mut m.name),
         Some(m) => m.name = format!("{} {chord}", section_of(&m.name)).trim_start().to_owned(),
         None => {
             let i = markers.partition_point(|m| m.at < at);
