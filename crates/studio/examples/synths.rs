@@ -48,6 +48,11 @@ fn main() {
             vec![(10, 0.8), (15, 0.5), (21, 1.0), (5, 1.0), (11, 1.0)],
         ),
         (
+            "Boom, folded, wide, with air",
+            Kind::Boom,
+            vec![(13, 1.0), (16, 0.5), (17, 0.5), (24, 0.5), (27, 3.0), (28, 0.5), (30, 3.0), (32, 1.0)],
+        ),
+        (
             "Organ, all out, chorus, fast speaker",
             Kind::Organ,
             (3..9).map(|b| (b, 8.0)).chain([(16, 6.0), (18, 3.0)]).collect(),
