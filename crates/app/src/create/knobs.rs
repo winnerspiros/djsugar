@@ -108,6 +108,10 @@ impl Project {
                 }
             });
         }
+        // The shape's track is a channel's, not a strip's, and no dial of the app's stands on it.
+        if id.slot == Slot::Shape {
+            return None;
+        }
         let s = self.strips.get(usize::from(id.strip))?;
         if let Slot::Insert(k) = id.slot {
             let ins = s.inserts.get(usize::from(k)).filter(|i| !i.is_empty())?;
@@ -267,6 +271,16 @@ mod tests {
         let ids =
             (0..n).flat_map(|s| slots.into_iter().flat_map(move |t| (0..=255).map(move |i| ParamId::new(s, t, i))));
         ids.chain([TEMPO, SONG_PITCH]).filter(|&id| p.knob(id).is_some()).collect()
+    }
+
+    /// A shape's id names a channel's track: it must not turn the mixer strip of the same number.
+    #[test]
+    fn a_shape_is_no_strip_knob() {
+        let mut p = Project::default();
+        let (id, was) = (ParamId::new(1, Slot::Shape, STRIP_GAIN), p.strips[1].volume);
+        p.set_learned(id, 0.0);
+        assert!(p.knob(id).is_none() && p.learned(id).is_none() && p.knob_label(id).is_none());
+        assert_eq!(p.strips[1].volume, was);
     }
 
     #[test]
