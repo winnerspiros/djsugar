@@ -459,16 +459,26 @@ pub fn listen(p: &Project, what: What, watch: &Watch) -> Option<Vec<Part>> {
     let spans = stretches(i64::from(end) * TICK, i64::from(p.bar_steps() * STEP) * TICK, parts.len(), plays);
     let setup = render::setup(render::RATE as f32);
     let targets: Vec<studio::Target> = taps.iter().map(|t| t.0).collect();
-    let mut ear = Listener::new(render::RATE as f32);
+    let cores = std::thread::available_parallelism().map_or(2, usize::from).min(parts.len()).max(1);
+    let mut ears: Vec<Listener> = (0..cores).map(|_| Listener::new(render::RATE as f32)).collect();
     for (n, &span) in spans.iter().enumerate() {
         let mut step = |share: f32| {
             watch.done.store(((n as f32 + share) / spans.len() as f32 * 1000.0) as u32, Ordering::Relaxed);
             !watch.stop.load(Ordering::Relaxed)
         };
         let all = studio::render::renders(&built.project, &built.bank, &setup, &targets, span, 0.0, &mut step)?;
-        for ((part, s), (_, gain)) in parts.iter_mut().zip(&all).zip(&taps) {
-            ear.hear(s, *gain, &mut part.sound);
-        }
+        // Each core takes some of the parts.
+        let share = parts.len().div_ceil(ears.len()).max(1);
+        std::thread::scope(|scope| {
+            for (k, (ear, parts)) in ears.iter_mut().zip(parts.chunks_mut(share)).enumerate() {
+                let (all, taps) = (&all[k * share..], &taps[k * share..]);
+                scope.spawn(move || {
+                    for ((part, s), (_, gain)) in parts.iter_mut().zip(all).zip(taps) {
+                        ear.hear(s, *gain, &mut part.sound);
+                    }
+                });
+            }
+        });
     }
     parts.retain(|x| x.sound.peaks.iter().any(|v| *v > 1e-3));
     parts.iter_mut().for_each(|x| x.role = x.guess(p));
@@ -1057,5 +1067,55 @@ mod tests {
         assert!(got.iter().filter(|s| s.0 >= 390).count() >= 2, "{got:?}");
         assert!(got.windows(2).all(|w| w[0].1 <= w[1].0), "in order, none twice: {got:?}");
         assert!(stretches(400, 1, 1, |_, _, _| false).is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
+    fn a_recorded_track_is_mixed_on_a_strip_of_its_own() {
+        let mut p = song();
+        let mut alone = song();
+        alone.channels.iter_mut().for_each(|c| c.mute = c.name != "Lead");
+        let path = std::env::temp_dir().join(format!("create-balance-{}.wav", std::process::id()));
+        let sound = render::render(&alone, What::Song, render::RATE);
+        std::fs::write(&path, crate::sounds::wav(2, render::RATE, &sound)).unwrap();
+        p.channels.iter_mut().find(|c| c.name == "Lead").unwrap().mute = true;
+        p.clips.push(Clip::new(3, 0, 64, Kind::Audio(path.clone())));
+        p.track_mut(3).name = "Vocals".into();
+        let parts = heard(&p);
+        let voice = at(&parts, "Vocals");
+        assert_eq!((parts[voice].from, parts[voice].role), (From::Track(3), Role::Voice));
+        let moves = plan(&parts, ALL);
+        assert!(moves[voice].level > 6.0, "recorded far too low: {:?}", moves[voice]);
+        apply(&mut p, &parts, &moves);
+        let strip = &p.strips[p.track(3).strip];
+        assert_eq!((strip.name.as_str(), strip.output), ("Vocals", 0));
+        let again = heard(&p);
+        let got = levels(&again);
+        let kick = got[at(&again, "Kick")];
+        assert!((got[at(&again, "Vocals")] - kick - 3.0).abs() < 2.0, "{got:?}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    #[ignore = "measures how long a song takes"]
+    fn a_long_song_is_heard_in_seconds() {
+        let mut p = song();
+        for _ in 0..3 {
+            for c in 0..p.channels.len().min(8) {
+                p.clone_channel(c);
+            }
+        }
+        p.clips = (0..64).map(|k| Clip::new(0, k * 32, 32, Kind::Pattern(0))).collect();
+        let from = std::time::Instant::now();
+        let parts = heard(&p);
+        let heard = from.elapsed();
+        let moves = plan(&parts, ALL);
+        println!(
+            "{} parts of {} steps: {heard:?}, planned in {:?}",
+            parts.len(),
+            p.song_steps(),
+            from.elapsed() - heard
+        );
+        assert_eq!(moves.len(), parts.len());
     }
 }
