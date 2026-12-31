@@ -676,7 +676,7 @@ impl Create {
             && let Some(live) = &mut self.live
         {
             live.plan(plan);
-            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
+            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project, self.history.song()), what);
             live.play();
         }
     }
@@ -726,7 +726,7 @@ impl Create {
                 }
                 self.project = moved.project;
             }
-            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
+            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project, self.history.song()), what);
         }
         self.aim_keys();
         self.sound_tick(s);

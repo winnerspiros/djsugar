@@ -493,10 +493,12 @@ fn by_ear(sound: &Sound, alone: bool) -> Role {
 fn melody(p: &Project, c: usize) -> bool {
     let mut notes: Vec<(usize, u32)> =
         p.patterns.iter().enumerate().flat_map(|(i, q)| q.notes[c].iter().map(move |n| (i, n.at))).collect();
-    let all = notes.len();
+    // A step is one note.
+    let steps = p.patterns.iter().flat_map(|q| &q.steps[c]).filter(|v| **v > 0).count();
+    let all = notes.len() + steps;
     notes.sort_unstable();
     notes.dedup();
-    all > 0 && notes.len() * 10 > all * 9
+    all > 0 && (notes.len() + steps) * 10 > all * 9
 }
 
 /// Whether strip `s` is heard more by a send before its fader than by all that follows it.
@@ -813,6 +815,11 @@ pub fn look_again(parts: &mut [Part], p: &Project) -> bool {
     let mut changed = false;
     for (x, from) in parts.iter_mut().zip(at) {
         let now = Part::new(p, from);
+        // One that is held, or was until now, is not put back to where its own faders were: it stands where they do.
+        let own = if now.held.or(x.held).is_some() { 0.0 } else { x.stood.moved(now.stood) };
+        if now.held.or(x.held).is_some() {
+            x.stood = now.stood;
+        }
         // From its fader as it was heard, so that moving that alone changes nothing.
         let driven = now.driven.map(|_| if now.beyond { 0.0 } else { x.stood.room() });
         let same = match (driven, x.driven) {
@@ -824,12 +831,7 @@ pub fn look_again(parts: &mut [Part], p: &Project) -> bool {
         (x.shaped, x.ducks, x.slots) = (now.shaped, now.ducks, now.slots);
         x.pans.1 = now.pans.1;
         // Louder or softer by what it goes on through: heard so from here on.
-        // One that is held is not put back to where its own faders were, so those count too.
-        let own = if now.held.is_some() { 0.0 } else { x.stood.moved(now.stood) };
         let through = 2.0 * (db(now.gain) - db(x.gain)) - own;
-        if now.held.is_some() {
-            x.stood = now.stood;
-        }
         if now.gain > 1e-3 && through.abs() > 0.1 {
             let by = power(through);
             x.sound.looks.iter_mut().flatten().chain(&mut x.sound.sides).for_each(|v| *v *= by);
@@ -1536,6 +1538,16 @@ mod tests {
         q.strips[2].volume = 0.4;
         assert!(look_again(&mut held, &q) && !look_again(&mut held, &q));
         assert!((held[0].sound.top() - 0.05).abs() < 1e-3, "{}", held[0].sound.top());
+        // Pulled all the way down and up again, its fader's room is what it is by then.
+        let mut q = Project::default();
+        q.strips[2].inserts[0] = insert(&EffectKind::Compressor, &[]);
+        let mut bass = [Part::new(&q, From::Channel(q.engine_ids().0[4]))];
+        for (volume, held) in [(0.0, true), (0.5, false)] {
+            q.strips[2].volume = volume;
+            assert!(look_again(&mut bass, &q) && bass[0].held.is_some() == held);
+        }
+        assert!(bass[0].driven.is_some_and(|d| (d - 6.02).abs() < 0.01), "{:?}", bass[0].driven);
+        assert!(melody(&q, 0), "steps are single notes");
         assert!(cast(&q, What::Pattern(7)).is_empty(), "a pattern that is gone plays nothing");
         // A strip another came onto since is no fader moved.
         let mut q = Project::default();
