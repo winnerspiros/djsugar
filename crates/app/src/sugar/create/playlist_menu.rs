@@ -7,7 +7,7 @@ use super::playlist_auto::{Au, EASES, RATES, SHAPES};
 use super::playlist_perf::{MOTIONS, SYNC};
 use super::*;
 use crate::create::look;
-use crate::create::{Point, level_at};
+use crate::create::{Point, SONG_PITCH, level_at};
 
 /// The lists that open over the song.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -319,6 +319,7 @@ impl Create {
                 if let Some(id) = list.touched {
                     v.push(row(format!("Last touched: {}", self.knob_name(id)), false, pick(id)));
                 }
+                v.push(row(self.knob_name(SONG_PITCH), false, pick(SONG_PITCH)));
                 let strips = p.strips.iter().enumerate();
                 v.extend(strips.map(|(i, x)| more(format!("Mixer: {}", x.name), Menu::KnobsOf(i as u16, false, ride))));
                 let ch = p.channels.iter().enumerate();

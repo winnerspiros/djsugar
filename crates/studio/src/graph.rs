@@ -15,7 +15,7 @@ use crate::instrument::{Instrument, Kind};
 use crate::loudness::peak_of;
 use crate::meters::Meters;
 use crate::mixer::{Late, SUB, Stereo, StripNode, build_strip};
-use crate::param::{ParamId, STRIP_TRIM, Slot};
+use crate::param::{ParamId, STRIP_TRIM, Slot, WHEEL};
 use crate::pool::{Plan, Pool};
 use crate::project::{Clip, ClipBody, Output, Pattern, Project, Strip, Track, TrackSource};
 use crate::render::Target;
@@ -110,6 +110,7 @@ enum Same {
 struct Source {
     id: u16,
     play: Option<(Box<dyn Instrument>, Same)>,
+    wheels: Box<Wheels>,
     /// The keys played live, on their way through the track's chord and arpeggio.
     keys: Box<Keys>,
     /// The instrument's knobs as they stand.
@@ -133,6 +134,46 @@ struct Source {
     quiet: bool,
     /// The clips' own cuts: a stop, a jump, or an edit of the one that sounds.
     mend: Mend,
+}
+
+/// What bends an instrument's notes: every key's own bend, pressure and modulation, and the wheels over them all.
+#[derive(Debug)]
+struct Wheels {
+    /// Keys struck since the instrument was last silent, one bit each: some ring on after they are let go.
+    struck: u128,
+    moves: [[f32; 3]; 128],
+    /// Semitones, by [`WHEEL`] and the one after it.
+    by: [f32; 2],
+}
+
+impl Wheels {
+    const REST: Self = Self { struck: 0, moves: [[0.0; 3]; 128], by: [0.0; 2] };
+
+    fn tell(&self, i: &mut dyn Instrument, key: u8) {
+        let [bend, pressure, slide] = self.moves[usize::from(key & 127)];
+        i.expression(key, bend + self.by[0] + self.by[1], pressure, slide);
+    }
+
+    /// A key struck just now, which stands where the instrument has it unless something moves it.
+    fn strike(&mut self, i: &mut dyn Instrument, key: u8, moves: [f32; 3]) {
+        self.struck |= 1 << (key & 127);
+        self.moves[usize::from(key & 127)] = moves;
+        if moves != [0.0; 3] || self.by != [0.0; 2] {
+            self.tell(i, key);
+        }
+    }
+
+    fn turn(&mut self, i: &mut dyn Instrument, wheel: usize, v: f32) {
+        if self.by[wheel] == v {
+            return;
+        }
+        self.by[wheel] = v;
+        let mut left = self.struck;
+        while left != 0 {
+            self.tell(i, left.trailing_zeros() as u8);
+            left &= left - 1;
+        }
+    }
 }
 
 /// Where on another strip an input or a sidechain listens.
@@ -429,6 +470,7 @@ impl Graph {
                     id: t.id,
                     late: play.as_ref().filter(|_| p.compensate).map_or(0, |(i, _)| i.latency()),
                     play,
+                    wheels: Box::new(Wheels::REST),
                     keys: Box::new(Keys::new(t.figure, rate)),
                     values,
                     shape,
@@ -715,8 +757,11 @@ impl Graph {
     }
 
     pub fn expression(&mut self, track: u16, key: u8, bend: f32, pressure: f32, slide: f32) {
-        if let Some(Source { keys, play: Some((i, _)), .. }) = self.source_mut(track) {
-            keys.moved(key, [bend, pressure, slide], |key, [b, p, s]| i.expression(key, b, p, s));
+        if let Some(Source { keys, wheels, play: Some((i, _)), .. }) = self.source_mut(track) {
+            keys.moved(key, [bend, pressure, slide], |key, moves| {
+                wheels.moves[usize::from(key & 127)] = moves;
+                wheels.tell(i.as_mut(), key);
+            });
         }
     }
 
@@ -960,11 +1005,9 @@ fn transport(tempo: &TempoMap, clock: Clock, offset: usize, late: usize) -> Tran
 }
 
 /// Plays the note `e` starts, with its own bend, modulation and pan.
-fn start(src: &mut dyn Instrument, e: &Event) {
+fn start(src: &mut dyn Instrument, wheels: &mut Wheels, e: &Event) {
     src.note_on(e.key, e.velocity);
-    if e.bend != 0.0 || e.modulation != 0.0 {
-        src.expression(e.key, e.bend, 0.0, e.modulation);
-    }
+    wheels.strike(src, e.key, [e.bend, 0.0, e.modulation]);
     if e.pan != 0.0 {
         src.pan(e.key, e.pan);
     }
@@ -982,6 +1025,9 @@ impl Source {
     fn set(&mut self, id: ParamId, v: f32) {
         let Some((i, _)) = &mut self.play else { return };
         let k = usize::from(id.index);
+        if id.slot == Slot::Source && id.index >= WHEEL {
+            return self.wheels.turn(i.as_mut(), k - usize::from(WHEEL), v);
+        }
         let kept = if id.slot == Slot::Shape {
             i.shape(k, v);
             self.shape.get_mut(k)
@@ -1011,6 +1057,7 @@ impl Source {
                 self.hush(BLOCK);
                 self.quiet = true;
             }
+            self.wheels.struck = 0;
             return;
         }
         self.hush(n);
@@ -1083,9 +1130,7 @@ impl Source {
             if let Some(d) = key {
                 if d.velocity > 0.0 {
                     src.note_on(d.key, d.velocity);
-                    if d.moves != [0.0; 3] {
-                        src.expression(d.key, d.moves[0], d.moves[1], d.moves[2]);
-                    }
+                    self.wheels.strike(src.as_mut(), d.key, d.moves);
                 } else {
                     src.note_off(d.key);
                 }
@@ -1093,7 +1138,7 @@ impl Source {
             }
             let Some(e) = e else { break };
             if e.velocity > 0.0 {
-                start(src.as_mut(), e);
+                start(src.as_mut(), &mut self.wheels, e);
                 self.held |= 1 << (e.key & 127);
             } else {
                 if e.release != 0.5 {
@@ -1124,7 +1169,7 @@ impl Source {
         for e in self.events[..self.cursor].iter().rev().take(CHASED) {
             let bit = 1 << (e.key & 127);
             if seen & bit == 0 && e.velocity > 0.0 && e.at < pos {
-                start(src.as_mut(), e);
+                start(src.as_mut(), &mut self.wheels, e);
                 self.held |= bit;
             }
             seen |= bit;
@@ -1158,6 +1203,9 @@ impl Source {
         // A plugin that has loaded since runs on behind the new hold on it, which knows its delay.
         if self.late == old.late {
             std::mem::swap(&mut self.play, &mut old.play);
+            std::mem::swap(&mut self.wheels, &mut old.wheels);
+            // A line that still turns one does so before the next sound.
+            (0..2).for_each(|w| self.set(ParamId::new(self.id, Slot::Source, WHEEL + w), 0.0));
         }
         for i in 0..self.values.len() {
             if self.values[i] != old.values[i] {
@@ -1790,6 +1838,45 @@ mod tests {
         assert_eq!((e.position(), s.telemetry().sample()), (0, 6000 - late), "back at the start, the end still heard");
         play(&mut e, 480);
         assert_eq!(s.telemetry().sample(), 480 - late);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn the_wheels_bend_a_note_that_sounds_and_let_it_go_when_their_line_goes() {
+        let mut p = Project::new("Wheel");
+        let bank = bank();
+        let pat = p.add_pattern("A", 16 * PPQ, vec![Note::new(0, 16 * PPQ, 69, 0.8)]);
+        let t = p.add_track("A", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        p.track_mut(t).unwrap().clips.push(Clip::pattern(0, 16 * PPQ, pat));
+        // Where the sound comes round again over a tenth of a second, in Hz.
+        let pitch = |out: &[f32]| {
+            let near = |lag: usize| (0..4800).map(|i| (out[i] - out[i + lag]).abs()).sum::<f32>();
+            let lags = 40..160;
+            let low = lags.clone().map(near).fold(f32::MAX, f32::min);
+            let high = lags.clone().map(near).fold(0.0, f32::max);
+            48_000.0 / lags.clone().find(|&l| near(l) < low + (high - low) * 0.1).unwrap() as f32
+        };
+        let plain = {
+            let (_s, mut e) = live(&p, &bank);
+            pitch(&play(&mut e, 48_000)[24_000..])
+        };
+        // The channel's goes up an octave from beat 2 to 3, the song's down five semitones at beat 6.
+        let mut q = p.clone();
+        for (wheel, points) in [(WHEEL, [(2 * PPQ, 0.0), (3 * PPQ, 12.0)]), (WHEEL + 1, [(0, 0.0), (6 * PPQ, -5.0)])] {
+            let mut lane = Lane::new(ParamId::new(t, Slot::Source, wheel));
+            points.iter().for_each(|&(at, v)| lane.put(at, v));
+            lane.points[0].ease = if wheel == WHEEL { Ease::LINE } else { Ease::Hold };
+            q.track_mut(t).unwrap().strip.automation.push(lane);
+        }
+        let (s, mut e) = live(&q, &bank);
+        let out = play(&mut e, 192_000);
+        for (at, by) in [(24_000, 0.0), (96_000, 12.0), (168_000, 7.0)] {
+            let (got, want) = (pitch(&out[at..]), plain * 2.0f32.powf(by / 12.0));
+            assert!((got / want).log2().abs() < 0.04, "at {at}: {got} Hz for {want}");
+        }
+        assert!(s.load(&p, &bank));
+        let got = pitch(&play(&mut e, 24_000)[12_000..]);
+        assert!((got / plain).log2().abs() < 0.04, "back at its own key: {got} Hz");
     }
 
     #[test]

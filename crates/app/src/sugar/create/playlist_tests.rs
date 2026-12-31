@@ -562,6 +562,37 @@ fn an_automation_line_is_drawn_moved_eased_and_shaped() {
 }
 
 #[test]
+fn a_pitch_is_ridden_from_the_list_of_knobs_and_heard_as_it_rises() {
+    use crate::create::{CHANNEL_PITCH, SONG_PITCH, TEMPO};
+    let mut s = song(DESK);
+    pick(&mut s, DESK, Menu::Knobs(false), Cr::Song(Sg::Knob(SONG_PITCH)));
+    assert_eq!(s.create.list.target, Some(SONG_PITCH));
+    assert!(!s.create.knobs_of(4, true).is_empty());
+    let id = ParamId::new(4, Slot::Source, CHANNEL_PITCH);
+    pick(&mut s, DESK, Menu::KnobsOf(4, true, false), Cr::Song(Sg::Knob(id)));
+    let n = s.create.project.clips.len();
+    s.create.automate(&mut State::new(None, |_| None, None, 48_000), TEMPO);
+    assert_eq!(s.create.project.clips.len(), n, "the tempo keeps its own lane");
+    // A bass note under a line from its own pitch up two octaves.
+    let p = &mut s.create.project;
+    p.clips = vec![Clip::new(0, 0, 32, Kind::Pattern(0))];
+    p.patterns[0] = crate::create::Pattern::new("Bass".into(), p.channels.len(), 32);
+    p.patterns[0].notes[4] = vec![crate::create::Note::new(0, 32 * STEP, 45, 110)];
+    // How often the sound swings over in the last quarter of the note.
+    let swings = |p: &crate::create::Project| {
+        let out = crate::create::render::render(p, What::Song, 44_100);
+        let beat = (60.0 / p.bpm * 44_100.0) as usize;
+        let left: Vec<f32> = out.chunks(2).skip(6 * beat).take(beat).map(|f| f[0]).collect();
+        left.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count()
+    };
+    let plain = swings(p);
+    let points = vec![crate::create::Point::new(0.0, 0.5), crate::create::Point::new(1.0, 1.0)];
+    p.clips.push(Clip::new(1, 0, 32, Kind::Automation { param: id, points }));
+    let risen = swings(p);
+    assert!(plain > 20 && risen > plain * 2, "{risen} for {plain}");
+}
+
+#[test]
 fn a_line_stays_in_time_as_its_clip_is_pulled_and_goes_with_it_when_stretched() {
     let mut s = song(DESK);
     let param = ParamId::new(1, Slot::Strip, STRIP_PAN);
