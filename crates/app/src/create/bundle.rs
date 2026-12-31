@@ -15,7 +15,7 @@ const SOUNDS: &str = "sounds/";
 const MOST: u64 = 8 << 30;
 
 /// Every string of `v`, to change in place.
-fn strings(v: &mut Value, f: &mut impl FnMut(&mut String)) {
+pub(super) fn strings(v: &mut Value, f: &mut impl FnMut(&mut String)) {
     match v {
         Value::String(s) => f(s),
         Value::Array(a) => a.iter_mut().for_each(|x| strings(x, f)),

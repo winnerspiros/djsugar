@@ -14,6 +14,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod astray;
 mod audio_panel;
 mod browser;
 mod browser_beat;
@@ -547,6 +548,7 @@ impl Create {
             || self.live.as_ref().is_some_and(|l| l.listen().at().is_some())
             || self.list.waves.busy()
             || self.list.bounce.is_some()
+            || self.list.astray.is_some()
             || self.list.stems.is_some()
             || self.list.pan.moving()
             || self.live.as_ref().is_some_and(Live::loading)
