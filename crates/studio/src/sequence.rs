@@ -15,10 +15,11 @@ pub struct Event {
     pub key: u8,
     /// 0 lets the note go.
     pub velocity: f32,
-    /// The note's own pan, bend and modulation, given as it starts.
+    /// The note's own pan, bend and two modulations, given as it starts.
     pub pan: f32,
     pub bend: f32,
     pub modulation: f32,
+    pub mod_y: f32,
     /// How fast the key is let go, 0 to 1, given as it ends.
     pub release: f32,
 }
@@ -78,6 +79,7 @@ pub fn events(track: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Vec<Even
                     pan: n.pan,
                     bend: n.bend,
                     modulation: n.modulation,
+                    mod_y: n.mod_y,
                     release: n.release,
                 };
                 notes.push((e, at((on + n.len.max(1)).min(end))));

@@ -427,6 +427,7 @@ fn note(d: &[u8; 24], ppq: u32) -> (usize, Note) {
         release: d[18].min(127),
         pan: (i16::from(d[20]) - 64).clamp(-64, 63) as i8,
         modulation: d[22].saturating_sub(128).min(127),
+        mod_y: d[23].saturating_sub(128).min(127),
         ..Note::new(at, if len == 0 { 0 } else { tick(len, ppq).max(1) }, d[12].min(127), d[21].min(127))
     };
     (usize::from(u16_at(d, 6)), n)
@@ -665,9 +666,9 @@ fn patterns(p: &mut Project, song: &Song, place: &HashMap<usize, usize>, ppq: u3
             let step = n.len == 0 && n.pitch == 60 && n.at.is_multiple_of(STEP);
             if step && k < pat.steps[c].len() && pat.steps[c][k] == 0 {
                 pat.steps[c][k] = n.vel.max(1);
-                if n.pan != 0 || n.fine != 0 || n.modulation != 0 {
+                if n.pan != 0 || n.fine != 0 || n.modulation != 0 || n.mod_y != 0 {
                     let h = pat.hit_mut(c, k);
-                    (h.pan, h.fine, h.modulation) = (n.pan, n.fine, n.modulation);
+                    (h.pan, h.fine, h.modulation, h.mod_y) = (n.pan, n.fine, n.modulation, n.mod_y);
                 }
             } else {
                 pat.notes[c].push(Note { len: if n.len == 0 { STEP } else { n.len }, ..*n });

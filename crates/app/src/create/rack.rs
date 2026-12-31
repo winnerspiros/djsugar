@@ -338,13 +338,15 @@ pub struct Note {
     pub pan: i8,
     pub fine: i8,
     pub modulation: u8,
+    /// Its second modulation, 0 to 127: Mod Y, where `modulation` is Mod X.
+    pub mod_y: u8,
     /// How fast its key is let go, 0 to 127; 64 plain.
     pub release: u8,
     /// Of [`super::COLOURS`]; 0 takes the channel's.
     pub colour: u8,
 }
 
-/// Two words compared at once instead of twelve fields in turn: a playing song's notes are compared every frame.
+/// Two words compared at once instead of thirteen fields in turn: a playing song's notes are compared every frame.
 impl PartialEq for Note {
     fn eq(&self, other: &Self) -> bool {
         self.words() == other.words()
@@ -354,9 +356,9 @@ impl PartialEq for Note {
 impl Note {
     /// All it holds, packed.
     fn words(&self) -> (u64, u128) {
-        let Note { at, len, pitch, vel, slide, mute, chance, pan, fine, modulation, release, colour } = *self;
+        let Note { at, len, pitch, vel, slide, mute, chance, pan, fine, modulation, mod_y, release, colour } = *self;
         let small = [pitch, vel, u8::from(slide), u8::from(mute), chance, pan as u8, fine as u8, modulation, release];
-        let small = small.into_iter().chain([colour]).fold(0, |w, b| w << 8 | u128::from(b));
+        let small = small.into_iter().chain([colour, mod_y]).fold(0, |w, b| w << 8 | u128::from(b));
         (u64::from(at) << 32 | u64::from(len), small)
     }
 
@@ -373,6 +375,7 @@ impl Note {
             pan: 0,
             fine: 0,
             modulation: 0,
+            mod_y: 0,
             release: 64,
             colour: 0,
         }
@@ -387,12 +390,13 @@ pub struct Hit {
     pub pitch: i8,
     pub shift: i8,
     pub modulation: u8,
+    pub mod_y: u8,
     pub chance: u8,
 }
 
 impl Default for Hit {
     fn default() -> Self {
-        Hit { pan: 0, fine: 0, pitch: 0, shift: 0, modulation: 0, chance: 100 }
+        Hit { pan: 0, fine: 0, pitch: 0, shift: 0, modulation: 0, mod_y: 0, chance: 100 }
     }
 }
 
@@ -481,6 +485,7 @@ impl Pattern {
                 pan: h.pan,
                 fine: h.fine,
                 modulation: h.modulation,
+                mod_y: h.mod_y,
                 chance: h.chance,
                 ..Note::new(
                     (k as u32 * STEP).saturating_add_signed(i32::from(h.shift)),
