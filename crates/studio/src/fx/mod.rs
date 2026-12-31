@@ -1,6 +1,7 @@
 //! Insert effects, a file per group: equalizers, dynamics, distortion, filters, echoes, reverbs, modulation and the
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
+mod about;
 mod blur;
 mod carve;
 mod chain;
