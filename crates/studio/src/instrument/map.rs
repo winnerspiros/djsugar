@@ -64,16 +64,17 @@ impl Map {
                 if half < old.velocities.1 {
                     (old.velocities.1, new.velocities.0) = (half, half + 1);
                 }
-            } else {
+            } else if old.keys.0 < old.keys.1 {
+                // Parted between the two roots, as near halfway as leaves each a key.
                 let half = ((u16::from(was) + u16::from(root)) / 2) as u8;
+                let half = half.clamp(old.keys.0, old.keys.1 - 1);
                 if was < root {
-                    let half = half.max(old.keys.0);
                     (old.keys.1, new.keys.0) = (half, half + 1);
                 } else {
-                    let half = half.min(old.keys.1.saturating_sub(1));
                     (new.keys.1, old.keys.0) = (half, half + 1);
                 }
             }
+            // A zone of one key has none to give: the new sound lies over it.
         }
         self.zones.push(Zone { name: name.to_owned(), source, region: new });
         Some(self.zones.len() - 1)
@@ -87,8 +88,11 @@ impl Map {
     pub fn shift(&mut self, i: usize, keys: i32, touches: i32) {
         let Some(r) = self.zones.get_mut(i).map(|z| &mut z.region) else { return };
         let moved = |(a, b): (u8, u8), by: i32, least: i32| {
-            let by = by.clamp(least - i32::from(a), 127 - i32::from(b));
-            ((i32::from(a) + by) as u8, (i32::from(b) + by) as u8)
+            // What a file may say out of range is brought in first.
+            let a = i32::from(a).clamp(least, 127);
+            let b = i32::from(b).clamp(a, 127);
+            let by = by.clamp(least - a, 127 - b);
+            ((a + by) as u8, (b + by) as u8)
         };
         (r.keys, r.velocities) = (moved(r.keys, keys, 0), moved(r.velocities, touches, 1));
     }
@@ -100,6 +104,31 @@ impl Map {
         let n = self.zones.iter_mut().filter(same).count().min(255) as u8;
         for (k, z) in self.zones.iter_mut().filter(same).enumerate() {
             z.region.turn = (r.turn.is_none() && n > 1).then_some((k.min(254) as u8, n));
+        }
+    }
+
+    /// Takes zone `i` away; those it took turns with go on taking theirs among themselves.
+    pub fn remove(&mut self, i: usize) {
+        if i < self.zones.len() {
+            self.zones.remove(i);
+            self.settle_turns();
+        }
+    }
+
+    /// Numbers the turns again after zones were moved or taken away: a set is the zones in turn over the same
+    /// keys and touches, and one left alone plays every time.
+    pub fn settle_turns(&mut self) {
+        let place = |z: &Zone| (z.region.keys, z.region.velocities);
+        for i in 0..self.zones.len() {
+            if self.zones[i].region.turn.is_none() {
+                continue;
+            }
+            let here = place(&self.zones[i]);
+            let set = |z: &&mut Zone| z.region.turn.is_some() && place(z) == here;
+            let n = self.zones.iter_mut().filter(set).count().min(255) as u8;
+            for (k, z) in self.zones.iter_mut().filter(set).enumerate() {
+                z.region.turn = (n > 1).then_some((k.min(254) as u8, n));
+            }
         }
     }
 
@@ -154,6 +183,49 @@ mod tests {
         assert!(places(&m).iter().all(|(k, v)| k.0 <= k.1 && v.0 <= v.1), "{:?}", places(&m));
         let m = map(&(0..128).map(|k| (k * 37 % 128) as u8).collect::<Vec<_>>());
         assert!(places(&m).iter().all(|(k, v)| k.0 <= k.1 && v.0 <= v.1), "{:?}", places(&m));
+    }
+
+    #[test]
+    fn a_zone_of_one_key_is_lain_over_and_no_range_is_ever_turned_inside_out() {
+        // One key wide with its root elsewhere, as a hand can make it: a new sound on that key lies over it.
+        for (keys, was, root) in [((60, 60), 50, 60), ((0, 0), 5, 0), ((127, 127), 100, 127), ((40, 41), 90, 40)] {
+            let mut m = map(&[was]);
+            m.zones[0].region.keys = keys;
+            let i = m.add("b", file("b.wav"), root).unwrap();
+            assert!(
+                places(&m).iter().all(|(k, v)| k.0 <= k.1 && v.0 <= v.1),
+                "{keys:?} {was} {root}: {:?}",
+                places(&m)
+            );
+            assert!(m.at(root, 100).any(|z| z == i), "{keys:?} {was} {root}: the new one answers on its key");
+        }
+        // Ranges a file got wrong are brought in as a zone is moved, with no panic.
+        let mut m = map(&[60]);
+        m.zones[0].region.velocities = (0, 127);
+        m.shift(0, 3, 5);
+        assert_eq!(places(&m), [((0, 127), (1, 127))], "the whole keyboard has nowhere to go");
+        m.zones[0].region.velocities = (90, 20);
+        m.shift(0, 0, -200);
+        assert_eq!(m.zones[0].region.velocities, (1, 1));
+    }
+
+    #[test]
+    fn zones_left_of_a_set_in_turn_take_their_turns_among_themselves() {
+        let mut m = map(&[60, 72]);
+        for _ in 0..2 {
+            m.zones.push(m.zones[0].clone());
+        }
+        m.take_turns(0);
+        let turns = |m: &Map| m.zones.iter().map(|z| z.region.turn).collect::<Vec<_>>();
+        assert_eq!(turns(&m), [Some((0, 3)), None, Some((1, 3)), Some((2, 3))]);
+        m.remove(2);
+        assert_eq!(turns(&m), [Some((0, 2)), None, Some((1, 2))]);
+        // One dragged away from the set plays every time, and so does the one left alone.
+        m.shift(2, 12, 0);
+        m.settle_turns();
+        assert_eq!(turns(&m), [None, None, None]);
+        m.remove(9);
+        assert_eq!(m.zones.len(), 3);
     }
 
     #[test]

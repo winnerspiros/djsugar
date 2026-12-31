@@ -134,8 +134,8 @@ struct Recording {
 
 /// A sound being read for a zone: the channel's id, the name, the file, the key asked for, and what is found.
 type Adding = (u16, String, PathBuf, Option<u8>, Slot<Option<Found>>);
-/// A loop being looked for: the channel's id, the zone, and where it is found.
-type Finding = (u16, usize, Slot<Option<(usize, usize)>>);
+/// A loop being looked for: the channel's id, the zone as it was then, and where it is found.
+type Finding = (u16, pads::Zone, Slot<Option<(usize, usize)>>);
 
 #[derive(Default)]
 pub struct Panel {
@@ -159,6 +159,14 @@ impl std::fmt::Debug for Panel {
 }
 
 impl Panel {
+    /// Lets go of what is being worked out beside the screen: it was for a project that is put away.
+    pub fn let_go(&mut self) {
+        if let Some(r) = self.recording.take() {
+            r.stop.store(true, Ordering::Relaxed);
+        }
+        (self.adding, self.finding, self.hold, self.end, self.chosen) = (Vec::new(), None, None, None, 0);
+    }
+
     pub fn busy(&self) -> bool {
         !self.adding.is_empty() || self.finding.is_some() || self.recording.is_some()
     }
@@ -303,7 +311,7 @@ impl Create {
                 if self.zone().is_some() {
                     self.edit();
                     if let Some(m) = self.zone_map_mut() {
-                        m.zones.remove(i);
+                        m.remove(i);
                     }
                     self.zones.chosen = i.saturating_sub(1);
                 }
@@ -421,6 +429,10 @@ impl Create {
         if let (Some(key), Some(live)) = (self.zones.played.take(), &self.live) {
             live.audition(self.channel, key, 0.0);
         }
+        // A zone moved out of a set in turn plays every time, and those left take their turns among themselves.
+        if self.zones.hold.is_some() {
+            self.alter(Map::settle_turns);
+        }
         (self.zones.hold, self.zones.end) = (None, None);
         matches!(t, Zn::Map | Zn::Dial(_) | Zn::Wave)
     }
@@ -471,7 +483,10 @@ impl Create {
         if found.looped.is_some() {
             (r.loop_frames, r.looping) = (found.looped, Some(Looping::Forward));
         }
-        self.zones.chosen = i;
+        // Not while another is held, or on a channel that is not the open one: the hand keeps what it has.
+        if c == self.channel && self.zones.hold.is_none() {
+            self.zones.chosen = i;
+        }
         if let Some(live) = &mut self.live {
             live.decoded().keep(&path, found.sound);
         }
@@ -524,6 +539,10 @@ impl Create {
                 End::LoopFrom => r.loop_frames = Some((at.clamp(r.from, b.saturating_sub(least).max(r.from)), b)),
                 End::LoopTo => r.loop_frames = Some((a, at.clamp((a + least).min(to), to))),
             }
+            // The loop stays inside the part and keeps a length; one squeezed out goes round the whole part.
+            let (from, to) = (r.from, r.to.unwrap_or(n).min(n));
+            let inside = |(a, b): (usize, usize)| (a.clamp(from, to), b.clamp(from, to));
+            r.loop_frames = r.loop_frames.map(inside).filter(|(a, b)| a < b);
         });
     }
 
@@ -534,12 +553,12 @@ impl Create {
             return;
         }
         let id = self.project.channels[self.channel].id;
-        let (source, from, to) = (z.source, z.region.from, z.region.to);
+        let (source, from, to) = (z.source.clone(), z.region.from, z.region.to);
         let work = move || {
             let sound = pads::sound(&source)?;
             loops::find(&sound, from, to.unwrap_or(sound.len()))
         };
-        self.zones.finding = Some((id, self.zones.chosen, aside("create-loop", work)));
+        self.zones.finding = Some((id, z, aside("create-loop", work)));
         say(s, "Looking for a loop".into());
     }
 
@@ -596,14 +615,19 @@ impl Create {
             }
         }
         if let Some(got) = self.zones.finding.as_ref().and_then(|f| answer(&f.2))
-            && let Some((id, i, _)) = self.zones.finding.take()
+            && let Some((id, was, _)) = self.zones.finding.take()
         {
-            let c = self.channel_of(id);
-            let zone = |p: &crate::create::Project| {
-                c.is_some_and(|c| matches!(&p.channels[c].sound, Sound::Zones(m) if i < m.zones.len()))
+            // The zone it was looked for in, wherever it lies now; one changed or gone meanwhile gets nothing.
+            let same = |z: &pads::Zone| {
+                z.source == was.source && (z.region.from, z.region.to) == (was.region.from, was.region.to)
             };
-            match (got, c) {
-                (Some(at), Some(c)) if zone(&self.project) => {
+            let c = self.channel_of(id);
+            let place = c.and_then(|c| match &self.project.channels[c].sound {
+                Sound::Zones(m) => m.zones.iter().position(same).map(|i| (c, i)),
+                _ => None,
+            });
+            match (got, place) {
+                (Some(at), Some((c, i))) => {
                     self.edit();
                     if let Sound::Zones(m) = &mut self.project.channels[c].sound {
                         let r = &mut m.zones[i].region;
@@ -613,7 +637,8 @@ impl Create {
                         }
                     }
                 }
-                _ => say(s, "Nothing in it loops without being heard".into()),
+                (None, Some(_)) => say(s, "Nothing in it loops without being heard".into()),
+                _ => {}
             }
         }
         let Some(made) = self.zones.recording.as_ref().and_then(|r| answer(&r.made)) else { return };
@@ -829,9 +854,56 @@ mod tests {
         }
         let r = &map(&s).zones[1].region;
         assert!(r.looping == Some(Looping::PingPong) && r.reverse && r.track == 0.0);
+        // The start of the part pulled past the loop's start: the loop stays inside the part, or is the whole of it.
+        wait(&mut s);
+        let (w, _) = s.create.pads.wave_at();
+        let t = Cr::Zones(Zn::Wave);
+        s.create_press(t, (w.x + 1.0, w.y + 2.0));
+        s.create_drag(t, w.x + w.w * 0.8, w.y + 2.0);
+        s.create_release(t, (w.x + w.w * 0.8, w.y + 2.0));
+        let r = &map(&s).zones[1].region;
+        assert!(r.from > a, "the part starts past where the loop did: {} {a}", r.from);
+        assert!(r.loop_frames.is_none_or(|(x, y)| r.from <= x && x < y), "{:?} from {}", r.loop_frames, r.from);
         press(&mut s, Zn::Remove);
         assert_eq!((map(&s).zones.len(), s.create.zones.chosen), (1, 0));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn work_done_beside_the_screen_lands_on_the_zone_it_was_for_or_nowhere() {
+        use std::sync::Mutex;
+        let mut s = state();
+        let m = s.create.zone_map_mut().unwrap();
+        for (root, file) in [(40, "/x/a.wav"), (60, "/x/b.wav"), (80, "/x/c.wav")] {
+            m.add(file, Source::File(file.into()), root);
+        }
+        let id = s.create.project.channels[s.create.channel].id;
+        let found = |at| Arc::new(Mutex::new(Some(Some(at))));
+        // A loop looked for in the third zone, which is the second by the time it is found.
+        let was = map(&s).zones[2].clone();
+        s.create.zones.finding = Some((id, was.clone(), found((100, 5000))));
+        s.create.zone_map_mut().unwrap().remove(0);
+        paint_at(&mut s, 1600.0, 1000.0);
+        let loops: Vec<_> = map(&s).zones.iter().map(|z| z.region.loop_frames).collect();
+        assert_eq!(loops, [None, Some((100, 5000))], "it went with its zone");
+        // One for a zone that is gone lands nowhere.
+        s.create.zones.finding = Some((id, was, found((7, 9000))));
+        s.create.zone_map_mut().unwrap().remove(1);
+        paint_at(&mut s, 1600.0, 1000.0);
+        assert_eq!(map(&s).zones.iter().map(|z| z.region.loop_frames).collect::<Vec<_>>(), [None]);
+        // A sound read for another channel's zones does not take the hand off this one's.
+        let other = s.create.project.add_channel("Other", Sound::Zones(Map::default()));
+        s.create.zones.chosen = 0;
+        let sound = Arc::new(djsugar_studio::Sample::mono(48_000.0, vec![0.0; 16]));
+        let read = Found { sound, key: 62.2, looped: None };
+        s.with_create(|c, s| c.put_zone(s, other, "Far", "/x/far.wav".into(), read));
+        let Sound::Zones(far) = &s.create.project.channels[other].sound else { panic!("zones") };
+        assert_eq!((far.zones.len(), far.zones[0].region.root, s.create.zones.chosen), (1, Some(62), 0));
+        // Another project opened: what was on its way belongs to the one put away.
+        s.create.zones.finding = Some((id, map(&s).zones[0].clone(), found((1, 2))));
+        s.create.zones.adding.push((id, "Late".into(), "/x/late.wav".into(), None, Arc::new(Mutex::new(None))));
+        s.with_create(|c, _| c.put_project(crate::create::Project::default(), None));
+        assert!(!s.create.zones.busy());
     }
 
     #[test]
