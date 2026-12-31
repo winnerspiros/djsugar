@@ -34,6 +34,7 @@ pub mod plugins;
 pub mod presets;
 pub mod rack;
 pub mod render;
+mod ride;
 pub mod song;
 pub mod sound;
 pub mod strips;

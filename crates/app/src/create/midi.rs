@@ -5,6 +5,7 @@ use djsugar_studio::instrument::Kind as Inst;
 use djsugar_studio::instrument::presets::{Family, PRESETS, of};
 
 use super::render::{self, TICK, What};
+use super::ride::{self, Ride, Wheels};
 use super::{Channel, Clip, Kind, Marker, Note, PPQ, Pattern, Project, STEP, Sound};
 
 /// A key let go neither fast nor slow.
@@ -100,6 +101,10 @@ struct Told {
     key: u8,
     vel: u8,
     release: u8,
+    /// Semitones off its key, -1 to 1 across the sides, and 0 to 127 of modulation.
+    bend: f32,
+    pan: f32,
+    modulation: u8,
 }
 
 /// The notes channel `c` plays over `clips`, on the song's timeline: arpeggios, echoes and swing played out, loops
@@ -127,6 +132,9 @@ fn notes_of(p: &Project, clips: &[Clip], c: usize) -> Vec<Told> {
                     key: n.key & 0x7f,
                     vel: seven(n.velocity).max(1),
                     release: seven(n.release),
+                    bend: n.bend,
+                    pan: n.pan,
+                    modulation: seven(n.modulation),
                 })
             }));
         }
@@ -145,6 +153,44 @@ fn notes_of(p: &Project, clips: &[Clip], c: usize) -> Vec<Told> {
 fn tempo_event(bpm: f32) -> [u8; 3] {
     let us = (60_000_000.0 / f64::from(bpm.max(TEMPOS.0))).round() as u32;
     [(us >> 16) as u8, (us >> 8) as u8, us as u8]
+}
+
+/// The pitch wheel, modulation and pan its notes ask for on MIDI channel `mc`, each where it changes, and the
+/// controllers that ride it.
+fn wheels(t: &mut Track, mc: u8, notes: &[Told], pan: f32, rides: Vec<(u32, u8, u8)>) {
+    let most = notes.iter().map(|n| n.bend.abs()).fold(0.0, f32::max);
+    if most > 0.005 {
+        let range = ride::range(most);
+        // The wheel's range is parameter 0; after it none is aimed at, so later data entry changes nothing.
+        for (cc, v) in [(101, 0), (100, 0), (6, range), (38, 0), (101, 127), (100, 127)] {
+            t.0.push((0, 1, vec![0xb0 | mc, cc, v]));
+        }
+        let mut now = ride::wheel(0.0, range);
+        for n in notes {
+            let [low, high] = ride::wheel(n.bend, range);
+            if std::mem::replace(&mut now, [low, high]) != now {
+                t.0.push((n.at, 3, vec![0xe0 | mc, low, high]));
+            }
+        }
+    }
+    let mut turn = |cc: u8, first: u8, of: &dyn Fn(&Told) -> u8| {
+        let mut now = first;
+        for n in notes {
+            let v = of(n);
+            if std::mem::replace(&mut now, v) != v {
+                t.0.push((n.at, 3, vec![0xb0 | mc, cc, v]));
+            }
+        }
+    };
+    turn(ride::MODULATION, 0, &|n| n.modulation);
+    if rides.iter().all(|r| r.1 != ride::PAN) {
+        turn(ride::PAN, seven_pan(pan), &|n| seven_pan((pan + n.pan).clamp(-1.0, 1.0)));
+    }
+    t.0.extend(rides.into_iter().map(|(at, cc, v)| (at, 3, vec![0xb0 | mc, cc, v])));
+}
+
+fn seven_pan(pan: f32) -> u8 {
+    (64.0 + pan * 63.0).round().clamp(0.0, 127.0) as u8
 }
 
 /// What `what` plays as a type 1 file: a track of tempo, metre and markers, then one for each channel that
@@ -197,10 +243,13 @@ pub fn write(p: &Project, what: What) -> Vec<u8> {
             }
             let volume = (ch.volume.clamp(0.0, 1.0).sqrt() * 127.0).round() as u8;
             t.0.push((0, 1, vec![0xb0 | mc, 7, volume]));
-            t.0.push((0, 1, vec![0xb0 | mc, 10, (64.0 + ch.pan * 63.0).round().clamp(0.0, 127.0) as u8]));
+            t.0.push((0, 1, vec![0xb0 | mc, ride::PAN, seven_pan(ch.pan)]));
+        }
+        if !drum {
+            wheels(&mut t, mc, &notes, ch.pan, ride::written(p, &clips, c));
         }
         for n in notes {
-            t.0.push((n.at, 3, vec![0x90 | mc, n.key, n.vel]));
+            t.0.push((n.at, 4, vec![0x90 | mc, n.key, n.vel]));
             t.0.push((n.at + n.len, 2, vec![0x80 | mc, n.key, n.release]));
         }
         chunks.push(t.bytes(end));
@@ -235,6 +284,8 @@ pub struct Part {
     pub volume: Option<f32>,
     pub pan: Option<f32>,
     pub notes: Vec<Note>,
+    /// The controllers that move while it plays.
+    pub rides: Vec<Ride>,
 }
 
 /// A MIDI file as read, in our ticks.
@@ -255,6 +306,7 @@ struct Strip {
     /// Keys down: key, start, velocity, and whether only the pedal holds it.
     open: Vec<(u8, u32, u8, bool)>,
     pedal: bool,
+    wheels: Wheels,
 }
 
 impl Strip {
@@ -264,6 +316,11 @@ impl Strip {
     }
 
     fn event(&mut self, at: u32, kind: u8, a: u8, b: u8) {
+        match kind {
+            0xe0 => self.wheels.wheel(at, a, b),
+            0xb0 if a != 64 => self.wheels.control(at, a, b),
+            _ => {}
+        }
         match kind {
             0x90 if b > 0 => {
                 // Struck again under the pedal, the note before ends here.
@@ -415,6 +472,10 @@ fn read_track(body: &[u8], ours: &impl Fn(u64) -> u32, leads: bool, file: &mut F
         }
         s.part.notes.sort_by_key(|n| (n.at, n.pitch));
         s.part.drums = c == usize::from(DRUMS);
+        if !s.part.drums {
+            s.part.rides = s.wheels.rides(s.part.notes[0].at);
+            s.part.notes = s.wheels.onto(s.part.notes);
+        }
         s.part.name = match (name.is_empty(), playing) {
             (false, 1) => name.clone(),
             (false, _) => format!("{name} {}", c + 1),
@@ -463,6 +524,7 @@ struct Made {
     pan: f32,
     strip: usize,
     notes: Vec<Note>,
+    rides: Vec<Ride>,
 }
 
 /// The channels a file's parts become: drums a channel per drum, playing into `drums`, percussion we have no drum
@@ -476,7 +538,7 @@ fn channels_of(file: &File, drums: usize) -> Vec<Made> {
                 let notes: Vec<Note> = of_drum.map(|n| Note { pitch: key, ..*n }).collect();
                 if !notes.is_empty() {
                     let (name, sound) = (super::DRUMS[d].to_owned(), Sound::Drum(d as u8));
-                    out.push(Made { name, sound, volume: None, pan: 0.0, strip: drums, notes });
+                    out.push(Made { name, sound, volume: None, pan: 0.0, strip: drums, notes, rides: Vec::new() });
                 }
             }
             continue;
@@ -488,7 +550,7 @@ fn channels_of(file: &File, drums: usize) -> Vec<Made> {
             _ => part.name.clone(),
         };
         let (volume, pan, notes) = (part.volume, part.pan.unwrap_or(0.0), part.notes.clone());
-        out.push(Made { name, sound, volume, pan, strip: 0, notes });
+        out.push(Made { name, sound, volume, pan, strip: 0, notes, rides: part.rides.clone() });
     }
     out
 }
@@ -547,8 +609,15 @@ fn pattern(name: String, chans: &[Made], (from, to): (u32, u32), count: usize, f
     pat
 }
 
-/// Puts `file`'s channels and patterns into `p`, patterns that say the same made once; where each plays.
-fn put(p: &mut Project, file: &File, strip: usize) -> Option<Vec<(usize, u32, u32)>> {
+/// What a file became: its patterns by where each plays (pattern, step, steps), and the automation of its channels,
+/// on tracks from 0.
+struct Placed {
+    patterns: Vec<(usize, u32, u32)>,
+    rides: Vec<Clip>,
+}
+
+/// Puts `file`'s channels and patterns into `p`, patterns that say the same made once.
+fn put(p: &mut Project, file: &File, strip: usize) -> Option<Placed> {
     let mut chans = channels_of(file, strip);
     let end = chans.iter().flat_map(|c| &c.notes).map(|n| n.at + n.len).max()?;
     let cuts = sections(p, &mut chans, end);
@@ -578,7 +647,14 @@ fn put(p: &mut Project, file: &File, strip: usize) -> Option<Vec<(usize, u32, u3
         );
         placed.push((i, from, to - from));
     }
-    Some(placed)
+    let whole = placed.iter().map(|x| x.1 + x.2).max().unwrap_or(0);
+    let mut rides = Vec::new();
+    for (k, m) in chans.iter().enumerate() {
+        for r in &m.rides {
+            rides.extend(ride::clip(p, first + k, r, rides.len(), whole));
+        }
+    }
+    Some(Placed { patterns: placed, rides })
 }
 
 /// Reads a file into the open project at the project's own tempo: a channel per part and a pattern, or, when it
@@ -586,11 +662,12 @@ fn put(p: &mut Project, file: &File, strip: usize) -> Option<Vec<(usize, u32, u3
 pub fn import(p: &mut Project, bytes: &[u8]) -> Option<usize> {
     let file = read(bytes)?;
     let placed = put(p, &file, 0)?;
-    if placed.len() > 1 {
+    if placed.patterns.len() > 1 || !placed.rides.is_empty() {
         let track = p.clips.iter().map(|c| c.track + 1).max().unwrap_or(0);
-        p.clips.extend(placed.iter().map(|&(i, at, len)| Clip::new(track, at, len, Kind::Pattern(i))));
+        p.clips.extend(placed.patterns.iter().map(|&(i, at, len)| Clip::new(track, at, len, Kind::Pattern(i))));
+        p.clips.extend(placed.rides.into_iter().map(|c| Clip { track: track + 1 + c.track, ..c }));
     }
-    placed.first().map(|x| x.0)
+    placed.patterns.first().map(|x| x.0)
 }
 
 /// A file as a song of its own: its tempo, metre and markers, its patterns along the playlist.
@@ -619,7 +696,8 @@ pub fn song(bytes: &[u8], name: &str) -> Option<Project> {
     let was = p.channels.len();
     let placed = put(&mut p, &file, 1)?;
     p.patterns.remove(0);
-    p.clips = placed.iter().map(|&(i, at, len)| Clip::new(0, at, len, Kind::Pattern(i - 1))).collect();
+    p.clips = placed.patterns.iter().map(|&(i, at, len)| Clip::new(0, at, len, Kind::Pattern(i - 1))).collect();
+    p.clips.extend(placed.rides.into_iter().map(|c| Clip { track: 1 + c.track, ..c }));
     for _ in 0..was {
         p.remove_channel(0);
     }
