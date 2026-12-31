@@ -293,6 +293,8 @@ impl Op {
         let (mut moved, mut tails, mut failed) = (Vec::with_capacity(parts), Vec::new(), Vec::new());
         let mut was = 0;
         for k in 0..parts {
+            // Each fits by itself; all of them have to as well.
+            holds(all.len(), 1.0, 0.0)?;
             let own = read(k);
             let long = own.len();
             let done = match self.run(&own, 0, 0) {
@@ -380,7 +382,10 @@ impl Op {
             }
             Op::Bend(nature, map) => return Ok(slices::bend(&s, *nature, map)),
             Op::Shuffle(cuts, seed) => return Ok(slices::shuffled(&s, cuts, *seed)),
-            Op::Speed(by) => respeed(&s, *by),
+            Op::Speed(by) => {
+                holds(n, 1.0 / by, 0.0)?;
+                respeed(&s, *by)
+            }
             Op::Denoise(hiss, db, over) => spectrum::denoise(&s, hiss, *db, *over),
             Op::Declick(sense, tick) => {
                 let (out, n) = repair::declick(&s, *sense, *tick);

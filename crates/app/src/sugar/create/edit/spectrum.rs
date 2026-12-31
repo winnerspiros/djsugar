@@ -198,11 +198,12 @@ pub fn denoise(s: &Sample, hiss: &Hiss, db: f32, over: f32) -> Sample {
     let own;
     let print = match hiss {
         Hiss::Learnt(p) => Some(&**p),
-        Hiss::Quietest => {
+        // Too short to hear it change, it is taken as one.
+        Hiss::Changing if s.len() >= n * DEEP => None,
+        Hiss::Quietest | Hiss::Changing => {
             own = Print::of(s, false);
             Some(&own)
         }
-        Hiss::Changing => None,
     };
     sides(s, |x, side| {
         let along = print.is_none().then(|| Along::of(x, s.rate));

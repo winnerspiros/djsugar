@@ -137,13 +137,14 @@ pub fn looped(path: &Path) -> Option<Looped> {
 /// The markers in a WAV file, in order, for a sound to be cut at: where its parts start when it has only those.
 /// None in any other file.
 pub fn read(path: &Path) -> Vec<usize> {
-    let all = cues(path);
-    if !all.marks.is_empty() {
-        return all.marks;
+    let mut all = cues(path);
+    // One on the very start parts nothing.
+    all.marks.retain(|m| *m > 0);
+    if all.marks.is_empty() {
+        all.marks = all.parts.iter().map(|p| p.span.start).filter(|m| *m > 0).collect();
+        all.marks.dedup();
     }
-    let mut starts: Vec<usize> = all.parts.iter().map(|p| p.span.start).collect();
-    starts.dedup();
-    starts
+    all.marks
 }
 
 /// All that is marked in a WAV file; nothing in any other file.
@@ -232,8 +233,12 @@ mod tests {
             let l = Looped { span: 100..1_900, root: 57 };
             let part = |span, name: &str| Part { span, name: name.into() };
             let all = Cues {
-                marks: vec![10, 700, 2_000],
-                names: BTreeMap::from([(700, "Drop it".into()), (2_000, "\u{39a}\u{3ad}\u{3bb}\u{3b1}".into())]),
+                marks: vec![0, 10, 700, 2_000],
+                names: BTreeMap::from([
+                    (0, "In".into()),
+                    (700, "Drop it".into()),
+                    (2_000, "\u{39a}\u{3ad}\u{3bb}\u{3b1}".into()),
+                ]),
                 parts: vec![part(0..900, "Verse"), part(900..1_500, "")],
                 looped: Some(l),
             };

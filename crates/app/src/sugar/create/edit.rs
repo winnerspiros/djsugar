@@ -425,8 +425,8 @@ pub struct Session {
     hearing: Option<Slot<Heard>>,
     heard_at: Option<u64>,
     job: Option<Job>,
-    /// A take that came in while something was worked on.
-    waiting: Option<Sample>,
+    /// Takes that came in while something was worked on.
+    waiting: Vec<Sample>,
     /// What was picked in each step when it was left, by the step's number.
     picked: std::collections::HashMap<u64, Option<Range<usize>>>,
     /// The marker or part being named, by where it is: its place among the others may change meanwhile.
@@ -594,7 +594,7 @@ impl Session {
             hearing: None,
             heard_at: None,
             job: None,
-            waiting: None,
+            waiting: Vec::new(),
             picked: Default::default(),
             named: None,
             grab: None,
@@ -633,6 +633,7 @@ impl Session {
 
     /// A new state, the picture and readouts of the last gone with it.
     fn push(&mut self, label: impl Into<String>, doc: Doc) {
+        self.picked.entry(self.hist.id()).or_insert_with(|| self.sel.clone());
         self.hist.push(label.into(), doc);
         self.settle();
     }
@@ -645,8 +646,12 @@ impl Session {
     /// Goes to step `i`; at another length, what was picked there is picked again.
     fn go(&mut self, i: usize) {
         self.remember();
+        let was = self.doc().clone();
         if !self.hist.go(i) {
             return;
+        }
+        if !self.doc().sounds_as(&was) {
+            self.strokes.clear();
         }
         if self.doc().len() != self.long
             && let Some(sel) = self.picked.get(&self.hist.id())
@@ -949,7 +954,7 @@ impl Session {
     }
 
     fn dirty(&self) -> bool {
-        self.hist.id() != self.kept || self.waiting.is_some()
+        self.hist.id() != self.kept || !self.waiting.is_empty()
     }
 }
 
@@ -969,7 +974,11 @@ const CLIPS: usize = 256;
 impl Editor {
     pub fn busy(&self) -> bool {
         let working = |s: &Session| {
-            s.waiting.is_some() || s.job.is_some() || s.hearing.is_some() || s.louding.is_some() || s.drawing.is_some()
+            !s.waiting.is_empty()
+                || s.job.is_some()
+                || s.hearing.is_some()
+                || s.louding.is_some()
+                || s.drawing.is_some()
         };
         self.opening.is_some() || self.listening.is_some() || self.open.as_ref().is_some_and(|s| working(s))
     }
@@ -1028,7 +1037,7 @@ impl Create {
         };
         if e.job.is_some() {
             // What is being worked on lies where it lay: the take goes in after.
-            e.waiting = Some(x);
+            e.waiting.push(x);
             return say(s, "The take goes in when the work is done".into());
         }
         e.remember();
@@ -1242,7 +1251,7 @@ impl Create {
                 e.noise = match (&e.noise, &e.sel) {
                     (Some(_), _) => None,
                     (None, Some(r)) if r.len() < spectrum::window(e.doc().rate) * 2 => {
-                        return say(s, "Pick a little more of the noise: a tenth of a second at least".into());
+                        return say(s, "Pick a little more of the noise: a fifth of a second at least".into());
                     }
                     (None, Some(r)) => {
                         // Half a minute tells all there is to a noise.
@@ -1669,10 +1678,15 @@ impl Create {
         let Some(e) = self.editor.open.as_deref_mut() else { return };
         e.listen();
         e.look();
-        if e.job.is_none()
-            && let Some(x) = e.waiting.take()
-        {
-            return self.ed_take(s, x);
+        if e.job.is_none() && !e.waiting.is_empty() {
+            for (k, x) in std::mem::take(&mut e.waiting).into_iter().enumerate() {
+                // One after another: the last is picked, and would be taken over.
+                if let Some(e) = self.editor.open.as_deref_mut().filter(|_| k > 0) {
+                    (e.cursor, e.sel) = (e.sel.as_ref().map_or(e.cursor, |r| r.end), None);
+                }
+                self.ed_take(s, x);
+            }
+            return;
         }
         let Some(got) = e.job.as_ref().and_then(|j| taken(&j.slot)) else { return };
         let Some(job) = e.job.take() else { return };
@@ -1697,7 +1711,9 @@ impl Create {
                 let mut d = e.doc().clone();
                 let n = done.sound.len();
                 e.remember();
-                d.rework(job.span.clone(), doc::whole(done.sound), &done.moved);
+                let way = d.rework(job.span.clone(), doc::whole(done.sound), &done.moved);
+                // A name being typed stays with its marker.
+                e.named = e.named.take().and_then(|span| way.span(&span));
                 if let Some(t) = &done.tail {
                     d.mix(job.span.start + n, t);
                 }
@@ -2449,11 +2465,14 @@ mod tests {
         ed(&mut s).cursor = RATE;
         press(&mut s, Ed::Do(Act::Normalize));
         let kept = ed(&mut s).hist.id();
-        s.with_create(|c, s| c.ed_take(s, Sample::mono(RATE as f32, vec![0.5; 100])));
+        for level in [0.5, 0.25] {
+            s.with_create(|c, s| c.ed_take(s, Sample::mono(RATE as f32, vec![level; 100])));
+        }
         assert_eq!((ed(&mut s).doc().len(), ed(&mut s).hist.id()), (RATE, kept), "not yet");
         settle(&mut s);
         let d = ed(&mut s).doc().clone();
-        assert_eq!((d.len(), d.read(RATE..RATE + 1).left[0]), (RATE + 100, 0.5));
+        assert_eq!((d.len(), d.read(RATE..RATE + 1).left[0]), (RATE + 200, 0.5));
+        assert_eq!(d.read(RATE + 100..RATE + 101).left[0], 0.25, "and the next after it");
         assert!((d.read(0..1).left[0] - 0.891).abs() < 1e-3, "and the work is done too");
         done(dir);
     }
@@ -2477,6 +2496,14 @@ mod tests {
         s.create_press(Cr::Undo, (0.0, 0.0));
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert_eq!((ed(&mut s).sel.clone(), ed(&mut s).doc().len()), (Some(0..4_000), RATE * 2));
+        // The work done before the name is: the marker is somewhere else by then.
+        s.create_press(Cr::Rename(crate::sugar::create::Named::Flag(1)), (0.0, 0.0));
+        ed(&mut s).work(Op::Speed(2.0), Want::Apply);
+        settle(&mut s);
+        s.type_text("Later");
+        s.key(Key::Enter, Mods::default());
+        let d = ed(&mut s).doc().clone();
+        assert_eq!((d.marks.clone(), d.names.get(&6_000).map(String::as_str)), (vec![2_000, 6_000], Some("Later")));
         done(dir);
     }
 

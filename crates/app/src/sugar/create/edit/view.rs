@@ -113,7 +113,7 @@ impl Session {
                 };
                 all.extend([
                     plain("Hear", ed(Ed::Try(Act::Stretch))),
-                    act("Stretch", Act::Stretch),
+                    button("Stretch", Look::On(kit::SUGAR), ed(Ed::Do(Act::Stretch))),
                     act("Fit tempo", Act::FitTempo),
                     act("Fit key", Act::FitKey),
                     step(beats, Par::Beats),
