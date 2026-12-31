@@ -45,6 +45,11 @@ impl Peaks {
         Peaks { rate, frames: frames.len(), levels, top }
     }
 
+    /// How many frames the file has.
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
     /// How loud the file's loudest sample is, 1 being full.
     pub fn top(&self) -> f32 {
         self.top

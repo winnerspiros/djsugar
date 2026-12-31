@@ -503,6 +503,7 @@ impl Create {
             || self.list.waves.busy()
             || self.list.bounce.is_some()
             || self.list.stems.is_some()
+            || self.list.hits.is_some()
             || self.panel.busy()
             || self.pads.busy()
             || self.desk.busy()

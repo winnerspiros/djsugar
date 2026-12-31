@@ -401,6 +401,8 @@ pub struct List {
     pub(super) matching: bool,
     pub(super) unmatched: Vec<(PathBuf, f32)>,
     pub(super) stems: Option<playlist_match::Stems>,
+    /// Sounds listened to for the hits their clips are chopped on.
+    pub(super) hits: Option<playlist_more::Listening>,
 }
 
 impl Default for List {
@@ -441,6 +443,7 @@ impl Default for List {
             matching: true,
             unmatched: Vec::new(),
             stems: None,
+            hits: None,
         }
     }
 }
@@ -1338,6 +1341,7 @@ impl Create {
         self.bounced(s);
         self.match_tick(s);
         self.stems_tick(s);
+        self.hits_tick(s);
         if self.section != SONG {
             return;
         }
