@@ -47,9 +47,12 @@ pub fn add(p: &mut Project, from: Project) {
         }
         p.zones.push(z);
     }
+    let used: Vec<Binding> = p.ties.iter().filter_map(|l| Binding::parse(l)).collect();
     for line in from.ties {
         let Some(mut b) = Binding::parse(&line) else { continue };
-        let taken = p.ties.iter().filter_map(|l| Binding::parse(l)).any(|x| (x.source, &x.port) == (b.source, &b.port));
+        // A device of no name is any.
+        let meets = |x: &Binding| x.port == b.port || x.port.is_empty() || b.port.is_empty();
+        let taken = used.iter().any(|x| x.source == b.source && meets(x));
         let Some(Tie::Knob(mut id)) = Tie::parse(&b.param).filter(|t| !taken && t.of_one_song()) else { continue };
         id.strip += if id.slot == Slot::Source { channels } else { strips } as u16;
         b.param = Tie::Knob(id).key();
@@ -110,12 +113,15 @@ mod tests {
         q.clips.push(Clip::new(2, 0, 16, ride(TEMPO)));
         let tie = |id: ParamId, cc: u8| format!("{}\tcc 0 {cc}\tabsolute\t0\t1\t0\tBox", id.pack());
         q.ties = vec![tie(ParamId::new(4, Slot::Source, 9), 1), tie(ParamId::new(2, Slot::Strip, 0), 2)];
-        p.ties = vec![tie(ParamId::new(1, Slot::Strip, 0), 2)];
+        q.ties.push(tie(ParamId::new(3, Slot::Source, 9), 1));
+        // This song has the second from any device.
+        p.ties = vec![tie(ParamId::new(1, Slot::Strip, 0), 2).replace("Box", "")];
         q.zones = vec![Zone { to: To::Channel(q.channels[4].id), ..Zone::new("Keys") }, Zone::new("Pads")];
         p.zones = vec![Zone::new("Pads")];
         add(&mut p, q);
         let theirs = tie(ParamId::new(9, Slot::Source, 9), 1);
-        assert_eq!(p.ties[1..], [theirs], "a control this song has a use for keeps it");
+        let both = tie(ParamId::new(8, Slot::Source, 9), 1);
+        assert_eq!(p.ties[1..], [theirs, both], "a control this song has a use for keeps it");
         assert_eq!((p.zones.len(), p.zones[1].to), (2, To::Channel(p.channels[9].id)));
         assert_eq!((p.channels.len(), p.patterns.len(), p.strips.len(), p.clips.len()), (10, 2, 8, 3));
         assert!(p.patterns.iter().all(|x| x.steps.len() == 10 && x.notes.len() == 10));

@@ -202,21 +202,25 @@ struct Hand {
 }
 
 impl Hand {
-    /// Goes to `frame`: every note let go of, the next line the first from there, the knobs put where the song has
-    /// them by then.
-    fn seek(&mut self, s: &Score, frame: u64, mut out: impl FnMut(u16, [u8; 3])) {
+    /// Lets go of every note.
+    fn release(&mut self, mut out: impl FnMut(u16, [u8; 3])) {
         for ((port, ch, key), _) in self.down.drain() {
             out(port, [0x80 | ch, key, 64]);
         }
+    }
+
+    /// Goes to `frame`: the next line is the first from there, and the knobs the song turns are put where it has them
+    /// by then, or, before it turns them, where they were put by hand.
+    fn chase(&mut self, s: &Score, frame: u64, mut out: impl FnMut(u16, [u8; 3])) {
         self.next = s.lines.partition_point(|l| l.at < frame);
         let mut seen = std::collections::HashSet::new();
-        for l in s.lines[..self.next].iter().rev().filter(|l| l.bytes[0] & 0xf0 == 0xb0) {
+        let turns = |l: &&Line| l.bytes[0] & 0xf0 == 0xb0;
+        for l in s.lines[..self.next].iter().rev().filter(turns) {
             if seen.insert((l.port, l.bytes[0], l.bytes[1])) {
                 out(l.port, l.bytes);
             }
         }
-        // One the song turns only later stands where it was put by hand.
-        for l in s.lines[self.next..].iter().filter(|l| l.bytes[0] & 0xf0 == 0xb0) {
+        for l in s.lines[self.next..].iter().filter(turns) {
             let same = |(p, b): &&(u16, [u8; 3])| *p == l.port && b[..2] == l.bytes[..2];
             if seen.insert((l.port, l.bytes[0], l.bytes[1]))
                 && let Some((p, b)) = s.set.iter().find(same)
@@ -224,6 +228,11 @@ impl Hand {
                 out(*p, *b);
             }
         }
+    }
+
+    fn seek(&mut self, s: &Score, frame: u64, mut out: impl FnMut(u16, [u8; 3])) {
+        self.release(&mut out);
+        self.chase(s, frame, out);
     }
 
     fn play(&mut self, s: &Score, to: u64, mut out: impl FnMut(u16, [u8; 3])) {
@@ -324,19 +333,24 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
             Ok(Say::Score(s)) => {
                 // The same synths go on with the edited song from where it is; notes held are let go of.
                 let was = std::mem::replace(&mut score, s);
-                hand.seek(&was, 0, |p, b| ports.send(&was.ports[usize::from(p)], b));
+                hand.release(|p, b| ports.send(&was.ports[usize::from(p)], b));
                 news(&was, &score).for_each(|(p, b)| ports.send(p, b));
                 let from = ear.now.map_or(score.from, |p| p.frame as u64);
-                hand.next = score.lines.partition_point(|l| l.at < from);
+                if telemetry.playing() {
+                    // What was set anew by hand gives way to where the song has it now.
+                    hand.chase(&score, from, |p, b| ports.send(&score.ports[usize::from(p)], b));
+                } else {
+                    hand.next = score.lines.partition_point(|l| l.at < from);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                return hand.seek(&score, 0, |p, b| ports.send(&score.ports[usize::from(p)], b));
+                return hand.release(|p, b| ports.send(&score.ports[usize::from(p)], b));
             }
         }
         if !telemetry.playing() || score.lines.is_empty() {
             if std::mem::take(&mut ear).now.is_some() {
-                hand.seek(&score, 0, |p, b| ports.send(&score.ports[usize::from(p)], b));
+                hand.release(|p, b| ports.send(&score.ports[usize::from(p)], b));
             }
             continue;
         }
@@ -451,6 +465,12 @@ mod tests {
         got.clear();
         h.seek(&late, 0, |_, b| got.push(b));
         assert_eq!(got, [[0xb0, 74, 90]]);
+        // Let go of alone, its knobs stay; an edited song has them where it is by now.
+        got.clear();
+        h.release(|_, b| got.push(b));
+        assert!(got.is_empty());
+        h.chase(&late, 150_000, |_, b| got.push(b));
+        assert!(matches!(got[..], [[0xb0, 74, 60..=127]]), "{got:?}");
         assert_eq!(late.lines.iter().rev().find(|l| l.bytes[0] == 0xb0).unwrap().bytes[2], 0, "its last point is told");
         // Turned by hand where the song leaves it, only that knob is told; another sound tells them all.
         let with = |f: &dyn Fn(&mut MidiOut)| {

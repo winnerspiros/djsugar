@@ -271,6 +271,8 @@ impl Links {
     /// tied knob is.
     pub fn message(&mut self, port: &str, m: &[u8], now: impl Fn(&Tie) -> Option<f32>) -> Did {
         if let Some(key) = self.learn.armed().map(str::to_owned) {
+            // Tied before, it goes on working where it did; new, a song's own knob in that song.
+            let was = self.all().iter().position(|b| b.param == key).map(|n| self.in_song(n));
             self.learn.from(port, m);
             if self.learn.armed().is_some() {
                 return Did::Set(Vec::new());
@@ -288,9 +290,9 @@ impl Links {
                 }
                 _ => {}
             }
-            let own = Tie::parse(&key).is_some_and(|t| t.of_one_song());
-            if let Some(n) = self.all().iter().position(|b| b.param == key) {
-                self.set_in_song(n, own);
+            let own = was.unwrap_or_else(|| Tie::parse(&key).is_some_and(|t| t.of_one_song()));
+            if let Some(n) = self.all().iter().position(|b| b.param == key).filter(|_| own) {
+                self.set_in_song(n, true);
             }
             return Did::Learned;
         }
@@ -397,6 +399,12 @@ mod tests {
         assert_eq!((l.all().len(), l.song().len()), (4, 1));
         l.set_in_song(3, false);
         assert!(l.song().is_empty() && l.save().lines().count() == 4);
+        // Learned again, a tie of this song's stays one, and every song's is not lost.
+        l.open_song(&theirs);
+        l.arm(&knob(0));
+        l.message("", &[0xb0, 11, 9], |_| None);
+        assert!(l.song().len() == 1 && l.save().contains("cc 0 4"), "{}", l.save());
+        l.open_song(&[]);
         // One made every song's takes the place of the one that stood aside for it.
         l.open_song(&theirs);
         let n = l.all().iter().position(|b| b.param == knob(0).key()).unwrap();

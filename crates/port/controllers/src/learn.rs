@@ -257,7 +257,9 @@ impl Learn {
             57..=63 | 65..=71 => Mode::Offset,
             _ => return,
         };
-        for b in self.bindings.iter_mut().filter(|b| b.param == first.param && b.mode == Mode::Absolute) {
+        // One that turned out to send two bytes is a fader, however slowly it goes.
+        let it = |b: &&mut Binding| b.param == first.param && b.source == source && b.mode == Mode::Absolute;
+        for b in self.bindings.iter_mut().filter(it) {
             (b.mode, self.told) = (mode, true);
         }
     }
@@ -454,9 +456,11 @@ mod tests {
     fn a_low_byte_after_learning_makes_the_binding_wide() {
         let mut l = Learn::default();
         l.arm("mix.volume");
-        l.message(&[0xB0, 7, 64]);
+        l.message(&[0xB0, 7, 3]);
         l.message(&[0xB0, 39, 0]);
         assert_eq!(l.bindings()[0].source, Source::Wide { channel: 0, number: 7 });
+        l.message(&[0xB0, 7, 3]);
+        assert_eq!(l.bindings()[0].mode, Mode::Absolute);
         l.message(&[0xB0, 7, 127]);
         let v = l.message(&[0xB0, 39, 127]);
         assert_eq!(v, [("mix.volume".to_string(), 1.0)]);

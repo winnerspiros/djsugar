@@ -72,8 +72,8 @@ pub struct Desk {
     /// The transport buttons of the gear, and the port of each.
     buttons: Option<Receiver<(String, Transport)>>,
     pads: PadKeys,
-    /// The gear's Pause stopped it, so its next starts it again.
-    paused: bool,
+    /// The gear's Pause stopped it, so its next starts it again; anything else that plays or stops it ends that.
+    pub(super) paused: bool,
     /// The keyboards there were at the last look, and when that was.
     keyboards: (Vec<String>, Option<Instant>),
     /// The ports greeted, to greet one plugged in anew.
@@ -672,16 +672,48 @@ impl Create {
         let got: Vec<_> = self.midi.buttons.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for (port, b) in got {
             let stops = matches!(b, Transport::Stop | Transport::Halt | Transport::Pause);
-            if stops && self.button_heard(&port, b) && self.live.as_ref().is_some_and(Live::playing) {
-                self.live.iter().for_each(Live::stop);
-                self.midi.paused = b == Transport::Pause;
+            if stops && self.button_heard(&port, b) {
+                let stopped = self.stop_elsewhere();
+                self.midi.paused = b == Transport::Pause && (stopped || self.midi.paused);
             }
         }
-        if let Some(rx) = &self.midi.surfaced {
-            rx.try_iter().for_each(drop);
+        let acts: Vec<Surfaced> = self.midi.surfaced.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for (port, profile, m) in acts {
+            if self.midi.surfaces.read(&port, profile, m).contains(&Act::Stop) {
+                self.stop_elsewhere();
+            }
         }
-        if let Some(live) = &self.live {
-            drop(live.moved());
+        let moved = self.live.as_ref().map(Live::moved).unwrap_or_default();
+        for (port, m) in moved {
+            if self.pressed(&port, m).iter().any(|name| matches!(name.as_str(), "stop" | "play")) {
+                self.stop_elsewhere();
+            }
+        }
+    }
+
+    /// Stops the song if it plays; whether it did.
+    fn stop_elsewhere(&mut self) -> bool {
+        self.midi.paused = false;
+        let Some(live) = self.live.as_ref().filter(|l| l.playing()) else { return false };
+        live.stop();
+        true
+    }
+
+    /// The names of the buttons a message presses, by a tie or by its unit's map.
+    fn pressed(&mut self, port: &str, m: [u8; 3]) -> Vec<String> {
+        if self.armed() || !self.midi.devices.of(port).knobs {
+            return Vec::new();
+        }
+        let key = crate::create::devices::port_key(port);
+        let Did::Set(set) = self.links().message(&key, &m, |_| None) else { return Vec::new() };
+        if !set.is_empty() {
+            let down = |(t, v)| if let Tie::Do(name) = t { (v >= 0.5).then_some(name) } else { None };
+            return set.into_iter().filter_map(down).collect();
+        }
+        let maps = self.maps();
+        match self.midi.devices.map(port, &maps).and_then(|x| x.message(m)) {
+            Some((Goal::Do(name), Moved::To(v))) if v >= 0.5 => vec![name.clone()],
+            _ => Vec::new(),
         }
     }
 
@@ -700,6 +732,10 @@ impl Create {
             Transport::Stop | Transport::Halt if playing => self.play(s),
             // Pressed again it goes on, but only from a pause of its own.
             Transport::Pause if playing || paused => {
+                // The song goes on from where it was stopped.
+                if let Some(at) = self.playhead().filter(|_| playing && self.song) {
+                    self.cursor = at as u32;
+                }
                 self.play(s);
                 self.midi.paused = playing;
             }
@@ -972,6 +1008,21 @@ mod tests {
             c.transport_button(s, "Keys", Transport::Record);
             assert!(!c.recording);
         });
+    }
+
+    #[test]
+    fn a_stop_on_the_gear_is_known_from_any_view() {
+        let mut c = Create::default();
+        assert_eq!(c.pressed("nanoKONTROL2", [0xb0, 42, 127]), ["stop"]);
+        assert!(c.pressed("nanoKONTROL2", [0xb0, 42, 0]).is_empty() && c.pressed("Keys", [0xb0, 42, 127]).is_empty());
+        c.links().arm(&Tie::Do("play".into()));
+        assert!(c.pressed("Keys", [0x90, 40, 90]).is_empty(), "not while a control waits to be learned");
+        c.links().message("Keys", &[0x90, 40, 90], |_| None);
+        assert_eq!(c.pressed("Keys", [0x90, 40, 90]), ["play"]);
+        c.midi.devices.set("Keys", |d| d.knobs = false);
+        assert!(c.pressed("Keys", [0x90, 40, 90]).is_empty());
+        c.midi.paused = true;
+        assert!(!c.stop_elsewhere() && !c.midi.paused);
     }
 
     #[test]

@@ -175,11 +175,16 @@ fn out(gear: &Gear, a: Aim, vel: u8) {
     }
 }
 
-/// Sends controller, wheel or pressure `m` to the hardware synth on `channel`, if it is one.
-fn controls(gear: &Gear, channel: u16, [status, a, b]: [u8; 3]) {
+/// Sends controller, wheel or pressure `m` to the hardware synth on `channel`, if it is one; its port and MIDI channel.
+fn controls(gear: &Gear, channel: u16, m: [u8; 3]) -> Option<(Arc<str>, u8)> {
+    let (port, ch) = gear.lock().ok()?.as_ref()?.1.get(&channel).cloned()?;
+    straight(gear, &port, ch, m);
+    Some((port, ch))
+}
+
+fn straight(gear: &Gear, port: &Arc<str>, ch: u8, [status, a, b]: [u8; 3]) {
     if let Ok(g) = gear.lock()
-        && let Some((synths, to)) = &*g
-        && let Some((port, ch)) = to.get(&channel)
+        && let Some((synths, _)) = &*g
     {
         synths.now(port, [status & 0xf0 | ch, a, b]);
     }
@@ -205,10 +210,19 @@ struct Player {
     hands: Hands,
     /// The notes held: the MIDI channel and key down, and where each sounds.
     sounding: Vec<(u8, u8, Aim)>,
-    /// The hardware synths a pedal, wheel or pressure is held on, by channel of the rack, and which of them.
-    leaning: Vec<(u16, [u8; 2])>,
+    /// The pedals, wheels and pressure held on hardware synths.
+    leaning: Vec<Leaning>,
     /// What its other controls do, by its name.
     map: Option<Map>,
+}
+
+/// A pedal, wheel or pressure held on a hardware synth: on which channel of the keyboard, which of them, and the synth
+/// it was sent to, wherever its channel of the rack goes meanwhile.
+struct Leaning {
+    from: u8,
+    which: [u8; 2],
+    port: Arc<str>,
+    channel: u8,
 }
 
 /// Where in the song playing starts and loops, the metronome, and the bars counted in first.
@@ -607,24 +621,26 @@ impl Live {
             if matches!(m[0] & 0xf0, 0xb0 | 0xd0 | 0xe0) {
                 let open = |key| rules.of(m[0], key);
                 let to = seat.map_or_else(|| open(0).into_iter().collect(), |s| s.all(c, open));
-                to.iter().for_each(|a| controls(&gear, a.channel, m));
-                // Let go of, it is let go of on every synth it was held on, whatever is open by then.
+                let told: Vec<(Arc<str>, u8)> = to.iter().filter_map(|a| controls(&gear, a.channel, m)).collect();
                 let (which, up) = match m[0] & 0xf0 {
                     0xb0 => ([0xb0, m[1]], m[2] == 0),
                     0xd0 => ([0xd0, 0], m[1] == 0),
                     k => ([k, 0], m[1..] == [0, 64]),
                 };
+                let apart = seat.is_some_and(Seat::parts);
+                let same = |l: &Leaning| l.which == which && (!apart || l.from == c);
                 if up {
-                    leaning.retain(|(ch, w)| {
-                        if *w == which && to.iter().all(|a| a.channel != *ch) {
-                            controls(&gear, *ch, m);
+                    // Let go of, it is let go of on every synth it was held on, whatever is open by then.
+                    leaning.retain(|l| {
+                        if same(l) && !told.iter().any(|(p, ch)| *p == l.port && *ch == l.channel) {
+                            straight(&gear, &l.port, l.channel, m);
                         }
-                        *w != which
+                        !same(l)
                     });
-                } else {
-                    for a in to.iter().filter(|_| m[0] & 0xf0 != 0xb0 || matches!(m[1], 1 | 2 | 64..=69)) {
-                        if !leaning.contains(&(a.channel, which)) {
-                            leaning.push((a.channel, which));
+                } else if m[0] & 0xf0 != 0xb0 || matches!(m[1], 1 | 2 | 64..=69) {
+                    for (port, channel) in told {
+                        if !leaning.iter().any(|l| same(l) && l.port == port && l.channel == channel) {
+                            leaning.push(Leaning { from: c, which, port, channel });
                         }
                     }
                 }
@@ -1122,6 +1138,28 @@ mod tests {
         assert_eq!((got.len(), got[2][0]), (3, 0x82), "{got:?}");
         live.panic();
         assert_eq!(sent().len(), 3);
+        // Two synths, a MIDI channel each: a pedal up on one leaves the other's down, though the rack is reordered.
+        let mut p = q.clone();
+        p.set_sound(1, Sound::Midi(super::super::MidiOut { channel: 9, ..super::super::MidiOut::on("Other") }));
+        p.add_zone("Keys", false);
+        p.zones[0].to = super::super::devices::To::Each;
+        live.sync(&p, What::Pattern(0));
+        let (tap, sent) = Synths::tapped();
+        if let Some((s, _)) = live.gear.lock().unwrap().as_mut() {
+            *s = tap;
+        }
+        live.seat(&Devices::default(), &[]);
+        for m in [[0xb1, 64, 127], [0xb4, 64, 127], [0xb1, 64, 0]] {
+            sink("Keys", m);
+        }
+        let to = |p: &str, b| (p.to_owned(), b);
+        let want = [to("Other", [0xb9, 64, 127]), to("Synth", [0xb2, 64, 127]), to("Other", [0xb9, 64, 0])];
+        assert_eq!(sent(), want);
+        if let Some((_, to)) = live.gear.lock().unwrap().as_mut() {
+            to.remove(&4);
+        }
+        sink("Keys", [0xb4, 64, 0]);
+        assert_eq!(sent(), [to("Synth", [0xb2, 64, 0])]);
     }
 
     /// What a turned knob costs the screen's thread, against making the graph anew.
