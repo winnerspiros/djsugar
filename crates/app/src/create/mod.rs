@@ -94,16 +94,21 @@ static NUMBERED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 
 /// A number no arrangement of `all` has or, since the program began, had.
 fn arrangement_id(all: &[Arrangement]) -> u32 {
-    use std::sync::atomic::Ordering;
-    NUMBERED.fetch_max(all.iter().map(|a| a.id).max().unwrap_or(0), Ordering::Relaxed);
-    NUMBERED.fetch_add(1, Ordering::Relaxed) + 1
+    note_numbers(all);
+    NUMBERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
-/// Numbers `all` in order when two have the same number, as those of older files do.
+fn note_numbers(all: &[Arrangement]) {
+    NUMBERED.fetch_max(all.iter().map(|a| a.id).max().unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Has those that come from a file numbered: in order when two have the same number, as in older files. None of their
+/// numbers is given again.
 pub(crate) fn number_arrangements(all: &mut [Arrangement]) {
     if (1..all.len()).any(|i| all[..i].iter().any(|a| a.id == all[i].id)) {
         all.iter_mut().zip(0..).for_each(|(a, n)| a.id = n);
     }
+    note_numbers(all);
 }
 
 /// The scales the piano roll lights, as the steps of each from its root.

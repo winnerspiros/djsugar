@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use super::playlist::Home;
 use super::playlist_do::insert_track;
 use super::*;
 use crate::create::sound::key_shift;
@@ -16,7 +17,7 @@ const LOOP: f32 = 3.0;
 const LOOK: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// A song being split: its name, where the stems will be, the clip they take the place of and the arrangement it is in.
-pub(super) type Stems = (String, Arc<Mutex<Option<Result<Vec<(String, PathBuf)>, String>>>>, Clip, u32);
+pub(super) type Stems = (String, Arc<Mutex<Option<Result<Vec<(String, PathBuf)>, String>>>>, Clip, Home);
 
 impl Create {
     /// Fits audio clip `i`, just put down, to the song: at once when the library knows its tempo and key, else as
