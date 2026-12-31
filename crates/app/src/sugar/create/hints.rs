@@ -177,7 +177,9 @@ fn file(t: Fl) -> Hint {
         Fl::Do(Do::Copy) => ("Another file of the same song", ""),
         Fl::Do(Do::Keep) => ("Puts a copy among the templates, or back among your songs", ""),
         Fl::Do(Do::Start) => ("New song starts from this one", ""),
-        Fl::Do(Do::Delete) => ("Takes the file away; a song's last version stays in Backups", ""),
+        Fl::Do(Do::Delete) => {
+            ("Takes the file away, a song's to Backups; one opened from elsewhere only leaves the list", "")
+        }
         Fl::Shut => ("", ""),
         Fl::New => ("Starts over from the template you picked; what is open is kept first", "Ctrl N"),
         Fl::Every(_) => ("How long edits may wait to be written by themselves", ""),

@@ -1144,7 +1144,11 @@ impl Create {
             Key::Escape if self.windows_shut() => {}
             Key::Escape if self.shell.asking => self.shell.asking = false,
             // The tracker's own Tab goes from column to column.
-            Key::Tab if !m.ctrl && !m.alt && !(self.place() == keys::At::Rack && self.rack.tracker.on) => {
+            Key::Tab
+                if !m.ctrl
+                    && !m.alt
+                    && (self.keys.by_name || self.place() != keys::At::Rack || !self.rack.tracker.on) =>
+            {
                 return self.next_view(m.shift);
             }
             Key::Char('w') if m.ctrl => return self.shut_this(),

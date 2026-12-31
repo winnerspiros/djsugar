@@ -311,6 +311,18 @@ impl History {
         false
     }
 
+    /// Back over the edit just begun, which may have changed nothing so far: never over the one before it.
+    pub fn take_back(&mut self, now: &mut Project) {
+        let here = self.here(now);
+        if self.back.last().is_some_and(|k| k.same(&here)) {
+            self.back.pop();
+            self.made.truncate(self.back.len());
+            self.stamp += 1;
+        } else {
+            self.undo(now);
+        }
+    }
+
     pub fn redo(&mut self, now: &mut Project) -> bool {
         let Some(k) = self.ahead.pop() else { return false };
         self.stamp += 1;
@@ -366,6 +378,20 @@ impl History {
 mod tests {
     use super::super::{Insert, Note, Sound};
     use super::*;
+
+    #[test]
+    fn an_edit_begun_is_taken_back_and_never_the_one_before_it() {
+        let (mut p, mut h) = (Project::default(), History::default());
+        h.keep(&p);
+        (p.bpm, h.song) = (140.0, 1);
+        h.keep(&p);
+        h.take_back(&mut p);
+        assert_eq!((p.bpm, h.song, h.list(&p).1, h.made.len()), (140.0, 1, 1, 1), "it changed nothing yet");
+        h.keep(&p);
+        p.bpm = 150.0;
+        h.take_back(&mut p);
+        assert_eq!((p.bpm, h.song), (140.0, 1));
+    }
 
     #[test]
     fn undo_and_redo_walk_the_edits() {

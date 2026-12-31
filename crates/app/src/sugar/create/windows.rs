@@ -780,6 +780,7 @@ impl Create {
         match drop {
             Drop::Trade(a) => {
                 // They change places, docked or over the rest; one not shown takes the other's.
+                self.windows.whole = None;
                 let s = &mut self.windows.stand;
                 s.docked.turn(v, u8::MAX);
                 s.docked.turn(a, v);
@@ -1041,6 +1042,7 @@ impl Create {
             return;
         }
         let Held { from, share, .. } = *held;
+        self.windows.turning = None;
         let across = |g: &(Rect, Rect, bool)| g.2;
         match t {
             Wn::Bar(v) => {
@@ -1373,7 +1375,9 @@ mod tests {
         s.create.stand_as(ready(2));
         paint_at(&mut s, DESK.0, DESK.1);
         s.with_create(|c, s| c.win_press(s, Wn::Lift(MIXER)));
+        s.create.windows.whole = Some(RACK);
         s.with_create(|c, s| c.win_press(s, Wn::Turn(MIXER, RACK)));
+        assert_eq!(s.create.windows.whole, None, "both are to be seen");
         paint_at(&mut s, DESK.0, DESK.1);
         let stand = &s.create.windows.stand;
         assert_eq!((&stand.docked, stand.lifted.len(), stand.lifted[0].view), (&Node::View(MIXER), 1, RACK));

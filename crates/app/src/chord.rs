@@ -102,6 +102,8 @@ impl Chord {
     pub fn parse(text: &str) -> Option<Self> {
         let (mods, key) = match text.rsplit_once('+') {
             Some((m, k)) if !k.is_empty() => (m, k),
+            // The key is the plus itself.
+            Some((m, _)) if m.ends_with('+') => (m, "+"),
             _ => ("", text),
         };
         let mut chars = key.chars();
@@ -203,7 +205,8 @@ mod tests {
     fn a_chord_saves_and_reads_back_with_each_modifier() {
         let all = Mods { ctrl: true, shift: true, alt: true, meta: true };
         for m in [Mods::default(), Mods { ctrl: true, ..Mods::default() }, Mods { alt: true, ..Mods::default() }, all] {
-            for k in [Key::Char('f'), Key::Char(','), Key::F(11), Key::Left, Key::PageDown, Key::Space] {
+            for k in [Key::Char('f'), Key::Char(','), Key::Char('+'), Key::F(11), Key::Left, Key::PageDown, Key::Space]
+            {
                 let c = Chord::of(k, m);
                 assert_eq!(Chord::parse(&c.save()), Some(c), "{}", c.save());
             }

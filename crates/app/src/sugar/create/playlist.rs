@@ -1119,7 +1119,7 @@ impl Create {
     /// Lets go of what is held and undoes what the touch did so far.
     fn undo_touch(&mut self) {
         if self.touch.lane_edit {
-            self.history.undo(&mut self.project);
+            self.history.take_back(&mut self.project);
             (self.clip, self.list.sel) = (None, Vec::new());
         }
         (self.list.hold, self.touch.lane_edit) = (None, false);

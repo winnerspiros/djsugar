@@ -77,6 +77,8 @@ pub struct Keys {
     room: f32,
     /// The command whose new keys are waited for, and what came of the last.
     asking: Option<u16>,
+    /// A command is done for what it is called: its keys mean only that, whatever takes keys at the moment.
+    pub(super) by_name: bool,
     told: String,
 }
 
@@ -426,18 +428,9 @@ impl Create {
             Act::Do(f) => f(self, s),
             Act::Key => {
                 let Some(d) = c.shipped() else { return false };
-                // Letters that are notes for now are not here: the command was asked for by its name.
-                let writes = [self.roll.typing, self.rack.tracker.on];
-                let plain = matches!(d.key, Key::Char(_)) && !d.ctrl && !d.alt && !d.meta;
-                if plain {
-                    (self.roll.typing, self.rack.tracker.on) = (false, false);
-                }
+                self.keys.by_name = true;
                 let done = self.shell_key(s, d.key, Mods { shift: d.shift, ctrl: d.ctrl, alt: d.alt, meta: d.meta });
-                if plain {
-                    // One that turns either over leaves it turned.
-                    self.roll.typing ^= writes[0];
-                    self.rack.tracker.on ^= writes[1];
-                }
+                self.keys.by_name = false;
                 return done;
             }
         }
@@ -753,6 +746,18 @@ pub(super) mod tests {
 
     const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, meta: false };
     const CTRL: Mods = Mods { ctrl: true, ..NONE };
+
+    #[test]
+    fn with_the_tracker_open_a_command_by_name_is_not_a_key_of_its() {
+        let mut s = desk();
+        (s.create.section, s.create.rack.tracker.on, s.create.channel) = (RACK, true, 1);
+        let at = |s: &State| format!("{:?}", s.create.rack.tracker);
+        let was = at(&s);
+        at_command(&mut s, "Channel below");
+        assert_eq!((s.create.channel, at(&s)), (2, was));
+        at_command(&mut s, "Graph");
+        assert!(s.create.rack.graph && !s.create.rack.tracker.on, "the graph is shown in its place");
+    }
 
     #[test]
     fn a_command_done_from_the_list_does_that_and_nothing_else() {

@@ -267,7 +267,7 @@ pub struct Panel {
     /// How much taller the sheet's page is than its room, as last drawn, and where it stands.
     over: f32,
     at: Rect,
-    graph: bool,
+    pub(super) graph: bool,
     lane: Lane,
     /// The group shown alone.
     filter: Option<String>,
@@ -774,7 +774,7 @@ impl Create {
 
     /// The rack's keys; whether `key` is one.
     pub(super) fn rack_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
-        if self.rack.tracker.on && self.tracker_key(s, key, m) {
+        if self.rack.tracker.on && !self.keys.by_name && self.tracker_key(s, key, m) {
             return true;
         }
         let t = match key {

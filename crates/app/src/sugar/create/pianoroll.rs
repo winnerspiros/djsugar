@@ -2087,7 +2087,7 @@ impl Create {
                 self.roll.zoom((g.x + g.w * 0.5, g.y + g.h * 0.5), by, 1.0);
                 return true;
             }
-            Key::Char(c) if !m.ctrl && !m.alt && !m.meta && self.roll.typing => {
+            Key::Char(c) if !m.ctrl && !m.alt && !m.meta && self.roll.typing && !self.keys.by_name => {
                 let low = LOW_KEYS.find(c).map(|k| 60 + k as u8);
                 let Some(key) = low.or_else(|| HIGH_KEYS.find(c).map(|k| 72 + k as u8)) else { return false };
                 self.drop_hold();

@@ -59,12 +59,37 @@ impl Default for Choices {
 impl Choices {
     pub fn load() -> Self {
         let text = crate::store::dir().and_then(|d| std::fs::read(d.join(CHOICES)).ok()).unwrap_or_default();
-        serde_json::from_slice(&text).map(|v| Self::from_json(&v)).unwrap_or_default()
+        let got: Self = serde_json::from_slice(&text).map(|v| Self::from_json(&v)).unwrap_or_default();
+        got.known();
+        got
+    }
+
+    /// Remembers these as what this run last knew of the file, and gives what it knew before.
+    fn known(&self) -> Value {
+        static KNOWN: Mutex<Vec<(PathBuf, Value)>> = Mutex::new(Vec::new());
+        let Some(dir) = crate::store::dir() else { return Value::Null };
+        let mut all = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        match all.iter_mut().find(|k| k.0 == *dir) {
+            Some(k) => std::mem::replace(&mut k.1, self.to_json()),
+            None => {
+                all.push((dir.to_owned(), self.to_json()));
+                Value::Null
+            }
+        }
     }
 
     pub fn save(&self) {
         let Some(d) = crate::store::dir() else { return };
-        if let Err(e) = file::write_whole(&d.join(CHOICES), &self.to_json()) {
+        let mut v = self.to_json();
+        // Another copy of the app may have written there since: only what changed here is changed there.
+        let there = std::fs::read(d.join(CHOICES)).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok());
+        let known = self.known();
+        if let (Some(there), Some(all)) = (there, v.as_object_mut()) {
+            for (k, mine) in all {
+                join(mine, &known[k.as_str()], &there[k.as_str()]);
+            }
+        }
+        if let Err(e) = file::write_whole(&d.join(CHOICES), &v) {
             crate::log::note(&format!("Create could not keep its choices: {e}"));
         }
     }
@@ -139,6 +164,42 @@ impl Choices {
             None => self.desks.push((name.to_owned(), v)),
         }
     }
+}
+
+/// Makes `mine` what it should be once `there`, written by another copy of the app, is counted in: what stands as it was
+/// `known` gives way, entry by entry in a list.
+fn join(mine: &mut Value, known: &Value, there: &Value) {
+    let Some(there) = there.as_array() else {
+        if mine == known && !there.is_null() {
+            *mine = there.clone();
+        }
+        return;
+    };
+    let Some(all) = mine.as_array_mut() else { return };
+    let none = Vec::new();
+    let known = known.as_array().unwrap_or(&none);
+    // Pairs go by their first half.
+    let name = |v: &Value| v.get(0).unwrap_or(v).clone();
+    let named = |of: &[Value], n: &Value| of.iter().find(|v| name(v) == *n).cloned();
+    let mut out: Vec<Value> = Vec::new();
+    for v in all.drain(..) {
+        if known.contains(&v) {
+            out.extend(named(there, &name(&v)));
+        } else {
+            out.push(v);
+        }
+    }
+    for v in there {
+        let n = name(v);
+        if named(&out, &n).is_none() && named(known, &n).is_none() {
+            out.push(v.clone());
+        }
+    }
+    // Songs opened are listed by when.
+    if out.iter().all(|v| v.get(1).is_some_and(Value::is_u64)) {
+        out.sort_by_key(|v| std::cmp::Reverse(v[1].as_u64()));
+    }
+    *all = out;
 }
 
 /// A song waiting to be written, with the file it was opened from.
@@ -286,6 +347,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn two_copies_of_the_app_keep_each_others_choices() {
+        let dir = std::env::temp_dir().join(format!("create-choices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::keep_in(Some(dir.clone()));
+        let mut ours = Choices::load();
+        ours.opened(Path::new("/a"), 1);
+        ours.keep_desk("", json!(1));
+        ours.save();
+        // What another copy, started then, writes after a layout, keys, a song and a setting of its own.
+        let mut other = ours.clone();
+        other.keep_desk("Mixing", json!(2));
+        other.keys.push(("All Undo".into(), "u".into()));
+        other.opened(Path::new("/b"), 5);
+        other.versions = 30;
+        std::fs::write(dir.join(CHOICES), other.to_json().to_string()).unwrap();
+        for at in [3, 7] {
+            ours.opened(Path::new("/c"), at);
+            ours.keep_desk("", json!(at));
+            ours.save();
+            let v: Value = serde_json::from_slice(&std::fs::read(dir.join(CHOICES)).unwrap()).unwrap();
+            let got = Choices::from_json(&v);
+            assert_eq!((got.desk("Mixing"), got.desk(""), got.versions), (Some(&json!(2)), Some(&json!(at)), 30));
+            assert_eq!((got.keys.len(), got.recent.len()), (1, 3));
+            assert!(got.recent.is_sorted_by(|a, b| a.1 >= b.1));
+        }
+        // One let go here is gone there.
+        ours.recent.retain(|r| r.0 != Path::new("/a"));
+        ours.save();
+        assert_eq!(Choices::load().recent.len(), 2);
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

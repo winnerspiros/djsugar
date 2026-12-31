@@ -109,13 +109,25 @@ pub(super) fn seconds(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Whether `p` has the name of an autosave, which is no song's own.
+pub(super) fn is_autosave(p: &Path) -> bool {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    (1..=RUNS).any(|n| name.eq_ignore_ascii_case(&autosave_name(n)))
+}
+
+/// Whether the file at `p` is a backup, a template or an autosave: opened, it is the start of a song with no file yet.
+fn apart(p: &Path) -> bool {
+    let Some(dir) = projects_dir() else { return false };
+    p.starts_with(dir.join("Backups")) || p.starts_with(dir.join("templates")) || (p.starts_with(dir) && is_autosave(p))
+}
+
 /// The projects in `dir`, newest first, with those of `opened` from anywhere at the time they were last open.
 fn kept_in(dir: &Path, opened: &[(PathBuf, u64)]) -> Vec<Kept> {
     let now = seconds(SystemTime::now());
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let mut all: Vec<(u64, PathBuf)> = files
         .filter(|e| e.path().extension().is_some_and(|x| x == "json" || x == "zip"))
-        .filter(|e| !(1..=RUNS).any(|n| e.file_name() == *autosave_name(n)))
+        .filter(|e| !is_autosave(&e.path()))
         .map(|e| (e.metadata().and_then(|m| m.modified()).map_or(0, seconds), e.path()))
         .collect();
     for (path, at) in opened {
@@ -237,8 +249,6 @@ impl Create {
             List::Backups => {
                 if let Some(path) = path(&self.shelf.backups) {
                     self.open_file(s, path);
-                    // Saved again it is a song, not a backup.
-                    self.path = None;
                 }
             }
             List::Songs => {
@@ -339,12 +349,14 @@ impl Create {
         };
         match got {
             Ok((p, file)) => {
+                let apart = apart(&path);
                 let from = file.clone().unwrap_or_else(|| path.clone());
-                self.put_project(p, file);
-                // A backup is not a song of its own.
-                if !stem(&from).contains('~') {
+                self.put_project(p, file.filter(|_| !apart));
+                // A backup is not a song of its own, and an autosave opened is written nowhere else.
+                if !apart {
                     self.opened(&from);
                 }
+                self.dirty |= is_autosave(&path);
                 for l in &lost {
                     crate::log::note(&format!("{}: {l}", path.display()));
                 }
@@ -362,7 +374,10 @@ impl Create {
 
     /// Where the song is saved: its own file, or one by its name.
     fn own_path(&self) -> Option<PathBuf> {
-        let named = || Some(projects_dir()?.join(format!("{}.json", file_name(&self.project.name))));
+        let named = || {
+            let path = projects_dir()?.join(format!("{}.json", file_name(&self.project.name)));
+            Some(if is_autosave(&path) { free(&path, &stem(&path)) } else { path })
+        };
         self.path.clone().or_else(named)
     }
 

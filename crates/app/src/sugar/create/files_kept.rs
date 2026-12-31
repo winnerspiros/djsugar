@@ -8,7 +8,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::browser_files::templates_dir;
-use super::files::{Fl, List, RUNS, autosave_name, seconds};
+use super::files::{Fl, List, RUNS, autosave_name, is_autosave, seconds};
 use super::kit::{self, Icon, LABEL, Look, S1, S2, S3, S4, SMALL, SUGAR, TEXT, TITLE, TOUCH};
 use super::{Cr, Create, Named, hit, say, stem};
 use crate::create::keeper::{self, Choices, EVERY, VERSIONS};
@@ -47,7 +47,7 @@ pub(super) fn free(beside: &std::path::Path, name: &str) -> PathBuf {
         1 => beside.with_file_name(format!("{name}.{ext}")),
         n => beside.with_file_name(format!("{name} {n}.{ext}")),
     };
-    (1..).map(to).find(|p| !p.exists()).unwrap_or_else(|| to(1))
+    (1..).map(to).find(|p| !p.exists() && !is_autosave(p)).unwrap_or_else(|| to(1))
 }
 
 /// Whether the file at `p` is among the player's songs, templates or backups, not one opened from elsewhere.
@@ -448,6 +448,40 @@ mod tests {
 
     fn names(s: &State) -> Vec<&str> {
         s.create.shelf.recent.iter().map(|k| k.name.as_str()).collect()
+    }
+
+    #[test]
+    fn an_autosave_a_backup_or_a_template_opened_is_a_song_with_no_file() {
+        let (mut s, dir) = state("apart");
+        let kept = dir.join("create");
+        paint_at(&mut s, 1600.0, 1000.0);
+        for of in ["Autosave.json", "Backups/Song~5.json", "templates/Mine.json"] {
+            std::fs::create_dir_all(kept.join(of).parent().unwrap()).unwrap();
+            Project { name: "Kept".into(), bpm: 71.0, ..template(0) }.save(&kept.join(of)).unwrap();
+            let was = std::fs::read(kept.join(of)).unwrap();
+            s.with_create(|c, s| c.open_file(s, kept.join(of)));
+            assert_eq!((s.create.path.clone(), s.create.project.bpm), (None, 71.0), "{of}");
+            assert_eq!(s.create.unsaved(), of.starts_with("Auto"));
+            s.create.project.bpm = 72.0;
+            s.create_press(Cr::Save, (0.0, 0.0));
+            assert_eq!(Project::load(s.create.path.as_ref().unwrap()).unwrap().bpm, 72.0);
+            assert!(!of.contains('/') || std::fs::read(kept.join(of)).unwrap() == was, "{of} stays as it was");
+        }
+        // One that cannot be opened leaves the open song its file.
+        std::fs::write(kept.join("Backups/Song~5.json"), "[").unwrap();
+        s.with_create(|c, s| {
+            c.find_files();
+            let i = c.shelf.backups.iter().position(|k| k.name == "Song").unwrap();
+            c.file_tap(s, Fl::Row(List::Backups, i));
+        });
+        assert!(s.create.path.is_some());
+        // No song has the autosave's name.
+        s.create.project.name = "Autosave".into();
+        s.create.path = None;
+        s.create_press(Cr::Save, (0.0, 0.0));
+        assert_eq!(s.create.path, Some(kept.join("Autosave 2.json")));
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
