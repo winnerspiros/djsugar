@@ -395,7 +395,7 @@ impl Create {
             Dm::Automate => self.automate(s, id),
             Dm::Learn => {
                 self.learning = true;
-                self.learned().arm(&id.pack().to_string());
+                self.links().arm(&crate::create::links::Tie::Knob(id));
                 say(s, "Move a knob or fader on your controller".into());
             }
             Dm::Shut => {}
@@ -725,7 +725,7 @@ impl Create {
         }
         let name = if ins.is_empty() { "Pick".into() } else { self.slot_name(&ins) };
         let change = Rect::new(r.x + r.w - kw - S2, y, kw, TOUCH);
-        chip(p, s, change, &format!("{name}  v"), self.fx.over == Over::Picker, Cr::Fx(Fx::Pick));
+        chip(p, s, change, &name, self.fx.over == Over::Picker, Cr::Fx(Fx::Pick));
         let body = Rect::new(r.x + S2, y + TOUCH + S1, r.w - S4, r.h - TOUCH - S2 - S1);
         match self.fx.over {
             Over::Picker => return self.picker(p, s, body, &ins),
@@ -838,7 +838,7 @@ impl Create {
         let mut y = r.y;
         if bands > 0 {
             self.fx.band = self.fx.band.min(bands - 1);
-            let w = (r.w - S1 * f32::from(bands - 1)) / f32::from(bands);
+            let w = ((r.w - S1 * f32::from(bands - 1)) / f32::from(bands)).min(96.0);
             for b in 0..bands {
                 let c = Rect::new(r.x + f32::from(b) * (w + S1), y, w, TOUCH);
                 chip(p, s, c, &format!("{}", b + 1), b == self.fx.band, Cr::Fx(Fx::Band(b)));
@@ -948,11 +948,10 @@ impl Create {
         let r = Rect::new(r.x + label, r.y, r.w - label, r.h);
         let widest = names.iter().map(|n| p.text_width(kit::LABEL, n)).fold(TOUCH - S3, f32::max) + S3;
         if !low && widest * names.len() as f32 <= r.w {
-            let w = r.w / names.len() as f32;
-            for (n, name) in names.iter().enumerate() {
-                chip(p, s, Rect::new(r.x + n as f32 * w, r.y, w - 2.0, r.h), name, n == on, t(n as u8));
-            }
-            return;
+            // Its places as one switch, no wider than its words need.
+            let w = r.w.min(names.len() as f32 * widest.max(112.0));
+            let r = Rect::new(r.x, r.y + 2.0, w, r.h - 4.0);
+            return kit::tabs(p, s, r, names, (on, on as f32), |n| Target::Create(t(n as u8)));
         }
         let last = names.len() - 1;
         let by = |k: usize| t(k as u8);
@@ -981,30 +980,37 @@ impl Create {
 
     /// Every effect there is, shelf after shelf along the rows, each shelf's name over its first.
     fn picker(&mut self, p: &mut Painter, s: &mut State, r: Rect, open: &Insert) {
-        const TILE: f32 = 100.0;
-        const NAME: f32 = 18.0;
-        let cols = ((r.w / TILE).floor() as usize).max(2);
-        let w = r.w / cols as f32;
-        let row = NAME + TOUCH;
-        let (top, mut n) = (r.y - self.fx.scroll, 0);
-        let mut shelf = None;
-        let mut tile = |p: &mut Painter, s: &mut State, of: Option<&str>, name: &str, on: bool, t: Fx| {
-            let (x, y) = (r.x + (n % cols) as f32 * w, top + (n / cols) as f32 * row);
-            n += 1;
+        const TILE: f32 = 104.0;
+        const NAME: f32 = 20.0;
+        // Each shelf on lines of its own, its name before them where there is room, else over them.
+        let side = if r.w >= 700.0 { 92.0 } else { 0.0 };
+        let cols = (((r.w - side) / TILE).floor() as usize).max(2);
+        let w = ((r.w - side) / cols as f32).min(132.0);
+        let mut y = r.y - self.fx.scroll;
+        let mut shelf = |p: &mut Painter, s: &mut State, name: &str, tiles: &[(&str, bool, Fx)]| {
+            let rows = tiles.len().div_ceil(cols);
+            let whole = |y: f32, h: f32| y >= r.y - 0.5 && y + h <= r.y + r.h + 0.5;
+            if side == 0.0 && !name.is_empty() {
+                if whole(y, NAME) {
+                    p.text(r.x + S1, y + 14.0, kit::CAPTION, name);
+                }
+                y += NAME;
+            } else if whole(y, TOUCH) {
+                p.text_in(r.x + S1, y + 28.0, side - S2, kit::LABEL, name);
+            }
             // Half under the panel's head, a row waits until it is all in view.
-            if y < r.y - 0.5 || y + row > r.y + r.h + 0.5 {
-                return;
+            for (n, &(name, on, t)) in tiles.iter().enumerate() {
+                let b =
+                    Rect::new(r.x + side + (n % cols) as f32 * w, y + (n / cols) as f32 * TOUCH, w - S1, TOUCH - S1);
+                if whole(b.y, b.h) {
+                    chip(p, s, b, name, on, Cr::Fx(t));
+                }
             }
-            if let Some(of) = of {
-                p.text(x + S1, y + 13.0, kit::CAPTION, of);
-            }
-            chip(p, s, Rect::new(x, y + NAME, w - S1, TOUCH), name, on, Cr::Fx(t));
+            y += rows as f32 * TOUCH + S1;
         };
         let now = open.kind;
-        if !open.is_empty() {
-            tile(p, s, None, "Remove", false, Fx::Kind(0));
-        }
-        tile(p, s, None, "Cancel", false, Fx::Shut);
+        let own = [("Back", false, Fx::Shut), ("Remove", false, Fx::Kind(0))];
+        shelf(p, s, "", &own[..if open.is_empty() { 1 } else { 2 }]);
         let mut shelves: Vec<Group> = Vec::new();
         for g in EffectKind::ALL.iter().filter_map(EffectKind::group) {
             if !shelves.contains(&g) {
@@ -1012,16 +1018,17 @@ impl Create {
             }
         }
         for g in shelves {
-            for (k, kind) in EffectKind::ALL.iter().enumerate().filter(|x| x.1.group() == Some(g)) {
-                let first = shelf.replace(g) != Some(g);
-                tile(p, s, first.then(|| g.name()), kind.name(), k as u8 + 1 == now, Fx::Kind(k as u8 + 1));
-            }
+            let kinds = EffectKind::ALL.iter().enumerate().filter(|x| x.1.group() == Some(g));
+            let tiles: Vec<_> = kinds.map(|(k, x)| (x.name(), k as u8 + 1 == now, Fx::Kind(k as u8 + 1))).collect();
+            shelf(p, s, g.name(), &tiles);
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        for (k, (name, t)) in super::fxui_plug::shelf(false).iter().enumerate() {
-            tile(p, s, (k == 0).then_some("Plugins"), name, false, Fx::Plug(*t));
+        {
+            let all = super::fxui_plug::shelf(false);
+            let tiles: Vec<_> = all.iter().map(|(name, t)| (&**name, false, Fx::Plug(*t))).collect();
+            shelf(p, s, "Plugins", &tiles);
         }
-        let end = r.y + n.div_ceil(cols) as f32 * row;
+        let end = y + self.fx.scroll;
         self.scrolled(r, end);
     }
 
@@ -1048,7 +1055,8 @@ impl Create {
             let off = if forget.is_some() { TOUCH + S1 } else { 0.0 };
             chip(p, s, Rect::new(x, y, w - S1 - off, TOUCH), name, *on, Cr::Fx(*t));
             if let Some(f) = forget {
-                chip(p, s, Rect::new(x + w - S1 - TOUCH, y, TOUCH, TOUCH), "x", false, Cr::Fx(*f));
+                let off = Rect::new(x + w - S1 - TOUCH, y, TOUCH, TOUCH);
+                kit::icon_button(p, s, off, kit::Icon::Close, kit::Look::Quiet, Target::Create(Cr::Fx(*f)));
             }
         }
         self.scrolled(r, last);

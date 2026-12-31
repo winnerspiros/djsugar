@@ -4,24 +4,35 @@
 
 pub mod arrange;
 pub mod borrow;
+pub mod browse;
+pub mod bundle;
 pub mod cue;
+pub mod export;
 pub mod file;
+pub mod gear;
 pub mod history;
 pub mod ideas;
 pub mod import;
+pub mod join;
+pub mod keys;
 pub mod knobs;
+pub mod links;
+pub mod listen;
 pub mod live;
 pub mod look;
 pub mod midi;
 pub mod pads;
 mod play;
 pub mod plugins;
+pub mod presets;
 pub mod rack;
 pub mod render;
 pub mod song;
 pub mod sound;
 pub mod strips;
 pub mod surface;
+pub mod sync;
+pub mod synths;
 pub mod tools;
 
 use djsugar_studio::fx::PluginRef;

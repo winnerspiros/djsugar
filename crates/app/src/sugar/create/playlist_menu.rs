@@ -276,8 +276,7 @@ impl Create {
                 let mut v = vec![
                     plain("Whole song from the pattern", Cr::AutoArrange),
                     plain("Next section", Cr::NextSection),
-                    plain("Write out each track", Cr::ExportParts(true)),
-                    plain("Write out each pattern", Cr::ExportParts(false)),
+                    plain("Export, whole or each track or pattern", Cr::Export),
                 ];
                 if let Some(id) = list.touched {
                     v.push(row(format!("Automate {}", self.knob_name(id)), false, Sg::Automate));
@@ -517,7 +516,7 @@ impl Create {
                 }
             }
             Kind::Automation { param, .. } => items.extend([
-                (self.knob_name(*param).to_uppercase(), true, Cr::Song(Sg::Menu(Menu::Knobs(true)))),
+                (self.knob_name(*param), true, Cr::Song(Sg::Menu(Menu::Knobs(true)))),
                 ("Shapes".into(), false, Cr::Song(Sg::Menu(Menu::Shape))),
                 ("Point".into(), false, Cr::Song(Sg::Menu(Menu::Ease))),
                 ("Flip".into(), false, Cr::Song(Sg::Auto(Au::Flip))),
