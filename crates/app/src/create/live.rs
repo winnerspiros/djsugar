@@ -17,6 +17,7 @@ use studio::param::{
 use super::gear::Map;
 use super::keys::{Aim, Hands, Loop, Play, Rules, Stroke, Take};
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
+use super::pulse::Click;
 use super::render::{self, Decoded, TICK, What};
 use super::synths::Synths;
 use super::{Channel, Note, Project, Sound};
@@ -109,6 +110,8 @@ pub struct Live {
     heard: Receiver<Stroke>,
     hear: SyncSender<Stroke>,
     take: Take,
+    /// While playing waits for the first key: those struck since, let go again or not.
+    awaited: Option<Vec<Stroke>>,
     /// Every message keyboards send and its port, for MIDI learn and the gear's own maps.
     moved: Receiver<Sent>,
     move_to: SyncSender<Sent>,
@@ -202,6 +205,8 @@ pub struct Plan {
     pub region: Option<(u32, u32)>,
     pub from: u32,
     pub click: bool,
+    /// How the metronome sounds, playing along or counting in.
+    pub sound: Click,
     /// Steps of clicks before the music, while counting in.
     pub lead: u32,
 }
@@ -235,6 +240,7 @@ impl Live {
             heard,
             hear,
             take: Take::default(),
+            awaited: None,
             moved,
             move_to,
             waiting: Arc::default(),
@@ -463,6 +469,38 @@ impl Live {
         self.studio.send(Command::Panic);
     }
 
+    /// Plays on from where it was stopped, as if it had not been.
+    pub fn resume(&self) {
+        self.studio.play();
+    }
+
+    /// Moves to the song's `step`, playing or not, inside what the last build plays; past its count-in.
+    pub fn seek(&self, step: f32) {
+        let steps = f64::from((step - self.start_step() as f32).max(0.0));
+        let to = steps * f64::from(super::STEP) * TICK as f64;
+        self.studio.locate((self.lead_ticks() + to.min((self.span - 1).max(0) as f64)) as i64);
+    }
+
+    /// Has the keys struck from now on kept, for the first of them to start the music with; false forgets them.
+    pub fn await_key(&mut self, on: bool) {
+        self.awaited = on.then(Vec::new);
+    }
+
+    /// Whether a key it waited for was struck.
+    pub fn key_came(&self) -> bool {
+        self.awaited.as_ref().is_some_and(|a| a.iter().any(|s| s.vel > 0))
+    }
+
+    /// The music starts with the keys waited for: each is put at its start. Gives those let go of again already.
+    pub fn play_awaited(&mut self) -> Vec<(usize, Note)> {
+        let (at, here) = (self.lead_ticks(), self.around());
+        self.play();
+        let came = self.awaited.take().unwrap_or_default();
+        let step = f64::from(super::STEP) * TICK as f64;
+        let put = |s: Stroke| Stroke { tick: if s.vel > 0 { at } else { at + step }, ..s };
+        came.into_iter().filter_map(|s| self.take.stroke(put(s), here)).collect()
+    }
+
     /// Every note let go of, whatever holds it.
     pub fn panic(&self) {
         self.studio.send(Command::Panic);
@@ -583,12 +621,7 @@ impl Live {
     pub fn heard(&mut self) -> Vec<Heard> {
         self.waiting.store(false, Ordering::Relaxed);
         let playing = self.playing();
-        let here = Loop {
-            lead: self.lead_ticks(),
-            span: self.span.max(1) as f64,
-            tick: TICK as f64,
-            from: self.start_step() * super::STEP,
-        };
+        let here = self.around();
         let mut out = Vec::new();
         if playing {
             self.tick = self.studio.telemetry().tick();
@@ -604,11 +637,24 @@ impl Live {
             if s.vel > 0 {
                 out.push(Heard::Down { channel: usize::from(s.channel), key: s.key, vel: s.vel, playing });
             }
+            if let Some(came) = self.awaited.as_mut().filter(|_| !playing) {
+                came.push(s);
+            }
             if playing && let Some((c, n)) = self.take.stroke(s, here) {
                 out.push(Heard::Note(c, n));
             }
         }
         out
+    }
+
+    /// What the music goes round in, for placing what is played along to it.
+    fn around(&self) -> Loop {
+        Loop {
+            lead: self.lead_ticks(),
+            span: self.span.max(1) as f64,
+            tick: TICK as f64,
+            from: self.start_step() * super::STEP,
+        }
     }
 
     fn lead_ticks(&self) -> f64 {
@@ -673,12 +719,32 @@ impl Live {
         self.studio.setup().sample_rate
     }
 
+    /// The master's newest samples, whichever strip is watched, and how many have been played in all.
+    pub fn master_scope(&self, left: &mut [f32], right: &mut [f32]) -> u64 {
+        self.studio.telemetry().meters.master_scope(left, right)
+    }
+
+    /// Strip `strip`'s share of one core, with the instruments that play straight into it.
+    pub fn strip_load(&self, strip: usize) -> f32 {
+        self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().strip_load(id))
+    }
+
+    /// Channel `channel`'s share of one core.
+    pub fn channel_load(&self, channel: usize) -> f32 {
+        self.tracks.get(channel).copied().flatten().map_or(0.0, |id| self.studio.telemetry().strip_load(id))
+    }
+
     /// The playhead in steps of the loop, while playing.
     pub fn step(&self) -> Option<f32> {
+        self.playing().then(|| self.rests())
+    }
+
+    /// Where the playhead is, playing or not.
+    pub fn rests(&self) -> f32 {
         let t = self.studio.telemetry();
         let at = (t.tick() - self.lead_ticks()).max(0.0).rem_euclid(self.span.max(1) as f64);
         let from = self.start_step() as f32;
-        t.playing().then_some((at / (TICK * i64::from(super::STEP)) as f64) as f32 + from)
+        (at / (TICK * i64::from(super::STEP)) as f64) as f32 + from
     }
 }
 
@@ -820,9 +886,9 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let mut b = render::to_studio(p, &clips, if what == What::Song { shift } else { 0 }, decoded);
     let steps = to.saturating_sub(from).max(1);
     match (plan.click, lead) {
-        (true, _) if what == What::Launched => stage_click(&mut b.project, p),
-        (true, _) => render::click(&mut b.project, p, shift, 0, lead + steps),
-        (false, 1..) => render::click(&mut b.project, p, shift, 0, lead),
+        (true, _) if what == What::Launched => stage_click(&mut b.project, p, &plan.sound),
+        (true, _) => render::click(&mut b.project, p, shift, 0, lead + steps, &plan.sound),
+        (false, 1..) => render::click(&mut b.project, p, shift, 0, lead, &plan.sound),
         _ => {}
     }
     let span = i64::from(steps * super::STEP) * TICK;
@@ -832,10 +898,10 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
 }
 
 /// The metronome under the launcher's timeline: a bar of clicks, looped, as launches count in the song's metre.
-fn stage_click(sp: &mut studio::Project, p: &Project) {
+fn stage_click(sp: &mut studio::Project, p: &Project, how: &Click) {
     let bar = p.bar_steps().max(1);
     let plain = Project { sig: p.sig, ..Project::default() };
-    render::click(sp, &plain, 0, 0, bar);
+    render::click(sp, &plain, 0, 0, bar, how);
     if let Some(c) = sp.tracks.last_mut().and_then(|t| t.clips.last_mut()) {
         c.len = i64::from(STAGE * super::STEP) * TICK;
     }

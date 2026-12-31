@@ -7,9 +7,10 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::kit::{self, Icon, Look, S2, S3, S4, SUGAR, TEXT, TOUCH};
+use super::transport::{Sheet, Tp};
 use super::*;
+use crate::create::SONG_PITCH;
 use crate::create::look;
-use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
 
 /// Taps further apart than this start a new tempo; this many of the last ones make it.
 const PAUSE: Duration = Duration::from_millis(2000);
@@ -58,8 +59,8 @@ pub struct Shell {
     scope: u8,
     pub(super) keys: bool,
     keys_at: Option<Instant>,
-    /// The load shown, following the engine's slowly enough to read.
-    load: f32,
+    /// The master's sound, whatever strip the mixer listens to.
+    ear: fxui_pics::Ear,
 }
 
 impl Default for Shell {
@@ -78,7 +79,7 @@ impl Default for Shell {
             scope: 0,
             keys: false,
             keys_at: None,
-            load: 0.0,
+            ear: Default::default(),
         }
     }
 }
@@ -159,7 +160,7 @@ impl Create {
             if second {
                 self.edit();
             }
-            self.project.bpm = (bpm.clamp(40.0, 240.0) * 10.0).round() / 10.0;
+            self.project.bpm = crate::create::pulse::tempo((bpm * 10.0).round() / 10.0);
         }
     }
 
@@ -273,26 +274,42 @@ impl Create {
         kit::icon_button(p, s, shut, Icon::Close, Look::Quiet, Target::Create(Cr::Shell(Sh::Split)));
     }
 
-    /// The master in the transport, from `x` in the `room` left: its sound drawn, its level a side, and its knob.
-    /// Returns where it ends.
-    pub(super) fn master_well(&mut self, p: &mut Painter, s: &mut State, x: f32, y: f32, room: f32) -> f32 {
-        let picture = if room >= 200.0 { 120.0 } else { 0.0 };
-        let both = room >= picture + 74.0 + TOUCH;
-        let w = picture + if both { 74.0 + TOUCH } else { 74.0 };
-        if room < w {
+    /// How wide the master stands in `room`: its picture given up first, then the pitch.
+    pub(super) fn master_width(room: f32) -> f32 {
+        let dials = 74.0 + TOUCH;
+        if room >= dials + 64.0 {
+            room.min(dials + 120.0)
+        } else {
+            [dials, 74.0].into_iter().find(|&w| w <= room).unwrap_or(0.0)
+        }
+    }
+
+    /// The master in the transport, from `x` in the `room` left: its sound drawn, its level a side, and its knobs,
+    /// which say how they stand while they are touched. `whole`, the picture takes all of the room. Where it ends.
+    pub(super) fn master_well(
+        &mut self,
+        p: &mut Painter,
+        s: &mut State,
+        x: f32,
+        y: f32,
+        room: f32,
+        whole: bool,
+    ) -> f32 {
+        let w = if whole { room } else { Self::master_width(room) };
+        if w == 0.0 {
             return x;
         }
+        let both = w > 74.0;
+        let picture = if both { w - 74.0 - TOUCH } else { 0.0 };
         let r = Rect::new(x, y, w, TOUCH);
         kit::well(p, r);
         if picture > 0.0 {
-            if self.section != MIXER && self.shell.other != Some(MIXER) {
-                self.listen(0);
-            }
+            self.shell.ear.hear_master(self.live.as_ref());
             let g = Rect::new(r.x + S2, r.y + 6.0, picture - S3, r.h - S3);
             match self.shell.scope {
-                0 => self.ear.wave(p, g, SUGAR),
-                1 => self.ear.draw(p, g, look::mix(kit::INK0, SUGAR, 0.8)),
-                _ => self.ear.field(p, g, SUGAR),
+                0 => self.shell.ear.wave(p, g, SUGAR),
+                1 => self.shell.ear.draw(p, g, look::mix(kit::INK0, SUGAR, 0.8)),
+                _ => self.shell.ear.field(p, g, SUGAR),
             }
             hit(s, Rect::new(r.x, r.y, picture, r.h), Target::Create(Cr::Shell(Sh::Scope)));
         }
@@ -305,14 +322,16 @@ impl Create {
             let knob = Rect::new(r.x + picture + 26.0 + n as f32 * TOUCH, r.y, TOUCH, TOUCH);
             let at = self.project.learned(id).unwrap_or_default();
             let c = (knob.x + 24.0, knob.y + 19.0);
-            look::small_dial(p, c, 14.0, (from, at), if n == 0 { SUGAR } else { kit::NOTE }, name);
-            hit(s, knob, Target::Create(Cr::Turn(id)));
+            let t = Target::Create(Cr::Turn(id));
+            let says = if kit::lift(s, t) > 0.3 { self.knob_value(id) } else { None };
+            let says = says.as_deref().unwrap_or(name);
+            look::small_dial(p, c, 14.0, (from, at), if n == 0 { SUGAR } else { kit::NOTE }, says);
+            hit(s, knob, t);
         }
         r.x + r.w
     }
 
-    /// The line at a desktop's foot: what is under the pointer and its key at the left, how the engine does at the
-    /// right.
+    /// The line at a desktop's foot: what is under the pointer, and its key.
     pub(super) fn foot(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK2);
         p.rect(r.x, r.y, r.w, 1.0, 0.0, kit::INK0);
@@ -333,23 +352,6 @@ impl Create {
             p.outlined(end + S2, r.y + 4.0, w, r.h - S2, kit::R1, kit::INK3, 1.0, kit::LINE);
             p.text(end + S2 + 5.0, base - 0.5, Style { colour: TEXT, ..kit::CAPTION }, key);
         }
-        let Some(live) = &self.live else { return };
-        let told = live.telemetry();
-        self.shell.load += (told.load().clamp(0.0, 1.0) - self.shell.load) * 0.1;
-        let (load, late) = (self.shell.load, told.late());
-        let ink = kit::LEVELS[if load < 0.6 { 0 } else { usize::from(load >= 0.85) + 1 }];
-        let bar = Rect::new(r.x + r.w - S3 - 64.0, r.y + r.h * 0.5 - 2.0, 64.0, 4.0);
-        p.rect(bar.x, bar.y, bar.w, bar.h, 2.0, kit::INK0);
-        p.rect(bar.x, bar.y, bar.w * load, bar.h, 2.0, ink);
-        let mut line = std::mem::take(&mut self.bars.line);
-        line.clear();
-        let _ = write!(line, "Load {:.0}%", load * 100.0);
-        if late > 0 {
-            let _ = write!(line, "   {late} late");
-        }
-        let w = p.text_width(kit::CAPTION, &line);
-        p.text(bar.x - S2 - w, base, kit::CAPTION, &line);
-        self.bars.line = line;
     }
 
     /// The keys of Create in a sheet over `r`, a column for each place they work in.
@@ -382,19 +384,6 @@ impl Create {
         let k = self.shell.keys_at.map_or(1.0, |t| kit::ease(t, kit::OPEN));
         p.fade_since(mark, (0.0, (1.0 - k) * -kit::S4), k);
     }
-
-    /// The tempo's own place in the display: its number, turned by a drag or the wheel, held for its list.
-    pub(super) fn tempo_number(&self, p: &mut Painter, s: &mut State, r: Rect) {
-        let t = Target::Create(Cr::Turn(TEMPO_ID));
-        let bpm = self.project.bpm;
-        let mut line = String::with_capacity(8);
-        let _ = if bpm.fract().abs() < 0.05 { write!(line, "{bpm:.0}") } else { write!(line, "{bpm:.1}") };
-        let ink = look::mix(TEXT, SUGAR, kit::lift(s, t));
-        let st = Style { colour: ink, ..kit::TITLE };
-        kit::centred(p, Rect::new(r.x, r.y + 4.0, r.w, 24.0), st, &line);
-        kit::centred(p, Rect::new(r.x, r.y + 28.0, r.w, 12.0), kit::CAPTION, "BPM");
-        hit(s, r, t);
-    }
 }
 
 /// Air kept at both sides of the sheet of keys.
@@ -404,17 +393,17 @@ const S5W: f32 = 2.0 * kit::S5;
 fn hint(t: Cr) -> (&'static str, &'static str) {
     match t {
         Cr::Play => ("Plays from the cursor, or stops", "Space"),
-        Cr::Record => ("Records the keys you play, and the knobs you turn, while it plays", ""),
-        Cr::Click => ("The metronome", ""),
-        Cr::CountIn => ("Counts a bar before recording starts", ""),
+        Cr::Record => ("Records the keys you play and the knobs you turn, while it plays; hold for how", ""),
+        Cr::Click => ("The metronome; hold for its sound", ""),
+        Cr::CountIn => ("Counts in before recording starts; hold for how long", ""),
         Cr::Learn => ("Touch a knob, then move a control on your keyboard to join them", ""),
         Cr::Mode => ("Play the open pattern round and round, or the whole song", "L"),
         Cr::Tempo(_) => ("The tempo a step slower or faster", ""),
-        Cr::Turn(id) if id == TEMPO_ID => ("Drag for the tempo, with Shift finely; hold to type it", ""),
         Cr::Turn(SONG_PITCH) => ("Moves the whole song up or down, drums left as they are; double tap for none", ""),
         Cr::Turn(_) => ("Drag to turn, with Shift finely; double tap to put back; hold for more", ""),
         Cr::Fader(_) => ("Drag for the level, with Shift finely; double tap for 0 dB", ""),
-        Cr::Sig => ("Beats to a bar", ""),
+        Cr::Sig => ("The time signature: beats to a bar and what a beat is", ""),
+        Cr::Transport(t) => transport_hint(t),
         Cr::Undo => ("Takes the last change back", "Ctrl Z"),
         Cr::Redo => ("Puts it in again", "Ctrl Y"),
         Cr::Save => ("Keeps the project", "Ctrl S"),
@@ -454,6 +443,23 @@ fn hint(t: Cr) -> (&'static str, &'static str) {
     }
 }
 
+/// [`hint`] for the transport's own.
+fn transport_hint(t: Tp) -> (&'static str, &'static str) {
+    match t {
+        Tp::Pause => ("Holds playing where it is, and goes on from there", "Ctrl Space"),
+        Tp::Mode(_) => ("Play the open pattern round and round, or the whole song", "L"),
+        Tp::Start => ("Back to the start", ""),
+        Tp::Clock => ("Where the music is: tap for bars or minutes, drag to move through it", ""),
+        Tp::Bpm => ("The tempo: drag up or down, across for hundredths; tap for more, hold to tie it", ""),
+        Tp::Open(Sheet::Engine) => ("How hard the engine works, and the voices sounding; tap for what they cost", ""),
+        Tp::Deck => ("The tempo of the song on the deck", ""),
+        Tp::Wait => ("Playing waits for the first key you strike, and starts with it", ""),
+        Tp::Every => ("The count-in comes before every play, not only a take", ""),
+        Tp::Only => ("The metronome is heard only while recording", ""),
+        _ => ("", ""),
+    }
+}
+
 /// The keys as the sheet lists them: where they work, each and what it does.
 type Column = (&'static str, &'static [(&'static str, &'static str)]);
 const KEYS: [Column; 5] = [
@@ -461,6 +467,7 @@ const KEYS: [Column; 5] = [
         "Everywhere",
         &[
             ("Space", "Play or stop"),
+            ("Ctrl Space", "Pause"),
             ("F5", "Song"),
             ("F6", "Rack"),
             ("F7", "Piano"),

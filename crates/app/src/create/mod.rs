@@ -26,6 +26,7 @@ pub mod pads;
 mod play;
 pub mod plugins;
 pub mod presets;
+pub mod pulse;
 pub mod rack;
 pub mod render;
 pub mod song;

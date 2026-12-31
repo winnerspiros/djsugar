@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use djsugar_controllers::surface::{Profile, hello};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_SEND, Slot};
 
+use super::shell::Sh;
+use super::transport::Tp;
 use super::{Cr, Create, PIANO, say};
 use crate::create::gear::{self, Goal, Map, Moved};
 use crate::create::links::{Did, Links, OPEN, Pickup, Tie};
@@ -104,8 +106,11 @@ impl Desk {
 }
 
 /// Buttons MIDI learn and the maps of known gear can press, by name.
-const ACTIONS: [(&str, Cr); 25] = [
+const ACTIONS: [(&str, Cr); 28] = [
     ("play", Cr::Play),
+    ("pause", Cr::Transport(Tp::Pause)),
+    ("to the start", Cr::Transport(Tp::Start)),
+    ("tap the tempo", Cr::Shell(Sh::Tap)),
     ("record", Cr::Record),
     ("click", Cr::Click),
     ("count in", Cr::CountIn),
@@ -207,7 +212,7 @@ impl Create {
             match h {
                 Heard::Down { key, vel, channel, playing } => {
                     self.capture.hear(now, key, vel);
-                    if self.recording && !playing {
+                    if self.takes_notes() && !playing && !self.waiting() {
                         self.roll_records();
                         self.edit();
                         self.project.record(self.pattern, channel, key, vel, self.roll.marker);
@@ -215,9 +220,12 @@ impl Create {
                         self.roll_recorded();
                     }
                 }
-                Heard::Note(channel, n) if self.recording => self.keep_take(channel, n),
+                Heard::Note(channel, n) if self.takes_notes() => self.keep_take(channel, n),
                 Heard::Note(..) => {}
             }
+        }
+        for (channel, n) in self.key_starts() {
+            self.keep_take(channel, n);
         }
     }
 
@@ -441,7 +449,7 @@ impl Create {
         match name {
             "stop" => {
                 // Stopped already, back to the start.
-                if self.live.as_ref().is_some_and(Live::playing) { self.play(s) } else { self.cursor = 0 }
+                if self.head().is_some() || self.waiting() { self.stop(s) } else { self.cursor = 0 }
             }
             "song back" => self.cursor = self.project.bar_start(self.cursor.saturating_sub(1)),
             "song on" => self.cursor = self.project.bar_start(self.cursor) + bar,
@@ -583,9 +591,8 @@ impl Create {
         }
         let playing = self.live.as_ref().is_some_and(Live::playing);
         let len = self.project.patterns[self.pattern].len.max(1) as f32;
-        let at = self.playhead().unwrap_or(self.cursor as f32);
+        let at = self.head().unwrap_or(self.cursor as f32);
         let step = self.playhead().filter(|_| !self.song).map(|at| (at % len) as usize);
-        let bar = self.project.bar_steps().max(1) as f32;
         let peaks: Vec<f32> = self.desk.meters.iter().map(super::mixer::Meter::level).collect();
         let now = Shown {
             project: &self.project,
@@ -596,7 +603,7 @@ impl Create {
             looping: self.project.looped.is_some(),
             click: self.click,
             step,
-            at: ((at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1, (at % 4.0) as u32 + 1),
+            at: self.project.bar_beat(at),
             peaks: &peaks,
         };
         let mut played = Vec::new();
@@ -648,7 +655,7 @@ impl Create {
             }
             Act::Mute(_) | Act::Solo(_) | Act::Select(_) => {}
             Act::Play if !playing => self.play(s),
-            Act::Stop if playing => self.play(s),
+            Act::Stop if playing || self.head().is_some() || self.waiting() => self.stop(s),
             Act::Stop => self.cursor = 0,
             Act::Play => {}
             Act::Record => self.recording ^= true,

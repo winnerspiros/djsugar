@@ -363,7 +363,7 @@ impl Create {
         let head = 40.0;
         let len = self.project.patterns[self.pattern].len as usize;
         let g = Rect::new(r.x + GUTTER, r.y + head, r.w - GUTTER, r.h - head - foot);
-        let playing = self.playhead().filter(|_| !self.song).map(|a| a as usize % len.max(1));
+        let playing = self.head().filter(|_| !self.song).map(|a| a as usize % len.max(1));
         let at = shown.iter().position(|&c| c == self.channel).unwrap_or(0);
         let wide = shown.len() as f32 * COLUMN;
         let t = &mut self.rack.tracker;

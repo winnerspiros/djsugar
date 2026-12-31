@@ -3,7 +3,7 @@
 use super::style::Icon;
 use super::{
     Cr, browser::Br, edit::Ed, fxui::Fx, mixer::Mx, pads::Pd, pianoroll, playlist, playlist_auto, rack::Rk, record::Rc,
-    shell::Sh, sound::Sp,
+    shell::Sh, sound::Sp, transport::Tp,
 };
 
 /// The mark `t` is known by, and the group of a tool row it stands with: what is chosen or placed, what is done to
@@ -54,6 +54,8 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Rec(t) => rec(t)?,
         Cr::Sound(t) => sound(t)?,
         Cr::Shell(Sh::Tap) => (Icon::Tempo, 0),
+        Cr::Transport(Tp::Pause) => (Icon::Pause, 0),
+        Cr::Transport(Tp::Start) => (Icon::Start, 0),
         _ => return None,
     })
 }

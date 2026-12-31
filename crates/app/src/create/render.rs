@@ -15,6 +15,7 @@ use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, of_song};
 use super::pads::Sounds;
+use super::pulse::Click;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
 use super::sound::{Edit, Heard, Slicing, hear};
@@ -47,20 +48,13 @@ pub fn clips(p: &Project, what: What) -> Vec<Clip> {
     }
 }
 
-/// A click on every beat over `steps` from the engine's step `at`, the first of each bar louder, its bars as
-/// the metre lane has them with the song's step `shift` before the engine's: the metronome and count-in.
-pub fn click(sp: &mut studio::Project, p: &Project, shift: i64, at: u32, steps: u32) {
+/// The metronome `how` over `steps` from the engine's step `at`, its bars as the metre lane has them with the song's
+/// step `shift` before the engine's: heard as it plays, and counting in.
+pub fn click(sp: &mut studio::Project, p: &Project, shift: i64, at: u32, steps: u32, how: &Click) {
     let from = i64::from(at) - shift;
-    let notes = p
-        .beats(from, from + i64::from(steps))
-        .into_iter()
-        .map(|(b, bar)| {
-            let t = (b - from) * i64::from(STEP) * TICK;
-            studio::Note::new(t, ticks(1), DRUM_KEYS[1], if bar { 1.0 } else { 0.55 })
-        })
-        .collect();
-    let pat = sp.add_pattern("Click", ticks(steps), notes);
-    let mut t = track(CLICK, "Click", studio::TrackSource::Instrument(InstrumentSpec::new(Inst::Drums)));
+    let pat = sp.add_pattern("Click", ticks(steps), how.notes(p, from, from + i64::from(steps)));
+    let mut t = track(CLICK, "Click", studio::TrackSource::Instrument(how.voice().0));
+    t.strip.gain_db = how.db;
     t.clips.push(studio::Clip::pattern(ticks(at), ticks(steps), pat));
     sp.tracks.push(t);
 }
@@ -763,7 +757,7 @@ mod tests {
         let shifted = tempo_map(&p, 4);
         assert_eq!(shifted.bpm_at(ticks(20)), 140.0, "moved with the song");
         let mut sp = studio::Project::new("c");
-        click(&mut sp, &p, 0, 0, 28);
+        click(&mut sp, &p, 0, 0, 28, &Click::default());
         let accents = sp.patterns[0].notes.iter().filter(|n| n.velocity == 1.0).count();
         assert_eq!((sp.patterns[0].notes.len(), accents), (7, 2), "a bar of four then of three");
         p.tempo.clear();

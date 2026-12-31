@@ -163,7 +163,7 @@ impl Create {
             Ct::Double => return self.double(),
             Ct::Split => return self.split_clip(),
             Ct::SplitHere => {
-                let at = self.playhead().filter(|_| self.what() == What::Song).unwrap_or(self.cursor as f32);
+                let at = self.head().filter(|_| self.what() == What::Song).unwrap_or(self.cursor as f32);
                 self.touch.lane_edit = false;
                 return self.cut_at((at * STEP as f32) as u32, |i, _| v.is_empty() || v.contains(&i));
             }

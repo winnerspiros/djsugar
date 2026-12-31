@@ -10,6 +10,7 @@ use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
 use serde_json::{Value, json};
 
+use super::pulse;
 use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
@@ -464,7 +465,7 @@ impl Project {
             under: t.on("under"),
             folded: t.on("folded"),
         };
-        let point = |q: &Value| Some((whole(q.get(0)?)?, q.get(1)?.as_f64()?.clamp(20.0, 300.0) as f32));
+        let point = |q: &Value| Some((whole(q.get(0)?)?, q.get(1)?.as_f64()? as f32)).map(|q| (q.0, pulse::tempo(q.1)));
         let mut tempo: Vec<(u32, f32)> = v.list("tempo").iter().filter_map(point).collect();
         tempo.sort_by_key(|q| q.0);
         tempo.dedup_by_key(|q| q.0);
@@ -476,7 +477,7 @@ impl Project {
         let mut p = Project {
             name: v.text("name"),
             about: v.text("about"),
-            bpm: v.num("bpm", 124.0).clamp(20.0, 300.0),
+            bpm: pulse::tempo(v.num("bpm", 124.0)),
             pitch: v.num("pitch", 0.0).clamp(-12.0, 12.0),
             sig: v.get("sig").map_or((4, 4), |s| sig(s, 0)),
             swing: v.num("swing", 0.0).clamp(0.0, 1.0),

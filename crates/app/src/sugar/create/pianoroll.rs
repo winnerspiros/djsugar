@@ -1024,7 +1024,7 @@ impl Create {
 
     /// The step of the open pattern the playhead is at: in a song, where a clip of it plays.
     pub(super) fn roll_head(&self) -> Option<f32> {
-        let at = self.playhead()?;
+        let at = self.head()?;
         let pat = self.project.patterns.get(self.pattern)?;
         if self.what() != What::Song {
             return Some(at);

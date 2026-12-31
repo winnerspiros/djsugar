@@ -59,10 +59,12 @@ pub(crate) mod style_canvas;
 mod style_controls;
 mod style_icons;
 mod style_marks;
+mod transport;
 use crate::create::arrange;
 use crate::create::ideas;
 use crate::create::live::Live;
 use crate::create::live::Plan;
+use crate::create::pulse;
 use crate::create::render::{self, What};
 use crate::create::{COLOURS, CURVES, Clip, DRUMS, History, Kind, Note, PPQ, Project, STEP, Sound, WAVES};
 use crate::state::{Key, Mods, State, Target, View};
@@ -82,9 +84,13 @@ const BROWSE: u8 = 5;
 /// Wider than this, the browser keeps a column of its own.
 const WIDE: f32 = 1000.0;
 /// From this wide, the transport has room for the view switcher too, so it takes no row of its own.
-const ONE_BAR: f32 = 1500.0;
+const ONE_BAR: f32 = 1840.0;
 /// The tempo's number in the display.
-const TEMPO_W: f32 = 48.0;
+const TEMPO_W: f32 = 58.0;
+/// In the transport: the switch between pattern and song, the clock and the engine's meter.
+const MODE_W: f32 = 112.0;
+const CLOCK_W: f32 = 118.0;
+const ENGINE_W: f32 = 76.0;
 const ROW: f32 = 48.0;
 /// From this wide, each rack row has its own volume knob and route.
 const RACK_WIDE: f32 = 1100.0;
@@ -109,7 +115,7 @@ const TEMPO_HI: f32 = 200.0;
 
 /// The tempo at height `y` of the tempo lane `r`.
 fn tempo_of(r: Rect, y: f32) -> f32 {
-    (TEMPO_LO + (r.y + r.h - y) / r.h.max(1.0) * (TEMPO_HI - TEMPO_LO)).clamp(40.0, 240.0)
+    (TEMPO_LO + (r.y + r.h - y) / r.h.max(1.0) * (TEMPO_HI - TEMPO_LO)).clamp(TEMPO_LO, TEMPO_HI)
 }
 
 /// What a press in Create touched.
@@ -205,6 +211,8 @@ pub enum Cr {
     Rec(record::Rc),
     /// The shell's own: the tempo tapped, two views, the master's picture, the keys.
     Shell(shell::Sh),
+    /// The transport's own: pause, the clock, the tempo's number, its sheets and what stands in them.
+    Transport(transport::Tp),
 }
 
 /// What a new name is typed for.
@@ -334,6 +342,7 @@ pub struct Create {
     capture: ideas::Capture,
     desk: Box<mixer::Desk>,
     shell: Box<shell::Shell>,
+    transport: Box<transport::Transport>,
     /// The effect panel, the watched strip's sound, and what the open effect was heard to do.
     fx: Box<fxui::Panel>,
     ear: Box<fxui_pics::Ear>,
@@ -432,6 +441,7 @@ impl Default for Create {
             capture: ideas::Capture::default(),
             desk: Box::default(),
             shell: Box::default(),
+            transport: Box::new(transport::Transport::kept()),
             fx: Box::default(),
             ear: Box::default(),
             past: Default::default(),
@@ -509,6 +519,7 @@ impl Create {
             || self.list.hits.is_some()
             || self.panel.busy()
             || self.shell_moves()
+            || self.transport_moves()
             || self.pads.busy()
             || self.desk.busy()
             || self.rec.busy()
@@ -526,9 +537,9 @@ impl Create {
     /// How playing goes now: from the cursor or around the loop region, with the click and count-in set.
     fn plan(&self, starting: bool) -> Plan {
         let taking = self.rec.span();
-        let counts = self.count_in && (self.recording || taking.is_some());
-        let lead = if starting && counts { self.project.bar_steps() } else { 0 };
-        Plan { region: taking.or(self.project.looped), from: self.cursor, click: self.click, lead }
+        let lead = if starting && self.counts() { self.count_steps() } else { 0 };
+        let (click, sound) = (self.clicks(), self.transport.ways.click);
+        Plan { region: taking.or(self.project.looped), from: self.cursor, click, sound, lead }
     }
 
     /// The words typed now: a new name, else the browser's search.
@@ -653,16 +664,9 @@ impl Create {
         Some(match t {
             Cr::Fader(i) => ParamId::new(i as u16, Slot::Strip, STRIP_GAIN),
             Cr::Turn(id) => id,
+            Cr::Transport(transport::Tp::Bpm) => crate::create::TEMPO,
             _ => return None,
         })
-    }
-
-    /// Plays or stops the studio in the main mix, beside whatever the decks play.
-    fn play(&mut self, s: &mut State) {
-        if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
-            return live.stop();
-        }
-        self.play_from(s, self.plan(true));
     }
 
     /// Plays as `plan` says from its start, at once if it plays already.
@@ -677,6 +681,7 @@ impl Create {
             live.plan(plan);
             live.sync(&self.project, what);
             live.play();
+            self.started();
         }
     }
 
@@ -713,11 +718,11 @@ impl Create {
             self.project.bpm = bpm as f32;
         }
         let what = self.what();
-        let (click, plan) = (self.click, self.plan(false));
+        let (plan, under_way) = (self.plan(false), self.under_way());
         if let Some(live) = &mut self.live {
             // Only the click follows while playing: the start and count-in hold until the next play.
-            let held = if live.playing() { live.planned() } else { plan };
-            live.plan(Plan { click, ..held });
+            let held = if under_way { live.planned() } else { plan };
+            live.plan(Plan { click: plan.click, sound: plan.sound, ..held });
             if let Some(moved) = live.plugin_windows(&self.project) {
                 if moved.edit {
                     self.history.keep(&self.project);
@@ -772,6 +777,7 @@ impl Create {
             Cr::Edit(t) => self.ed_press(s, t),
             Cr::Rec(t) => self.rec_press(s, t),
             Cr::Shell(t) => self.shell_press(t),
+            Cr::Transport(t) => self.transport_press(s, t),
             Cr::Play => self.play(s),
             Cr::Record => {
                 self.recording = !self.recording;
@@ -785,13 +791,9 @@ impl Create {
             Cr::Mode => self.song = !self.song,
             Cr::Tempo(by) => {
                 self.edit();
-                self.project.bpm = (self.project.bpm + f32::from(by)).clamp(40.0, 240.0).round();
+                self.project.bpm = pulse::tempo((self.project.bpm + f32::from(by)).round());
             }
-            Cr::Sig => {
-                self.edit();
-                let at = SIGS.iter().position(|&g| g == self.project.sig).map_or(0, |i| i + 1);
-                self.project.sig = SIGS[at % SIGS.len()];
-            }
+            Cr::Sig => self.open_transport(s, transport::Sheet::Metre, t),
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
                 self.history.undo(&mut self.project);
@@ -990,6 +992,7 @@ impl Create {
         match (t, self.grab) {
             (Cr::Roll(t), _) => self.roll_drag(t, x, y),
             (Cr::Shell(t), _) => self.shell_drag(t, (dx, dy)),
+            (Cr::Transport(t), _) => self.transport_drag(t, (dx, dy)),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
@@ -1036,6 +1039,10 @@ impl Create {
             self.mix_release(m, still);
             return true;
         }
+        if let Cr::Transport(t) = t {
+            self.transport_release(s, t, still);
+            return true;
+        }
         if self.rack_release(s, t, still) {
             return true;
         }
@@ -1079,6 +1086,8 @@ impl Create {
         match key {
             Key::F(1) => self.shell_press(shell::Sh::Keys),
             Key::Escape if self.shell.keys => self.shell_press(shell::Sh::Keys),
+            Key::Escape if self.transport_shut() => {}
+            Key::Space if m.ctrl => self.press(s, Cr::Transport(transport::Tp::Pause)),
             Key::F(10) => self.shell_press(shell::Sh::Split),
             Key::Char('t') if m.ctrl && m.shift => self.shell_press(shell::Sh::Tap),
             _ => return self.view_key(s, key, m),
@@ -1181,8 +1190,10 @@ impl Create {
             }
         }
         if !wide {
+            self.count_badge(p, body);
             self.more_panel(p, s, r, body.y);
         }
+        self.transport_sheet(p, s, r);
         self.draw_knob_menu(p, s, r);
         self.carried(p, s);
         self.keys_sheet(p, s, r);
@@ -1223,6 +1234,11 @@ impl Create {
             let tw = ((SECTIONS.len() - 1) as f32 * 104.0).min(body.w - 2.0 * kit::S2);
             let bar = Rect::new(body.x + kit::S2, y + 6.0, tw, kit::SWITCHER - kit::S3);
             self.switcher(p, s, bar, SECTIONS.len() - 1, glide);
+            // The master stands past the switcher, where a wider bar has it in the transport.
+            let x = bar.x + tw + kit::S4;
+            let end = body.x + body.w - kit::S2;
+            let w = Self::master_width(end - x);
+            self.master_well(p, s, end - w, y, w, false);
             y += kit::SWITCHER;
         }
         Rect::new(body.x, y, body.w, r.y + r.h - y)
@@ -1272,8 +1288,29 @@ impl Create {
     /// Play, solid in its own green while the studio runs.
     fn play_button(&self, p: &mut Painter, s: &mut State, r: Rect) {
         let playing = self.playhead().is_some();
-        let (mark, look) = if playing { (Icon::Stop, Look::Main(kit::PLAY)) } else { (Icon::Play, Look::Plain) };
+        let (mark, look) = match () {
+            () if playing => (Icon::Stop, Look::Main(kit::PLAY)),
+            // It plays once a key is struck, or on from where it is held.
+            () if self.waiting() || self.head().is_some() => (Icon::Play, Look::On(kit::PLAY)),
+            () => (Icon::Play, Look::Plain),
+        };
         kit::icon_button(p, s, r, mark, look, Target::Create(Cr::Play));
+    }
+
+    /// Playing held where it is: lit while it is, and nothing to hold while nothing plays.
+    fn pause_button(&self, p: &mut Painter, s: &mut State, r: Rect) {
+        let held = self.playhead().is_none() && self.head().is_some();
+        let look = if held { Look::On(kit::PLAY) } else { Look::Plain };
+        kit::icon_button(p, s, r, Icon::Pause, look, Target::Create(Cr::Transport(transport::Tp::Pause)));
+    }
+
+    /// What Play plays: the open pattern round and round, or the song.
+    fn mode_switch(&self, p: &mut Painter, s: &mut State, r: Rect) {
+        let items = [(Some(Icon::Pattern), "Pattern"), (Some(Icon::Song), "Song")];
+        let on = usize::from(self.song);
+        kit::marked_tabs(p, s, r, items.into_iter(), (on, on as f32), |n| {
+            Target::Create(Cr::Transport(transport::Tp::Mode(n == 1)))
+        });
     }
 
     fn record_button(&self, p: &mut Painter, s: &mut State, r: Rect) {
@@ -1283,7 +1320,7 @@ impl Create {
 
     /// The transport's less used switches and the project's buttons, as each stands now: `f` is given its word,
     /// how it is drawn and what it does. Counting in, the beats to go stand on the count-in.
-    fn actions(&self) -> [(Cow<'static, str>, Look, Cr); 8] {
+    fn actions(&self) -> [(Cow<'static, str>, Look, Cr); 7] {
         let lit = |on: bool, tint: u32| if on { Look::On(tint) } else { Look::Quiet };
         let beat = 16.0 / f32::from(self.project.sig.1.max(1));
         let left = self.live.as_ref().and_then(Live::counting);
@@ -1293,7 +1330,6 @@ impl Create {
             ("Click".into(), lit(self.click, SUGAR), Cr::Click),
             (count, lit(self.count_in, SUGAR), Cr::CountIn),
             (if armed { "Move it" } else { "Learn" }.into(), lit(self.learning, kit::NOTE), Cr::Learn),
-            (if self.song { "Song" } else { "Pattern" }.into(), Look::Quiet, Cr::Mode),
             ("Tap".into(), Look::Quiet, Cr::Shell(shell::Sh::Tap)),
             ("Save".into(), Look::Quiet, Cr::Save),
             ("Files".into(), Look::Quiet, Cr::Files),
@@ -1319,8 +1355,9 @@ impl Create {
         sig.x + sig.w
     }
 
-    /// The MORE panel dropped under a phone's bar, easing open and shut: the tempo and metre, the transport's
-    /// less used buttons, and the open section's tools the bar had no room for. A tap beside it shuts it.
+    /// The MORE panel dropped under a phone's bar, easing open and shut: the clock, tempo, metre, what plays, the
+    /// engine and the master, the transport's less used buttons, and the open section's tools the bar had no room
+    /// for. A tap beside it shuts it.
     fn more_panel(&mut self, p: &mut Painter, s: &mut State, r: Rect, top: f32) {
         let k = self.bars.more_at.map_or(1.0, |at| kit::ease(at, kit::OPEN));
         let k = if self.bars.more { k } else { 1.0 - k };
@@ -1335,19 +1372,25 @@ impl Create {
             let rec = if self.recording { Look::On(kit::REC) } else { Look::Quiet };
             items.extend([("Record".into(), rec, Cr::Record), ("Undo".into(), Look::Quiet, Cr::Undo)]);
         }
+        let held = self.playhead().is_none() && self.head().is_some();
+        let pause = if held { Look::On(kit::PLAY) } else { Look::Quiet };
+        items.push(("Pause".into(), pause, Cr::Transport(transport::Tp::Pause)));
+        items.push(("Start".into(), Look::Quiet, Cr::Transport(transport::Tp::Start)));
         items.push(("Redo".into(), Look::Quiet, Cr::Redo));
         items.extend(self.actions());
         let spill = std::mem::take(&mut self.bars.spill);
         let spilt = std::mem::take(&mut self.bars.spilt);
-        let w = (r.w - 2.0 * kit::S2).min(420.0);
+        let w = (r.w - 2.0 * kit::S2).min(640.0);
         let x = r.x + r.w - kit::S2 - w;
-        // Seven to a row, all as wide, so the panel reads as one block of keys; a long word takes two.
-        let cell = (w - 2.0 * kit::S2) / 7.0;
+        // Seven to a row, or eleven with a phone on its side, all as wide, so the panel reads as one block of keys;
+        // a long word takes two.
+        let per = if w >= 600.0 { 11 } else { 7 };
+        let cell = (w - 2.0 * kit::S2) / per as f32;
         let place = |p: &Painter, from: f32, words: &mut dyn Iterator<Item = &str>| {
             let (mut n, mut y) = (0, from);
             let mut at = |word| {
                 let span = if kit::tool_width(p, Some(Icon::More), word, true) > cell { 2 } else { 1 };
-                if n + span > 7 {
+                if n + span > per {
                     (n, y) = (0, y + 52.0);
                 }
                 n += span;
@@ -1355,7 +1398,10 @@ impl Create {
             };
             words.map(&mut at).collect::<Vec<_>>()
         };
-        let own = place(p, top + TOUCH + kit::S3, &mut items.iter().map(|i| &*i.0));
+        // The clock, tempo, mode and engine take one line or two, and the master one under them.
+        let line = TOUCH + kit::S1;
+        let lines = if per == 7 { 3.0 } else { 2.0 };
+        let own = place(p, top + lines * line + kit::S2, &mut items.iter().map(|i| &*i.0));
         let low = own.last().map_or(top, |b| b.y + 52.0);
         let theirs = place(p, low + kit::S5, &mut spill.iter().map(|i| &spilt[i.0.clone()]));
         let end = theirs.last().map_or(low, |b| b.y + 52.0);
@@ -1365,7 +1411,16 @@ impl Create {
         let sheet = Rect::new(x, top, w, end + kit::S1 - top);
         kit::sheet(p, sheet);
         hit(s, sheet, Target::Create(Cr::Shield));
-        self.tempo_set(p, s, Rect::new(x + kit::S2, top + kit::S1, w, TOUCH), kit::S2);
+        let (left, right) = (x + kit::S2, x + w - kit::S2);
+        let y = top + kit::S1;
+        let clock = Rect::new(left, y, CLOCK_W, TOUCH);
+        kit::well(p, clock);
+        self.position(p, s, clock);
+        let end = self.tempo_set(p, s, Rect::new(clock.x + CLOCK_W + kit::S1, y, w, TOUCH), kit::S1);
+        let (x2, y2) = if per == 7 { (left, y + line) } else { (end + kit::S2, y) };
+        self.mode_switch(p, s, Rect::new(x2, y2, MODE_W, TOUCH));
+        self.engine_well(p, s, Rect::new(right - ENGINE_W, y2, ENGINE_W, TOUCH));
+        self.master_well(p, s, left, y2 + line, right - left, true);
         for (b, (label, look, t)) in own.into_iter().zip(&items) {
             kit::tool(p, s, b, (mark_of(*t).map(|m| m.0), label), *look, Target::Create(*t));
         }
@@ -1394,13 +1449,15 @@ impl Create {
         let wide = |p: &Painter, of: &[(Cow<'static, str>, Look, Cr)]| -> f32 {
             of.iter().map(|(l, _, t)| word(p, *t, l) + 2.0).sum()
         };
-        let (left, own) = actions.split_at(5);
+        let (left, own) = actions.split_at(4);
         // The display gives way first: the position, then the air between the groups.
         let set = 3.0 * TOUCH + kit::S1 + TEMPO_W;
-        let fixed = 2.0 * TOUCH + kit::S1 + wide(p, left) + set + 2.0 * TOUCH + wide(p, own) + 2.0 * kit::S2;
+        let runs = 3.0 * (TOUCH + kit::S1) + MODE_W + kit::S1;
+        let fixed = runs + wide(p, left) + set + 2.0 * TOUCH + wide(p, own) + 2.0 * kit::S2;
         let spare = r.w - fixed;
-        let clock = if spare >= 3.0 * kit::S2 + 110.0 { 110.0 } else { 0.0 };
-        let group = ((spare - clock) / 4.0).clamp(1.0, kit::S4);
+        let clock = if spare >= 3.0 * kit::S2 + CLOCK_W { CLOCK_W } else { 0.0 };
+        let engine = if spare - clock >= 4.0 * kit::S2 + ENGINE_W { ENGINE_W + kit::S1 } else { 0.0 };
+        let group = ((spare - clock - engine) / 4.0).clamp(1.0, kit::S4);
         let tool = |p: &mut Painter, s: &mut State, x: &mut f32, (label, look, t): &(Cow<'static, str>, Look, Cr)| {
             let mark = mark_of(*t).map(|m| m.0);
             let w = word(p, *t, label);
@@ -1409,8 +1466,11 @@ impl Create {
         };
         let mut x = r.x + kit::S2;
         self.play_button(p, s, Rect::new(x, y, TOUCH, TOUCH));
-        self.record_button(p, s, Rect::new(x + TOUCH + kit::S1, y, TOUCH, TOUCH));
-        x += 2.0 * TOUCH + 2.0 * kit::S1;
+        self.pause_button(p, s, Rect::new(x + TOUCH + kit::S1, y, TOUCH, TOUCH));
+        self.record_button(p, s, Rect::new(x + 2.0 * (TOUCH + kit::S1), y, TOUCH, TOUCH));
+        x += 3.0 * (TOUCH + kit::S1);
+        self.mode_switch(p, s, Rect::new(x, y, MODE_W, TOUCH));
+        x += MODE_W + kit::S1;
         for a in left {
             tool(p, s, &mut x, a);
         }
@@ -1418,10 +1478,14 @@ impl Create {
         let well = Rect::new(x, y, clock + set, TOUCH);
         kit::well(p, well);
         if clock > 0.0 {
-            self.position(p, Rect::new(x, y, clock, TOUCH));
+            self.position(p, s, Rect::new(x, y, clock, TOUCH));
             p.rect(x + clock - 1.0, y + 10.0, 1.0, TOUCH - 20.0, 0.0, kit::LINE);
         }
         x = self.tempo_set(p, s, Rect::new(x + clock, y, set, TOUCH), kit::S1);
+        if engine > 0.0 {
+            self.engine_well(p, s, Rect::new(x + kit::S1, y, ENGINE_W, TOUCH));
+            x += engine;
+        }
         let mut bx = r.x + r.w - kit::S2 - 2.0 * (TOUCH + 2.0) - wide(p, own) + 2.0;
         if r.w >= ONE_BAR {
             let tw = 5.0 * 92.0;
@@ -1434,7 +1498,7 @@ impl Create {
             let look = if self.shell_split() { Look::On(SUGAR) } else { Look::Quiet };
             kit::icon_button(p, s, Rect::new(at + tw + kit::S1, y, TOUCH, TOUCH), Icon::Views, look, two);
             let from = at + tw + split + group;
-            self.master_well(p, s, from, y, bx - group - from);
+            self.master_well(p, s, from, y, bx - group - from, false);
         }
         for (label, t) in [("Undo", Cr::Undo), ("Redo", Cr::Redo)] {
             tool(p, s, &mut bx, &(label.into(), Look::Quiet, t));
@@ -1443,19 +1507,6 @@ impl Create {
             tool(p, s, &mut bx, a);
         }
         h
-    }
-
-    /// Where the music is, large in `r`, bar, beat and step: lit while it runs, waiting at the cursor when not.
-    fn position(&self, p: &mut Painter, r: Rect) {
-        let (at, ink) = match self.playhead() {
-            Some(at) => (at, kit::PLAY),
-            None => (if self.song { self.cursor as f32 } else { 0.0 }, TEXT),
-        };
-        let bar = self.project.bar_steps() as f32;
-        let mut line = String::with_capacity(12);
-        let _ = write!(line, "{}.{}.{}", (at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1, (at % 4.0) as u32 + 1);
-        kit::digits(p, r.x + kit::S3, r.y + 25.0, Style { colour: ink, ..kit::NUMBER }, &line);
-        p.text_in(r.x + kit::S3, r.y + 40.0, r.w - kit::S4, kit::CAPTION, &self.project.name);
     }
 
     /// A row of tool buttons along the top of `r`, onto more rows when narrow; on a phone they stand in the bar's
@@ -1682,7 +1733,10 @@ impl State {
         use playlist::Sg;
         let song = matches!(t, Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_)));
         let roll = matches!(t, Cr::Roll(pianoroll::Pr::Grid | pianoroll::Pr::Lane));
-        song || roll || matches!(t, Cr::Mute(_) | Cr::Turn(_) | Cr::Fader(_)) || Create::rack_holds(t)
+        song || roll
+            || matches!(t, Cr::Mute(_) | Cr::Turn(_) | Cr::Fader(_))
+            || Create::transport_holds(t)
+            || Create::rack_holds(t)
     }
 
     /// `t` held at `at`, or right clicked: the finger lifting then does nothing more.
@@ -1695,6 +1749,10 @@ impl State {
             Cr::Fader(i) => {
                 c.grab = None;
                 c.knob_menu(s, t, ParamId::new(i as u16, Slot::Strip, STRIP_GAIN));
+            }
+            _ if Create::transport_holds(t) => {
+                c.grab = None;
+                c.transport_hold(s, t);
             }
             Cr::Lane | Cr::Ruler | Cr::Song(_) => {
                 c.grab = None;
@@ -1762,6 +1820,7 @@ impl State {
         };
         match over {
             Some(Cr::Turn(id)) => self.create.turn_wheel(id, dy, m.shift),
+            Some(Cr::Transport(transport::Tp::Bpm)) => self.create.tempo_wheel(dy, m.shift),
             Some(Cr::Fader(i)) if m.ctrl => {
                 self.create.turn_wheel(ParamId::new(i as u16, Slot::Strip, STRIP_GAIN), dy, m.shift);
             }

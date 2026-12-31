@@ -597,7 +597,7 @@ impl Create {
         if song && region.is_none() && (r.looped || r.punch != (false, false)) {
             return say(s, "Drag along the ruler for the part to record".into());
         }
-        let lead = if song && self.count_in { bar } else { 0 };
+        let lead = if song { self.count_steps() } else { 0 };
         let rate = self.booth.as_ref().map_or(48_000.0, |b| b.rate);
         let clock = Clock::new(p, from, lead, rate);
         self.rec.taking = Some(Taking { dest, clock, kept, round, beats: Vec::new(), ran: false });
