@@ -467,9 +467,6 @@ impl Create {
                 _ => return,
             },
         };
-        if matches!(what, Subject::Sound(ref k) if matches!(**k, Sound::Plugin(_))) {
-            return say(s, "Add it to hear it: a plugin runs on its channel".into());
-        }
         // Its shape is worth seeing even where there is nothing to play it on, which is said here.
         self.start(s);
         let on = Setting {
@@ -510,6 +507,9 @@ impl Create {
         let Some((sample, look)) = ready else { return };
         if let Some((_, path)) = &self.picked {
             self.browser.looks.insert(path.clone(), look.clone());
+        }
+        if matches!(self.browser.chosen, Some(Pick::Sound(Sound::Plugin(_)))) && look.peaks.iter().all(|v| *v < 1e-4) {
+            return say(s, "The plugin made no sound: it did not start, or wants a preset first".into());
         }
         let on_beat = look.loops && !self.browser.as_is;
         self.browser.look = Some(look);
@@ -846,10 +846,10 @@ impl Create {
                     p.rect(wave.x + 4.0 + i as f32 * w, wave.y + (wave.h - h) * 0.5, (w - 0.6).max(0.6), h, 0.0, c);
                 }
             }
-            None if self.browser.waiting() => kit::centred(p, wave, SMALL, "Making it ready..."),
-            None if matches!(pick, Pick::Sound(Sound::Plugin(_))) => {
-                kit::centred(p, wave, SMALL, "Heard once it is on a channel");
+            None if self.browser.waiting() && matches!(pick, Pick::Sound(Sound::Plugin(_))) => {
+                kit::centred(p, wave, SMALL, "Starting the plugin...");
             }
+            None if self.browser.waiting() => kit::centred(p, wave, SMALL, "Making it ready..."),
             None => kit::centred(p, wave, SMALL, "Tap to hear it"),
         }
         hit(s, wave, Target::Create(Cr::Browse(Br::Hear)));
@@ -981,6 +981,29 @@ mod tests {
         s.create_press(t, at);
         s.create_release(t, at);
         paint_at(s, 915.0, 412.0);
+    }
+
+    #[test]
+    fn a_plugin_that_does_not_start_is_told_of_and_leaves_no_shape() {
+        use djsugar_studio::fx::{PluginFormat, PluginRef};
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let none = PluginRef {
+            format: PluginFormat::Clap,
+            file: "none.clap".into(),
+            id: "n".into(),
+            state: None,
+            knobs: vec![],
+        };
+        s.create.browser.chosen = Some(Pick::Sound(Sound::Plugin(none)));
+        s.with_create(|c, s| c.hear_pick(s));
+        let asked = std::time::Instant::now();
+        while s.create.browser.waiting() && asked.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        s.toast = None;
+        s.with_create(|c, s| c.browser_tick(s));
+        assert!(s.create.browser.look.is_none());
+        assert!(s.toast.as_ref().is_some_and(|t| format!("{t:?}").contains("made no sound")), "{:?}", s.toast);
     }
 
     #[test]
