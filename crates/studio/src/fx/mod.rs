@@ -22,6 +22,7 @@ mod rhythm;
 mod smear;
 mod space;
 mod stereo;
+mod strip;
 #[cfg(test)]
 mod testkit;
 mod vocoder;
@@ -49,6 +50,7 @@ pub use rhythm::*;
 pub use smear::*;
 pub use space::*;
 pub use stereo::*;
+pub use strip::*;
 pub use vocoder::*;
 
 use crate::param::{Desc, desc};
@@ -248,6 +250,7 @@ effects! {
     Imager "Imager" Stereo IMAGER_PARAMS Imager;
     Heat "Heat" Drive HEAT_PARAMS Heat;
     Double "Double" Modulation DOUBLE_PARAMS Double;
+    Strip "Strip" Dynamics STRIP_PARAMS Strip;
 }
 
 impl EffectKind {
@@ -378,6 +381,7 @@ impl EffectSpec {
             (EffectKind::Imager, 5) => &SOLOS,
             (EffectKind::Heat, 8) => &HEATS,
             (EffectKind::Double, 0) => &VOICES,
+            (EffectKind::Strip, 15) => &STRIP_ORDERS,
             _ => return None,
         })
     }
