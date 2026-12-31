@@ -263,8 +263,10 @@ impl<M: Model> Instrument for Poly<M> {
     }
 
     fn note_off(&mut self, key: u8) {
+        // Forgotten whatever the mode is now, or a key let go in another would seem to be down for good.
+        let back = self.held.lift(key);
         if self.mode() != 0
-            && let Some(back) = self.held.lift(key)
+            && let Some(back) = back
             && let Some((note, _)) = self.single().filter(|v| v.0.held)
         {
             // Back to the key still down.

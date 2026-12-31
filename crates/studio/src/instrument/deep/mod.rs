@@ -255,8 +255,9 @@ impl Instrument for Deep {
     }
 
     fn note_off(&mut self, key: u8) {
+        // Forgotten whatever the mode is now, or a key let go in another would seem to be down for good.
+        self.let_go(key);
         if self.patch.mode != 0 {
-            self.let_go(key);
             if let Some(back) = self.held[..self.held_count].last().copied()
                 && let Some(v) = self.single().filter(|v| v.held)
             {

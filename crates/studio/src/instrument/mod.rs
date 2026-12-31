@@ -487,6 +487,30 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn keys_let_go_after_mono_was_turned_off_leave_no_note_hanging() {
+        let kinds = [Kind::Deep { table: None }, Kind::Analog, Kind::Six, Kind::Partials { image: None }];
+        for kind in kinds {
+            let spec = InstrumentSpec::new(kind);
+            let mode = (0..spec.descs().len()).find(|&i| spec.choices(i).is_some_and(|c| c.contains(&"Legato")));
+            let mode = mode.expect("a knob for it");
+            let mut inst = spec.build(&Bank::default(), 48_000.0);
+            inst.set(mode, 1.0);
+            inst.note_on(60, 1.0);
+            inst.note_on(64, 1.0);
+            inst.set(mode, 0.0);
+            inst.note_off(60);
+            inst.note_off(64);
+            inst.set(mode, 1.0);
+            play(inst.as_mut(), 67, 4800);
+            inst.note_off(67);
+            let (mut l, mut r) = (vec![0.0; 192_000], vec![0.0; 192_000]);
+            inst.render(&mut l, &mut r);
+            assert!(inst.idle(), "{:?} still sounds", spec.kind);
+        }
+    }
+
+    #[test]
     fn voices_are_stolen_oldest_first() {
         assert_eq!(pick_voice([(false, 5), (true, 0), (false, 1)].into_iter()), 1);
         assert_eq!(pick_voice([(false, 5), (false, 2), (false, 9)].into_iter()), 1);
