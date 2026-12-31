@@ -265,7 +265,6 @@ impl Create {
             }
             Menu::Look => {
                 let mut v = vec![
-                    row("Find an action  (Ctrl+K)", false, Sg::More(playlist_more::Mo::Find)),
                     row("Whole song  (Z)", false, Sg::Look(Lk::Fit)),
                     row("Chosen clips", false, Sg::Look(Lk::Chosen)),
                     row("Closer", false, Sg::Look(Lk::In)),
@@ -306,6 +305,7 @@ impl Create {
                 if let Some(id) = list.touched {
                     v.push(row(format!("Automate {}", self.knob_name(id)), false, Sg::Automate));
                 }
+                v.push(row("Find an action  (Ctrl+K)", false, Sg::More(playlist_more::Mo::Find)));
                 v
             }
             Menu::Shape => {
