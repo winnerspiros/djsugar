@@ -3,6 +3,7 @@
 //! changed, for a list to jump in.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::{Arrangement, Channel, Clip, Kind, Pattern, Project, Strip};
 
@@ -260,6 +261,8 @@ fn clips_change(a: &[Clip], b: &[Clip]) -> String {
 pub struct History {
     back: Vec<Kept>,
     ahead: Vec<Kept>,
+    /// When each edit was made: those that stand, then those undone from the first.
+    made: Vec<Instant>,
     /// Counts every change here, for a list drawn from it to know when it is old.
     pub stamp: u64,
 }
@@ -274,9 +277,13 @@ impl History {
             self.back.push(kept);
             if self.back.len() > MOST {
                 self.back.remove(0);
+                self.made.remove(0);
             }
         }
         self.ahead.clear();
+        // The edit about to be made is the last there is.
+        self.made.truncate(self.back.len() - 1);
+        self.made.push(crate::clock::now());
     }
 
     /// Back over the last edit; false when there is none. Kept steps that changed nothing are passed over.
@@ -289,6 +296,7 @@ impl History {
                 self.ahead.push(here);
                 return true;
             }
+            self.made.remove(self.back.len());
         }
         false
     }
@@ -313,6 +321,11 @@ impl History {
         let states: Vec<&Kept> = self.back.iter().chain([&here]).chain(self.ahead.iter().rev()).collect();
         let named = |w: &[&Kept]| if w[0].same(w[1]) { String::from("No change") } else { w[0].change(w[1]) };
         (states.windows(2).map(named).collect(), self.back.len())
+    }
+
+    /// How long ago edit `i` of [`History::list`] was made.
+    pub fn since(&self, i: usize) -> Duration {
+        self.made.get(i).map(|t| crate::clock::elapsed(*t)).unwrap_or_default()
     }
 
     /// Goes to where the first `n` edits of [`History::list`] stand; false when it is there.
@@ -356,6 +369,27 @@ mod tests {
         h.keep(&p);
         p.bpm = 90.0;
         assert!(!h.redo(&mut p), "an edit drops the steps ahead");
+    }
+
+    #[test]
+    fn every_edit_keeps_when_it_was_made() {
+        let (mut p, mut h) = (Project::default(), History::default());
+        for n in 0..MOST + 5 {
+            h.keep(&p);
+            p.bpm = 60.0 + n as f32 * 0.1;
+        }
+        assert_eq!((h.made.len(), h.back.len()), (MOST, MOST));
+        h.made[2] -= Duration::from_secs(600);
+        assert!(h.since(2) >= Duration::from_secs(600) && h.since(1) < Duration::from_secs(600));
+        // It stays with its edit undone and done again; a new edit drops those ahead, and one of nothing is let go.
+        h.jump(1, &mut p);
+        assert!(h.since(2) >= Duration::from_secs(600));
+        h.jump(4, &mut p);
+        h.keep(&p);
+        assert!(h.undo(&mut p) && h.made.len() == h.back.len() + h.ahead.len());
+        assert!(h.since(2) >= Duration::from_secs(600));
+        h.keep(&p);
+        assert_eq!(h.made.len(), h.back.len());
     }
 
     #[test]

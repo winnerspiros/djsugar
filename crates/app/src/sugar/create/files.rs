@@ -446,11 +446,13 @@ impl Create {
             sh.steps = (names, stands, self.history.stamp);
         }
         let (names, stands, _) = &sh.steps;
+        let ages: Vec<String> =
+            (0..names.len()).map(|i| crate::update::pick::ago(self.history.since(i).as_secs(), 0)).collect();
         let mut rows = vec![Row { lit: *stands == 0, ..Row::new("As it was opened", "") }];
         rows.extend(names.iter().enumerate().map(|(i, n)| Row {
             lit: i + 1 == *stands,
             faint: i >= *stands,
-            ..Row::new(n, "")
+            ..Row::new(n, &ages[i])
         }));
         list(p, s, r, ("Every edit, newest last", ""), &rows, List::Steps, (&mut sh.scroll, &mut sh.areas));
     }
