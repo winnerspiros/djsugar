@@ -314,7 +314,7 @@ mod tests {
     use crate::fx::{EffectKind, EffectSpec};
     use crate::instrument::{InstrumentSpec, Kind};
     use crate::param::Slot;
-    use crate::project::{Clip, ClipBody, Note, Send, TrackSource};
+    use crate::project::{Clip, Note, Send, TrackSource};
     use crate::rt_guard::assert_no_alloc;
     use crate::{PPQ, Sample};
 
@@ -325,11 +325,7 @@ mod tests {
         spec.params = vec![0.0, 60.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let pat = p.add_pattern("P", PPQ * 4, notes);
         let t = p.add_track("Clicks", TrackSource::Instrument(spec));
-        p.track_mut(t).unwrap().clips.push(Clip {
-            start: 0,
-            len: PPQ * 4,
-            body: ClipBody::Pattern { id: pat, offset: 0 },
-        });
+        p.track_mut(t).unwrap().clips.push(Clip::pattern(0, PPQ * 4, pat));
         t
     }
 
@@ -397,7 +393,7 @@ mod tests {
         let bus = p.add_bus("Bus");
         let t = p.add_track("Audio", TrackSource::Audio);
         let tr = p.track_mut(t).unwrap();
-        tr.clips.push(Clip { start: 0, len: PPQ * 2, body: ClipBody::Audio { sample: 9, offset: 0, gain_db: 0.0 } });
+        tr.clips.push(Clip::audio(0, PPQ * 2, 9));
         tr.strip.gain_db = -6.0206;
         tr.strip.sends.push(Send { bus, level_db: 0.0, pre_fader: true });
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
@@ -417,7 +413,7 @@ mod tests {
         bank.insert(9, Sample::mono(48_000.0, vec![1.0; 96_000]));
         let t = p.add_track("A", TrackSource::Audio);
         let tr = p.track_mut(t).unwrap();
-        tr.clips.push(Clip { start: 0, len: PPQ * 4, body: ClipBody::Audio { sample: 9, offset: 0, gain_db: 0.0 } });
+        tr.clips.push(Clip::audio(0, PPQ * 4, 9));
         let mut lane = crate::automation::Lane::new(ParamId::new(t, Slot::Strip, 0));
         lane.put(0, -60.0);
         lane.put(PPQ * 2, 0.0);

@@ -5,15 +5,17 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::automation::Lane;
+use crate::automation::{Ease, Lane};
 use crate::fx::{EffectKind, EffectSpec, PluginRef};
 use crate::instrument::InstrumentSpec;
-use crate::param::{Desc, ParamId, ParamInfo, SEND_PARAM, STRIP_PARAMS, STRIP_SEND, Slot};
+use crate::param::{
+    Desc, ParamId, ParamInfo, SEND_PARAM, STRIP_GAIN, STRIP_MUTE, STRIP_PAN, STRIP_PARAMS, STRIP_SEND, Slot,
+};
 use crate::sample::{Bank, Sample};
 use crate::tempo::{TempoMap, Tick};
 
 /// The file format this build writes; older ones are read and brought up to it.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -82,6 +84,13 @@ pub struct Note {
     pub bend: f32,
     #[serde(default)]
     pub modulation: f32,
+    /// How fast its key is let go, 0 to 1.
+    #[serde(default = "half")]
+    pub release: f32,
+}
+
+fn half() -> f32 {
+    0.5
 }
 
 fn always() -> f32 {
@@ -91,7 +100,8 @@ fn always() -> f32 {
 impl Note {
     /// A plain note: played every pass, centred, unbent.
     pub fn new(start: Tick, len: Tick, key: u8, velocity: f32) -> Self {
-        Self { start, len, key, velocity, mute: false, chance: 1.0, pan: 0.0, bend: 0.0, modulation: 0.0 }
+        let (mute, chance, release) = (false, 1.0, half());
+        Self { start, len, key, velocity, mute, chance, pan: 0.0, bend: 0.0, modulation: 0.0, release }
     }
 }
 
@@ -130,14 +140,64 @@ pub struct Clip {
     pub start: Tick,
     pub len: Tick,
     pub body: ClipBody,
+    /// Kept in its place but not heard.
+    #[serde(default)]
+    pub mute: bool,
+}
+
+impl Clip {
+    pub fn new(start: Tick, len: Tick, body: ClipBody) -> Self {
+        Self { start, len, body, mute: false }
+    }
+
+    /// Pattern `id` from its start, looped over the clip.
+    pub fn pattern(start: Tick, len: Tick, id: u32) -> Self {
+        Self::new(start, len, ClipBody::Pattern { id, offset: 0 })
+    }
+
+    /// Bank sample `id` as it is, from its start.
+    pub fn audio(start: Tick, len: Tick, id: u32) -> Self {
+        Self::new(start, len, ClipBody::Audio(AudioClip::new(id)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClipBody {
     /// The pattern looped over the clip, starting `offset` ticks in.
-    Pattern { id: u32, offset: Tick },
-    /// A bank sample from frame `offset`.
-    Audio { sample: u32, offset: u64, gain_db: f32 },
+    Pattern {
+        id: u32,
+        offset: Tick,
+    },
+    Audio(AudioClip),
+}
+
+/// How an audio clip plays its bank sample.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioClip {
+    pub sample: u32,
+    /// The frame it starts from, counted from the end when it plays backwards.
+    pub offset: u64,
+    pub gain_db: f32,
+    #[serde(default)]
+    pub pan: f32,
+    /// Semitones up by playing faster, as a record does.
+    #[serde(default)]
+    pub tune: f32,
+    #[serde(default)]
+    pub reverse: bool,
+    /// Ticks faded in and out, and each fade's bend.
+    #[serde(default)]
+    pub fade_in: (Tick, Ease),
+    #[serde(default)]
+    pub fade_out: (Tick, Ease),
+}
+
+impl AudioClip {
+    /// Sample `id` as it is, from its start.
+    pub fn new(id: u32) -> Self {
+        let fade = (0, Ease::LINE);
+        Self { sample: id, offset: 0, gain_db: 0.0, pan: 0.0, tune: 0.0, reverse: false, fade_in: fade, fade_out: fade }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,12 +210,26 @@ pub struct Bus {
 /// Fader, pan, inserts, sends and the automation of one track, bus or the master.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Strip {
+    /// Gain before the inserts.
+    #[serde(default)]
+    pub trim_db: f32,
     pub gain_db: f32,
     pub pan: f32,
+    /// How wide the sides are: 0 mono, 1 as they are, 2 twice.
+    #[serde(default = "always")]
+    pub width: f32,
+    /// Upside down, and left for right.
+    #[serde(default)]
+    pub flip: bool,
+    #[serde(default)]
+    pub swap: bool,
     #[serde(default)]
     pub mute: bool,
     #[serde(default)]
     pub solo: bool,
+    /// Every insert passed by.
+    #[serde(default)]
+    pub fx_off: bool,
     #[serde(default)]
     pub inserts: Vec<EffectSpec>,
     #[serde(default)]
@@ -169,10 +243,15 @@ pub struct Strip {
 impl Default for Strip {
     fn default() -> Self {
         Self {
+            trim_db: 0.0,
             gain_db: 0.0,
             pan: 0.0,
+            width: 1.0,
+            flip: false,
+            swap: false,
             mute: false,
             solo: false,
+            fx_off: false,
             inserts: Vec::new(),
             sends: Vec::new(),
             output: Output::Master,
@@ -193,7 +272,10 @@ pub struct Send {
 pub enum Output {
     #[default]
     Master,
+    /// Another strip, by id.
     Bus(u16),
+    /// Nowhere but its sends.
+    None,
 }
 
 /// Why a project could not be read.
@@ -214,6 +296,17 @@ impl std::fmt::Display for LoadError {
 }
 
 impl std::error::Error for LoadError {}
+
+/// Brings a file of format `from` up to this build's, one format at a time.
+fn upgrade(v: &mut serde_json::Value, from: u32) {
+    // 2: time signatures by place, where there was one number of beats.
+    if from < 2
+        && let Some(tempo) = v.get_mut("tempo").and_then(serde_json::Value::as_object_mut)
+        && let Some(beats) = tempo.remove("meter")
+    {
+        tempo.insert("meters".into(), serde_json::json!([{ "tick": 0, "beats": beats, "unit": 4 }]));
+    }
+}
 
 impl Default for Project {
     fn default() -> Self {
@@ -241,11 +334,12 @@ impl Project {
     }
 
     pub fn from_json(text: &str) -> Result<Self, LoadError> {
-        let v: serde_json::Value = serde_json::from_str(text).map_err(LoadError::Json)?;
+        let mut v: serde_json::Value = serde_json::from_str(text).map_err(LoadError::Json)?;
         let version = v.get("version").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
         if version > VERSION {
             return Err(LoadError::Newer(version));
         }
+        upgrade(&mut v, version);
         let mut p: Self = serde_json::from_value(v).map_err(LoadError::Json)?;
         p.version = VERSION;
         p.tempo.prepare(48_000.0);
@@ -326,7 +420,7 @@ impl Project {
             let len = (self.tempo.tick_at(at + seconds * self.tempo.rate()) - start as f64).ceil() as Tick;
             let id = self.add_track(&name, TrackSource::Audio);
             if let Some(t) = self.track_mut(id) {
-                t.clips.push(Clip { start, len, body: ClipBody::Audio { sample: sid, offset: 0, gain_db: 0.0 } });
+                t.clips.push(Clip::audio(start, len, sid));
             }
             ids.push(id);
         }
@@ -367,6 +461,29 @@ impl Project {
             }
         }
         out
+    }
+
+    /// A knob's value as the project keeps it; none for a knob it does not have.
+    pub fn value_of(&self, id: ParamId) -> Option<f32> {
+        let strip = self.strip(id.strip)?;
+        match id.slot {
+            Slot::Strip => match id.index {
+                STRIP_GAIN => Some(strip.gain_db),
+                STRIP_PAN => Some(strip.pan),
+                STRIP_MUTE => Some(f32::from(u8::from(strip.mute))),
+                n => strip.sends.get(usize::from(n - STRIP_SEND)).map(|s| s.level_db),
+            },
+            Slot::Insert(n) => {
+                let fx = strip.inserts.get(usize::from(n))?;
+                (usize::from(id.index) < fx.descs().len()).then(|| fx.value(usize::from(id.index)))
+            }
+            Slot::Source => match &self.track(id.strip)?.source {
+                TrackSource::Instrument(i) if usize::from(id.index) < i.descs().len() => {
+                    Some(i.value(usize::from(id.index)))
+                }
+                _ => None,
+            },
+        }
     }
 
     /// Stores a knob's value in the project (the engine gets the same through a command).
@@ -441,11 +558,7 @@ mod tests {
         p.tempo.set(crate::PPQ * 16, 140.0);
         let pat = p.add_pattern("Beat", crate::PPQ * 4, vec![Note::new(0, 240, 36, 1.0)]);
         let t = p.add_track("Drums", TrackSource::Instrument(InstrumentSpec::new(Kind::Drums)));
-        p.track_mut(t).unwrap().clips.push(Clip {
-            start: 0,
-            len: 3840,
-            body: ClipBody::Pattern { id: pat, offset: 0 },
-        });
+        p.track_mut(t).unwrap().clips.push(Clip::pattern(0, 3840, pat));
         p.track_mut(t).unwrap().strip.inserts.push(EffectSpec::new(EffectKind::Reverb));
         let back = Project::from_json(&p.to_json()).unwrap();
         assert_eq!(back.tracks, p.tracks);
@@ -457,8 +570,29 @@ mod tests {
         let mut p = Project::new("Old");
         p.version = 99;
         assert!(matches!(Project::from_json(&p.to_json()), Err(LoadError::Newer(99))));
-        p.version = 0;
-        assert_eq!(Project::from_json(&p.to_json()).unwrap().version, VERSION);
+        let mut v = serde_json::to_value(&p).unwrap();
+        v["version"] = 1.into();
+        v["tempo"].as_object_mut().unwrap().remove("meters");
+        v["tempo"]["meter"] = 3.into();
+        let back = Project::from_json(&v.to_string()).unwrap();
+        assert_eq!((back.version, back.tempo.bar()), (VERSION, 3 * crate::PPQ));
+    }
+
+    #[test]
+    fn a_knob_set_is_the_knob_read() {
+        let mut p = Project::new("K");
+        let bus = p.add_bus("B");
+        let t = p.add_track("T", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        let s = &mut p.track_mut(t).unwrap().strip;
+        s.inserts.push(EffectSpec::new(EffectKind::Delay));
+        s.sends.push(Send { bus, level_db: -6.0, pre_fader: false });
+        for i in p.params() {
+            let v = i.desc.from_unit(0.75);
+            p.set_param(i.id, v);
+            let want = if i.id.slot == Slot::Strip && i.id.index == STRIP_MUTE { 1.0 } else { v };
+            assert_eq!(p.value_of(i.id), Some(want), "{}", i.label);
+        }
+        assert_eq!(p.value_of(ParamId::new(99, Slot::Strip, 0)), None);
     }
 
     #[test]

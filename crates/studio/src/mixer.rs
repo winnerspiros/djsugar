@@ -1,7 +1,7 @@
 //! The mixer graph the audio thread runs: tracks (source, inserts, fader, sends) into buses into the master.
 //! Built from a [`Project`] off the audio thread; running it allocates nothing.
 
-use crate::automation::Compiled;
+use crate::automation::{self, Compiled};
 use crate::dsp::{db_to_gain, pan_gains};
 use crate::fx::{Block, Effect, EffectSpec, Transport};
 use crate::instrument::Instrument;
@@ -113,7 +113,7 @@ fn build_strip(s: &Strip, id: u16, p: &Project, setup: &crate::Setup, own_bus: O
         .map(|(bus, x)| SendNode { bus, level: db_to_gain(x.level_db), pre: x.pre_fader })
         .collect();
     let output = match s.output {
-        Output::Master => None,
+        Output::Master | Output::None => None,
         Output::Bus(b) => bus_index(b).filter(|&i| later(i)),
     };
     let gain = db_to_gain(s.gain_db);
@@ -186,7 +186,7 @@ impl Graph {
         let buses: Vec<StripNode> =
             p.buses.iter().enumerate().map(|(i, b)| build_strip(&b.strip, b.id, p, setup, Some(i))).collect();
         let strips = p.tracks.iter().map(|t| &t.strip).chain(p.buses.iter().map(|b| &b.strip)).chain([&p.master]);
-        let lanes = strips.flat_map(|s| &s.automation).filter_map(|l| l.compile(&tempo)).collect();
+        let lanes = automation::compile(strips.flat_map(|s| &s.automation), |id| p.value_of(id));
         let at = |t: i64| tempo.sample_at(t as f64).round().max(0.0) as u64;
         let looped = p.looped.filter(|(a, b)| b > a).map(|(a, b)| (at(a), at(b)));
         Self {
@@ -290,8 +290,10 @@ impl Graph {
         let transport = Transport { bpm: self.tempo.bpm_at(tick as i64), beat: tick / PPQ as f64, playing };
         if playing {
             for i in 0..self.lanes.len() {
-                let (id, v) = (self.lanes[i].param, self.lanes[i].value_at(pos as f64));
-                self.set_param(id, v);
+                let id = self.lanes[i].param;
+                if let Some(v) = self.lanes[i].step(tick) {
+                    self.set_param(id, v);
+                }
             }
         }
         for (t, key) in self.tracks.iter_mut().zip(&mut self.keys) {
@@ -376,17 +378,7 @@ fn play_source(t: &mut TrackNode, pos: u64, n: usize, playing: bool) {
         return;
     }
     for s in t.spans.iter().take_while(|s| s.start < end).filter(|s| s.end > pos) {
-        let a = s.start.max(pos);
-        let b = s.end.min(end);
-        for f in a..b {
-            let i = (f - s.start + s.offset) as usize;
-            if i >= s.sample.len() {
-                break;
-            }
-            let k = (f - pos) as usize;
-            buf.l[k] += s.sample.left[i] * s.gain;
-            buf.r[k] += s.sample.right[i] * s.gain;
-        }
+        s.mix(pos, &mut buf.l[..n], &mut buf.r[..n]);
     }
 }
 
