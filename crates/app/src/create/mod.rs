@@ -1,6 +1,5 @@
 //! The Create view's project: a channel rack of instruments, patterns of steps and notes, a playlist of clips
 //! over bars, and a mixer of strips. Plain data kept as JSON; `render` plays it on the studio engine.
-#![allow(dead_code, unused_imports, reason = "called by the rack, roll, playlist and mixer pages as they land")]
 
 pub mod arrange;
 pub mod astray;
@@ -55,14 +54,14 @@ use djsugar_studio::fx::PluginRef;
 use std::path::PathBuf;
 
 pub use djsugar_studio::figure::Arp;
-pub use file::{LoadError, file_name, next_version, projects_dir};
+pub use file::{file_name, next_version, projects_dir};
 pub use groups::Group;
 pub use history::History;
 pub use knobs::{
-    CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, SONG_PITCH, STRIP_DELAY, TEMPO, of_song,
+    CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, STRIP_DELAY, TEMPO,
 };
 pub use rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
-pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at, reframed};
+pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, level_at, reframed};
 pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
 /// Ticks to a beat.
@@ -334,33 +333,6 @@ impl Project {
         n
     }
 
-    /// Arrangement `n` again after the last, opened.
-    pub fn clone_arrangement(&mut self, n: usize) -> usize {
-        self.open_arrangement(n);
-        let name = self.arrangements.get(self.arrangement).map_or("", |a| a.name.as_str());
-        let copy = Arrangement {
-            name: format!("{name} copy"),
-            clips: self.clips.clone(),
-            markers: self.markers.clone(),
-            looped: self.looped,
-        };
-        self.arrangements.push(copy);
-        self.open_arrangement(self.arrangements.len() - 1);
-        self.arrangement
-    }
-
-    /// Takes arrangement `n` away, another opened when it was; the last one stays.
-    pub fn remove_arrangement(&mut self, n: usize) {
-        if n >= self.arrangements.len() || self.arrangements.len() == 1 {
-            return;
-        }
-        if n == self.arrangement {
-            self.open_arrangement(if n == 0 { 1 } else { n - 1 });
-        }
-        self.arrangements.remove(n);
-        self.arrangement -= usize::from(self.arrangement > n);
-    }
-
     /// A marker put at `at`, named by its order; one already there is taken away instead.
     pub fn toggle_marker(&mut self, at: u32) {
         if let Some(i) = self.markers.iter().position(|m| m.at == at) {
@@ -489,22 +461,6 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn arrangements_are_cloned_and_removed_with_the_open_one_kept_whole() {
-        let mut p = Project::default();
-        p.toggle_marker(16);
-        assert_eq!(p.clone_arrangement(0), 1);
-        assert_eq!((p.clips.len(), p.markers.len(), p.arrangements[1].name.as_str()), (1, 1, "Arrangement 1 copy"));
-        p.clips.clear();
-        p.remove_arrangement(0);
-        assert_eq!((p.arrangement, p.clips.len(), p.arrangements.len()), (0, 0, 1));
-        p.remove_arrangement(0);
-        assert_eq!(p.arrangements.len(), 1);
-        p.clone_arrangement(0);
-        p.remove_arrangement(1);
-        assert_eq!((p.arrangement, p.arrangements[0].name.as_str()), (0, "Arrangement 1 copy"));
-    }
 
     #[test]
     fn scales_light_their_own_notes() {

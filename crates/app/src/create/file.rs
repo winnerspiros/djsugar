@@ -16,7 +16,7 @@ use super::devices::{SHIFT, To, Zone};
 use super::rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, OWN_KEYS, Pattern, Play, Run, Sound, Voicing};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
-use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound, tables};
+use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, sound, tables};
 
 /// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
 pub const VERSION: u64 = 2;
@@ -693,40 +693,6 @@ impl Project {
             _ => Project::from_json(&v).ok_or(LoadError::Other),
         }
     }
-
-    /// Every file the project plays, each once: samples, audio clips and their takes, and recorded spaces.
-    pub fn files(&self) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = Vec::new();
-        let mut all = self.clone();
-        all.each_file(&mut |p| {
-            if !out.contains(p) {
-                out.push(p.clone());
-            }
-        });
-        out
-    }
-
-    /// Shows `f` every place that names a file, to be read or changed.
-    fn each_file(&mut self, f: &mut dyn FnMut(&mut PathBuf)) {
-        for c in &mut self.channels {
-            match &mut c.sound {
-                Sound::Sample(p, _) | Sound::Multi(p, _) | Sound::Table(p) | Sound::Partials(p) | Sound::Grains(p)
-                    if !p.as_os_str().is_empty() =>
-                {
-                    f(p);
-                }
-                Sound::Kit(k) => k.files().for_each(&mut *f),
-                _ => {}
-            }
-        }
-        for c in self.all_clips().flatten() {
-            if let Kind::Audio(p) = &mut c.kind {
-                f(p);
-            }
-            c.takes.iter_mut().for_each(&mut *f);
-        }
-        self.impulses.iter_mut().for_each(f);
-    }
 }
 
 /// Writes `v` to `path`: beside it first, so what was there stays whole until all of it is down.
@@ -802,6 +768,7 @@ pub fn projects_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::super::{Follow, Insert, SendTo};
+    use super::super::pads;
     use super::*;
     use djsugar_studio::fx::PluginFormat;
     use djsugar_studio::instrument::Kind as Inst;
@@ -1007,19 +974,9 @@ mod tests {
     fn a_saved_song_keeps_versions_and_backups_and_refuses_newer_files() {
         let dir = std::env::temp_dir().join(format!("create-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for d in ["a", "b"] {
-            std::fs::create_dir_all(dir.join(d)).unwrap();
-            std::fs::write(dir.join(d).join("kick.wav"), d).unwrap();
-        }
-        let mut p = Project::default();
-        for d in ["a", "b"] {
-            p.add_channel(d, Sound::Sample(dir.join(d).join("kick.wav"), sound::Edit::default()));
-        }
-        p.clips.push(Clip::new(1, 0, 16, Kind::Audio(dir.join("a/kick.wav"))));
-        p.clips.push(Clip::new(1, 16, 16, Kind::Audio(dir.join("gone.wav"))));
-        let files: Vec<PathBuf> = p.files().iter().map(|f| f.strip_prefix(&dir).unwrap().to_owned()).collect();
-        assert_eq!(files, [PathBuf::from("a/kick.wav"), "b/kick.wav".into(), "gone.wav".into()], "each once");
+        std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(file_name(" My: song "), "My_ song");
+        let p = Project::default();
 
         let song = dir.join("Song.json");
         for n in 0..12 {

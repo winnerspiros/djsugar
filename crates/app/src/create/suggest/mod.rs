@@ -86,17 +86,6 @@ impl Home {
     }
 }
 
-/// The key `notes` are in, as a root and a place in [`SCALES`]; none when they are too few to tell.
-pub fn key_of(notes: &[Note]) -> Option<(u8, usize)> {
-    let end = notes.iter().map(|n| n.at + n.len).max()?;
-    let heard = listen(notes, end, 1).pop()?;
-    if heard.weight.iter().filter(|w| **w > 0.0).count() < 3 {
-        return None;
-    }
-    let key = sugar_analysis::key_of(&heard.weight)?;
-    Some((key.tonic, if key.minor { MINOR } else { MAJOR }))
-}
-
 /// What is played over one chord's time: how much of each pitch class, and the lowest key when it is a bass's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Heard {
@@ -540,21 +529,6 @@ mod tests {
             all.filter(|c| ![0, c.third, c.fifth].iter().all(|t| home.has(c.root + t))).count()
         };
         assert!(leaves(1.0) > 10 && leaves(0.0) == 0);
-    }
-
-    #[test]
-    fn the_key_is_found_from_the_notes() {
-        let scale = |root: u8, of: usize| -> Vec<Note> {
-            let up: Vec<(u32, u8)> = SCALES[of].1.iter().map(|s| (2, 60 + root + s)).collect();
-            let mut v = vec![(8, 60 + root)];
-            v.extend(up);
-            v.extend([(4, 67 + root), (8, 60 + root)]);
-            tune(&v)
-        };
-        assert_eq!(key_of(&scale(2, MAJOR)), Some((2, MAJOR)));
-        assert_eq!(key_of(&scale(9, MINOR)), Some((9, MINOR)));
-        assert_eq!(key_of(&tune(&[(4, 60), (4, 67)])), None, "two notes are no key");
-        assert_eq!(key_of(&[]), None);
     }
 
     #[test]
