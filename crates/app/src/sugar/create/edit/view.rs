@@ -448,8 +448,8 @@ impl Session {
                 let tint = match (over, picked(x)) {
                     _ if through => fade(kit::TEXT, 0x70),
                     (true, _) => kit::REC,
-                    (_, true) => kit::SUGAR,
-                    _ => fade(kit::SUGAR, 0x90),
+                    (_, true) => crate::create::look::mix(kit::AUDIO, kit::TEXT, 0.45),
+                    _ => kit::AUDIO,
                 };
                 p.rect(x, a, wide, (b - a).max(1.0), 0.0, tint);
             }

@@ -1299,7 +1299,7 @@ impl Create {
         f.chip(p, s, "-", false, longer(-1));
         f.word(p, &long, 92.0);
         f.chip(p, s, "+", false, longer(1));
-        f.chip(p, s, "+ Bar", false, longer(bar));
+        f.chip(p, s, "Add bar", false, longer(bar));
         f.title(p, "Pitch, drums left as they are");
         for (label, by) in PITCHES {
             f.chip(p, s, label, false, Cr::Rack(Rk::PatternPitch(by)));
@@ -1427,13 +1427,13 @@ impl Create {
         for (i, st) in self.project.strips.iter().enumerate() {
             f.chip(p, s, &st.name, i == ch.strip, Cr::Rack(Rk::Strip(i)));
         }
-        f.chip(p, s, "+ New", false, Cr::Rack(Rk::NewStrip));
+        f.chip(p, s, "New", false, Cr::Rack(Rk::NewStrip));
         f.title(p, "Group");
         f.chip(p, s, "None", ch.group.is_empty(), Cr::Rack(Rk::Group(0)));
         for (i, g) in self.groups().iter().enumerate() {
             f.chip(p, s, g, *g == ch.group, Cr::Rack(Rk::Group(i as u8 + 1)));
         }
-        let new = self.named(Named::Group(c), "+ New");
+        let new = self.named(Named::Group(c), "New");
         f.chip(p, s, &new, false, Cr::Rename(Named::Group(c)));
         f.title(p, "All channels");
         for (n, label) in ["Sort by name", "By colour", "By strip"].iter().enumerate() {

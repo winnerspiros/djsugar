@@ -1203,9 +1203,12 @@ impl Create {
                 let pre = Rect::new(level.x + level.w + S1, b.y, TOUCH, TOUCH);
                 toggle_in(p, s, pre, room, "Pre", x.pre, SENDS, Cr::Mix(Mx::Pre(k as u8)));
                 let off = Rect::new(pre.x + TOUCH + S1, b.y, TOUCH, TOUCH);
-                toggle_in(p, s, off, room, "x", false, MUTED, Cr::Mix(Mx::Unsend(k as u8)));
+                if cut(off, room).is_some_and(|c| c.h >= off.h * 0.5) {
+                    let t = Target::Create(Cr::Mix(Mx::Unsend(k as u8)));
+                    kit::icon_button(p, s, off, kit::Icon::Close, kit::Look::Quiet, t);
+                }
             }
-            self.wide_button(p, s, Rect::new(r.x, y, r.w, TOUCH), room, "+ Send", Cr::Mix(Mx::Ask(Ask::Send)));
+            self.wide_button(p, s, Rect::new(r.x, y, r.w, TOUCH), room, "Add send", Cr::Mix(Mx::Ask(Ask::Send)));
             y += TOUCH + S2;
         }
         // What comes in: channels, then strips by their output or a send.
@@ -1563,7 +1566,15 @@ mod tests {
         assert!(s.create.project.strips[1].inserts[0].off);
         // A new one goes into the first empty slot and opens; taken off, its panel shuts.
         tap(&mut s, Cr::Mix(Mx::Fill));
-        tap(&mut s, Cr::Fx(Fx::Kind(of("Reverb"))));
+        // Its shelf is further down than a phone shows at once.
+        let reverb = Cr::Fx(Fx::Kind(of("Reverb")));
+        for _ in 0..40 {
+            if s.rect_of(Target::Create(reverb)).is_none() {
+                s.create_wheel(450.0, 300.0, -TOUCH);
+                paint_at(&mut s, 890.0, 411.0);
+            }
+        }
+        tap(&mut s, reverb);
         assert_eq!((filled(&s, 1), s.create.insert), (vec!["Comp", "EQ 7", "Drive", "Reverb"], Some((1, 3))));
         tap(&mut s, Cr::Fx(Fx::Pick));
         tap(&mut s, Cr::Fx(Fx::Kind(0)));

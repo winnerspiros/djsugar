@@ -409,8 +409,8 @@ fn list(
     let r = Rect::new(r.x, r.y + HEAD, r.w, r.h - HEAD);
     areas[of as usize] = r;
     if rows.is_empty() {
-        p.text_in(r.x + S1, r.y + 20.0, r.w - S2, SMALL, why);
-        return;
+        let at = Rect::new(r.x, r.y, r.w, r.h.min(200.0));
+        return kit::centred(p, at, Style { colour: TEXT3, ..SMALL }, why);
     }
     let y = &mut scroll[of as usize];
     *y = y.min((rows.len() as f32 * ROW - r.h).max(0.0));
@@ -425,15 +425,27 @@ fn list(
             continue;
         }
         let t = Target::Create(Cr::File(Fl::Row(of, i)));
-        p.rect(r.x, top, r.w, low - top, kit::R2, if s.pressed(t) || row.lit { kit::INK4 } else { kit::INK3 });
-        if row.lit {
-            p.rect(r.x, top + S1, 3.0, (low - top - S2).max(0.0), 1.5, SUGAR);
+        let (mark, hue) = match of {
+            List::New => (kit::Icon::Wand, SUGAR),
+            List::Recent | List::Songs => (kit::Icon::Files, kit::AUTO),
+            List::Midi => (kit::Icon::Learn, kit::NOTE),
+            List::Steps => (kit::Icon::Undo, if row.faint { TEXT3 } else { kit::TEXT2 }),
+            List::Backups => (kit::Icon::Save, kit::AUDIO),
+            List::Patterns => (kit::Icon::Pattern, kit::NOTE),
+        };
+        kit::row(p, s, Rect::new(r.x, top, r.w, low - top), row.lit, t);
+        let whole = low - top >= ROW - 4.5;
+        if whole && of != List::Steps {
+            kit::badge(p, Rect::new(r.x + S2, ry + 9.0, 30.0, 30.0), mark, hue);
+        } else if whole {
+            kit::icon(p, (r.x + 23.0, ry + ROW * 0.5), 6.5, mark, hue);
         }
         let ink = if row.faint { TEXT3 } else { BODY.colour };
-        let w = r.w - 2.0 * S3;
+        let x = r.x + 48.0;
+        let w = r.w - 48.0 - S3;
         let mut words = |base: f32, st: Style, text: &str| {
             if base - st.px >= r.y && base + S1 <= end {
-                p.text_in(r.x + S3, base, w, st, text);
+                p.text_in(x, base, w, st, text);
             }
         };
         words(ry + if row.under.is_empty() { ROW * 0.5 + 4.0 } else { 21.0 }, Style { colour: ink, ..BODY }, row.name);

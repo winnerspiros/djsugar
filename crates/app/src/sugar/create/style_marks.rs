@@ -219,7 +219,8 @@ fn mix(t: Mx) -> Option<(Icon, u8)> {
 
 fn fx(t: Fx) -> Option<(Icon, u8)> {
     Some(match t {
-        Fx::Close => (Icon::Left, 0),
+        Fx::Close | Fx::Shut => (Icon::Left, 0),
+        Fx::Pick => (Icon::More, 0),
         Fx::On => (Icon::Power, 0),
         Fx::Keep | Fx::KeepChain => (Icon::Save, 1),
         Fx::Presets | Fx::Chains => (Icon::Browse, 1),
