@@ -216,6 +216,8 @@ impl Tool {
             pc("Gate", 5, 150, 90),
             int("Repeat", 1, 4, 1),
             pc("Accent", 0, 100, 0),
+            list("Rhythm", RHYTHMS, 0),
+            pc("Rests", 0, 90, 0),
         ];
         const FLAM: &[Knob] = &[
             Knob { name: "Time", lo: 1, hi: 24, start: 4, say: Say::Ticks },
@@ -504,25 +506,30 @@ fn cut_up(part: &[Note], by: impl Fn(&Note) -> Vec<u32>) -> Vec<Note> {
     out
 }
 
+/// The lengths a rhythm of [`RHYTHMS`] goes round in, `s` ticks to a step. In the off beat one every other is a rest.
+fn rhythm(k: i32, s: u32) -> Vec<u32> {
+    match k {
+        1 => vec![s, (s / 2).max(1), (s / 2).max(1)],
+        2 => vec![(s * 3 / 2).max(1), (s * 3 / 2).max(1), s],
+        3 | 4 => {
+            // Each piece shorter than the last down to a quarter of the step, or the other way.
+            let mut v: Vec<u32> = (0..8).map(|i| (s * (8 - i) / 6).max(s / 4).max(1)).collect();
+            if k == 4 {
+                v.reverse();
+            }
+            v
+        }
+        _ => vec![s.max(1)],
+    }
+}
+
 fn chop(part: &[Note], k: &[i32; KNOBS], c: &Ctx) -> Vec<Note> {
     let s = rate(k[0], c);
     let (gate, fade) = (share(k[2]), share(k[3]));
+    let steps = rhythm(k[1], s);
     let mut out = Vec::new();
     for n in part {
         // The rhythm repeats from the note's own start, or from the bar.
-        let steps: Vec<u32> = match k[1] {
-            1 => vec![s, (s / 2).max(1), (s / 2).max(1)],
-            2 => vec![(s * 3 / 2).max(1), (s * 3 / 2).max(1), s],
-            3 | 4 => {
-                // Each piece shorter than the last down to a quarter of the step, or the other way.
-                let mut v: Vec<u32> = (0..8).map(|i| (s * (8 - i) / 6).max(s / 4).max(1)).collect();
-                if k[1] == 4 {
-                    v.reverse();
-                }
-                v
-            }
-            _ => vec![s.max(1)],
-        };
         let whole: u32 = steps.iter().sum();
         let before = if k[4] > 0 { n.at % whole } else { 0 };
         let mut at = 0;
@@ -571,7 +578,7 @@ fn strum(part: &mut [Note], k: &[i32; KNOBS]) {
 
 /// Each chord played a note at a time over its length.
 fn arp(part: &[Note], k: &[i32; KNOBS], c: &Ctx) -> Vec<Note> {
-    let step = rate(k[0], c);
+    let steps = rhythm(k[6], rate(k[0], c));
     let (octaves, repeat) = (k[2].clamp(1, 4) as u8, k[4].max(1) as usize);
     let mut out = Vec::new();
     for r in chords(part) {
@@ -611,7 +618,16 @@ fn arp(part: &[Note], k: &[i32; KNOBS], c: &Ctx) -> Vec<Note> {
             _ => {}
         }
         let (mut at, mut i) = (chord[0].at, 0);
-        while at < end {
+        for (turn, &step) in steps.iter().cycle().enumerate() {
+            if at >= end {
+                break;
+            }
+            // Over a rest the run waits; the first of a chord is always heard, but in the off beat.
+            let rests = turn > 0 && dice(chord.len() as i32, turn, chord[0].at) < share(k[7]);
+            if rests || (k[6] == 5 && turn % 2 == 0) {
+                at += step;
+                continue;
+            }
             let len = (((step.min(end - at)) as f32 * share(k[3])) as u32).max(1);
             let pick = match k[1] {
                 5 => (dice(run.len() as i32, i / repeat, at) * run.len() as f32) as usize,
@@ -1033,6 +1049,13 @@ mod tests {
         assert_eq!(keys(&[("Octaves", 2)]), [60, 64, 67, 72, 76, 79]);
         assert_eq!(keys(&[("Repeat", 2)]), [60, 60, 64, 64, 67, 67]);
         assert_eq!(keys(&[("Order", 6)]).len(), 18, "the whole chord each step");
+        let gallop = run(Tool::Arp, &chord(0, 96), &[("Rhythm", 1), ("Gate", 100)]);
+        assert_eq!(at(&gallop)[..4], [(0, 24, 60), (24, 12, 64), (36, 12, 67), (48, 24, 60)]);
+        let off = run(Tool::Arp, &chord(0, 96), &[("Rhythm", 5), ("Gate", 100)]);
+        assert_eq!(at(&off), [(24, 24, 60), (72, 24, 64)], "between the beats, no note of the run lost");
+        let rests = run(Tool::Arp, &chord(0, 384), &[("Rests", 50)]);
+        assert!(rests.len() > 3 && rests.len() < 14 && rests[0].at == 0, "{} notes", rests.len());
+        assert!(rests.windows(2).all(|w| w[0].pitch != w[1].pitch), "the run goes on where it was");
     }
 
     #[test]
