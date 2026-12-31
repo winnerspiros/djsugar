@@ -427,9 +427,13 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     Built { project: sp, bank, tracks, strips }
 }
 
-/// The studio at `rate`, with the helper its plugins run in.
+/// The studio at `rate`, with the helper its plugins run in. A render's threads stay behind the decks' sound.
 pub fn setup(rate: f32) -> studio::Setup {
-    studio::Setup { plugin_helper: djsugar_engine::plugin_helper(), ..studio::Setup::new(rate) }
+    studio::Setup {
+        plugin_helper: djsugar_engine::plugin_helper(),
+        helper_start: Some(djsugar_engine::background::lower_priority),
+        ..studio::Setup::new(rate)
+    }
 }
 
 /// The project played into interleaved stereo at `rate`.

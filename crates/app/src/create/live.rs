@@ -107,7 +107,10 @@ impl Live {
         let mut decoded = Decoded::default();
         let plan = Plan::default();
         let (b, span) = build(p, what, plan, &mut decoded);
-        let (studio, engine) = studio::connect(&b.project, &b.bank, render::setup(rate));
+        // The audio thread waits for these, so they run beside it.
+        let helper_start = Some(djsugar_engine::background::raise_helper as fn());
+        let setup = studio::Setup { helper_start, ..render::setup(rate) };
+        let (studio, engine) = studio::connect(&b.project, &b.bank, setup);
         studio.send(Command::Looping(true));
         let (hear, heard) = sync_channel(256);
         let (move_to, moved) = sync_channel(256);
