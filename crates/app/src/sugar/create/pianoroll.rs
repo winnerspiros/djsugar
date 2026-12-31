@@ -578,7 +578,7 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 46] = [
+const TYPED: [(With, char, Pr); 47] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
     (With::None, 'd', Pr::Mode(Mode::Erase)),
@@ -624,6 +624,7 @@ const TYPED: [(With, char, Pr); 46] = [
     (With::Alt, 'h', Pr::Tool(Tool::Euclid)),
     (With::Alt, 't', Pr::Tool(Tool::Stretch)),
     (With::Alt, 'n', Pr::Tool(Tool::Harmony)),
+    (With::Alt, 'g', Pr::Tool(Tool::Groove)),
     (With::Alt, 'm', Pr::Quick(Quick::Mute)),
 ];
 

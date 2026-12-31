@@ -122,7 +122,7 @@ impl Tool {
             Tool::Euclid => EUCLID,
             Tool::Stretch => STRETCH,
             Tool::Harmony => HARMONY,
-            Tool::Claw | Tool::Joins | Tool::Limit | Tool::Flip | Tool::Props => &[],
+            Tool::Claw | Tool::Joins | Tool::Limit | Tool::Flip | Tool::Props | Tool::Groove => &[],
         }
     }
 
