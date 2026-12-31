@@ -1,4 +1,5 @@
-//! Markers kept in the WAV file itself, as its cue points: other audio programs read ours and we read theirs.
+//! Markers and the loop kept in the WAV file itself, as its cue points and sampler chunk: other audio programs read
+//! ours and we read theirs, and samplers play the loop.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -27,32 +28,56 @@ fn find(f: &mut File, id: &[u8; 4]) -> io::Result<Option<(u32, u32)>> {
     Ok(None)
 }
 
-/// Adds `marks` (frames, in order) to the end of a WAV file just written.
-pub fn write(path: &Path, marks: &[usize]) -> io::Result<()> {
-    if marks.is_empty() {
+/// A loop's first frame and the one after its last, and the key the sound is at its own pitch on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Looped {
+    pub span: std::ops::Range<usize>,
+    pub root: u8,
+}
+
+/// Adds `marks` (frames, in order) and the loop to the end of a WAV file just written.
+pub fn write(path: &Path, marks: &[usize], looped: Option<&Looped>) -> io::Result<()> {
+    if marks.is_empty() && looped.is_none() {
         return Ok(());
     }
     let mut f = File::options().read(true).write(true).open(path)?;
     let Some((_, whole)) = find(&mut f, b"data")? else { return Err(io::ErrorKind::InvalidData.into()) };
-    let mut out = Vec::with_capacity(13 + marks.len() * 24);
+    let mut out = Vec::with_capacity(90 + marks.len() * 24);
     if f.metadata()?.len() % 2 == 1 {
         out.push(0);
     }
-    out.extend(b"cue ");
-    out.extend((4 + 24 * marks.len() as u32).to_le_bytes());
-    out.extend((marks.len() as u32).to_le_bytes());
-    for (i, &m) in marks.iter().enumerate() {
-        let at = (m as u32).to_le_bytes();
-        out.extend((i as u32 + 1).to_le_bytes());
-        out.extend(at);
-        out.extend(b"data");
-        out.extend([0; 8]);
-        out.extend(at);
+    let mut words = |id: &[u8; 4], all: &[u32]| {
+        out.extend(id);
+        out.extend((all.len() as u32 * 4).to_le_bytes());
+        out.extend(all.iter().flat_map(|w| w.to_le_bytes()));
+    };
+    if !marks.is_empty() {
+        let data = u32::from_le_bytes(*b"data");
+        let points = marks.iter().zip(1..).flat_map(|(&m, i)| [i, m as u32, data, 0, 0, m as u32]);
+        words(b"cue ", &[marks.len() as u32].into_iter().chain(points).collect::<Vec<_>>());
+    }
+    if let Some(l) = looped {
+        // Seven words on the sampler (the third a frame's length, which readers take from the format), how many
+        // loops and no more after, then the loop: forward, its last frame inside it, for ever.
+        let (from, last) = (l.span.start as u32, l.span.end.saturating_sub(1) as u32);
+        words(b"smpl", &[0, 0, 0, l.root.into(), 0, 0, 0, 1, 0, 0, 0, from, last, 0, 0]);
     }
     f.seek(SeekFrom::End(0))?;
     f.write_all(&out)?;
     f.seek(SeekFrom::Start(4))?;
     f.write_all(&whole.saturating_add(out.len() as u32).to_le_bytes())
+}
+
+/// The loop in a WAV file; none in any other file, or one with only the sampler's own words.
+pub fn looped(path: &Path) -> Option<Looped> {
+    let mut f = File::open(path).ok()?;
+    find(&mut f, b"smpl").ok()??;
+    let mut b = [0; 60];
+    f.read_exact(&mut b).ok()?;
+    let word = |i: usize| u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+    let (from, last) = (word(11) as usize, word(12) as usize);
+    let root = u8::try_from(word(3)).ok().filter(|k| (1..128).contains(k)).unwrap_or(60);
+    (word(7) > 0 && last > from).then(|| Looped { span: from..last.saturating_add(1), root })
 }
 
 /// The markers in a WAV file, in order; none in any other file.
@@ -81,9 +106,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("create-cue-{}.wav", std::process::id()));
         for bits in [24, 32] {
             write_file(&path, AudioFormat::Wav(bits), 48_000, &[0.25; 2_001 * 2]).unwrap();
-            assert!(read(&path).is_empty());
-            write(&path, &[10, 700, 2_000]).unwrap();
-            assert_eq!(read(&path), [10, 700, 2_000]);
+            assert!(read(&path).is_empty() && looped(&path).is_none());
+            let l = Looped { span: 100..1_900, root: 57 };
+            write(&path, &[10, 700, 2_000], Some(&l)).unwrap();
+            assert_eq!((read(&path), looped(&path)), (vec![10, 700, 2_000], Some(l)));
             let back = sugar_decode::file(&path).unwrap();
             assert_eq!((back.rate, back.frames.len()), (48_000, 2_001));
             let size = std::fs::metadata(&path).unwrap().len();

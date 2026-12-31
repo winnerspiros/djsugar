@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use djsugar_engine::{Transport, Voice};
 use djsugar_studio::Telemetry;
 
-use super::super::edit::doc::Piece;
+use super::super::edit::doc::{Piece, length};
 
 /// One buffer: how much had been played and had come in as it began, and where the song was as it ended.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +22,12 @@ pub struct Beat {
     pub playing: bool,
 }
 
+/// Frames in which a hand on the ruler is caught up with, the fastest it is followed, and the frames its speed takes
+/// to turn.
+const CHASE: f64 = 2_400.0;
+const FASTEST: f64 = 8.0;
+const HAND: f64 = 400.0;
+
 /// A span of the editor's sound to play.
 #[derive(Debug)]
 pub struct Play {
@@ -33,6 +39,9 @@ pub struct Play {
     /// Frames of the sound to one of the main mix.
     step: f64,
     at: f64,
+    /// Drawn after the place held on the ruler, both ways, as a tape is by hand.
+    chased: bool,
+    speed: f64,
     /// The piece played last, where the next frame most likely is.
     near: usize,
 }
@@ -51,8 +60,21 @@ impl Play {
             looped,
             step,
             at: span.start as f64,
+            chased: false,
+            speed: 0.0,
             near: 0,
         })
+    }
+
+    /// The next frame on the way to `to`, silent once there: the hand's weight smooths the way.
+    fn chase(&mut self, to: f64) -> [f32; 2] {
+        let want = ((to - self.at) / CHASE).clamp(-FASTEST, FASTEST) * self.step;
+        self.speed += (want - self.speed) / HAND;
+        self.at = (self.at + self.speed).clamp(self.from as f64, self.to as f64);
+        let (i, t) = (self.at as usize, self.at.fract() as f32);
+        let (a, b) = (self.frame(i), self.frame(i + 1));
+        let loud = (self.speed.abs() * 4.0).min(1.0) as f32;
+        [0, 1].map(|c| (a[c] + (b[c] - a[c]) * t) * loud)
     }
 
     fn frame(&mut self, i: usize) -> [f32; 2] {
@@ -168,6 +190,10 @@ enum Order {
 struct Shown {
     playing: AtomicBool,
     at: AtomicU64,
+    /// The frame held on the ruler.
+    held: AtomicU64,
+    /// When the sound playing now began, in the main mix's frames.
+    began: AtomicU64,
     /// How loud the input is heard back, 0 to 1 as f32 bits.
     gain: AtomicU32,
 }
@@ -195,6 +221,25 @@ impl Desk {
         self.shown.playing.store(true, Ordering::Relaxed);
         self.shown.at.store(span.start as u64, Ordering::Relaxed);
         self.order(Order::Play(Some(Play::new(pieces, span, looped, f64::from(rate / self.rate)))));
+    }
+
+    /// Plays after the frame held on the ruler, forwards and back, until stopped.
+    pub fn scrub(&mut self, pieces: &[Piece], rate: f32, at: usize) {
+        self.hold(at);
+        let mut play = Play::new(pieces, 0..length(pieces), false, f64::from(rate / self.rate));
+        (play.chased, play.at) = (true, at as f64);
+        self.shown.playing.store(true, Ordering::Relaxed);
+        self.shown.at.store(at as u64, Ordering::Relaxed);
+        self.order(Order::Play(Some(play)));
+    }
+
+    pub fn hold(&self, at: usize) {
+        self.shown.held.store(at as u64, Ordering::Relaxed);
+    }
+
+    /// When the sound playing now, or played last, began, in the main mix's frames.
+    pub fn began(&self) -> u64 {
+        self.shown.began.load(Ordering::Relaxed)
     }
 
     pub fn stop(&mut self) {
@@ -278,19 +323,23 @@ impl Booth {
     }
 
     fn sound(&mut self, left: &mut [f32], right: &mut [f32]) {
-        for (l, r) in left.iter_mut().zip(right) {
+        let held = self.shown.held.load(Ordering::Relaxed) as f64;
+        let first = self.out - left.len() as u64;
+        for (k, (l, r)) in left.iter_mut().zip(right).enumerate() {
             if self.next.is_some() && (self.level <= 0.0 || self.now.is_none()) {
                 let next = self.next.take().flatten();
                 let old = std::mem::replace(&mut self.now, next);
                 self.level = 0.0;
                 self.shown.playing.store(self.now.is_some(), Ordering::Relaxed);
+                self.shown.began.store(first + k as u64, Ordering::Relaxed);
                 if old.is_some() {
                     self.done(Order::Play(old));
                 }
             }
             let Some(play) = &mut self.now else { return };
             self.level = (self.level + if self.next.is_some() { -RAMP } else { RAMP }).clamp(0.0, 1.0);
-            let Some(x) = play.next() else {
+            let x = if play.chased { Some(play.chase(held)) } else { play.next() };
+            let Some(x) = x else {
                 let old = self.now.take();
                 self.done(Order::Play(old));
                 if self.next.is_none() {
@@ -415,6 +464,24 @@ mod tests {
         let out = run(&mut v, 2);
         assert!(out.windows(2).all(|w| (w[1] - w[0]).abs() < 0.01), "faded");
         assert_eq!((out[200], desk.playing()), (0.0, None));
+    }
+
+    #[test]
+    fn a_hand_on_the_ruler_pulls_the_sound_both_ways_and_holds_it_still() {
+        let (mut desk, mut v) = booth();
+        let d = Doc::new(Sample::mono(48_000.0, (0..48_000).map(|i| (i as f32 * 0.05).sin()).collect()));
+        desk.scrub(&d.pieces, d.rate, 24_000);
+        assert!(run(&mut v, 4).iter().all(|x| *x == 0.0), "held still, it is silent");
+        desk.hold(30_000);
+        let out = run(&mut v, 60);
+        assert!(out.iter().any(|x| x.abs() > 0.3));
+        assert!(desk.playing().unwrap().abs_diff(30_000) < 200, "{:?}", desk.playing());
+        desk.hold(10_000);
+        run(&mut v, 100);
+        assert!(desk.playing().unwrap().abs_diff(10_000) < 200, "{:?}", desk.playing());
+        desk.stop();
+        run(&mut v, 2);
+        assert_eq!(desk.playing(), None);
     }
 
     #[test]

@@ -884,6 +884,7 @@ impl Create {
         let h = if r.w <= DOCK { 40.0 } else { kit::TOUCH };
         let mut third = Vec::new();
         if file {
+            third.push(("Edit", false, Cr::Edit(super::edit::Ed::Picked)));
             third.push((if self.pads.cutting() { "Cutting" } else { "Cut to pads" }, false, Cr::Pads(pads::Pd::Chop)));
             if self.pads_open() {
                 third.push(("Onto the pad", false, Cr::Pads(pads::Pd::AddPicked)));
