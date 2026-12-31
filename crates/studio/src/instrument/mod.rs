@@ -1,9 +1,10 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
 //! synth with the trio and the bass in front of it; strings and bars worked out from how they move; a drawbar
 //! organ; one drum designed from the ground up; an electric piano; a piano; six operators pushing one
-//! another; a synth of partials; and a cloud of
-//! grains.
+//! another; a synth of partials; a cloud of
+//! grains; and an analog keyboard.
 
+mod analog;
 mod bass;
 pub mod deep;
 pub mod drum;
@@ -135,6 +136,8 @@ pub enum Kind {
         #[serde(default)]
         sample: Option<u32>,
     },
+    /// A saw and a pulse at once, a second oscillator to tie and to push with, a high-pass and a ladder.
+    Analog,
 }
 
 impl Kind {
@@ -178,6 +181,7 @@ impl InstrumentSpec {
             Kind::Six => &six::PARAMS,
             Kind::Partials { .. } => &partials::PARAMS,
             Kind::Grains { .. } => &grains::PARAMS,
+            Kind::Analog => &analog::PARAMS,
         }
     }
 
@@ -195,6 +199,7 @@ impl InstrumentSpec {
             Kind::Six => &six::KNOBS,
             Kind::Partials { .. } => &partials::KNOBS,
             Kind::Grains { .. } => &grains::KNOBS,
+            Kind::Analog => &analog::KNOBS,
             _ => &[],
         }
     }
@@ -213,6 +218,7 @@ impl InstrumentSpec {
             Kind::Six => &six::GROUPS,
             Kind::Partials { .. } => &partials::GROUPS,
             Kind::Grains { .. } => &grains::GROUPS,
+            Kind::Analog => &analog::GROUPS,
             Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
@@ -259,6 +265,7 @@ impl InstrumentSpec {
             Kind::Six => &[(six::at::GLIDE, 0.2), (six::at::MODE, 2.0)],
             Kind::Partials { .. } => &[(partials::at::GLIDE, 0.2), (partials::at::MODE, 2.0)],
             Kind::Grains { .. } => &[(grains::GLIDE, 0.2), (grains::MODE, 2.0)],
+            Kind::Analog => &[(analog::knob_at::GLIDE, 0.2), (analog::knob_at::MODE, 2.0)],
             _ => return,
         };
         if self.value(knobs[0].0) > 0.0 {
@@ -299,6 +306,7 @@ impl InstrumentSpec {
                 Box::new(partials::new(rate, own))
             }
             Kind::Grains { sample } => Box::new(grains::new(rate, sample.and_then(|id| bank.get(id).cloned()))),
+            Kind::Analog => Box::new(analog::new(rate)),
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -408,6 +416,7 @@ mod tests {
             Kind::Six,
             Kind::Partials { image: Some(1) },
             Kind::Grains { sample: Some(1) },
+            Kind::Analog,
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);
@@ -565,7 +574,12 @@ mod tests {
         let own = [(2, 0.5), (4, 0.5), (7, 1.0), (11, 0.5), (15, 1.0), (18, 0.0), (19, 3.5), (20, 0.3), (26, 0.5)];
         put(&mut bass, &own);
 
-        for spec in [on, trio, bass] {
+        let mut analog = InstrumentSpec::new(Kind::Analog);
+        let own = [(1, 0.5), (2, 0.3), (4, 0.6), (7, 0.2), (8, 0.3), (9, 0.3), (10, 0.5), (13, 0.4), (15, 40.0)];
+        let more = [(30, 1.0), (31, 3.5), (33, 0.1), (34, 0.3), (35, 0.2), (36, 0.3), (37, 2.0), (42, 0.15), (46, 0.3)];
+        put(&mut analog, &[&own[..], &more].concat());
+
+        for spec in [on, trio, bass, analog] {
             assert_eq!(spec.groups().iter().map(|g| g.count).sum::<usize>(), spec.descs().len());
             let plain = phrase(&spec.kind, &spec.params);
             assert_eq!(plain, phrase(&spec.kind, &spec.params), "the same every time");

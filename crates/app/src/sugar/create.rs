@@ -463,6 +463,7 @@ fn sounds() -> &'static [(String, Sound)] {
         // The studio's synths as they start, to be made into anything with their knobs.
         for (name, kind) in [
             ("Deep synth", Inst::Deep { table: None }),
+            ("Analog synth", Inst::Analog),
             ("Trio", Inst::Trio),
             ("FM synth", Inst::Six),
             ("Additive synth", Inst::Partials { image: None }),

@@ -277,6 +277,7 @@ mod tests {
             Kind::Six,
             Kind::Partials { image: None },
             Kind::Grains { sample: None },
+            Kind::Analog,
         ]) {
             let spec = InstrumentSpec::new(kind.clone());
             let parts = spec.groups().len().max(1);
