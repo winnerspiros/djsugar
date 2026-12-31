@@ -145,6 +145,15 @@ impl Surfaces {
         self.pages.get(port).copied().unwrap_or_default()
     }
 
+    /// A fader of `port` moved to no effect: it is told its place anew.
+    pub fn fader_moved(&mut self, port: &str, [status, ..]: [u8; 3]) {
+        if status & 0xF0 == 0xE0
+            && let Some(shown) = self.sent.get_mut(port)
+        {
+            shown.remove(&u32::from(status));
+        }
+    }
+
     /// A port gone: it is shown everything anew when it comes back.
     pub fn forget(&mut self, gone: impl Fn(&str) -> bool) {
         self.sent.retain(|p, _| !gone(p));
@@ -491,6 +500,8 @@ mod tests {
         assert!(s.show("X-Touch", Profile::Mackie, &shown(&p)).is_empty(), "nothing new, nothing sent");
         p.channels[0].mute = true;
         assert_eq!(s.show("X-Touch", Profile::Mackie, &shown(&p)), [Mackie::light(MUTE, true, false).to_vec()]);
+        s.fader_moved("X-Touch", [0xE1, 0, 0]);
+        assert_eq!(s.show("X-Touch", Profile::Mackie, &shown(&p)), [Mackie::fader(1, p.channels[1].volume).to_vec()]);
         s.read("X-Touch", Profile::Mackie, [0x90, BANK_RIGHT, 0x7F]);
         assert_eq!(s.read("X-Touch", Profile::Mackie, [0x90, SOLO, 0x7F]), [Act::Solo(STRIPS)]);
         s.read("X-Touch", Profile::Mackie, [0x90, ONE_LEFT, 0x7F]);

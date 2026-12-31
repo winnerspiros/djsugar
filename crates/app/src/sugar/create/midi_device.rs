@@ -117,7 +117,7 @@ impl Create {
                     },
                 };
                 self.midi.devices.set(&port, |d| d.template = to);
-                self.greet_again();
+                self.greet_again(&port);
             }
             Md::KeepTies => {
                 let ties = self.links().on(&key);

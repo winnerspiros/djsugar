@@ -355,7 +355,7 @@ impl Create {
 
     fn quiet_ties(&mut self) {
         // What was tied or no longer is shows it.
-        self.midi.echoed.clear();
+        self.lit_anew();
         self.midi.surfaces.forget(|_| true);
         let ties = self.links().quiet();
         if let Some(live) = &self.live {
@@ -363,12 +363,18 @@ impl Create {
         }
     }
 
-    /// Has the gear shown and lit anew, as what its controls do changed.
-    pub(super) fn greet_again(&mut self) {
-        self.midi.met.clear();
+    /// Has the gear on `port` greeted and shown everything anew, as what its controls do changed.
+    pub(super) fn greet_again(&mut self, port: &str) {
+        self.midi.met.retain(|p| p != port);
+        self.midi.plain.remove(port);
+        self.midi.surfaces.forget(|p| p == port);
+        self.lit_anew();
+    }
+
+    /// Has every tied control told where it stands, wherever it was told or put before.
+    fn lit_anew(&mut self) {
         self.midi.echoed.clear();
-        self.midi.plain.clear();
-        self.midi.surfaces.forget(|_| true);
+        self.midi.by_hand.clear();
     }
 
     pub(super) fn maps(&mut self) -> Arc<Vec<Map>> {
@@ -640,7 +646,8 @@ impl Create {
             if self.midi.echoed.insert(key.clone(), v) == Some(v) {
                 continue;
             }
-            let hand = self.midi.by_hand.get(&key).filter(|h| h.1 == v).map(|h| h.0.clone());
+            // Good for the once: put elsewhere and back again, its motor is to follow.
+            let hand = self.midi.by_hand.remove(&key).filter(|h| h.1 == v).map(|h| h.0);
             let others = |o: &&String| hand.as_ref() != Some(*o);
             for o in outs.iter().filter(others) {
                 let device = port_key(o);
@@ -774,8 +781,7 @@ impl Create {
         for (port, profile, m) in acts {
             // A fader moved meanwhile is driven back to where it belongs when Create is opened.
             self.midi.surfaces.forget(|p| p == port);
-            self.midi.echoed.clear();
-            self.midi.by_hand.clear();
+            self.lit_anew();
             let tied = profile != Profile::Hui && self.links().owns(&port_key(&port), &m);
             let stops = match tied {
                 true => self.stop_pressed(&port, m),
@@ -918,7 +924,7 @@ impl Create {
             }
         }
         self.midi.surfaces.forget(|p| !ports.iter().any(|x| x == p));
-        self.midi.echoed.clear();
+        self.lit_anew();
         self.midi.plain.retain(|p| ports.contains(p));
         self.midi.met = ports;
     }
@@ -928,6 +934,10 @@ impl Create {
         let got: Vec<Surfaced> = self.midi.surfaced.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for (port, profile, m) in got {
             self.midi.panel.hear(&port, m);
+            if m[0] & 0xf0 == 0xe0 && self.midi.plain.remove(&port) {
+                // Its faders send as a surface's: it was put in that mode since, and is shown everything.
+                self.midi.surfaces.forget(|p| p == port);
+            }
             // HUI's controls are told in pieces, which are none by themselves.
             let (hui, plain) = (profile == Profile::Hui, self.midi.plain.contains(&port));
             let mackie = profile == Profile::Mackie && !plain;
@@ -936,6 +946,8 @@ impl Create {
                 if hui && m == [0x90, 0, 0] {
                     self.act(s, &port, Act::Reply(Hui::PONG.to_vec()));
                 }
+                // A fader of it is driven back to where it belongs.
+                self.midi.surfaces.fader_moved(&port, m);
                 continue;
             }
             if self.armed() && !hui {
@@ -957,10 +969,6 @@ impl Create {
             let acts = self.midi.surfaces.read(&port, profile, m);
             if acts.is_empty() && mackie && self.mapped(s, &port, m) {
                 self.midi.plain.insert(port.clone());
-            } else if plain && m[0] & 0xf0 == 0xe0 {
-                // Its faders send as a surface's: it was put in that mode since, and is shown everything.
-                self.midi.plain.remove(&port);
-                self.midi.surfaces.forget(|p| p == port);
             }
             for act in acts {
                 self.act(s, &port, act);
@@ -1029,7 +1037,14 @@ impl Create {
         }
     }
 
+    /// Does what a surface asks; an edit it makes under a touch of the song still held is not that touch's.
     fn act(&mut self, s: &mut State, port: &str, act: Act) {
+        let stamp = self.history.stamp;
+        self.act_now(s, port, act);
+        self.midi.edited |= self.touch.lane_edit && self.history.stamp != stamp;
+    }
+
+    fn act_now(&mut self, s: &mut State, port: &str, act: Act) {
         let playing = self.live.as_ref().is_some_and(Live::playing);
         let channels = self.project.channels.len();
         let there = |c: usize| c < channels;
@@ -1267,6 +1282,9 @@ mod tests {
             assert!(c.list.hold.is_some() && c.touch.lane_edit && !c.midi.edited);
             c.do_action(s, "marker");
             assert!(c.list.hold.is_some() && c.midi.edited, "a marker more moves no clip");
+            c.midi.edited = false;
+            c.act(s, "MCU", Act::Mute(0));
+            assert!(c.midi.edited, "a surface's own buttons too");
             c.do_action(s, "undo");
             assert!(c.list.hold.is_none());
         });
