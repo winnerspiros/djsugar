@@ -3,6 +3,7 @@
 
 mod convolve;
 mod delay;
+mod double;
 mod drive;
 mod dynamics;
 mod eq;
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 pub use convolve::*;
 pub use delay::*;
+pub use double::*;
 pub use drive::*;
 pub use dynamics::*;
 use eq::HEARS;
@@ -245,6 +247,7 @@ effects! {
     Smear "Smear" Filter SMEAR_PARAMS Smear;
     Imager "Imager" Stereo IMAGER_PARAMS Imager;
     Heat "Heat" Drive HEAT_PARAMS Heat;
+    Double "Double" Modulation DOUBLE_PARAMS Double;
 }
 
 impl EffectKind {
@@ -374,6 +377,7 @@ impl EffectSpec {
             (EffectKind::Grain, 9) => &SWITCH,
             (EffectKind::Imager, 5) => &SOLOS,
             (EffectKind::Heat, 8) => &HEATS,
+            (EffectKind::Double, 0) => &VOICES,
             _ => return None,
         })
     }

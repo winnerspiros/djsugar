@@ -67,6 +67,7 @@ impl EffectKind {
             EffectKind::Smear => super::smear::SMEAR_PRESETS,
             EffectKind::Imager => super::imager::IMAGER_PRESETS,
             EffectKind::Heat => super::heat::HEAT_PRESETS,
+            EffectKind::Double => super::double::DOUBLE_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
