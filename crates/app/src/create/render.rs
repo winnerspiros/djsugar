@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use djsugar_studio as studio;
 use studio::automation::{Lane, Point, Scale};
-use studio::instrument::sampler::knob;
 use studio::fx::{EffectKind, EffectSpec, KeyTap};
+use studio::instrument::sampler::knob;
 use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
 use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};

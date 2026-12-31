@@ -504,7 +504,7 @@ impl Create {
         let to = v.iter().map(|&i| clips[i].at + clips[i].len + 1).max().unwrap_or(from + 1);
         let track = v.iter().map(|&i| clips[i].track).min().unwrap_or(0);
         let Some(dir) = crate::create::projects_dir().map(|d| d.join("bounces")) else { return };
-        let mut p = self.project.clone();
+        let mut p = self.whole();
         p.clips = v.iter().map(|&i| Clip { mute: false, ..clips[i].clone() }).collect();
         // The master works on it when the song plays, so it is left out here.
         let master = crate::create::Strip::new("Master");

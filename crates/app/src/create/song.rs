@@ -235,6 +235,9 @@ pub fn curve(kind: u8, t: f32) -> f32 {
     fade_ease(kind).at(t)
 }
 
+/// The least and most a track's height goes to, in percent of the view's row.
+pub const SIZES: (u8, u8) = (50, 250);
+
 /// A track of the playlist. Tracks past the last one kept are plain.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {

@@ -285,7 +285,8 @@ mod tests {
         for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Sampler { sample: 1, slices: Vec::new() }] {
             let mut spec = InstrumentSpec::new(kind);
             spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
-            let release = spec.descs().iter().position(|d| d.name.to_lowercase().contains("release")).expect("a release knob");
+            let release =
+                spec.descs().iter().position(|d| d.name.to_lowercase().contains("release")).expect("a release knob");
             // A fifth of a second or so, on whichever travel the knob has.
             spec.params[release] = if spec.descs()[release].max > 1.0 { 200.0 } else { 0.3 };
             let mut inst = spec.build(&bank, rate);

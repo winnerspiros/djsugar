@@ -30,7 +30,7 @@ pub use file::{LoadError, file_name, next_version, projects_dir};
 pub use history::History;
 pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, TEMPO};
 pub use rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
-pub use song::{CURVES, Clip, Kind, Point, Track, curve, fade_ease, level_at};
+pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at};
 pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
 /// Ticks to a beat.

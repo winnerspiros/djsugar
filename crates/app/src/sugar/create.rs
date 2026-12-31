@@ -2004,14 +2004,6 @@ impl State {
                 c.roll.mods = s.wheel_mods;
                 c.roll_hold(t, at);
             }
-            Cr::Turn(id) => {
-                c.grab = None;
-                c.knob_menu(s, Cr::Turn(id), id);
-            }
-            Cr::Fader(i) => {
-                c.grab = None;
-                c.knob_menu(s, t, ParamId::new(i as u16, Slot::Strip, STRIP_GAIN));
-            }
             Cr::Mute(i) => {
                 c.grab = None;
                 c.edit();
