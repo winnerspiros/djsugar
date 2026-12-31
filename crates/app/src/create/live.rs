@@ -1,6 +1,7 @@
 //! Create heard live: the project built for the studio engine, which plays in the main mix beside the decks.
 //! An edit rebuilds the graph on this thread and swaps it in at the same place, so the beat plays on.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -160,13 +161,14 @@ pub struct Moved {
     pub edit: bool,
 }
 
-/// The synths' handle, once a channel plays one.
-type Gear = Arc<Mutex<Option<Synths>>>;
+/// The channels that play hardware synths: each one's port and MIDI channel, and the synths' handle.
+type Gear = Arc<Mutex<Option<(Synths, HashMap<u16, (Arc<str>, u8)>)>>>;
 
 /// Plays a key on `a`'s channel out of its port, if it is a hardware synth; `held` as its arpeggio may hold it on.
 fn out(gear: &Gear, a: Aim, vel: u8, held: bool) {
     if let Ok(g) = gear.lock()
-        && let Some(synths) = &*g
+        && let Some((synths, to)) = &*g
+        && to.contains_key(&a.channel)
     {
         synths.key(a.channel, a.key, vel, held);
     }
@@ -272,14 +274,22 @@ impl Live {
 
     /// Hands the hardware synths what they play in build `b`; their thread starts with the first of them.
     fn score(&mut self, p: &Project, b: &render::Built) {
-        let any = p.channels.iter().any(|ch| matches!(&ch.sound, Sound::Midi(m) if !m.port.is_empty()));
-        if !any && self.synths.is_none() {
+        let to: HashMap<u16, (Arc<str>, u8)> = p
+            .channels
+            .iter()
+            .enumerate()
+            .filter_map(|(c, ch)| match &ch.sound {
+                Sound::Midi(m) if !m.port.is_empty() => Some((c as u16, (m.port.as_str().into(), m.channel & 0xf))),
+                _ => None,
+            })
+            .collect();
+        if to.is_empty() && self.synths.is_none() {
             return;
         }
         let synths = self.synths.get_or_insert_with(|| Synths::start(self.studio.telemetry().clone()));
         synths.load(super::synths::score(p, b, b.project.looped.map_or(0, |l| l.0), self.rate));
         if let Ok(mut g) = self.gear.lock() {
-            *g = Some(synths.clone());
+            *g = Some((synths.clone(), to));
         }
     }
 

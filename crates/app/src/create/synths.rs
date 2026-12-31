@@ -101,6 +101,7 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
 
 enum Say {
     Score(Score),
+    Now(Arc<str>, [u8; 3]),
     /// A key of a channel, let go at velocity 0; whether its arpeggio may hold it on.
     Key(u16, u8, u8, bool),
     Panic,
@@ -237,6 +238,11 @@ impl Synths {
         let _ = self.0.send(Say::Score(s));
     }
 
+    /// Sends a message now, as it is.
+    pub fn now(&self, port: &Arc<str>, bytes: [u8; 3]) {
+        let _ = self.0.send(Say::Now(port.clone(), bytes));
+    }
+
     /// Plays a key live on a channel now, or lets it go at velocity 0; `held` as its arpeggio may hold it on.
     pub fn key(&self, channel: u16, key: u8, vel: u8, held: bool) {
         let _ = self.0.send(Say::Key(channel, key, vel, held));
@@ -358,6 +364,7 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
         let playing = telemetry.playing();
         let busy = playing && !score.lines.is_empty() || fingers.busy();
         match say.recv_timeout(if busy { TICK } else { IDLE }) {
+            Ok(Say::Now(port, bytes)) => ports.send(&port, bytes),
             Ok(Say::Key(channel, key, vel, held)) => fingers.key(channel, key, vel, held),
             Ok(Say::Panic) => fingers.stop(|p, b| ports.send(&score.ports[usize::from(p)], b)),
             Ok(Say::Score(s)) => {
