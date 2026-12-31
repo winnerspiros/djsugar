@@ -56,10 +56,10 @@ impl Create {
             items.push(("SYNC", lit(Menu::Launch), menu(Menu::Launch)));
         }
         items.push(("LOOP", self.project.looped.is_some(), Cr::Loop));
-        if self.place == 1 || self.clip.is_some_and(|i| matches!(self.project.clips[i].kind, Kind::Audio(_))) {
-            let on = self.panel.recording();
-            items.push((if on { "STOP TAKE" } else { "REC TAKE" }, on, Cr::Sound(sound::Sp::Record)));
+        if self.clip.and_then(|i| self.project.clips.get(i)).is_some_and(|c| matches!(c.kind, Kind::Audio(_))) {
+            items.push(("EDIT", false, Cr::Edit(edit::Ed::Clip)));
         }
+        items.push(("RECORD", self.rec.open, Cr::Rec(record::Rc::Open)));
         items.extend([
             ("TIME", lit(Menu::Time), menu(Menu::Time)),
             ("VIEW", lit(Menu::Look), menu(Menu::Look)),

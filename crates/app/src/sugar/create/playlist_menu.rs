@@ -329,6 +329,7 @@ impl Create {
             }
             Kind::Audio(_) => {
                 out.extend([
+                    plain("Open in the editor", Cr::Edit(edit::Ed::Clip)),
                     row("Backwards", c.reverse, Sg::Clip(Ct::Reverse)),
                     row("Fit to the tempo", c.fit, Sg::Clip(Ct::Fit)),
                     more("Fades", Menu::Fade),

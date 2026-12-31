@@ -285,6 +285,11 @@ impl Live {
         }
     }
 
+    /// What the studio's engine tells of itself.
+    pub fn telemetry(&self) -> &Arc<studio::Telemetry> {
+        self.studio.telemetry()
+    }
+
     /// What MIDI keyboards send, played at once on the aimed track and kept for [`Live::heard`]; an MPE
     /// instrument's bend, pressure and slide move each note on its own.
     pub fn sink(&self) -> djsugar_controllers::NoteSink {

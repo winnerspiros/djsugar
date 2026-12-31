@@ -404,7 +404,7 @@ impl Effect for Rotary {
                 // One microphone either side, and the drum turning the other way.
                 let turn = self.phase[k] * if k == 0 { 1.0 } else { -1.0 } + side as f32 * 0.5;
                 let (toward, across) = (fast_sin(turn + 0.25), fast_sin(turn + 0.18));
-                let far = self.far[k][side].to((0.000_6 - reach * toward) * self.rate + 3.0 + n as f32, n);
+                let far = self.far[k][side].to((0.000_6 - reach * toward) * self.rate + 3.0, n).past(n);
                 let gain = self.gain[k][side].to(level * (1.0 - close * shade * (0.5 - 0.5 * across)), n);
                 let mut heard = [0.0; MOST];
                 self.lines[k].sweep(far, &mut heard[..n]);

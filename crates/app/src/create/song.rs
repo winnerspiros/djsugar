@@ -286,6 +286,15 @@ impl Project {
         true
     }
 
+    /// Clip `i` cut on every `grid` steps of the song it lies over; the pieces it became.
+    pub fn chop_clip(&mut self, i: usize, grid: u32) -> usize {
+        let Some(c) = self.clips.get(i) else { return 0 };
+        let grid = grid.max(1) * STEP;
+        let (from, to) = (c.at_ticks() / grid + 1, c.end_ticks().div_ceil(grid));
+        // From the last cut back, so the piece left at `i` is always the one still to cut.
+        1 + (from..to).rev().filter(|k| self.cut_clip(i, k * grid)).count()
+    }
+
     /// The pattern clips among `clips` play copies of their own; clips that shared a pattern share its copy.
     pub fn make_unique(&mut self, clips: &[usize]) {
         let mut made: Vec<(usize, usize)> = Vec::new();
@@ -506,6 +515,14 @@ mod tests {
             }
         }
         assert!(Clip::new(0, 0, 4, Kind::Cue(0)).halves(4 * STEP).is_none());
+    }
+
+    #[test]
+    fn a_chopped_clip_is_cut_on_the_songs_grid() {
+        let mut p = Project { clips: vec![Clip::new(0, 2, 12, Kind::Pattern(0))], ..Project::default() };
+        assert_eq!(p.chop_clip(0, 4), 4);
+        assert_eq!(laid(&p), [(2, 4), (4, 8), (8, 12), (12, 14)]);
+        assert!(p.clips.iter().all(|c| c.at - 2 == c.offset), "each plays on from its cut");
     }
 
     #[test]
