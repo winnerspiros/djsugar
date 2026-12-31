@@ -9,7 +9,7 @@ use djsugar_studio as studio;
 use djsugar_studio::fx::{EffectKind, Group, eq_curve};
 use djsugar_studio::instrument::Kind as Inst;
 use djsugar_studio::instrument::presets::{Family, PRESETS};
-use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, STRIP_TRIM, Slot};
+use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_MUTE, STRIP_PAN, STRIP_TRIM, Slot};
 
 use super::knobs::{CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, TICK, What};
@@ -254,6 +254,21 @@ fn own_strip(p: &Project, from: From) -> Option<usize> {
     (s > 0 && !channels && !tracks && !strips).then_some(s)
 }
 
+/// Whether clip `c` is heard once nothing is soloed.
+fn sounds(p: &Project, c: &Clip) -> bool {
+    !c.mute && p.tracks.get(c.track).is_none_or(|t| !t.mute)
+}
+
+/// Whether strip `s` is muted all along: by its button, or where automation turns that, never let through.
+fn muted(p: &Project, s: usize) -> bool {
+    let knob = ParamId::new(s as u16, Slot::Strip, STRIP_MUTE);
+    let turned = p.clips.iter().filter(|c| sounds(p, c)).filter_map(|c| match &c.kind {
+        Kind::Automation { param, points } if *param == knob => Some(points),
+        _ => None,
+    });
+    turned.flatten().map(|q| q.level).reduce(f32::min).map_or(p.strips[s].mute, |low| low >= 0.5)
+}
+
 /// The volume knob of the channel known by `id`.
 fn knob_of(p: &Project, id: u16) -> ParamId {
     ParamId::new(channel(p, id).unwrap_or(0) as u16, Slot::Source, CHANNEL_VOLUME)
@@ -261,7 +276,7 @@ fn knob_of(p: &Project, id: u16) -> ParamId {
 
 /// Where volume `knob` stands, or the highest that automation takes it.
 fn rides_to(p: &Project, knob: ParamId, stands: f32) -> f32 {
-    let rides = p.clips.iter().filter(|c| p.plays(c)).filter_map(|c| match &c.kind {
+    let rides = p.clips.iter().filter(|c| sounds(p, c)).filter_map(|c| match &c.kind {
         Kind::Automation { param, points } if *param == knob => Some(points),
         _ => None,
     });
@@ -278,7 +293,7 @@ fn reach(p: &Project, s: usize) -> f32 {
         let Some(st) = p.strips.get(s).filter(|_| s > 0 && deep < p.strips.len()) else {
             return if s == 0 { 1.0 } else { 0.0 };
         };
-        if st.mute {
+        if muted(p, s) {
             return 0.0;
         }
         let (trim, volume) = (power(st.trim).sqrt(), strip_volume(p, s));
@@ -503,7 +518,7 @@ fn one_voice(a: &Voice, b: &Voice) -> bool {
 }
 
 fn automated(p: &Project, id: ParamId) -> bool {
-    p.clips.iter().any(|c| matches!(c.kind, Kind::Automation { param, .. } if param == id) && p.plays(c))
+    p.clips.iter().any(|c| matches!(c.kind, Kind::Automation { param, .. } if param == id) && sounds(p, c))
 }
 
 impl Part {
@@ -597,7 +612,8 @@ impl Part {
                 part.placed |= p.clips.iter().any(|c| c.track == t && c.clip_pan != 0.0);
             }
         }
-        if part.gain <= 1e-3 || matches!(from, From::Track(t) if p.track(t).mute) {
+        let plays = |t: usize| p.clips.iter().any(|c| c.track == t && matches!(c.kind, Kind::Audio(_)) && sounds(p, c));
+        if part.gain <= 1e-3 || matches!(from, From::Track(t) if !plays(t)) {
             part.held = Some(MUTED);
         }
         // Its own pans are in what is heard of it, those of the strips it goes on through are not.
@@ -663,6 +679,12 @@ fn stretches(end: i64, bar: i64, parts: usize, plays: impl Fn(usize, i64, i64) -
 
 /// Hears every part of `what` alone, as it reaches the master. None when stopped; no parts when nothing plays.
 pub fn listen(p: &Project, what: What, watch: &Watch) -> Option<Vec<Part>> {
+    // What is heard alone just now is still mixed among the rest.
+    let mut all = p.clone();
+    all.channels.iter_mut().for_each(|c| c.solo = false);
+    all.strips.iter_mut().for_each(|s| s.solo = false);
+    all.tracks.iter_mut().for_each(|t| t.solo = false);
+    let p = &all;
     let mut clips = render::clips(p, what);
     let end = clips.iter().map(Clip::end_ticks).max().unwrap_or(0);
     let secs = f64::from(end) / f64::from(STEP) * p.seconds_per_step();
@@ -1184,7 +1206,10 @@ mod tests {
     #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
     fn a_song_is_mixed_with_every_part_at_its_level_and_room_for_the_lead() {
         let mut p = song();
+        // One heard alone meanwhile is mixed among all the others.
+        p.channels[0].solo = true;
         let parts = heard(&p);
+        p.channels[0].solo = false;
         let role = |n: &str| parts[at(&parts, n)].role;
         assert_eq!(parts.len(), 7, "the clap plays nothing: {:?}", parts.iter().map(|x| &x.name).collect::<Vec<_>>());
         assert_eq!([role("Kick"), role("Hat"), role("Bass")], [Role::Kick, Role::Hat, Role::Bass]);
@@ -1411,6 +1436,18 @@ mod tests {
         q.strips[2].volume = 0.2;
         apply(&mut q, &parts[1..], &[Move { set: true, ..Move::default() }]);
         assert!((q.strips[2].volume - bass_was).abs() < 1e-3, "{}", q.strips[2].volume);
+        // Its only clip muted, a recording is not heard; a strip that automation lets through is.
+        let mut r = Project::default();
+        r.clips.push(Clip::new(3, 0, 16, Kind::Audio("/s/vocals.wav".into())));
+        assert_ne!(Part::new(&r, From::Track(3)).held, Some(MUTED));
+        r.clips[1].mute = true;
+        assert_eq!(Part::new(&r, From::Track(3)).held, Some(MUTED));
+        r.strips[2].mute = true;
+        assert!(reach(&r, 2) == 0.0);
+        let points = vec![super::super::Point::new(0.0, 1.0), super::super::Point::new(0.5, 0.0)];
+        let param = ParamId::new(2, Slot::Strip, STRIP_MUTE);
+        r.clips.push(Clip::new(4, 0, 16, Kind::Automation { param, points }));
+        assert!(reach(&r, 2) > 0.0);
         // A strip another came onto since is no fader moved.
         let mut q = Project::default();
         q.channels[3].strip = 2;
