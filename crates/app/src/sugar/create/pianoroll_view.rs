@@ -10,6 +10,7 @@ use super::kit::{self, Look, S1, S2, S3, TOUCH};
 use super::pianoroll::{FOLDS, Hold, LANES, MODES, Menu, Mode, Pr, Roll, SNAPS, drum, keys_of, level, rest, unit};
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
 use super::pianoroll_slides as slides;
+use super::pianoroll_step::{self as steps, St};
 use super::pianoroll_tools::{CHOOSE, MORE, QUICK, Quick, Tool};
 use super::{Cr, Create, WIDE};
 use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
@@ -68,6 +69,11 @@ impl Create {
     pub(super) fn piano_roll(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let top = self.roll_bar(p, s, r);
         let mut body = Rect::new(r.x, r.y + top, r.w, r.h - top);
+        if self.roll.steps.on {
+            let h = steps::height(body.w);
+            steps::bar(p, s, &self.roll.steps, Rect::new(body.x, body.y, body.w, h));
+            (body.y, body.h) = (body.y + h, body.h - h);
+        }
         // An open tool stands beside the notes, or under them on an upright phone, so they are seen to change.
         let panel = self.roll.open.as_ref().map(|o| (o.tool, panel(&mut body, o.tool.knobs().len())));
         self.roll_body(p, s, body);
@@ -114,6 +120,7 @@ impl Create {
             ("View", false, c(Pr::Menu(Menu::View))),
             ("Slide", roll.carry, c(Pr::Quick(Quick::Carry))),
             ("Glide", roll.slide, c(Pr::Quick(Quick::Slide))),
+            ("Step", roll.steps.on, c(Pr::Step(St::On))),
         ]);
         if wide {
             // Its MUTE stands among the modes.
@@ -152,6 +159,7 @@ impl Create {
         lines(p, roll, &self.project, pat);
         ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
         notes(p, roll, open, look::hue(ch));
+        steps::draw(p, roll);
         held(p, roll);
         let head = head.map(|at| roll.grid.x_of(at * STEP as f32)).filter(|x| *x >= g.x && *x < g.x + g.w);
         if let Some(x) = head {
@@ -415,7 +423,14 @@ impl Create {
                         one("Lane size", roll.lane_size > 0.0, Pr::LaneSize),
                     ],
                 ),
-                ("Play", vec![one("Hear notes", roll.aloud, Pr::Aloud), one("Type notes", roll.typing, Pr::Typing)]),
+                (
+                    "Play",
+                    vec![
+                        one("Hear notes", roll.aloud, Pr::Aloud),
+                        one("Type notes", roll.typing, Pr::Typing),
+                        one("Step input", roll.steps.on, Pr::Step(St::On)),
+                    ],
+                ),
             ],
             Menu::Lane => vec![
                 ("Lane", names(&LANES, roll.lane, Pr::LaneKind)),

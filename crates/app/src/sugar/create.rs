@@ -35,6 +35,7 @@ mod pianoroll_chords;
 mod pianoroll_listen;
 mod pianoroll_phrases;
 mod pianoroll_slides;
+mod pianoroll_step;
 mod pianoroll_tools;
 mod pianoroll_view;
 mod playlist;
@@ -660,6 +661,7 @@ impl Create {
 
     /// Plays or stops the studio in the main mix, beside whatever the decks play.
     fn play(&mut self, s: &mut State) {
+        self.steps_drop();
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
@@ -1785,6 +1787,15 @@ impl State {
     /// Whether what is typed goes to the browser's search.
     pub(crate) fn create_typing(&self) -> bool {
         self.view == View::Create && (self.create.finding || self.create.naming.is_some())
+    }
+
+    /// A key let go: the note it held in Create ends.
+    pub(crate) fn create_key_up(&mut self, key: Key) {
+        if let Key::Char(c) = key
+            && self.view == View::Create
+        {
+            self.create.roll_key_up(c);
+        }
     }
 
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves; the piano roll has its own.

@@ -9569,6 +9569,7 @@ impl State {
         if let (Some(action), Some(chord)) = (self.binding, self.capture.pending.take()) {
             self.bind_to(action, chord);
         }
+        self.create_key_up(key);
         let c = crate::chord::Chord::of(key, Mods::default()).key;
         while let Some(i) = self.held_keys.iter().position(|h| h.0 == c) {
             let (_, h) = self.held_keys.swap_remove(i);

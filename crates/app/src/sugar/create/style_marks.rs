@@ -95,6 +95,7 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Follow => (Icon::Next, 3),
         Pr::Aloud => (Icon::Volume, 3),
         Pr::Typing => (Icon::Piano, 3),
+        Pr::Step(super::pianoroll_step::St::On) => (Icon::Steps, 2),
         Pr::Fit => (Icon::Fit, 3),
         Pr::Copy => (Icon::Clone, 1),
         Pr::Cut => (Icon::Split, 1),
