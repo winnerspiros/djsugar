@@ -107,6 +107,7 @@ fn more_shots() {
             ("patterns", Menu::More(Page::Patterns)),
             ("find", Menu::More(Page::Find)),
             ("chords", Menu::More(Page::Chords)),
+            ("sound", Menu::More(Page::Sound)),
         ];
         for (name, menu) in pages {
             let size = (w as f32 / scale, h as f32 / scale);
