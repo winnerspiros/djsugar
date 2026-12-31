@@ -92,10 +92,6 @@ impl Project {
             let desc = [TEMPOS, SONG_PITCHES].get(usize::from(id.index)).filter(|_| id.slot == Slot::Strip)?;
             return Some(Knob::new(*desc));
         }
-        // A channel's shape has no knobs in the document yet.
-        if id.slot == Slot::Shape {
-            return None;
-        }
         if id.slot == Slot::Source {
             let ch = self.channels.get(usize::from(id.strip))?;
             return Some(match id.index {
