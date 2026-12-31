@@ -86,6 +86,10 @@ impl Create {
         let above = top + over + head + lane;
         let g = Rect::new(r.x + names_w, r.y + above, r.w - names_w, (r.h - above - low).max(self.list.row));
         self.bars.areas[2] = Rect::new(r.x, g.y, r.w, g.h);
+        // Upright on a phone it opens far enough out for four bars or so to be seen.
+        if !std::mem::replace(&mut self.list.seen, true) && g.w < 400.0 {
+            self.song_px = self.song_px.min(g.w / (4.4 * self.project.bar_steps().max(1) as f32));
+        }
         // The tracks scroll a whole one at a time and a whole number of them fills the view, each a little taller
         // or lower than picked, so none is ever drawn half over the ruler or off the end.
         let fit = (g.h / self.list.row).round().max(1.0);

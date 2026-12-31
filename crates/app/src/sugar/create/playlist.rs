@@ -465,6 +465,8 @@ pub struct List {
     pub(super) ahead_at: Option<std::time::Instant>,
     /// Sounds listened to for the hits their clips are chopped on.
     pub(super) hits: Option<playlist_more::Listening>,
+    /// The song has been on the screen, at the zoom it opens with there.
+    pub(super) seen: bool,
     /// The song gliding on along after a finger let go of it, in points, and when it was last moved on.
     pub(super) pan: crate::listen::motion::Scroll,
     panned: Option<std::time::Instant>,
@@ -524,6 +526,7 @@ impl Default for List {
             hits: None,
             pan: Default::default(),
             panned: None,
+            seen: false,
             astray: None,
             form: None,
             finder: playlist_more::Finder::default(),

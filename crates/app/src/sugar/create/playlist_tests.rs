@@ -1363,6 +1363,17 @@ fn an_edit_of_a_big_song_reaches_the_studio_within_a_frame() {
 }
 
 #[test]
+fn an_upright_phone_opens_on_four_bars_and_keeps_the_zoom_given_it() {
+    let bars = |s: &State| s.create.lanes.r.w / s.create.lanes.px / 16.0;
+    let mut s = song((412.0, 915.0));
+    assert!((4.0..5.0).contains(&bars(&s)), "{} bars", bars(&s));
+    s.create.song_px = 20.0;
+    paint_at(&mut s, 412.0, 915.0);
+    assert_eq!(s.create.lanes.px, 20.0);
+    assert!(bars(&song(PHONE)) > 4.0);
+}
+
+#[test]
 fn a_finger_moves_the_song_while_launching_and_a_tap_launches() {
     let mut s = song(PHONE);
     s.create.project.clips = (0..12).map(|k| Clip::new(k % 3, k as u32 * 16, 16, Kind::Pattern(0))).collect();
