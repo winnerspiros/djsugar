@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::pads::{BANK, DEPTH, ENTRIES, Kit, Loop, PADS, Pad, Source, audio_in};
-use super::{Channel, Ear, Kind, Note, Project, Sound};
+use super::{Channel, Clip, Ear, Kind, Note, Project, Sound};
 use djsugar_studio::param::Slot;
 
 pub use djsugar_studio::instrument::kits::{names, ready};
@@ -200,7 +200,17 @@ impl Project {
             }
             p.loops[n] = p.loops[c];
         }
-        // What moves the channel's knobs moves this one's too, on tracks that are free there.
+        self.share_rides(c, n);
+        Some(n)
+    }
+
+    /// What moves channel `c`'s knobs moves those of channel `n`, new now, too: copies on tracks that are free there and
+    /// muted or soloed as the first ones' are, new ones where there are none.
+    fn share_rides(&mut self, c: usize, n: usize) {
+        let mut ways: Vec<(bool, bool)> = self.tracks.iter().map(|t| (t.mute, t.solo)).collect();
+        let used = self.all_clips().flatten().map(|x| x.track + 1).max().unwrap_or(0);
+        ways.resize(ways.len().max(used), (false, false));
+        let had = ways.len();
         for clips in self.all_clips() {
             for k in 0..clips.len() {
                 let mut ride = clips[k].clone();
@@ -209,14 +219,19 @@ impl Project {
                     continue;
                 }
                 param.strip = n as u16;
-                let taken = |t: usize| {
-                    clips.iter().any(|x| x.track == t && x.at < ride.at + ride.len && ride.at < x.at + x.len)
-                };
-                ride.track = (0..).find(|&t| !taken(t)).unwrap_or(0);
+                let over = |x: &Clip| x.at < ride.at + ride.len && ride.at < x.at + x.len;
+                let (way, free) = (ways[ride.track], |t: usize| !clips.iter().any(|x| x.track == t && over(x)));
+                ride.track = (0..ways.len()).find(|&t| ways[t] == way && free(t)).unwrap_or_else(|| {
+                    ways.push(way);
+                    ways.len() - 1
+                });
                 clips.push(ride);
             }
         }
-        Some(n)
+        for (t, way) in ways.into_iter().enumerate().skip(had) {
+            let t = self.track_mut(t);
+            (t.mute, t.solo) = way;
+        }
     }
 
     /// Whether pad `i` of channel `c` and another cut each other off, which they do on one channel only.
@@ -315,7 +330,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::create::{Clip, Insert};
+    use crate::create::Insert;
     use djsugar_studio::param::ParamId;
 
     #[test]
@@ -452,6 +467,16 @@ mod tests {
         let rides: Vec<_> = q.clips.iter().filter_map(|x| Some((usize::from(of(x)?), x.track))).collect();
         assert_eq!(rides.iter().map(|r| r.0).collect::<Vec<_>>(), [c, k - 1, k]);
         assert!(rides[0].1 != rides[1].1 && rides[1].1 != rides[2].1 && rides[0].1 != rides[2].1, "{rides:?}");
+        assert!(q.clips.iter().filter(|x| of(x).is_some()).all(|x| q.plays(x)));
+        // One on a muted track is no more heard on the pad's channel, one on a soloed track is.
+        for (mute, solo) in [(true, false), (false, true)] {
+            let mut q = q.clone();
+            let at = rides[0].1;
+            (q.track_mut(at).mute, q.track_mut(at).solo) = (mute, solo);
+            q.pad_to_channel(c, 1).unwrap();
+            let new = q.clips.last().unwrap();
+            assert_eq!((q.plays(new), new.track == at), (solo, false));
+        }
         // A pad put on another key keeps its notes.
         p.set_pad_key(c, 0, Some(60));
         assert_eq!((p.patterns[0].notes[c][0].pitch, p.channels[c].step_key()), (60, 60));

@@ -790,8 +790,9 @@ impl Create {
     fn hold_pad(&mut self, s: &mut State, n: usize, i: usize, velocity: f32) {
         if self.pads.roll == 0 {
             self.strike(s, i, velocity);
-            let struck = self.live.as_ref().and_then(|l| l.track(self.channel)).zip(self.kit().map(|k| k.key_of(i)));
-            self.pads.down.extend(struck.map(|(track, key)| (n as u8, track, key)));
+            if let (Some(live), Some(key)) = (&self.live, self.kit().map(|k| k.key_of(i))) {
+                self.pads.down.extend(live.hold(self.channel, key).map(|track| (n as u8, track, key)));
+            }
             return;
         }
         self.start(s);
@@ -1710,8 +1711,12 @@ mod tests {
         assert_eq!(kit(&s).pads[2].layers[0].source, Source::Made("Snare 808".into()));
         assert_eq!(c.project.channels[c.channel].name, "808");
         assert_eq!(c.project.patterns[c.pattern].notes[c.channel].len(), 1);
+        if let Some(k) = s.create.kit_mut() {
+            (k.pad_mut(20).strip, k.pad_mut(20).key) = (Some(3), Some(90));
+        }
         press(&mut s, Pd::Kit(3));
         assert_eq!(s.create.project.channels[s.create.channel].name, "Trap");
+        assert_eq!((kit(&s).pads[20].strip, kit(&s).key_of(20)), (Some(3), 90), "what it has no drum for stays too");
         // A folder of samples: read beside the screen, each on the pad its name says.
         let dir = std::env::temp_dir().join(format!("create-kit-folder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2022,6 +2027,10 @@ mod tests {
     fn slices_are_brought_to_one_level() {
         let mut s = state();
         cut(&mut s);
+        // More than the pads hold is refused, and nothing is left off the end.
+        let was = kit(&s).clone();
+        recut(&mut s, |l, span, _| l.every(span, 0.0625, 120.0));
+        assert_eq!(*kit(&s), was);
         recut(&mut s, |l, span, _| l.every(span, 0.5, 120.0));
         // Every other one is the quiet tail of a hit.
         assert_eq!(kit(&s).sliced(), 16);
