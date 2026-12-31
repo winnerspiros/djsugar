@@ -45,6 +45,8 @@ pub enum Sp {
     Tune,
     /// The tune heard in the sample as notes for a new channel, in the open pattern.
     ToNotes,
+    /// The notes heard in the sample as a multi-sample on a new channel, each on its own key.
+    ToKeys,
     /// The library song picked, split into stems that become channels.
     Stems,
 }
@@ -63,6 +65,8 @@ struct Cuts {
     rate: f32,
     note: Option<f32>,
     tune: Vec<Sung>,
+    /// The tune's notes from their attacks, each with the key heard in it.
+    notes: Vec<ear::Found>,
 }
 
 /// Seconds of a sample listened to for a tune: longer is a song, not a take.
@@ -213,6 +217,10 @@ impl Create {
             Sp::Stems => self.split_picked(s),
             Sp::Tune => self.tune_by_ear(s),
             Sp::ToNotes => self.tune_to_notes(s),
+            Sp::ToKeys => match own_dir("maps") {
+                Some(dir) => self.tune_to_keys(s, &dir),
+                None => say(s, "No room to keep it".to_owned()),
+            },
             _ => {
                 self.edit();
                 let Some(e) = self.sample_edit() else { return };
@@ -368,6 +376,26 @@ impl Create {
         self.audition();
     }
 
+    /// Makes a multi-sample of the notes heard in the open sample's file, kept in `dir`, on a new channel: each
+    /// note on its own key and the keys about it, in tune. The file is used as it is, whatever its edit.
+    fn tune_to_keys(&mut self, s: &mut State, dir: &Path) {
+        let Some(Sound::Sample(path, _)) = self.project.channels.get(self.channel).map(|c| &c.sound) else { return };
+        let Some((_, _, cuts)) = self.looked() else { return };
+        let Some(text) = ear::keys_sfz(&path.to_string_lossy(), &cuts.notes) else {
+            return say(s, "No notes apart heard in it".to_owned());
+        };
+        let count = ear::keys(&cuts.notes);
+        let name = format!("{} keys", self.project.channels[self.channel].name);
+        let file = (0..).map(|n| dir.join(format!("keys-{}-{n}.sfz", stamp()))).find(|f| !f.exists());
+        let Some(file) = file.filter(|f| std::fs::write(f, text).is_ok()) else {
+            return say(s, "No room to keep it".to_owned());
+        };
+        self.edit();
+        self.channel = self.project.add_channel(&name, Sound::Multi(file, 0));
+        say(s, format!("{count} notes heard, each on its key on {name}"));
+        self.audition();
+    }
+
     /// Writes a note per slice, one a beat, into the open pattern.
     fn slices_to_pattern(&mut self) {
         let Some(slices) = self.panel.look.as_ref().map(|_| self.slice_count()) else { return };
@@ -485,8 +513,9 @@ impl Create {
             let secs = s.len() as f32 / s.rate;
             let marks = crate::create::cue::read(&path);
             let tune = if secs <= TUNE_MOST { pitch::tune(&s) } else { Vec::new() };
-            let (hits, note) = (s.onset_slices(0.6).len(), pitch::note(&s, 0, s.len()));
-            let cuts = Cuts { hits, marks, frames: s.len(), rate: s.rate, note, tune };
+            let hits: Vec<usize> = s.onset_slices(0.6).iter().map(|h| h.0).collect();
+            let (note, notes) = (pitch::note(&s, 0, s.len()), ear::found(&s, &tune, &hits));
+            let cuts = Cuts { hits: hits.len(), marks, frames: s.len(), rate: s.rate, note, tune, notes };
             let heard = hear(&s);
             if let Ok(mut o) = out.lock() {
                 *o = Some((path, peaks, secs, heard, cuts));
@@ -655,6 +684,7 @@ impl Create {
         // A sample with one note can be put in tune by ear, one with a tune written out as notes.
         let tune = self.sample_note().map(|k| (format!("TUNE {}", ear::name(k)), self.in_tune(), Sp::Tune));
         let sung = self.looked().is_some_and(|l| l.2.tune.len() > 1);
+        let apart = self.looked().is_some_and(|l| ear::keys(&l.2.notes) > 1);
         let toggles = [
             Some(("REVERSE".to_owned(), e.reverse, Sp::Reverse)),
             Some(("NORMALIZE".to_owned(), e.normalize, Sp::Normalize)),
@@ -664,6 +694,7 @@ impl Create {
             Some((slicing, e.slicing != Slicing::Whole, Sp::Slicing)),
             Some(("TO PATTERN".to_owned(), false, Sp::ToPattern)),
             sung.then(|| ("TO NOTES".to_owned(), false, Sp::ToNotes)),
+            apart.then(|| ("TO KEYS".to_owned(), false, Sp::ToKeys)),
             Some(("RESET".to_owned(), false, Sp::Reset)),
         ];
         let mut x = r.x + 8.0;
@@ -875,6 +906,36 @@ mod tests {
         assert!(pat.notes[c].is_empty());
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert_eq!(s.create.project.channels.len(), c + 1);
+    }
+
+    #[test]
+    fn notes_heard_in_a_sample_become_a_multi_sample_on_a_channel_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("create-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = state();
+        let c = sample(&mut s);
+        let f = |from, to, key| ear::Found { from, to, key };
+        looked(&mut s, Cuts { notes: vec![f(0, 9000, 48.0)], ..Cuts::default() });
+        s.with_create(|c, s| c.tune_to_keys(s, &dir));
+        assert_eq!(s.create.project.channels.len(), c + 1, "one note is no map");
+        looked(&mut s, Cuts { notes: vec![f(0, 9000, 48.0), f(9000, 20_000, 55.1)], ..Cuts::default() });
+        for made in 1..=2 {
+            s.create.channel = c;
+            s.with_create(|c, s| c.tune_to_keys(s, &dir));
+            assert_eq!((s.create.project.channels.len(), s.create.channel), (c + 1 + made, c + made));
+        }
+        let files: Vec<PathBuf> = (1..=2)
+            .map(|k| match &s.create.project.channels[c + k].sound {
+                Sound::Multi(file, 0) => file.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_ne!(files[0], files[1], "a second map does not write over the first");
+        assert_eq!(s.create.project.channels[c + 1].name, "Loop keys");
+        let m = djsugar_studio::instrument::multi::from_sfz(&std::fs::read_to_string(&files[0]).unwrap(), &|_| None);
+        assert_eq!(m.files, ["/x/loop.wav"]);
+        assert_eq!(m.regions.iter().map(|r| r.keys).collect::<Vec<_>>(), [(0, 51), (52, 127)]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

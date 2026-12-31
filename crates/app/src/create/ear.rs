@@ -1,7 +1,10 @@
-//! What Create does with the note heard in a sound: a sample put in tune across the keys, and a hummed or played
-//! tune written out as notes.
+//! What Create does with the note heard in a sound: a sample put in tune across the keys, a hummed or played
+//! tune written out as notes, and a recording of several notes made a multi-sample.
 
-use djsugar_studio::pitch::Sung;
+use std::fmt::Write;
+
+use djsugar_studio::Sample;
+use djsugar_studio::pitch::{self, Sung};
 
 use super::{NAMES, Note, PPQ, STEP};
 
@@ -41,9 +44,74 @@ pub fn notes(sung: &[Sung], rate: f32, bpm: f64, span: (usize, usize)) -> Vec<No
     out
 }
 
+/// A note found in a recording: its frames and the key it is heard on, cents after the point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Found {
+    pub from: usize,
+    pub to: usize,
+    pub key: f32,
+}
+
+/// Seconds before a note sounds that its attack may begin: a breath, a pick, a hammer.
+const ATTACK: f32 = 0.05;
+
+/// The notes of the tune `sung` in `s`, each from the hit of `hits` (frames) just before it when there is one, so
+/// its attack is kept, and with the key heard over the whole of it.
+pub fn found(s: &Sample, sung: &[Sung], hits: &[usize]) -> Vec<Found> {
+    let reach = (s.rate * ATTACK) as usize;
+    let mut ended = 0;
+    let each = sung.iter().map(|n| {
+        let near = |h: &&usize| (n.from.saturating_sub(reach).max(ended)..=n.from).contains(*h);
+        let from = hits.iter().rfind(near).copied().unwrap_or(n.from);
+        ended = n.to;
+        Found { from, to: n.to, key: pitch::note(s, n.from, n.to).unwrap_or(f32::from(n.key)) }
+    });
+    each.collect()
+}
+
+/// How many keys `found` has a note of its own for.
+pub fn keys(found: &[Found]) -> usize {
+    let mut keys: Vec<i32> = found.iter().map(|f| f.key.round() as i32).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys.len()
+}
+
+/// A recording of several notes as a multi-sample, in SFZ's words: each note heard plays on its own key, in
+/// tune, and on the keys about it as far as halfway to the next; the longest take of a note is the one kept.
+/// None with fewer than two notes apart.
+pub fn keys_sfz(file: &str, found: &[Found]) -> Option<String> {
+    let mut best: Vec<(u8, Found)> = Vec::new();
+    for f in found.iter().filter(|f| f.to > f.from) {
+        let key = f.key.round().clamp(0.0, 127.0) as u8;
+        match best.iter_mut().find(|b| b.0 == key) {
+            Some(b) if b.1.to - b.1.from >= f.to - f.from => {}
+            Some(b) => b.1 = *f,
+            None => best.push((key, *f)),
+        }
+    }
+    best.sort_unstable_by_key(|b| b.0);
+    if best.len() < 2 {
+        return None;
+    }
+    let mut text = format!("// Made by DJ Sugar from the notes heard in one recording.\n<group> sample={file}\n");
+    for (i, (key, f)) in best.iter().enumerate() {
+        let low = if i == 0 { 0 } else { (best[i - 1].0 + key) / 2 + 1 };
+        let high = best.get(i + 1).map_or(127, |next| (key + next.0) / 2);
+        let cents = ((f32::from(*key) - f.key) * 100.0).round();
+        let (from, last) = (f.from, f.to - 1);
+        let _ = writeln!(
+            text,
+            "<region> lokey={low} hikey={high} pitch_keycenter={key} tune={cents} offset={from} end={last}"
+        );
+    }
+    Some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use djsugar_studio::instrument::multi::from_sfz;
 
     fn sung(from: usize, to: usize, key: u8, level: f32) -> Sung {
         Sung { from, to, key, level }
@@ -75,6 +143,53 @@ mod tests {
         assert_eq!(got.iter().map(|n| n.vel).collect::<Vec<_>>(), [127, 84, 57, 40]);
         // Twice as fast a song takes twice the steps.
         assert_eq!(notes(&heard, 48_000.0, 240.0, (0, usize::MAX))[1].at, 4 * STEP);
+    }
+
+    #[test]
+    fn notes_heard_in_one_recording_share_the_keys_between_them_and_read_back_as_written() {
+        let f = |from, to, key| Found { from, to, key };
+        // C3 twice (the longer take wins), E3 a fifth of a semitone flat, A3.
+        let heard = [f(100, 9000, 48.0), f(10_000, 30_000, 48.04), f(31_000, 50_000, 51.8), f(51_000, 70_000, 57.0)];
+        assert_eq!(keys(&heard), 3);
+        let text = keys_sfz("/my sounds/take 1.wav", &heard).unwrap();
+        let m = from_sfz(&text, &|_| None);
+        assert_eq!(m.files, ["/my sounds/take 1.wav"]);
+        let got: Vec<_> = m.regions.iter().map(|r| (r.keys, r.root, r.from, r.to)).collect();
+        assert_eq!(
+            got,
+            [
+                ((0, 50), Some(48), 10_000, Some(30_000)),
+                ((51, 54), Some(52), 31_000, Some(50_000)),
+                ((55, 127), Some(57), 51_000, Some(70_000)),
+            ]
+        );
+        let tunes: Vec<f32> = m.regions.iter().map(|r| r.tune).collect();
+        assert!((tunes[0] + 0.04).abs() < 1e-3 && (tunes[1] - 0.2).abs() < 1e-3 && tunes[2] == 0.0, "{tunes:?}");
+        assert_eq!(keys_sfz("x.wav", &heard[..2]), None, "one note is a sample, not a map");
+        assert_eq!(keys_sfz("x.wav", &[]), None);
+    }
+
+    #[test]
+    fn a_found_note_starts_at_its_attack_and_has_the_key_heard_in_it() {
+        let rate = 48_000.0;
+        let tone = |key: f32, n: usize| {
+            let hz = 440.0 * 2f32.powf((key - 69.0) / 12.0);
+            (0..n).map(move |i| 0.4 * (std::f32::consts::TAU * hz * i as f32 / rate).sin())
+        };
+        let mut sound = vec![0.0; 4800];
+        sound.extend(tone(57.3, 24_000));
+        sound.extend(vec![0.0; 4800]);
+        sound.extend(tone(64.0, 24_000));
+        let s = Sample::mono(rate, sound);
+        let sung = pitch::tune(&s);
+        assert_eq!(sung.iter().map(|n| n.key).collect::<Vec<_>>(), [57, 64]);
+        assert!(sung[0].from.abs_diff(4800) < 100 && sung[1].from.abs_diff(33_600) < 100, "{sung:?}");
+        // A hit long before a note or after its start is not its attack; one just before it is.
+        let got = found(&s, &sung, &[0, 4000, 4700, 33_000, 34_000]);
+        assert_eq!(got.iter().map(|f| f.from).collect::<Vec<_>>(), [4700, 33_000]);
+        assert!((got[0].key - 57.3).abs() < 0.05 && (got[1].key - 64.0).abs() < 0.05, "{got:?}");
+        assert_eq!(found(&s, &sung, &[])[1].from, sung[1].from, "no hit: where it is clear");
+        assert_eq!(keys(&got), 2);
     }
 
     #[test]

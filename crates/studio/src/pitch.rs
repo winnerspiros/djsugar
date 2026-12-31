@@ -78,6 +78,10 @@ fn key_of(hz: f32) -> f32 {
     69.0 + 12.0 * (hz / 440.0).log2()
 }
 
+fn hz_of(key: f32) -> f32 {
+    440.0 * 2f32.powf((key - 69.0) / 12.0)
+}
+
 impl Ear {
     /// An ear for sounds at `rate`, with windows no longer than `most` frames.
     pub fn new(rate: f32, most: usize) -> Option<Self> {
@@ -255,10 +259,32 @@ pub fn tune(s: &Sample) -> Vec<Sung> {
         l.key = l.key.filter(|_| l.level >= QUIET * loudest);
     }
     let lean = lean(&all);
-    // A look is of the middle of its window.
-    let frame = |look: usize| (look * hop + if look == 0 { 0 } else { ear.window() / 2 }).min(sound.len());
+    // A look is of its window's middle. A note that comes out of quiet is placed closer: it starts after the last
+    // turn of it (one period long) that is still quiet beside its loudest, looked for in its first clear window
+    // and, out of silence, the window before. A note ends as far into its last window as it still fills: the
+    // share is how loud that window is beside the note's loudest, squared.
+    let (w, len) = (ear.window(), sound.len());
+    let start = |o: &Open| {
+        let first = o.from * hop;
+        let middle = if o.from == 0 { 0 } else { first + w / 2 };
+        let turn = ((s.rate / hz_of(o.key as f32 + lean)) as usize).clamp(16, w / 2);
+        let quiet = 0.1 * o.peak * o.peak * turn as f32;
+        let (a, b) = (first.saturating_sub(if o.fresh { w } else { 0 }), (first + w).min(len));
+        let power = |at: usize| sound[at..at + turn].iter().map(|x| x * x).sum::<f32>();
+        let last = (a..b.saturating_sub(turn)).step_by(turn / 2).rev().find(|&at| power(at) < quiet);
+        last.map_or(middle, |at| at + turn)
+    };
+    let end = |at: usize, peak: f32| match at.checked_sub(1) {
+        Some(last) => {
+            let filled = (all[last].level / peak.max(1e-9)).powi(2).clamp(0.5, 1.0);
+            (last * hop + (w as f32 * filled) as usize).min(len)
+        }
+        None => 0,
+    };
     struct Open {
         from: usize,
+        /// Whether it began out of silence, not out of another note.
+        fresh: bool,
         key: i32,
         peak: f32,
         /// The quietest look since the peak, and where.
@@ -275,7 +301,11 @@ pub fn tune(s: &Sample) -> Vec<Sung> {
             && let Ok(key) = u8::try_from(o.key)
             && key <= 127
         {
-            out.push(Sung { from: frame(o.from), to: frame(at), key, level: o.peak });
+            let (from, to) = (start(&o), end(at, o.peak));
+            if let Some(last) = out.last_mut() {
+                last.to = last.to.min(from);
+            }
+            out.push(Sung { from, to: to.max(from), key, level: o.peak });
         }
     };
     for (i, l) in all.iter().enumerate() {
@@ -296,7 +326,7 @@ pub fn tune(s: &Sample) -> Vec<Sung> {
             if o.low.0 < DIP * o.peak && l.level > 2.0 * o.low.0 && o.low.1 >= o.from + SHORTEST {
                 let (key, at) = (o.key, o.low.1);
                 close(&mut open, at);
-                open = Some(Open { from: at, key, peak: l.level, low: (l.level, i) });
+                open = Some(Open { from: at, fresh: false, key, peak: l.level, low: (l.level, i) });
             } else if l.level > o.peak {
                 (o.peak, o.low) = (l.level, (l.level, i));
             }
@@ -306,8 +336,9 @@ pub fn tune(s: &Sample) -> Vec<Sung> {
         let (from, _, looks) = new.filter(|n| n.1 == key).unwrap_or((i, key, 0));
         new = Some((from, key, looks + 1));
         if looks + 1 >= SETTLE {
+            let fresh = open.is_none();
             close(&mut open, from);
-            open = Some(Open { from, key, peak: l.level, low: (l.level, i) });
+            open = Some(Open { from, fresh, key, peak: l.level, low: (l.level, i) });
             new = None;
         }
     }
@@ -323,13 +354,9 @@ mod tests {
 
     const RATE: f32 = 48_000.0;
 
-    fn hz(key: f32) -> f32 {
-        440.0 * 2f32.powf((key - 69.0) / 12.0)
-    }
-
     /// A tone of `partials` (each one's level, from the first), `secs` long, fading away.
     fn tone(key: f32, partials: &[f32], secs: f32, rate: f32) -> Vec<f32> {
-        let f = hz(key);
+        let f = hz_of(key);
         (0..(secs * rate) as usize)
             .map(|i| {
                 let t = i as f32 / rate;
@@ -413,7 +440,7 @@ mod tests {
         let sound: Vec<f32> = (0..36_000)
             .map(|i| {
                 let t = i as f32 / RATE;
-                let f = hz(31.0) * (1.0 + 3.0 * (-t / 0.012).exp());
+                let f = hz_of(31.0) * (1.0 + 3.0 * (-t / 0.012).exp());
                 phase += f / RATE;
                 (std::f32::consts::TAU * phase).sin() * (-t / 0.25).exp()
             })
@@ -453,7 +480,7 @@ mod tests {
         let mut at = 4800.0;
         for (n, (_, secs)) in got.iter().zip(played) {
             let (from, to) = (n.from as f32, n.to as f32);
-            assert!((from - at).abs() < 0.03 * RATE, "{n:?} starts at {at}");
+            assert!((from - at).abs() < 0.012 * RATE, "{n:?} starts at {at}");
             assert!(to > from + 0.5 * secs * RATE && to < at + (secs + 0.06) * RATE, "{n:?} for {secs} s from {at}");
             at += (secs + 0.05) * RATE;
         }
@@ -478,7 +505,7 @@ mod tests {
         let sound: Vec<f32> = (0..48_000)
             .map(|i| {
                 let t = i as f32 / RATE;
-                phase += hz(65.0 + 0.33 * (std::f32::consts::TAU * 6.0 * t).sin()) / RATE;
+                phase += hz_of(65.0 + 0.33 * (std::f32::consts::TAU * 6.0 * t).sin()) / RATE;
                 0.3 * (std::f32::consts::TAU * phase).sin() + 0.1 * (2.0 * std::f32::consts::TAU * phase).sin()
             })
             .collect();
