@@ -2080,6 +2080,7 @@ pub(super) mod tests {
                 "group".into(),
                 Box::new(|s| {
                     s.with_create(|c, s| c.duck_under(s, 1, 2));
+                    s.with_create(|c, s| c.arm(s, 1));
                     s.create.project.group_strips(&[2, 5], "Music");
                     let g = s.create.project.group_strips(&[6, 7], "Rooms").unwrap();
                     s.create.project.strips[g].group = Group::Folded;
