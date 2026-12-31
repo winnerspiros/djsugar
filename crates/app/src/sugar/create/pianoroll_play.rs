@@ -16,6 +16,10 @@ impl Create {
 
     /// Plays from `tick` of the open pattern: the pattern alone, or the song from there in the first clip of it.
     pub(super) fn roll_play(&mut self, s: &mut State, tick: u32) {
+        // The launcher plays clips in time with each other: no one place of a pattern is where it starts.
+        if self.what() == What::Launched {
+            return super::say(s, "Clips are being launched. Turn Launch off to hear a place of the pattern".into());
+        }
         // Past the part played round, all of the pattern is wanted again.
         if self.roll.part.is_some_and(|(a, b)| tick < a || tick >= b) {
             self.roll.part = None;
@@ -57,7 +61,7 @@ impl Create {
         let now = crate::clock::now();
         let twice = self.roll.ruled.replace(now).is_some_and(|t| now - t < TWICE);
         self.roll.marker = self.snapped(tick);
-        let plays = self.what() != What::Song && self.live.as_ref().is_some_and(|l| l.playing());
+        let plays = matches!(self.what(), What::Pattern(_)) && self.live.as_ref().is_some_and(|l| l.playing());
         if twice || plays {
             self.roll.cue = Some(self.roll.marker);
         } else {
@@ -177,6 +181,22 @@ mod tests {
         assert_eq!(s.create.roll.part, Some((4 * STEP, 6 * STEP)));
         s.create.roll_do(Pr::Round);
         assert_eq!(s.create.roll.part, None);
+    }
+
+    #[test]
+    fn a_tap_on_the_ruler_leaves_launched_clips_playing() {
+        let (mut s, mut run) = playing();
+        s.create.launch = true;
+        s.create.project.clips = vec![crate::create::Clip::new(0, 0, 16, Kind::Pattern(0))];
+        s.create.project.clips[0].launched = true;
+        assert_eq!(s.create.what(), What::Launched);
+        s.create_press(Cr::Play, (0.0, 0.0));
+        let was = run(&mut s, 30);
+        ruler(&mut s, &[2.0]);
+        assert!(s.create.roll.cue.is_none());
+        s.create.roll_do(Pr::FromMarker);
+        let on = run(&mut s, 5);
+        assert!(on.first() > was.last(), "it plays on: {was:?} {on:?}");
     }
 
     #[test]
