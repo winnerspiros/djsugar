@@ -209,6 +209,8 @@ struct Hit {
     gain: f32,
     pan: f32,
     bend: f32,
+    /// How loud it is on each side now, on its way to what its velocity and its pan ask.
+    side: [f32; 2],
     /// The pitch it slides from and to, and how far along it is.
     from: f32,
     to: f32,
@@ -322,12 +324,17 @@ impl Boom {
     }
 
     /// Carries the sounding hit over to `key`, by as much as the keys are apart whatever octave it sounds in.
-    fn slide_to(&mut self, key: u8, struck: bool) {
-        let (track, again) = (self.p[TRACK], self.p[OVER] >= 0.5 && struck);
+    fn slide_to(&mut self, key: u8, struck: Option<f32>) {
+        let (track, again) = (self.p[TRACK], self.p[OVER] >= 0.5 && struck.is_some());
         let glide = seconds(self.p[GLIDE]);
         let curves = Curves::new(|i| self.p[i]);
         let h = &mut self.hits[self.now];
-        let there = h.from + (h.to - h.from) * h.slid;
+        let mut there = h.from + (h.to - h.from) * h.slid;
+        if let Some(gain) = struck {
+            // The new note is played as it says; how the one before was bent and placed ends with it.
+            there += h.bend;
+            (h.gain, h.bend, h.pan) = (gain, 0.0, 0.0);
+        }
         (h.from, h.to) = (there, h.to + (f32::from(key) - f32::from(h.key)) * track);
         h.slid = if glide > 1e-4 { 0.0 } else { 1.0 };
         (h.key, h.held) = (key, true);
@@ -373,7 +380,7 @@ impl Instrument for Boom {
         self.quiet = 0;
         let h = &self.hits[self.now];
         if self.slides() && h.on && h.held && !h.cut && h.key != key {
-            return self.slide_to(key, true);
+            return self.slide_to(key, Some(gain));
         }
         self.hits.iter_mut().for_each(|h| h.cut = true);
         // The quietest gives way: with several cut short at once, one that is all but over.
@@ -405,7 +412,7 @@ impl Instrument for Boom {
         }
         // Back to a key still held under it.
         match self.down.checked_sub(1).map(|i| self.keys[i]) {
-            Some(under) if self.slides() => self.slide_to(under, false),
+            Some(under) if self.slides() => self.slide_to(under, None),
             _ => self.hits[self.now].held = false,
         }
     }
@@ -480,6 +487,9 @@ impl Instrument for Boom {
                 h.knocks.set(key_to_hz(p[KNOCK_PITCH]), 0.4, rate);
                 h.airs.set(key_to_hz(p[AIR_COLOUR]), 0.1, rate);
                 let side = [h.gain * (1.0 - h.pan).min(1.0), h.gain * (1.0 + h.pan).min(1.0)];
+                if h.age == 0.0 {
+                    h.side = side;
+                }
                 let mut last = 0.0;
                 let [l, r] = &mut bus;
                 for (l, r) in l[..n].iter_mut().zip(r) {
@@ -533,8 +543,9 @@ impl Instrument for Boom {
                     h.age += tick;
                     h.loud += tick;
                     let x = x * h.fade;
-                    *l += x * side[0];
-                    *r += x * side[1];
+                    h.side = [0, 1].map(|i| side[i] + (h.side[i] - side[i]) * lifts);
+                    *l += x * h.side[0];
+                    *r += x * h.side[1];
                 }
                 let gone = last < 1e-4 && h.loud > curves.attack;
                 if h.fade < 1e-4 || gone && h.knock.min(level) < 1e-4 && h.air.min(breath) < 1e-4 {
@@ -689,6 +700,23 @@ mod tests {
         };
         let (on, again) = (after(0.0), after(1.0));
         assert!(again > 0.8 && on < 0.5 * again, "{on} {again}");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_note_slid_to_has_its_own_loudness_tune_and_place() {
+        let mut b = bare(&[(VELOCITY, 1.0)]);
+        b.note_on(36, 0.3);
+        b.expression(36, 0.5, 0.0, 0.0);
+        b.pan(36, -1.0);
+        let [l, r] = render(&mut b, 24_000);
+        assert!((key_of(&l[12_000..]) - 36.5).abs() < 0.05 && peak(&r) == 0.0);
+        b.note_on(43, 0.9);
+        let [l2, r2] = render(&mut b, 24_000);
+        assert!((key_of(&l2[12_000..]) - 43.0).abs() < 0.05, "in tune: {}", key_of(&l2[12_000..]));
+        assert!((peak(&l2[12_000..]) - peak(&r2[12_000..])).abs() < 1e-3, "in the middle");
+        assert!(peak(&l2[12_000..]) > 2.5 * peak(&l[12_000..]), "as hard as it was played");
+        assert!(jump(&[l, l2].concat()) < 0.03 && jump(&[r, r2].concat()) < 0.03, "none of it clicks");
     }
 
     #[test]

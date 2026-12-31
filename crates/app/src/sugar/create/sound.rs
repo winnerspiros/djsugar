@@ -115,6 +115,8 @@ pub struct Panel {
     looking: Option<Arc<Mutex<Option<Look>>>>,
     split: Option<(String, Arc<Mutex<Option<Split>>>)>,
     pub(super) keeping: Option<super::sound_keep::Keeping>,
+    /// The drum last put in key: its channel's id, where that left its pitch, and where it was.
+    pub(super) keyed: Option<(u16, f32, f32)>,
     wave: Rect,
     /// The trim edge a drag on the waveform holds: start or end.
     holding_end: bool,
