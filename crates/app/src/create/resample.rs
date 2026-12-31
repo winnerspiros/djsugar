@@ -37,8 +37,11 @@ const FULL: f32 = 0.9;
 /// Seconds a loop's end is blended into what comes before its start.
 const BLEND: f32 = 0.03;
 
+/// A project of one channel, its takes as key and touch, and the ticks from one take to the next.
+type Alone = (Project, Vec<(u8, u8)>, u32);
+
 /// The project with channel `c` alone and plain: a pattern a take, each in a clip of its own; and the ticks between.
-fn alone(p: &Project, c: usize, plan: &Plan) -> Option<(Project, Vec<(u8, u8)>, u32)> {
+fn alone(p: &Project, c: usize, plan: &Plan) -> Option<Alone> {
     let mut channel = p.channels.get(c)?.clone();
     (channel.volume, channel.pan, channel.mute, channel.solo, channel.strip) = (1.0, 0.0, false, false, 0);
     (channel.layers, channel.play) = (Vec::new(), Play::default());

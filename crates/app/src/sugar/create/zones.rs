@@ -16,6 +16,7 @@ use crate::create::pads::{self, Found, Map, Source};
 use crate::create::{NAMES, resample};
 use crate::state::{State, Target};
 use djsugar_studio::instrument::region::{Looping, Region};
+use djsugar_studio::instrument::sampler::knob;
 use djsugar_studio::loops;
 
 /// What a press on the zones touched.
@@ -105,6 +106,11 @@ struct Recording {
     made: Slot<Result<PathBuf, String>>,
 }
 
+/// A sound being read for a zone: the channel's id, the name, the file, the key asked for, and what is found.
+type Adding = (u16, String, PathBuf, Option<u8>, Slot<Option<Found>>);
+/// A loop being looked for: the channel's id, the zone, and where it is found.
+type Finding = (u16, usize, Slot<Option<(usize, usize)>>);
+
 #[derive(Default)]
 pub struct Panel {
     chosen: usize,
@@ -115,9 +121,8 @@ pub struct Panel {
     turned: bool,
     from: f32,
     played: Option<u8>,
-    /// Sounds being read for zones: the channel's id, the name, the file and the key asked for.
-    adding: Vec<(u16, String, PathBuf, Option<u8>, Slot<Option<Found>>)>,
-    finding: Option<(u16, usize, Slot<Option<(usize, usize)>>)>,
+    adding: Vec<Adding>,
+    finding: Option<Finding>,
     recording: Option<Recording>,
 }
 
@@ -304,10 +309,11 @@ impl Create {
             },
             Zn::OfSample => {
                 let open = self.project.channels.get(self.channel);
+                // At its own pitch on the key it has had until now: its root key, as Tune or a hand left it.
+                let root = open.and_then(|c| c.spec()).map_or(60.0, |spec| spec.value(knob::ROOT));
                 if let Some((name, Sound::Sample(path, _))) = open.map(|c| (c.name.clone(), c.sound.clone())) {
-                    // At its own pitch on the key it has had until now.
                     let mut m = Map::default();
-                    m.add(&name, Source::File(path), 60);
+                    m.add(&name, Source::File(path), root.clamp(0.0, 127.0) as u8);
                     self.lay_out(m);
                 }
             }
@@ -857,6 +863,14 @@ mod tests {
         assert!(s.rect_of(Target::Create(Cr::Zones(Zn::OfSample))).is_some());
         press(&mut s, Zn::OfSample);
         assert_eq!((map(&s).zones[0].region.root, map(&s).zones[0].region.keys), (Some(60), (0, 127)));
+        // A sample tuned to its own note keeps that note as its zone's root, and its fine tune as the knob.
+        let tuned = s.create.project.add_channel("Low", Sound::Sample(dir.join("Bell C3.wav"), Default::default()));
+        s.create.project.channels[tuned].turn(knob::ROOT, 45.0);
+        s.create.project.channels[tuned].turn(knob::TUNE, -0.25);
+        s.create.channel = tuned;
+        press(&mut s, Zn::OfSample);
+        assert_eq!(map(&s).zones[0].region.root, Some(45));
+        assert_eq!(s.create.project.channels[tuned].spec().unwrap().value(knob::TUNE), -0.25);
         s.create.channel = 4;
         paint_at(&mut s, 772.0, 360.0);
         let r = s.rect_of(Target::Create(Cr::Zones(Zn::Record))).expect("a synth can be recorded");
