@@ -76,54 +76,6 @@ fn nice(value: libc::c_int) {
     }
 }
 
-/// Joins the calling thread to the default output device's audio workgroup (macOS 11 on), so the scheduler runs
-/// it with the device's own I/O thread and against its deadline, as Apple asks of real-time audio threads.
-#[cfg(target_os = "macos")]
-fn join_workgroup() {
-    use std::ffi::c_void;
-    #[repr(C)]
-    struct Address {
-        selector: u32,
-        scope: u32,
-        element: u32,
-    }
-    #[link(name = "CoreAudio", kind = "framework")]
-    unsafe extern "C" {
-        fn AudioObjectGetPropertyData(
-            object: u32,
-            address: *const Address,
-            qualifier_size: u32,
-            qualifier: *const c_void,
-            size: *mut u32,
-            data: *mut c_void,
-        ) -> i32;
-    }
-    unsafe extern "C" {
-        fn os_workgroup_join(workgroup: *mut c_void, token: *mut [u8; 36]) -> i32;
-    }
-    const fn code(c: &[u8; 4]) -> u32 {
-        u32::from_be_bytes(*c)
-    }
-    let workgroup = Address { selector: code(b"oswg"), scope: code(b"glob"), element: 0 };
-    let device = crate::hog::default_output();
-    if device == 0 {
-        return;
-    }
-    let mut group: *mut c_void = std::ptr::null_mut();
-    let mut size = std::mem::size_of::<*mut c_void>() as u32;
-    // SAFETY: the device is asked for its I/O thread's workgroup, a retained os_workgroup_t, into a pointer; one
-    // is kept for the thread's life, so it is never released.
-    let found = unsafe {
-        AudioObjectGetPropertyData(device, &workgroup, 0, std::ptr::null(), &mut size, (&raw mut group).cast())
-    };
-    if found == 0 && !group.is_null() {
-        // The join token is opaque, 36 bytes on every macOS; this thread stays joined until it ends.
-        let mut token = [0u8; 36];
-        // SAFETY: a live workgroup and a token of its size.
-        unsafe { os_workgroup_join(group, &mut token) };
-    }
-}
-
 /// Puts the calling thread first in line, for the thread that fills the sound card's buffer: the phone's own
 /// path calls back on a thread like any other, which other work would take the core from for buffers at a time.
 /// Elsewhere the system already runs that thread ahead of the rest.
@@ -133,8 +85,6 @@ pub fn raise_priority() {
         nice(-19);
         keep_off_small_cores();
     }
-    #[cfg(target_os = "macos")]
-    join_workgroup();
     // cpal joins the callback thread to MMCSS's "Audio" task; "Pro Audio" is the one scheduled first, as ASIO
     // hosts and DAWs ask for.
     #[cfg(windows)]
