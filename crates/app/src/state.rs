@@ -3931,7 +3931,7 @@ impl State {
                         crate::log::note(&format!("deck {}: {why}, at {at:.1} s of {secs:.1} s", d + 1));
                     }
                     let song = self.decks[d].loaded.as_ref().and_then(|l| l.entry.path());
-                    let expected = song.and_then(|p| crate::hub::expected(p)).map_or(0.0, |e| e.0);
+                    let expected = song.and_then(crate::hub::expected).map_or(0.0, |e| e.0);
                     // A song still coming is not cut: only one whose fetch gave up ends short of it.
                     let coming = song.and_then(sugar_net::growing::to).is_some_and(|g| g.awaited());
                     short[d] = why == "at its end" && !coming && ended_short(expected, secs);
