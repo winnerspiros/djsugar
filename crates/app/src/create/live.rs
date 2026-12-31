@@ -609,7 +609,11 @@ impl Live {
     pub fn unplugged(&self, gone: impl Fn(&str) -> bool) {
         let all = self.holds.all().clone();
         for h in all.iter().filter(|h| matches!(&h.by, By::Port(p) if gone(p))) {
-            self.let_go(h.track, h.key, &h.by);
+            if self.holds.leave(&self.studio.notes(), h.track, h.key, &h.by)
+                && let Some(channel) = self.tracks.iter().position(|t| *t == Some(h.track))
+            {
+                out(&self.gear, Aim { channel: channel as u16, track: h.track, key: h.key }, 0);
+            }
         }
     }
 
