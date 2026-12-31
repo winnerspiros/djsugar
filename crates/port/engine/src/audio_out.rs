@@ -347,6 +347,7 @@ mod tests {
         (0..n).flat_map(|i| [w(330.0, i), w(550.0, i)]).collect()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
     #[test]
     fn every_format_reads_back_through_our_decoder_the_same_length_and_close() {
         let dir = std::env::temp_dir().join(format!("djsugar-audio-out-{}", std::process::id()));

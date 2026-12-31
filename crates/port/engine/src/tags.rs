@@ -371,6 +371,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
     #[test]
     fn every_export_format_keeps_its_title_artist_cover_and_chapters() {
         use crate::audio_out::{AudioFormat, write_file};
