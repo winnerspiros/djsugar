@@ -4,6 +4,7 @@
 mod boom;
 mod deep;
 mod more;
+mod pluck;
 mod quick;
 
 use super::deep::at;
@@ -206,7 +207,7 @@ const FIRST: [Preset; 32] = [
 ];
 
 /// The presets as they came, set by set.
-const PARTS: [&[Preset]; 10] = [
+const PARTS: [&[Preset]; 11] = [
     &FIRST,
     &deep::PRESETS,
     &quick::TRIO,
@@ -217,6 +218,7 @@ const PARTS: [&[Preset]; 10] = [
     &more::EPIANO,
     &more::PIANO,
     &boom::BOOM,
+    &pluck::PLUCK,
 ];
 
 const COUNT: usize = {
