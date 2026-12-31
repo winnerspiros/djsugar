@@ -300,7 +300,8 @@ impl History {
         self.stamp += 1;
         let last = self.back.last();
         let kept = self.kept(before, last);
-        if last.is_none_or(|l| !l.same(&kept)) {
+        // The same song opened again is another one: its first step is its own.
+        if last.is_none_or(|l| l.song != kept.song || !l.same(&kept)) {
             self.back.push(kept);
             if self.back.len() > MOST {
                 self.back.remove(0);
@@ -389,6 +390,19 @@ impl History {
 mod tests {
     use super::super::{Insert, Note, Sound};
     use super::*;
+
+    #[test]
+    fn a_song_opened_again_as_it_was_is_not_the_one_before_it_after_an_undo() {
+        let (mut h, mut p) = (History::default(), Project::default());
+        h.keep(&p);
+        h.another();
+        let open = h.song();
+        h.keep(&p);
+        p.bpm = 99.0;
+        assert!(h.undo(&mut p));
+        assert_eq!((h.song(), p.bpm), (open, Project::default().bpm));
+        assert!(!h.undo(&mut p), "and nothing before it to go back to that differs");
+    }
 
     #[test]
     fn undo_and_redo_walk_the_edits() {

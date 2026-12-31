@@ -2808,6 +2808,8 @@ fn notices(p: &mut Painter, s: &mut State, w: f32, h: f32, clear: f32, got: Opti
         getting(p, w, y, got);
     }
     if let Some(y) = t {
+        // Create's buttons line its foot: what it says stands under its bars.
+        let y = if s.view == View::Create { s.create.notice_top().min(y) } else { y };
         toast(p, s, w, y);
     }
 }

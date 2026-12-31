@@ -22,7 +22,7 @@ use super::sound::Sp;
 use super::wave::Wt;
 use super::windows::Wn;
 use super::*;
-use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
+use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID, effect_kind};
 
 /// What a control does, and the key that does it too.
 pub(super) type Hint = (&'static str, &'static str);
@@ -108,6 +108,7 @@ pub(super) fn hint(t: Cr) -> Hint {
         Cr::Wave(t) => (wave(t), ""),
         Cr::Audio(t) => (audio(t), ""),
         Cr::Pads(t) => super::pads::hint(t),
+        Cr::Zones(t) => super::zones::hint(t),
         Cr::Edit(t) => super::edit::hints::hint(t),
         Cr::Rec(t) => rec(t),
     }
@@ -581,6 +582,7 @@ fn mix(t: Mx) -> Hint {
         Mx::Do(Tool::Left | Tool::Right) => ("Moves the strip", "Alt Left, Right"),
         Mx::Do(Tool::Copy) => ("Copies the strip's effects", "Ctrl C"),
         Mx::Do(Tool::Paste) => ("Puts the copied effects here", "Ctrl V"),
+        Mx::Do(Tool::Bounce) => ("The strip as an audio clip on the song, playing in its place", ""),
         Mx::Cross(..) => ("Joins the row to the column, or parts them", ""),
         Mx::Ground(_) => ("Drag to scroll", ""),
         Mx::Loud(_) => ("Measures the master and makes it as loud as it should be", ""),
@@ -602,7 +604,10 @@ fn fx(t: Fx) -> Hint {
         Fx::Slot(_) => "Another effect of the strip",
         Fx::Pick => "Another effect for this slot",
         Fx::Kind(0) => "Empties the slot",
-        Fx::Kind(_) => "Puts this effect in",
+        Fx::Kind(n) => match effect_kind(n).map_or("", |k| k.about()) {
+            "" => "Puts this effect in",
+            about => about,
+        },
         Fx::Shut => "Shuts the list",
         Fx::On => "The effect on or off",
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -877,5 +882,17 @@ mod tests {
         assert!(line.starts_with("Level") || line.starts_with("Volume") || line.contains("dB"), "{line}");
         c.told(Cr::Play, &mut line);
         assert!(line.is_empty());
+    }
+
+    #[test]
+    fn an_effect_in_the_list_says_what_it_is_for() {
+        use djsugar_studio::fx::EffectKind;
+        let reverb = EffectKind::ALL.iter().position(|k| *k == EffectKind::Reverb).unwrap();
+        assert_eq!(hint(Cr::Fx(Fx::Kind(reverb as u8 + 1))).0, "A room, from a booth to a cathedral.");
+        assert_eq!(hint(Cr::Fx(Fx::Kind(0))).0, "Empties the slot");
+        // Every effect in the list says something, and a place past its end still what the tile does.
+        for k in 1..=EffectKind::ALL.len() + 1 {
+            assert!(!hint(Cr::Fx(Fx::Kind(k as u8))).0.is_empty(), "{k}");
+        }
     }
 }

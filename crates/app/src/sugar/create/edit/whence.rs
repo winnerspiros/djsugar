@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::pads::Part;
 use super::doc::Doc;
@@ -49,7 +50,7 @@ impl From<(Range<usize>, Range<usize>)> for Moved {
 }
 
 /// A part a pad plays, and what it is of the sound as it was opened.
-pub type Followed = (Part, Range<f64>);
+pub type Followed = (Part, Vec<Range<f64>>);
 
 /// Where all of the sound as it was opened is now, in the order it was then.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,11 +58,19 @@ pub struct Whence(Vec<Run>);
 
 /// Places nearer than this are one.
 const NEAR: f64 = 0.01;
+/// Where sound put in since is said to have been: past any place of the sound opened, and no two the same.
+const NEW: u64 = 10_000_000_000;
+static NEXT: AtomicU64 = AtomicU64::new(NEW);
 /// The share of a loop that has to be as much slower for it to be at another tempo.
 const MOST: f64 = 0.9;
 
 fn long(r: &Range<f64>) -> f64 {
     r.end - r.start
+}
+
+/// What two ranges have in common.
+fn shared(a: &Range<f64>, b: &Range<f64>) -> Option<Range<f64>> {
+    Some(a.start.max(b.start)..a.end.min(b.end)).filter(|r| long(r) >= NEAR)
 }
 
 impl Run {
@@ -137,6 +146,11 @@ impl Whence {
                 run.slower *= slower;
             }
         }
+        if r.is_empty() && n > 0 {
+            // Sound of another kind is followed too, from where it was put in.
+            let was = NEXT.fetch_add(n as u64 + 1, Ordering::Relaxed) as f64;
+            self.0.push(Run { was: was..was + n as f64, now: from..from + n as f64, back: false, slower: 1.0 });
+        }
     }
 
     /// Follows all but `r` taken away.
@@ -149,36 +163,69 @@ impl Whence {
         }
     }
 
-    /// Where the frames `of` of the sound as it was are now, from the first of them to the last, and how much slower
-    /// each is with how many of them were so. Where none is left, the place they were at.
-    fn now(&self, of: &Range<f64>) -> (Range<f64>, Vec<(f64, f64)>) {
+    /// Where the frames `of` of the sound as it was are now, from the first of them to the last. Where none is
+    /// left, the place they were at.
+    fn now(&self, of: &[Range<f64>]) -> Range<f64> {
         let mut out: Option<Range<f64>> = None;
-        let (mut gone, mut how) = (None, Vec::new());
-        for r in &self.0 {
-            let (a, b) = (of.start.max(r.was.start), of.end.min(r.was.end));
-            if b - a < NEAR {
-                continue;
-            }
-            let now = r.turned().part(a..b).was;
+        let mut gone = None;
+        let both = self.0.iter().flat_map(|r| of.iter().filter_map(move |o| Some((r, shared(o, &r.was)?))));
+        for (r, was) in both {
+            let now = r.turned().part(was).was;
             if long(&now) < NEAR {
                 gone.get_or_insert(now);
                 continue;
             }
-            how.push((b - a, r.slower));
             out = Some(out.map_or(now.clone(), |o| o.start.min(now.start)..o.end.max(now.end)));
         }
-        let at = || self.0.last().map_or(0.0, |r| r.now.end);
-        (out.or(gone.map(|g| g.start..g.start)).unwrap_or_else(|| at()..at()), how)
+        let at = || self.0.iter().rfind(|r| r.was.start < NEW as f64).map_or(0.0, |r| r.now.end);
+        out.or(gone.map(|g| g.start..g.start)).unwrap_or_else(|| at()..at())
     }
 
-    /// Where the frames `r` of the document as it was `then` are now; none when nothing is left of them.
-    pub fn since(&self, then: &Whence, r: &Range<f64>) -> Option<Range<f64>> {
-        Some(self.now(&then.before(r)).0).filter(|r| long(r) >= NEAR)
+    /// The pieces that are at `of` of the sound as it was: how long each is, and how much slower than it was `then`.
+    fn paces(&self, then: &Whence, of: &[Range<f64>]) -> Vec<(f64, f64)> {
+        let old = then.0.iter().filter(|t| long(&t.now) >= NEAR);
+        let was = old.flat_map(|t| of.iter().filter_map(move |o| Some((t, shared(o, &t.was)?))));
+        was.flat_map(|(t, was)| {
+            self.0.iter().filter_map(move |r| Some((long(&shared(&was, &r.was)?), r.slower / t.slower)))
+        })
+        .collect()
     }
 
-    /// Where the frames `now` of the document were in the sound as it was opened.
-    fn before(&self, now: &Range<f64>) -> Range<f64> {
-        Whence(self.0.iter().map(Run::turned).collect()).now(now).0
+    /// How many times slower most of the frames `r` of the document as it was `then` are now.
+    pub fn slower(&self, then: &Whence, r: &Range<f64>) -> f64 {
+        slowness(&self.paces(then, &then.before(r)))
+    }
+
+    /// Where the frames `r` of the document as it was `then` are now, from the first to the last, and whether nothing
+    /// that was beside them then lies among them now; none when nothing is left of them.
+    pub fn since(&self, then: &Whence, r: &Range<f64>) -> Option<(Range<f64>, bool)> {
+        // How long what was at `was` lasts now in run `m`, and where.
+        let lies = |m: &Run, was: &Range<f64>| {
+            let was = shared(&m.was, was)?;
+            Some(m.turned().part(was).was).filter(|now| long(now) >= NEAR)
+        };
+        let (mut out, mut own): (Option<Range<f64>>, _) = (None, 0.0);
+        for was in then.0.iter().filter_map(|t| Some(t.part(shared(&t.now, r)?).was)) {
+            for now in self.0.iter().filter_map(|m| lies(m, &was)) {
+                own += long(&now);
+                out = Some(out.map_or(now.clone(), |o| o.start.min(now.start)..o.end.max(now.end)));
+            }
+        }
+        let out = out?;
+        let among = self.0.iter().filter_map(|m| Some((m, m.part(shared(&m.now, &out)?).was)));
+        let known = then.0.iter().filter(|t| long(&t.now) >= NEAR);
+        let all: f64 = among
+            .flat_map(|(m, was)| known.clone().filter_map(move |t| lies(m, &shared(&t.was, &was)?)))
+            .map(|now| long(&now))
+            .sum();
+        Some((out, all - own < 1.0))
+    }
+
+    /// Where the frames `now` of the document came from, piece by piece: places of the sound as it was opened, and of
+    /// what was put in since.
+    fn before(&self, now: &Range<f64>) -> Vec<Range<f64>> {
+        let part = |r: &Run| Some(shared(&r.now, now)?).map(|now| r.part(now).was);
+        self.0.iter().filter_map(part).collect()
     }
 }
 
@@ -203,12 +250,12 @@ pub struct Played {
 impl Played {
     pub fn new(file: PathBuf, parts: Vec<Part>, d: &Doc) -> Played {
         let n = d.len() as f64;
-        let of = |p: Part| (p, f64::from(p.part.0) * n..f64::from(p.part.1) * n);
+        let of = |p: Part| (p, vec![f64::from(p.part.0) * n..f64::from(p.part.1) * n]);
         Played { file, long: d.len(), whence: d.whence.clone(), parts: parts.into_iter().map(of).collect() }
     }
 
     /// What `part` of the file is of the sound as it was opened.
-    fn first(&self, of: Part) -> Range<f64> {
+    fn first(&self, of: Part) -> Vec<Range<f64>> {
         let same = |p: &Part| p.part == of.part;
         let own = |p: &Part| same(p) && (p.channel, p.pad, p.layer) == (of.channel, of.pad, of.layer);
         let known = self.parts.iter().find(|p| own(&p.0)).or_else(|| self.parts.iter().find(|p| same(&p.0)));
@@ -222,7 +269,7 @@ impl Played {
         // One that plays all of the file still does.
         let whole = |p: (f32, f32)| p == (0.0, 1.0) && !self.parts.iter().any(|k| k.0.part == p);
         let n = d.len().max(1) as f64;
-        let (mut was, mut now, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut paces, mut parts) = (Vec::new(), Vec::new());
         for (pad, p) in kit.pads.iter().enumerate() {
             for (layer, l) in p.layers.iter().enumerate() {
                 if !matches!(&l.source, Source::File(f) if *f == self.file) {
@@ -230,16 +277,15 @@ impl Played {
                 }
                 let of = Part { channel, pad, layer, part: l.part };
                 let first = self.first(of);
-                let (at, how) = d.whence.now(&first);
-                was.extend(self.whence.now(&first).1);
-                now.extend(how);
+                let at = d.whence.now(&first);
+                paces.extend(d.whence.paces(&self.whence, &first));
                 if !whole(l.part) {
                     let part = ((at.start / n) as f32, (at.end / n) as f32);
                     parts.push((Part { part, ..of }, first));
                 }
             }
         }
-        let slower = slowness(&now) / slowness(&was);
+        let slower = slowness(&paces);
         let moved = |pad, layer, _| {
             let own = |p: &&Followed| (p.0.pad, p.0.layer) == (pad, layer);
             parts.iter().find(own).map(|p| p.0.part)
@@ -388,5 +434,33 @@ mod tests {
         assert_eq!(k.cut_at(0.75), Some(4), "and one cut between the two");
         assert!(second.put(&mut k, 1, &at_first, Path::new("c.wav"), &mut Vec::new()));
         near(&k, &[FOUR[0], FOUR[1], FOUR[2], (0.75, 0.875), (0.875, 1.0)]);
+    }
+
+    #[test]
+    fn a_pad_given_pasted_sound_plays_it_on_after_the_next_keep() {
+        let ((mut k, played), mut d) = (played(&FOUR), doc());
+        d.replace(1000..1000, sound(500));
+        let mut parts = Vec::new();
+        assert!(played.put(&mut k, 1, &d, Path::new("b.wav"), &mut parts));
+        let next = Played::kept("b.wav".into(), &d, parts);
+        k.pads[3].layers[0].part = (0.5, 1.0);
+        let mut parts = Vec::new();
+        let same = d.clone();
+        assert!(next.put(&mut k, 1, &same, Path::new("c.wav"), &mut parts));
+        assert_eq!(k.slice(3), Some((0.5, 1.0)), "what was pasted too");
+        let last = Played::kept("c.wav".into(), &same, parts);
+        d.replace(0..250, Vec::new());
+        assert!(last.put(&mut k, 1, &d, Path::new("e.wav"), &mut Vec::new()));
+        let (a, b) = k.slice(3).unwrap();
+        assert!((a - 0.4).abs() < 1e-3 && b == 1.0, "{a} {b}");
+        // Opened and pasted sound slowed by as much is one tempo, though one was slowed before.
+        let was = k.bpm.unwrap();
+        d.rework(0..500, sound(750), &[], 1.5);
+        let kept = Played::kept("e.wav".into(), &d, Vec::new());
+        let n = d.len();
+        d.rework(0..n, sound(n * 2), &[], 2.0);
+        k.pads[0].layers[0].part = (0.0, 1.0);
+        assert!(kept.put(&mut k, 1, &d, Path::new("f.wav"), &mut Vec::new()));
+        assert!((k.bpm.unwrap() - was / 2.0).abs() < 0.01, "{:?} from {was}", k.bpm);
     }
 }

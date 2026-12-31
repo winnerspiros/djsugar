@@ -957,10 +957,17 @@ impl Create {
             let from = ins.key.map_or("Key", |k| self.ear_name(k));
             let b = Rect::new(x, r.y, left.min(120.0), TOUCH);
             chip(p, s, b, from, ins.key.is_some(), Cr::Fx(Fx::Keys));
+            x += b.w;
         } else if effect_kind(ins.kind) == Some(&EffectKind::Space) && left >= TOUCH {
             let room = ins.impulse.and_then(|n| self.project.impulses.get(usize::from(n)));
             let name = room.and_then(|f| f.file_stem()).map_or("Room".into(), |f| f.to_string_lossy().into_owned());
             chip(p, s, Rect::new(x, r.y, left.min(120.0), TOUCH), &name, room.is_some(), Cr::Fx(Fx::Rooms));
+            x += left.min(120.0);
+        }
+        // What it is for, where the row has room left.
+        let said = Rect::new(x + S2, r.y, r.x + r.w - x - S2, TOUCH);
+        if said.w >= 160.0 {
+            kit::sentence(p, said, SMALL, effect_kind(ins.kind).map_or("", |k| k.about()));
         }
         TOUCH + S2
     }
@@ -1181,6 +1188,8 @@ impl Create {
                 shelves.push(g);
             }
         }
+        // One slot for a whole kind of sound is what is reached for first, on a phone above all.
+        shelves.sort_by_key(|g| *g != Group::Chain);
         for g in shelves {
             let kinds = EffectKind::ALL.iter().enumerate().filter(|x| x.1.group() == Some(g));
             let tiles: Vec<_> = kinds.map(|(k, x)| (x.name(), k as u8 + 1 == now, Fx::Kind(k as u8 + 1))).collect();
