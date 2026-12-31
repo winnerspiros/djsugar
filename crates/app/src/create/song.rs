@@ -219,11 +219,6 @@ impl Clip {
         Some((i + 1, self.takes.len()))
     }
 
-    /// The clip from `by` steps in on: it plays on from there, automation keeping the points after it.
-    pub fn cut_front(&self, by: u32) -> Clip {
-        self.halves(by * STEP).map_or_else(|| self.clone(), |h| h.1)
-    }
-
     /// The clip cut `by` ticks in, both parts playing what they did; none when the cut is not inside it.
     pub fn halves(&self, by: u32) -> Option<(Clip, Clip)> {
         let len = self.len_ticks();
@@ -366,15 +361,6 @@ impl Project {
         self.clips[i] = a;
         self.clips.push(b);
         true
-    }
-
-    /// Clip `i` cut on every `grid` steps of the song it lies over; the pieces it became.
-    pub fn chop_clip(&mut self, i: usize, grid: u32) -> usize {
-        let Some(c) = self.clips.get(i) else { return 0 };
-        let grid = grid.max(1) * STEP;
-        let (from, to) = (c.at_ticks() / grid + 1, c.end_ticks().div_ceil(grid));
-        // From the last cut back, so the piece left at `i` is always the one still to cut.
-        1 + (from..to).rev().filter(|k| self.cut_clip(i, k * grid)).count()
     }
 
     /// The pattern clips among `clips` play copies of their own; clips that shared a pattern share its copy.
@@ -584,13 +570,6 @@ impl Project {
         self.insert_time(at, to - from);
         self.lay(what, at);
     }
-
-    /// The section `step` is in: from the marker at or before it to the next, or the song's ends.
-    pub fn section_at(&self, step: u32) -> (u32, u32) {
-        let i = self.markers.partition_point(|m| m.at <= step);
-        let from = i.checked_sub(1).map_or(0, |k| self.markers[k].at);
-        (from, self.markers.get(i).map_or(self.song_steps().max(step + 1), |m| m.at))
-    }
 }
 
 #[cfg(test)]
@@ -674,14 +653,6 @@ mod tests {
     }
 
     #[test]
-    fn a_chopped_clip_is_cut_on_the_songs_grid() {
-        let mut p = Project { clips: vec![Clip::new(0, 2, 12, Kind::Pattern(0))], ..Project::default() };
-        assert_eq!(p.chop_clip(0, 4), 4);
-        assert_eq!(laid(&p), [(2, 4), (4, 8), (8, 12), (12, 14)]);
-        assert!(p.clips.iter().all(|c| c.at - 2 == c.offset), "each plays on from its cut");
-    }
-
-    #[test]
     fn a_unique_clip_leaves_the_pattern_it_played() {
         let mut p = Project::default();
         p.clips.push(Clip::new(0, 16, 16, Kind::Pattern(0)));
@@ -759,7 +730,6 @@ mod tests {
         for (at, name) in [(0, "A"), (16, "B"), (32, "C")] {
             p.markers.push(Marker { at, name: name.into() });
         }
-        assert_eq!(p.section_at(20), (16, 32));
         p.move_section((0, 16), 48);
         let names = |p: &Project| p.markers.iter().map(|m| m.name.clone()).collect::<String>();
         assert_eq!((names(&p), p.clips.last().unwrap().at), ("BCA".into(), 32));

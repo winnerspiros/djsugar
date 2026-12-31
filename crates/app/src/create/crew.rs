@@ -145,6 +145,7 @@ impl<K: Eq + Hash + Clone, V> Kept<K, V> {
         }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.0.len()
     }

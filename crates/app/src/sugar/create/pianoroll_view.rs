@@ -438,7 +438,7 @@ impl Create {
                         vec![
                             one("Insert space", false, Pr::Space(true)),
                             one("Delete space", false, Pr::Space(false)),
-                            one("Marker at the cursor", false, Pr::MarkHere),
+                            one("Name this place", false, Pr::MarkHere),
                         ],
                     ),
                 ]

@@ -3,7 +3,6 @@
 
 use djsugar_studio as studio;
 use studio::figure::{self, Arp};
-use studio::instrument::Kind as Inst;
 use studio::tempo::swing;
 
 use super::rack::{Channel, Note, Pattern, Play, Sound};
