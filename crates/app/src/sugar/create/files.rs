@@ -276,6 +276,7 @@ impl Create {
         self.panel.keeping = None;
         self.rec_let_go();
         self.editor.let_go();
+        self.zones.let_go();
         self.panel.keyed.clear();
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.look_for_sounds(false);

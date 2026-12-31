@@ -1,8 +1,10 @@
 //! The clip lists' actions by touch and keys, and the song view held to its promises on songs made by chance.
 
 use super::super::tests::{paint_at, tap};
-use super::chords::{CHORD_KEY, chord_of, section_of, triad_of, voiced};
+use super::chords::{CHORD_KEY, chord_of, triad_of, voiced};
 use super::*;
+use crate::create::Marker;
+use crate::create::arrange::{self, section_name};
 
 const DESK: (f32, f32) = (1600.0, 1000.0);
 const SHIFT: Mods = Mods { ctrl: false, shift: true, alt: false, meta: false };
@@ -895,7 +897,7 @@ fn chords_are_written_along_the_song_as_markers_and_played_on_a_channel() {
     assert_eq!(chord_of("Verse F#m7"), Some((6, &[0, 3, 7, 10][..])));
     assert_eq!((chord_of("Bb"), chord_of("Cb")), (Some((10, &[0, 4, 7][..])), Some((11, &[0, 4, 7][..]))));
     assert_eq!((chord_of("Drop"), chord_of("Build"), chord_of("Intro"), chord_of("")), (None, None, None, None));
-    assert_eq!((section_of("Verse Am"), section_of("Am"), section_of("Drop")), ("Verse", "", "Drop"));
+    assert_eq!((section_name("Verse Am"), section_name("Am"), section_name("Drop")), ("Verse", "", "Drop"));
     // One chord leads into the next: C to F moves a tone or two, not a fourth.
     let c = voiced(0, &[0, 4, 7], CHORD_KEY);
     let f = voiced(5, &[0, 4, 7], c.iter().sum::<i32>() / 3);
@@ -913,12 +915,29 @@ fn chords_are_written_along_the_song_as_markers_and_played_on_a_channel() {
     pick(&mut s, Menu::More(Page::Chords), Mo::Chords(0));
     let names = |s: &State| s.create.project.markers.iter().map(|m| (m.at, m.name.clone())).collect::<Vec<_>>();
     let named = |v: &[(u32, &str)]| v.iter().map(|x| (x.0, x.1.to_owned())).collect::<Vec<_>>();
-    assert_eq!(names(&s), named(&[(0, "C"), (16, "Verse G"), (32, "Am"), (48, "F")]), "a bar each from the cursor's");
+    let first = named(&[(0, "C"), (16, "Verse G"), (32, "Marker 2 Am"), (48, "F")]);
+    assert_eq!(names(&s), first, "a bar each from the cursor's, after whatever the marker was called");
     // Over the loop region it goes round, and a chord written before is written over.
     s.create.project.looped = Some((0, 96));
     pick(&mut s, Menu::More(Page::Chords), Mo::Chords(1));
     let now = names(&s);
-    assert_eq!(now, named(&[(0, "C"), (16, "Verse Am"), (32, "F"), (48, "G"), (64, "C"), (80, "Am")]));
+    assert_eq!(now, named(&[(0, "C"), (16, "Verse Am"), (32, "Marker 2 F"), (48, "G"), (64, "C"), (80, "Am")]));
+    // The words that may follow a key are the piano roll's chords, no more and no fewer.
+    let ends: std::collections::BTreeSet<&str> = super::super::pianoroll_chords::KNOWN.iter().map(|k| k.1).collect();
+    assert_eq!(ends, arrange::CHORD_ENDS.iter().copied().collect());
+
+    // A chord's flag stands inside a section and ends none: the verse is still the verse to its end, a chop on
+    // the markers cuts at sections only, the next section built follows the last section named, and a chord's own
+    // list offers nothing of sections.
+    s.create.project.markers.push(Marker { at: 96, name: "Drop".into() });
+    assert_eq!((s.create.section_of(2), s.create.section_of(1)), (Some((32, 96)), Some((16, 32))));
+    let rows = |s: &State, n: u16| s.create.rows_of(s, Menu::Marker(n)).len();
+    assert_eq!((rows(&s, 1), rows(&s, 3)), (11, 3), "a section's list, and a chord's: play, rename, delete");
+    let long = Clip::new(4, 0, 128, Kind::Pattern(0));
+    assert_eq!(cuts(&s.create.project, &long, Grid::Marks, 96), [16 * STEP, 32 * STEP, 96 * STEP]);
+    s.create.project.markers.pop();
+    s.create.project.markers[1].name = "Verse Am".into();
+    assert_eq!(arrange::next_section(&s.create.project), 2, "after a verse, with chords after its marker: the build");
 
     // Played on the open channel: a pattern of its own, each chord held to the next marker.
     s.create.project.add_channel("Keys", Sound::Synth { wave: 0, attack: 4, release: 80, glide: 0 });
@@ -1058,7 +1077,7 @@ fn a_loop_said_to_be_so_many_bars_long_is_fitted_to_the_song_by_its_length() {
     // The song can take the tempo the loop is taken to have: 240, and the loop plays as it is.
     assert_eq!(s.create.project.bpm, 120.0);
     let says = s.create.more_rows(&s, Page::Sound);
-    assert!(says.iter().any(|r| r.label == "The song takes its tempo and key: 240 BPM"), "what it would take");
+    assert!(says.iter().any(|r| r.label == "The song takes its tempo: 240 BPM"), "what it would take");
     pick(&mut s, Menu::More(Page::Sound), Mo::Lead);
     assert_eq!(
         (s.create.project.bpm, s.create.project.clips[0].tempo, s.create.project.clips[0].len),
@@ -1126,6 +1145,20 @@ fn the_silences_are_cut_out_of_a_sound_and_what_is_heard_stays_where_it_was() {
     s.create_key(Key::Char('z'), CTRL);
     assert_eq!(s.create.project.clips[0], take);
     assert_eq!(s.create.project.clips.len(), 3);
+    // A sound next to nothing, a hiss before a silence, is not told from its silence: it is left, and it says so.
+    let hiss = dir.join("hiss.wav");
+    let low: Vec<f32> = (0..44_100 * 2).flat_map(|i| [if i < 44_100 { 0.02 } else { 0.0 }; 2]).collect();
+    std::fs::write(&hiss, crate::sounds::wav(2, 44_100, &low)).unwrap();
+    let mut s = song(vec![Clip::new(0, 0, 16, Kind::Audio(hiss))]);
+    let from = std::time::Instant::now();
+    while s.create.list.waves.busy() && from.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        paint_at(&mut s, DESK.0, DESK.1);
+    }
+    s.create.choose(vec![0], Some(0));
+    pick(&mut s, Menu::More(Page::Chop), Mo::Strip);
+    assert_eq!((s.create.project.clips.len(), s.create.project.clips[0].len), (1, 16));
+    assert!(s.toast.as_ref().is_some_and(|t| t.0.contains("faint")), "{:?}", s.toast);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1312,7 +1345,7 @@ fn an_audio_clip_is_chopped_where_its_sound_hits() {
     s.create.choose(vec![1], Some(1));
     assert!(!s.create.more_rows(&s, Page::Chop).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Chop(Grid::Hits)))));
     assert!(!s.create.moving());
-    s.create.list.hits = Some((Arc::default(), Vec::new()));
+    s.create.list.hits = Some((Arc::default(), Vec::new(), s.create.arrangement_open()));
     assert!(s.create.moving(), "the view keeps coming round while a sound is listened to");
     let _ = std::fs::remove_dir_all(dir);
 }

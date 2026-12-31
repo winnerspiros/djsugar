@@ -33,6 +33,10 @@ pub fn find(s: &Sample, from: usize, to: usize) -> Option<(usize, usize)> {
     let every = ((s.rate / COARSE) as usize).max(1);
     let frames = |seconds: f32| (seconds * s.rate) as usize;
     let half = (frames(ABOUT) / every / 2).next_multiple_of(8);
+    // A rate too low to have a stretch to compare has no loop to find.
+    if half == 0 {
+        return None;
+    }
     let mix = |i: usize| s.left[i] + s.right[i];
     let thin: Vec<f32> =
         (from..to).step_by(every).map(|i| (i..(i + every).min(to)).map(mix).sum::<f32>() / every as f32).collect();
@@ -105,5 +109,6 @@ mod tests {
         let mut n = Noise::default();
         assert_eq!(find(&Sample::mono(48_000.0, (0..48_000).map(|_| n.white()).collect()), 0, 48_000), None);
         assert_eq!(find(&Sample::mono(48_000.0, vec![0.1; 100]), 0, 100), None);
+        assert_eq!(find(&Sample::mono(30.0, vec![0.1; 1000]), 0, 1000), None, "a rate no sound has");
     }
 }

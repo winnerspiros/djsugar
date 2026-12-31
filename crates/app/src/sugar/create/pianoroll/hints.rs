@@ -76,7 +76,7 @@ pub fn hint(t: Pr) -> (&'static str, &'static str) {
         Pr::SendTo(_) => ("Sends the chosen notes to this channel", ""),
         Pr::Copying => ("Notes sent to another channel also stay here", ""),
         Pr::FindKey => ("Tells the song's key from its notes, and sets it", ""),
-        Pr::Rekey => ("When the key is changed, the notes of every channel that plays keys go with it", ""),
+        Pr::Rekey => ("When the key is changed, every channel's notes go with it", ""),
         // The ground round a list and the list's own say nothing; nor does a button that has no line yet.
         _ => ("", ""),
     }

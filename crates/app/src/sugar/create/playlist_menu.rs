@@ -224,19 +224,27 @@ impl Create {
                     .collect()
             }
             Menu::TrackColour(n) => colours(p.track(usize::from(n)).colour, |c| Sg::Track(n, Tr::Colour(c))),
-            Menu::Marker(n) => vec![
-                row("Play from here", false, Sg::Marker(n, Mk::Go)),
-                row("Rename", false, Sg::Marker(n, Mk::Rename)),
-                row("Loop the section", false, Sg::Marker(n, Mk::Loop)),
-                row("Double the section", false, Sg::Marker(n, Mk::Double)),
-                row("Mute its clips", false, Sg::Marker(n, Mk::Mute)),
-                row("Tempo change here", false, Sg::Marker(n, Mk::Tempo)),
-                row("Metre change here", false, Sg::Marker(n, Mk::Metre)),
-                row("Move it earlier", false, Sg::Marker(n, Mk::Earlier)),
-                row("Move it later", false, Sg::Marker(n, Mk::Later)),
-                row("Delete the section", false, Sg::Marker(n, Mk::Cut)),
-                row("Delete the marker", false, Sg::Marker(n, Mk::Remove)),
-            ],
+            Menu::Marker(n) => {
+                let mut v = vec![
+                    row("Play from here", false, Sg::Marker(n, Mk::Go)),
+                    row("Rename", false, Sg::Marker(n, Mk::Rename)),
+                ];
+                // A marker that only names a chord stands inside a section: it has none of its own to act on.
+                if p.markers.get(usize::from(n)).is_none_or(|m| arrange::starts_section(&m.name)) {
+                    v.extend([
+                        row("Loop the section", false, Sg::Marker(n, Mk::Loop)),
+                        row("Double the section", false, Sg::Marker(n, Mk::Double)),
+                        row("Mute its clips", false, Sg::Marker(n, Mk::Mute)),
+                        row("Tempo change here", false, Sg::Marker(n, Mk::Tempo)),
+                        row("Metre change here", false, Sg::Marker(n, Mk::Metre)),
+                        row("Move it earlier", false, Sg::Marker(n, Mk::Earlier)),
+                        row("Move it later", false, Sg::Marker(n, Mk::Later)),
+                        row("Delete the section", false, Sg::Marker(n, Mk::Cut)),
+                    ]);
+                }
+                v.push(row("Delete the marker", false, Sg::Marker(n, Mk::Remove)));
+                v
+            }
             Menu::Tempo(i) => {
                 let Some(value) = self.song_value(Typed::Tempo(i)) else { return Vec::new() };
                 let mut v = vec![row(
