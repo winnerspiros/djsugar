@@ -6,6 +6,7 @@ mod keys;
 
 use serde::{Deserialize, Serialize};
 
+pub use keys::Player;
 pub(crate) use keys::{Keys, Now};
 
 use crate::project::Note;
@@ -562,23 +563,38 @@ impl Figure {
         if a.order == Arp::Off {
             return all;
         }
-        let step = a.step.max(1);
         let mut out = Vec::new();
-        let mut from = 0;
-        while from < all.len() {
-            // A phrase: notes that overlap. One that comes in as the last of them end, give or take, starts the next.
-            let start = all[from].0.start;
-            let (mut to, mut end) = (from, start);
-            while let Some((n, _)) = all.get(to).filter(|n| n.0.start == start || n.0.start + step / 2 < end) {
-                end = end.max(n.start + n.len);
-                to += 1;
-            }
-            let next = all.get(to).map_or(Tick::MAX, |n| n.0.start);
-            self.phrase(&all[from..to], (start, end.min(next)), &mut out);
-            from = to;
+        for (notes, span) in self.phrases(&all) {
+            self.phrase(notes, span, &mut out);
         }
         out.sort_by_key(|n| (n.0.start, n.0.key));
         out
+    }
+
+    /// The step of the arpeggio's pattern heard at `tick` as it takes `all` apart; none between its phrases or when
+    /// it has no pattern.
+    pub fn step_at(&self, all: &[Slid], tick: Tick) -> Option<usize> {
+        let a = &self.arp;
+        let (_, (start, _)) = self.phrases(all).find(|(_, (start, end))| (*start..*end).contains(&tick))?;
+        let since = tick - if a.restart { start } else { 0 };
+        (a.order != Arp::Off).then_some((since / a.step.max(1)) as u64)?.checked_rem(a.count()).map(|k| k as usize)
+    }
+
+    /// `all`, which come in order, in runs of notes that overlap, each with where it starts and ends. One that comes
+    /// in as the last of them end, give or take, starts the next.
+    fn phrases<'a>(&self, all: &'a [Slid]) -> impl Iterator<Item = (&'a [Slid], (Tick, Tick))> {
+        let (near, mut left) = (self.arp.step.max(1) / 2, all);
+        std::iter::from_fn(move || {
+            let start = left.first()?.0.start;
+            let (mut to, mut end) = (0, start);
+            while let Some((n, _)) = left.get(to).filter(|n| n.0.start == start || n.0.start + near < end) {
+                end = end.max(n.start + n.len);
+                to += 1;
+            }
+            let (notes, rest) = left.split_at(to);
+            left = rest;
+            Some((notes, (start, end.min(rest.first().map_or(Tick::MAX, |n| n.0.start)))))
+        })
     }
 
     fn phrase(&self, notes: &[Slid], (start, end): (Tick, Tick), out: &mut Vec<Slid>) {

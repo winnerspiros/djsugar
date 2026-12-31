@@ -752,7 +752,14 @@ impl Graph {
     /// A key played live, from the next frame on: through the track's chord and arpeggio.
     pub fn note(&mut self, track: u16, key: u8, velocity: f32) {
         if let Some(s) = self.source_mut(track) {
-            if velocity > 0.0 { s.keys.press(key, velocity) } else { s.keys.release(key) }
+            if velocity > 0.0 { s.keys.press(key, velocity) } else { s.keys.release(key, true) }
+        }
+    }
+
+    /// A key let go that no arpeggio is to hold on.
+    pub fn let_go(&mut self, track: u16, key: u8) {
+        if let Some(s) = self.source_mut(track) {
+            s.keys.release(key, false);
         }
     }
 

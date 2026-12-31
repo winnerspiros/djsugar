@@ -109,6 +109,15 @@ fn keys_that_overlap_are_one_run_and_the_next_chord_starts_over_unless_it_keeps_
         told(&f.run(late.to_vec())),
         [(30, 210, 60), (240, 240, 64), (480, 240, 60), (1200, 240, 65), (1440, 240, 62)]
     );
+    // The step heard is told by where the run is.
+    f.arp.count = 3;
+    let at = |f: &Figure, t| f.step_at(&two, t);
+    assert_eq!([at(&f, 0), at(&f, 700), at(&f, 960), at(&f, 1950)], [Some(0), Some(2), Some(1), None]);
+    f.arp.restart = true;
+    assert_eq!([at(&f, 959), at(&f, 960)], [Some(0), Some(0)]);
+    f.arp.count = 0;
+    assert_eq!(at(&f, 0), None);
+    f.arp.restart = false;
     // A note too short to reach a step is heard all the same.
     assert_eq!(told(&f.run(vec![note(140, 60, 60)])), [(140, 60, 60)]);
 }
@@ -155,7 +164,7 @@ fn live(f: Figure, clock: Clock, hands: &[(usize, u8, bool)], frames: usize) -> 
     let (mut open, mut out) = (Vec::<(usize, u8)>::new(), Vec::new());
     for at in (0..frames).step_by(64) {
         for &(_, key, down) in hands.iter().filter(|h| (at..at + 64).contains(&h.0)) {
-            assert_no_alloc(|| if down { k.press(key, 0.8) } else { k.release(key) });
+            assert_no_alloc(|| if down { k.press(key, 0.8) } else { k.release(key, true) });
         }
         let clock = Clock { pos: if clock.playing { clock.pos + at as u64 } else { clock.pos }, ..clock };
         let now = Now { tempo: &tempo, clock, from: 0, frames: 64 };
@@ -225,18 +234,24 @@ fn hold_keeps_the_last_keys_until_the_next() {
     let on = |k: &mut Keys| k.play(&now).filter(|d| d.velocity > 0.0).map(|d| d.key).collect::<Vec<_>>();
     k.press(60, 0.8);
     k.press(64, 0.8);
-    k.release(60);
-    k.release(64);
+    k.release(60, true);
+    k.release(64, true);
     assert_eq!([on(&mut k), on(&mut k), on(&mut k)], [[60], [64], [60]]);
     k.press(50, 0.8);
     assert_eq!([on(&mut k), on(&mut k)], [[50], [50]], "the next keys take their place");
-    k.release(50);
+    k.release(50, true);
     // Turned off, what nobody holds stops.
     f.arp.hold = false;
     k.take_up(f, true);
     assert!(on(&mut k).is_empty());
     k.play(&now).for_each(drop);
     assert!(!k.busy());
+    // One only heard, as a sound is picked, is not held on.
+    f.arp.hold = true;
+    k.take_up(f, true);
+    k.press(50, 0.8);
+    k.release(50, false);
+    assert_eq!([on(&mut k), on(&mut k)], [vec![50], vec![]]);
     k.press(50, 0.8);
     k.clear();
     assert!(!k.busy() && on(&mut k).is_empty(), "a stop lets go of all");
@@ -274,4 +289,43 @@ fn more_keys_than_there_is_room_for_end_all_the_same() {
     let hands: Vec<_> = (0..60).map(|k| (0, 30 + k, true)).chain((0..60).map(|k| (3000, 30 + k, false))).collect();
     let got = live(f, SONG, &hands, 6400);
     assert!(got.len() > 300 && got.iter().all(|n| n.1 <= 3000 + 480));
+}
+
+#[test]
+fn a_player_out_of_the_engine_runs_in_the_songs_time_and_lets_all_go() {
+    let mut tempo = TempoMap::new(120.0);
+    tempo.prepare(3840.0);
+    let mut f = arp(Arp::Up);
+    f.arp.gate = 0.5;
+    let mut player = Player::new(f, tempo.clone());
+    player.key(60, 0.8, true);
+    let mut got = Vec::new();
+    // A few frames at a time, as a thread's clock hands them out, from a little before the song's second step.
+    for at in (470..1200).step_by(7) {
+        player.run(Some(at), 7, |key, v| got.push((at, key, v > 0.0)));
+    }
+    let on: Vec<u64> = got.iter().filter(|g| g.2).map(|g| g.0).collect();
+    assert_eq!(on, [477, 960 - 960 % 7 + 1], "within a look of each step");
+    f.arp.order = Arp::Off;
+    player.take_up(f, tempo);
+    player.run(Some(1200), 7, |_, _| {});
+    player.key(64, 0.8, true);
+    player.run(None, 7, |_, _| {});
+    let mut left = Vec::new();
+    player.stop(|key, v| left.push((key, v)));
+    assert_eq!(left, [(64, 0.0)]);
+    assert!(!player.busy());
+}
+
+#[test]
+fn a_key_tapped_faster_than_a_block_is_heard() {
+    let plain = live(Figure::default(), STILL, &[(0, 36, true), (1, 36, false)], 640);
+    assert_eq!(plain, [(0, 1, 36)]);
+    let mut f = arp(Arp::Up);
+    f.arp.gate = 0.5;
+    assert_eq!(live(f, STILL, &[(0, 60, true), (1, 60, false)], 1600), [(0, 240, 60)]);
+    // Too late for the step it fell in and let go before the next, it plays on that one.
+    let late =
+        live(f, Clock { pos: 400, ..SONG }, &[(0, 60, true), (3, 64, true), (5, 60, false), (9, 64, false)], 1600);
+    assert_eq!(late, [(80, 320, 60)], "one note, as there was one step");
 }

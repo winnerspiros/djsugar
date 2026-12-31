@@ -65,6 +65,7 @@ mod record;
 mod shell;
 mod sound;
 mod sound_keep;
+mod sound_shelf;
 mod style;
 pub(crate) mod style_canvas;
 mod style_controls;
@@ -244,6 +245,9 @@ pub enum Named {
     Flag(usize),
     /// A number of the song's.
     Song(playlist::Typed),
+    /// Words the presets are searched for, and a tag of the player's own for preset `n`.
+    Presets,
+    Tag(usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -585,6 +589,9 @@ impl Create {
         self.finding = false;
         let Some((what, text)) = self.naming.take() else { return };
         let name = text.trim();
+        if keep && what == Named::Presets {
+            return self.search_presets(name);
+        }
         // A formula taken out whole leaves the loudness alone.
         if !keep || (name.is_empty() && !matches!(what, Named::Formula(..))) {
             return;
@@ -612,6 +619,7 @@ impl Create {
                 self.project.strips.get_mut(i).and_then(|s| s.followers.get_mut(n)).map(|f| &mut f.formula)
             }
             Named::Flag(_) => None,
+            Named::Presets | Named::Tag(_) => None,
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -639,6 +647,8 @@ impl Create {
                 self.project.strips.get(i).and_then(|s| s.followers.get(n)).map(|f| f.formula.clone())
             }
             Named::Flag(i) => self.ed_flag_name(i),
+            Named::Presets => Some(self.panel.shelf.words.clone()),
+            Named::Tag(_) => Some(String::new()),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
@@ -2299,6 +2309,29 @@ mod tests {
                     }
                     std::fs::write(format!("{dir}/{name}_{tag}.ppm"), out).unwrap();
                 });
+            }
+        }
+    }
+
+    /// The SOUND page's presets narrowed by tags, as pictures where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn preset_shots() {
+        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            (s.create.section, s.create.channel) = (SOUND, 4);
+            s.create.project.channels[4].sound = Sound::Preset(17);
+            for (name, t) in [
+                ("", sound::Sp::Family(11)),
+                ("-tags", sound::Sp::Tags),
+                ("-tagged", sound::Sp::Tag(0)),
+                ("-narrowed", sound::Sp::Tags),
+            ] {
+                s.create_press(Cr::Sound(t), (0.0, 0.0));
+                shot(&mut s, (w, h, scale), &format!("{dir}/presets{name}_{tag}.ppm"));
             }
         }
     }
