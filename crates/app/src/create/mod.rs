@@ -6,6 +6,7 @@ pub mod arrange;
 pub mod file;
 pub mod history;
 pub mod ideas;
+pub mod import;
 pub mod knobs;
 pub mod live;
 pub mod look;
@@ -78,17 +79,6 @@ pub const SCALES: [(&str, &[u8]); 21] = [
     ("Bebop", &[0, 2, 4, 5, 7, 9, 10, 11]),
 ];
 
-/// The chords a tap stamps, as semitones over the note tapped.
-pub const CHORDS: [(&str, &[u8]); 7] = [
-    ("Note", &[0]),
-    ("Major", &[0, 4, 7]),
-    ("Minor", &[0, 3, 7]),
-    ("7th", &[0, 4, 7, 10]),
-    ("Maj7", &[0, 4, 7, 11]),
-    ("Min7", &[0, 3, 7, 10]),
-    ("Sus4", &[0, 5, 7]),
-];
-
 pub const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 /// Whether `pitch` is in the scale `scale` over `root`.
@@ -122,6 +112,8 @@ pub struct Project {
     pub strips: Vec<Strip>,
     /// Outside effects that slots name by place.
     pub plugins: Vec<PluginRef>,
+    /// Recordings of spaces that slots play through, named by place too.
+    pub impulses: Vec<PathBuf>,
     pub root: u8,
     pub scale: usize,
     /// The tempo lane: (step, bpm) points ramped between, from `bpm` at the start; and metre changes by step.
@@ -167,6 +159,7 @@ impl Default for Project {
             stage: Vec::new(),
             tracks: Vec::new(),
             plugins: Vec::new(),
+            impulses: Vec::new(),
             strips: vec![Strip::new("Master"), Strip::new("Drums"), Strip::new("Bass"), Strip::new("FX")],
             root: 0,
             scale: 2,
@@ -274,6 +267,33 @@ impl Project {
         self.arrangements.push(Arrangement { name: format!("Arrangement {}", n + 1), ..Arrangement::default() });
         self.open_arrangement(n);
         n
+    }
+
+    /// Arrangement `n` again after the last, opened.
+    pub fn clone_arrangement(&mut self, n: usize) -> usize {
+        self.open_arrangement(n);
+        let name = self.arrangements.get(self.arrangement).map_or("", |a| a.name.as_str());
+        let copy = Arrangement {
+            name: format!("{name} copy"),
+            clips: self.clips.clone(),
+            markers: self.markers.clone(),
+            looped: self.looped,
+        };
+        self.arrangements.push(copy);
+        self.open_arrangement(self.arrangements.len() - 1);
+        self.arrangement
+    }
+
+    /// Takes arrangement `n` away, another opened when it was; the last one stays.
+    pub fn remove_arrangement(&mut self, n: usize) {
+        if n >= self.arrangements.len() || self.arrangements.len() == 1 {
+            return;
+        }
+        if n == self.arrangement {
+            self.open_arrangement(if n == 0 { 1 } else { n - 1 });
+        }
+        self.arrangements.remove(n);
+        self.arrangement -= usize::from(self.arrangement > n);
     }
 
     /// A marker put at `at`, named by its order; one already there is taken away instead.
@@ -389,6 +409,22 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrangements_are_cloned_and_removed_with_the_open_one_kept_whole() {
+        let mut p = Project::default();
+        p.toggle_marker(16);
+        assert_eq!(p.clone_arrangement(0), 1);
+        assert_eq!((p.clips.len(), p.markers.len(), p.arrangements[1].name.as_str()), (1, 1, "Arrangement 1 copy"));
+        p.clips.clear();
+        p.remove_arrangement(0);
+        assert_eq!((p.arrangement, p.clips.len(), p.arrangements.len()), (0, 0, 1));
+        p.remove_arrangement(0);
+        assert_eq!(p.arrangements.len(), 1);
+        p.clone_arrangement(0);
+        p.remove_arrangement(1);
+        assert_eq!((p.arrangement, p.arrangements[0].name.as_str()), (0, "Arrangement 1 copy"));
+    }
 
     #[test]
     fn scales_light_their_own_notes() {

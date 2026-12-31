@@ -37,6 +37,8 @@ impl EffectKind {
             EffectKind::Graphic => EQ10,
             EffectKind::LiveEq => LIVE,
             EffectKind::Hush => HUSH,
+            EffectKind::Loud => LOUD,
+            EffectKind::Replay => REPLAY,
             EffectKind::Multiband => MULTI,
             EffectKind::DeEss => DEESS,
             EffectKind::Air => AIR,
@@ -106,7 +108,7 @@ const CHORUS: &[Preset] = &[
     p("Gentle", &[(0, 0.4), (1, 1.5), (4, 0.35)]),
     p("Wide pad", &[(0, 0.25), (1, 5.0), (2, 18.0), (4, 0.8)]),
     p("Ensemble", &[(0, 0.6), (1, 2.0), (2, 9.0), (4, 0.9), (5, 3.0)]),
-    p("Vibrato", &[(0, 5.0), (1, 0.6), (2, 5.0), (3, 0.0), (4, 1.0)]),
+    p("Vibrato", &[(0, 5.0), (1, 0.3), (2, 5.0), (3, 0.0), (4, 1.0), (6, 1.0)]),
 ];
 const COMP: &[Preset] = &[
     p("Vocal", &[(0, -22.0), (1, 3.0), (2, 5.0), (3, 90.0), (4, 5.0)]),
@@ -381,6 +383,26 @@ const HUSH: &[Preset] = &[
     p("Gentle", &[(0, 8.0)]),
     p("Hissy tape", &[(0, 16.0), (1, 6.0)]),
     p("Noisy room", &[(0, 24.0), (1, 10.0), (2, 160.0)]),
+];
+const LOUD: &[Preset] = &[
+    p("A little of everything", &[(0, 0.25)]),
+    p("Warm master", &[(0, 0.45), (1, 1.0)]),
+    p("Bright master", &[(0, 0.45), (1, 2.0)]),
+    p("Drum bus", &[(0, 0.6), (1, 3.0)]),
+    p("As loud as it goes", &[(0, 1.0), (1, 3.0), (2, -0.3)]),
+];
+const REPLAY: &[Preset] = &[
+    p("Break chop", &[]),
+    p(
+        "Every other again",
+        &[(1, 1.0), (2, 0.0), (3, 1.0), (5, 1.0), (7, 1.0), (10, 0.0), (11, 1.0), (13, 1.0), (14, 0.0), (15, 1.0)],
+    ),
+    p(
+        "Repeat the first",
+        &[(1, 1.0), (2, 2.0), (3, 3.0), (5, 1.0), (6, 2.0), (9, 1.0), (13, 1.0), (14, 2.0), (15, 3.0)],
+    ),
+    p("Turned round", &[(1, 1.0), (2, 0.0), (3, 1.0), (7, 1.0), (10, 0.0), (11, 1.0), (13, 1.0), (15, 1.0), (18, 1.0)]),
+    p("Slow halves", &[(1, 1.0), (2, 0.0), (3, 1.0), (7, 1.0), (13, 1.0), (14, 0.0), (15, 1.0), (16, 0.5), (18, 2.0)]),
 ];
 
 #[cfg(test)]

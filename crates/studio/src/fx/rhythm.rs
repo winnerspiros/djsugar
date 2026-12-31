@@ -234,6 +234,114 @@ impl Effect for Beat {
     }
 }
 
+pub const REPLAY_PARAMS: [Desc; GATE_STEPS + 5] = [
+    desc("Step 1", 0.0, 16.0, 0.0),
+    desc("Step 2", 0.0, 16.0, 0.0),
+    desc("Step 3", 0.0, 16.0, 2.0),
+    desc("Step 4", 0.0, 16.0, 2.0),
+    desc("Step 5", 0.0, 16.0, 0.0),
+    desc("Step 6", 0.0, 16.0, 0.0),
+    desc("Step 7", 0.0, 16.0, 0.0),
+    desc("Step 8", 0.0, 16.0, 3.0),
+    desc("Step 9", 0.0, 16.0, 0.0),
+    desc("Step 10", 0.0, 16.0, 0.0),
+    desc("Step 11", 0.0, 16.0, 2.0),
+    desc("Step 12", 0.0, 16.0, 2.0),
+    desc("Step 13", 0.0, 16.0, 0.0),
+    desc("Step 14", 0.0, 16.0, 4.0),
+    desc("Step 15", 0.0, 16.0, 4.0),
+    desc("Step 16", 0.0, 16.0, 4.0),
+    desc("Step beats", 0.0625, 1.0, 0.25),
+    desc("Steps", 1.0, 16.0, 16.0),
+    desc("Plays", 0.0, 3.0, 0.0),
+    desc("Smooth", 0.0, 1.0, 0.1),
+    desc("Mix", 0.0, 1.0, 1.0),
+];
+
+/// How a [`Replay`] plays each step it goes back for.
+pub const REPLAY_PLAYS: [&str; 4] = ["As it was", "Backwards", "Half speed", "Double speed"];
+
+/// A pattern over time: each step says how many steps back its sound comes from, so a loop is cut up and put together
+/// anew while it plays. A step at 0 is the live sound.
+#[derive(Debug)]
+pub struct Replay {
+    rate: f32,
+    p: [f32; GATE_STEPS + 5],
+    line: Line,
+    wet: Glide,
+}
+
+impl Replay {
+    pub fn new(rate: f32) -> Self {
+        Self {
+            rate,
+            p: REPLAY_PARAMS.map(|d| d.default),
+            line: Line::new((f64::from(rate) * BACK) as usize + 8),
+            wet: Glide::default(),
+        }
+    }
+}
+
+impl Effect for Replay {
+    fn set(&mut self, i: usize, v: f32) {
+        store(&mut self.p, &REPLAY_PARAMS, i, v);
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        let [step, steps, plays, smooth, wet] = std::array::from_fn(|i| self.p[GATE_STEPS + i]);
+        let wet = self.wet.to(wet, b.left.len());
+        let t = b.transport;
+        let long = f64::from(step) * f64::from(self.rate) * 60.0 / t.bpm.max(1.0);
+        let edge = (EDGE * (0.3 + 6.0 * f64::from(smooth))).min(long * 0.4);
+        let at = t.beat / f64::from(step) * long;
+        for i in 0..b.left.len() {
+            let live: Pair = [b.left[i], b.right[i]];
+            self.line.push(live);
+            if !t.playing {
+                continue;
+            }
+            let read = |k: f64, into: f64| -> Pair {
+                let place = (k as i64).rem_euclid(steps.round() as i64) as usize;
+                let back = f64::from(self.p[place].round()) * long;
+                if back == 0.0 {
+                    return live;
+                }
+                let far = match plays.round() as u32 {
+                    1 => back + 2.0 * into - long,
+                    2 => back + 0.5 * into,
+                    3 => back - into,
+                    _ => back,
+                };
+                let far = far.clamp(0.0, BACK * f64::from(self.rate));
+                let whole = far as usize;
+                let part = (far - whole as f64) as f32;
+                let (x, y) = (self.line.whole(whole), self.line.whole(whole + 1));
+                [mix(x[0], y[0], part), mix(x[1], y[1], part)]
+            };
+            // The step that plays, over the one before it, which goes on a moment as it fades out.
+            let now = at + i as f64;
+            let k = (now / long).floor();
+            let into = now - k * long;
+            let mut y = read(k, into);
+            if into < edge {
+                let before = read(k - 1.0, into + long);
+                let up = (into / edge) as f32;
+                y = [mix(before[0], y[0], up), mix(before[1], y[1], up)];
+            }
+            b.left[i] = mix(live[0], y[0], wet.at(i));
+            b.right[i] = mix(live[1], y[1], wet.at(i));
+        }
+    }
+
+    fn reset(&mut self) {
+        self.line.clear();
+    }
+
+    fn tail(&self) -> usize {
+        (f64::from(self.rate) * BACK) as usize
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,5 +428,28 @@ mod tests {
         let out = through(fx.as_mut(), &x).0;
         assert!(level_at(&out[1200..5800], 5000.0) < 0.01, "shut");
         assert!(level_at(&out[7200..11_800], 5000.0) > 0.27, "open: {}", level_at(&out[7200..11_800], 5000.0));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn a_replay_takes_each_step_from_where_it_says() {
+        // Sixteenths at 120 BPM: 6000 frames. The third step plays the first, the fourth is live.
+        let mut knobs: Vec<(usize, f32)> = (0..GATE_STEPS).map(|i| (i, 0.0)).collect();
+        knobs.extend([(2, 2.0), (17, 4.0), (19, 0.0)]);
+        let read = |plays: f32, frame: usize| {
+            let mut knobs = knobs.clone();
+            knobs.push((18, plays));
+            let mut fx = made(EffectKind::Replay, &knobs);
+            at(through(fx.as_mut(), &clock(48_000)).0[frame])
+        };
+        assert_eq!([read(0.0, 3000), read(0.0, 15_000), read(0.0, 21_000)], [3000, 3000, 21_000]);
+        assert_eq!(read(0.0, 39_000), 27_000, "the pattern comes round again");
+        assert!((read(1.0, 13_000) - 5000).abs() <= 1, "backwards: {}", read(1.0, 13_000));
+        assert_eq!(read(2.0, 15_000), 1500);
+        assert_eq!(read(3.0, 14_000), 4000);
+        let mut fx = made(EffectKind::Replay, &[]);
+        let out = through(fx.as_mut(), &sine(100.0, 0.5, 96_000)).0;
+        let step = out.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(step < 0.05, "no clicks: {step}");
     }
 }

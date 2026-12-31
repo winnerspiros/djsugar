@@ -1,4 +1,5 @@
-//! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass.
+//! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
+//! synth with the trio and the bass in front of it; and strings and bars worked out from how they move.
 
 mod bass;
 pub mod deep;
@@ -36,6 +37,8 @@ use crate::sample::Bank;
 pub trait Instrument: Send + std::fmt::Debug {
     fn note_on(&mut self, key: u8, velocity: f32);
     fn note_off(&mut self, key: u8);
+    /// A note about to be let go is to fade `1 + by` times as fast; those that ring by themselves ignore it.
+    fn hurry(&mut self, _key: u8, _by: f32) {}
     /// Every sounding note let go at once (stop, loop wrap, seek).
     fn all_off(&mut self);
     /// A sounding note bent (semitones), pressed and slid (0 to 1); instruments without expression ignore it.
@@ -97,13 +100,13 @@ impl Kind {
     pub fn samples(&self) -> Vec<u32> {
         match self {
             Kind::Sampler { sample, .. } => vec![*sample],
+            Kind::Deep { table } => table.iter().copied().collect(),
             Kind::Zones { regions } => {
                 let mut ids: Vec<u32> = regions.iter().map(|r| r.sample).collect();
                 ids.sort_unstable();
                 ids.dedup();
                 ids
             }
-            Kind::Deep { table } => table.iter().copied().collect(),
             Kind::Synth | Kind::Drums | Kind::Bass808 | Kind::Trio | Kind::Bass | Kind::Struck => Vec::new(),
         }
     }
@@ -153,6 +156,9 @@ impl InstrumentSpec {
     pub fn shown(&self, i: usize) -> Shown {
         match self.kind {
             Kind::Synth => synth::SHOWN.get(i).copied(),
+            Kind::Sampler { .. } | Kind::Zones { .. } => sampler::SHOWN.get(i).copied(),
+            Kind::Drums => [Shown::Decibels, Shown::Semitones, Shown::Times].get(i % 3).copied(),
+            Kind::Bass808 => BASS_SHOWN.get(i).copied(),
             _ => self.knobs().get(i).map(|k| k.shown),
         }
         .unwrap_or(Shown::Plain)
@@ -164,6 +170,12 @@ impl InstrumentSpec {
             Shown::Choice(list) => Some(list),
             _ => None,
         }
+    }
+
+    /// Whether knob `i` is laid out by ratio, as frequencies and long times are, rather than by distance.
+    pub fn curve(&self, i: usize) -> bool {
+        matches!(self.shown(i), Shown::Hz | Shown::Milliseconds)
+            && self.descs().get(i).is_some_and(|d| d.min > 0.0 && d.max / d.min >= 40.0)
     }
 
     /// Value `v` of knob `i` as shown, with its unit.
@@ -216,6 +228,10 @@ impl InstrumentSpec {
     }
 }
 
+/// How the 808's knobs read.
+const BASS_SHOWN: [Shown; BASS_PARAMS.len()] =
+    [Shown::Semitones, Shown::Milliseconds, Shown::Percent, Shown::Milliseconds, Shown::Semitones, Shown::Decibels];
+
 /// Voices an instrument keeps; the oldest is taken when all sound.
 pub const VOICES: usize = 16;
 
@@ -249,6 +265,41 @@ mod tests {
         (l, r)
     }
 
+    #[test]
+    fn a_key_let_go_fast_or_slow_fades_so_and_the_next_note_is_plain() {
+        let rate = 16_000.0;
+        let mut bank = Bank::default();
+        let tone = (0..32_000).map(|i| (i as f32 * 0.1).sin() * 0.5).collect();
+        bank.insert(1, crate::Sample::mono(rate, tone));
+        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Sampler { sample: 1, slices: Vec::new() }] {
+            let mut spec = InstrumentSpec::new(kind);
+            spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
+            let release = spec.descs().iter().position(|d| d.name.contains("elease")).expect("a release knob");
+            // A fifth of a second or so, on whichever travel the knob has.
+            spec.params[release] = if spec.descs()[release].max > 1.0 { 200.0 } else { 0.3 };
+            let mut inst = spec.build(&bank, rate);
+            let mut tail = |by: Option<f32>| {
+                play(inst.as_mut(), 60, 3200);
+                if let Some(by) = by {
+                    inst.hurry(60, by);
+                }
+                inst.note_off(60);
+                let (mut l, mut r) = (vec![0.0; 1600], vec![0.0; 1600]);
+                for (a, b) in l.chunks_mut(64).zip(r.chunks_mut(64)) {
+                    inst.render(a, b);
+                }
+                let left = l[800..].iter().map(|x| x * x).sum::<f32>();
+                inst.all_off();
+                let mut rest = (vec![0.0; 64], vec![0.0; 64]);
+                (0..500).for_each(|_| inst.render(&mut rest.0, &mut rest.1));
+                left
+            };
+            let (plain, fast, slow, after) = (tail(None), tail(Some(3.0)), tail(Some(-0.75)), tail(None));
+            assert!(fast < plain * 0.2 && slow > plain * 1.3, "{:?}: {fast} {plain} {slow}", spec.kind);
+            assert!((after / plain - 1.0).abs() < 0.3, "{:?}: {after} after {plain}", spec.kind);
+        }
+    }
+
     /// The strongest frequency, by counting rising zero crossings.
     fn pitch(x: &[f32], rate: f32) -> f32 {
         let c = x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
@@ -267,6 +318,9 @@ mod tests {
             Kind::Drums,
             Kind::Bass808,
             Kind::Deep { table: Some(1) },
+            Kind::Trio,
+            Kind::Bass,
+            Kind::Struck,
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);

@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use super::Instrument;
+use super::knobs::Shown;
 use super::region::{Envelope, Looping, Pass, Region, Tone, Zone};
 use crate::dsp::{Noise, Svf, coef, db_to_gain};
 use crate::fx::Transport;
@@ -102,6 +103,52 @@ pub const SAMPLER_PARAMS: [Desc; 41] = [
     desc("Spread", 0.0, 1.0, 0.0),
 ];
 
+const OFF_ON: &[&str] = &["Off", "On"];
+/// How the knobs read.
+pub(super) const SHOWN: [Shown; SAMPLER_PARAMS.len()] = [
+    Shown::Choice(OFF_ON),
+    Shown::Whole,
+    Shown::Milliseconds,
+    Shown::Milliseconds,
+    Shown::Decibels,
+    Shown::Percent,
+    Shown::Percent,
+    Shown::Choice(&["Off", "Forward", "There and back", "While held"]),
+    Shown::Semitones,
+    Shown::Milliseconds,
+    Shown::Milliseconds,
+    Shown::Percent,
+    Shown::Percent,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Choice(&["Off", "Low", "High", "Band", "Notch"]),
+    Shown::Hz,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Milliseconds,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Semitones,
+    Shown::Semitones,
+    Shown::Percent,
+    Shown::Percent,
+    Shown::Semitones,
+    Shown::Hz,
+    Shown::Milliseconds,
+    Shown::Semitones,
+    Shown::Semitones,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Whole,
+    Shown::Choice(OFF_ON),
+    Shown::Choice(OFF_ON),
+    Shown::Choice(OFF_ON),
+    Shown::Times,
+    Shown::Milliseconds,
+    Shown::Percent,
+    Shown::Percent,
+];
+
 const KNOBS: usize = SAMPLER_PARAMS.len();
 /// The first key of the slices.
 pub const FIRST_SLICE_KEY: u8 = 36;
@@ -158,11 +205,13 @@ enum Stage {
 struct Env {
     stage: Stage,
     level: f32,
+    /// The release goes this much faster than set: 0 as set, 1 twice as fast.
+    hurry: f32,
 }
 
 impl Env {
     fn start(shape: &Shape) -> Self {
-        Self { stage: if shape.delay > 0 { Stage::Delay(shape.delay) } else { Stage::Attack }, level: 0.0 }
+        Self { stage: if shape.delay > 0 { Stage::Delay(shape.delay) } else { Stage::Attack }, ..Self::default() }
     }
 
     fn release(&mut self) {
@@ -186,6 +235,7 @@ impl Env {
             }
             return;
         }
+        let fall = if self.hurry == 0.0 { s.release } else { s.release.powf(1.0 + self.hurry) };
         for o in out {
             match self.stage {
                 Stage::Idle | Stage::Delay(_) => self.level = 0.0,
@@ -201,7 +251,7 @@ impl Env {
                     self.level = s.sustain + (self.level - s.sustain) * s.decay;
                 }
                 Stage::Release => {
-                    self.level *= s.release;
+                    self.level *= fall;
                     if self.level < 1e-4 {
                         *self = Self::default();
                     }
@@ -768,6 +818,12 @@ impl Instrument for Sampler {
             };
         }
         self.last_key = Some(key);
+    }
+
+    fn hurry(&mut self, key: u8, by: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.key == key && !v.env.let_go()) {
+            (v.env.hurry, v.modulation.hurry) = (by, by);
+        }
     }
 
     fn note_off(&mut self, key: u8) {

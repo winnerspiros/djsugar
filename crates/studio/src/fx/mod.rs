@@ -7,6 +7,7 @@ mod drive;
 mod dynamics;
 mod eq;
 mod filter;
+mod formula;
 mod grain;
 mod heat;
 mod hush;
@@ -33,6 +34,7 @@ pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
+pub use formula::*;
 pub use grain::*;
 pub use heat::*;
 pub use hush::*;
@@ -237,6 +239,8 @@ effects! {
     LiveEq "EQ live" Eq LIVE_PARAMS LiveEq;
     LinearEq "EQ linear" Eq PARAM_EQ_PARAMS LinearEq;
     Hush "Hush" Dynamics HUSH_PARAMS Hush;
+    Loud "Loud" Dynamics LOUD_PARAMS Loud;
+    Replay "Replay" Beat REPLAY_PARAMS Replay;
     Grain "Grain" Delay GRAIN_PARAMS Grain;
     Smear "Smear" Filter SMEAR_PARAMS Smear;
     Imager "Imager" Stereo IMAGER_PARAMS Imager;
@@ -363,7 +367,9 @@ impl EffectSpec {
             (EffectKind::Stereo, 0) => &TAKES,
             (EffectKind::Space, 0) => &SPACES,
             (EffectKind::StepGate, 22) => &STEP_MOVES,
-            (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) => &SWITCH,
+            (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) | (EffectKind::Chorus, 6) => &SWITCH,
+            (EffectKind::Loud, 1) => &LOUD_STYLES,
+            (EffectKind::Replay, 18) => &REPLAY_PLAYS,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
             (EffectKind::Grain, 9) => &SWITCH,
             (EffectKind::Imager, 5) => &SOLOS,
@@ -531,7 +537,8 @@ mod tests {
                     assert!(d.min == 0.0 && d.max == (names.len() - 1) as f32, "{k:?} {}", d.name);
                     assert_eq!(spec.text(i, d.max), names[names.len() - 1]);
                 } else {
-                    let plain = d.name.ends_with('Q') || ["Bits", "Steps"].contains(&d.name);
+                    let plain =
+                        d.name.ends_with('Q') || ["Bits", "Steps"].contains(&d.name) || *k == EffectKind::Replay;
                     assert!(plain || unit(k, d) != Unit::Number, "{k:?} {} has no unit", d.name);
                 }
             }
@@ -600,6 +607,30 @@ mod tests {
             let off = l[late..].iter().zip(&x).chain(r[late..].iter().zip(&y));
             let off = off.fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
             assert!(off < 2e-3, "{k:?}: {off}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn every_effect_runs_at_any_rate_tempo_and_place_in_the_song() {
+        let songs = [(0.0, 0.0), (5.0, -3.7), (999.0, 1e6), (120.0, 0.25)];
+        for k in EffectKind::ALL {
+            let spec = EffectSpec::new(k.clone());
+            for (i, rate) in [8000.0, 22_050.0, 44_100.0, 96_000.0, 192_000.0].into_iter().enumerate() {
+                let (bpm, from) = songs[i % songs.len()];
+                let mut fx = spec.build(rate).unwrap();
+                let (mut l, mut r) = music(6000);
+                crate::rt_guard::assert_no_alloc(|| {
+                    for at in (0..l.len()).step_by(MOST) {
+                        let to = (at + MOST).min(l.len());
+                        let beat = from + at as f64 / f64::from(rate) * bpm / 60.0;
+                        let transport = Transport { bpm, beat, playing: true };
+                        fx.process(Block { left: &mut l[at..to], right: &mut r[at..to], key: None, transport });
+                    }
+                });
+                let top = peak(&l).max(peak(&r));
+                assert!(l.iter().chain(&r).all(|v| v.is_finite()) && top < 10.0, "{k:?} at {rate}: {top}");
+            }
         }
     }
 }

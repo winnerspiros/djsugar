@@ -8,11 +8,17 @@ use std::sync::{Arc, Mutex};
 use djsugar_controllers::mpe::{Expression, Mpe};
 use djsugar_studio as studio;
 use studio::Command;
+use studio::mixer::Level;
+use studio::param::{
+    INSERT_MIX, INSERT_ON, ParamId, STRIP_FLIP, STRIP_FX, STRIP_GAIN, STRIP_MUTE, STRIP_PAN, STRIP_SEND, STRIP_SWAP,
+    STRIP_TRIM, STRIP_WIDTH, Slot,
+};
 
-use super::Project;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::Sound;
+use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, Decoded, TICK, What};
+use super::{Channel, Project};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use studio::fx::PluginRef;
 
@@ -142,10 +148,12 @@ impl Live {
         (live, Box::new(played))
     }
 
-    /// Rebuilds the graph when the project or what is played changed since; true when it did.
+    /// Rebuilds the graph when the project or what is played changed since; true when it did. Where only knobs
+    /// were turned, the engine is told of each and plays on in the graph it has.
     pub fn sync(&mut self, p: &Project, what: What) -> bool {
         self.studio.collect();
         let plan = self.plan;
+        self.turn(p, what);
         // A plugin that finished loading or stopped changes how late its strip is: the graph is made anew.
         if !self.plugins_changed() && self.built.as_ref().is_some_and(|(b, w, n)| b == p && *w == what && *n == plan) {
             return false;
@@ -156,6 +164,31 @@ impl Live {
         self.built = Some((p.clone(), what, plan));
         self.placed(p, what);
         true
+    }
+
+    /// Sends the knobs turned since the graph was built, when nothing else changed; then it is as built from `p`.
+    fn turn(&mut self, p: &Project, what: What) {
+        let Some((built, was, plan)) = &mut self.built else { return };
+        if *was != what || *plan != self.plan {
+            return;
+        }
+        let ids = turned(built, p);
+        if ids.is_empty() {
+            return;
+        }
+        let mut now = built.clone();
+        copy_knobs(&mut now, p);
+        if now != *p {
+            return;
+        }
+        let set = |id: ParamId| {
+            let (id, v) = render::engine_knob(p, &self.tracks, &self.strips, id, p.learned(id)?)?;
+            self.studio.set_param(id, v).then_some(())
+        };
+        // One the engine has no live knob for, or no room to hear of now, leaves the graph to be made anew.
+        if ids.into_iter().all(|id| set(id).is_some()) {
+            *built = now;
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -246,6 +279,7 @@ impl Live {
 
     /// Plays from the plan's start, after its count-in.
     pub fn play(&self) {
+        self.studio.telemetry().meters.reset_loudness();
         self.studio.locate(0);
         self.studio.play();
     }
@@ -331,11 +365,42 @@ impl Live {
         self.moved.try_iter().collect()
     }
 
-    /// Each strip's loudest sample since the last look, in the order of our strips.
-    pub fn peaks(&self, out: &mut Vec<f32>) {
-        let t = self.studio.telemetry();
+    /// Each strip's peaks since the last look and its RMS now, in the order of our strips.
+    pub fn levels(&self, out: &mut Vec<Level>) {
+        let m = &self.studio.telemetry().meters;
         out.clear();
-        out.extend(self.strips.iter().map(|&id| t.take_peak(id)));
+        out.extend(self.strips.iter().map(|&id| m.take(id)));
+    }
+
+    /// What slot `slot` of our strip `strip` turns the sound down by now, in dB (0 or less).
+    pub fn reduction(&self, strip: usize, slot: usize) -> f32 {
+        self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().meters.reduction(id, slot))
+    }
+
+    /// The note slot `slot` of our strip `strip` hears, in MIDI keys with cents as the fraction; 0 for none.
+    pub fn pitch(&self, strip: usize, slot: usize) -> f32 {
+        self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().meters.pitch(id, slot))
+    }
+
+    /// Picks the strip [`Live::scope`] hears.
+    pub fn watch(&self, strip: usize) {
+        if let Some(&id) = self.strips.get(strip) {
+            self.studio.telemetry().meters.watch(id);
+        }
+    }
+
+    /// The watched strip's newest samples, and how many have been played in all.
+    pub fn scope(&self, left: &mut [f32], right: &mut [f32]) -> u64 {
+        self.studio.telemetry().meters.scope(left, right)
+    }
+
+    /// The master's loudness since playing started.
+    pub fn loudness(&self) -> studio::loudness::Live {
+        self.studio.telemetry().meters.loudness()
+    }
+
+    pub fn rate(&self) -> f32 {
+        self.studio.setup().sample_rate
     }
 
     /// The playhead in steps of the loop, while playing.
@@ -344,6 +409,70 @@ impl Live {
         let at = (t.tick() - self.lead_ticks()).max(0.0).rem_euclid(self.span.max(1) as f64);
         let from = self.start_step() as f32;
         t.playing().then_some((at / (TICK * i64::from(super::STEP)) as f64) as f32 + from)
+    }
+}
+
+/// The knobs that stand elsewhere in `b` than in `a`, of the strips, slots, sends and channels both have.
+fn turned(a: &Project, b: &Project) -> Vec<ParamId> {
+    let mut out = Vec::new();
+    for (n, (x, y)) in a.strips.iter().zip(&b.strips).enumerate() {
+        let mut put = |moved: bool, slot, index| {
+            if moved {
+                out.push(ParamId::new(n as u16, slot, index));
+            }
+        };
+        put(x.volume != y.volume, Slot::Strip, STRIP_GAIN);
+        put(x.pan != y.pan, Slot::Strip, STRIP_PAN);
+        put(x.trim != y.trim, Slot::Strip, STRIP_TRIM);
+        put(x.width != y.width, Slot::Strip, STRIP_WIDTH);
+        put(x.mute != y.mute, Slot::Strip, STRIP_MUTE);
+        put(x.flip != y.flip, Slot::Strip, STRIP_FLIP);
+        put(x.swap != y.swap, Slot::Strip, STRIP_SWAP);
+        put(x.fx_off != y.fx_off, Slot::Strip, STRIP_FX);
+        for (k, (u, v)) in x.sends.iter().zip(&y.sends).enumerate() {
+            put(u.level != v.level, Slot::Strip, STRIP_SEND + k as u8);
+        }
+        for (k, (u, v)) in x.inserts.iter().zip(&y.inserts).enumerate() {
+            let slot = Slot::Insert(k as u8);
+            put(u.mix != v.mix, slot, INSERT_MIX);
+            put(u.off != v.off, slot, INSERT_ON);
+            for (i, (p, q)) in u.knobs.iter().zip(&v.knobs).enumerate() {
+                put(p != q, slot, i as u8);
+            }
+        }
+    }
+    for (n, (x, y)) in a.channels.iter().zip(&b.channels).enumerate() {
+        let mut put = |moved: bool, index| {
+            if moved {
+                out.push(ParamId::new(n as u16, Slot::Source, index));
+            }
+        };
+        put(x.volume != y.volume, CHANNEL_VOLUME);
+        put(x.pan != y.pan, CHANNEL_PAN);
+        // An instrument's first turned knob writes them all down: only those that differ from the sound's own moved.
+        let of = |c: &Channel| c.spec().map(|s| (0..c.descs().len()).map(|i| s.value(i)).collect::<Vec<_>>());
+        if x.knobs != y.knobs
+            && let (Some(u), Some(v)) = (of(x), of(y))
+        {
+            u.iter().zip(&v).enumerate().for_each(|(i, (p, q))| put(p != q, CHANNEL_KNOB + i as u8));
+        }
+    }
+    out
+}
+
+/// Puts every knob [`turned`] looks at in `to` where it stands in `from`.
+fn copy_knobs(to: &mut Project, from: &Project) {
+    for (x, y) in to.strips.iter_mut().zip(&from.strips) {
+        (x.volume, x.pan, x.trim, x.width) = (y.volume, y.pan, y.trim, y.width);
+        (x.mute, x.flip, x.swap, x.fx_off) = (y.mute, y.flip, y.swap, y.fx_off);
+        x.sends.iter_mut().zip(&y.sends).for_each(|(u, v)| u.level = v.level);
+        for (u, v) in x.inserts.iter_mut().zip(&y.inserts) {
+            (u.knobs, u.mix, u.off) = (v.knobs, v.mix, v.off);
+        }
+    }
+    for (x, y) in to.channels.iter_mut().zip(&from.channels) {
+        (x.volume, x.pan) = (y.volume, y.pan);
+        x.knobs.clone_from(&y.knobs);
     }
 }
 
@@ -482,6 +611,64 @@ mod tests {
         live.stop();
         voice.render(&mut l, &mut r);
         assert!(!live.playing());
+    }
+
+    #[test]
+    fn a_knob_turned_is_heard_in_the_graph_that_plays_and_a_new_effect_makes_another() {
+        let mut p = Project::default();
+        p.strips[1].inserts[0] = super::super::Insert::new(4);
+        p.strips[1].sends = vec![super::super::SendTo { to: 3, level: 0.5, pre: false }];
+        let (mut live, mut voice) = Live::start(&p, What::Pattern(0), 48_000.0);
+        live.play();
+        let (mut l, mut r) = (vec![0.0f32; 48_000], vec![0.0f32; 48_000]);
+        let mut loud = |v: &mut Box<dyn djsugar_engine::Voice>| {
+            // The first of it still glides to the new levels.
+            v.render(&mut l, &mut r);
+            v.render(&mut l, &mut r);
+            l.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+        };
+        let before = loud(&mut voice);
+        let mut q = p.clone();
+        (q.strips[0].volume, q.strips[1].inserts[0].knobs[3], q.strips[1].sends[0].level) = (0.1, 0.9, 0.2);
+        (q.strips[1].inserts[0].off, q.strips[2].width, q.channels[0].volume) = (true, 0.3, 0.7);
+        q.channels[4].turn(1, 2.0);
+        assert!(!live.sync(&q, What::Pattern(0)), "no graph was made for knobs");
+        assert!(!live.sync(&q, What::Pattern(0)) && live.built.as_ref().is_some_and(|b| b.0 == q));
+        let after = loud(&mut voice);
+        assert!(after < before * 0.3 && after > 0.0, "the master came down: {before} to {after}");
+        q.strips[1].inserts[1] = super::super::Insert::new(1);
+        q.strips[1].volume = 0.5;
+        assert!(live.sync(&q, What::Pattern(0)), "another effect is another graph");
+    }
+
+    /// What a turned knob costs the screen's thread, against making the graph anew.
+    #[test]
+    #[ignore = "a measurement"]
+    fn turning_a_knob_bench() {
+        let mut p = super::super::template(1);
+        for n in 0..24 {
+            let i = p.add_strip(&format!("Bus {n}"));
+            for k in 0..6 {
+                p.strips[i].inserts[k] = super::super::Insert::new([4, 6, 14, 5, 3, 16][k]);
+            }
+        }
+        let (mut live, mut voice) = Live::start(&p, What::Song, 48_000.0);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let mut time = |edit: &mut dyn FnMut(&mut Project, usize)| {
+            let mut spent = std::time::Duration::ZERO;
+            for n in 0..50 {
+                edit(&mut p, n);
+                let t = std::time::Instant::now();
+                live.sync(&p, What::Song);
+                spent += t.elapsed();
+                voice.render(&mut l, &mut r);
+            }
+            spent.as_secs_f64() * 1e3 / 50.0
+        };
+        let knob = time(&mut |p, n| p.strips[9].inserts[0].knobs[0] = n as f32 / 50.0);
+        let anew = time(&mut |p, n| p.strips[9].inserts[0].key = (n % 2 == 0).then_some(0));
+        eprintln!("a knob {knob:.3} ms, a new graph {anew:.3} ms");
+        assert!(knob < anew);
     }
 
     #[test]

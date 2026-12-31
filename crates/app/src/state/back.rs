@@ -83,7 +83,7 @@ impl State {
         } else if self.light_typing() {
             self.lights.typed_end(false);
         } else if self.create_typing() {
-            self.create.finding = false;
+            self.create.typed_end(false);
         } else if self.listen_typing() {
             self.listen.typing = false;
         } else if self.view == View::Prepare && self.prepare.find.typing.is_some() {

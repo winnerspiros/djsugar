@@ -1,5 +1,5 @@
 //! How the channel rack and the piano roll are drawn: a hue per channel, step pads with their velocity,
-//! the keyboard strip, note blocks and the playhead's glow.
+//! the keyboard strip and the playhead's glow.
 
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
@@ -20,7 +20,6 @@ const PAD_EDGE: u32 = rgb(0x34343c);
 pub const HEAD: u32 = rgb(0xfff3e0);
 const WHITE_KEY: [u32; 2] = [rgb(0xe9e6e0), rgb(0xc9c5bd)];
 const BLACK_KEY: [u32; 2] = [rgb(0x2a2a30), rgb(0x141417)];
-const INK: u32 = rgb(0x121214);
 pub const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 /// Channel `i`'s hue: the palette walked round, past the slot that means a kind's own.
@@ -112,34 +111,6 @@ pub fn key(p: &mut Painter, x: f32, y: f32, w: f32, h: f32, pitch: u8, lit: bool
         let label = name(pitch);
         let tw = p.text_width(st, &label);
         p.text(x + w - tw - 4.0, y + h - 3.5, st, &label);
-    }
-}
-
-/// A note block: a soft drop under it, its hue as strong as its velocity, named when there is room; a
-/// chosen one is ringed and glows, a muted one is only its outline.
-#[allow(clippy::too_many_arguments)]
-pub fn note(p: &mut Painter, b: Rect, hue: u32, vel: u8, chance: u8, chosen: bool, muted: bool, pitch: u8) {
-    let r = 3.0;
-    if chosen {
-        p.glow(b.x - 1.0, b.y - 1.0, b.w + 2.0, b.h + 2.0, r + 1.0, 8.0, (hue & 0x00ff_ffff) | 0x9000_0000);
-    } else {
-        p.glow(b.x, b.y + 1.5, b.w, b.h, r, 3.0, sugar_ui::rgba(0x0000_0090));
-    }
-    if muted {
-        p.outlined(b.x, b.y, b.w, b.h, r, 0, 1.0, mix(hue, rgb(0x777777), 0.5));
-        return;
-    }
-    let strength = (0.45 + 0.55 * f32::from(vel) / 127.0) * f32::from(chance.min(100)) / 100.0;
-    let body = mix(rgb(0x1a1a1e), hue, strength);
-    p.gradient(b.x, b.y, b.w, b.h, r, mix(body, HEAD, 0.18), body, 1.0, mix(hue, HEAD, if chosen { 0.8 } else { 0.1 }));
-    // The velocity as a bar along the bottom edge.
-    let vw = (b.w - 4.0) * f32::from(vel) / 127.0;
-    if b.h > 8.0 && vw > 1.0 {
-        p.rect(b.x + 2.0, b.y + b.h - 3.0, vw, 1.5, 0.75, sugar_ui::rgba(0xffff_ff60));
-    }
-    if b.w > 26.0 && b.h >= 11.0 {
-        let st = Style::new(8.5, Weight::Bold, if strength > 0.55 { INK } else { HEAD });
-        p.text_in(b.x + 4.0, b.y + b.h * 0.5 + 3.0, b.w - 6.0, st, &name(pitch));
     }
 }
 
