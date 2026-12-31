@@ -310,6 +310,10 @@ impl Create {
         }
         self.edit();
         let c = &mut self.project.clips[i];
+        // Fitted with no tempo of its own it filled its length, whatever that was: it keeps the speed it had.
+        if c.fit && c.tempo == 0.0 {
+            c.tempo = (15.0 * f64::from(w.rate()) * f64::from(c.speed) / per.max(1e-9)) as f32;
+        }
         c.set_ticks(c.at_ticks(), ticks(to - from), ticks(first));
         c.fades = (0, 0);
         say(s, format!("{} bars from bar {}: Place repeats it along the song", lp.bars, lp.from + 1));
@@ -1539,6 +1543,13 @@ mod tests {
         s.create_key(Key::Char('z'), CTRL);
         s.create_key(Key::Char('z'), CTRL);
         assert_eq!(pieces(&s), named(&[(16, 256, "")]));
+        // Fitted with no tempo known it filled its length: trimmed, it keeps the speed that gave it.
+        s.create.project.clips[0].fit = true;
+        pick(&mut s, Menu::More(Page::Loops), Mo::Loop(1));
+        let c = s.create.project.clips[0].clone();
+        assert_eq!((c.len, c.offset, c.tempo), (32, 64, 120.0));
+        s.create_key(Key::Char('z'), CTRL);
+        s.create.project.clips[0].fit = false;
 
         // Played backwards the drop comes first, and each piece is still called by what is heard in it.
         s.create.project.clips[0].reverse = true;
