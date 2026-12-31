@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use djsugar_engine::{Transport, Voice};
 use djsugar_studio::Telemetry;
+use djsugar_studio::dsp::pan_gains;
+use djsugar_studio::fx::{Block, Effect, EffectSpec, MOST};
 
 use super::super::edit::doc::{Piece, length};
 
@@ -118,12 +120,65 @@ impl Play {
     }
 }
 
+/// A strip's effects, level and pan put on the input as it is heard back; its take lands on that strip, and sounds
+/// the same there.
+#[derive(Debug)]
+pub struct Chain {
+    fx: Vec<(Box<dyn Effect>, f32)>,
+    level: (f32, f32),
+    /// The input, and what goes round it where an effect is mixed in.
+    own: [Vec<f32>; 2],
+    dry: [Vec<f32>; 2],
+}
+
+/// The most an effect may hold the sound back to be heard through while playing, in seconds.
+const HELD: f32 = 0.01;
+
+/// Whether one can sing or play through `e`: it is on, built in and quick enough. Gives it running.
+fn quick(e: &EffectSpec, rate: f32) -> Option<Box<dyn Effect>> {
+    let mut fx = (!e.bypass && !e.delta).then(|| e.build(rate)).flatten()?;
+    e.params.iter().enumerate().for_each(|(i, v)| fx.set(i, *v));
+    (fx.latency() as f32 <= HELD * rate).then_some(fx)
+}
+
+impl Chain {
+    pub fn new(all: &[EffectSpec], (gain, pan): (f32, f32), rate: f32) -> Chain {
+        let (l, r) = pan_gains(pan);
+        // A pan law's middle is not its loudest; the middle is as it is here.
+        let mid = pan_gains(0.0).0.max(1e-6);
+        let room = || [vec![0.0; MOST], vec![0.0; MOST]];
+        let fx = all.iter().filter_map(|e| Some((quick(e, rate)?, e.mix))).collect();
+        Chain { fx, level: (gain * l / mid, gain * r / mid), own: room(), dry: room() }
+    }
+
+    /// Runs what is in `own`'s first `n` frames through the strip.
+    fn run(&mut self, n: usize) {
+        for (fx, mix) in &mut self.fx {
+            for (d, o) in self.dry.iter_mut().zip(&self.own) {
+                d[..n].copy_from_slice(&o[..n]);
+            }
+            let [left, right] = &mut self.own;
+            fx.process(Block {
+                left: &mut left[..n],
+                right: &mut right[..n],
+                key: None,
+                transport: Default::default(),
+            });
+            for (o, d) in self.own.iter_mut().zip(&self.dry) {
+                o[..n].iter_mut().zip(&d[..n]).for_each(|(o, d)| *o = d + (*o - d) * *mix);
+            }
+        }
+    }
+}
+
 /// The input as it comes, to be heard: from the input's own thread, its rate and how much of it is wanted.
 #[derive(Debug)]
 pub struct Hear {
     pub rx: rtrb::Consumer<[f32; 2]>,
     /// Frames of the input to one of the main mix.
     pub step: f64,
+    /// Heard through a strip's effects.
+    chain: Option<Box<Chain>>,
     at: f64,
     pair: [[f32; 2]; 2],
     /// Whether enough has gathered to run without gaps.
@@ -138,10 +193,25 @@ const BURST: usize = 1024;
 
 impl Hear {
     pub fn new(rx: rtrb::Consumer<[f32; 2]>, step: f64) -> Hear {
-        Hear { rx, step, at: 0.0, pair: [[0.0; 2]; 2], flows: false, burst: 0, was: None }
+        Hear { rx, step, chain: None, at: 0.0, pair: [[0.0; 2]; 2], flows: false, burst: 0, was: None }
     }
 
+    /// Adds the input to the mix; through a strip, its effects ring on while nothing comes.
     fn mix(&mut self, left: &mut [f32], right: &mut [f32], gain: f32) {
+        let Some(mut c) = self.chain.take() else { return self.feed(left, right, gain) };
+        for (left, right) in left.chunks_mut(MOST).zip(right.chunks_mut(MOST)) {
+            let n = left.len();
+            c.own.iter_mut().for_each(|b| b[..n].fill(0.0));
+            let [a, b] = &mut c.own;
+            self.feed(&mut a[..n], &mut b[..n], gain);
+            c.run(n);
+            left.iter_mut().zip(&c.own[0]).for_each(|(l, x)| *l += x * c.level.0);
+            right.iter_mut().zip(&c.own[1]).for_each(|(r, x)| *r += x * c.level.1);
+        }
+        self.chain = Some(c);
+    }
+
+    fn feed(&mut self, left: &mut [f32], right: &mut [f32], gain: f32) {
         let want = (left.len() as f64 * self.step).ceil() as usize;
         let here = self.rx.slots();
         let more = here.saturating_sub(self.was.unwrap_or(here));
@@ -181,6 +251,7 @@ impl Hear {
 enum Order {
     Play(Option<Box<Play>>),
     Hear(Option<Box<Hear>>),
+    Through(Option<Box<Chain>>),
     /// The input's count of what came; None stops the notes.
     Note(Option<Arc<AtomicU64>>),
 }
@@ -257,6 +328,11 @@ impl Desk {
         self.order(Order::Hear(h.map(Box::new)));
     }
 
+    /// Hears the input through a strip's effects, or as it is.
+    pub fn through(&mut self, c: Option<Chain>) {
+        self.order(Order::Through(c.map(Box::new)));
+    }
+
     pub fn loudness(&self, gain: f32) {
         self.shown.gain.store(gain.to_bits(), Ordering::Relaxed);
     }
@@ -313,6 +389,13 @@ impl Booth {
                 Order::Hear(h) => {
                     let old = std::mem::replace(&mut self.hear, h);
                     self.done(Order::Hear(old));
+                }
+                Order::Through(c) => {
+                    let old = match &mut self.hear {
+                        Some(h) => std::mem::replace(&mut h.chain, c),
+                        None => c,
+                    };
+                    self.done(Order::Through(old));
                 }
                 Order::Note(n) => {
                     let old = std::mem::replace(&mut self.came, n);
@@ -532,6 +615,43 @@ mod tests {
         desk.hear(None);
         desk.note(None);
         assert_eq!(crate::bench::allocs(|| (0..4).for_each(|_| v.render(&mut l, &mut r))), 0);
+    }
+
+    #[test]
+    fn the_input_is_heard_through_a_strips_effects_without_allocating_and_rings_on() {
+        use djsugar_studio::fx::EffectKind;
+        let (mut desk, mut v) = booth();
+        let (mut tx, rx) = rtrb::RingBuffer::new(48_000);
+        desk.hear(Some(Hear::new(rx, 1.0)));
+        desk.loudness(1.0);
+        let mut off = EffectSpec::new(EffectKind::Distortion);
+        off.bypass = true;
+        let strip = [EffectSpec::new(EffectKind::Reverb), off];
+        let chain = Chain::new(&strip, (0.5, 1.0), 48_000.0);
+        assert_eq!(chain.fx.len(), 1, "one passed by is not heard");
+        desk.through(Some(chain));
+        let feed = |tx: &mut rtrb::Producer<[f32; 2]>, k: usize| {
+            for i in 0..480 {
+                let x = ((k * 480 + i) as f32 * 0.05).sin();
+                tx.push([x, x]).unwrap();
+            }
+        };
+        let (mut l, mut r) = (vec![0.0f32; 480], vec![0.0f32; 480]);
+        let (mut left, mut right) = (0.0f32, Vec::new());
+        for k in 0..30 {
+            if k < 10 {
+                feed(&mut tx, k);
+            }
+            assert_eq!(crate::bench::allocs(|| v.render(&mut l, &mut r)), 0);
+            left = l.iter().fold(left, |m, x| m.max(x.abs()));
+            right.push(r.iter().fold(0.0f32, |m, x| m.max(x.abs())));
+        }
+        assert!(left < 1e-3 && right[4] > 0.2, "all to the right: {left} {right:?}");
+        assert!(right[25] > 1e-4, "the room rings on after the last of it");
+        desk.through(None);
+        v.render(&mut l, &mut r);
+        v.render(&mut l, &mut r);
+        assert!(r.iter().all(|x| *x == 0.0));
     }
 
     #[test]
