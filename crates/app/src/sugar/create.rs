@@ -1599,7 +1599,7 @@ impl Create {
         if self.rack_wheel(x, y, dy) {
             return true;
         }
-        if self.section == MIXER && self.mix_wheel(x, y, dy) {
+        if self.section == MIXER && !self.files && self.mix_wheel(x, y, dy) {
             return true;
         }
         let Some(n) = self.bars.areas.iter().position(|a| a.hit(x, y)) else { return false };
