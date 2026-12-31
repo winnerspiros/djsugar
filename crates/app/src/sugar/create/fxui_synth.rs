@@ -4,14 +4,16 @@
 use std::sync::{Arc, Mutex};
 
 use djsugar_studio::Bank;
-use djsugar_studio::instrument::{DRUM_KEYS, InstrumentSpec, Kind};
+use djsugar_studio::instrument::{DRUM_KEYS, InstrumentSpec, Kind, deep};
 use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::fxui::{Fx, Item, Over};
+use super::fxui_fm;
 use super::fxui_grips::{KEY, SPAN, drawn, moment};
 use super::fxui_pics::{peaks, trace};
+use super::fxui_shape::Envelope;
 use super::kit::{self, S1, S2, S3};
 use super::mixer::{TINY, cut};
 use super::{Cr, Create, TOUCH, chip, fade, hit, sound};
@@ -21,6 +23,8 @@ use crate::state::{State, Target};
 
 /// How wide the sections stand, and the room a picture takes beside the knobs or over them.
 const PARTS: f32 = 150.0;
+/// Under this width the sections are stepped through over the knobs instead.
+const NARROW: f32 = 560.0;
 const RATE: f32 = 48_000.0;
 /// The note drawn: how long it is held, how long it may ring, and the columns its loudness is drawn in.
 const HELD: f32 = 1.0;
@@ -101,7 +105,8 @@ impl Create {
     /// The switch between the open channel's presets and its knobs, where it has any.
     pub(super) fn knobs_chip(&self, p: &mut Painter, s: &mut State, r: Rect) {
         if !self.project.channels[self.channel].descs().is_empty() {
-            chip(p, s, r, "Knobs", self.fx.knobs && !self.wave_shown(), Cr::Fx(Fx::Knobs));
+            let word = if r.w < 60.0 { "" } else { "Knobs" };
+            chip(p, s, r, word, self.fx.knobs && !self.wave_shown(), Cr::Fx(Fx::Knobs));
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.plug_chip(p, s, Rect::new(r.x - r.w - S2, r.y, r.w, r.h));
@@ -138,8 +143,27 @@ impl Create {
             let names = spec.choices(usize::from(id.index.saturating_sub(CHANNEL_KNOB)));
             return self.place_list(p, s, body, id, names);
         }
+        let row = |(n, x): (usize, &(&str, usize, usize))| (x.0.to_owned(), n == part, Fx::Part(n as u8), None);
+        match self.fx.over {
+            Over::Parts => {
+                let rows: Vec<_> = parts.iter().enumerate().map(row).collect();
+                return self.list_rows(p, s, body, &rows);
+            }
+            Over::Routes if spec.kind == Kind::Fm => return self.fm_routes(p, s, body, &spec),
+            _ => {}
+        }
         let turned = !self.project.channels[c].knobs.is_empty();
-        if parts.len() > 1 || turned {
+        if body.w < NARROW && (parts.len() > 1 || turned) {
+            let plain = if turned { 110.0 } else { 0.0 };
+            let steps = Rect::new(body.x, body.y, body.w - plain, TOUCH);
+            let names: Vec<&str> = parts.iter().map(|x| x.0).collect();
+            self.steps(p, s, steps, ("Section", true), &names, part, Cr::Fx(Fx::Parts), |n| Cr::Fx(Fx::Part(n)));
+            if turned {
+                let b = Rect::new(body.x + body.w - plain + S1, body.y, plain - S1, TOUCH);
+                chip(p, s, b, "As it came", false, Cr::Fx(Fx::Plain));
+            }
+            body = Rect::new(body.x, body.y + TOUCH + S2, body.w, body.h - TOUCH - S2);
+        } else if parts.len() > 1 || turned {
             let side = Rect::new(body.x, body.y, PARTS, body.h);
             hit(s, side, Target::Create(Cr::Fx(Fx::Ground)));
             let rows = parts.len() + usize::from(turned);
@@ -164,14 +188,29 @@ impl Create {
             }
             body = Rect::new(body.x + PARTS + S3, body.y, body.w - PARTS - S3, body.h);
         }
+        if spec.kind == Kind::Fm && part == 0 {
+            let raised = self.fm_raised(r);
+            return self.fm_matrix(p, s, body, &spec, raised);
+        }
+        let operator = fxui_fm::operator(part).filter(|_| spec.kind == Kind::Fm);
+        let tint = operator.map_or(tint, look::hue);
         let (_, first, count) = parts[part];
+        if Self::has_matrix(&spec, first) {
+            return self.matrix_board(p, s, body, &spec, first, tint);
+        }
+        if Self::has_columns(&spec, first) {
+            return self.columns_board(p, s, body, &spec, (first, count), tint);
+        }
+        if matches!(spec.kind, Kind::Deep { .. }) && first == deep::at::ROW {
+            return self.rows_board(p, s, body, &spec, tint);
+        }
         let items: Vec<Item> = (first..(first + count).min(descs.len()))
             .filter_map(|n| {
                 let id = ParamId::new(c as u16, Slot::Source, CHANNEL_KNOB.checked_add(u8::try_from(n).ok()?)?);
                 let v = spec.value(n);
                 Some(Item {
                     id,
-                    name: descs[n].name.into(),
+                    name: if operator.is_some() { fxui_fm::short(descs[n].name).into() } else { descs[n].name.into() },
                     text: spec.text(n, v),
                     places: spec.choices(n),
                     v,
@@ -180,12 +219,14 @@ impl Create {
             })
             .collect();
         // A sound of samples has its own picture; the knobs have all the room.
-        if !spec.kind.samples().is_empty() {
+        if !spec.kind.samples().is_empty() && Self::place_knobs(&spec, first).is_none() {
             return self.board(p, s, body, &items, tint);
         }
         // The picture beside the knobs on a phone held across, over them where it is tall.
+        let shape = Envelope::of(&spec, first, count);
         let (pic, board) = if body.h < 420.0 {
-            let w = (body.w * 0.34).floor();
+            let sampled = Self::place_knobs(&spec, first).is_some();
+            let w = (body.w * if shape.is_some() || sampled { 0.46 } else { 0.34 }).floor();
             (Rect::new(body.x + body.w - w, body.y, w, body.h), Rect::new(body.x, body.y, body.w - w - S2, body.h))
         } else {
             // The picture takes what the knobs leave: each row of dials and of stepped knobs what it needs.
@@ -197,8 +238,27 @@ impl Create {
             let h = (body.h - need - S2).clamp(body.h * 0.36, body.h * 0.7).floor();
             (Rect::new(body.x, body.y, body.w, h), Rect::new(body.x, body.y + h + S2, body.w, body.h - h - S2))
         };
-        self.note_heard(p, s, pic, &spec, tint);
-        self.fx.travel = 0.0;
+        (self.fx.travel, self.fx.columns.2) = (0.0, 0);
+        self.fx.scales.clear();
+        // A designed drum has a picture of its own, dragged by its grips.
+        let gripped = matches!(spec.kind, Kind::Drum | Kind::Boom);
+        let filter = Self::filter_knobs(&spec, first, count).filter(|_| !gripped);
+        match (filter, shape.filter(|_| !gripped)) {
+            _ if self.place_picture(p, s, pic, &spec, first, tint) => {}
+            _ if operator.is_some() => self.op_picture(p, s, pic, &spec, operator.unwrap_or(0)),
+            _ if spec.kind == Kind::Fm && part == fxui_fm::DRAWN_PART => self.drawn_picture(p, s, pic, &spec, tint),
+            // A filter with its own envelope has a picture of each.
+            (Some(f), Some(e)) => {
+                let half = ((pic.h - S1) * 0.5).floor();
+                self.cutoff_picture(p, s, Rect::new(pic.x, pic.y, pic.w, half), &spec, f, tint);
+                let low = Rect::new(pic.x, pic.y + half + S1, pic.w, pic.h - half - S1);
+                self.envelope_picture(p, s, low, &e, tint);
+            }
+            (Some(f), None) => self.cutoff_picture(p, s, pic, &spec, f, tint),
+            (None, Some(e)) => self.envelope_picture(p, s, pic, &e, tint),
+            (None, None) if self.wave_picture(p, pic, &spec, first, tint) => {}
+            (None, None) => self.note_heard(p, s, pic, &spec, tint),
+        }
         if spec.kind == Kind::Organ && first == 0 {
             self.drawbars(p, s, board, &spec, tint);
         } else {
@@ -207,7 +267,7 @@ impl Create {
     }
 
     /// One note of `spec` drawn in `r`: its loudness from the key down to its end, and its wave; a tap plays it.
-    fn note_heard(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec, tint: u32) {
+    pub(super) fn note_heard(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec, tint: u32) {
         kit::well(p, r);
         hit(s, r, Target::Create(Cr::Sound(sound::Sp::Hear)));
         let heard = &mut self.heard_note;
@@ -277,6 +337,9 @@ mod tests {
             Kind::Struck,
             Kind::Boom,
             Kind::Fm,
+            Kind::Partials { image: None },
+            Kind::Grains { sample: None },
+            Kind::Analog,
         ]) {
             let spec = InstrumentSpec::new(kind.clone());
             let parts = spec.groups().len().max(1);
@@ -287,6 +350,11 @@ mod tests {
                     (s.create.fx.part, s.create.fx.page) = (part as u8, page);
                     paint_at(&mut s, w, h);
                     for x in &s.hits {
+                        if x.target == Target::Create(Cr::Fx(Fx::Columns)) {
+                            let (_, first, count) = s.create.fx.columns;
+                            assert!(x.rect.w >= 200.0 && x.rect.h >= 120.0, "{:?}", x.rect);
+                            seen[first..first + count].fill(true);
+                        }
                         let Target::Create(Cr::Turn(id)) = x.target else { continue };
                         if id.slot == Slot::Source && id.index >= CHANNEL_KNOB {
                             assert!(x.rect.w >= TOUCH - 0.5 && x.rect.h >= TOUCH - 0.5, "{kind:?}: {:?}", x.rect);
