@@ -1156,6 +1156,7 @@ impl Create {
     /// Moves where playing starts to `step`; while the song plays it goes on from there.
     pub(super) fn go(&mut self, s: &mut State, step: u32) {
         self.cursor = step;
+        self.midi.paused = None;
         if self.live.as_ref().is_some_and(Live::playing) && self.what() == What::Song {
             self.play_from(s, self.plan(false));
         }

@@ -123,6 +123,8 @@ pub struct Live {
     synths: Option<Synths>,
     gear: Gear,
     rate: f32,
+    /// How often it was played or stopped, by whoever did.
+    turns: std::cell::Cell<u32>,
     /// The tempo heard from a clock followed, eased, and whether it ran at the last look.
     followed: Option<(f64, bool)>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -274,6 +276,7 @@ impl Live {
             synths: None,
             gear: Gear::default(),
             rate,
+            turns: std::cell::Cell::new(0),
             followed: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             windows: Windows::default(),
@@ -465,6 +468,7 @@ impl Live {
         match (ran, r.running) {
             (false, true) => {
                 self.studio.locate(tick(r.at.beat).max(0.0) as i64);
+                self.turns.set(self.turns.get() + 1);
                 self.studio.play();
             }
             (true, false) => self.stop(),
@@ -493,7 +497,13 @@ impl Live {
     pub fn play(&self) {
         self.studio.telemetry().meters.reset_loudness();
         self.studio.locate(0);
+        self.turns.set(self.turns.get() + 1);
         self.studio.play();
+    }
+
+    /// A number that is another once it is played or stopped again.
+    pub fn turns(&self) -> u32 {
+        self.turns.get()
     }
 
     /// Goes to `step` of what plays, as [`Live::step`] tells it; one it does not reach is left alone.
@@ -513,6 +523,7 @@ impl Live {
     }
 
     pub fn stop(&self) {
+        self.turns.set(self.turns.get() + 1);
         self.studio.stop();
         self.studio.send(Command::Panic);
     }
@@ -1137,7 +1148,9 @@ mod tests {
         ] {
             live.plan(Plan { region, from, ..Plan::default() });
             live.sync(&p, What::Song);
+            let turns = live.turns();
             live.play();
+            assert_ne!(live.turns(), turns);
             live.jump(to);
             voice.render(&mut l, &mut r);
             let at = live.step().unwrap();

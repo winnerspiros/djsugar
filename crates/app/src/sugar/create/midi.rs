@@ -15,7 +15,7 @@ use super::{Cr, Create, PIANO, say};
 use crate::create::devices::Devices;
 use crate::create::gear::{self, Goal, Map, Moved};
 use crate::create::links::{Did, Links, OPEN, Pickup, Tie};
-use crate::create::live::{Heard, Live};
+use crate::create::live::{Heard, Live, Plan};
 use crate::create::render::What;
 use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::sync::{Buttons, Sync};
@@ -47,12 +47,15 @@ pub fn ways_file() -> Option<std::path::PathBuf> {
     crate::store::dir().map(|d| d.join("create-keys.txt"))
 }
 
-/// What played when it was paused, the step it had come to, and where the cursor stood.
+/// What played when it was paused, in which arrangement and with the cursor where, the step it had come to, and the
+/// studio's count of times it was played or stopped.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Paused {
     what: What,
-    at: f32,
+    arrangement: usize,
     cursor: u32,
+    at: f32,
+    turns: u32,
 }
 
 /// Create's MIDI state.
@@ -527,8 +530,14 @@ impl Create {
                 self.midi.paused = None;
                 if self.live.as_ref().is_some_and(Live::playing) { self.play(s) } else { self.cursor = 0 }
             }
-            "song back" => self.cursor = self.project.bar_start(self.cursor.saturating_sub(1)),
-            "song on" => self.cursor = self.project.bar_start(self.cursor) + bar,
+            "song back" => {
+                self.midi.paused = None;
+                self.cursor = self.project.bar_start(self.cursor.saturating_sub(1));
+            }
+            "song on" => {
+                self.midi.paused = None;
+                self.cursor = self.project.bar_start(self.cursor) + bar;
+            }
             "bank left" => self.midi.surfaces.shift(-(crate::create::surface::STRIPS as isize)),
             "bank right" => self.midi.surfaces.shift(crate::create::surface::STRIPS as isize),
             _ => {
@@ -708,30 +717,32 @@ impl Create {
         let at = self.playhead();
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             live.stop();
-            let (what, cursor) = (self.what(), self.cursor);
-            self.midi.paused = at.filter(|_| pause).map(|at| Paused { what, at, cursor });
+            let turns = live.turns();
+            let (what, arrangement, cursor) = (self.what(), self.project.arrangement, self.cursor);
+            self.midi.paused = at.filter(|_| pause).map(|at| Paused { what, arrangement, cursor, at, turns });
         } else if !pause {
             self.midi.paused = None;
         }
     }
 
-    /// Plays on from where it was paused, what was launched as it was laid. A bar counted in first leads to the step
-    /// itself in the song, and to the start of a loop or pattern.
+    /// Whether nothing was played, stopped, moved or opened since it was paused.
+    fn still_paused(&self, p: &Paused) -> bool {
+        let here = (self.what(), self.project.arrangement, self.cursor);
+        (p.what, p.arrangement, p.cursor) == here && self.live.as_ref().is_some_and(|l| l.turns() == p.turns)
+    }
+
+    /// Plays on from where it was paused, at once: it is the same pass that goes on, so no bar is counted in and what
+    /// was launched stays as it was laid.
     fn resume(&mut self, s: &mut State, paused: Option<Paused>) {
         let Some(Paused { what, at, .. }) = paused else { return };
-        let mut plan = self.plan(true);
-        if what == What::Song && plan.region.is_none() {
-            plan.from = at as u32;
-        }
+        let plan = Plan { lead: 0, ..self.plan(true) };
         if self.start(s)
             && let Some(live) = &mut self.live
         {
             live.plan(plan);
             live.sync(&self.project, what);
             live.play();
-            if plan.lead == 0 {
-                live.jump(at);
-            }
+            live.jump(at);
         }
     }
 
@@ -758,8 +769,7 @@ impl Create {
             return;
         }
         let playing = self.live.as_ref().is_some_and(Live::playing);
-        let here = (self.what(), self.cursor);
-        let paused = self.midi.paused.take().filter(|p| (p.what, p.cursor) == here);
+        let paused = self.midi.paused.take().filter(|p| self.still_paused(p));
         match b {
             Transport::Start if !playing => {
                 self.cursor = 0;
@@ -901,7 +911,10 @@ impl Create {
             Act::Stop => (self.cursor, self.midi.paused) = (0, None),
             Act::Play => {}
             Act::Record => self.recording ^= true,
-            Act::Jog(by) => self.cursor = self.cursor.saturating_add_signed(i32::from(by)),
+            Act::Jog(by) => {
+                self.midi.paused = None;
+                self.cursor = self.cursor.saturating_add_signed(i32::from(by));
+            }
             Act::Launch(track, n) => {
                 let Some(i) = self.project.clips.iter().enumerate().filter(|c| c.1.track == track).nth(n).map(|c| c.0)
                 else {
@@ -1054,7 +1067,7 @@ mod tests {
         assert_eq!(c.pressed("Keys", [0x90, 40, 90]), ["play"]);
         c.midi.devices.set("Keys", |d| d.knobs = false);
         assert!(c.pressed("Keys", [0x90, 40, 90]).is_empty());
-        let paused = Some(Paused { what: What::Song, at: 20.0, cursor: 0 });
+        let paused = Some(Paused { what: What::Song, arrangement: 0, cursor: 0, at: 20.0, turns: 0 });
         c.midi.paused = paused;
         c.halt(true);
         assert_eq!(c.midi.paused, paused, "paused already");
