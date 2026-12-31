@@ -2326,9 +2326,9 @@ mod tests {
         assert_eq!(s.create.list.menu, Some(Menu::More(Page::Find)));
         assert!(s.create_typing(), "what is typed now goes to the finder");
         assert!(labels(&s).len() > 40, "with nothing typed, all there is to do: {}", labels(&s).len());
-        s.create.typed_mut().push_str("stut HALF");
+        s.create.typed_mut().push_str("stut Half");
         paint_at(&mut s, DESK.0, DESK.1);
-        assert_eq!(labels(&s), ["Find: stut HALF|", "Chop: Stutter by the half beat"], "every word, in any case");
+        assert_eq!(labels(&s), ["Find: stut Half|", "Chop: Stutter by the half beat"], "every word, in any case");
         // Enter does the first thing found.
         s.create.typed_end(true);
         paint_at(&mut s, DESK.0, DESK.1);

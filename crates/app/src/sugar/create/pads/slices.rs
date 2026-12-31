@@ -10,7 +10,7 @@ use super::super::{Cr, Create, Note, SMALL, STEP, fade, hit, say};
 use super::menu::{BEAT_CUTS, EVEN, Menu, source_name};
 use super::{Edge, NEAR, Pd, TOOL, aside, stem, tools};
 use crate::create::look;
-use crate::create::pads::{self, Look, PADS, Played, Source, Turn};
+use crate::create::pads::{self, Look, Played, Source, Turn};
 use crate::state::{State, Target};
 
 /// Points within which a cut let along by hand goes to a hit, or to where the sound is still.
@@ -32,19 +32,29 @@ impl Create {
         Some(self.loop_look()?.seconds * f64::from(b - a))
     }
 
-    pub(super) fn recut(&mut self, how: impl FnOnce(&Look, (f32, f32), f32) -> Vec<(f32, f32)>) {
-        let sense = self.pads.sense;
-        let Some(span) = self.kit().and_then(|k| k.span()) else { return };
-        let Some(parts) = self.loop_look().map(|l| how(l, span, sense)) else { return };
+    /// The open loop cut as `how` says from its look, the part of it cut now, and how many slices there is room for.
+    pub(super) fn recut(&mut self, s: &mut State, how: impl FnOnce(&Look, (f32, f32), usize) -> Vec<(f32, f32)>) {
+        let Some((span, room)) = self.kit().and_then(|k| Some((k.span()?, k.room()))) else { return };
+        let Some(parts) = self.loop_look().map(|l| how(l, span, room)) else { return };
+        if parts.len() > room {
+            return say(s, format!("That is {} slices, and {room} pads are free", parts.len()));
+        }
         self.edit();
         let i = self.pads.chosen;
-        if let Some(k) = self.kit_mut() {
-            k.recut(&parts);
-            // On a slice still, where the chosen one is gone.
-            let last = (0..k.pads.len()).rev().find(|&n| k.slice(n).is_some());
-            let to = if k.slice(i).is_some() { i } else { last.unwrap_or(i) };
-            self.choose_pad(to);
-        }
+        let Some(k) = self.kit_mut() else { return };
+        k.recut(&parts);
+        // On a slice still, where the chosen one is gone.
+        let last = (0..k.pads.len()).rev().find(|&n| k.slice(n).is_some());
+        let to = if k.slice(i).is_some() { i } else { last.unwrap_or(i) };
+        self.choose_pad(to);
+        let n = parts.len();
+        say(s, format!("{n} slice{}", if n == 1 { "" } else { "s" }));
+    }
+
+    /// The loop, or `span` of it, cut at its hits as many of them as are taken now.
+    pub(super) fn cut_at_hits(&mut self, s: &mut State, span: Option<(f32, f32)>) {
+        let sense = self.pads.sense;
+        self.recut(s, |l, now, room| l.at_hits(span.unwrap_or(now), sense, room));
     }
 
     /// The loop cut as row `n` of [`Menu::Slice`] says.
@@ -55,25 +65,22 @@ impl Create {
         let evens = 2 + BEAT_CUTS.len();
         let marks = evens + EVEN.len();
         match n {
-            0 => self.recut(|l, span, sense| l.at_hits(span, sense)),
-            1 => self.recut(|l, span, _| l.every(span, bar, bpm)),
-            n if n < evens => self.recut(|l, span, _| l.every(span, BEAT_CUTS[n - 2].1, bpm)),
-            n if n < marks => self.recut(|l, span, _| l.equal(span, EVEN[n - evens])),
+            0 => self.cut_at_hits(s, None),
+            1 => self.recut(s, |l, span, _| l.every(span, bar, bpm)),
+            n if n < evens => self.recut(s, |l, span, _| l.every(span, BEAT_CUTS[n - 2].1, bpm)),
+            n if n < marks => self.recut(s, |l, span, _| l.equal(span, EVEN[n - evens])),
             n if n == marks => {
                 if self.loop_look().is_none_or(|l| l.marks.is_empty()) {
                     return say(s, "There are no markers in this file: the audio editor puts them there".into());
                 }
-                self.recut(|l, span, _| l.at_marks(span));
+                self.recut(s, |l, span, _| l.at_marks(span));
             }
-            n if n > marks + 1 => return self.pads_press(s, Pd::ChopHere),
+            n if n > marks + 1 => self.pads_press(s, Pd::ChopHere),
             _ => {
                 self.pads.view = None;
-                self.recut(|l, _, sense| l.at_hits((0.0, 1.0), sense));
+                self.cut_at_hits(s, Some((0.0, 1.0)));
             }
         }
-        let n = self.kit().map_or(0, |k| k.sliced());
-        let full = if n == PADS { ", as many as there are pads" } else { "" };
-        say(s, format!("{n} slice{}{full}", if n == 1 { "" } else { "s" }));
     }
 
     /// Takes hold of the cut nearest the touch; away from every cut the slice under it is chosen and heard.
@@ -83,8 +90,8 @@ impl Create {
         let share = seen.0 + (x - w.x) / w.w.max(1.0) * (seen.1 - seen.0);
         let Some(k) = self.kit() else { return };
         let parts: Vec<(usize, (f32, f32))> = (0..k.pads.len()).filter_map(|n| Some((n, k.slice(n)?))).collect();
-        let last = parts.last().map_or(0, |l| l.0);
-        let ends = parts.last().map(|(_, l)| (Edge::Tail, (place(l.1) - x).abs()));
+        let last = k.last_slice().unwrap_or(0);
+        let ends = k.span().map(|l| (Edge::Tail, (place(l.1) - x).abs()));
         let starts = parts.iter().map(|(n, part)| (Edge::Cut(*n), (place(part.0) - x).abs()));
         let near = starts.chain(ends).filter(|c| c.1 < NEAR).min_by(|a, b| a.1.total_cmp(&b.1));
         let under = parts.iter().find(|(_, part)| (part.0..part.1).contains(&share)).copied();
@@ -213,7 +220,9 @@ impl Create {
         let Some(k) = self.kit_mut() else { return };
         // What is all but silent stays so.
         for (i, peak) in peaks.into_iter().filter(|p| p.1 > top * 0.02) {
-            k.pads[i].gain = (20.0 * (top / peak).log10()).min(12.0);
+            // A layer's own level is over its pad's.
+            let own = k.pads[i].layers[0].gain;
+            k.pads[i].gain = (20.0 * (top / peak).log10() - own).clamp(-36.0, 12.0);
         }
         say(s, "Every slice is as loud as the loudest".into());
         self.sound_pad(s);

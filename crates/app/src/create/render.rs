@@ -584,6 +584,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let Some(s) = sp.strip_mut(strips[i]) else { continue };
         (s.trim_db, s.gain_db, s.pan, s.width) = (st.trim, db(st.volume), st.pan, st.width);
         (s.flip, s.swap, s.mute, s.fx_off) = (st.flip, st.swap, st.mute, st.fx_off);
+        // The master alone is all there is.
+        s.solo = st.solo && i > 0;
         s.delay_ms = st.delay;
         let used = st.inserts.iter().rposition(|x| !x.is_empty()).map_or(0, |k| k + 1);
         s.inserts = st.inserts[..used]
@@ -660,8 +662,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             Sound::Kit(kit) => kit.strips().iter().map(to).collect(),
             _ => ch.outputs.iter().map(to).collect(),
         };
-        // Its strip heard alone, what goes to others stays out; heard alone itself, all of it is in.
-        t.strip.solo = ch.solo || (t.outputs.is_empty() && alone(ch.strip));
+        // Its strip heard alone lets in what goes there; heard alone itself, all it plays is in, wherever it goes.
+        t.strip.solo = ch.solo;
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
@@ -1115,6 +1117,9 @@ mod tests {
         p.channels[c].strip = 1;
         p.strips[1].solo = true;
         assert!(peak(&p, 0) < loud * 0.02, "{}", peak(&p, 0));
+        p.patterns[0].notes[c].push(Note::new(0, 24, 36, 127));
+        assert!(peak(&p, 0) > loud * 0.5, "the kick, which goes there, is heard");
+        p.patterns[0].notes[c].pop();
         (p.strips[1].solo, p.strips[3].solo) = (false, true);
         assert!(peak(&p, 0) > loud * 0.5);
         (p.strips[3].solo, p.channels[c].solo) = (false, true);
