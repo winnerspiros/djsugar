@@ -9,7 +9,7 @@ use djsugar_studio::param::{ParamId, STRIP_FX, STRIP_SEND, Slot};
 use djsugar_studio::project::MOST_DELAY;
 use serde_json::{Value, json};
 
-use super::knobs::TEMPO;
+use super::knobs::of_song;
 use super::rack::carried;
 use super::{COLOURS, Project, render};
 
@@ -442,7 +442,7 @@ impl Project {
             t.strip = at(t.strip).unwrap_or(0);
         }
         self.aim_automation(|id| match id.slot {
-            Slot::Strip | Slot::Insert(_) if id != TEMPO => {
+            Slot::Strip | Slot::Insert(_) if !of_song(id) => {
                 at(usize::from(id.strip)).map(|k| ParamId { strip: k as u16, ..id })
             }
             _ => Some(id),
@@ -519,6 +519,7 @@ mod tests {
 
     use super::super::{Clip, Kind, Point};
     use super::*;
+    use crate::create::TEMPO;
 
     fn aimed(p: &Project) -> Vec<ParamId> {
         let of = |c: &Clip| match c.kind {

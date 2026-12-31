@@ -8,8 +8,8 @@ use sugar_ui::{Painter, Style};
 
 use super::kit::{self, Icon, Look, S2, S3, S4, SUGAR, TEXT, TOUCH};
 use super::*;
-use crate::create::TEMPO as TEMPO_ID;
 use crate::create::look;
+use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
 
 /// Taps further apart than this start a new tempo; this many of the last ones make it.
 const PAUSE: Duration = Duration::from_millis(2000);
@@ -218,7 +218,8 @@ impl Create {
     /// Returns where it ends.
     pub(super) fn master_well(&mut self, p: &mut Painter, s: &mut State, x: f32, y: f32, room: f32) -> f32 {
         let picture = if room >= 200.0 { 120.0 } else { 0.0 };
-        let w = picture + 74.0;
+        let both = room >= picture + 74.0 + TOUCH;
+        let w = picture + if both { 74.0 + TOUCH } else { 74.0 };
         if room < w {
             return x;
         }
@@ -238,12 +239,16 @@ impl Create {
         }
         let m = self.desk.meters.first().copied().unwrap_or_default();
         mixer::meter(p, Rect::new(r.x + picture + S2, r.y + 8.0, 10.0, r.h - S4), m);
-        let id = ParamId::new(0, Slot::Strip, STRIP_GAIN);
-        let t = Target::Create(Cr::Turn(id));
-        let volume = mixer::taper(self.project.strips[0].volume);
-        let knob = Rect::new(r.x + r.w - TOUCH, r.y, TOUCH, TOUCH);
-        look::dial(p, (knob.x + 24.0, knob.y + 24.0), 16.0, (0.0, volume), SUGAR, kit::lift(s, t));
-        hit(s, knob, t);
+        // Its level, and beside it the whole song's pitch, a semitone either way or an octave.
+        let level = ParamId::new(0, Slot::Strip, STRIP_GAIN);
+        let knobs = [("Level", level, 0.0), ("Pitch", SONG_PITCH, 0.5)];
+        for (n, &(name, id, from)) in knobs[..if both { 2 } else { 1 }].iter().enumerate() {
+            let knob = Rect::new(r.x + picture + 26.0 + n as f32 * TOUCH, r.y, TOUCH, TOUCH);
+            let at = self.project.learned(id).unwrap_or_default();
+            let c = (knob.x + 24.0, knob.y + 19.0);
+            look::small_dial(p, c, 14.0, (from, at), if n == 0 { SUGAR } else { kit::NOTE }, name);
+            hit(s, knob, Target::Create(Cr::Turn(id)));
+        }
         r.x + r.w
     }
 
@@ -347,6 +352,7 @@ fn hint(t: Cr) -> (&'static str, &'static str) {
         Cr::Mode => ("Play the open pattern round and round, or the whole song", "L"),
         Cr::Tempo(_) => ("The tempo a step slower or faster", ""),
         Cr::Turn(id) if id == TEMPO_ID => ("Drag for the tempo, with Shift finely; hold to type it", ""),
+        Cr::Turn(SONG_PITCH) => ("Moves the whole song up or down, drums left as they are; double tap for none", ""),
         Cr::Turn(_) => ("Drag to turn, with Shift finely; double tap to put back; hold for more", ""),
         Cr::Fader(_) => ("Drag for the level, with Shift finely; double tap for 0 dB", ""),
         Cr::Sig => ("Beats to a bar", ""),

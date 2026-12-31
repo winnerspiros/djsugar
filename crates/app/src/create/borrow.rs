@@ -104,7 +104,9 @@ fn beats(env: &[f32], first: f64, period: f64) -> Vec<f64> {
 }
 
 fn alike(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
-    let dot = |a: &[[f32; 3]], b: &[[f32; 3]]| -> f32 { a.as_flattened().iter().zip(b.as_flattened()).map(|(x, y)| x * y).sum() };
+    let dot = |a: &[[f32; 3]], b: &[[f32; 3]]| -> f32 {
+        a.as_flattened().iter().zip(b.as_flattened()).map(|(x, y)| x * y).sum()
+    };
     let size = (dot(a, a) * dot(b, b)).sqrt();
     if size > 1e-9 { dot(a, b) / size } else { 0.0 }
 }
@@ -188,7 +190,11 @@ pub fn hear(rate: u32, frames: &[[f32; 2]]) -> Option<Beat> {
             }
             let late = sum[k].1[d] / sum[k].0[d].max(1e-9);
             // Closer than a hop and a half cannot be told from being in time.
-            let ticks = if (f64::from(late) * grid.beat_frames(rate) / 4.0).abs() < 1.5 * HOP as f64 { 0.0 } else { late * STEP as f32 };
+            let ticks = if (f64::from(late) * grid.beat_frames(rate) / 4.0).abs() < 1.5 * HOP as f64 {
+                0.0
+            } else {
+                late * STEP as f32
+            };
             Stroke { vel: (30.0 + 85.0 * share).round() as u8, shift: ticks.round().clamp(-11.0, 11.0) as i8 }
         };
         (0..long).map(stroke).collect::<Vec<_>>()
@@ -260,10 +266,14 @@ mod tests {
         let on = |v: &[u8]| (0..16).filter(|&k| v[k] > 0).collect::<Vec<_>>();
         for c in 0..3 {
             // Ghost strokes under a third of a drum's loudest may be missed, nothing else.
-            let strong: Vec<usize> = on(&p.patterns[0].steps[c].iter().map(|&v| if v > 60 { v } else { 0 }).collect::<Vec<_>>());
+            let strong: Vec<usize> =
+                on(&p.patterns[0].steps[c].iter().map(|&v| if v > 60 { v } else { 0 }).collect::<Vec<_>>());
             let heard = on(&pat.steps[c]);
             assert!(strong.iter().all(|k| heard.contains(k)), "{name}, drum {c}: {strong:?} in {heard:?}");
-            assert!(heard.iter().all(|&k| p.patterns[0].steps[c][k] > 0), "{name}, drum {c}: nothing else in {heard:?}");
+            assert!(
+                heard.iter().all(|&k| p.patterns[0].steps[c][k] > 0),
+                "{name}, drum {c}: nothing else in {heard:?}"
+            );
         }
     }
 

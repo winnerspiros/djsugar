@@ -406,7 +406,7 @@ impl Project {
             false => arrangement(&a.name, &a.clips, &a.markers, a.looped),
         });
         json!({
-            "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "sig": self.sig,
+            "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "pitch": self.pitch, "sig": self.sig,
             "swing": self.swing, "root": self.root, "scale": self.scale, "compensate": self.compensate,
             "channels": list(&self.channels, Channel::to_json), "patterns": list(&self.patterns, Pattern::to_json),
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
@@ -476,6 +476,7 @@ impl Project {
             name: v.text("name"),
             about: v.text("about"),
             bpm: v.num("bpm", 124.0).clamp(20.0, 300.0),
+            pitch: v.num("pitch", 0.0).clamp(-12.0, 12.0),
             sig: v.get("sig").map_or((4, 4), |s| sig(s, 0)),
             swing: v.num("swing", 0.0).clamp(0.0, 1.0),
             channels,
