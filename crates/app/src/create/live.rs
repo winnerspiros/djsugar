@@ -496,12 +496,12 @@ impl Live {
         self.studio.play();
     }
 
-    /// Goes to `step` of what plays, as [`Live::step`] tells it; one before its start is left alone.
+    /// Goes to `step` of what plays, as [`Live::step`] tells it; one it does not reach is left alone.
     pub fn jump(&self, step: f32) {
         let on = f64::from(step) - f64::from(self.start_step());
-        if on > 0.0 {
-            let tick = self.lead_ticks() + on * (TICK * i64::from(super::STEP)) as f64;
-            self.studio.locate(tick as i64);
+        let on = on * (TICK * i64::from(super::STEP)) as f64;
+        if on > 0.0 && on < self.span as f64 {
+            self.studio.locate((self.lead_ticks() + on) as i64);
         }
     }
 
@@ -663,10 +663,9 @@ impl Live {
             // Read another way from now on, it starts anew: what it holds is let go of, as its own keys coming up
             // would no longer say which notes they meant.
             let apart = seat.is_some_and(Seat::parts);
-            if hands.apart != apart {
+            if hands.apart() != apart {
                 sounding.drain(..).for_each(|(_, _, a)| lift(a));
-                *hands = Hands::default();
-                hands.apart = apart;
+                hands.read_apart(apart);
             }
             // Pads are held apart from keys, and every channel from the others where each is a player.
             let part = if apart { c } else { u8::from(c == 9) };
@@ -1133,6 +1132,7 @@ mod tests {
             (None, 0, 20.0, 20.0),
             (Some((16, 48)), 0, 40.0, 40.0),
             (Some((16, 48)), 0, 4.0, 16.0),
+            (Some((16, 48)), 0, 50.0, 16.0),
             (None, 8, 30.0, 30.0),
         ] {
             live.plan(Plan { region, from, ..Plan::default() });

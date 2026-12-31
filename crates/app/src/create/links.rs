@@ -282,7 +282,13 @@ impl Links {
                 Some(Tie::Do(_)) => self.learn.set_mode(&key, Mode::Gate, 0.0, 1.0),
                 // A key or a program cannot turn: it taps instead.
                 Some(Tie::Turn(name)) => {
-                    let n = self.all().iter().position(|b| b.param == key).unwrap_or(usize::MAX);
+                    let at = |l: &Links| l.all().iter().position(|b| b.param == key);
+                    let source = at(self).map(|n| self.all()[n].source);
+                    if matches!(source, Some(Source::Note { .. } | Source::Program { .. })) {
+                        // Whatever tapped it before gives way, as with any other.
+                        self.learn.forget(&format!("do tap {name}"));
+                    }
+                    let n = at(self).unwrap_or(usize::MAX);
                     self.learn.change(n, |b| {
                         if matches!(b.source, Source::Note { .. } | Source::Program { .. }) {
                             (b.param, b.mode) = (format!("do tap {name}"), Mode::Gate);
@@ -416,6 +422,10 @@ mod tests {
             m.set_in_song(0, true);
         }
         assert!(m.song()[0].starts_with("do tap Rack(Swing)\t"));
+        // Another pad for it: the one before gives way.
+        m.arm(&Tie::Turn("Rack(Swing)".into()));
+        m.message("", &[0x90, 41, 99], |_| None);
+        assert!(m.all().len() == 1 && m.all()[0].source == Source::Note { channel: 0, note: 41 });
         // One made every song's takes the place of the one that stood aside for it.
         l.open_song(&theirs);
         let n = l.all().iter().position(|b| b.param == knob(0).key()).unwrap();

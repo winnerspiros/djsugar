@@ -202,6 +202,7 @@ impl Create {
         self.edit();
         self.project = p;
         (self.path, self.files, self.cursor) = (path, false, 0);
+        self.midi.paused = None;
         self.clamp();
     }
 
