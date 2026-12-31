@@ -114,6 +114,9 @@ pub enum Mo {
     After,
     /// The clips of one thing the song plays, by its place in [`sources`]; a pattern is also the one placed next.
     Source(u16),
+    /// Every clip but the chosen muted, the chosen heard: the chosen clips alone. And every clip heard again.
+    Only,
+    Unmute,
     Chop(Grid),
     /// Chopped, and every piece plays what the first does: a stutter.
     Stutter(Grid),
@@ -162,6 +165,7 @@ impl Create {
             Mo::Others => all.filter(|i| !v.contains(i)).collect(),
             Mo::After => all.filter(|&i| clips[i].at >= self.cursor).collect(),
             Mo::Source(n) => return self.choose_source(s, usize::from(n)),
+            Mo::Only | Mo::Unmute => return self.mute_but(s, if m == Mo::Only { &v } else { &[] }, m == Mo::Only),
             _ if v.is_empty() => return,
             Mo::Chop(g) => return self.chop_clips(s, &v, g, false),
             Mo::Stutter(g) => return self.chop_clips(s, &v, g, true),
@@ -186,6 +190,23 @@ impl Create {
         };
         self.choose(found, self.clip);
         say(s, clips_of(self.chosen_clips().len()) + " chosen");
+    }
+
+    /// Mutes every clip but `heard` when `others`, and has `heard` heard; else every clip is heard again. Clips of
+    /// locked tracks are left as they are.
+    fn mute_but(&mut self, s: &mut State, heard: &[usize], others: bool) {
+        let clips = &self.project.clips;
+        let wrong: Vec<usize> = (0..clips.len())
+            .filter(|&i| self.free(clips[i].track) && clips[i].mute != (others && !heard.contains(&i)))
+            .collect();
+        if wrong.is_empty() || (others && heard.is_empty()) {
+            return say(s, if others { "They are the only ones heard already" } else { "No clip is muted" }.into());
+        }
+        self.edit();
+        for &i in &wrong {
+            self.project.clips[i].mute ^= true;
+        }
+        say(s, if others { clips_of(heard.len()) + " heard alone" } else { "Every clip is heard again".into() });
     }
 
     /// Chooses the clips that play source `n` of the song and shows the first; a pattern is also what the next
@@ -838,6 +859,12 @@ impl Create {
                 }
                 v.push(more("By what they play", Menu::More(Page::Sources)));
                 let what = if p.looped.is_some() { "the loop region" } else { "the cursor's bar" };
+                if lead.is_some() {
+                    v.push(row("Mute all but these", false, Sg::More(Mo::Only)));
+                }
+                if p.clips.iter().any(|c| c.mute) {
+                    v.push(row("Unmute every clip", false, Sg::More(Mo::Unmute)));
+                }
                 v.extend([
                     row("Muted clips", false, Sg::More(Mo::Muted)),
                     row("Clips from the cursor on", false, Sg::More(Mo::After)),
@@ -875,12 +902,6 @@ impl Create {
                     row("Start on the snap  (Q)", false, Sg::More(Mo::Snap(false))),
                     row("Start and end on the snap  (Shift+Q)", false, Sg::More(Mo::Snap(true))),
                     row("Start at the cursor", false, Sg::More(Mo::Here)),
-                    row(
-                        format!("Repeat to the end of the {}", self.fill_end(to.unwrap_or(0)).1),
-                        false,
-                        Sg::More(Mo::Fill),
-                    ),
-                    row("Delete and close the gap  (Shift+Del)", false, Sg::More(Mo::Close)),
                 ];
                 if lead.is_some_and(|c| matches!(c.kind, Kind::Pattern(_))) {
                     v.push(row("As long as its pattern", false, Sg::More(Mo::Whole)));
@@ -892,6 +913,12 @@ impl Create {
                         row("End to end, shuffled", false, Sg::More(Mo::Row(Order::Mixed))),
                     ]);
                 }
+                // What makes more of them, then what takes them away, last.
+                let end = self.fill_end(to.unwrap_or(0)).1;
+                v.extend([
+                    row(format!("Repeat to the end of the {end}"), false, Sg::More(Mo::Fill)),
+                    row("Delete and close the gap  (Shift+Del)", false, Sg::More(Mo::Close)),
+                ]);
                 v
             }
             Page::Bars => {
@@ -1452,7 +1479,7 @@ mod tests {
             let chosen: Vec<usize> = (0..all).filter(|_| roll(2) == 0).collect();
             let lead = chosen.first().copied();
             s.create.choose(chosen, lead);
-            let m = match roll(27) {
+            let m = match roll(29) {
                 0 => Mo::Alike,
                 1 => Mo::Muted,
                 2 => Mo::Others,
@@ -1477,6 +1504,8 @@ mod tests {
                 23 => Mo::Strip,
                 24 => Mo::Loop(0),
                 25 => Mo::Follow,
+                26 => Mo::Only,
+                27 => Mo::Unmute,
                 _ => Mo::Close,
             };
             let before = s.create.project.clone();
@@ -1807,7 +1836,7 @@ mod tests {
                             8 => Mo::Play(roll(3) as u16),
                             9 => Mo::Close,
                             10 => Mo::Others,
-                            _ => Mo::Source(roll(5) as u16),
+                            _ => [Mo::Source(roll(5) as u16), Mo::Only, Mo::Unmute][roll(3) as usize],
                         };
                         s.with_create(|c, s| c.more_do(s, m));
                         format!("{m:?}")
@@ -2272,6 +2301,18 @@ mod tests {
         s.create.cursor = 32;
         pick(&mut s, Menu::More(Page::Choose), Mo::After);
         assert_eq!(s.create.chosen_clips(), [2, 3, 6], "those that start at bar 3 or later");
+
+        // The chosen alone: every other clip muted in one step, and all heard again in another.
+        s.create.choose(vec![1, 4], Some(1));
+        pick(&mut s, Menu::More(Page::Choose), Mo::Only);
+        let muted = |s: &State| s.create.project.clips.iter().map(|c| c.mute).collect::<Vec<_>>();
+        assert_eq!(muted(&s), [true, false, true, true, false, true, true, true]);
+        pick(&mut s, Menu::More(Page::Choose), Mo::Only);
+        pick(&mut s, Menu::More(Page::Choose), Mo::Unmute);
+        assert!(muted(&s).iter().all(|m| !m));
+        s.create_key(Key::Char('z'), CTRL);
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(muted(&s), [false, false, false, true, false, false, false, false], "two steps, as they were");
 
         // A locked track's clips are never chosen, so nothing done next can change them.
         s.create.project.track_mut(0).fixed = true;
