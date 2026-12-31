@@ -429,10 +429,15 @@ impl Create {
         if let Some((_, _, level)) = &self.panel.mic {
             p.rect(rx + 4.0, y + 32.0, 96.0 * level.min(1.0), 3.0, 1.5, TEXT);
         }
+        x = self.to_pads_chip(p, s, Rect::new(x, y, 84.0, 36.0));
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
+        self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
         let body = Rect::new(r.x, y + 42.0, r.w, r.h - 46.0);
+        if self.knobs_shown() {
+            return self.synth_panel(p, s, body);
+        }
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
             self.sample_editor(p, s, body);
         } else {

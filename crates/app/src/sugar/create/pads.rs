@@ -10,7 +10,9 @@ use sugar_ui::{Painter, Style};
 
 use super::kit::{self, S1, S2};
 use super::rack_drop::Browsed;
-use super::{Cr, Create, DIM, LABEL, Note, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say, stem};
+use super::{
+    Cr, Create, DIM, LABEL, Note, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say, stem,
+};
 use crate::create::Channel;
 use crate::create::pads::{self, BANK, Kit, LAYERS, Loaded, Look, Order, PADS, Pad, Source, part_name};
 use crate::state::{State, Target};
@@ -41,8 +43,9 @@ pub enum Pd {
     AddDrum,
     NextDrum,
     RemoveLayer,
-    /// The sound picked in the browser cut across the pads of a new channel.
+    /// The sound picked in the browser, or the open channel's, cut across the pads of a new channel.
     Chop,
+    ChopOpen,
     Sense(i8),
     Hits,
     Equal,
@@ -92,6 +95,8 @@ const CHIP: f32 = 36.0;
 const LINE: f32 = 42.0;
 const DIAL_H: f32 = 62.0;
 const FILE_ROW: f32 = 48.0;
+/// The width of the switch to the instrument's knobs.
+const KNOBS: f32 = 66.0;
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
 type Chopped = Option<(Kit, Look, Arc<djsugar_studio::Sample>)>;
@@ -419,7 +424,16 @@ impl Create {
                 self.change(|p| p.remove(layer));
                 self.pads.layer = layer.saturating_sub(1);
             }
-            Pd::Chop => self.chop_picked(s),
+            Pd::Chop => match self.picked.clone() {
+                Some((name, path)) => self.chop(s, name, path),
+                None => say(s, "Pick a song or a stem in BROWSE first".into()),
+            },
+            Pd::ChopOpen => {
+                let open = self.project.channels.get(self.channel);
+                if let Some((name, Sound::Sample(path, _))) = open.map(|c| (c.name.clone(), c.sound.clone())) {
+                    self.chop(s, name, path);
+                }
+            }
             Pd::Sense(by) => {
                 self.pads.sense = (self.pads.sense + f32::from(by) * 0.1).clamp(0.0, 1.0);
                 self.recut(|look, span, sense| look.at_hits(span, sense));
@@ -523,7 +537,7 @@ impl Create {
     }
 
     pub(super) fn pads_wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
-        if self.section != super::SOUND || !self.pads_open() {
+        if self.section != super::SOUND || !self.pads_open() || self.knobs_shown() {
             return false;
         }
         let Some(n) = self.pads.lists.iter().position(|r| r.hit(x, y)) else { return false };
@@ -696,13 +710,18 @@ impl Create {
         }
     }
 
-    fn chop_picked(&mut self, s: &mut State) {
+    /// On a channel of one sample: it cut across the pads of a new channel. Returns where the next button goes.
+    pub(super) fn to_pads_chip(&self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
+        if !matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
+            return r.x;
+        }
+        chip(p, s, r, "TO PADS", self.pads.chopping.is_some(), Cr::Pads(Pd::ChopOpen)) + 6.0
+    }
+
+    fn chop(&mut self, s: &mut State, name: String, path: PathBuf) {
         if self.pads.chopping.is_some() {
             return;
         }
-        let Some((name, path)) = self.picked.clone() else {
-            return say(s, "Pick a song or a stem in BROWSE first".into());
-        };
         let sense = self.pads.sense;
         say(s, format!("Cutting {name} across the pads"));
         self.pads.chopping = Some((name, aside("create-chop", move || pads::chop(&path, sense))));
@@ -851,9 +870,9 @@ impl Create {
         self.pad_grid(p, s, grid);
         let right = Rect::new(grid.x + grid.w + S2, r.y, r.w - grid.w - S2, r.h);
         let on = usize::from(self.pads.page);
-        kit::tabs(p, s, Rect::new(right.x, right.y, right.w, 40.0), &PAGES, (on, on as f32), |n| {
-            Target::Create(Cr::Pads(Pd::Page(n as u8)))
-        });
+        let tabs = Rect::new(right.x, right.y, right.w - KNOBS - 6.0, 40.0);
+        kit::tabs(p, s, tabs, &PAGES, (on, on as f32), |n| Target::Create(Cr::Pads(Pd::Page(n as u8))));
+        self.knobs_chip(p, s, Rect::new(tabs.x + tabs.w + 6.0, right.y, KNOBS, 40.0));
         let body = Rect::new(right.x, right.y + 48.0, right.w, right.h - 48.0);
         match self.pads.page {
             0 => self.pad_page(p, s, body),
@@ -1180,8 +1199,9 @@ impl Create {
             self.pads.opening = Some((self.channel, path.clone(), n, aside("create-multi", work)));
         }
         let left = Rect::new(r.x, r.y, r.w * 0.4, r.h);
-        p.text(left.x, left.y + 12.0, kit::CAPTION, "SFZ, SOUNDFONTS AND FOLDERS OF NAMED NOTES");
-        let list = Rect::new(left.x, left.y + 20.0, left.w, left.h - 20.0);
+        p.text_in(left.x, left.y + 24.0, left.w - KNOBS - 6.0, kit::CAPTION, "SFZ, SOUNDFONTS, FOLDERS OF NOTES");
+        self.knobs_chip(p, s, Rect::new(left.x + left.w - KNOBS, left.y, KNOBS, 40.0));
+        let list = Rect::new(left.x, left.y + 46.0, left.w, left.h - 46.0);
         let files = self.pads.files.clone().unwrap_or_default();
         if files.is_empty() {
             let why = if self.pads.finding.is_some() { "Looking..." } else { "None found in your music or downloads" };
@@ -1379,6 +1399,37 @@ mod tests {
         assert_eq!(kit(&s).pads.len(), 16);
         press(&mut s, Pd::Fit);
         assert!(!kit(&s).fit);
+    }
+
+    #[test]
+    fn a_sample_channel_is_cut_into_a_channel_of_pads_and_its_knobs_open() {
+        let dir = std::env::temp_dir().join(format!("create-topads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loop.wav");
+        let hit = |i: usize| (-((i % 11_025) as f32) / 900.0).exp() * ((i % 11_025) as f32 * 0.09).sin() * 0.8;
+        let flat: Vec<f32> = (0..88_200).flat_map(|i| [hit(i); 2]).collect();
+        std::fs::write(&path, crate::sounds::wav(2, 44_100, &flat)).unwrap();
+        let mut s = state();
+        s.create.channel = s.create.project.add_channel("Loop", Sound::Sample(path, Default::default()));
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        assert!(s.rect_of(Target::Create(Cr::Pads(Pd::ChopOpen))).is_some());
+        press(&mut s, Pd::ChopOpen);
+        for _ in 0..500 {
+            if s.create.pads.chopping.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        }
+        assert_eq!((kit(&s).pads.len(), s.create.pads.page), (8, 2));
+        let knobs = Cr::Fx(super::super::fxui::Fx::Knobs);
+        assert!(s.rect_of(Target::Create(knobs)).is_some_and(|r| r.w >= TOUCH));
+        s.create_press(knobs, (0.0, 0.0));
+        s.create_release(knobs, (0.0, 0.0));
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        assert!(s.rect_of(Target::Create(Cr::Pads(Pd::Hit(0)))).is_none(), "its knobs in place of the pads");
+        assert!(s.rect_of(Target::Create(knobs)).is_some(), "and the way back");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
