@@ -412,7 +412,7 @@ impl Channel {
     pub fn pitched(&self) -> bool {
         match self.spec().map(|s| s.kind) {
             Some(Inst::Drums) => false,
-            Some(Inst::Sampler { .. }) => self.step_key() == 60,
+            Some(Inst::Sampler { .. }) => !matches!(&self.sound, Sound::Sample(_, e) if e.slicing != Slicing::Whole),
             Some(Inst::Zones { .. }) => !matches!(self.sound, Sound::Kit(_)),
             _ => true,
         }

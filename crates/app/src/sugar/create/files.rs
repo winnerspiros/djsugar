@@ -202,7 +202,7 @@ impl Create {
         self.edit();
         self.project = p;
         // A note on its way to being audio was the other project's.
-        self.panel.keeping = None;
+        (self.panel.keeping, self.panel.keyed) = (None, None);
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.clamp();
     }
