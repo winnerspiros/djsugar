@@ -12,7 +12,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::kit::{self, S1, S2, S3, S4};
 use super::{Cr, Create, DIM, Named, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::render::{self, What};
-use crate::create::{INSERTS, Insert};
+use crate::create::{Insert, insert_name};
 use crate::state::{State, Target};
 
 const STRIP_W: f32 = 132.0;
@@ -37,7 +37,7 @@ const VALUE: Style = Style::new(10.0, Weight::Semibold, TEXT);
 const TINY: Style = Style::new(8.0, Weight::Regular, kit::TEXT3);
 const BIG: Style = Style::new(26.0, Weight::Bold, TEXT);
 
-/// Kinds of [`INSERTS`] with a picture.
+/// Kinds of effect with a picture.
 pub const COMP: u8 = 6;
 pub const LIMIT: u8 = 10;
 pub const EQ: u8 = 14;
@@ -392,11 +392,11 @@ impl Create {
                 let b = Rect::new(inner.x, y, inner.w, 40.0);
                 p.rect(b.x, b.y, b.w, b.h, kit::R2, kit::INK0);
                 let label =
-                    st.send.map_or("No send".to_owned(), |(to, _)| format!("> {}", self.project.strips[to].name));
-                if let Some((_, l)) = st.send {
+                    st.sends.first().map_or("No send".to_owned(), |x| format!("> {}", self.project.strips[x.to].name));
+                if let Some(l) = st.sends.first().map(|x| x.level) {
                     p.rect(b.x + S1, b.y + b.h - 5.0, (b.w - S2) * l, 3.0, 1.5, SENDS);
                 }
-                let ink = if st.send.is_some() { SENDS } else { DIM };
+                let ink = if !st.sends.is_empty() { SENDS } else { DIM };
                 p.text_in(b.x + S2, b.y + 24.0, b.w - S4, Style { colour: ink, ..SMALL }, &label);
                 hit(s, b, Target::Create(Cr::Send(i)));
             }
@@ -462,7 +462,7 @@ impl Create {
         if on {
             p.rect(b.x + 1.0, b.y + S2, 3.0, b.h - S4, 1.5, tint);
         }
-        let name = INSERTS[usize::from(ins.kind).min(INSERTS.len() - 1)];
+        let name = insert_name(ins.kind);
         let label = if on { name } else { "Empty" };
         let ink = if on { TEXT } else { kit::TEXT3 };
         p.text_in(b.x + S3, b.y + b.h * 0.5 + 4.0, b.w - S4 - 10.0, Style { colour: ink, ..VALUE }, label);
@@ -609,14 +609,14 @@ impl Create {
         x += S2 + p.text_in(x + S2, r.y + S2 + 30.0, 140.0, Style::new(14.0, Weight::Bold, TEXT), name) + S3;
         for n in 0..3u8 {
             let kind = self.project.strips[i].inserts[usize::from(n)].kind;
-            let label = format!("{} {}", n + 1, if kind > 0 { INSERTS[usize::from(kind)] } else { "-" });
+            let label = format!("{} {}", n + 1, if kind > 0 { insert_name(kind) } else { "-" });
             let w = (p.text_width(SMALL, &label) + 24.0).max(TOUCH + 16.0);
             if x + w > r.x + r.w - 140.0 {
                 break;
             }
             x = chip(p, s, Rect::new(x, r.y + S2, w, TOUCH), &label, n == k, Cr::Insert(i, n)) + S1;
         }
-        let kind = INSERTS[usize::from(ins.kind)];
+        let kind = insert_name(ins.kind);
         let kw = 128.0;
         chip(
             p,
