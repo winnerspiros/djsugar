@@ -221,6 +221,8 @@ pub enum Named {
     Pattern(usize),
     /// A group channel `n` goes in.
     Group(usize),
+    /// A pad of the open channel's kit.
+    Pad(usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -559,6 +561,10 @@ impl Create {
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
             Named::Pattern(i) => self.project.patterns.get_mut(i).map(|p| &mut p.name),
             Named::Group(i) => self.project.channels.get_mut(i).map(|c| &mut c.group),
+            Named::Pad(i) => match self.project.channels.get_mut(self.channel).map(|c| &mut c.sound) {
+                Some(Sound::Kit(kit)) => kit.pads.get_mut(i).map(|p| &mut p.name),
+                _ => None,
+            },
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -577,6 +583,10 @@ impl Create {
             Named::Channel(i) => self.project.channels.get(i).map(|c| c.name.clone()),
             Named::Pattern(i) => self.project.patterns.get(i).map(|p| p.name.clone()),
             Named::Group(i) => self.project.channels.get(i).map(|c| c.group.clone()),
+            Named::Pad(i) => match self.project.channels.get(self.channel).map(|c| &c.sound) {
+                Some(Sound::Kit(kit)) => kit.pads.get(i).map(|p| p.name.clone()),
+                _ => None,
+            },
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.

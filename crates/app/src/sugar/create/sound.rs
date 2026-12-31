@@ -10,6 +10,7 @@ use std::time::Instant;
 use djsugar_studio::instrument::FIRST_SLICE_KEY;
 use djsugar_studio::instrument::presets::{Family, PRESETS};
 use djsugar_studio::instrument::sampler::knob;
+use djsugar_studio::onsets::Onsets;
 use djsugar_studio::pitch::{self, Sung};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
@@ -613,9 +614,10 @@ impl Create {
             let secs = s.len() as f32 / s.rate;
             let marks = crate::create::cue::read(&path);
             let tune = if secs <= TUNE_MOST { pitch::tune(&s) } else { Vec::new() };
-            let hits: Vec<usize> = s.onset_slices(0.6).iter().map(|h| h.0).collect();
-            let (note, notes) = (pitch::note(&s, 0, s.len()), ear::found(&s, &tune, &hits));
-            let cuts = Cuts { hits: hits.len(), marks, frames: s.len(), rate: s.rate, note, tune, notes };
+            let onsets = Onsets::find(&s);
+            let (note, notes) = (pitch::note(&s, 0, s.len()), ear::found(&s, &tune, &onsets.at(0.6)));
+            let hits = onsets.slices(0.6).len();
+            let cuts = Cuts { hits, marks, frames: s.len(), rate: s.rate, note, tune, notes };
             let heard = hear(&s);
             if let Ok(mut o) = out.lock() {
                 *o = Some((path, peaks, secs, heard, cuts));
