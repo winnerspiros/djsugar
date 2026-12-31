@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::automation::{Ease, Lane};
-use crate::fx::{EffectSpec, PluginRef};
+use crate::fx::{EffectSpec, KeyTap, PluginRef};
 use crate::instrument::InstrumentSpec;
 use crate::param::{
     Desc, INSERT_MIX, INSERT_ON, INSERT_PARAMS, ParamId, ParamInfo, SEND_PARAM, STRIP_FLIP, STRIP_FX, STRIP_GAIN,
@@ -35,6 +35,14 @@ pub struct Project {
     pub master: Strip,
     #[serde(default)]
     pub samples: Vec<SampleRef>,
+    /// What plugins and look-ahead effects hold back is made up for on every other path. Off, keys played live are
+    /// heard sooner and the song drifts by as much.
+    #[serde(default = "on")]
+    pub compensate: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 /// Where a bank sample comes from.
@@ -231,6 +239,12 @@ pub struct Strip {
     /// Every insert passed by.
     #[serde(default)]
     pub fx_off: bool,
+    /// The strip moved in time against the others: later, or earlier when below 0; up to [`MOST_DELAY`] either way.
+    #[serde(default)]
+    pub delay_ms: f32,
+    /// Knobs of this strip that follow how loud a strip is.
+    #[serde(default)]
+    pub followers: Vec<Follower>,
     #[serde(default)]
     pub inserts: Vec<EffectSpec>,
     #[serde(default)]
@@ -253,11 +267,43 @@ impl Default for Strip {
             mute: false,
             solo: false,
             fx_off: false,
+            delay_ms: 0.0,
+            followers: Vec::new(),
             inserts: Vec::new(),
             sends: Vec::new(),
             output: Output::Master,
             automation: Vec::new(),
         }
+    }
+}
+
+/// The most [`Strip::delay_ms`] moves a strip by.
+pub const MOST_DELAY: f32 = 200.0;
+
+/// Turns a knob of its strip by how loud a strip is: ducking, a filter that opens with the drums, a gated reverb.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Follower {
+    /// The strip heard, by id, and where on it.
+    pub from: u16,
+    #[serde(default)]
+    pub tap: KeyTap,
+    /// The knob: one of the strip's own or of an insert ([`Slot::Source`] has none that follow).
+    pub slot: Slot,
+    pub index: u8,
+    /// The levels in dB between which the knob goes from `low` to `high`; `high` may be the smaller value.
+    pub quiet_db: f32,
+    pub loud_db: f32,
+    pub low: f32,
+    pub high: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+}
+
+impl Follower {
+    /// Knob `index` of `slot` following strip `from` from `low` to `high`, at once up and over an eighth down.
+    pub fn new(from: u16, slot: Slot, index: u8, (low, high): (f32, f32)) -> Self {
+        let (quiet_db, loud_db, attack_ms, release_ms) = (-40.0, -6.0, 2.0, 150.0);
+        Self { from, tap: KeyTap::PreFx, slot, index, quiet_db, loud_db, low, high, attack_ms, release_ms }
     }
 }
 
@@ -328,6 +374,7 @@ impl Project {
             buses: Vec::new(),
             master: Strip::default(),
             samples: Vec::new(),
+            compensate: true,
         }
     }
 

@@ -324,7 +324,7 @@ impl TruePeak {
 }
 
 /// The loudest sample.
-fn peak_of(x: &[f32]) -> f32 {
+pub(crate) fn peak_of(x: &[f32]) -> f32 {
     let mut lanes = [0.0f32; 8];
     let (chunks, rest) = x.as_chunks::<8>();
     for c in chunks {
