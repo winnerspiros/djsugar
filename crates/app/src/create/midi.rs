@@ -1,14 +1,14 @@
 //! Standard MIDI files. A song or a pattern is written with a track per channel, its tempo ramps, metre changes
 //! and markers; a file is read back as a new song, or into the open one, cut into patterns where nothing sounds.
 
+use djsugar_studio::instrument::Kind as Inst;
 use djsugar_studio::instrument::presets::{Family, PRESETS, of};
-use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY};
 
-use super::render::{self, What};
+use super::render::{self, TICK, What};
 use super::{Channel, Clip, Kind, Marker, Note, PPQ, Pattern, Project, STEP, Sound};
 
-/// The key a channel's steps sound on when written out, unless its sound names one.
-const STEP_KEY: u8 = 60;
+/// A key let go neither fast nor slow.
+const PLAIN: u8 = 64;
 /// MIDI's drum channel, from 0.
 const DRUMS: u8 = 9;
 /// The General MIDI key of each of our drums, as the drum machine takes them.
@@ -67,18 +67,9 @@ impl Track {
     }
 }
 
-/// The key `ch`'s steps play.
-pub(super) fn step_key(ch: &Channel) -> u8 {
-    match &ch.sound {
-        Sound::Drum(d) => DRUM_KEY[usize::from(*d).min(DRUM_KEY.len() - 1)],
-        Sound::Sample(_, e) if e.slicing != super::sound::Slicing::Whole => FIRST_SLICE_KEY,
-        s if is_kit(s) => DRUM_KEYS[0],
-        _ => STEP_KEY,
-    }
-}
-
-pub(super) fn is_kit(s: &Sound) -> bool {
-    matches!(s, Sound::Preset(n) if PRESETS.get(usize::from(*n)).is_some_and(|p| p.family == Family::Kit))
+/// Whether a channel plays drums by key.
+pub(super) fn is_kit(ch: &Channel) -> bool {
+    ch.spec().is_some_and(|s| s.kind == Inst::Drums)
 }
 
 /// The General MIDI program nearest to a sound, for other programs to open the file with.
@@ -99,31 +90,48 @@ fn program(s: &Sound) -> Option<u8> {
     }
 }
 
-/// The notes channel `c` plays over `clips`, on the song's timeline: patterns repeated to fill their clips and
-/// cut at their ends, no two of a key overlapping.
-fn notes_of(p: &Project, clips: &[Clip], c: usize) -> Vec<Note> {
-    let key = p.channels.get(c).map_or(STEP_KEY, step_key);
-    let mut out: Vec<Note> = Vec::new();
-    for clip in clips {
+/// A note as it is heard, in our ticks, with how fast its key is let go.
+#[derive(Clone, Copy)]
+struct Told {
+    at: u32,
+    len: u32,
+    key: u8,
+    vel: u8,
+    release: u8,
+}
+
+/// The notes channel `c` plays over `clips`, on the song's timeline: arpeggios, echoes and swing played out, loops
+/// repeated to fill their clips and cut at their ends, no two of a key overlapping.
+fn notes_of(p: &Project, clips: &[Clip], c: usize) -> Vec<Told> {
+    let mut out: Vec<Told> = Vec::new();
+    for clip in clips.iter().filter(|x| !x.mute) {
         let Kind::Pattern(i) = clip.kind else { continue };
-        let Some(pat) = p.patterns.get(i) else { continue };
-        let steps = pat.steps.get(c).into_iter().flatten().enumerate().filter(|(_, v)| **v > 0);
-        let steps = steps.map(|(k, &v)| Note::new(k as u32 * STEP, STEP, key, v));
-        let notes: Vec<Note> = steps.chain(pat.notes.get(c).into_iter().flatten().copied()).collect();
-        let (from, to, span) = (clip.at * STEP, (clip.at + clip.len) * STEP, pat.ticks().max(1));
-        // Each repeat of the pattern in the clip, the first from the clip's offset into it.
-        let skip = clip.offset * STEP;
-        for rep in skip / span..=(skip + clip.len * STEP) / span {
-            out.extend(notes.iter().filter(|n| !n.mute && n.at < span).filter_map(|n| {
-                let at = (from + rep * span + n.at).checked_sub(skip).filter(|&at| at >= from && at < to)?;
-                Some(Note { at, len: n.len.min(to - at).max(1), ..*n })
+        let Some(pat) = p.patterns.get(i).filter(|x| !x.is_empty(c)) else { continue };
+        let (notes, round) = super::play::notes(p, pat, c, c, None);
+        let fine = |t: u32| i64::from(t) * TICK;
+        let (from, to, skip) = (fine(clip.at_ticks()), fine(clip.end_ticks()), fine(clip.offset_ticks()));
+        let round = round.max(1);
+        // Each repeat in the clip, the first from the clip's offset into it.
+        for rep in skip / round..=(skip + to - from) / round {
+            out.extend(notes.iter().filter(|n| !n.mute && n.start < round).filter_map(|n| {
+                let at = Some(from + rep * round + n.start - skip).filter(|&at| at >= from && at < to)?;
+                let ours = |t: i64| ((t + TICK / 2) / TICK) as u32;
+                let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
+                let end = (at + n.len).min(to);
+                Some(Told {
+                    at: ours(at),
+                    len: ours(end).saturating_sub(ours(at)).max(1),
+                    key: n.key & 0x7f,
+                    vel: seven(n.velocity).max(1),
+                    release: seven(n.release),
+                })
             }));
         }
     }
-    out.sort_by_key(|n| (n.pitch, n.at));
+    out.sort_by_key(|n| (n.key, n.at));
     for i in 1..out.len() {
         let (next, before) = (out[i], &mut out[i - 1]);
-        if before.pitch == next.pitch && before.at + before.len > next.at {
+        if before.key == next.key && before.at + before.len > next.at {
             before.len = (next.at - before.at).max(1);
         }
     }
@@ -140,7 +148,7 @@ fn tempo_event(bpm: f32) -> [u8; 3] {
 /// plays, drums on MIDI channel 10.
 pub fn write(p: &Project, what: What) -> Vec<u8> {
     let clips = render::clips(p, what);
-    let end = clips.iter().map(|c| (c.at + c.len) * STEP).max().unwrap_or(0);
+    let end = clips.iter().map(|c| c.end_ticks()).max().unwrap_or(0);
     let mut lead = Track::default();
     lead.meta(0, 0x03, p.name.as_bytes());
     let song = what == What::Song;
@@ -175,7 +183,7 @@ pub fn write(p: &Project, what: What) -> Vec<u8> {
         if notes.is_empty() {
             continue;
         }
-        let drum = matches!(ch.sound, Sound::Drum(_)) || is_kit(&ch.sound);
+        let drum = is_kit(ch);
         let mc = if drum { DRUMS } else { melodic.next().unwrap_or(0) };
         let mut t = Track::default();
         t.meta(0, 0x03, ch.name.as_bytes());
@@ -189,8 +197,8 @@ pub fn write(p: &Project, what: What) -> Vec<u8> {
             t.0.push((0, 1, vec![0xb0 | mc, 10, (64.0 + ch.pan * 63.0).round().clamp(0.0, 127.0) as u8]));
         }
         for n in notes {
-            t.0.push((n.at, 3, vec![0x90 | mc, n.pitch & 0x7f, n.vel.clamp(1, 127)]));
-            t.0.push((n.at + n.len, 2, vec![0x80 | mc, n.pitch & 0x7f, 64]));
+            t.0.push((n.at, 3, vec![0x90 | mc, n.key, n.vel]));
+            t.0.push((n.at + n.len, 2, vec![0x80 | mc, n.key, n.release]));
         }
         chunks.push(t.bytes(end));
     }
@@ -247,9 +255,9 @@ struct Strip {
 }
 
 impl Strip {
-    fn close(&mut self, k: usize, at: u32) {
+    fn close(&mut self, k: usize, at: u32, release: u8) {
         let (key, from, vel, _) = self.open.remove(k);
-        self.part.notes.push(Note::new(from, at.saturating_sub(from).max(1), key, vel));
+        self.part.notes.push(Note { release, ..Note::new(from, at.saturating_sub(from).max(1), key, vel) });
     }
 
     fn event(&mut self, at: u32, kind: u8, a: u8, b: u8) {
@@ -257,19 +265,21 @@ impl Strip {
             0x90 if b > 0 => {
                 // Struck again under the pedal, the note before ends here.
                 if let Some(k) = self.open.iter().position(|o| o.0 == a && o.3) {
-                    self.close(k, at);
+                    self.close(k, at, PLAIN);
                 }
                 self.open.push((a, at, b, false));
             }
             0x80 | 0x90 => {
                 let Some(k) = self.open.iter().position(|o| o.0 == a && !o.3) else { return };
-                if self.pedal { self.open[k].3 = true } else { self.close(k, at) }
+                // A key let go by a silent strike says nothing of how fast.
+                let release = if kind == 0x80 { b } else { PLAIN };
+                if self.pedal { self.open[k].3 = true } else { self.close(k, at, release) }
             }
             0xb0 => match a {
                 64 => {
                     self.pedal = b >= 64;
                     while let Some(k) = self.open.iter().position(|o| o.3).filter(|_| !self.pedal) {
-                        self.close(k, at);
+                        self.close(k, at, PLAIN);
                     }
                 }
                 7 if self.unplayed() => self.part.volume = Some((f32::from(b) / 127.0).powi(2)),
@@ -395,7 +405,7 @@ fn read_track(body: &[u8], ours: &impl Fn(u64) -> u32, leads: bool, file: &mut F
     let playing = strips.iter().filter(|s| !s.unplayed()).count();
     for (c, mut s) in strips.into_iter().enumerate() {
         while !s.open.is_empty() {
-            s.close(0, end);
+            s.close(0, end, PLAIN);
         }
         if s.part.notes.is_empty() {
             continue;

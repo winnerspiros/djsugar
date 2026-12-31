@@ -190,7 +190,7 @@ pub fn make(what: &Subject, on: Setting) -> Option<(Sample, Look)> {
 
 /// A project to hear; a bundle is left be, as it would have to be unpacked.
 fn load(path: &Path) -> Option<Project> {
-    path.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")).then(|| Project::load(path))?
+    path.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")).then(|| Project::load(path).ok())?
 }
 
 fn file(path: &Path, on: Setting) -> Option<(Sample, Look)> {
@@ -222,7 +222,7 @@ fn start_of(p: &Project, rate: f32) -> Option<(Sample, Look)> {
     let from = p.looped.map_or(0, |l| l.0);
     let to = (from + BARS * p.bar_steps()).min(p.song_steps());
     let clips = render::clips(p, What::Song);
-    let b = render::to_studio(p, &clips, &mut Decoded::default());
+    let b = render::to_studio(p, &clips, 0, &mut Decoded::default());
     let tick = |s: u32| i64::from(s * STEP) * TICK;
     let setup = studio::Setup::new(rate);
     let s = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (tick(from), tick(to)), 0.5);

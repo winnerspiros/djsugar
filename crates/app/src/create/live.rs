@@ -1,6 +1,7 @@
 //! Create heard live: the project built for the studio engine, which plays in the main mix beside the decks.
 //! An edit rebuilds the graph on this thread and swaps it in at the same place, so the beat plays on.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -11,7 +12,8 @@ use studio::Command;
 use super::gear::Map;
 use super::keys::{Aim, Hands, Loop, Play, Rules, Stroke, Take};
 use super::render::{self, Decoded, TICK, What};
-use super::{Note, Project};
+use super::synths::Synths;
+use super::{Note, Project, Sound};
 
 /// The studio's engine as the main mix's voice, telling the MIDI clock where the song is, with the browser's
 /// player beside it.
@@ -98,8 +100,25 @@ pub struct Live {
     tick: f64,
     listen: super::listen::Listen,
     place: Arc<Place>,
+    /// The hardware synths the song plays, once a channel is one, and what tells them of keys played live.
+    synths: Option<Synths>,
+    gear: Gear,
+    rate: f32,
     /// The tempo heard from a clock followed, eased, and whether it ran at the last look.
     followed: Option<(f64, bool)>,
+}
+
+/// The channels that play hardware synths: each one's port and MIDI channel, and the synths' handle.
+type Gear = Arc<Mutex<Option<(Synths, HashMap<u16, (Arc<str>, u8)>)>>>;
+
+/// Plays a key on `a`'s channel out of its port, if it is a hardware synth.
+fn out(gear: &Gear, a: Aim, vel: u8) {
+    if let Ok(g) = gear.lock()
+        && let Some((synths, to)) = &*g
+        && let Some((port, ch)) = to.get(&a.channel)
+    {
+        synths.now(port, if vel > 0 { [0x90 | ch, a.key, vel] } else { [0x80 | ch, a.key, 64] });
+    }
 }
 
 /// A message a keyboard sent, and its port.
@@ -144,11 +163,11 @@ impl Live {
         studio.send(Command::Looping(true));
         let (hear, heard) = sync_channel(256);
         let (move_to, moved) = sync_channel(256);
-        let (tracks, strips) = (b.tracks, b.strips);
+        let (tracks, strips) = (b.tracks.clone(), b.strips.clone());
         let place = Arc::new(Place::default());
         let (listen, player) = super::listen::connect(rate);
         let played = Played(engine, studio.telemetry().clone(), place.clone(), player, rate);
-        let live = Live {
+        let mut live = Live {
             studio,
             built: Some((p.clone(), what, plan)),
             plan,
@@ -166,9 +185,13 @@ impl Live {
             tick: 0.0,
             listen,
             place,
+            synths: None,
+            gear: Gear::default(),
+            rate,
             followed: None,
         };
         live.placed(p, what);
+        live.score(p, &b);
         (live, Box::new(played))
     }
 
@@ -181,10 +204,32 @@ impl Live {
         }
         let (b, span) = build(p, what, plan, &mut self.decoded);
         self.studio.load(&b.project, &b.bank);
+        self.score(p, &b);
         (self.tracks, self.strips, self.span) = (b.tracks, b.strips, span);
         self.built = Some((p.clone(), what, plan));
         self.placed(p, what);
         true
+    }
+
+    /// Hands the hardware synths what they play in build `b`; their thread starts with the first of them.
+    fn score(&mut self, p: &Project, b: &render::Built) {
+        let to: HashMap<u16, (Arc<str>, u8)> = p
+            .channels
+            .iter()
+            .enumerate()
+            .filter_map(|(c, ch)| match &ch.sound {
+                Sound::Midi(m) if !m.port.is_empty() => Some((c as u16, (m.port.as_str().into(), m.channel & 0xf))),
+                _ => None,
+            })
+            .collect();
+        if to.is_empty() && self.synths.is_none() {
+            return;
+        }
+        let synths = self.synths.get_or_insert_with(|| Synths::start(self.studio.telemetry().clone()));
+        synths.load(super::synths::score(p, b, b.project.looped.map_or(0, |l| l.0), self.rate));
+        if let Ok(mut g) = self.gear.lock() {
+            *g = Some((synths.clone(), to));
+        }
     }
 
     /// Tells the voice how this build's ticks map to the song's beats.
@@ -285,8 +330,9 @@ impl Live {
 
     /// Plays `key` on `channel`'s track at `velocity`, or lets it go at 0: to hear a sound as it is picked.
     pub fn audition(&self, channel: usize, key: u8, velocity: f32) {
-        if let Some(t) = self.tracks.get(channel).copied().flatten() {
-            self.studio.notes().note(t, key, velocity);
+        if let Some(track) = self.tracks.get(channel).copied().flatten() {
+            self.studio.notes().note(track, key, velocity);
+            out(&self.gear, Aim { channel: channel as u16, track, key }, (velocity * 127.0) as u8);
         }
     }
 
@@ -295,7 +341,7 @@ impl Live {
     /// What `maps` or MIDI learn give another job plays nothing.
     pub fn sink(&self, maps: Arc<Vec<Map>>) -> djsugar_controllers::NoteSink {
         let (notes, rules, hear) = (self.studio.notes(), self.rules.clone(), self.hear.clone());
-        let (moved, waiting) = (self.move_to.clone(), self.waiting.clone());
+        let (moved, waiting, gear) = (self.move_to.clone(), self.waiting.clone(), self.gear.clone());
         let players: Mutex<Vec<Player>> = Mutex::default();
         Arc::new(move |port: &str, m: [u8; 3]| {
             let _ = moved.try_send((port.into(), m));
@@ -321,12 +367,14 @@ impl Live {
                     let vel = super::keys::curve(rules.curve.load(Ordering::Relaxed), vel);
                     sounding[usize::from(key)] = Some(a);
                     notes.note(a.track, a.key, f32::from(vel) / 127.0);
+                    out(&gear, a, vel);
                     let tick = notes.telemetry().tick();
                     let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel, tick });
                 }
                 Play::Off { key } => {
                     let Some(a) = sounding[usize::from(key)].take() else { return };
                     notes.note(a.track, a.key, 0.0);
+                    out(&gear, a, 0);
                     let tick = notes.telemetry().tick();
                     let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick });
                 }
@@ -420,15 +468,16 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     // Clips cut where playing starts, then moved so that start falls after the count-in.
     let clips: Vec<_> = render::clips(p, what)
         .into_iter()
-        .filter(|c| c.at + c.len > from && c.at < to)
-        .map(|c| if c.at < from { c.cut_front(from - c.at) } else { c })
+        .filter(|c| c.end_ticks() > from * super::STEP && c.at < to)
+        .map(|c| match (from * super::STEP).checked_sub(c.at_ticks()).and_then(|by| c.halves(by)) {
+            Some((_, rest)) => rest,
+            None => c,
+        })
         .map(|c| super::Clip { at: c.at - from + lead, ..c })
         .collect();
-    let mut b = render::to_studio(p, &clips, decoded);
+    // Only the song starts anywhere but its beginning.
     let shift = i64::from(lead) - i64::from(from);
-    if what == What::Song {
-        b.project.tempo = render::tempo_map(p, shift);
-    }
+    let mut b = render::to_studio(p, &clips, if what == What::Song { shift } else { 0 }, decoded);
     let steps = to.saturating_sub(from).max(1);
     match (plan.click, lead) {
         (true, _) => render::click(&mut b.project, p, shift, 0, lead + steps),

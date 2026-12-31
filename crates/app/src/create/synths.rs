@@ -7,7 +7,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use djsugar_controllers::port::Port;
-use djsugar_studio::Telemetry;
+use djsugar_studio::{Telemetry, sequence};
+
+use super::render::Built;
+use super::{MidiOut, Project, Sound};
 
 /// How often the song's place is looked at while it plays notes out, and otherwise.
 const TICK: Duration = Duration::from_millis(1);
@@ -37,6 +40,44 @@ pub struct Score {
     pub rate: f64,
     /// Where the music starts and comes round to.
     pub from: u64,
+}
+
+/// Bank and program changes that set a synth up.
+fn set_up(port: u16, m: &MidiOut) -> Vec<(u16, [u8; 3])> {
+    let ch = m.channel & 0xf;
+    let bank =
+        m.bank.into_iter().flat_map(|b| [[0xb0 | ch, 0, (b >> 7) as u8 & 0x7f], [0xb0 | ch, 32, b as u8 & 0x7f]]);
+    bank.chain(m.program.map(|n| [0xc0 | ch, n & 0x7f, 0])).map(|b| (port, b)).collect()
+}
+
+/// What the hardware channels of `p` play in the build `b`, which starts its loop at `from` ticks, at `rate`.
+pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
+    let mut tempo = b.project.tempo.clone();
+    tempo.prepare(f64::from(rate));
+    let mut s = Score { rate: f64::from(rate), from: tempo.sample_at(from as f64) as u64, ..Score::default() };
+    for (ch, id) in p.channels.iter().zip(&b.tracks) {
+        let (Sound::Midi(m), Some(t)) = (&ch.sound, id.and_then(|id| b.project.track(id))) else { continue };
+        if m.port.is_empty() || t.strip.mute {
+            continue;
+        }
+        let port = s.ports.iter().position(|x| *x == m.port).unwrap_or_else(|| {
+            s.ports.push(m.port.clone());
+            s.ports.len() - 1
+        }) as u16;
+        s.set.extend(set_up(port, m));
+        let c = m.channel & 0xf;
+        for e in sequence::events(t, &b.project.patterns, &tempo) {
+            let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
+            let bytes = match e.velocity > 0.0 {
+                // The fader turns the synth down by how hard its keys are struck.
+                true => [0x90 | c, e.key & 0x7f, seven(e.velocity * (ch.volume / 0.8).min(1.0)).max(1)],
+                false => [0x80 | c, e.key & 0x7f, seven(e.release)],
+            };
+            s.lines.push(Line { at: e.at, port, bytes });
+        }
+    }
+    s.lines.sort_by_key(|l| (l.at, l.bytes[0] & 0xf0));
+    s
 }
 
 enum Say {
@@ -230,6 +271,25 @@ mod tests {
         assert!((last - 499.0 * 48.0).abs() < 600.0, "{last}");
         assert!(p.go(100, t + Duration::from_millis(501), 48_000.0), "round the loop");
         assert_eq!(p.frame, 100.0);
+    }
+
+    #[test]
+    fn a_hardware_channel_plays_its_pattern_out_of_its_port() {
+        use super::super::render::{Decoded, What, clips, to_studio};
+        let mut p = Project { bpm: 120.0, ..Project::default() };
+        let m = MidiOut { port: "Synth".into(), channel: 2, program: Some(5), bank: Some(130) };
+        p.set_sound(4, Sound::Midi(m));
+        p.patterns[0].notes[4] = vec![super::super::Note::new(96, 48, 40, 127)];
+        let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
+        let s = score(&p, &b, 0, 48_000.0);
+        assert_eq!((s.ports.as_slice(), s.from), (&["Synth".to_owned()][..], 0));
+        assert_eq!(s.set, [(0, [0xb2, 0, 1]), (0, [0xb2, 32, 2]), (0, [0xc2, 5, 0])]);
+        // The bass is a little under full on its fader.
+        assert_eq!(s.lines[0], Line { at: 24_000, port: 0, bytes: [0x92, 40, 111] });
+        assert_eq!((s.lines[1].at, s.lines[1].bytes[0], s.lines.len()), (36_000, 0x82, 2));
+        p.channels[4].mute = true;
+        let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
+        assert!(score(&p, &b, 0, 48_000.0).lines.is_empty());
     }
 
     #[test]

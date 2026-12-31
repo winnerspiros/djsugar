@@ -130,7 +130,7 @@ mod tests {
         assert!(at == ch && at.starts_with(dir.join("out/Beat")) && at.is_file(), "{at:?}");
         let Sound::Sample(other, _) = &q.channels[p.channels.len() - 1].sound else { panic!() };
         assert_eq!(std::fs::read(other).unwrap(), std::fs::read(&two).unwrap(), "two of one name stay apart");
-        assert_eq!(Project::load(&file).unwrap(), q);
+        assert_eq!(Project::load(&file), Ok(q));
         std::fs::write(&zip, b"no zip").unwrap();
         assert!(open(&zip, &dir.join("out")).is_err());
         assert_eq!(std::fs::read_dir(dir.join("out")).unwrap().count(), 1, "what fails leaves nothing");

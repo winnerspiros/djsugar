@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-use super::{Note, Project, Sound};
+use super::{Channel, Note, Project, Sound};
 
 /// The first key of a pad unit's sixteen pads, and MIDI's drum channel they send on, from 0.
 pub const PAD_KEY: u8 = 36;
@@ -215,8 +215,12 @@ impl Default for Rules {
 }
 
 /// Whether a sound has many of its own on the keys, so pads play it alone.
-fn many(s: &Sound) -> bool {
-    super::midi::is_kit(s) || matches!(s, Sound::Sample(_, e) if e.slicing != super::sound::Slicing::Whole)
+fn many(c: &Channel) -> bool {
+    match &c.sound {
+        Sound::Drum(_) => false,
+        Sound::Sample(_, e) => e.slicing != super::sound::Slicing::Whole,
+        _ => super::midi::is_kit(c),
+    }
 }
 
 impl Rules {
@@ -227,10 +231,10 @@ impl Rules {
             Some(Aim { channel: c as u16, track, key })
         };
         self.open.store(Aim::pack(at(open, 0)), Ordering::Relaxed);
-        let alone = p.channels.get(open).is_some_and(|c| many(&c.sound));
+        let alone = p.channels.get(open).is_some_and(many);
         for (n, pad) in self.pads.iter().enumerate() {
             let c = p.channels.get(n).filter(|_| !alone && self.to_rack.load(Ordering::Relaxed));
-            let to = c.and_then(|c| at(n, super::midi::step_key(c)));
+            let to = c.and_then(|c| at(n, c.step_key()));
             pad.store(Aim::pack(to), Ordering::Relaxed);
         }
     }

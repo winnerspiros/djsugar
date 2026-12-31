@@ -272,7 +272,9 @@ fn sounds(p: &Project, i: usize) -> bool {
 fn plays(p: &Project, what: What, c: usize) -> bool {
     let has = |i: usize| {
         p.patterns.get(i).is_some_and(|x| {
-            x.steps.get(c).is_some_and(|s| s.iter().any(|v| *v > 0)) || x.notes.get(c).is_some_and(|n| !n.is_empty())
+            // Its own notes, or those of a channel it is layered under.
+            let own = |c: usize| c < p.channels.len() && !x.is_empty(c);
+            own(c) || (0..p.channels.len()).any(|k| p.channels[k].layers.contains(&c) && !p.channels[k].mute && own(k))
         })
     };
     match what {
@@ -283,7 +285,7 @@ fn plays(p: &Project, what: What, c: usize) -> bool {
 
 /// The steps of `what` that are written.
 fn span(p: &Project, what: What, range: Range) -> (u32, u32) {
-    let end = render::clips(p, what).iter().map(|c| c.at + c.len).max().unwrap_or(0);
+    let end = render::clips(p, what).iter().map(|c| c.end_ticks().div_ceil(STEP)).max().unwrap_or(0);
     match range {
         Range::Loop => p.looped.unwrap_or((0, end)),
         _ => (0, end),
@@ -320,7 +322,7 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
     let mut decoded = Decoded::default();
     let mut one = |p: &Project, what: What, range: Range, name: String, clips: &[Clip], stem: bool| {
         let (from, to) = span(p, what, range);
-        let mut built = render::to_studio(p, clips, &mut decoded);
+        let mut built = render::to_studio(p, clips, 0, &mut decoded);
         built.project.tempo = tempo(p, what);
         let tick = |s: u32| i64::from(s * STEP) * TICK;
         let bpm = f64::from(if what == What::Song { p.bpm_at(from as f32) } else { p.bpm });
@@ -347,17 +349,23 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
     pieces
         .into_iter()
         .map(|x| {
-            // The part alone, the rest muted rather than gone: a compressor keyed by it still hears it.
+            // The part alone, through its strips and sends.
             let mut q = p.clone();
+            let keys: Vec<usize> = q.strips.iter().flat_map(|s| &s.inserts).filter_map(|i| i.key).collect();
             for (c, ch) in q.channels.iter_mut().enumerate() {
-                (ch.solo, ch.mute) = (false, !x.channels.contains(&c));
+                ch.solo = false;
+                if x.channels.contains(&c) {
+                    continue;
+                }
+                // Turned down where another channel plays its notes or a compressor hears it, else gone.
+                let needed = keys.contains(&c) || ch.layers.iter().any(|l| x.channels.contains(l));
+                if needed { ch.volume = 0.0 } else { ch.mute = true }
             }
             for s in &mut q.strips {
                 s.solo = false;
             }
             if !o.master {
-                let plain = super::Insert::new(0);
-                q.strips[0].inserts.iter_mut().for_each(|i| *i = plain.clone());
+                q.strips[0].fx_off = true;
             }
             let ours = |c: &&Clip| !matches!(c.kind, Kind::Audio(_)) || x.tracks.contains(&c.track);
             let clips: Vec<Clip> = clips.iter().filter(ours).cloned().collect();
@@ -540,15 +548,23 @@ impl Bar<'_> {
     }
 }
 
-/// Renders and writes one task in every format; its files.
-fn write_one(p: &Project, o: &Options, t: &Task, dir: &Path, bar: &Bar) -> Result<Vec<PathBuf>, String> {
-    let setup = studio::Setup::new(o.rate as f32);
+/// Renders and writes one task in every format; its files. `alone` renders have the processor to themselves.
+fn write_one(p: &Project, o: &Options, t: &Task, dir: &Path, bar: &Bar, alone: bool) -> Result<Vec<PathBuf>, String> {
+    let helpers = if alone { None } else { Some(0) };
+    let setup = studio::Setup { helpers, ..studio::Setup::new(o.rate as f32) };
     let ring = if o.tail == Tail::Cut { 0.05 } else { RING };
     let mut map = t.built.project.tempo.clone();
     map.prepare(f64::from(o.rate));
     let len = (map.sample_at(t.ticks.1 as f64) - map.sample_at(t.ticks.0 as f64)) as usize;
-    let s = studio::render(&t.built.project, &t.built.bank, &setup, studio::Target::Master, t.ticks, ring);
-    bar.add(RENDER_SHARE)?;
+    let (mut told, target) = (0.0, [studio::Target::Master]);
+    let mut step = |share: f32| {
+        let go = bar.add((share - told) * RENDER_SHARE).is_ok();
+        told = share;
+        go
+    };
+    let made = studio::render::renders(&t.built.project, &t.built.bank, &setup, &target, t.ticks, ring, &mut step);
+    let s = made.and_then(|mut m| m.pop()).ok_or("Export stopped")?;
+    bar.add((1.0 - told) * RENDER_SHARE)?;
     let mut x = finish(s, len, o.tail, usize::from(o.repeats), o.mono);
     if t.stem && x.iter().all(|v| v.abs() < SILENT) {
         bar.add(1.0 - RENDER_SHARE)?;
@@ -669,7 +685,7 @@ pub fn export(p: &Project, o: &Options, pattern: usize, dir: &Path, job: &Job) -
     let work = || {
         let mut made = Vec::new();
         while let Some((k, t)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|k| Some((k, tasks.get(k)?))) {
-            made.push((k, write_one(p, o, t, &dir, &bar)?));
+            made.push((k, write_one(p, o, t, &dir, &bar, workers == 1)?));
         }
         Ok::<_, String>(made)
     };

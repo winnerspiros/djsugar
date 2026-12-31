@@ -218,19 +218,22 @@ impl Create {
             };
         }
         match Project::load(&path) {
-            Some(p) => {
+            Ok(p) => {
                 say(s, format!("Opened {}", p.name));
                 // The autosave opens as itself, to be saved under its own name.
                 let own = (path.file_name() != Some(std::ffi::OsStr::new(AUTOSAVE_NAME))).then_some(path);
                 self.put_project(p, own);
             }
-            None => say(s, format!("{} is not a project", path.display())),
+            Err(e) => say(s, format!("Could not open {}: {e}", stem(&path))),
         }
     }
 
     /// Adds a kept project's channels, strips and patterns to this one, its song after this one's end.
     pub(super) fn add_project(&mut self, s: &mut State, path: &Path) {
-        let Some(from) = Project::load(path) else { return say(s, format!("{} is not a project", path.display())) };
+        let from = match Project::load(path) {
+            Ok(p) => p,
+            Err(e) => return say(s, format!("Could not open {}: {e}", stem(path))),
+        };
         self.edit();
         let first = self.project.patterns.len();
         crate::create::join::add(&mut self.project, from);
@@ -279,7 +282,7 @@ impl Create {
                 }
             }
             Sh::Own(i) => {
-                if let Some(p) = self.sheet.own.get(i).and_then(|p| Project::load(p)) {
+                if let Some(p) = self.sheet.own.get(i).and_then(|p| Project::load(p).ok()) {
                     self.put_project(p, None);
                     self.section = RACK;
                 }

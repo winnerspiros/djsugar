@@ -10,6 +10,7 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 djsugar-stretch = { path = "../port/stretch" }
+realfft = "3.5"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 djsugar-plugin-host = { path = "../port/plugin-host", default-features = false }

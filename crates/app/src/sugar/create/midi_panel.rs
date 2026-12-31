@@ -6,16 +6,16 @@ use std::time::{Duration, Instant};
 use djsugar_controllers::MappingChoice;
 use djsugar_controllers::surface::{Profile, profile};
 use djsugar_engine::midi_clock::MidiClock;
-use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::midi::Recording;
 use super::{BODY, Cr, Create, SMALL, SUGAR, hit, kit, say};
+use crate::create::gear;
 use crate::create::keys::CURVES;
 use crate::create::links::{Tie, mode_name, source_name};
 use crate::create::sync::Sync;
-use crate::create::{CHANNEL_KNOB, gear};
+use crate::create::{MidiOut, Sound};
 use crate::state::{State, Target};
 
 /// What a press on these pages touched.
@@ -32,6 +32,11 @@ pub enum Md {
     Curve(u8),
     Jump(bool),
     Follow(bool),
+    /// A new channel for a hardware synth; one's port, MIDI channel and program stepped.
+    AddSynth,
+    Port(usize),
+    Channel(usize, i8),
+    Program(usize, i8),
     /// A tie's way of being read, its direction, and it gone.
     Mode(usize),
     Flip(usize),
@@ -57,6 +62,7 @@ pub struct Panel {
     devices: Vec<(String, String)>,
     outs: Vec<String>,
     ins: Vec<String>,
+    synths: Vec<String>,
 }
 
 impl Panel {
@@ -100,6 +106,7 @@ impl Create {
         }
         port.outs = MidiClock::output_ports();
         port.ins = MidiClock::input_ports();
+        port.synths = djsugar_controllers::port::outputs();
     }
 
     pub(super) fn midi_sync(&mut self) -> &mut Sync {
@@ -140,6 +147,32 @@ impl Create {
             Md::Jump(on) => {
                 self.links().jump = on;
                 self.keep_links();
+            }
+            Md::AddSynth => {
+                self.edit();
+                let port = self.midi.panel.synths.first().cloned().unwrap_or_default();
+                let name = if port.is_empty() { "Synth".to_owned() } else { port.clone() };
+                self.channel = self.project.add_channel(&name, Sound::Midi(MidiOut { port, ..MidiOut::default() }));
+                self.clamp();
+            }
+            Md::Port(c) | Md::Channel(c, _) | Md::Program(c, _) => {
+                self.edit();
+                let ports = self.midi.panel.synths.clone();
+                let Some(Sound::Midi(m)) = self.project.channels.get_mut(c).map(|c| &mut c.sound) else { return };
+                match t {
+                    Md::Channel(_, by) => m.channel = (i16::from(m.channel) + i16::from(by)).rem_euclid(16) as u8,
+                    // Below the first program is none: the synth stays on its own.
+                    Md::Program(_, by) => {
+                        let n = m.program.map_or(-1, i16::from) + i16::from(by);
+                        m.program = u8::try_from(n.min(127)).ok();
+                    }
+                    _ => {
+                        let at = ports.iter().position(|p| *p == m.port).map_or(0, |i| i + 1);
+                        if !ports.is_empty() {
+                            m.port.clone_from(&ports[at % ports.len()]);
+                        }
+                    }
+                }
             }
             Md::Mode(i) => {
                 self.links().next_mode(i);
@@ -239,6 +272,7 @@ impl Create {
         }
         let find = [("LOOK AGAIN", false, t(Md::Again)), ("ALL NOTES OFF", false, t(Md::Panic))];
         left.y = kit::choices(p, s, (left, r), "", h, find);
+        left.y = self.synth_rows(p, s, (left, r), h);
         let mut right = if two { Rect::new(left.x + w + kit::S3, top, w, r.h) } else { left };
         let (rec, pads, touch, follow) = (self.midi.recording, self.midi.pads_open, self.midi.curve, self.midi.follow);
         let jump = self.links().jump;
@@ -272,25 +306,38 @@ impl Create {
         self.sheet.end(left.y.max(right.y) - top, r.h - kit::S2);
     }
 
-    /// A knob of the project in words.
-    fn tied_to(&self, id: ParamId) -> String {
-        let n = usize::from(id.strip);
-        if id.slot == Slot::Source {
-            let name = self.project.channels.get(n).map_or("a channel gone", |c| c.name.as_str());
-            return match id.index {
-                0 => format!("{name}: volume"),
-                1 => format!("{name}: pan"),
-                2 => format!("{name}: pitch"),
-                i => format!("{name}: knob {}", i.saturating_sub(CHANNEL_KNOB) + 1),
-            };
+    /// The channels that play hardware synths: each one's port, MIDI channel and program.
+    fn synth_rows(&mut self, p: &mut Painter, s: &mut State, (at, view): (Rect, Rect), h: f32) -> f32 {
+        let t = |x: Md| Target::Create(Cr::Midi(x));
+        let mut y = at.y;
+        for (c, ch) in self.project.channels.iter().enumerate() {
+            let Sound::Midi(m) = &ch.sound else { continue };
+            let b = Rect::new(at.x, y, at.w, 2.0 * LINE - kit::S1);
+            y += 2.0 * LINE;
+            if !kit::within(view, b) {
+                continue;
+            }
+            p.outlined(b.x, b.y, b.w, b.h, kit::R2, kit::INK3, 1.0, kit::LINE_SOFT);
+            let half = b.w * 0.45;
+            p.text_in(b.x + kit::S3, b.y + 28.0, half - kit::S3, BODY, &ch.name);
+            let port = if m.port.is_empty() { "NO SYNTH PLUGGED IN" } else { m.port.as_str() };
+            let row = Rect::new(b.x + half, b.y, b.w - half, 48.0);
+            kit::small(p, s, row, port, kit::Look::Quiet, t(Md::Port(c)));
+            let program = m.program.map_or("PROGRAM AS IT IS".into(), |n| format!("PROGRAM {}", u16::from(n) + 1));
+            let two = [
+                (b.x, format!("CHANNEL {}", m.channel + 1), Md::Channel(c, -1), Md::Channel(c, 1)),
+                (b.x + b.w * 0.5, program, Md::Program(c, -1), Md::Program(c, 1)),
+            ];
+            for (x, label, less, more) in two {
+                let w = b.w * 0.5;
+                let y = b.y + LINE - 2.0;
+                kit::small(p, s, Rect::new(x, y, 48.0, 48.0), "-", kit::Look::Quiet, t(less));
+                kit::centred(p, Rect::new(x + 48.0, y, w - 96.0, 48.0), kit::LABEL, &label);
+                kit::small(p, s, Rect::new(x + w - 48.0, y, 48.0, 48.0), "+", kit::Look::Quiet, t(more));
+            }
         }
-        let name = self.project.strips.get(n).map_or("a strip gone", |x| x.name.as_str());
-        match (id.slot, id.index) {
-            (Slot::Insert(k), i) => format!("{name}: effect {} knob {}", k + 1, i + 1),
-            (_, STRIP_GAIN) => format!("{name}: fader"),
-            (_, STRIP_PAN) => format!("{name}: pan"),
-            _ => format!("{name}: send"),
-        }
+        let add = [("+ CHANNEL FOR A HARDWARE SYNTH", false, t(Md::AddSynth))];
+        kit::choices(p, s, (Rect { y, ..at }, view), "", h, add)
     }
 
     /// What a tie moves, in words.
@@ -300,7 +347,7 @@ impl Create {
             Some(Tie::Knob(id)) => {
                 let open = id.strip == crate::create::links::OPEN;
                 let at = Tie::at(id, self.channel, 0);
-                let name = self.tied_to(at);
+                let name = self.project.knob_label(at).unwrap_or_else(|| "gone".into());
                 if open { format!("open: {name}") } else { name }
             }
             None => key.to_owned(),
@@ -448,6 +495,12 @@ mod tests {
         let d = &s.create.midi;
         assert!(d.recording.replace && d.pads_open && d.follow && d.curve == 2);
         assert!(s.create.links().jump);
+        s.create.midi.panel.synths = vec!["One".into(), "Two".into()];
+        for m in [Md::AddSynth, Md::Port(5), Md::Channel(5, -1), Md::Program(5, 1), Md::Program(5, 1)] {
+            tap(&mut s, m);
+        }
+        let want = MidiOut { port: "Two".into(), channel: 15, program: Some(1), bank: None };
+        assert_eq!(s.create.project.channels[5].sound, Sound::Midi(want));
         s.create.sheet.tab = SYNC;
         for m in [Md::ClockTo(1), Md::Nudge(1, 1), Md::FollowIn(0), Md::TimeCode] {
             tap(&mut s, m);

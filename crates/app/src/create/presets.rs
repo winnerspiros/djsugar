@@ -30,7 +30,8 @@ pub fn save(p: &Project, c: usize, dir: &Path) -> Result<PathBuf, String> {
     // A project of that channel alone, so whatever a channel holds is kept and read as projects are.
     let mut one = Project { name: ch.name.clone(), ..super::template(0) };
     let n = one.add_channel(&ch.name, ch.sound.clone());
-    one.channels[n] = Channel { strip: 0, mute: false, solo: false, ..ch.clone() };
+    let id = one.channels[n].id;
+    one.channels[n] = Channel { id, strip: 0, mute: false, solo: false, layers: Vec::new(), ..ch.clone() };
     while one.channels.len() > 1 {
         one.remove_channel(0);
     }
@@ -43,7 +44,7 @@ pub fn save(p: &Project, c: usize, dir: &Path) -> Result<PathBuf, String> {
 
 /// The channel a kept sound is.
 pub fn load(path: &Path) -> Option<Channel> {
-    Project::load(path)?.channels.into_iter().next()
+    Project::load(path).ok()?.channels.into_iter().next()
 }
 
 #[cfg(test)]

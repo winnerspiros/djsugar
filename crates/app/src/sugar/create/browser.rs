@@ -559,15 +559,15 @@ impl Create {
         };
         self.edit();
         if onto {
-            let ch = &mut self.project.channels[self.channel];
-            ch.sound = sound;
-            ch.name = name;
+            self.project.set_sound(self.channel, sound);
+            self.project.channels[self.channel].name = name;
         } else {
             self.channel = self.project.add_channel(&name, sound);
         }
         if let Some(own) = own {
             let ch = &mut self.project.channels[self.channel];
-            *ch = crate::create::Channel { strip: ch.strip, mute: ch.mute, solo: ch.solo, ..own };
+            let layers = std::mem::take(&mut ch.layers);
+            *ch = crate::create::Channel { id: ch.id, strip: ch.strip, mute: ch.mute, solo: ch.solo, layers, ..own };
         }
         self.clamp();
         self.start(s);
