@@ -508,6 +508,12 @@ impl Project {
         });
     }
 
+    /// Whether strip `i` is heard alone: soloed itself, or on its way through one that is.
+    pub fn soloed(&self, i: usize) -> bool {
+        let way = std::iter::successors(self.strips.get(i), |s| self.strips.get(s.output).filter(|_| s.output > 0));
+        way.take(self.strips.len()).any(|s| s.solo)
+    }
+
     /// Whether strip `from` can play into strip `to` without its sound coming back to it.
     pub fn can_route(&self, from: usize, to: usize) -> bool {
         if from == 0 || from >= self.strips.len() || to >= self.strips.len() {

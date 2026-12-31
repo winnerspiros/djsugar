@@ -380,11 +380,6 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     let into =
         |strip: usize| if strip == 0 { Output::Master } else { Output::Bus(strips[strip.min(strips.len() - 1)]) };
     let whole: Vec<u32> = p.patterns.iter().map(|q| q.ticks() / STEP).collect();
-    // A strip heard alone plays all that comes into it, through other strips too.
-    let alone = |strip: usize| {
-        let on = std::iter::successors(p.strips.get(strip), |s| p.strips.get(s.output).filter(|_| s.output > 0));
-        on.take(p.strips.len()).any(|s| s.solo)
-    };
     let mut tracks = vec![None; p.channels.len()];
     for (ci, ch) in p.channels.iter().enumerate() {
         let file = match &ch.sound {
@@ -422,7 +417,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         tracks[ci] = Some(id);
         let mut t = track(id, &ch.name, source);
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
-        t.strip.solo = ch.solo || alone(ch.strip);
+        t.strip.solo = ch.solo || p.soloed(ch.strip);
         t.strip.output = into(ch.strip);
         let voice = play::Voice::new(p, ci, ring);
         t.outputs = ch.outputs.iter().map(|&o| strips.get(o).copied().unwrap_or(0)).collect();
@@ -468,7 +463,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         if sp.track(id).is_none() {
             let to = p.track(c.track);
             let mut t = track(id, "Audio", studio::TrackSource::Audio);
-            (t.strip.output, t.strip.solo) = (into(to.strip), alone(to.strip));
+            (t.strip.output, t.strip.solo) = (into(to.strip), p.soloed(to.strip));
             sp.tracks.push(t);
         }
         if let Some(t) = sp.track_mut(id) {

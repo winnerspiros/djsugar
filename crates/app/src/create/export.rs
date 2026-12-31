@@ -218,7 +218,7 @@ impl Options {
         let heard = |c: usize| {
             let ch = &p.channels[c];
             let soloed = p.channels.iter().any(|x| x.solo) || p.strips.iter().any(|x| x.solo);
-            let solo = ch.solo || p.strips.get(ch.strip).is_some_and(|s| s.solo);
+            let solo = ch.solo || p.soloed(ch.strip);
             !ch.mute && (!soloed || solo) && plays(p, what, c)
         };
         let audio: Vec<usize> = {
