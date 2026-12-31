@@ -45,11 +45,13 @@ pub(super) struct Auto {
     /// What each move says in the list: its level, and what makes room.
     said: Vec<(String, String)>,
     jobs: Jobs,
-    /// The mix heard is the one after it: the project it was last put on, and with it.
+    /// The mix heard is the one after it.
     after: bool,
     /// The song it is for, as the history tells them apart.
     song: u64,
-    heard: Option<(Project, Project)>,
+    /// The project it was last worked out for, and that with it.
+    seen: Option<Project>,
+    mixed: Option<Project>,
     asking: Option<usize>,
 }
 
@@ -62,27 +64,31 @@ impl Auto {
     fn plan(&mut self) {
         self.moves = balance::plan(&self.parts, self.jobs);
         self.said = self.moves.iter().zip(&self.parts).map(|(m, x)| words(m, x, &self.parts, self.jobs)).collect();
-        self.heard = None;
+        self.mixed = None;
     }
 
     /// Works it out again where the song's mixer has changed under it.
     fn follow(&mut self, p: &Project) {
+        if self.seen.as_ref() == Some(p) {
+            return;
+        }
         if balance::look_again(&mut self.parts, p) {
             self.plan();
         }
+        (self.seen, self.mixed) = (Some(p.clone()), None);
     }
 }
 
 /// What the engine plays: the project, or a copy of it with the auto mix that is being heard.
 pub(super) fn played<'a>(auto: &'a mut Option<Box<Auto>>, p: &'a Project) -> &'a Project {
     let Some(a) = auto.as_mut().filter(|a| a.after && !a.moves.is_empty()) else { return p };
-    if a.heard.as_ref().is_none_or(|h| h.0 != *p) {
-        a.follow(p);
+    a.follow(p);
+    let Auto { parts, moves, mixed, .. } = &mut **a;
+    mixed.get_or_insert_with(|| {
         let mut mixed = p.clone();
-        balance::apply(&mut mixed, &a.parts, &a.moves);
-        a.heard = Some((p.clone(), mixed));
-    }
-    a.heard.as_ref().map_or(p, |h| &h.1)
+        balance::apply(&mut mixed, parts, moves);
+        mixed
+    })
 }
 
 /// A frequency as it is read: "315 Hz", "2.5 kHz".
@@ -188,7 +194,8 @@ impl Create {
             jobs: Jobs { levels: true, pan: true, room: true },
             after: true,
             song: self.history.song(),
-            heard: None,
+            seen: None,
+            mixed: None,
             asking: None,
         }));
     }
@@ -205,7 +212,7 @@ impl Create {
             return say(s, "The song's parts changed. Start Auto mix again".into());
         }
         let Some(a) = &mut self.desk.auto else { return };
-        let Some((_, slot)) = &a.job else { return };
+        let Some((_, slot)) = &a.job else { return a.follow(&self.project) };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         a.job = None;
         let parts = got.unwrap_or_default();
