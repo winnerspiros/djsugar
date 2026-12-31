@@ -385,6 +385,20 @@ impl Create {
         match m {
             Mk::Loop => p.looped = Some((from, to)),
             Mk::Double => p.double_time(from, to),
+            Mk::Mute => {
+                let on = |c: &Clip| (from..to).contains(&c.at);
+                let quiet = p.clips.iter().filter(|c| on(c)).all(|c| c.mute);
+                p.clips.iter_mut().filter(|c| on(c)).for_each(|c| c.mute = !quiet);
+            }
+            Mk::Tempo => {
+                let bpm = p.bpm_at(from as f32).round();
+                let k = p.tempo.partition_point(|q| q.0 < from);
+                if p.tempo.get(k).is_none_or(|q| q.0 != from) {
+                    p.tempo.insert(k, (from, bpm));
+                }
+                say(s, format!("{bpm} BPM from here: drag its point in the tempo lane"));
+            }
+            Mk::Metre => p.step_metre(from, &SIGS),
             Mk::Earlier if i > 0 => {
                 let before = p.markers[i - 1].at;
                 p.move_section((from, to), before);

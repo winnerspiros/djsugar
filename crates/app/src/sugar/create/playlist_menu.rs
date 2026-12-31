@@ -222,6 +222,9 @@ impl Create {
                 row("Rename", false, Sg::Marker(n, Mk::Rename)),
                 row("Loop the section", false, Sg::Marker(n, Mk::Loop)),
                 row("Double the section", false, Sg::Marker(n, Mk::Double)),
+                row("Mute its clips", false, Sg::Marker(n, Mk::Mute)),
+                row("Tempo change here", false, Sg::Marker(n, Mk::Tempo)),
+                row("Metre change here", false, Sg::Marker(n, Mk::Metre)),
                 row("Move it earlier", false, Sg::Marker(n, Mk::Earlier)),
                 row("Move it later", false, Sg::Marker(n, Mk::Later)),
                 row("Delete the section", false, Sg::Marker(n, Mk::Cut)),
@@ -499,9 +502,16 @@ impl Create {
                 for k in Kn::ALL {
                     let b = Rect::new(x, r.y + 2.0, 60.0, r.h - 4.0);
                     let (label, value) = k.shown(&c);
-                    let held = self.list.hold == Some(Hold::Turn(k));
-                    let text = if held { value.as_str() } else { label };
-                    look::knob(p, b.x + 30.0, b.y + b.h * 0.5 - 5.0, 15.0, k.unit(k.of(&c)), tint, text);
+                    let lit = if self.list.hold == Some(Hold::Turn(k)) { 1.0 } else { 0.0 };
+                    let centre = |p: &mut Painter, y: f32, st: Style, text: &str| {
+                        let w = p.text_width(st, text).min(b.w);
+                        p.text_in(b.x + (b.w - w) * 0.5, y, b.w, st, text);
+                    };
+                    // Its name over it and its value under, lit from where it starts: the middle of each.
+                    centre(p, b.y + 9.0, kit::CAPTION, label);
+                    let mid = (b.x + b.w * 0.5, b.y + b.h * 0.5 + 0.5);
+                    look::dial(p, mid, 13.0, (0.5, k.unit(k.of(&c))), tint, lit);
+                    centre(p, b.y + b.h - 1.5, Style { colour: TEXT, ..kit::CAPTION }, &value);
                     hit(s, kit::touch(b), Target::Create(Cr::Song(Sg::Turn(k))));
                     x += 62.0;
                 }
