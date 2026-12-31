@@ -358,8 +358,13 @@ impl Create {
 
     /// The value of `id` as it is typed: decibels for a level, percent for a share or a pan, else the knob's own.
     pub(super) fn knob_value(&self, id: ParamId) -> Option<String> {
+        self.knob_words(id, self.project.learned(id)?)
+    }
+
+    /// The value of `id` with its knob at `place`, 0 to 1, as [`Create::knob_value`] shows it.
+    pub(super) fn knob_words(&self, id: ParamId, place: f32) -> Option<String> {
         let knob = self.project.knob(id)?;
-        let v = knob.value(self.project.learned(id)?);
+        let v = knob.value(place);
         Some(match (knob.scale, share(&knob.desc)) {
             (Scale::Level, _) => db_text(v),
             (_, true) => format!("{:.0}", v * 100.0),
