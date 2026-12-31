@@ -240,8 +240,9 @@ impl Organ {
 impl Instrument for Organ {
     fn note_on(&mut self, key: u8, velocity: f32) {
         let key = usize::from(key.min(127));
-        // A phrase begins with the wheels at their own speed, however the last one left them.
-        if self.held == 0 && self.bend != 0.0 {
+        // The last key struck has the wheels, at their own speed until it bends them.
+        self.asked = [0.0; 2];
+        if self.bend != 0.0 {
             (self.bend, self.retune) = (0.0, true);
         }
         if self.retune {
@@ -250,10 +251,6 @@ impl Instrument for Organ {
         let gain = 1.0 - self.p[VELOCITY] + self.p[VELOCITY] * velocity.clamp(0.0, 1.0);
         // The percussion speaks when a phrase begins, and for the keys that join while it still rings.
         if self.held == 0 {
-            if self.bend != 0.0 {
-                (self.bend, self.retune) = (0.0, true);
-            }
-            self.asked = [0.0; 2];
             self.perc = [0.0; WHEELS];
             self.struck = 1.0;
         }

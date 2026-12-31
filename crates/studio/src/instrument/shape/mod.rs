@@ -304,8 +304,10 @@ impl Shaped {
         let Some(v) = self.voices.iter_mut().filter(|v| v.life == Life::Held).max_by_key(|v| v.started) else {
             return false;
         };
-        v.glide = if glides { v.glide + f32::from(v.key) - f32::from(key) } else { 0.0 };
-        v.key = key;
+        // On from the pitch heard, with nothing else of the note before.
+        v.glide = if glides { v.glide + v.bend + f32::from(v.key) - f32::from(key) } else { 0.0 };
+        (v.key, v.bend, v.pressure, v.slide, v.pan) = (key, 0.0, 0.0, 0.0, 0.0);
+        v.tell(v.told);
         self.last = Some(key);
         true
     }

@@ -168,7 +168,10 @@ impl Instrument for Synth {
         if self.p[GLIDE] > 0.0
             && let Some(v) = self.voices.iter_mut().find(|v| !v.amp.is_idle() && !v.amp.is_released())
         {
+            // On from the pitch heard, with nothing else of the note before.
+            v.pitch += v.bend;
             (v.key, v.velocity, v.started) = (key, velocity, self.count);
+            (v.bend, v.pressure, v.slide, v.pan) = (0.0, 0.0, 0.0, 0.0);
             return;
         }
         let i = pick_voice(self.voices.iter().map(|v| (v.amp.is_idle(), v.started)));

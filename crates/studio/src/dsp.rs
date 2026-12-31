@@ -67,18 +67,25 @@ pub fn fast_tanh(x: f32) -> f32 {
 pub struct Bite {
     push: f32,
     back: f32,
+    /// How much of the driven sound stands in for the plain one: all of it but for the faintest touch, so that
+    /// brightness coming and going never jumps.
+    share: f32,
 }
 
 impl Bite {
     /// `amount` is 0 to 1.
     pub fn new(amount: f32) -> Self {
-        let push = if amount > 0.0 { 1.0 + 9.0 * amount.min(1.0) } else { 0.0 };
-        Self { push, back: push.max(1.0).powf(-0.6) }
+        let amount = amount.clamp(0.0, 1.0);
+        let push = 1.0 + 9.0 * amount;
+        Self { push, back: push.powf(-0.6), share: (amount * 8.0).min(1.0) }
     }
 
     #[inline]
     pub fn run(self, x: f32) -> f32 {
-        if self.push == 0.0 { x } else { fast_tanh(x * self.push) * self.back }
+        if self.share == 0.0 {
+            return x;
+        }
+        x + (fast_tanh(x * self.push) * self.back - x) * self.share
     }
 }
 

@@ -489,7 +489,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_plain_note_after_a_bent_bright_one_is_plain() {
         let rate = 24_000.0;
-        for kind in [Kind::Drums, Kind::Bass808, Kind::Organ, Kind::Drum, Kind::Epiano, Kind::Struck] {
+        for kind in [Kind::Drums, Kind::Bass808, Kind::Organ, Kind::Drum, Kind::Epiano, Kind::Struck, Kind::Piano] {
             let key = if kind == Kind::Drums { 50 } else { 48 };
             let spec = InstrumentSpec::new(kind);
             let turns = |first: bool| {
@@ -749,6 +749,76 @@ mod tests {
                 assert!(!spec.text(i, d.default).is_empty());
             }
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_plain_note_joined_to_a_panned_bent_one_is_plain() {
+        let rate = 24_000.0;
+        let mut bank = Bank::default();
+        bank.insert(1, crate::Sample::mono(rate, (0..96_000).map(|i| (i as f32 * 0.07).sin() * 0.5).collect()));
+        let kinds = [
+            Kind::Synth,
+            Kind::Deep { table: None },
+            Kind::Trio,
+            Kind::Bass,
+            Kind::Bass808,
+            Kind::Sampler { sample: 1, slices: Vec::new() },
+            Kind::Organ,
+            Kind::Epiano,
+            Kind::Piano,
+        ];
+        for kind in kinds {
+            let mut spec = InstrumentSpec::new(kind);
+            spec.slide();
+            if matches!(spec.kind, Kind::Sampler { .. }) {
+                spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
+                (spec.params[sampler::knob::VOICES], spec.params[sampler::knob::GLIDE]) = (1.0, 20.0);
+            }
+            // The pianos ring a voice a key: there it is the same key struck again.
+            let next = if matches!(spec.kind, Kind::Epiano | Kind::Piano) { 48 } else { 50 };
+            let run = |bent: bool| {
+                let mut inst = spec.build(&bank, rate);
+                let (mut l, mut r) = (vec![0.0; 26_400], vec![0.0; 26_400]);
+                inst.note_on(48, 0.8);
+                if bent {
+                    inst.expression(48, 5.0, 0.0, 0.0);
+                    inst.pan(48, -1.0);
+                }
+                inst.render(&mut l[..2400], &mut r[..2400]);
+                inst.note_on(next, 0.8);
+                for (l, r) in l[2400..].chunks_mut(64).zip(r[2400..].chunks_mut(64)) {
+                    inst.render(l, r);
+                }
+                // Once it is there: a glide takes its time.
+                (l[21_600..].to_vec(), r[21_600..].to_vec())
+            };
+            let loud = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let turns = |x: &[f32]| x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32;
+            let ((l, r), (pl, pr)) = (run(true), run(false));
+            let (is, was) = (loud(&r) / loud(&l), loud(&pr) / loud(&pl));
+            assert!((is / was - 1.0).abs() < 0.15, "{:?} is still panned: {is} for {was}", spec.kind);
+            let (is, was) = (turns(&l), turns(&pl));
+            assert!((is - was).abs() <= was * 0.06 + 1.0, "{:?} is still bent: {is} turns for {was}", spec.kind);
+        }
+    }
+
+    #[test]
+    fn a_piano_note_that_waits_for_a_voice_keeps_what_it_was_given() {
+        let mut inst = InstrumentSpec::new(Kind::Piano).build(&Bank::default(), 24_000.0);
+        let (mut l, mut r) = (vec![0.0; 2400], vec![0.0; 2400]);
+        (40..64).for_each(|key| inst.note_on(key, 0.1));
+        inst.render(&mut l[..64], &mut r[..64]);
+        inst.note_on(76, 1.0);
+        inst.pan(76, -1.0);
+        (40..64).for_each(|key| inst.note_off(key));
+        for _ in 0..10 {
+            l.fill(0.0);
+            r.fill(0.0);
+            inst.render(&mut l, &mut r);
+        }
+        let loud = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!(loud(&l) > 0.01 && loud(&r) < loud(&l) * 0.2, "{} {}", loud(&l), loud(&r));
     }
 
     #[test]

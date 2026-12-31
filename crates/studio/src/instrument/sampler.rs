@@ -632,8 +632,10 @@ impl Sampler {
             return false;
         }
         for v in self.voices.iter_mut().filter(|v| !v.env.let_go()) {
-            v.glide += (f32::from(v.key) - f32::from(key)) * self.zones[v.zone].region.track;
-            v.key = key;
+            // On from the pitch heard, with nothing else of the note before.
+            let region = &self.zones[v.zone].region;
+            v.glide += (f32::from(v.key) - f32::from(key)) * region.track + v.bend;
+            (v.key, v.bend, v.pressure, v.slide, v.pan) = (key, 0.0, 0.0, 0.0, region.pan);
         }
         true
     }

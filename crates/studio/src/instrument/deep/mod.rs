@@ -236,6 +236,9 @@ impl Instrument for Deep {
         match self.single() {
             Some(v) if v.held || !legato => {
                 let again = !(legato && v.held);
+                // On from the pitch heard, with nothing else of the note before.
+                v.pitch += v.bend;
+                (v.bend, v.pressure, v.slide, v.pan) = (0.0, 0.0, 0.0, 0.0);
                 (v.key, v.to, v.velocity, v.started, v.held) = (key, f32::from(key), velocity, count, true);
                 if again {
                     v.gate();
