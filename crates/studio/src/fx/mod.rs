@@ -205,9 +205,32 @@ pub struct EffectSpec {
     pub params: Vec<f32>,
     #[serde(default)]
     pub bypass: bool,
-    /// The track whose sound keys the compressor or ducker.
+    /// How much of the effect is heard against the sound going in, 0 to 1.
+    #[serde(default = "whole")]
+    pub mix: f32,
+    /// Only what the effect changes is heard.
+    #[serde(default)]
+    pub delta: bool,
+    /// The strip whose sound keys the effect, and where on that strip it listens.
     #[serde(default)]
     pub sidechain: Option<u16>,
+    #[serde(default)]
+    pub key_tap: KeyTap,
+}
+
+fn whole() -> f32 {
+    1.0
+}
+
+/// Where a sidechain listens on the strip that keys it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyTap {
+    /// Before its effects, so a muted kick still ducks the bass.
+    #[default]
+    PreFx,
+    PostFx,
+    /// After its fader and mute.
+    PostFader,
 }
 
 const PLUGIN_KNOB: Desc = desc("Knob", 0.0, 1.0, 0.5);
@@ -215,7 +238,15 @@ const PLUGIN_KNOBS: [Desc; 16] = [PLUGIN_KNOB; 16];
 
 impl EffectSpec {
     pub fn new(kind: EffectKind) -> Self {
-        Self { kind, params: Vec::new(), bypass: false, sidechain: None }
+        Self {
+            kind,
+            params: Vec::new(),
+            bypass: false,
+            mix: 1.0,
+            delta: false,
+            sidechain: None,
+            key_tap: KeyTap::PreFx,
+        }
     }
 
     pub fn descs(&self) -> &'static [Desc] {

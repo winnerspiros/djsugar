@@ -308,7 +308,7 @@ impl TruePeak {
             for row in &self.table {
                 let mut out = [0.0f32; RUN];
                 // Four taps a pass, for fewer trips to memory.
-                for (k, w) in row.chunks_exact(4).enumerate() {
+                for (k, w) in row.as_chunks::<4>().0.iter().enumerate() {
                     let from = |tap: usize| &line[4 * k + tap..][..n];
                     let (a, b, c, d) = (from(0), from(1), from(2), from(3));
                     for (i, o) in out[..n].iter_mut().enumerate() {
@@ -322,16 +322,16 @@ impl TruePeak {
 }
 
 /// The loudest sample.
-pub(crate) fn peak_of(x: &[f32]) -> f32 {
+fn peak_of(x: &[f32]) -> f32 {
     let mut lanes = [0.0f32; 8];
-    let mut chunks = x.chunks_exact(8);
-    for c in &mut chunks {
+    let (chunks, rest) = x.as_chunks::<8>();
+    for c in chunks {
         for (m, v) in lanes.iter_mut().zip(c) {
             let v = v.abs();
             *m = if v > *m { v } else { *m };
         }
     }
-    chunks.remainder().iter().chain(&lanes).fold(0.0, |m, v| m.max(v.abs()))
+    rest.iter().chain(&lanes).fold(0.0, |m, v| m.max(v.abs()))
 }
 
 /// What [`Meter`] reads right now. Loudness is `f32::NEG_INFINITY` in silence.
