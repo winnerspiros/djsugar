@@ -40,6 +40,7 @@ mod ride;
 pub mod song;
 pub mod sound;
 mod starts;
+pub mod strike;
 pub mod strips;
 pub mod suggest;
 pub mod surface;
@@ -59,7 +60,7 @@ pub use file::{file_name, next_version, projects_dir};
 pub use groups::Group;
 pub use history::History;
 pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, STRIP_DELAY, TEMPO};
-pub use rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
+pub use rack::{Channel, DRUMS, Hit, Layering, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
 pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, level_at, reframed};
 pub use strips::{
     Ear, Follow, INSERTS, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name,

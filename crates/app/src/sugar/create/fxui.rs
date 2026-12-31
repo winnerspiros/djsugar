@@ -18,7 +18,7 @@ use super::mixer::keys::listens;
 use super::mixer::{SAFE, TINY, VALUE, cut, tint_of, toggle};
 use super::{Cr, Create, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::look;
-use crate::create::{Ear, Insert, KNOBS, SLOTS, effect_kind};
+use crate::create::{CHANNEL_PITCH, Ear, Insert, KNOBS, SLOTS, effect_kind};
 use crate::state::{State, Target};
 
 /// How far a finger goes, in points, to turn a knob all the way; and how much finer with Shift held.
@@ -422,7 +422,16 @@ impl Create {
             let marks = 8.0;
             return self.dial_to(id, if self.fine_drag { at } else { (at * marks).round() / marks });
         }
-        self.dial_to(id, from + (dx - dy) / TURN * self.fine());
+        let at = from + (dx - dy) / TURN * self.fine();
+        let channel = self.project.channels.get_mut(usize::from(id.strip));
+        match channel.filter(|_| (id.slot, id.index) == (Slot::Source, CHANNEL_PITCH) && !self.fine_drag) {
+            // A channel's pitch goes by whole semitones, its cents left as they are; with Shift it goes freely.
+            Some(ch) => {
+                let cents = ch.pitch - ch.pitch.round();
+                ch.pitch = ((at * 48.0).round() - 24.0 + cents).clamp(-24.0, 24.0);
+            }
+            None => self.dial_to(id, at),
+        }
     }
 
     /// A knob put back where it starts.

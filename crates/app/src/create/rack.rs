@@ -8,6 +8,7 @@ use djsugar_studio::figure::{self, Arp, Figure, Strum};
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::instrument::sampler::knob;
+use djsugar_studio::instrument::shape;
 use djsugar_studio::instrument::wavetable::{OWN, Sheet, TABLES};
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
@@ -117,6 +118,43 @@ fn moving(table: usize) -> InstrumentSpec {
     spec
 }
 
+/// Which of the channels layered under one play each of its notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layering {
+    #[default]
+    All,
+    /// One after another.
+    Turns,
+    /// Any one of them, the same each time a pattern plays.
+    Random,
+    /// The first for soft notes to the last for hard ones, two at a time faded into each other.
+    Touch,
+}
+
+impl Layering {
+    pub const ALL: [Layering; 4] = [Layering::All, Layering::Turns, Layering::Random, Layering::Touch];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Layering::All => "All at once",
+            Layering::Turns => "In turn",
+            Layering::Random => "Random",
+            Layering::Touch => "By touch",
+        }
+    }
+
+    /// How much of a note struck at `velocity` layer `i` of `of` plays: the `turn`th, or thrown at `luck`.
+    pub fn share(self, (i, of): (usize, usize), velocity: f32, turn: u64, luck: u64) -> f32 {
+        let one = |n: u64| if n % of.max(1) as u64 == i as u64 { 1.0 } else { 0.0 };
+        match self {
+            Layering::All => 1.0,
+            Layering::Turns => one(turn),
+            Layering::Random => one(luck),
+            Layering::Touch => (1.0 - (velocity * (of.max(1) - 1) as f32 - i as f32).abs()).max(0.0).sqrt(),
+        }
+    }
+}
+
 /// How a channel plays the notes it is given.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Play {
@@ -157,6 +195,11 @@ pub struct Play {
     /// How far a key moves its note's velocity, pan and modulation, -1 to 1 each, and the key that leaves them be.
     pub track: [f32; 3],
     pub track_mid: u8,
+    /// The lowest and the highest key it answers to.
+    pub keys: (u8, u8),
+    /// How the channels layered under it share its notes, and whether its own sound plays beside them.
+    pub layering: Layering,
+    pub own: bool,
 }
 
 /// How a channel's chord is laid out and struck.
@@ -298,6 +341,12 @@ impl Play {
                 steps: self.run.steps,
             },
             drums: !pitched,
+            echoes: figure::Echoes {
+                count: self.echoes,
+                step: ticks(self.echo_step.max(1)),
+                fall: self.echo_fall,
+                pitch: self.echo_pitch,
+            },
         }
     }
 }
@@ -326,6 +375,9 @@ impl Default for Play {
             voicing: Voicing::default(),
             run: Run::default(),
             follow: false,
+            keys: (0, 127),
+            layering: Layering::All,
+            own: true,
         }
     }
 }
@@ -352,6 +404,8 @@ pub struct Channel {
     pub group: String,
     /// The instrument's knobs once one is turned, in their own units; empty leaves them as the sound has them.
     pub knobs: Vec<f32>,
+    /// The knobs of [`shape::KNOBS`], envelopes and all, once one is turned; empty plays the instrument plain.
+    pub shape: Vec<f32>,
     /// Semitones up, with cents after the point.
     pub pitch: f32,
     /// Other channels its notes also play.
@@ -376,6 +430,7 @@ impl Channel {
             colour: 0,
             group: String::new(),
             knobs: Vec::new(),
+            shape: Vec::new(),
             pitch: 0.0,
             layers: Vec::new(),
             outputs: Vec::new(),
@@ -411,7 +466,20 @@ impl Channel {
             let own = |i: usize| self.knobs.get(i).copied().unwrap_or_else(|| spec.value(i));
             spec.params = (0..spec.descs().len()).map(own).collect();
         }
+        spec.shape.clone_from(&self.shape);
         Some(spec)
+    }
+
+    /// Where knob `i` of its shape stands.
+    pub fn shaped(&self, i: usize) -> f32 {
+        self.shape.get(i).copied().or(shape::PARAMS.get(i).map(|d| d.default)).unwrap_or_default()
+    }
+
+    /// Turns knob `i` of its shape to `v`; an instrument played plain is shaped from then on.
+    pub fn turn_shape(&mut self, i: usize, v: f32) {
+        let Some(d) = shape::PARAMS.get(i) else { return };
+        self.shape = (0..shape::PARAMS.len()).map(|k| self.shaped(k)).collect();
+        self.shape[i] = v.clamp(d.min, d.max);
     }
 
     /// The knobs of its instrument.
@@ -426,6 +494,11 @@ impl Channel {
         let mut all: Vec<f32> = (0..spec.descs().len()).map(|k| spec.value(k)).collect();
         all[i] = v.clamp(d.min, d.max);
         self.knobs = all;
+    }
+
+    /// Whether its own sound plays its notes: unless they are only for the channels layered under it.
+    pub fn sounds(&self) -> bool {
+        self.play.own || self.layers.is_empty()
     }
 
     /// Whether its keys are pitches. A drum's, a kit's and a cut sample's each play a sound of their own, so what
@@ -726,6 +799,32 @@ impl Project {
         c + 1
     }
 
+    /// A channel put in front of `c` that takes over its steps and notes and plays them on it, for others to be
+    /// layered on too; its place.
+    pub fn layer_channel(&mut self, c: usize) -> usize {
+        let Some(under) = self.channels.get(c) else { return c };
+        let sound = Sound::Studio(InstrumentSpec::new(Inst::Synth));
+        let over = Channel {
+            colour: under.colour,
+            group: under.group.clone(),
+            strip: under.strip,
+            play: Play { own: false, ..Play::default() },
+            ..Channel::new(&format!("{} layers", under.name), sound)
+        };
+        self.channels.insert(c, over);
+        for p in &mut self.patterns {
+            p.rows(|r| r.copy_row(c, c + 1));
+            p.steps[c + 1].fill(0);
+            p.notes[c + 1].clear();
+            p.hits[c + 1].clear();
+            p.loops[c + 1] = 0;
+        }
+        self.give_ids();
+        self.replace_channels(|k| Some(k + usize::from(k >= c)));
+        self.channels[c].layers = vec![c + 1];
+        c
+    }
+
     /// Takes channel `c` away with all it plays; the last one stays.
     pub fn remove_channel(&mut self, c: usize) {
         if c >= self.channels.len() || self.channels.len() == 1 {
@@ -766,7 +865,7 @@ impl Project {
             s.followers.retain_mut(|f| f.from.moved(&at, Some).map(|k| f.from = k).is_some());
         }
         self.aim_automation(|id| match id.slot {
-            Slot::Source => at(usize::from(id.strip)).map(|k| ParamId { strip: k as u16, ..id }),
+            Slot::Source | Slot::Shape => at(usize::from(id.strip)).map(|k| ParamId { strip: k as u16, ..id }),
             _ => Some(id),
         });
     }

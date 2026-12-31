@@ -73,8 +73,11 @@ mod playlist_wave;
 mod rack;
 mod rack_arp;
 mod rack_card;
+mod rack_dice;
 mod rack_drop;
+mod rack_graph;
 mod rack_pick;
+mod rack_shape;
 mod rack_steps;
 mod rack_tracker;
 mod record;
@@ -2529,6 +2532,8 @@ mod tests {
                 ("rack-play", RACK, Some(Page::Play)),
                 ("rack-arp", RACK, Some(Page::Arp)),
                 ("rack-arp-steps", RACK, Some(Page::Arp)),
+                ("rack-shape", RACK, Some(Page::Shape)),
+                ("rack-filter", RACK, Some(Page::Shape)),
                 ("rack-channel", RACK, Some(Page::Channel)),
                 ("rack-many", RACK, Some(Page::Channel)),
                 ("rack-show", RACK, Some(Page::Show)),
@@ -2607,6 +2612,17 @@ mod tests {
         c.project.channels[2].group = "Tops".into();
         c.project.channels[n].colour = 5;
         c.channel = if name == "rack-tracker" || sheet == Some(rack::Page::Arp) { 4 } else { 2 };
+        if sheet == Some(rack::Page::Shape) {
+            c.channel = 4;
+            c.rack_press_for_shots(name);
+        }
+        if name == "rack-play" {
+            c.channel = 4;
+            let play = &mut c.project.channels[4].play;
+            (play.octaves, play.run.gate) = (2, 60);
+            (play.echoes, play.root, play.keys) = (3, 48, (36, 84));
+            c.project.channels[4].layers = vec![1];
+        }
         c.rack.for_shots(name, sheet);
         if sheet == Some(rack::Page::Arp) {
             let play = &mut c.project.channels[4].play;

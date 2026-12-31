@@ -130,6 +130,7 @@ pub struct Bench {
 pub const KNOBS: [Knob; 6] = [
     Knob {
         name: "Strum",
+        from: 0.0,
         get: |c| c.play.voicing.strum as f32 / STEP as f32,
         set: |c, u| c.play.voicing.strum = of(u, STEP as f32) as u32,
         text: |c| match c.play.voicing.strum {
@@ -139,6 +140,7 @@ pub const KNOBS: [Knob; 6] = [
     },
     Knob {
         name: "Weight",
+        from: 0.0,
         get: |c| (c.play.voicing.tilt + 1.0) * 0.5,
         set: |c, u| c.play.voicing.tilt = u * 2.0 - 1.0,
         text: |c| match (c.play.voicing.tilt * 100.0).round() {
@@ -149,24 +151,28 @@ pub const KNOBS: [Knob; 6] = [
     },
     Knob {
         name: "Step",
+        from: 0.0,
         get: |c| rate(c.play.arp_step) as f32 / (RATES.len() - 1) as f32,
         set: |c, u| c.play.arp_step = RATES[of(u, (RATES.len() - 1) as f32) as usize].1,
         text: |c| RATES[rate(c.play.arp_step)].0.into(),
     },
     Knob {
         name: "Octaves",
+        from: 0.0,
         get: |c| f32::from(c.play.octaves.max(1) - 1) / 3.0,
         set: |c, u| c.play.octaves = 1 + of(u, 3.0) as u8,
         text: |c| format!("{}", c.play.octaves.max(1)),
     },
     Knob {
         name: "Repeats",
+        from: 0.0,
         get: |c| f32::from(c.play.run.repeats.max(1) - 1) / f32::from(Run::REPEATS - 1),
         set: |c, u| c.play.run.repeats = 1 + of(u, f32::from(Run::REPEATS - 1)) as u8,
         text: |c| format!("{}x", c.play.run.repeats),
     },
     Knob {
         name: "Gate",
+        from: 0.0,
         get: |c| (f32::from(c.play.run.gate) - 5.0) / 195.0,
         set: |c, u| c.play.run.gate = 5 + of(u, 195.0) as u8,
         text: |c| format!("{}%", c.play.run.gate),

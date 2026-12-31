@@ -576,6 +576,9 @@ pub fn engine_knob(
     Some((to, if scale == Scale::Level { db(v) } else { v }))
 }
 
+/// The shape's knob for how many voices it has.
+const VOICES: u8 = studio::instrument::shape::at::VOICES as u8;
+
 /// Reads a place on a knob as a value for the engine.
 type Reads = Box<dyn Fn(f32) -> f32>;
 
@@ -584,6 +587,9 @@ fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Op
     let n = usize::from(id.strip);
     let to = match (id.slot, id.index) {
         (Slot::Source, CHANNEL_PITCH) | (Slot::Strip, STRIP_DELAY) => return None,
+        // How many voices there are is settled as they are made.
+        (Slot::Shape, VOICES) => return None,
+        (Slot::Shape, _) => ParamId { strip: tracks.get(n).copied().flatten()?, ..id },
         (Slot::Source, k) => {
             let track = tracks.get(n).copied().flatten()?;
             match k {
@@ -700,8 +706,10 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         });
         rings[ci] = ring;
         // Its own notes and those of the channels it is layered under.
-        let from =
-            (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
+        let from = (0..p.channels.len()).filter(|&c| match c == ci {
+            true => ch.sounds(),
+            false => p.channels[c].layers.contains(&ci) && !p.channels[c].mute,
+        });
         let from: Vec<usize> = from.collect();
         let slid = |pat: &super::Pattern| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide));
         let slides = ch.play.glide || ch.play.slides() || p.patterns.iter().any(slid);
@@ -726,8 +734,10 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let id = tracks_of[ci];
         tracks[ci] = Some(id);
         let mut t = track(id, &ch.name, source);
-        t.figure = ch.play.figure((p.root, p.scale), p.swing, ch.pitched());
+        t.figure = play::live_figure(p, ci);
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
+        // Heard alone, a channel is heard with those that play its notes for it.
+        let over = p.channels.iter().any(|o| o.solo && o.layers.contains(&ci));
         t.strip.output = into(ch.strip);
         let voice = play::Voice::new(p, ci, ring);
         let to = |&o: &usize| strips.get(o).copied().unwrap_or(0);
@@ -736,7 +746,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             _ => ch.outputs.iter().map(to).collect(),
         };
         // Its strip heard alone lets in what goes there; heard alone itself, all it plays is in, wherever it goes.
-        t.strip.solo = ch.solo;
+        t.strip.solo = ch.solo || over;
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };

@@ -9,11 +9,14 @@ use djsugar_studio::figure::{self, Arp, Does, Spread, Strum};
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::InstrumentSpec;
 use djsugar_studio::instrument::presets::PRESETS;
+use djsugar_studio::instrument::shape;
 use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
 use serde_json::{Value, json};
 
 use super::devices::{SHIFT, To, Zone};
-use super::rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, OWN_KEYS, Pattern, Play, Run, Sound, Voicing};
+use super::rack::{
+    Channel, DRUMS, Hit, Layering, MOST_STEPS, MidiOut, Note, OWN_KEYS, Pattern, Play, Run, Sound, Voicing,
+};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
 use super::{Arrangement, COLOURS, Marker, NOTE_COLOURS, PPQ, Project, SCALES, STEP, sound, tables};
@@ -175,13 +178,16 @@ impl Play {
             "voices": self.voices,
             "glide": self.glide, "root": self.root, "track": self.track, "track_mid": self.track_mid,
             "voicing": self.voicing.to_json(), "run": self.run.to_json(),
-            "follow": self.follow,
+            "follow": self.follow, "keys": [self.keys.0, self.keys.1], "layering": self.layering.name(),
+            "own": self.own,
         })
     }
 
     fn from_json(v: &Value) -> Self {
         let (d, arp, chord) = (Play::default(), v.text("arp"), v.text("chord"));
         let int = |k: &str, or: i64, a: i64, b: i64| v.get(k).and_then(Value::as_i64).unwrap_or(or).clamp(a, b);
+        let (layering, keys) = (v.text("layering"), v.list("keys"));
+        let key = |n: usize, or: u8| keys.get(n).and_then(Value::as_u64).map_or(or, |k| k.min(127) as u8);
         Play {
             arp: Arp::ALL.into_iter().find(|a| a.name() == arp).unwrap_or_default(),
             arp_step: int("arp_step", d.arp_step.into(), i64::from(PPQ) / 16, i64::from(PPQ) * 4) as u32,
@@ -207,6 +213,9 @@ impl Play {
             track_mid: int("track_mid", 60, 0, 127) as u8,
             voicing: v.get("voicing").map(Voicing::from_json).unwrap_or_default(),
             run: v.get("run").map(Run::from_json).unwrap_or_default(),
+            keys: (key(0, 0), key(1, 127)),
+            layering: Layering::ALL.into_iter().find(|l| l.name() == layering).unwrap_or_default(),
+            own: v.get("own").and_then(Value::as_bool).unwrap_or(true),
         }
     }
 }
@@ -292,11 +301,18 @@ impl Channel {
         if self.play != Play::default() {
             v["play"] = self.play.to_json();
         }
+        let turned = shape::PARAMS.iter().zip(&self.shape).filter(|(d, v)| **v != d.default);
+        let turned: serde_json::Map<String, Value> = turned.map(|(d, v)| (d.name.to_owned(), json!(v))).collect();
+        if !turned.is_empty() {
+            v["shape"] = Value::Object(turned);
+        }
         v
     }
 
     pub fn from_json(v: &Value) -> Self {
         let knobs: Vec<f32> = v.list("knobs").iter().filter_map(Value::as_f64).map(|x| x as f32).collect();
+        let shaped =
+            |all: &Value| shape::PARAMS.iter().map(|d| all.num(d.name, d.default).clamp(d.min, d.max)).collect();
         Channel {
             id: v.int("id").min(65_535) as u16,
             volume: v.num("volume", 0.8).clamp(0.0, 1.0),
@@ -307,6 +323,7 @@ impl Channel {
             colour: v.colour(),
             group: v.text("group"),
             knobs,
+            shape: v.get("shape").map(shaped).unwrap_or_default(),
             pitch: v.num("pitch", 0.0).clamp(-24.0, 24.0),
             layers: v.list("layers").iter().filter_map(Value::as_u64).map(|l| l as usize).collect(),
             outputs: v.list("outputs").iter().filter_map(Value::as_u64).map(|l| l as usize).collect(),
@@ -828,7 +845,7 @@ mod tests {
             echo_step: 36,
             echo_fall: 0.5,
             echo_pitch: 12,
-            gate: 40,
+            gate: 150,
             cut: 2,
             mono: true,
             swing: 0.25,
@@ -852,7 +869,12 @@ mod tests {
                 run
             },
             follow: true,
+            keys: (20, 100),
+            layering: Layering::Random,
+            own: false,
         };
+        ch.turn_shape(2, shape::PARAMS[2].max);
+        ch.turn_shape(shape::PARAMS.len() - 1, shape::PARAMS[shape::PARAMS.len() - 1].min);
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {
             slide: true,

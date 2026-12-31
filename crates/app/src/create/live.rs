@@ -19,6 +19,7 @@ use super::gear::Map;
 use super::keys::{Aim, Hands, Loop, Play, Rules, Stroke, Take};
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, Decoded, TICK, What};
+use super::strike::{Held, Reaches, Strike, Turns};
 use super::synths::Synths;
 use super::{Channel, Note, Project, Sound};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -122,6 +123,9 @@ pub struct Live {
     tick: f64,
     listen: super::listen::Listen,
     place: Arc<Place>,
+    /// The keys the screen holds down.
+    held: Mutex<Held>,
+    struck: Turns,
     /// The hardware synths the song plays, once a channel is one, and what tells them of keys played live.
     synths: Option<Synths>,
     gear: Gear,
@@ -170,8 +174,21 @@ pub struct Moved {
 /// The channels that play hardware synths: each one's port and MIDI channel, and the synths' handle.
 type Gear = Arc<Mutex<Option<(Synths, HashMap<u16, (Arc<str>, u8)>)>>>;
 
-/// Plays a key on `a`'s channel out of its port, if it is a hardware synth; `held` as its arpeggio may hold it on.
-fn out(gear: &Gear, a: Aim, vel: u8, held: bool) {
+/// Plays `s`, or lets go of it at 0, on the engine and out of its port, if it is a hardware synth's; `may` as its
+/// arpeggio may hold it on.
+fn sound(notes: &studio::Notes, gear: &Gear, s: &Strike, velocity: f32, may: bool) {
+    if velocity > 0.0 || may {
+        notes.note(s.track, s.key, velocity);
+    } else {
+        notes.let_go(s.track, s.key);
+    }
+    if velocity > 0.0 && s.bend != 0.0 {
+        notes.expression(s.track, s.key, s.bend, 0.0, 0.0);
+    }
+    out(gear, s, (velocity * 127.0).ceil() as u8, may);
+}
+
+fn out(gear: &Gear, a: &Strike, vel: u8, held: bool) {
     if let Ok(g) = gear.lock()
         && let Some((synths, to)) = &*g
         && to.contains_key(&a.channel)
@@ -219,6 +236,7 @@ struct Player {
     hands: Hands,
     /// The notes held: the part they are of, the key down and where each sounds.
     sounding: Vec<(u8, u8, Aim)>,
+    held: Held,
     /// The pedals, wheels and pressure held on hardware synths.
     leaning: Vec<Leaning>,
     /// What its other controls do, by its name.
@@ -296,6 +314,8 @@ impl Live {
             tick: 0.0,
             listen,
             place,
+            held: Mutex::default(),
+            struck: Turns::default(),
             synths: None,
             gear: Gear::default(),
             rate,
@@ -305,6 +325,7 @@ impl Live {
             windows: Windows::default(),
         };
         live.placed(p, what);
+        live.rules.reach(p, &live.tracks);
         live.score(p, &b);
         (live, Box::new(played))
     }
@@ -334,6 +355,7 @@ impl Live {
         self.score(p, &b);
         (self.tracks, self.strips, self.rings, self.span) = (b.tracks, b.strips, b.rings, span);
         self.built = Some((p.clone(), what, plan));
+        self.rules.reach(p, &self.tracks);
         self.placed(p, what);
         true
     }
@@ -619,14 +641,15 @@ impl Live {
         &self.listen
     }
 
-    /// Plays `key` on `channel`'s track at `velocity`, or lets it go at 0: to hear a sound as it is picked.
+    /// Plays `key` on `channel`, and all layered under it, at `velocity`, or lets it go at 0: to hear a sound as it
+    /// is picked.
     pub fn audition(&self, channel: usize, key: u8, velocity: f32) {
-        if let Some(track) = self.tracks.get(channel).copied().flatten() {
-            self.studio.send(match velocity > 0.0 {
-                true => Command::Note { track, key, velocity },
-                false => Command::LetGo { track, key },
-            });
-            out(&self.gear, Aim { channel: channel as u16, track, key }, (velocity * 127.0) as u8, false);
+        let (Ok(mut held), Some((p, ..))) = (self.held.lock(), &self.built) else { return };
+        let (on, notes) = ((channel as u16, key), self.studio.notes());
+        held.up(on, |s| sound(&notes, &self.gear, s, 0.0, false));
+        if velocity > 0.0 {
+            let strikes = self.strikes(p, channel, key, velocity);
+            held.down(on, strikes, |s| sound(&notes, &self.gear, s, s.velocity, false));
         }
     }
 
@@ -635,14 +658,29 @@ impl Live {
         self.tracks.get(channel).copied().flatten()
     }
 
-    /// Lets go of `key` on a track, whatever has become of the channel it was struck on.
+    /// Lets go of `key` on a track and of what it set off besides, whatever has become of the channel it was struck
+    /// on.
     pub fn let_go(&self, track: u16, key: u8) {
-        self.studio.notes().note(track, key, 0.0);
+        let notes = self.studio.notes();
+        let Ok(mut held) = self.held.lock() else { return };
+        match held.of(track, key) {
+            Some(on) => held.up(on, |s| sound(&notes, &self.gear, s, 0.0, false)),
+            None => _ = notes.let_go(track, key),
+        }
+    }
+
+    fn strikes(&self, p: &Project, channel: usize, key: u8, velocity: f32) -> Vec<Strike> {
+        Reaches::of(p, channel, &self.tracks).strikes(key, velocity, self.struck.next())
     }
 
     /// Plays `key` on `channel` as a keyboard would: recorded too, while recording, as a step long.
     pub fn tap(&self, channel: usize, key: u8, velocity: f32) {
         self.audition(channel, key, velocity);
+        // Nothing lifts a tap: an arpeggio takes one step of it.
+        let runs = |p: &Project| p.channels.get(channel).is_some_and(|c| c.play.arp != studio::figure::Arp::Off);
+        if self.built.as_ref().is_some_and(|(p, ..)| runs(p)) {
+            self.audition(channel, key, 0.0);
+        }
         let Ok(channel) = u16::try_from(channel) else { return };
         let (tick, vel) = (self.studio.telemetry().tick(), (velocity * 127.0).clamp(1.0, 127.0) as u8);
         for (vel, tick) in [(vel, tick), (0, tick + (studio::PPQ / 4) as f64)] {
@@ -708,11 +746,12 @@ impl Live {
                     hands: Hands::default(),
                     sounding: Vec::new(),
                     leaning: Vec::new(),
+                    held: Held::default(),
                     map: super::gear::find(maps.iter(), port).cloned(),
                 });
                 players.len() - 1
             });
-            let Player { key: device, hands, sounding, leaning, map, .. } = &mut players[n];
+            let Player { key: device, hands, sounding, held, leaning, map, .. } = &mut players[n];
             let seats = rules.seats();
             let seat = seats.iter().find(|s| s.is(device));
             let map = match seat.and_then(|s| s.map.as_ref()) {
@@ -722,8 +761,6 @@ impl Live {
             let (c, down) = (m[0] & 0xf, m[0] & 0xf0 == 0x90 && m[2] > 0);
             let lift = |a: Aim| {
                 notes.repeat(a.track, a.key, 0.0, 0);
-                notes.note(a.track, a.key, 0.0);
-                out(&gear, a, 0, true);
                 let tick = notes.telemetry().tick();
                 let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick, along: false });
             };
@@ -731,7 +768,10 @@ impl Live {
             // would no longer say which notes they meant.
             let apart = seat.is_some_and(Seat::parts);
             if hands.apart() != apart {
-                sounding.drain(..).for_each(|(_, _, a)| lift(a));
+                for (p, k, a) in sounding.drain(..) {
+                    held.up((p.into(), k), |s| sound(&notes, &gear, s, 0.0, true));
+                    lift(a);
+                }
                 hands.read_apart(apart);
             }
             // Pads are held apart from keys, and every channel from the others where each is a player.
@@ -745,13 +785,13 @@ impl Live {
                 return;
             }
             // What is on a channel not listened to does nothing, but what is held from before is let go of.
-            let held = matches!(m[0] & 0xf0, 0x80 | 0x90) && !down;
+            let ends = matches!(m[0] & 0xf0, 0x80 | 0x90) && !down;
             let shut = seat.and_then(|s| s.only).is_some_and(|only| only != c);
             let lets_go = match m[0] & 0xf0 {
                 0xb0 => m[2] == 0 || m[1] == 64 && m[2] < 64,
                 0xd0 => m[1] == 0,
                 0xe0 => m[1..] == [0, 64],
-                _ => held,
+                _ => ends,
             };
             if shut && !lets_go {
                 return;
@@ -810,6 +850,8 @@ impl Live {
                     };
                     let touch = seat.and_then(|s| s.curve).unwrap_or_else(|| rules.curve.load(Ordering::Relaxed));
                     let vel = super::keys::curve(touch, vel);
+                    let (on, mut strikes) = ((part.into(), key), Vec::new());
+                    held.up(on, |s| sound(&notes, &gear, s, 0.0, false));
                     for (n, a) in aims.into_iter().enumerate() {
                         sounding.push((part, key, a));
                         // A repeated key is told of by the engine, strike by strike.
@@ -817,13 +859,14 @@ impl Live {
                             notes.repeat(a.track, a.key, f32::from(vel) / 127.0, every);
                             continue;
                         }
-                        notes.note(a.track, a.key, f32::from(vel) / 127.0);
-                        out(&gear, a, vel, true);
+                        strikes.extend(rules.strikes(a, f32::from(vel) / 127.0));
                         let tick = notes.telemetry().tick();
                         let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel, tick, along: n > 0 });
                     }
+                    held.down(on, strikes, |s| sound(&notes, &gear, s, s.velocity, true));
                 }
                 Play::Off { key } => {
+                    held.up((part.into(), key), |s| sound(&notes, &gear, s, 0.0, true));
                     sounding.retain(|&(p, k, a)| {
                         let up = (p, k) == (part, key);
                         if up {
@@ -833,8 +876,8 @@ impl Live {
                     });
                 }
                 Play::Move { key, bend, pressure, slide } => {
-                    for &(_, _, a) in sounding.iter().filter(|s| (s.0, s.1) == (part, key)) {
-                        notes.expression(a.track, a.key, bend, pressure, slide);
+                    for s in held.sounding((part.into(), key)) {
+                        notes.expression(s.track, s.key, bend + s.bend, pressure, slide);
                     }
                 }
             });
@@ -1042,6 +1085,8 @@ fn turned(a: &Project, b: &Project) -> Vec<ParamId> {
         {
             u.iter().zip(&v).enumerate().for_each(|(i, (p, q))| put(p != q, CHANNEL_KNOB + i as u8));
         }
+        let moved = x.shape.iter().zip(&y.shape).zip(0..).filter(|((p, q), _)| p != q);
+        out.extend(moved.map(|(_, i)| ParamId::new(n as u16, Slot::Shape, i)));
     }
     out
 }
@@ -1063,6 +1108,10 @@ fn copy_knobs(to: &mut Project, from: &Project) {
             && u.same_knobs(v)
         {
             u.controls.clone_from(&v.controls);
+        }
+        // A shape put around an instrument or taken off it makes it anew.
+        if x.shape.is_empty() == y.shape.is_empty() {
+            x.shape.clone_from(&y.shape);
         }
     }
 }

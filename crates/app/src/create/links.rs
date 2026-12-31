@@ -7,7 +7,7 @@ use djsugar_controllers::learn::{Binding, Learn, Mode, Source};
 use djsugar_controllers::surface::Mackie;
 use djsugar_studio::param::{ParamId, Slot};
 
-use super::knobs::{SONG_PITCH, TEMPO, of_song};
+use super::knobs::{SONG_PITCH, TEMPO, of_channel, of_song};
 
 /// The strip or channel number that means the one open, whichever that is; the last one is the song's own.
 pub const OPEN: u16 = u16::MAX - 1;
@@ -55,7 +55,7 @@ impl Tie {
         if id.strip != OPEN {
             return id;
         }
-        ParamId { strip: if id.slot == Slot::Source { channel } else { strip } as u16, ..id }
+        ParamId { strip: if of_channel(id) { channel } else { strip } as u16, ..id }
     }
 }
 

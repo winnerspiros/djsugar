@@ -4,6 +4,7 @@ use djsugar_controllers::learn::Binding;
 use djsugar_studio::param::Slot;
 
 use super::devices::To;
+use super::knobs::of_channel;
 use super::links::Tie;
 use super::{Ear, Kind, NOWHERE, Pattern, Project, TEMPO, Track};
 
@@ -88,7 +89,7 @@ pub fn add(p: &mut Project, from: Project) {
             // The tempo is this song's own to ride.
             Kind::Automation { param, .. } if *param == TEMPO => return None,
             Kind::Automation { param, .. } => {
-                param.strip += if param.slot == Slot::Source { channels } else { strips } as u16;
+                param.strip += if of_channel(*param) { channels } else { strips } as u16;
             }
             _ => {}
         }
@@ -98,7 +99,7 @@ pub fn add(p: &mut Project, from: Project) {
 
 #[cfg(test)]
 mod tests {
-    use djsugar_studio::param::{ParamId, STRIP_GAIN};
+    use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
 
     use super::super::devices::Zone;
     use super::super::{Clip, Insert, Point, SendTo, Sound};

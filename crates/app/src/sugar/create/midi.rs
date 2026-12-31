@@ -405,7 +405,7 @@ impl Create {
             return action_name(t).map(Tie::Do).or_else(|| super::midi_touch::tie(t));
         };
         let ours = match id.slot {
-            Slot::Source => usize::from(id.strip) == self.channel,
+            Slot::Source | Slot::Shape => usize::from(id.strip) == self.channel,
             _ => usize::from(id.strip) == self.open_strip(),
         };
         Some(Tie::Knob(if self.midi.follow && ours { ParamId { strip: OPEN, ..id } } else { id }))

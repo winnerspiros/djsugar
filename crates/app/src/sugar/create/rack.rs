@@ -7,10 +7,13 @@ use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
-use super::rack_arp::{self as arp, Bench, Fg, Grip};
+use super::rack_arp::{self as arp, Fg};
 use super::rack_card::{Card, wipe};
+use super::rack_dice::{DICE, Dice, Thrown};
+use super::rack_graph::Graph;
 use super::rack_pick::{Picks, groups};
-use super::rack_steps::{self as steps, Lane, PLAIN, Row, Sweep, Work};
+use super::rack_shape::{Bench, Grip, Sh};
+use super::rack_steps::{self as steps, Lane, PLAIN, Row, Work};
 use super::rack_tracker::Tracker;
 use super::{
     BODY, BROWSE, Cr, Create, LABEL, Named, PIANO, RACK, RACK_WIDE, ROW, SMALL, SOUND, SUGAR, TEXT, TOUCH, chip, fade,
@@ -18,7 +21,7 @@ use super::{
 };
 use crate::create::tools::{FILLS, Fill, fill};
 use crate::create::{
-    CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, COLOURS, Channel, MOST_STEPS, PPQ, Pattern, STEP, ideas, look,
+    CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, COLOURS, Channel, Layering, MOST_STEPS, PPQ, Pattern, STEP, ideas, look,
 };
 use crate::state::{Key, Mods, State, Target};
 
@@ -33,6 +36,10 @@ pub enum Rk {
     Lane(u8),
     Bars,
     Sweep(u8),
+    /// The rest of its tools, and its line kept or put on another lane or channel.
+    MoreTools,
+    CopyLine,
+    PasteLine,
     /// The tracker in place of the rows, its cells, and its buttons: a note put in or taken out, the value under
     /// the cursor nudged, the octave typed in, the lines moved on after a note.
     Tracker,
@@ -84,6 +91,10 @@ pub enum Rk {
     Hits(i8),
     HitsTurn(i8),
     Random,
+    /// What the throw goes by: a knob of the dice, more on the beat, the steps there kept.
+    Die(u8),
+    DiceBeats,
+    DiceKeep,
     Invert,
     Pitch(i8),
     Cut,
@@ -100,9 +111,16 @@ pub enum Rk {
     Knob(u8),
     Mono,
     Glide,
+    Keys,
     Layer(usize),
     /// Its chord and arpeggio.
     Figure(Fg),
+    /// How the layers share its notes, its own sound beside them, a channel over it for others to join.
+    Layering(u8),
+    Own,
+    NewLayer,
+    /// What is put around its instrument.
+    Shape(Sh),
     /// The channel itself, and all chosen with it.
     Mute,
     Solo,
@@ -141,16 +159,18 @@ pub enum Page {
     Steps,
     Play,
     Arp,
+    Shape,
     Channel,
     /// What the rack shows, over the tabs of the others.
     Show,
 }
 
-const PAGES: [(&str, Page); 5] = [
+const PAGES: [(&str, Page); 6] = [
     ("Pattern", Page::Pattern),
     ("Steps", Page::Steps),
     ("Play", Page::Play),
     ("Arp", Page::Arp),
+    ("Shape", Page::Shape),
     ("Channel", Page::Channel),
 ];
 
@@ -161,8 +181,6 @@ const BESIDE: f32 = 310.0;
 const PITCHES: [(&str, i8); 4] = [("-Oct", -12), ("-1", -1), ("+1", 1), ("+Oct", 12)];
 /// The ruler over the steps.
 const RULE: f32 = 18.0;
-/// The graph editor's lanes and tools over its bars, from this wide each lane its own button.
-const LANES_WIDE: f32 = 900.0;
 /// The widest and narrowest a step is drawn.
 const CELL: (f32, f32) = (TOUCH, 84.0);
 /// The step lengths an arpeggio and an echo take, in ticks.
@@ -186,6 +204,8 @@ pub(super) const RATES: [(&str, u32); 14] = [
 /// A knob of how a channel plays: its name, its value 0 to 1, how that is set, and it in words.
 pub(super) struct Knob {
     pub name: &'static str,
+    /// Where it is lit from: its lowest, or the middle when it turns both ways.
+    pub from: f32,
     pub get: fn(&Channel) -> f32,
     pub set: fn(&mut Channel, f32),
     pub text: fn(&Channel) -> String,
@@ -212,6 +232,7 @@ macro_rules! tracking {
     ($name:literal, $n:literal) => {
         Knob {
             name: $name,
+            from: 0.5,
             get: |c| (c.play.track[$n] + 1.0) * 0.5,
             set: |c, u| c.play.track[$n] = (u * 200.0 - 100.0).round() * 0.01,
             text: |c| format!("{:+.0}%", c.play.track[$n] * 100.0),
@@ -220,14 +241,21 @@ macro_rules! tracking {
 }
 
 /// The knobs' groups on the page: each one's name and how many of [`KNOBS`] are in it.
-const GROUPS: [(&str, usize); 4] =
-    [("Level", 3), ("Time and voices", 5), ("Echo", 4), ("Root, and what a key moves", 5)];
+const GROUPS: [(&str, usize); 5] =
+    [("Level", 4), ("Time and voices", 5), ("Echo", 4), ("Keys", 3), ("What a key moves", 4)];
 
 /// How a channel plays, a knob each, in the order the PLAY page shows them.
-const KNOBS: [Knob; 17] = [
-    Knob { name: "Volume", get: |c| c.volume, set: |c, u| c.volume = u, text: |c| format!("{:.0}%", c.volume * 100.0) },
+const KNOBS: [Knob; 20] = [
+    Knob {
+        name: "Volume",
+        from: 0.0,
+        get: |c| c.volume,
+        set: |c, u| c.volume = u,
+        text: |c| format!("{:.0}%", c.volume * 100.0),
+    },
     Knob {
         name: "Pan",
+        from: 0.5,
         get: |c| (c.pan + 1.0) * 0.5,
         set: |c, u| c.pan = u * 2.0 - 1.0,
         text: |c| match (c.pan * 100.0).round() {
@@ -238,72 +266,105 @@ const KNOBS: [Knob; 17] = [
     },
     Knob {
         name: "Pitch",
+        from: 0.5,
         get: |c| (c.pitch + 24.0) / 48.0,
         set: |c, u| c.pitch = of(u, 48.0) - 24.0,
         text: |c| format!("{:+.0}", c.pitch),
     },
     Knob {
+        name: "Fine",
+        from: 0.5,
+        get: |c| ((c.pitch - c.pitch.round()) * 100.0 + 49.0) / 98.0,
+        set: |c, u| c.pitch = (c.pitch.round() + (of(u, 98.0) - 49.0) / 100.0).clamp(-24.0, 24.0),
+        text: |c| format!("{:+.0} cents", (c.pitch - c.pitch.round()) * 100.0),
+    },
+    Knob {
         name: "Swing",
+        from: 0.0,
         get: |c| c.play.swing,
         set: |c, u| c.play.swing = u,
         text: |c| format!("{:.0}%", c.play.swing * 100.0),
     },
     Knob {
         name: "Shift",
+        from: 0.5,
         get: |c| (c.play.shift as f32 / STEP as f32 + 1.0) * 0.5,
         set: |c, u| c.play.shift = ((u * 2.0 - 1.0) * STEP as f32).round() as i32,
         text: |c| format!("{:+.0}%", c.play.shift as f32 / STEP as f32 * 100.0),
     },
     Knob {
         name: "Gate",
+        from: 0.0,
         get: |c| f32::from(c.play.gate) / 200.0,
         set: |c, u| c.play.gate = of(u, 200.0) as u8,
         text: |c| if c.play.gate == 0 { "Off".into() } else { format!("{}%", c.play.gate) },
     },
     Knob {
         name: "Cut group",
+        from: 0.0,
         get: |c| f32::from(c.play.cut) / 16.0,
         set: |c, u| c.play.cut = of(u, 16.0) as u8,
         text: |c| if c.play.cut == 0 { "None".into() } else { format!("{}", c.play.cut) },
     },
     Knob {
         name: "Voices",
+        from: 0.0,
         get: |c| f32::from(c.play.voices) / 16.0,
         set: |c, u| c.play.voices = of(u, 16.0) as u8,
         text: |c| if c.play.voices == 0 { "All".into() } else { format!("{}", c.play.voices) },
     },
     Knob {
         name: "Repeats",
+        from: 0.0,
         get: |c| f32::from(c.play.echoes) / 8.0,
         set: |c, u| c.play.echoes = of(u, 8.0) as u8,
         text: |c| if c.play.echoes == 0 { "Off".into() } else { format!("{}", c.play.echoes) },
     },
     Knob {
-        name: "Rate",
+        name: "Every",
+        from: 0.0,
         get: |c| rate(c.play.echo_step) as f32 / (RATES.len() - 1) as f32,
         set: |c, u| c.play.echo_step = RATES[of(u, (RATES.len() - 1) as f32) as usize].1,
         text: |c| RATES[rate(c.play.echo_step)].0.into(),
     },
     Knob {
-        name: "Level",
+        name: "Fall",
+        from: 0.0,
         get: |c| c.play.echo_fall,
         set: |c, u| c.play.echo_fall = u,
         text: |c| format!("{:.0}%", c.play.echo_fall * 100.0),
     },
     Knob {
-        name: "Pitch",
+        name: "Climb",
+        from: 0.5,
         get: |c| (f32::from(c.play.echo_pitch) + 12.0) / 24.0,
         set: |c, u| c.play.echo_pitch = (of(u, 24.0) - 12.0) as i8,
         text: |c| format!("{:+}", c.play.echo_pitch),
     },
     Knob {
         name: "Root key",
+        from: 0.0,
         get: |c| f32::from(c.play.root) / 127.0,
         set: |c, u| c.play.root = of(u, 127.0) as u8,
         text: |c| look::name(c.play.root),
     },
     Knob {
+        name: "Lowest",
+        from: 0.0,
+        get: |c| f32::from(c.play.keys.0) / 127.0,
+        set: |c, u| c.play.keys.0 = (of(u, 127.0) as u8).min(c.play.keys.1),
+        text: |c| look::name(c.play.keys.0),
+    },
+    Knob {
+        name: "Highest",
+        from: 0.0,
+        get: |c| f32::from(c.play.keys.1) / 127.0,
+        set: |c, u| c.play.keys.1 = (of(u, 127.0) as u8).max(c.play.keys.0),
+        text: |c| look::name(c.play.keys.1),
+    },
+    Knob {
         name: "Middle",
+        from: 0.0,
         get: |c| f32::from(c.play.track_mid) / 127.0,
         set: |c, u| c.play.track_mid = of(u, 127.0) as u8,
         text: |c| look::name(c.play.track_mid),
@@ -313,12 +374,15 @@ const KNOBS: [Knob; 17] = [
     tracking!("Mod", 2),
 ];
 
+/// Where the root, the lowest and the highest key stand among [`KNOBS`].
+const KEY_KNOBS: usize = 13;
+
 /// Which of the document's knobs the first of [`KNOBS`] are.
 const DOCUMENT: [u8; 3] = [CHANNEL_VOLUME, CHANNEL_PAN, CHANNEL_PITCH];
 
 /// A press on channel `c`'s knob `knob` of the document.
-fn knob_of(c: usize, knob: u8) -> Target {
-    Target::Create(Cr::Turn(ParamId::new(c as u16, Slot::Source, knob)))
+fn knob_of(c: usize, knob: u8) -> Cr {
+    Cr::Turn(ParamId::new(c as u16, Slot::Source, knob))
 }
 
 /// What a finger down in the rack is doing.
@@ -335,9 +399,13 @@ enum Hold {
     /// A knob, from the value it had.
     Turn(f32),
     /// The arpeggio's pattern.
-    Figure(Grip),
+    Figure(arp::Grip),
     /// The sheet, from where it was scrolled.
     Scroll(f32),
+    /// A picture of the channel's shape.
+    Shape(Grip),
+    /// One of [`KEY_KNOBS`]' three on the keyboard: the root, the lowest or the highest key.
+    Keys(usize),
 }
 
 /// The rack's own state.
@@ -351,7 +419,7 @@ pub struct Panel {
     over: f32,
     at: Rect,
     graph: bool,
-    lane: Lane,
+    pub(super) lane: Lane,
     /// The channels chosen, and those shown.
     pub(super) picks: Picks,
     pub(super) shown: Vec<usize>,
@@ -359,21 +427,26 @@ pub struct Panel {
     flip: usize,
     /// Hits spread evenly, and the steps they are turned by.
     even: (u8, u8),
-    seed: u32,
+    pub(super) seed: u32,
     copied: Option<Row>,
+    pub(super) dice: Dice,
+    pub(super) thrown: Option<Thrown>,
+    pub(super) plot: Graph,
     /// The next sound picked in the browser goes to the open channel.
     pub(super) replacing: bool,
     hold: Option<Hold>,
     /// The steps as last drawn: where step 0 stands and how wide each is, and those on the screen.
-    x0: f32,
+    pub(super) x0: f32,
     /// How tall a row was last drawn.
     row: f32,
-    cell: f32,
-    seen: (usize, usize),
-    bars: Rect,
+    pub(super) cell: f32,
+    pub(super) seen: (usize, usize),
+    pub(super) bars: Rect,
+    keys: Rect,
     line: String,
     pub(super) tracker: Tracker,
-    pub(super) arp: Bench,
+    pub(super) arp: arp::Bench,
+    pub(super) shape: Bench,
 }
 
 impl Default for Panel {
@@ -394,6 +467,9 @@ impl Default for Panel {
             even: (4, 0),
             seed: 0,
             copied: None,
+            dice: Dice::default(),
+            thrown: None,
+            plot: Graph::default(),
             replacing: false,
             hold: None,
             x0: 0.0,
@@ -401,9 +477,29 @@ impl Default for Panel {
             cell: TOUCH,
             seen: (0, 0),
             bars: none,
+            keys: none,
             line: String::new(),
             tracker: Tracker::default(),
-            arp: Bench::default(),
+            arp: arp::Bench::default(),
+            shape: Bench::default(),
+        }
+    }
+}
+
+impl Panel {
+    /// The step the graph editor is being drawn at.
+    pub(super) fn drawn_at(&self) -> Option<f32> {
+        match self.hold {
+            Some(Hold::Draw(at, _)) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// What of the shape's picture is held.
+    pub(super) fn shape_grip(&self) -> Option<Grip> {
+        match self.hold {
+            Some(Hold::Shape(g)) => Some(g),
+            _ => None,
         }
     }
 }
@@ -420,6 +516,7 @@ impl Panel {
         self.graph = name == "rack-graph";
         self.lane = if self.graph { Lane::Pan } else { Lane::Velocity };
         self.tracker.on = name == "rack-tracker";
+        self.shape.show(u8::from(name == "rack-filter"));
     }
 }
 
@@ -472,6 +569,8 @@ impl Create {
             Rk::Cells => self.tracker_press(),
             Rk::Put | Rk::Wipe | Rk::Nudge(_) | Rk::Octave | Rk::Skip => self.tracker_edit(s, t),
             Rk::Lane(n) => self.rack.lane = Lane::ALL[usize::from(n) % Lane::ALL.len()].1,
+            Rk::MoreTools => self.graph_turn(),
+            Rk::CopyLine => self.graph_line(s, false),
             Rk::Flip => self.rack.flip += 1,
             // Opened when the finger lifts, so the rows can be dragged along.
             Rk::Notes(_) => self.grab = Some(super::Grab::Level(self.scroll[0])),
@@ -509,11 +608,24 @@ impl Create {
                 self.rack.hold = Some(Hold::Draw(at.0, at.1));
                 self.graph_draw(at, at);
             }
+            Rk::Keys => {
+                self.edit();
+                let play = &self.project.channels[c].play;
+                let far = |k: u8| (look::key_x(self.rack.keys, k) - self.tap.0).abs();
+                let from = [play.root, play.keys.0, play.keys.1].map(far);
+                let near = (0..3).min_by(|&a, &b| from[a].total_cmp(&from[b])).unwrap_or(0);
+                self.rack.hold = Some(Hold::Keys(near));
+            }
+            Rk::Shape(t) => self.rack.hold = self.shaper_press(s, t).map(Hold::Shape),
             Rk::Swing => {
                 self.edit();
                 self.rack.hold = Some(Hold::Turn(self.project.swing));
             }
             Rk::Figure(t) => self.rack.hold = self.figure_press(s, t).map(Hold::Figure),
+            Rk::Die(n) => {
+                self.edit();
+                self.rack.hold = Some(Hold::Turn((DICE[usize::from(n)].get)(&self.rack.dice)));
+            }
             Rk::Knob(n) => {
                 self.edit();
                 self.rack.hold = Some(Hold::Turn((knob(n).get)(&self.project.channels[c])));
@@ -539,11 +651,8 @@ impl Create {
     fn rack_edit(&mut self, s: &mut State, t: Rk) {
         let (c, i) = (self.channel, self.pattern);
         match t {
-            Rk::Sweep(n) => {
-                self.rack.seed += 1;
-                let w = [Sweep::Reset, Sweep::Ramp, Sweep::Vary(self.rack.seed)][usize::from(n).min(2)];
-                steps::sweep(&mut self.project.patterns[i], c, self.rack.lane, w);
-            }
+            Rk::Sweep(n) => self.graph_sweep(n),
+            Rk::PasteLine => self.graph_line(s, true),
             Rk::PatternMove(by) => {
                 let to = i.saturating_add_signed(isize::from(by)).min(self.project.patterns.len() - 1);
                 self.project.move_pattern(i, to);
@@ -579,9 +688,14 @@ impl Create {
                 self.rack.even.1 = (i32::from(self.rack.even.1) + i32::from(by)).rem_euclid(n.min(255)) as u8;
                 self.spread();
             }
-            Rk::Random => {
-                self.rack.seed += 1;
-                self.work(Work::Random(self.rack.seed));
+            Rk::Random => self.roll(true),
+            Rk::DiceBeats => {
+                self.rack.dice.beats ^= true;
+                self.roll(false);
+            }
+            Rk::DiceKeep => {
+                self.rack.dice.keep ^= true;
+                self.roll(false);
             }
             Rk::Invert => self.work(Work::Invert),
             Rk::Pitch(by) => self.work(Work::Pitch { by, keys: self.project.channels[c].pitched() }),
@@ -614,6 +728,14 @@ impl Create {
             }
             Rk::Mono => self.project.channels[c].play.mono ^= true,
             Rk::Glide => self.project.channels[c].play.glide ^= true,
+            Rk::Layering(n) => {
+                self.project.channels[c].play.layering = Layering::ALL[usize::from(n) % Layering::ALL.len()];
+            }
+            Rk::Own => self.project.channels[c].play.own ^= true,
+            Rk::NewLayer => {
+                self.channel = self.project.layer_channel(c);
+                say(s, "Tick the channels it plays: they sound together from its notes".into());
+            }
             Rk::Layer(k) => {
                 let l = &mut self.project.channels[c].layers;
                 match l.iter().position(|&x| x == k) {
@@ -746,19 +868,6 @@ impl Create {
         (((x - self.rack.x0) / self.rack.cell.max(1.0)).max(0.0) as usize).clamp(from, to.max(from + 1) - 1)
     }
 
-    /// The step and value under a point of the graph editor.
-    fn graph_at(&self, (x, y): (f32, f32)) -> (f32, f32) {
-        let (from, to) = self.rack.seen;
-        let b = self.rack.bars;
-        let k = ((x - self.rack.x0) / self.rack.cell.max(1.0)).clamp(from as f32, to as f32 - 0.01);
-        (k, (1.0 - (y - b.y - 6.0) / (b.h - 12.0).max(1.0)).clamp(0.0, 1.0))
-    }
-
-    fn graph_draw(&mut self, a: (f32, f32), z: (f32, f32)) {
-        let (c, lane) = (self.channel, self.rack.lane);
-        steps::draw(self.pat(), c, lane, a, z);
-    }
-
     /// A drag of what a press in the rack took; false when it took nothing.
     pub(super) fn rack_drag(&mut self, t: Cr, x: f32, y: f32) -> bool {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
@@ -805,10 +914,16 @@ impl Create {
                 let u = (from + (dx - dy) / 200.0).clamp(0.0, 1.0);
                 match t {
                     Cr::Rack(Rk::Knob(n)) => (knob(n).set)(&mut self.project.channels[self.channel], u),
+                    Cr::Rack(Rk::Die(n)) => self.turn_die(n, u),
                     _ => self.project.swing = u,
                 }
             }
             Hold::Figure(grip) => self.rack.hold = Some(Hold::Figure(self.figure_drag(grip, (x, y)))),
+            Hold::Keys(n) => {
+                let key = f32::from(look::key_at(self.rack.keys, x)) / 127.0;
+                (KNOBS[KEY_KNOBS + n].set)(&mut self.project.channels[self.channel], key);
+            }
+            Hold::Shape(grip) => self.shaper_drag(grip, (x, y)),
             Hold::Scroll(from) => self.rack.scroll = (from - dy).clamp(0.0, self.rack.over),
         }
         true
@@ -862,6 +977,10 @@ impl Create {
                 self.edit();
                 self.project.swing = 0.0;
             }
+            Cr::Rack(Rk::Die(n)) => {
+                self.edit();
+                self.turn_die(n, (DICE[usize::from(n)].get)(&Dice::default()));
+            }
             Cr::Rack(Rk::Knob(n)) => {
                 self.edit();
                 let k = knob(n);
@@ -875,7 +994,7 @@ impl Create {
     /// Whether the rack does something of its own when `t` is held.
     pub(super) fn rack_holds(t: Cr) -> bool {
         matches!(t, Cr::Channel(_) | Cr::Route(_) | Cr::Step(..))
-            || matches!(t, Cr::Rack(Rk::Pick(_) | Rk::Swing | Rk::Knob(_) | Rk::CardKnob(_)))
+            || matches!(t, Cr::Rack(Rk::Pick(_) | Rk::Swing | Rk::Knob(_) | Rk::Die(_) | Rk::CardKnob(_)))
     }
 
     /// The rack's keys; whether `key` is one.
@@ -913,6 +1032,7 @@ impl Create {
             Key::Char('v') if m.ctrl => Rk::Paste,
             Key::Char('d') if m.ctrl => Rk::Clone,
             Key::Char('i') if m.ctrl => Rk::Invert,
+            Key::Char('r') if m.alt => Rk::Random,
             Key::Char('g') if !m.ctrl => Rk::Graph,
             Key::Char('t') if !m.ctrl => Rk::Tracker,
             Key::F(2) => {
@@ -1049,13 +1169,13 @@ impl Create {
     fn volume_knob(&self, p: &mut Painter, s: &mut State, b: Rect, c: usize) {
         let (cx, cy) = (b.x + b.w * 0.5, b.y + b.h * 0.5 - 4.0);
         look::knob(p, cx, cy, 14.0, self.project.channels[c].volume, self.tint(c), "Vol");
-        hit(s, b, knob_of(c, CHANNEL_VOLUME));
+        hit(s, b, Target::Create(knob_of(c, CHANNEL_VOLUME)));
     }
 
     fn pan_knob(&self, p: &mut Painter, s: &mut State, b: Rect, c: usize) {
         let at = (b.x + b.w * 0.5, b.y + b.h * 0.5 - 4.0);
         look::small_dial(p, at, 14.0, (0.5, (self.project.channels[c].pan + 1.0) * 0.5), self.tint(c), "Pan");
-        hit(s, b, knob_of(c, CHANNEL_PAN));
+        hit(s, b, Target::Create(knob_of(c, CHANNEL_PAN)));
     }
 
     fn swing_knob(&self, p: &mut Painter, s: &mut State, b: Rect) {
@@ -1098,7 +1218,7 @@ impl Create {
     }
 
     /// How far the steps start from the left, and whether the knobs and route stand in each row.
-    fn left(w: f32) -> (f32, f32, bool) {
+    pub(super) fn left(w: f32) -> (f32, f32, bool) {
         // Narrow, a row is its name and light, the steps a finger wide; wide, two knobs and the route join them.
         let wide = w >= RACK_WIDE;
         let name = if wide { 150.0 } else { 60.0 };
@@ -1293,72 +1413,6 @@ impl Create {
         hit(s, b, Target::Create(Cr::Rack(Rk::Notes(c))));
     }
 
-    /// The graph editor: its lanes over the open channel's steps as bars, each under its own step.
-    fn graph_editor(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK2);
-        p.rect(r.x, r.y, r.w, 1.0, 0.0, kit::LINE);
-        let lane = self.rack.lane;
-        let at = Lane::ALL.iter().position(|l| l.1 == lane).unwrap_or(0);
-        let mut x = r.x + kit::S1;
-        let mut put = |p: &mut Painter, s: &mut State, label: &str, on: bool, t: Rk| {
-            let w = (p.text_width(LABEL, label) + 20.0).max(TOUCH);
-            if x + w <= r.x + r.w {
-                x = chip(p, s, Rect::new(x, r.y + kit::S1, w, TOUCH), label, on, Cr::Rack(t)) + kit::S1;
-            }
-        };
-        if r.w >= LANES_WIDE {
-            for (n, (label, l)) in Lane::ALL.iter().enumerate() {
-                put(p, s, label, *l == lane, Rk::Lane(n as u8));
-            }
-        } else {
-            put(p, s, Lane::ALL[at].0, true, Rk::Lane((at + 1) as u8));
-        }
-        for (n, label) in ["Reset", "Ramp", "Vary"].iter().enumerate() {
-            put(p, s, label, false, Rk::Sweep(n as u8));
-        }
-        let (left, ..) = Self::left(self.bars.areas[0].w);
-        let (c, tint) = (self.channel, self.tint(self.channel));
-        let top = r.y + TOUCH + kit::S2;
-        let (x0, cell, (from, to)) = (self.rack.x0, self.rack.cell, self.rack.seen);
-        let v = Rect::new(x0 + from as f32 * cell, top, (to - from) as f32 * cell, r.y + r.h - top - kit::S1);
-        self.rack.bars = v;
-        p.rect(v.x, v.y, v.w, v.h, kit::R1, look::GROUND);
-        let (y0, room) = (v.y + 6.0, v.h - 12.0);
-        if lane.centred() {
-            p.rect(v.x, y0 + room * 0.5, v.w, 1.0, 0.0, look::BEAT);
-        }
-        let pat = &self.project.patterns[self.pattern];
-        let span = steps::span(pat, c);
-        let mut said = None;
-        for k in from..to {
-            let (cx, vel) = (x0 + k as f32 * cell, pat.steps[c][k % span]);
-            if k % steps::BEAT == 0 {
-                p.rect(cx, v.y, 1.0, v.h, 0.0, look::BEAT);
-            }
-            if vel == 0 {
-                continue;
-            }
-            let h = pat.hit(c, k % span);
-            let u = lane.get(vel, &h);
-            let (hi, lo) = if lane.centred() { (u.max(0.5), u.min(0.5)) } else { (u, 0.0) };
-            let (a, z) = (y0 + room * (1.0 - hi), y0 + room * (1.0 - lo));
-            let w = (cell - 8.0).min(28.0);
-            let bx = cx + (cell - w) * 0.5;
-            let ink = if k < span { tint } else { look::mix(tint, kit::INK1, 0.55) };
-            p.rect(bx, a, w, (z - a).max(2.0), 2.0, fade(ink, 0x70));
-            let tip = if lane.centred() && u < 0.5 { z } else { a };
-            p.rect(bx, tip - 1.5, w, 3.0, 1.5, look::mix(ink, look::HEAD, 0.35));
-            if matches!(self.rack.hold, Some(Hold::Draw(at, _)) if at as usize == k) {
-                said = Some(lane.text(vel, &h));
-            }
-        }
-        // The channel drawn, and the value under the finger.
-        let name = &self.project.channels[c].name;
-        p.text_in(r.x + 10.0, v.y + 16.0, left - 14.0, Style { weight: Weight::Bold, ..BODY }, name);
-        p.text_in(r.x + 10.0, v.y + 32.0, left - 14.0, SMALL, said.as_deref().unwrap_or(Lane::ALL[at].0));
-        hit(s, v, Target::Create(Cr::Rack(Rk::Bars)));
-    }
-
     /// The sheet: its pages in a switch along the top, and the open one, scrolled when taller than its room.
     fn sheet_page(&mut self, p: &mut Painter, s: &mut State, r: Rect, page: Page) {
         self.rack.at = r;
@@ -1386,6 +1440,7 @@ impl Create {
             Page::Steps => self.steps_page(p, s, &mut f),
             Page::Play => self.play_page(p, s, &mut f),
             Page::Arp => self.arp_page(p, s, &mut f),
+            Page::Shape => self.shape_page(p, s, &mut f),
             Page::Channel => self.channel_page(p, s, &mut f),
             Page::Show => self.show_page(p, s, &mut f),
         }
@@ -1482,11 +1537,11 @@ impl Create {
             f.chip(p, s, label, false, Cr::Fill(k as u8));
         }
         f.chip(p, s, "Invert", false, rk(Rk::Invert));
-        f.chip(p, s, "Random", false, rk(Rk::Random));
         let beat = format!("{} beat", ideas::BEATS[self.beat % ideas::BEATS.len()].0);
         f.chip(p, s, &beat, false, Cr::Beat);
         let song = if self.browser.beat.is_some() { "Listening" } else { "Beat of a song" };
         f.chip(p, s, song, self.browser.beat.is_some(), Cr::Browse(super::browser::Br::SongBeat));
+        self.dice_page(p, s, f);
         f.title(p, "Spread evenly");
         let (hits, turn) = self.rack.even;
         f.chip(p, s, "-", false, rk(Rk::Hits(-1)));
@@ -1508,6 +1563,9 @@ impl Create {
         for (label, t) in [("Cut", Rk::Cut), ("Copy", Rk::Copy), ("Paste", Rk::Paste)] {
             f.chip(p, s, label, t == Rk::Paste && self.rack.copied.is_some(), rk(t));
         }
+        for (label, by) in [("Beat back", -(steps::BEAT as i8)), ("Beat on", steps::BEAT as i8)] {
+            f.chip(p, s, label, false, rk(Rk::Turn(by)));
+        }
         for (label, by) in PITCHES {
             f.chip(p, s, label, false, rk(Rk::Pitch(by)));
         }
@@ -1519,30 +1577,65 @@ impl Create {
         }
     }
 
-    fn play_page(&self, p: &mut Painter, s: &mut State, f: &mut Leaf) {
+    fn play_page(&mut self, p: &mut Painter, s: &mut State, f: &mut Leaf) {
         let c = self.channel;
-        let ch = &self.project.channels[c];
-        let (mut from, tint) = (0, self.tint(c));
+        f.title(p, &self.project.channels[c].name);
+        let play = self.project.channels[c].play;
+        let mut from = 0;
         for (group, (title, many)) in GROUPS.iter().enumerate() {
             f.title(p, title);
-            for (n, k) in KNOBS.iter().enumerate().skip(from).take(*many) {
-                // The document's own knobs are turned as any other is: learned, automated, typed in.
-                match DOCUMENT.get(n) {
-                    Some(&id) => f.dial(p, s, k, ch, tint, knob_of(c, id)),
-                    None => f.knob(p, s, ch, tint, n as u8),
-                }
+            if from == KEY_KNOBS
+                && let Some(b) = f.place(f.r.w, TOUCH)
+            {
+                self.rack.keys = b;
+                look::keyboard(p, b, |k| match k {
+                    _ if k == play.root => Some(SUGAR),
+                    _ if k < play.keys.0 || k > play.keys.1 => Some(if look::black(k) { kit::INK2 } else { kit::INK4 }),
+                    _ => None,
+                });
+                hit(s, b, Target::Create(Cr::Rack(Rk::Keys)));
+                f.line();
             }
+            // Without an echo, the rest of its knobs have nothing to turn.
+            let shown = if group == 2 && play.echoes == 0 { 1 } else { *many };
+            self.play_knobs(p, s, f, from..from + shown);
             from += many;
             if group == 1 {
-                f.line();
-                f.chip(p, s, "One note at a time", ch.play.mono, Cr::Rack(Rk::Mono));
-                f.chip(p, s, "Glide", ch.play.glide, Cr::Rack(Rk::Glide));
+                f.chip(p, s, "One note at a time", play.mono, Cr::Rack(Rk::Mono));
+                f.chip(p, s, "Glide", play.glide, Cr::Rack(Rk::Glide));
             }
         }
         f.title(p, "Its notes also play");
+        let ch = &self.project.channels[c];
         for (k, other) in self.project.channels.iter().enumerate().filter(|(k, _)| *k != c) {
             f.chip(p, s, &other.name, ch.layers.contains(&k), Cr::Rack(Rk::Layer(k)));
         }
+        if !ch.layers.is_empty() {
+            f.line();
+            if let Some(b) = f.place(f.r.w, TOUCH) {
+                let on = Layering::ALL.iter().position(|l| *l == play.layering).unwrap_or(0);
+                let names = Layering::ALL.map(Layering::name);
+                kit::tabs(p, s, b, &names, (on, on as f32), |n| Target::Create(Cr::Rack(Rk::Layering(n as u8))));
+            }
+            f.line();
+            f.chip(p, s, "Its own sound too", play.own, Cr::Rack(Rk::Own));
+        }
+        f.chip(p, s, "New layer channel", false, Cr::Rack(Rk::NewLayer));
+    }
+
+    fn play_knobs(&self, p: &mut Painter, s: &mut State, f: &mut Leaf, which: std::ops::Range<usize>) {
+        let (c, tint) = (self.channel, self.tint(self.channel));
+        let ch = &self.project.channels[c];
+        for n in which {
+            let k = &KNOBS[n];
+            // The document's own knobs are turned as any other is: learned, automated, typed in.
+            let t = match DOCUMENT.get(n) {
+                Some(&id) => knob_of(c, id),
+                None => Cr::Rack(Rk::Knob(n as u8)),
+            };
+            f.dial(p, s, (k.name, &(k.text)(ch)), (k.from, (k.get)(ch)), tint, t);
+        }
+        f.line();
     }
 
     fn channel_page(&self, p: &mut Painter, s: &mut State, f: &mut Leaf) {
@@ -1611,6 +1704,8 @@ impl Create {
 /// pass its end, and only those wholly on the screen drawn.
 pub(super) struct Leaf {
     r: Rect,
+    /// Where the page starts, scrolled.
+    top: f32,
     x: f32,
     y: f32,
     /// The height of the row being set.
@@ -1619,11 +1714,17 @@ pub(super) struct Leaf {
 
 impl Leaf {
     fn new(r: Rect, scroll: f32) -> Self {
-        Leaf { r, x: r.x, y: r.y - scroll, row: 0.0 }
+        Leaf { r, top: r.y - scroll, x: r.x, y: r.y - scroll, row: 0.0 }
     }
 
     pub(super) fn width(&self) -> f32 {
         self.r.w
+    }
+
+    /// How tall a picture placed next is: `most`, or less down to `least` for it to show without a scroll.
+    pub(super) fn fit(&self, least: f32, most: f32) -> f32 {
+        let above = self.y - self.top + if self.row > 0.0 { self.row + kit::S1 } else { 0.0 };
+        (self.r.h - above).clamp(least, most)
     }
 
     /// Starts a new row, unless this one is empty.
@@ -1650,17 +1751,26 @@ impl Leaf {
         }
     }
 
-    /// Knob `k` of how `ch` plays, its name under it and its value under that, turned by a drag on `t`.
-    fn dial(&mut self, p: &mut Painter, s: &mut State, k: &Knob, ch: &Channel, tint: u32, t: Target) {
+    /// A knob lit from one place, 0 to 1, to where it stands, with its name and its value in words.
+    pub(super) fn dial(
+        &mut self,
+        p: &mut Painter,
+        s: &mut State,
+        (name, text): (&str, &str),
+        at: (f32, f32),
+        ink: u32,
+        t: Cr,
+    ) {
         let Some(b) = self.place(70.0, 68.0) else { return };
-        look::knob(p, b.x + b.w * 0.5, b.y + 22.0, 17.0, (k.get)(ch), tint, k.name);
-        kit::centred(p, Rect::new(b.x, b.y + 50.0, b.w, 14.0), SMALL, &(k.text)(ch));
-        hit(s, b, t);
+        look::small_dial(p, (b.x + b.w * 0.5, b.y + 22.0), 17.0, at, ink, name);
+        kit::centred(p, Rect::new(b.x, b.y + 50.0, b.w, 14.0), SMALL, text);
+        hit(s, b, Target::Create(t));
     }
 
-    /// [`Leaf::dial`] for the knob the rack calls `n`.
+    /// The knob the rack calls `n`, as `ch` has it.
     pub(super) fn knob(&mut self, p: &mut Painter, s: &mut State, ch: &Channel, tint: u32, n: u8) {
-        self.dial(p, s, knob(n), ch, tint, Target::Create(Cr::Rack(Rk::Knob(n))));
+        let k = knob(n);
+        self.dial(p, s, (k.name, &(k.text)(ch)), (k.from, (k.get)(ch)), tint, Cr::Rack(Rk::Knob(n)));
     }
 
     /// Words between two buttons, in the middle of `w`.
@@ -1811,6 +1921,70 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_graph_draws_over_notes_and_every_tool_is_a_tap_away() {
+        for size in [DESK, PHONE] {
+            let mut s = state(size);
+            s.create.channel = 4;
+            s.create.project.patterns[0].steps[4].fill(0);
+            s.create.project.patterns[0].notes[4] = [0, 4, 8].map(|k| Note::new(k * STEP, STEP, 60, 100)).to_vec();
+            tap(&mut s, size, Cr::Rack(Rk::Graph));
+            s.create.rack.lane = Lane::Pitch;
+            paint_at(&mut s, size.0, size.1);
+            let v = s.create.rack.bars;
+            let x = |s: &State, k: f32| s.create.rack.x0 + s.create.rack.cell * k;
+            let (from, up, down) = ((x(&s, 4.5), v.y + v.h * 0.5), v.y + 1.0, v.y + v.h - 1.0);
+            let keys = |s: &State| s.create.project.patterns[0].notes[4].iter().map(|n| n.pitch).collect::<Vec<_>>();
+            drag(&mut s, from, &[(from.0, up)]);
+            assert_eq!(keys(&s), [60, 84, 60], "{size:?}");
+            // Painted again while the finger is down, the middle stays where it was.
+            s.pointer_down(1, from.0, up);
+            for y in [down, up, down] {
+                s.pointer_move(1, from.0, y);
+                paint_at(&mut s, size.0, size.1);
+            }
+            s.pointer_up(1, down);
+            assert_eq!(keys(&s), [60, 36, 60], "{size:?}");
+            let tools = (0..super::super::rack_graph::SWEEPS.len() as u8).map(Rk::Sweep);
+            for t in tools.chain([Rk::CopyLine, Rk::PasteLine]) {
+                for _ in 0..6 {
+                    paint_at(&mut s, size.0, size.1);
+                    if s.rect_of(Target::Create(Cr::Rack(t))).is_some() {
+                        break;
+                    }
+                    tap(&mut s, size, Cr::Rack(Rk::MoreTools));
+                }
+                tap(&mut s, size, Cr::Rack(t));
+            }
+        }
+    }
+
+    #[test]
+    fn a_throw_follows_its_dice_until_the_steps_are_touched() {
+        let mut s = state(DESK);
+        s.create.channel = 3;
+        open(&mut s, Page::Steps);
+        rk(&mut s, Rk::Random);
+        let first = on(&s, 3);
+        let at = |s: &mut State| {
+            s.create.rack.scroll = 0.0;
+            paint_at(s, DESK.0, DESK.1);
+            mid(s, Cr::Rack(Rk::Die(0)))
+        };
+        let (x, y) = at(&mut s);
+        drag(&mut s, (x, y), &[(x, y - 60.0)]);
+        let fuller = on(&s, 3);
+        assert!(fuller.len() > first.len() && first.iter().all(|k| fuller.contains(k)), "{first:?} then {fuller:?}");
+        drag(&mut s, (x, y), &[(x, y + 60.0)]);
+        assert_eq!(on(&s, 3), first, "turned back, it is the first throw again");
+        rk(&mut s, Rk::Random);
+        assert_ne!(on(&s, 3), first, "each throw is its own");
+        s.create.project.patterns[0].steps[3].fill(0);
+        let (x, y) = at(&mut s);
+        drag(&mut s, (x, y), &[(x, y - 90.0)]);
+        assert!(on(&s, 3).is_empty(), "steps set by hand are left alone");
+    }
+
+    #[test]
     fn channels_clone_move_colour_route_group_and_layer_from_the_sheet() {
         let mut s = state(DESK);
         let (x, y) = mid(&s, Cr::Channel(1));
@@ -1861,15 +2035,71 @@ pub(super) mod tests {
         }
         let mut s = state(DESK);
         open(&mut s, Page::Play);
-        let at = mid(&s, Cr::Rack(Rk::Knob(5)));
+        let at = mid(&s, Cr::Rack(Rk::Knob(6)));
         drag(&mut s, at, &[(at.0, at.1 - 50.0)]);
         assert_eq!(s.create.project.channels[s.create.channel].play.gate, 50);
         s.context(at.0, at.1);
         assert_eq!(s.create.project.channels[s.create.channel].play.gate, 0, "held, it goes back");
         paint_at(&mut s, DESK.0, DESK.1);
         for knob in DOCUMENT {
-            assert!(s.hits.iter().any(|h| h.target == knob_of(s.create.channel, knob)), "turned as the document's own");
+            assert!(
+                s.hits.iter().any(|h| h.target == Target::Create(knob_of(s.create.channel, knob))),
+                "turned as the document's own"
+            );
         }
+        // The pitch goes by whole semitones under a finger, and the cents have a knob of their own.
+        s.create.project.channels[s.create.channel].pitch = 0.25;
+        let r = s.rect_of(Target::Create(knob_of(s.create.channel, CHANNEL_PITCH))).unwrap();
+        let at = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        drag(&mut s, at, &[(at.0, at.1 - 23.0)]);
+        assert_eq!(s.create.project.channels[s.create.channel].pitch, 5.25);
+    }
+
+    #[test]
+    fn the_root_and_the_range_are_dragged_on_the_keyboard() {
+        for size in [DESK, PHONE] {
+            let mut s = state(size);
+            s.create.channel = 4;
+            s.create.rack_open(Page::Play);
+            let there = |s: &State| s.rect_of(Target::Create(Cr::Rack(Rk::Keys))).is_some();
+            for down in 0..40 {
+                s.create.rack.scroll = down as f32 * 20.0;
+                paint_at(&mut s, size.0, size.1);
+                if there(&s) {
+                    break;
+                }
+            }
+            let x = |s: &State, k: u8| look::key_x(s.create.rack.keys, k);
+            for (from, to) in [(60, 72), (0, 48), (127, 84)] {
+                let (k, y) = (s.create.rack.keys, mid(&s, Cr::Rack(Rk::Keys)).1);
+                let (a, b) = (x(&s, from).clamp(k.x + 1.0, k.x + k.w - 1.0), x(&s, to));
+                drag(&mut s, (a, y), &[(b, y)]);
+                paint_at(&mut s, size.0, size.1);
+            }
+            let play = s.create.project.channels[4].play;
+            assert_eq!((play.root, play.keys), (72, (48, 84)), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn a_layer_channel_takes_the_notes_and_plays_what_is_ticked() {
+        let mut s = state(DESK);
+        s.create.channel = 1;
+        let steps = on(&s, 1);
+        open(&mut s, Page::Play);
+        rk(&mut s, Rk::NewLayer);
+        let p = &s.create.project;
+        assert_eq!(
+            (s.create.channel, p.channels[1].name.as_str(), p.channels[2].name.as_str()),
+            (1, "Snare layers", "Snare")
+        );
+        assert_eq!((on(&s, 1), on(&s, 2).len()), (steps, 0), "its steps moved over");
+        assert_eq!((&p.channels[1].layers[..], p.channels[1].play.own), (&[2][..], false));
+        rk(&mut s, Rk::Layer(3));
+        rk(&mut s, Rk::Layering(1));
+        rk(&mut s, Rk::Own);
+        let ch = &s.create.project.channels[1];
+        assert_eq!((&ch.layers[..], ch.play.layering, ch.play.own), (&[2, 3][..], Layering::Turns, true));
     }
 
     #[test]

@@ -264,6 +264,11 @@ impl Notes {
         self.commands.try_send(Command::Note { track, key, velocity }).is_ok()
     }
 
+    /// Lets a note go that no arpeggio is to hold on; false when the queue is full.
+    pub fn let_go(&self, track: u16, key: u8) -> bool {
+        self.commands.try_send(Command::LetGo { track, key }).is_ok()
+    }
+
     /// A note repeated while it is held: see [`Command::Repeat`]. False when the queue is full.
     pub fn repeat(&self, track: u16, key: u8, velocity: f32, every: Tick) -> bool {
         self.commands.try_send(Command::Repeat { track, key, velocity, every }).is_ok()

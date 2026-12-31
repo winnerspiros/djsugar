@@ -503,6 +503,18 @@ pub struct Figure {
     /// The track plays drums: each key is one, moved up and down by bending it, and makes no chord.
     #[serde(default)]
     pub drums: bool,
+    /// What keys played live have after them; written notes have theirs written out.
+    #[serde(default)]
+    pub echoes: Echoes,
+}
+
+/// Notes coming again: how many times, how many ticks apart, how loud beside the last, and semitones over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Echoes {
+    pub count: u8,
+    pub step: Tick,
+    pub fall: f32,
+    pub pitch: i8,
 }
 
 /// A note, and whether the one before slides into it.
