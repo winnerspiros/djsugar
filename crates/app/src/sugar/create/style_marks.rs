@@ -62,6 +62,7 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Edit(t) => edit(t)?,
         Cr::Rec(t) => rec(t)?,
         Cr::Sound(t) => sound(t)?,
+        Cr::Wave(super::wave::Wt::Page | super::wave::Wt::Take) => (Icon::Bass, 0),
         Cr::Shell(Sh::Tap) => (Icon::Tempo, 0),
         _ => return None,
     })

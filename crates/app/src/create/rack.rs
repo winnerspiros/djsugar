@@ -2,11 +2,13 @@
 //! the operations that keep everything naming a channel or a pattern pointing right.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use djsugar_studio::figure::{self, Arp, Figure, Strum};
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::instrument::sampler::knob;
+use djsugar_studio::instrument::wavetable::Sheet;
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
@@ -41,6 +43,8 @@ pub enum Sound {
     Multi(PathBuf, u16),
     /// The deep synth reading a sound file as its wavetable.
     Table(PathBuf),
+    /// The deep synth with a wavetable drawn or taken in, kept in the project itself.
+    Wave(Arc<Sheet>),
 }
 
 /// Where a hardware channel's notes go.
@@ -367,7 +371,7 @@ impl Channel {
             }
             Sound::Sample(..) => InstrumentSpec::new(Inst::Sampler { sample: 0, slices: Vec::new() }),
             Sound::Kit(_) | Sound::Multi(..) => InstrumentSpec::new(Inst::Zones { regions: Vec::new() }),
-            Sound::Table(_) => own_table(),
+            Sound::Table(_) | Sound::Wave(_) => own_table(),
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].spec(),
             Sound::Studio(spec) => spec.clone(),
             Sound::Plugin(_) | Sound::Midi(_) => return None,

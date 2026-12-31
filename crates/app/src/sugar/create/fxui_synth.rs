@@ -74,7 +74,7 @@ impl Create {
     /// The switch between the open channel's presets and its knobs, where it has any.
     pub(super) fn knobs_chip(&self, p: &mut Painter, s: &mut State, r: Rect) {
         if !self.project.channels[self.channel].descs().is_empty() {
-            chip(p, s, r, "Knobs", self.fx.knobs, Cr::Fx(Fx::Knobs));
+            chip(p, s, r, "Knobs", self.fx.knobs && !self.wave_shown(), Cr::Fx(Fx::Knobs));
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.plug_chip(p, s, Rect::new(r.x - r.w - S2, r.y, r.w, r.h));

@@ -2,6 +2,7 @@
 //! first, so a full disk or a crash leaves the file that was there.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use djsugar_studio::automation::Ease;
 use djsugar_studio::figure::{self, Arp, Does, Spread, Strum};
@@ -15,7 +16,7 @@ use super::devices::{SHIFT, To, Zone};
 use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, OWN_KEYS, Pattern, Play, Run, Sound, Voicing};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
-use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound};
+use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound, tables};
 
 /// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
 pub const VERSION: u64 = 2;
@@ -102,6 +103,7 @@ impl Sound {
             Sound::Kit(k) => json!({"kit": k}),
             Sound::Multi(p, n) => json!({"multi": p.to_string_lossy(), "of": n}),
             Sound::Table(p) => json!({"table": p.to_string_lossy()}),
+            Sound::Wave(w) => json!({"wavetable": tables::to_text(w)}),
             Sound::Preset(n) => json!({"preset": PRESETS[usize::from(*n).min(PRESETS.len() - 1)].name}),
             Sound::Studio(spec) => json!({"studio": spec}),
             Sound::Plugin(p) => json!({"plugin": p}),
@@ -120,6 +122,8 @@ impl Sound {
             Sound::Multi(p.into(), v.int("of") as u16)
         } else if let Some(p) = v.get("table").and_then(Value::as_str) {
             Sound::Table(p.into())
+        } else if let Some(cycles) = v.get("wavetable") {
+            Sound::Wave(Arc::new(tables::from_text(cycles).unwrap_or_default()))
         } else if let Some(name) = v.get("preset").and_then(Value::as_str) {
             Sound::Preset(PRESETS.iter().position(|p| p.name == name).unwrap_or(0) as u16)
         } else if let Some(spec) =
@@ -760,6 +764,10 @@ mod tests {
         p.add_channel("Drum pads", Sound::Kit(pads::Kit::drums()));
         p.add_channel("Piano", Sound::Multi("/music/piano.sf2".into(), 3));
         p.add_channel("Voice synth", Sound::Table("/music/voice.wav".into()));
+        let mut sheet = djsugar_studio::instrument::wavetable::Sheet::default();
+        sheet.duplicate(0);
+        sheet.draw(1, (0.0, -1.0), (0.5, 0.25));
+        p.add_channel("Drawn", Sound::Wave(Arc::new(sheet)));
         p.add_channel("Own", Sound::Studio(InstrumentSpec { params: vec![1.5], ..InstrumentSpec::new(Inst::Bass808) }));
         let midi = MidiOut { port: "Minitaur".into(), channel: 3, program: Some(7), bank: Some(130) };
         p.add_channel("Hard", Sound::Midi(midi));

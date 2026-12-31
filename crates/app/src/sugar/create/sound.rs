@@ -679,7 +679,11 @@ impl Create {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
         self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
+        self.wave_chip(p, s, Rect::new(r.x + r.w - 92.0 - 2.0 * 92.0, y, 84.0, 36.0));
         let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
+        if self.wave_shown() {
+            return self.wave_page(p, s, body);
+        }
         if self.knobs_shown() {
             return self.synth_panel(p, s, body);
         }

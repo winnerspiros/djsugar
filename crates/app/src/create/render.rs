@@ -9,6 +9,7 @@ use djsugar_studio as studio;
 use studio::automation::{Lane, Point, Scale};
 use studio::fx::{EffectKind, EffectSpec, KeyTap};
 use studio::instrument::sampler::knob;
+use studio::instrument::wavetable::Sheet;
 use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
 use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
@@ -145,7 +146,7 @@ fn source(ch: &Channel, slides: bool, made: Option<Inst>) -> Option<studio::Trac
             }
         }
         Sound::Synth { .. } if !slides => set(&mut spec, SYNTH_GLIDE, 0.0),
-        Sound::Table(_) => spec.kind = made?,
+        Sound::Table(_) | Sound::Wave(_) => spec.kind = made?,
         // A drum's pitch is its part's tuning.
         Sound::Drum(_) if ch.pitch != 0.0 => {
             let part = DRUM_KEYS.iter().position(|k| *k == ch.step_key()).unwrap_or(0);
@@ -200,7 +201,12 @@ pub struct Decoded {
     sounds: Sounds,
     crew: Option<Crew<Got>>,
     build: u64,
+    /// Drawn wavetables as the studio reads them.
+    drawn: Vec<(Arc<Sheet>, Arc<studio::Sample>)>,
 }
+
+/// Drawn wavetables kept, the last used last.
+const DRAWN: usize = 32;
 
 type Files = Kept<PathBuf, Option<Arc<studio::Sample>>>;
 
@@ -296,6 +302,17 @@ impl Decoded {
             }
         }
         new || again
+    }
+
+    /// A drawn wavetable's cycles as a sample, the same one while it is not drawn on.
+    fn drawn(&mut self, w: &Arc<Sheet>) -> Arc<studio::Sample> {
+        let kept = self.drawn.iter().position(|d| d.0 == *w).map(|i| self.drawn.remove(i));
+        let one = kept.unwrap_or_else(|| (w.clone(), Arc::new(w.sample(48_000.0))));
+        let sample = one.1.clone();
+        self.drawn.push(one);
+        let over = self.drawn.len().saturating_sub(DRAWN);
+        self.drawn.drain(..over);
+        sample
     }
 
     /// Whether sounds are still being made ready.
@@ -591,6 +608,10 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             (Sound::Table(path), _) => {
                 (decoded.raw(path)).map(|s| Inst::Deep { table: Some(put(&mut sp, &mut bank, path, s)) })
             }
+            (Sound::Wave(w), _) => {
+                let id = put_as(&mut sp, &mut bank, &ch.name, None, decoded.drawn(w));
+                Some(Inst::Deep { table: Some(id) })
+            }
             (_, Some((sample, slices))) => Some(Inst::Sampler { sample, slices }),
             _ => regions.map(|regions| Inst::Zones { regions }),
         };
@@ -710,14 +731,25 @@ const SILENCE: f32 = -60.0;
 
 /// `s` in the bank under an id of its own, the one it has when it is there already.
 pub(super) fn put(sp: &mut studio::Project, bank: &mut studio::Bank, path: &Path, s: Arc<studio::Sample>) -> u32 {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    put_as(sp, bank, &name, Some(path), s)
+}
+
+/// [`put`] for a sound called `name`, which may have no file.
+fn put_as(
+    sp: &mut studio::Project,
+    bank: &mut studio::Bank,
+    name: &str,
+    path: Option<&Path>,
+    s: Arc<studio::Sample>,
+) -> u32 {
     let there = sp.samples.iter().find(|r| bank.get(r.id).is_some_and(|x| Arc::ptr_eq(x, &s)));
     if let Some(r) = there {
         return r.id;
     }
     let id = bank.free_id();
     bank.put(id, s);
-    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    sp.samples.push(SampleRef { id, name, path: Some(path.to_owned()) });
+    sp.samples.push(SampleRef { id, name: name.to_owned(), path: path.map(Path::to_owned) });
     id
 }
 
@@ -904,6 +936,31 @@ mod tests {
         let studio::TrackSource::Instrument(spec) = &built(&p).project.tracks[4].source else { panic!("still one") };
         assert!(spec.value(djsugar_studio::instrument::deep::at::GLIDE) > 0.0);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_drawn_wavetable_is_heard_and_the_same_one_leaves_the_synth_as_it_is() {
+        let mut p = Project::default();
+        let sheet = Arc::new(Sheet::default());
+        p.channels[4].sound = Sound::Wave(sheet.clone());
+        let mut decoded = Decoded::default();
+        let mut made = |p: &Project| {
+            let b = to_studio(p, &clips(p, What::Pattern(0)), 0, &mut decoded);
+            let studio::TrackSource::Instrument(spec) = &b.project.tracks[4].source else { panic!("an instrument") };
+            let Inst::Deep { table: Some(id) } = spec.kind else { panic!("the deep synth") };
+            b.bank.get(id).unwrap().clone()
+        };
+        let first = made(&p);
+        p.channels[4].sound = Sound::Wave(Arc::new((*sheet).clone()));
+        assert!(Arc::ptr_eq(&first, &made(&p)), "alike, it is the same sound");
+        let mut drawn = (*sheet).clone();
+        drawn.draw(0, (0.0, 1.0), (0.5, 1.0));
+        p.channels[4].sound = Sound::Wave(Arc::new(drawn));
+        assert!(!Arc::ptr_eq(&first, &made(&p)));
+        p.patterns[0].notes[4] = vec![Note::new(0, 96, 60, 110)];
+        p.channels.iter_mut().take(4).for_each(|c| c.mute = true);
+        let out = render(&p, What::Pattern(0), RATE);
+        assert!(out[RATE as usize / 5..].iter().any(|x| x.abs() > 0.05));
     }
 
     #[test]

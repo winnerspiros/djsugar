@@ -608,7 +608,10 @@ impl Create {
                 self.fx.over = Over::None;
             }
             Fx::Band(b) => self.fx.band = b,
-            Fx::Knobs => (self.fx.knobs, self.fx.over, self.fx.page) = (!self.fx.knobs, Over::None, 0),
+            // From the wavetable page to the knobs, whichever way they were left.
+            Fx::Knobs => {
+                (self.fx.knobs, self.fx.over, self.fx.page) = (self.wave_shut() || !self.fx.knobs, Over::None, 0);
+            }
             Fx::Part(n) => (self.fx.part, self.fx.over, self.fx.page) = (n, Over::None, 0),
             Fx::Plain => {
                 self.edit();
@@ -896,7 +899,7 @@ impl Create {
             (((r.h - if dials.is_empty() { 0.0 } else { DIAL_H }) / (TOUCH + S1)).floor() as usize).max(1) * across;
         let paged = step_h > r.h || !dials.is_empty() && step_h + DIAL_H > r.h;
         let page = usize::from(self.fx.page);
-        let step_pages = if paged { steps.len().div_ceil((room - 1).max(1)) } else { 1 };
+        let step_pages = if paged { steps.len().div_ceil((room - 1).max(1)).max(1) } else { 1 };
         let per = if paged { (room - 1).max(1) } else { steps.len().max(1) };
         let mut all = step_pages;
         let shown: Vec<&Item> = steps.iter().copied().skip(page % step_pages * per).take(per).collect();
