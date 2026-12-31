@@ -1033,7 +1033,14 @@ impl Create {
             let tint = self.tint(c);
             let on = c == self.channel;
             if on {
-                p.rect(r.x, y + 1.0, left + cell * seen.len() as f32, ROW - 2.0, 4.0, fade(tint, 0x12));
+                p.rect(
+                    r.x,
+                    y + 1.0,
+                    left + cell * seen.len() as f32,
+                    ROW - 2.0,
+                    kit::R2,
+                    look::mix(kit::INK1, tint, 0.1),
+                );
             }
             self.row_head(p, s, Rect::new(r.x, y, left, ROW), (c, name_w, wide), &mut line);
             self.row_steps(p, s, (x0, y, cell), c, seen.clone(), playing);
@@ -1104,7 +1111,8 @@ impl Create {
             return;
         }
         let pan = Rect::new(mb.x + mb.w, r.y, TOUCH, ROW);
-        look::knob(p, pan.x + pan.w * 0.5, pan.y + pan.h * 0.5 - 4.0, 14.0, (ch.pan + 1.0) * 0.5, tint, "Pan");
+        let at = (pan.x + pan.w * 0.5, pan.y + pan.h * 0.5 - 4.0);
+        look::small_dial(p, at, 14.0, (0.5, (ch.pan + 1.0) * 0.5), tint, "Pan");
         hit(s, pan, knob_of(c, CHANNEL_PAN));
         self.volume_knob(p, s, Rect::new(pan.x + TOUCH, r.y, TOUCH, ROW), c);
         line.clear();
@@ -1297,7 +1305,7 @@ impl Create {
         f.chip(p, s, "-", false, longer(-1));
         f.word(p, &long, 92.0);
         f.chip(p, s, "+", false, longer(1));
-        f.chip(p, s, "+ Bar", false, longer(bar));
+        f.chip(p, s, "Add bar", false, longer(bar));
         f.title(p, "Pitch, drums left as they are");
         for (label, by) in PITCHES {
             f.chip(p, s, label, false, Cr::Rack(Rk::PatternPitch(by)));
@@ -1425,13 +1433,13 @@ impl Create {
         for (i, st) in self.project.strips.iter().enumerate() {
             f.chip(p, s, &st.name, i == ch.strip, Cr::Rack(Rk::Strip(i)));
         }
-        f.chip(p, s, "+ New", false, Cr::Rack(Rk::NewStrip));
+        f.chip(p, s, "New", false, Cr::Rack(Rk::NewStrip));
         f.title(p, "Group");
         f.chip(p, s, "None", ch.group.is_empty(), Cr::Rack(Rk::Group(0)));
         for (i, g) in self.groups().iter().enumerate() {
             f.chip(p, s, g, *g == ch.group, Cr::Rack(Rk::Group(i as u8 + 1)));
         }
-        let new = self.named(Named::Group(c), "+ New");
+        let new = self.named(Named::Group(c), "New");
         f.chip(p, s, &new, false, Cr::Rename(Named::Group(c)));
         f.title(p, "All channels");
         for (n, label) in ["Sort by name", "By colour", "By strip"].iter().enumerate() {
@@ -1797,10 +1805,12 @@ mod tests {
         open(&mut s, Page::Channel);
         rk(&mut s, Rk::Replace);
         tap(&mut s, DESK, Cr::Item(5));
+        tap(&mut s, DESK, Cr::AddChannel);
         let p = &s.create.project;
         assert_eq!((p.channels.len(), p.channels[1].name.as_str(), &p.channels[1].sound), (5, "Tom", &Sound::Drum(5)));
         assert_eq!(on(&s, 1), [4, 12]);
         tap(&mut s, DESK, Cr::Item(5));
+        tap(&mut s, DESK, Cr::AddChannel);
         assert_eq!(s.create.project.channels.len(), 6, "once only");
     }
 

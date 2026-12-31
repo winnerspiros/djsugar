@@ -27,11 +27,10 @@ fn heptatonic(scale: usize) -> &'static [u8] {
 }
 
 /// Four bars of a progression in the key, as triads stacked in thirds of the scale around C4, voiced
-/// so each chord moves as little as it can from the one before.
-pub fn progression(root: u8, scale: usize, which: usize, sig: u8) -> Vec<Note> {
+/// so each chord moves as little as it can from the one before; a bar is `bar` ticks.
+pub fn progression(root: u8, scale: usize, which: usize, bar: u32) -> Vec<Note> {
     let s = heptatonic(scale);
     let base = 48 + root % 12;
-    let bar = PPQ * u32::from(sig.max(1));
     let mut out = Vec::new();
     let mut last: Vec<u8> = Vec::new();
     for (b, &d) in PROGRESSIONS[which % PROGRESSIONS.len()].1.iter().enumerate() {
@@ -186,7 +185,7 @@ mod tests {
 
     #[test]
     fn progressions_keep_to_the_scale_and_move_little() {
-        let v = progression(9, 2, 1, 4);
+        let v = progression(9, 2, 1, PPQ * 4);
         assert_eq!(v.len(), 16);
         assert!(v.iter().all(|n| super::super::in_scale(n.pitch, 9, 2)));
         assert_eq!(v.iter().map(|n| n.at).max(), Some(3 * PPQ * 4));

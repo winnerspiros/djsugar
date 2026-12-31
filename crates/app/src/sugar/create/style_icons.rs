@@ -31,7 +31,6 @@ pub enum Icon {
     Save,
     Files,
     Export,
-    Format,
     Clone,
     Length,
     Tools,
@@ -46,6 +45,7 @@ pub enum Icon {
     Solo,
     Delete,
     Split,
+    Views,
     Wand,
     Next,
     Mark,
@@ -162,9 +162,6 @@ fn parts(mark: Icon) -> &'static [Part] {
             &[Path(&[(-10, 3), (-10, 9), (10, 9), (10, 3)]), Line(0, 4, 0, -9), Path(&[(-5, -4), (0, -9), (5, -4)])]
         }
         Icon::Files => &[Path(&[(-10, 9), (-10, -8), (-3, -8), (0, -4), (10, -4), (10, 9), (-10, 9)])],
-        Icon::Format => {
-            &[Path(&[(3, -10), (-8, -10), (-8, 10), (8, 10), (8, -5), (3, -10)]), Line(-3, 4, -3, 0), Line(1, 6, 1, -2)]
-        }
         Icon::Clone => &[Box(-10, -10, 13, 13, 3), Path(&[(8, -4), (10, -4), (10, 10), (-4, 10), (-4, 8)])],
         Icon::Length => &[
             Line(-10, -8, -10, 8),
@@ -208,6 +205,7 @@ fn parts(mark: Icon) -> &'static [Part] {
             Line(-2, -1, -2, 5),
             Line(2, -1, 2, 5),
         ],
+        Icon::Views => &[Box(-10, -9, 20, 18, 3), Line(-9, 1, 9, 1), Fill(-10, 1, 20, 8, 3)],
         Icon::Split => &[
             Line(0, -10, 0, -5),
             Line(0, -2, 0, 2),

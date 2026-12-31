@@ -5,6 +5,9 @@
 use super::pianoroll_chords::nearest;
 use crate::create::{NAMES, Note, STEP};
 
+mod more;
+pub use more::{CHOOSE, MORE, More, props_start};
+
 /// What the tools know of the song.
 #[derive(Clone, Copy, Debug)]
 pub struct Ctx {
@@ -37,6 +40,14 @@ pub enum Quick {
     ToScale,
     Mute,
     Slide,
+    More(More),
+}
+
+impl Quick {
+    /// Whether it only chooses notes, and changes none.
+    pub fn chooses(self) -> bool {
+        matches!(self, Quick::More(m) if m.chooses())
+    }
 }
 
 pub const QUICK: [(&str, Quick); 16] = [
@@ -74,6 +85,9 @@ pub enum Tool {
     Levels,
     Lfo,
     Riff,
+    Props,
+    Echo,
+    Euclid,
 }
 
 /// How a knob's value reads.
@@ -121,10 +135,10 @@ const FITS: &[&str] = &["Off", "Nearest", "Down", "Up"];
 const SHAPES: &[&str] = &["Sine", "Triangle", "Saw up", "Saw down", "Square", "Steps"];
 
 /// The most knobs a tool has.
-pub const KNOBS: usize = 8;
+pub const KNOBS: usize = 14;
 
 impl Tool {
-    pub const ALL: [Tool; 13] = [
+    pub const ALL: [Tool; 16] = [
         Tool::Quantize,
         Tool::Chop,
         Tool::Strum,
@@ -138,6 +152,9 @@ impl Tool {
         Tool::Levels,
         Tool::Lfo,
         Tool::Riff,
+        Tool::Props,
+        Tool::Echo,
+        Tool::Euclid,
     ];
 
     pub fn name(self) -> &'static str {
@@ -155,6 +172,9 @@ impl Tool {
             Tool::Levels => "Levels",
             Tool::Lfo => "LFO",
             Tool::Riff => "Riff maker",
+            Tool::Props => "Properties",
+            Tool::Echo => "Echo",
+            Tool::Euclid => "Even hits",
         }
     }
 
@@ -250,6 +270,9 @@ impl Tool {
             Tool::Levels => LEVELS,
             Tool::Lfo => LFO,
             Tool::Riff => RIFF,
+            Tool::Props => more::PROPS,
+            Tool::Echo => more::ECHO,
+            Tool::Euclid => more::EUCLID,
         }
     }
 
@@ -279,6 +302,9 @@ impl Tool {
             Tool::Levels => levels(&mut part, k, c.lane),
             Tool::Lfo => lfo(&mut part, k, c),
             Tool::Riff => part = riff(k, c),
+            Tool::Props => more::props(&mut part, k, c),
+            Tool::Echo => part = more::echo(&part, k, c),
+            Tool::Euclid => part = more::euclid(&part, k, c),
         }
         // A riff is new: what was there stays beside it.
         join(if self == Tool::Riff { notes.to_vec() } else { rest }, part)
@@ -334,6 +360,7 @@ pub fn quick(q: Quick, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
             let on = part.iter().any(|n| !n.slide);
             part.iter_mut().for_each(|n| n.slide = on);
         }
+        Quick::More(m) => return more::quick(m, notes, sel, c),
     }
     join(rest, part)
 }

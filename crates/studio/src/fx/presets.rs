@@ -67,6 +67,10 @@ impl EffectKind {
             EffectKind::Smear => super::smear::SMEAR_PRESETS,
             EffectKind::Imager => super::imager::IMAGER_PRESETS,
             EffectKind::Heat => super::heat::HEAT_PRESETS,
+            EffectKind::Double => super::double::DOUBLE_PRESETS,
+            EffectKind::Strip => super::strip::STRIP_PRESETS,
+            EffectKind::Vinyl => super::vinyl::VINYL_PRESETS,
+            EffectKind::Blur => super::blur::BLUR_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }

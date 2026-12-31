@@ -1,11 +1,11 @@
 //! Create heard live: the project built for the studio engine, which plays in the main mix beside the decks.
 //! An edit rebuilds the graph on this thread and swaps it in at the same place, so the beat plays on.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 
-use djsugar_controllers::mpe::{Expression, Mpe};
 use djsugar_studio as studio;
 use studio::Command;
 use studio::mixer::Level;
@@ -14,11 +14,12 @@ use studio::param::{
     STRIP_TRIM, STRIP_WIDTH, Slot,
 };
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use super::Sound;
+use super::gear::Map;
+use super::keys::{Aim, Hands, Loop, Play, Rules, Stroke, Take};
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, Decoded, TICK, What};
-use super::{Channel, Project};
+use super::synths::Synths;
+use super::{Channel, Note, Project, Sound};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::{
     thread::JoinHandle,
@@ -29,12 +30,20 @@ use studio::fx::PluginRef;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use studio::plugin::{Phase, Place as PluginPlace, Touched};
 
-/// The studio's engine as the main mix's voice, telling the MIDI clock where the song is.
-struct Played(studio::Engine, Arc<studio::Telemetry>, Arc<Place>);
+/// The studio's engine as the main mix's voice, telling the MIDI clock where the song is, with the browser's
+/// player beside it.
+struct Played(studio::Engine, Arc<studio::Telemetry>, Arc<Place>, super::listen::Player, f32);
 
 impl djsugar_engine::Voice for Played {
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.0.process_planar(left, right);
+        // Frames to the song's next beat, for a sound to come in on.
+        let beat = self.1.playing().then(|| {
+            let t = self.2.at(self.1.tick());
+            let to = t.beat.ceil() - t.beat;
+            (to * 60.0 / t.tempo.max(1.0) * f64::from(self.4)) as usize
+        });
+        self.3.render(left, right, beat);
     }
 
     fn transport(&self) -> Option<djsugar_engine::Transport> {
@@ -95,14 +104,24 @@ pub struct Live {
     decoded: Decoded,
     /// The loop's length in the engine's ticks.
     span: i64,
-    /// The studio track keyboards play (above `u16::MAX`: none).
-    aim: Arc<AtomicU32>,
-    heard: Receiver<Heard>,
-    hear: SyncSender<Heard>,
-    /// Every message keyboards send, for MIDI learn.
-    moved: Receiver<[u8; 3]>,
-    move_to: SyncSender<[u8; 3]>,
+    /// Which channels keyboards and pads play, and how.
+    rules: Arc<Rules>,
+    heard: Receiver<Stroke>,
+    hear: SyncSender<Stroke>,
+    take: Take,
+    /// Every message keyboards send and its port, for MIDI learn and the gear's own maps.
+    moved: Receiver<Sent>,
+    move_to: SyncSender<Sent>,
+    /// Set when something came in that the screen has not taken yet.
+    waiting: Arc<AtomicBool>,
+    /// The engine's tick when last looked at while playing.
+    tick: f64,
+    listen: super::listen::Listen,
     place: Arc<Place>,
+    /// The hardware synths the song plays, once a channel is one, and what tells them of keys played live.
+    synths: Option<Synths>,
+    gear: Gear,
+    rate: f32,
     /// The tempo heard from a clock followed, eased, and whether it ran at the last look.
     followed: Option<(f64, bool)>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -142,8 +161,39 @@ pub struct Moved {
     pub edit: bool,
 }
 
-/// A key pressed on a keyboard: pitch, velocity and the engine's tick then.
-type Heard = (u8, u8, f64);
+/// The channels that play hardware synths: each one's port and MIDI channel, and the synths' handle.
+type Gear = Arc<Mutex<Option<(Synths, HashMap<u16, (Arc<str>, u8)>)>>>;
+
+/// Plays a key on `a`'s channel out of its port, if it is a hardware synth.
+fn out(gear: &Gear, a: Aim, vel: u8) {
+    if let Ok(g) = gear.lock()
+        && let Some((synths, to)) = &*g
+        && let Some((port, ch)) = to.get(&a.channel)
+    {
+        synths.now(port, if vel > 0 { [0x90 | ch, a.key, vel] } else { [0x80 | ch, a.key, 64] });
+    }
+}
+
+/// A message a keyboard sent, and its port.
+pub type Sent = (Box<str>, [u8; 3]);
+
+/// What was played on keyboards, as [`Live::heard`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Heard {
+    /// A key going down on a channel, and whether the music plays.
+    Down { channel: usize, key: u8, vel: u8, playing: bool },
+    /// A note let go of, placed in the music as it plays.
+    Note(usize, Note),
+}
+
+/// One port's hands, and where each key it holds sounds: the pads' channel apart from the rest.
+struct Player {
+    port: Box<str>,
+    hands: Hands,
+    sounding: [[Option<Aim>; 128]; 2],
+    /// What its other controls do.
+    map: Option<Map>,
+}
 
 /// Where in the song playing starts and loops, the metronome, and the bars counted in first.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -169,11 +219,11 @@ impl Live {
         studio.send(Command::Looping(true));
         let (hear, heard) = sync_channel(256);
         let (move_to, moved) = sync_channel(256);
-        let aim = Arc::new(AtomicU32::new(u32::MAX));
-        let (tracks, strips) = (b.tracks, b.strips);
+        let (tracks, strips) = (b.tracks.clone(), b.strips.clone());
         let place = Arc::new(Place::default());
-        let played = Played(engine, studio.telemetry().clone(), place.clone());
-        let live = Live {
+        let (listen, player) = super::listen::connect(rate);
+        let played = Played(engine, studio.telemetry().clone(), place.clone(), player, rate);
+        let mut live = Live {
             studio,
             built: Some((p.clone(), what, plan)),
             plan,
@@ -181,17 +231,25 @@ impl Live {
             strips,
             decoded,
             span,
-            aim,
+            rules: Arc::default(),
             heard,
             hear,
+            take: Take::default(),
             moved,
             move_to,
+            waiting: Arc::default(),
+            tick: 0.0,
+            listen,
             place,
+            synths: None,
+            gear: Gear::default(),
+            rate,
             followed: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             windows: Windows::default(),
         };
         live.placed(p, what);
+        live.score(p, &b);
         (live, Box::new(played))
     }
 
@@ -207,10 +265,32 @@ impl Live {
         }
         let (b, span) = build(p, what, plan, &mut self.decoded);
         self.studio.load(&b.project, &b.bank);
+        self.score(p, &b);
         (self.tracks, self.strips, self.span) = (b.tracks, b.strips, span);
         self.built = Some((p.clone(), what, plan));
         self.placed(p, what);
         true
+    }
+
+    /// Hands the hardware synths what they play in build `b`; their thread starts with the first of them.
+    fn score(&mut self, p: &Project, b: &render::Built) {
+        let to: HashMap<u16, (Arc<str>, u8)> = p
+            .channels
+            .iter()
+            .enumerate()
+            .filter_map(|(c, ch)| match &ch.sound {
+                Sound::Midi(m) if !m.port.is_empty() => Some((c as u16, (m.port.as_str().into(), m.channel & 0xf))),
+                _ => None,
+            })
+            .collect();
+        if to.is_empty() && self.synths.is_none() {
+            return;
+        }
+        let synths = self.synths.get_or_insert_with(|| Synths::start(self.studio.telemetry().clone()));
+        synths.load(super::synths::score(p, b, b.project.looped.map_or(0, |l| l.0), self.rate));
+        if let Ok(mut g) = self.gear.lock() {
+            *g = Some((synths.clone(), to));
+        }
     }
 
     /// Sends the knobs turned since the graph was built, when nothing else changed; then it is as built from `p`.
@@ -383,27 +463,48 @@ impl Live {
         self.studio.send(Command::Panic);
     }
 
+    /// Every note let go of, whatever holds it.
+    pub fn panic(&self) {
+        self.studio.send(Command::Panic);
+    }
+
     pub fn playing(&self) -> bool {
         self.studio.telemetry().playing()
     }
 
-    /// Keyboards play `channel`'s track from now on.
+    /// Keyboards play `channel` from now on, pads the rack's channels.
     pub fn aim(&self, channel: usize) {
-        let t = self.tracks.get(channel).copied().flatten().map_or(u32::MAX, u32::from);
-        self.aim.store(t, Ordering::Relaxed);
+        if let Some((p, ..)) = &self.built {
+            self.rules.aim(p, channel, &self.tracks);
+        }
+    }
+
+    /// How keyboards play, for the screen to set.
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    /// The browser's player.
+    pub fn listen(&self) -> &super::listen::Listen {
+        &self.listen
     }
 
     /// Plays `key` on `channel`'s track at `velocity`, or lets it go at 0: to hear a sound as it is picked.
     pub fn audition(&self, channel: usize, key: u8, velocity: f32) {
-        if let Some(t) = self.tracks.get(channel).copied().flatten() {
-            self.studio.notes().note(t, key, velocity);
+        if let Some(track) = self.tracks.get(channel).copied().flatten() {
+            self.studio.notes().note(track, key, velocity);
+            out(&self.gear, Aim { channel: channel as u16, track, key }, (velocity * 127.0) as u8);
         }
     }
 
-    /// Plays `key` on `channel` as a keyboard would: recorded too, while recording.
+    /// Plays `key` on `channel` as a keyboard would: recorded too, while recording, as a step long.
     pub fn tap(&self, channel: usize, key: u8, velocity: f32) {
         self.audition(channel, key, velocity);
-        let _ = self.hear.try_send((key, (velocity * 127.0) as u8, self.studio.telemetry().tick()));
+        let Ok(channel) = u16::try_from(channel) else { return };
+        let (tick, vel) = (self.studio.telemetry().tick(), (velocity * 127.0).clamp(1.0, 127.0) as u8);
+        for (vel, tick) in [(vel, tick), (0, tick + (studio::PPQ / 4) as f64)] {
+            let _ = self.hear.try_send(Stroke { channel, key, vel, tick });
+        }
     }
 
     /// The sounds decoded so far, to add to.
@@ -416,42 +517,98 @@ impl Live {
         self.studio.telemetry()
     }
 
-    /// What MIDI keyboards send, played at once on the aimed track and kept for [`Live::heard`]; an MPE
-    /// instrument's bend, pressure and slide move each note on its own.
-    pub fn sink(&self) -> djsugar_controllers::NoteSink {
-        let (notes, aim, hear, moved) =
-            (self.studio.notes(), self.aim.clone(), self.hear.clone(), self.move_to.clone());
-        let mpe = Mutex::new(Mpe::default());
-        Arc::new(move |[status, key, vel]: [u8; 3]| {
-            let _ = moved.try_send([status, key, vel]);
-            let Ok(track) = u16::try_from(aim.load(Ordering::Relaxed)) else { return };
-            let said = mpe.lock().ok().and_then(|mut m| m.message(&[status, key, vel]));
-            if let Some(Expression::Move { note, pitch, pressure, slide, .. }) = said {
-                notes.expression(track, note, pitch - f32::from(note), pressure, slide);
+    /// What MIDI keyboards send, played at once on the channel aimed at and kept for [`Live::heard`]: the pedal
+    /// holds, and wheels and pressure move the notes held, each alone on an MPE instrument.
+    /// What `maps` or MIDI learn give another job plays nothing.
+    pub fn sink(&self, maps: Arc<Vec<Map>>) -> djsugar_controllers::NoteSink {
+        let (notes, rules, hear) = (self.studio.notes(), self.rules.clone(), self.hear.clone());
+        let (moved, waiting, gear) = (self.move_to.clone(), self.waiting.clone(), self.gear.clone());
+        let players: Mutex<Vec<Player>> = Mutex::default();
+        Arc::new(move |port: &str, m: [u8; 3]| {
+            let _ = moved.try_send((port.into(), m));
+            waiting.store(true, Ordering::Relaxed);
+            let Ok(mut players) = players.lock() else { return };
+            let n = players.iter().position(|p| *p.port == *port).unwrap_or_else(|| {
+                players.push(Player {
+                    port: port.into(),
+                    hands: Hands::default(),
+                    sounding: [[None; 128]; 2],
+                    map: super::gear::find(maps.iter(), port).cloned(),
+                });
+                players.len() - 1
+            });
+            let Player { hands, sounding, map, .. } = &mut players[n];
+            if rules.is_quiet(m) || map.as_ref().is_some_and(|x| x.message(m).is_some()) {
+                return;
             }
-            let on = match status & 0xF0 {
-                0x90 => vel > 0,
-                0x80 => false,
-                _ => return,
-            };
-            notes.note(track, key, if on { f32::from(vel) / 127.0 } else { 0.0 });
-            if on {
-                let _ = hear.try_send((key, vel, notes.telemetry().tick()));
-            }
+            let sounding = &mut sounding[usize::from(m[0] & 0xf == 9)];
+            hands.message(m, |p| match p {
+                Play::On { key, vel } => {
+                    let Some(a) = rules.of(m[0], key) else { return };
+                    let vel = super::keys::curve(rules.curve.load(Ordering::Relaxed), vel);
+                    sounding[usize::from(key)] = Some(a);
+                    notes.note(a.track, a.key, f32::from(vel) / 127.0);
+                    out(&gear, a, vel);
+                    let tick = notes.telemetry().tick();
+                    let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel, tick });
+                }
+                Play::Off { key } => {
+                    let Some(a) = sounding[usize::from(key)].take() else { return };
+                    notes.note(a.track, a.key, 0.0);
+                    out(&gear, a, 0);
+                    let tick = notes.telemetry().tick();
+                    let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick });
+                }
+                Play::Move { key, bend, pressure, slide } => {
+                    if let Some(a) = sounding[usize::from(key)] {
+                        notes.expression(a.track, a.key, bend, pressure, slide);
+                    }
+                }
+            });
         })
     }
 
-    /// Keys pressed since the last call: pitch, velocity and where in the loop (in Create's ticks) while playing.
-    pub fn heard(&self) -> Vec<(u8, u8, Option<u32>)> {
+    /// What tells the screen that something came in.
+    pub fn waker(&self) -> Arc<AtomicBool> {
+        self.waiting.clone()
+    }
+
+    /// Whether keyboards sent something the screen has not taken yet.
+    pub fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// What was played since the last call: keys as they go down, and each note once it is let go, held as long
+    /// as its key was. Stopping lets go of them all.
+    pub fn heard(&mut self) -> Vec<Heard> {
+        self.waiting.store(false, Ordering::Relaxed);
         let playing = self.playing();
-        let (span, lead) = (self.span.max(1) as f64, self.lead_ticks());
-        let from = f64::from(self.start_step() * super::STEP);
-        self.heard
-            .try_iter()
-            .map(|(k, v, t)| {
-                (k, v, playing.then(|| ((t - lead).max(0.0).rem_euclid(span) / TICK as f64 + from) as u32))
-            })
-            .collect()
+        let here = Loop {
+            lead: self.lead_ticks(),
+            span: self.span.max(1) as f64,
+            tick: TICK as f64,
+            from: self.start_step() * super::STEP,
+        };
+        let mut out = Vec::new();
+        if playing {
+            self.tick = self.studio.telemetry().tick();
+        } else {
+            let left = self.take.finish(self.tick, here);
+            out.extend(left.into_iter().map(|(c, n)| Heard::Note(c, n)));
+        }
+        // A key is struck to what is heard, which the engine played a moment before.
+        let bpm = self.built.as_ref().map_or(120.0, |b| f64::from(b.0.bpm));
+        let late = djsugar_engine::output_delay() * bpm / 60.0 * studio::PPQ as f64;
+        for mut s in self.heard.try_iter() {
+            s.tick -= late;
+            if s.vel > 0 {
+                out.push(Heard::Down { channel: usize::from(s.channel), key: s.key, vel: s.vel, playing });
+            }
+            if playing && let Some((c, n)) = self.take.stroke(s, here) {
+                out.push(Heard::Note(c, n));
+            }
+        }
+        out
     }
 
     fn lead_ticks(&self) -> f64 {
@@ -464,7 +621,7 @@ impl Live {
     }
 
     /// Messages keyboards sent since the last call.
-    pub fn moved(&self) -> Vec<[u8; 3]> {
+    pub fn moved(&self) -> Vec<Sent> {
         self.moved.try_iter().collect()
     }
 
@@ -831,22 +988,30 @@ mod tests {
     #[test]
     fn a_keyboard_plays_the_aimed_channel_and_is_heard_for_recording() {
         let p = Project::default();
-        let (live, mut voice) = Live::start(&p, What::Pattern(0), 48_000.0);
-        let sink = live.sink();
-        sink([0x90, 60, 100]);
+        let (mut live, mut voice) = Live::start(&p, What::Pattern(0), 48_000.0);
+        let sink = live.sink(Arc::default());
+        sink("Keys", [0x90, 60, 100]);
         assert!(live.heard().is_empty(), "nothing aimed, nothing played");
         let c = p.channels.len() - 1;
         live.aim(c);
         live.play();
         let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
         voice.render(&mut l, &mut r);
-        sink([0x90, 64, 127]);
-        sink([0x80, 64, 0]);
-        sink([0xB0, 1, 9]);
+        sink("Keys", [0x90, 64, 127]);
+        // Another channel opened while the key is down: it is let go where it sounds.
+        live.aim(0);
+        voice.render(&mut l, &mut r);
+        sink("Keys", [0x80, 64, 0]);
+        sink("Keys", [0xB0, 1, 9]);
+        assert!(live.waiting());
         let heard = live.heard();
-        assert_eq!(heard.len(), 1, "{heard:?}");
-        assert_eq!((heard[0].0, heard[0].1), (64, 127));
-        assert!(heard[0].2.is_some(), "played while the loop runs");
-        assert_eq!(live.moved().last(), Some(&[0xB0, 1, 9]), "a knob turned reaches MIDI learn");
+        assert_eq!(heard[0], Heard::Down { channel: c, key: 64, vel: 127, playing: true });
+        let Heard::Note(to, n) = heard[1] else { panic!("{heard:?}") };
+        assert_eq!((to, n.pitch, n.vel, heard.len()), (c, 64, 127, 2));
+        assert!(!live.waiting());
+        assert_eq!(live.moved().last(), Some(&("Keys".into(), [0xB0, 1, 9])), "a knob turned reaches MIDI learn");
+        // A pad plays its channel of the rack, on the key its steps play.
+        sink("Pads", [0x99, 38, 90]);
+        assert_eq!(live.heard()[0], Heard::Down { channel: 2, key: 42, vel: 90, playing: true });
     }
 }
