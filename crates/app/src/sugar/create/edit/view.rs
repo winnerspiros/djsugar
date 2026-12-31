@@ -132,6 +132,8 @@ impl Session {
                 step(format!("Pull {:.0}%", v(Par::Pull)), Par::Pull),
                 plain("In key", ed(Ed::InKey)),
                 plain("In tune", ed(Ed::InTune)),
+                step(format!("Steady {:.0}%", v(Par::Steady)), Par::Steady),
+                plain("As sung", ed(Ed::AsSung)),
                 button("Keep vowels", lit(self.vowels), ed(Ed::Vowels)),
                 plain("Hear", ed(Ed::Try(Act::Tune))),
                 button("Put on", Look::Main(kit::SUGAR), ed(Ed::Do(Act::Tune))),

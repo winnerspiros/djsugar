@@ -41,6 +41,7 @@ pub fn hint(t: Ed) -> (&'static str, &'static str) {
         Ed::Tune => ("The notes of a tune, to be dragged to other keys", ""),
         Ed::InKey => ("Brings every note to the key of the sound", ""),
         Ed::InTune => ("Brings every note to the middle of its own key", ""),
+        Ed::AsSung => ("Puts every note back on the pitch it was sung at", ""),
         Ed::Region => ("Names what is picked, or each slice, as a part", "N"),
         Ed::Flags => ("The list of markers and parts, to go to or take away", "F"),
         Ed::Beats => ("Marks at the beats heard", ""),

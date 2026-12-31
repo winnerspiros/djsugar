@@ -9,6 +9,8 @@ use std::path::Path;
 /// The most markers read from a file, and bytes of their names.
 const MOST: usize = 10_000;
 const WORDS: u64 = 1 << 20;
+/// The longest name kept, in letters.
+const NAME: usize = 200;
 /// The most chunks looked through for one: a broken file may be made of millions.
 const CHUNKS: usize = 4096;
 
@@ -176,7 +178,10 @@ fn marked(path: &Path) -> io::Result<Cues> {
                     b"labl" => {
                         let text = own.get(4..).unwrap_or_default();
                         let text = text.split(|b| *b == 0).next().unwrap_or_default();
-                        p.2 = String::from_utf8_lossy(text).trim().to_owned();
+                        // Older Windows programs write one byte a letter; what is not UTF-8 is read as that.
+                        let text = std::str::from_utf8(text)
+                            .map_or_else(|_| text.iter().map(|b| char::from(*b)).collect(), str::to_owned);
+                        p.2 = text.trim().chars().take(NAME).collect();
                     }
                     b"ltxt" => p.1 = word(own, 1) as usize,
                     _ => {}
@@ -256,6 +261,15 @@ mod tests {
         let parts = vec![Part { span: 5..90, name: "A".into() }, Part { span: 90..200, name: "B".into() }];
         write(&path, &Cues { parts, ..Cues::default() }).unwrap();
         assert_eq!(read(&path), [5, 90], "cut where its parts start");
+        // A name as an older Windows program writes it.
+        write_file(&path, AudioFormat::Wav(24), 48_000, &[0.25; 200]).unwrap();
+        let names = BTreeMap::from([(5, "Refrao".into())]);
+        write(&path, &Cues { marks: vec![5], names, ..Cues::default() }).unwrap();
+        let mut b = std::fs::read(&path).unwrap();
+        let at = b.windows(6).position(|w| w == b"Refrao").unwrap();
+        b[at + 4] = 0xe3;
+        std::fs::write(&path, b).unwrap();
+        assert_eq!(cues(&path).names, BTreeMap::from([(5, "Refr\u{e3}o".into())]));
         std::fs::write(&path, b"RIFFnot a wave").unwrap();
         assert!(read(&path).is_empty() && cues(&path) == Cues::default());
         let _ = std::fs::remove_file(&path);
