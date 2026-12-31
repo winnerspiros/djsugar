@@ -2280,7 +2280,7 @@ pub struct State {
     /// The pad last right clicked, and when, for a left press following as both buttons.
     xy_right: Option<(Target, std::time::Instant)>,
     /// Whether the last touch was a finger's.
-    fingered: bool,
+    pub(crate) fingered: bool,
     /// The Beat FX unit under the mixer, and whether its effect list is open.
     pub beat_fx: BeatFx,
     pub beat_menu: bool,
@@ -2321,7 +2321,7 @@ pub struct State {
     pub wave_zoom: f32,
     /// The zoom as last written to disk.
     zoom_kept: f32,
-    /// The modifiers held as the last wheel step came, and whether it came in pixels from a trackpad.
+    /// The modifiers held, and whether the last wheel step came in pixels from a trackpad.
     pub wheel_mods: Mods,
     pub wheel_pixels: bool,
     /// Where the last wheel step went and when, so a wheel keeps to it.

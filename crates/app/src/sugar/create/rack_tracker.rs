@@ -6,7 +6,7 @@ use sugar_ui::{Painter, Style, Weight};
 
 use super::rack::Rk;
 use super::rack_steps::PLAIN;
-use super::{Cr, Create, DIM, PLAY_KEYS, SMALL, SUGAR, TEXT, TOUCH, fade, hit, kit, number};
+use super::{Cr, Create, DIM, SMALL, SUGAR, TEXT, TOUCH, fade, hit, kit, number};
 use crate::create::{Channel, Hit, Note, Pattern, STEP, look};
 use crate::state::{Key, Mods, State, Target};
 
@@ -15,7 +15,8 @@ const LINE: f32 = 26.0;
 const GUTTER: f32 = 40.0;
 const COLUMN: f32 = 164.0;
 const FIELDS: [(f32, &str); 5] = [(8.0, "NOTE"), (46.0, "VEL"), (76.0, "PAN"), (106.0, "LATE"), (134.0, "%")];
-/// The keys over [`PLAY_KEYS`], an octave higher.
+/// The computer keys played as a piano from C, and those over them an octave higher.
+const LOWER_KEYS: &str = "zsxdcvgbhnjm";
 const UPPER_KEYS: &str = "q2w3er5t6y7u";
 
 /// What a cell holds: a step, or the note of the piano roll that starts in it.
@@ -316,7 +317,7 @@ impl Create {
                 self.put_cell(cell.with(f, v));
             }
             Key::Char(ch) if f == 0 => {
-                let low = PLAY_KEYS.find(ch).or_else(|| UPPER_KEYS.find(ch).map(|k| k + 12));
+                let low = LOWER_KEYS.find(ch).or_else(|| UPPER_KEYS.find(ch).map(|k| k + 12));
                 let Some(k) = low else { return false };
                 let pitch = (usize::from(self.rack.tracker.octave) * 12 + k).min(127) as u8;
                 self.edit();

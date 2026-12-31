@@ -396,8 +396,7 @@ impl Create {
             // Opened when the finger lifts, so the rows can be dragged along.
             Rk::Notes(_) => self.grab = Some(super::Grab::Level(self.scroll[0])),
             Rk::Pick(i) => {
-                (self.pattern, self.note, self.rack.flip) = (i, None, 0);
-                self.sel.clear();
+                (self.pattern, self.rack.flip) = (i, 0);
                 self.rack.hold = Some(Hold::Scroll(self.rack.scroll));
             }
             Rk::PatternEmpty => {
@@ -408,7 +407,7 @@ impl Create {
                         self.project.add_pattern()
                     }
                 };
-                (self.note, self.rack.flip) = (None, 0);
+                self.rack.flip = 0;
             }
             Rk::Copy => {
                 self.rack.copied = Some(Row::of(&self.project.patterns[self.pattern], c));
@@ -468,10 +467,7 @@ impl Create {
                 n => say(s, format!("{n} patterns more, one a channel")),
             },
             Rk::PatternColour(n) => self.pat().colour = n,
-            Rk::PatternRemove => {
-                self.project.remove_pattern(i);
-                self.note = None;
-            }
+            Rk::PatternRemove => self.project.remove_pattern(i),
             Rk::Longer(by) => {
                 let pat = self.pat();
                 pat.resize(pat.len.saturating_add_signed(i32::from(by)).clamp(1, MOST_STEPS));
@@ -735,10 +731,7 @@ impl Create {
         match (t, hold) {
             (_, Some(Hold::Step { c, k, fresh: false, .. })) => self.pat().steps[c][k] = 0,
             (Cr::Rack(Rk::Notes(c)), _) if still && self.grab.take().is_some() => {
-                (self.channel, self.section) = (c, PIANO);
-                self.note = None;
-                self.sel.clear();
-                self.centre_notes();
+                (self.channel, self.section, self.roll.centre) = (c, PIANO, true);
             }
             // A name tapped is heard.
             (Cr::Channel(_), None) if still && self.grab.take().is_some() => {
@@ -1341,7 +1334,7 @@ impl Create {
         }
         f.chip(p, s, "INVERT", false, rk(Rk::Invert));
         f.chip(p, s, "RANDOM", false, rk(Rk::Random));
-        let beat = format!("{} BEAT", ideas::BEATS[self.idea[3] % ideas::BEATS.len()].0);
+        let beat = format!("{} BEAT", ideas::BEATS[self.beat % ideas::BEATS.len()].0);
         f.chip(p, s, &beat, false, Cr::Beat);
         f.title(p, "SPREAD EVENLY");
         let (hits, turn) = self.rack.even;
