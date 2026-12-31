@@ -7,7 +7,7 @@ use std::f32::consts::TAU;
 use super::knobs::Shown;
 use super::wavetable::Table;
 use super::{Instrument, VOICES, pick_voice};
-use crate::dsp::{Adsr, Svf, coef, db_to_gain, key_to_hz, poly_blep};
+use crate::dsp::{Adsr, Svf, coef, db_to_gain, fast_sin, key_to_hz, poly_blep, wrapped};
 use crate::param::{Desc, desc};
 
 pub const SYNTH_PARAMS: [Desc; 17] = [
@@ -126,15 +126,17 @@ impl Synth {
                 let a = (place as usize).min(t.frames() - 2);
                 let (one, two) = (read(t.cycle(a, level), v.phase[0]), read(t.cycle(a + 1, level), v.phase[0]));
                 let x = one + (two - one) * (place - a as f32);
-                v.phase[0] = (v.phase[0] + dt).fract();
+                v.phase[0] = wrapped(v.phase[0] + dt);
                 x
             }
             2 => {
-                let m = (TAU * v.mod_phase).sin() * p[5] * v.mod_env;
-                v.mod_phase = (v.mod_phase + dt * p[4]).fract();
+                let m = fast_sin(v.mod_phase) * p[5] * v.mod_env;
+                // A modulator far above its note may pass several turns at once.
+                let ahead = v.mod_phase + dt * p[4];
+                v.mod_phase = ahead - (ahead as i32) as f32;
                 v.mod_env *= self.mod_fall;
-                let x = (TAU * v.phase[0] + m).sin();
-                v.phase[0] = (v.phase[0] + dt).fract();
+                let x = fast_sin(v.phase[0] + m * (1.0 / TAU));
+                v.phase[0] = wrapped(v.phase[0] + dt);
                 x
             }
             _ => {
@@ -146,13 +148,13 @@ impl Synth {
                     sum += match wave {
                         1 => {
                             let sq = if t < 0.5 { 1.0 } else { -1.0 };
-                            sq + poly_blep(t, d) - poly_blep((t + 0.5).fract(), d)
+                            sq + poly_blep(t, d) - poly_blep(wrapped(t + 0.5), d)
                         }
                         2 => read(Table::basic().cycle(TRIANGLE, level), t),
-                        3 => (TAU * t).sin(),
+                        3 => fast_sin(t),
                         _ => 2.0 * t - 1.0 - poly_blep(t, d),
                     };
-                    *ph = (t + d).fract();
+                    *ph = wrapped(t + d);
                 }
                 sum / osc as f32
             }
