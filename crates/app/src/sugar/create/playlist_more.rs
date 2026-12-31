@@ -183,6 +183,7 @@ pub enum Mo {
 }
 
 impl Create {
+    /// Does `m`. What chooses clips is done here; the rest each have a function of their own.
     pub(super) fn more_do(&mut self, s: &mut State, m: Mo) {
         let v = self.chosen_clips();
         let clips = &self.project.clips;
