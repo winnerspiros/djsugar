@@ -2826,7 +2826,8 @@ fn toast(p: &mut Painter, s: &mut State, w: f32, y: f32) {
     let r = Rect::new((w - tw - uw) * 0.5 - 16.0, y, tw + uw + 32.0, TOAST_H);
     p.layer();
     p.outlined(r.x, r.y, r.w, r.h, 18.0, fade(theme::MENU, alpha), 1.0, fade(theme::MENU_BORDER, alpha));
-    p.text_in(r.x + 16.0, r.y + 23.0, tw, st, &msg);
+    // A hair over its own width, or rounding would cut words that fit.
+    p.text_in(r.x + 16.0, r.y + 23.0, tw + 1.0, st, &msg);
     if undo {
         let ux = r.x + 16.0 + tw + 24.0;
         p.text(ux, r.y + 23.0, ust, "Undo");

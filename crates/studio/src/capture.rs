@@ -143,6 +143,40 @@ mod tests {
         assert!(x[300] == [0.0; 2] && x.last() == Some(&[x.len() as f32 - 1.0; 2]), "missed, then in its place");
     }
 
+    /// Counts how often it is asked, and gives a steady sound.
+    #[derive(Debug)]
+    struct Steady(Arc<AtomicU64>);
+
+    impl crate::engine::Input for Steady {
+        fn add(&mut self, left: &mut [f32], right: &mut [f32]) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            left.iter_mut().chain(right).for_each(|v| *v += 0.25);
+        }
+    }
+
+    #[test]
+    fn an_outside_sound_is_taken_once_a_buffer_and_goes_through_the_strip_unbroken() {
+        let mut p = Project::new("S");
+        let bus = p.add_bus("Mic");
+        p.strip_mut(bus).unwrap().flip = true;
+        // A loop so short that it cuts every buffer up.
+        p.looped = Some((0, PPQ / 100));
+        let (studio, mut engine) = connect(&p, &Bank::default(), Setup::new(48_000.0));
+        let asked = Arc::new(AtomicU64::new(0));
+        studio.play_in(Some((bus, Box::new(Steady(asked.clone())))));
+        studio.send(Command::Looping(true));
+        studio.play();
+        let mut out = vec![0.0; 2048];
+        engine.process(&mut out, 2);
+        assert_no_alloc(|| (0..5).for_each(|_| engine.process(&mut out, 2)));
+        assert_eq!(asked.load(Ordering::Relaxed), 6);
+        assert!(out.iter().all(|v| (v + 0.25).abs() < 1e-6), "upside down, without a gap");
+        studio.play_in(None);
+        engine.process(&mut out, 2);
+        engine.process(&mut out, 2);
+        assert!(out.iter().all(|v| *v == 0.0));
+    }
+
     #[test]
     fn a_strip_is_kept_as_it_sounds_with_its_late_effects_counted_out() {
         let mut p = Project::new("S");
@@ -173,6 +207,11 @@ mod tests {
             let (n, at) = ((m.count + end) / 2, m.at + (end - m.count) / 2);
             let want = at as f32 * 1e-6;
             assert!(end - m.count < 1000 || (x[n as usize][0] - want).abs() < 3e-6, "run {k}: {m:?}");
+            if k > 0 {
+                // However late the strip, each time round starts on the loop's first frame and the one before ends
+                // on its last.
+                assert_eq!((m.at, marks[k - 1].at + m.count - marks[k - 1].count), (24_000, 48_000), "run {k}");
+            }
         }
         studio.capture(Vec::new());
         engine.process(&mut out, 2);

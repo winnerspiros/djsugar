@@ -186,6 +186,8 @@ pub struct Hear {
     /// The largest number that has come between two buffers: as much is kept waiting, and no more.
     burst: usize,
     was: Option<usize>,
+    /// How loud it was at the end of the last buffer.
+    loud: f32,
 }
 
 /// The most of a burst waited for: a device that stalls for longer is not kept pace with.
@@ -193,7 +195,7 @@ const BURST: usize = 1024;
 
 impl Hear {
     pub fn new(rx: rtrb::Consumer<[f32; 2]>, step: f64) -> Hear {
-        Hear { rx, step, chain: None, at: 0.0, pair: [[0.0; 2]; 2], flows: false, burst: 0, was: None }
+        Hear { rx, step, chain: None, at: 0.0, pair: [[0.0; 2]; 2], flows: false, burst: 0, was: None, loud: 0.0 }
     }
 
     /// Adds the input to the mix; through a strip, its effects ring on while nothing comes.
@@ -211,7 +213,10 @@ impl Hear {
         self.chain = Some(c);
     }
 
+    /// Mixes it in, brought to `gain` over the buffer so that turning it never clicks.
     fn feed(&mut self, left: &mut [f32], right: &mut [f32], gain: f32) {
+        let by = (gain - self.loud) / left.len().max(1) as f32;
+        let from = std::mem::replace(&mut self.loud, gain);
         let want = (left.len() as f64 * self.step).ceil() as usize;
         let here = self.rx.slots();
         let more = here.saturating_sub(self.was.unwrap_or(here));
@@ -228,7 +233,7 @@ impl Hear {
         {
             old.commit_all();
         }
-        for (l, r) in left.iter_mut().zip(right) {
+        for (k, (l, r)) in left.iter_mut().zip(right).enumerate() {
             while self.at >= 1.0 {
                 let Ok(x) = self.rx.pop() else {
                     (self.flows, self.was) = (false, None);
@@ -237,13 +242,22 @@ impl Hear {
                 self.pair = [self.pair[1], x];
                 self.at -= 1.0;
             }
-            let ([a, b], t) = (self.pair, self.at as f32);
+            let ([a, b], t, gain) = (self.pair, self.at as f32, from + by * (k + 1) as f32);
             *l += (a[0] + (b[0] - a[0]) * t) * gain;
             *r += (a[1] + (b[1] - a[1]) * t) * gain;
             self.at += self.step;
         }
         self.was = Some(self.rx.slots());
     }
+}
+
+/// When the input is heard back: all the time, or while nothing runs and inside a span of what does, which is the
+/// song in the studio's frames or the editor's sound in its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    Always,
+    Song(u64, u64),
+    Sound(u64, u64),
 }
 
 /// Orders for the audio thread, and what it is done with on its way back to be freed.
@@ -267,6 +281,8 @@ struct Shown {
     began: AtomicU64,
     /// How loud the input is heard back, 0 to 1 as f32 bits.
     gain: AtomicU32,
+    /// [`When`] it is: which (0 always, 1 the song, 2 the editor's sound), from and to.
+    when: [AtomicU64; 3],
 }
 
 /// The screen's end.
@@ -291,6 +307,8 @@ impl Desk {
     pub fn play(&mut self, pieces: &[Piece], rate: f32, span: std::ops::Range<usize>, looped: bool) {
         self.shown.playing.store(true, Ordering::Relaxed);
         self.shown.at.store(span.start as u64, Ordering::Relaxed);
+        // Not yet: a take waiting for it is not over before it began.
+        self.shown.began.store(u64::MAX, Ordering::Relaxed);
         self.order(Order::Play(Some(Play::new(pieces, span, looped, f64::from(rate / self.rate)))));
     }
 
@@ -335,6 +353,17 @@ impl Desk {
 
     pub fn loudness(&self, gain: f32) {
         self.shown.gain.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn hears(&self, w: When) {
+        let (of, from, to) = match w {
+            When::Always => (0, 0, 0),
+            When::Song(a, b) => (1, a, b),
+            When::Sound(a, b) => (2, a, b),
+        };
+        for (slot, v) in self.shown.when.iter().zip([of, from, to]) {
+            slot.store(v, Ordering::Relaxed);
+        }
     }
 
     /// Notes where the song and the input are at each buffer from now on, or stops.
@@ -405,6 +434,17 @@ impl Booth {
         }
     }
 
+    /// Whether the input is to be heard now.
+    fn open(&self) -> bool {
+        let [of, from, to] = [0, 1, 2].map(|k| self.shown.when[k].load(Ordering::Relaxed));
+        let at = match of {
+            1 => self.song.playing().then(|| self.song.sample()),
+            2 => self.now.as_ref().map(|p| p.at as u64),
+            _ => None,
+        };
+        at.is_none_or(|at| (from..to).contains(&at))
+    }
+
     fn sound(&mut self, left: &mut [f32], right: &mut [f32]) {
         let held = self.shown.held.load(Ordering::Relaxed) as f64;
         let first = self.out - left.len() as u64;
@@ -451,7 +491,7 @@ impl Voice for Booth {
         self.out += left.len() as u64;
         self.take_orders();
         self.sound(left, right);
-        let gain = f32::from_bits(self.shown.gain.load(Ordering::Relaxed));
+        let gain = f32::from_bits(self.shown.gain.load(Ordering::Relaxed)) * f32::from(u8::from(self.open()));
         if let Some(h) = &mut self.hear {
             h.mix(left, right, gain);
         }
@@ -593,6 +633,33 @@ mod tests {
         assert!(run(&mut v, 1).iter().all(|x| *x == 0.0), "nothing comes, nothing is heard");
         feed(&mut tx, 4_000);
         assert!(run(&mut v, 4).iter().any(|x| *x != 0.0));
+    }
+
+    #[test]
+    fn heard_only_inside_the_punch_the_input_is_silent_on_the_way_to_it() {
+        let (mut desk, mut v) = booth();
+        let (mut tx, rx) = rtrb::RingBuffer::new(48_000);
+        desk.hear(Some(Hear::new(rx, 1.0)));
+        desk.loudness(1.0);
+        desk.hears(When::Sound(1_024, 2_048));
+        let mut run = |v: &mut Box<dyn Voice>, n: usize| {
+            let mut out = Vec::new();
+            for _ in 0..n {
+                (0..256).for_each(|_| assert!(tx.push([0.5; 2]).is_ok()));
+                out.extend(run(v, 1));
+            }
+            out
+        };
+        assert!(run(&mut v, 8)[1_024..].iter().all(|x| *x == 0.5), "nothing plays: heard");
+        let still = super::super::super::edit::doc::whole(Sample::mono(48_000.0, vec![0.0; 4_096]));
+        desk.play(&still, 48_000.0, 0..4_096, false);
+        let out = run(&mut v, 18);
+        // Taken a buffer at a time, brought up and down over one.
+        assert!(out[256..768].iter().all(|x| *x == 0.0), "on the way there");
+        assert!(out[1_280..1_792].iter().all(|x| *x == 0.5), "inside");
+        assert!(out[2_304..3_840].iter().all(|x| *x == 0.0), "past it");
+        assert!(out.windows(2).all(|w| (w[1] - w[0]).abs() < 0.01), "and no click between");
+        assert_eq!(out.last(), Some(&0.5), "over, it is heard again");
     }
 
     #[test]

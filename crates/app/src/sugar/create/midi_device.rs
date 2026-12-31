@@ -117,7 +117,7 @@ impl Create {
                     },
                 };
                 self.midi.devices.set(&port, |d| d.template = to);
-                self.greet_again();
+                self.greet_again(&port);
             }
             Md::KeepTies => {
                 let ties = self.links().on(&key);
@@ -133,7 +133,6 @@ impl Create {
                 match tie_sets::read(&dir, &name, &key) {
                     Ok(ties) => {
                         say(s, format!("{} ties of {name} are on it", ties.len()));
-                        self.midi.panel.tie = None;
                         self.links().put_on(&key, ties);
                         self.keep_links();
                     }

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::pads::Pad;
 use super::render::{self, Decoded, TICK, What};
-use super::{Clip, Kind, NAMES, PPQ, Project, SCALES, STEP, Sound};
+use super::{Channel, Clip, Ear, Kind, NAMES, NOWHERE, PPQ, Project, SCALES, STEP, Sound};
 pub use crate::prepare::mix::export::{CLUB_LUFS, Job, SHARE_LUFS};
 use crate::prepare::mix::export::{Dither, Exists, file_name, place};
 
@@ -287,18 +287,66 @@ fn track_name(p: &Project, t: usize) -> String {
 
 /// Whether strip `s` is soloed or feeds one that is, by its output or a send, through others or straight.
 fn leads_to_solo(p: &Project, s: usize) -> bool {
+    reaches(p, s, |i| p.strips[i].solo)
+}
+
+/// Whether strip `s`, or one its sound goes on to short of the master, is one `of` those looked for.
+fn reaches(p: &Project, s: usize, of: impl Fn(usize) -> bool) -> bool {
     let (mut seen, mut open) = (vec![false; p.strips.len()], vec![s]);
     while let Some(i) = open.pop() {
         if i == 0 || i >= seen.len() || std::mem::replace(&mut seen[i], true) {
             continue;
         }
-        if p.strips[i].solo {
+        if of(i) {
             return true;
         }
         open.push(p.strips[i].output);
         open.extend(p.strips[i].sends.iter().map(|x| x.to));
     }
     false
+}
+
+/// The strips that others listen to and `x` plays nothing into, with those that lead there, cut off from the mix: they
+/// play on unheard, so what they key in a part alone moves as it does in the whole mix.
+fn only_keying(q: &mut Project, x: &Piece) -> Vec<usize> {
+    let n = q.strips.len();
+    let sounding = x.channels.iter().map(|&c| &q.channels[c]);
+    let mut own: Vec<usize> = sounding.flat_map(|c| c.outputs.iter().copied().chain([c.strip])).collect();
+    own.extend(x.tracks.iter().map(|&t| q.track(t).strip));
+    let mut unheard = Vec::new();
+    for k in (1..n).filter(|&k| q.strips.iter().any(|s| s.hears(Ear::Strip(k)))) {
+        let mut up = vec![k];
+        while let Some(more) = (1..n).find(|i| {
+            let s = &q.strips[*i];
+            !up.contains(i) && (up.contains(&s.output) || s.sends.iter().any(|x| up.contains(&x.to)))
+        }) {
+            up.push(more);
+        }
+        if !up.iter().any(|i| own.contains(i)) {
+            unheard.extend(up);
+        }
+    }
+    for &i in &unheard {
+        let s = &mut q.strips[i];
+        s.sends.retain(|x| unheard.contains(&x.to));
+        s.output = if unheard.contains(&s.output) { s.output } else { NOWHERE };
+    }
+    // A plugin that plays into one of these through one of its outputs and elsewhere through others: those go nowhere.
+    let split = |c: &super::Channel| {
+        let ways = || c.outputs.iter().chain([&c.strip]);
+        ways().any(|to| unheard.contains(to)) && !ways().all(|to| unheard.contains(to))
+    };
+    if (0..q.channels.len()).any(|c| !x.channels.contains(&c) && split(&q.channels[c])) {
+        let away = q.add_strip("");
+        q.strips[away].output = NOWHERE;
+        let others = q.channels.iter_mut().enumerate().filter(|(c, ch)| !x.channels.contains(c) && split(ch));
+        for (_, ch) in others {
+            let ways = ch.outputs.iter_mut().chain([&mut ch.strip]);
+            ways.filter(|to| !unheard.contains(to)).for_each(|to| *to = away);
+        }
+        unheard.push(away);
+    }
+    unheard
 }
 
 /// Whether pattern `i` has anything in it.
@@ -396,18 +444,20 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
         .map(|x| {
             // The part alone, through its strips and sends.
             let mut q = p.clone();
-            let keys: Vec<usize> = q.strips.iter().flat_map(|s| &s.inserts).filter_map(|i| i.key).collect();
+            let keys: Vec<usize> =
+                q.strips.iter().flat_map(|s| &s.inserts).filter_map(|i| i.key.and_then(Ear::channel)).collect();
+            let unheard = only_keying(&mut q, &x);
             let mut still = Vec::new();
             let nowhere = q.strips.len();
             for (c, ch) in q.channels.iter_mut().enumerate() {
                 ch.solo = false;
-                if x.channels.contains(&c) {
+                if x.channels.contains(&c) || unheard.contains(&ch.strip) {
                     // Of a kit, the pads that go another way, or are not heard, play into a strip that is silent: they
                     // still cut the others off.
                     let own = ch.strip;
                     if let Sound::Kit(kit) = &mut ch.sound {
-                        let on = heard_on(p, c);
-                        let ours = |s: usize| x.strip.map_or(on.contains(&s), |only| only == s);
+                        let on = if x.channels.contains(&c) { heard_on(p, c) } else { Vec::new() };
+                        let ours = |s: usize| unheard.contains(&s) || x.strip.map_or(on.contains(&s), |only| only == s);
                         let away = |q: &&mut Pad| q.strip.is_some_and(|s| !ours(s));
                         kit.pads.iter_mut().filter(away).for_each(|q| q.strip = Some(nowhere));
                         // The rest stay the channel's own sound, which is what a compressor hears of it.
@@ -424,8 +474,18 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
                     still.push(c);
                 }
             }
-            // What a strip heard alone shuts out of the mix is out of the part, unless its own channel is heard alone.
-            if x.channels.iter().any(|&c| p.channels[c].solo) {
+            // What a strip heard alone shuts out of the mix is out of the part too, unless a channel heard alone comes
+            // through the part's own strip, which opens that.
+            let on: Vec<usize> = match x.strip {
+                Some(s) => vec![s],
+                None => x.channels.iter().flat_map(|&c| heard_on(p, c)).collect(),
+            };
+            let open = |k: &Channel| {
+                let pads = if let Sound::Kit(kit) = &k.sound { kit.strips() } else { Vec::new() };
+                let mut to = std::iter::once(k.strip).chain(k.outputs.iter().copied()).chain(pads);
+                k.solo && to.any(|s| on.contains(&s) || reaches(p, s, |i| on.contains(&i)))
+            };
+            if p.channels.iter().any(open) {
                 q.strips.iter_mut().for_each(|s| s.solo = false);
             }
             q.add_strip("Unheard");
@@ -433,7 +493,10 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
             if !o.master {
                 q.strips[0].fx_off = true;
             }
-            let ours = |c: &&Clip| !matches!(c.kind, Kind::Audio(_)) || x.tracks.contains(&c.track);
+            let ours = |c: &&Clip| {
+                let keys = || unheard.contains(&q.track(c.track).strip);
+                !matches!(c.kind, Kind::Audio(_)) || x.tracks.contains(&c.track) || keys()
+            };
             let clips: Vec<Clip> = clips.iter().filter(ours).cloned().collect();
             one(&q, what, o.range, x.name, &clips, &still)
         })
@@ -895,25 +958,8 @@ mod tests {
             [(36, 200), (38, 240), (46, 96), (42, 120)].map(|(k, at)| super::super::Note::new(at, 24, k, 100)).to_vec();
         assert_eq!(heard_on(&p, c), [1, 3]);
         // Its kick ducks the snare's strip, there in a stem too.
-        p.strips[3].inserts[0] = super::super::Insert { key: Some(c), ..super::super::Insert::new(6) };
-        let wav = |parts, sub: &str| {
-            let o =
-                Options { parts, formats: only(&[3]).map(|(on, f)| (on, f.with_quality(32))), ..Options::default() };
-            export(&p, &o, 0, &d.join(sub), &Job::default()).unwrap()
-        };
-        let mix = sugar_decode::file(&wav(Parts::Mix, "mix")[0]).unwrap().frames;
-        let (channels, strips) = (wav(Parts::Channels, "c"), wav(Parts::Strips, "s"));
-        assert_eq!((channels.len(), strips.len()), (5, 3), "{channels:?} {strips:?}");
-        for files in [channels, strips] {
-            let mut sum = vec![0.0f32; mix.len()];
-            for f in &files {
-                for (a, b) in sum.iter_mut().zip(sugar_decode::file(f).unwrap().frames) {
-                    *a += b[0];
-                }
-            }
-            let off = sum.iter().zip(&mix).skip(4800).map(|(a, b)| (a - b[0]).abs()).fold(0.0, f32::max);
-            assert!(off < 2e-3, "{} files differ from the mix by {off}", files.len());
-        }
+        p.strips[3].inserts[0] = super::super::Insert { key: Some(Ear::Channel(c)), ..super::super::Insert::new(6) };
+        assert_eq!(add_up(&p, &d), (5, 3));
         p.strips[3].solo = true;
         assert_eq!(heard_on(&p, c), [3], "with its strip alone heard, so is the snare");
         (p.strips[3].solo, p.strips[2].solo, p.strips[1].output) = (false, true, 2);
@@ -932,6 +978,58 @@ mod tests {
         p.channels[4].mute = false;
         (p.strips[2].solo, p.strips[0].solo) = (false, true);
         assert_eq!(heard_on(&p, c), [1, 3], "the master alone is everything");
+    }
+
+    #[test]
+    fn a_plugins_own_output_that_keys_another_strip_stays_in_its_stem() {
+        let mut p = Project::default();
+        p.channels[0].outputs = vec![3];
+        p.strips[2].inserts[0] = super::super::Insert { key: Some(Ear::Strip(3)), ..super::super::Insert::new(6) };
+        let piece = |c: usize| Piece { name: String::new(), channels: vec![c], tracks: Vec::new(), strip: None };
+        let mut q = p.clone();
+        assert!(only_keying(&mut q, &piece(0)).is_empty() && q.strips[3].output == 0, "the kick's stem has all of it");
+        let mut q = p.clone();
+        let unheard = only_keying(&mut q, &piece(4));
+        let away = q.strips.len() - 1;
+        assert_eq!((unheard, q.strips[3].output, q.strips[away].output), (vec![3, away], NOWHERE, NOWHERE));
+        assert_eq!((q.channels[0].strip, &q.channels[0].outputs[..], q.channels[1].strip), (away, &[3][..], 1));
+    }
+
+    #[test]
+    fn a_stem_ducks_under_a_strip_that_is_not_in_it() {
+        let duck = studio::fx::EffectKind::ALL.iter().position(|k| *k == studio::fx::EffectKind::Duck).unwrap();
+        let mut p = Project::default();
+        p.strips[2].inserts[0] =
+            super::super::Insert { key: Some(Ear::Strip(1)), ..super::super::Insert::new(duck as u8 + 1) };
+        // The drums go on to a bus, and into a room as well: neither is heard in the bass's stem.
+        p.strips[1].sends = vec![super::super::SendTo { to: 3, level: 0.5, pre: false }];
+        // Under full scale, where the mix is written without the limiter its stems never meet.
+        p.strips[0].volume = 0.5;
+        p.patterns[0].notes[4] = vec![super::super::Note::new(0, 96, 36, 100)];
+        add_up(&p, &dir("ducked"));
+    }
+
+    /// The song's stems, by channel and by strip, are together what the mix is; how many of each there are.
+    fn add_up(p: &Project, d: &Dir) -> (usize, usize) {
+        let wav = |parts, sub: &str| {
+            let o =
+                Options { parts, formats: only(&[3]).map(|(on, f)| (on, f.with_quality(32))), ..Options::default() };
+            export(p, &o, 0, &d.join(sub), &Job::default()).unwrap()
+        };
+        let mix = sugar_decode::file(&wav(Parts::Mix, "mix")[0]).unwrap().frames;
+        let (channels, strips) = (wav(Parts::Channels, "c"), wav(Parts::Strips, "s"));
+        let count = (channels.len(), strips.len());
+        for files in [channels, strips] {
+            let mut sum = vec![0.0f32; mix.len()];
+            for f in &files {
+                for (a, b) in sum.iter_mut().zip(sugar_decode::file(f).unwrap().frames) {
+                    *a += b[0];
+                }
+            }
+            let off = sum.iter().zip(&mix).skip(4800).map(|(a, b)| (a - b[0]).abs()).fold(0.0, f32::max);
+            assert!(off < 2e-3, "{} files differ from the mix by {off}", files.len());
+        }
+        count
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use djsugar_studio::Sample;
 
+use super::whence::{Moved, Whence};
 use crate::create::cue::{Cues, Looped, Part};
 
 /// Frames to one entry of a buffer's peaks.
@@ -72,46 +73,23 @@ pub struct Doc {
     pub parts: Vec<Part>,
     /// The part a sampler goes round while a key is held.
     pub looped: Option<Looped>,
-    /// Parts something else plays, such as a loop's slices: each stays with its sound through every edit, and one
-    /// whose sound is cut out is empty where the cut was.
-    pub pins: Vec<Range<usize>>,
-    /// How many times as long as at first the sound lasts by having been stretched or sped up, not cut.
-    pub slower: f64,
-}
-
-/// Sound inside a span that was reworked: where it was in the span, where it is now, and whether it runs backwards.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Moved {
-    pub was: Range<usize>,
-    pub now: Range<usize>,
-    pub back: bool,
-}
-
-impl Moved {
-    /// Where the place `m` of the old span is now, as near as it can be.
-    fn to(&self, m: usize) -> usize {
-        let m = m.clamp(self.was.start, self.was.end) - self.was.start;
-        let share = m as f64 / self.was.len().max(1) as f64;
-        let at = (if self.back { 1.0 - share } else { share } * self.now.len() as f64).round() as usize;
-        self.now.start + at.min(self.now.len())
-    }
+    /// Where the sound it was opened with is in it.
+    pub whence: Whence,
 }
 
 impl PartialEq for Doc {
     /// The same pieces of the same buffers, not the same sound.
     fn eq(&self, o: &Doc) -> bool {
-        let same = |a: &Piece, b: &Piece| Arc::ptr_eq(&a.buf, &b.buf) && (a.from, a.len) == (b.from, b.len);
         self.marks == o.marks
             && self.names == o.names
             && self.parts == o.parts
             && self.looped == o.looped
-            && self.pieces.len() == o.pieces.len()
-            && self.pieces.iter().zip(&o.pieces).all(|(a, b)| same(a, b))
+            && self.sounds_as(o)
     }
 }
 
 /// The pieces of `all` between frames `r`.
-fn cut(all: &[Piece], r: &Range<usize>) -> Vec<Piece> {
+pub fn cut(all: &[Piece], r: &Range<usize>) -> Vec<Piece> {
     let mut at = 0;
     let mut out = Vec::new();
     for p in all {
@@ -128,10 +106,71 @@ pub fn length(pieces: &[Piece]) -> usize {
     pieces.iter().map(|p| p.len).sum()
 }
 
+/// Where what was in a span is, now that something else is in its place.
+pub struct Way {
+    r: Range<usize>,
+    now: usize,
+    moved: Vec<Moved>,
+    /// Whether its pieces still come in the order they did.
+    ordered: bool,
+}
+
+impl Way {
+    fn new(r: Range<usize>, now: usize, moved: &[Moved]) -> Way {
+        let on = |w: &[Moved]| (w[0].was.start <= w[1].was.start) == (w[0].now.start <= w[1].now.start);
+        Way { ordered: moved.windows(2).all(on), moved: moved.to_vec(), r, now }
+    }
+
+    /// Where place `m` is now; none when it was cut out. One that `ends` something goes with what is before it.
+    fn to(&self, m: usize, ends: bool) -> Option<usize> {
+        let (r, was) = (&self.r, self.r.len());
+        if m > r.end || m == r.end && (self.ordered || !ends) {
+            return Some(m - was + self.now);
+        }
+        if m < r.start || m == r.start && (self.ordered || ends) {
+            return Some(m);
+        }
+        if self.now == 0 {
+            return None;
+        }
+        let m = m - r.start;
+        let holds = |p: &&Moved| if ends { m > p.was.start && m <= p.was.end } else { p.was.contains(&m) };
+        // What is in none of them is as near as the next one is.
+        let own = self.moved.iter().find(holds).or_else(|| self.moved.iter().find(|p| p.was.end > m));
+        let all = Moved::from((0..was, 0..self.now));
+        Some(r.start + own.or(self.moved.last()).unwrap_or(&all).to(m))
+    }
+
+    /// Where the stretch `s` is now, empty when nothing of it is left.
+    fn stretch(&self, s: &Range<usize>) -> Range<usize> {
+        let from = self.r.start;
+        let within = |p: &&Moved| s.start >= from + p.was.start && s.end <= from + p.was.end;
+        match self.moved.iter().find(within) {
+            // Turned round, its end comes first.
+            Some(p) if p.back => from + p.to(s.end - from)..from + p.to(s.start - from),
+            // Pieces dealt out take along only what lies in one of them; what goes over several stays over them.
+            None if !self.ordered => s.clone(),
+            _ => {
+                let (a, b) = (self.to(s.start, false).unwrap_or(from), self.to(s.end, true).unwrap_or(from));
+                a.min(b)..b
+            }
+        }
+    }
+
+    /// Where the stretch `s` is now, a place when it is one; none when nothing of it is left.
+    pub fn span(&self, s: &Range<usize>) -> Option<Range<usize>> {
+        if s.is_empty() {
+            return self.to(s.start, false).map(|m| m..m);
+        }
+        Some(self.stretch(s)).filter(|s| s.len() > 1)
+    }
+}
+
 impl Doc {
     pub fn new(s: Sample) -> Doc {
         let rate = s.rate;
-        Doc { rate, pieces: whole(s), slower: 1.0, ..Doc::default() }
+        let whence = Whence::new(s.len());
+        Doc { rate, pieces: whole(s), whence, ..Doc::default() }
     }
 
     pub fn len(&self) -> usize {
@@ -163,53 +202,40 @@ impl Doc {
     /// `r` replaced with `new`. Marks after it move with the sound; those inside it are kept at the same share of
     /// it when it was reworked, and go when it was taken out.
     pub fn replace(&mut self, r: Range<usize>, new: Vec<Piece>) {
+        self.rework(r, new, &[], 1.0);
+    }
+
+    /// [`Doc::replace`], with which part of the old sound each part of the new one was, counted from the start of
+    /// `r`, and how many times as long it lasts: what is marked goes where its own sound went. Gives the way there for anything else that points in.
+    pub fn rework(&mut self, r: Range<usize>, new: Vec<Piece>, moved: &[Moved], slower: f64) -> Way {
         let r = self.clamped(r);
-        let (was, now) = (r.len(), length(&new));
+        let way = Way::new(r.clone(), length(&new), moved);
+        self.whence.replaced(&r, way.now, moved, slower);
         let mut pieces = cut(&self.pieces, &(0..r.start));
         let tail = cut(&self.pieces, &(r.end..self.len()));
         pieces.extend(new);
         pieces.extend(tail);
         self.pieces = pieces;
-        // Where a place in the old sound is now; none for one that was cut out.
-        let to = |m: usize| match m {
-            m if m >= r.end => Some(m - was + now),
-            m if m > r.start && now == 0 => None,
-            m if m > r.start => Some(r.start + ((m - r.start) as f64 * now as f64 / was as f64) as usize),
-            m => Some(m),
-        };
-        for p in &mut self.pins {
-            let start = to(p.start).unwrap_or(r.start);
-            // What is put in where a part ends is not of it.
-            let end = if p.end == r.start { p.end } else { to(p.end).unwrap_or(r.start) };
-            *p = start.min(end)..end;
+        // Dealt out anew, every piece starts on a mark, if only at the start when there was one.
+        let first = self.marks.binary_search(&r.start).is_ok();
+        self.marks = self.marks.iter().filter_map(|m| way.to(*m, false)).collect();
+        if !way.ordered {
+            self.marks.extend(moved.iter().map(|s| s.now.start).filter(|s| *s > 0 || first).map(|s| r.start + s));
         }
-        self.marks = self.marks.iter().filter_map(|m| to(*m)).collect();
+        self.marks.sort_unstable();
         self.marks.dedup();
-        self.names = std::mem::take(&mut self.names).into_iter().filter_map(|(m, n)| Some((to(m)?, n))).collect();
-        let span = |s: &Range<usize>| {
-            let (a, b) = (to(s.start).unwrap_or(r.start), to(s.end).unwrap_or(r.start));
-            (b > a + 1).then_some(a..b)
-        };
-        self.looped = self.looped.take().and_then(|l| Some(Looped { span: span(&l.span)?, ..l }));
-        self.parts = self.parts.drain(..).filter_map(|p| Some(Part { span: span(&p.span)?, ..p })).collect();
+        let names = std::mem::take(&mut self.names).into_iter();
+        self.names = names.filter_map(|(m, n)| Some((way.to(m, false)?, n))).collect();
+        self.looped = self.looped.take().and_then(|l| Some(Looped { span: way.span(&l.span)?, ..l }));
+        self.parts = self.parts.drain(..).filter_map(|p| Some(Part { span: way.span(&p.span)?, ..p })).collect();
+        self.parts.sort_by_key(|p| (p.span.start, p.span.end));
+        way
     }
 
-    /// `r` replaced with `new`, the same sound reworked, in which what was in each of `moved` is now where that says;
-    /// with none, all of it is in proportion.
-    pub fn rework(&mut self, r: Range<usize>, new: Vec<Piece>, moved: &[Moved]) {
-        let r = self.clamped(r);
-        let before = self.pins.clone();
-        self.replace(r.clone(), new);
-        let inside = |p: &Range<usize>| p.start >= r.start && p.end <= r.end;
-        for (p, was) in self.pins.iter_mut().zip(before).filter(|(_, was)| inside(was)) {
-            let (a, b) = (was.start - r.start, was.end - r.start);
-            let from = moved.iter().find(|m| m.was.end > a).or(moved.last());
-            let end = moved.iter().find(|m| m.was.end >= b).or(moved.last());
-            if let (Some(from), Some(end)) = (from, end) {
-                let (x, y) = (r.start + from.to(a), r.start + end.to(b));
-                *p = x.min(y)..x.max(y);
-            }
-        }
+    /// Whether it is the same sound as `o`, whatever is marked in either.
+    pub fn sounds_as(&self, o: &Doc) -> bool {
+        let same = |a: &Piece, b: &Piece| Arc::ptr_eq(&a.buf, &b.buf) && (a.from, a.len) == (b.from, b.len);
+        self.pieces.len() == o.pieces.len() && self.pieces.iter().zip(&o.pieces).all(|(a, b)| same(a, b))
     }
 
     /// Only `r` kept.
@@ -218,8 +244,7 @@ impl Doc {
         self.pieces = cut(&self.pieces, &r);
         self.marks.retain(|m| r.contains(m));
         self.marks.iter_mut().for_each(|m| *m -= r.start);
-        let to = |m: usize| m.clamp(r.start, r.end) - r.start;
-        self.pins.iter_mut().for_each(|p| *p = to(p.start)..to(p.end));
+        self.whence.cropped(&r);
         let names = self.names.range(r.clone()).map(|(m, n)| (m - r.start, n.clone())).collect();
         self.names = names;
         let span = |s: &Range<usize>| {
@@ -230,10 +255,10 @@ impl Doc {
         self.parts = self.parts.drain(..).filter_map(|p| Some(Part { span: span(&p.span)?, ..p })).collect();
     }
 
-    /// All that is marked in it, to be written with it. A mark on the very start parts nothing.
+    /// All that is marked in it, to be written with it.
     pub fn cues(&self) -> Cues {
         Cues {
-            marks: self.marks.iter().copied().filter(|m| *m > 0).collect(),
+            marks: self.marks.clone(),
             names: self.names.clone(),
             parts: self.parts.clone(),
             looped: self.looped.clone(),
@@ -297,17 +322,6 @@ impl Doc {
         }
     }
 
-    /// The marks inside `r` put at `to`, one for one and with their names when they are as many.
-    pub fn place_marks(&mut self, r: &Range<usize>, to: &[usize]) {
-        let was: Vec<usize> = self.marks.iter().copied().filter(|m| *m > r.start && *m < r.end).collect();
-        let same = was.len() == to.len();
-        let names: Vec<_> = was.iter().zip(to).filter_map(|(m, to)| Some((*to, self.names.get(m)?.clone()))).collect();
-        self.set_marks(r, to.iter().copied());
-        if same {
-            self.names.extend(names);
-        }
-    }
-
     /// `span` named as a part of its own, in place of one there already.
     pub fn name_part(&mut self, span: Range<usize>, name: String) {
         self.parts.retain(|p| p.span != span);
@@ -323,11 +337,28 @@ impl Doc {
 
     /// The marks inside `r` replaced with `marks`.
     pub fn set_marks(&mut self, r: &Range<usize>, marks: impl IntoIterator<Item = usize>) {
-        self.marks.retain(|m| !r.contains(m));
-        self.marks.extend(marks.into_iter().filter(|m| r.contains(m)));
+        // The one it starts on parts it from what is before it, and is not its own.
+        let inside = |m: &usize| *m > r.start && *m < r.end;
+        self.marks.retain(|m| !inside(m));
+        self.marks.extend(marks.into_iter().filter(inside));
         self.marks.sort_unstable();
         self.marks.dedup();
         self.known();
+    }
+
+    /// Every mark of `r` taken away, the one it starts on too.
+    pub fn clear_marks(&mut self, r: &Range<usize>) {
+        self.marks.retain(|m| !r.contains(m));
+        self.known();
+    }
+
+    /// It with a mark at each end of its parts, for a sound with no marks in `r` to be cut at those instead.
+    pub fn sliced(mut self, r: &Range<usize>) -> Doc {
+        if !self.marks.iter().any(|m| *m > r.start && *m < r.end) {
+            let ends: Vec<usize> = self.parts.iter().flat_map(|p| [p.span.start, p.span.end]).collect();
+            self.set_marks(r, ends);
+        }
+        self
     }
 
     /// The spans between the marks inside `r`, its own ends included.
@@ -480,12 +511,11 @@ mod tests {
     #[test]
     fn cuts_and_pastes_move_sound_and_marks_without_copying_it() {
         let mut d = Doc::new(ramp(10));
-        (d.marks, d.pins) = (vec![2, 5, 8], vec![0..4, 4..5, 5..10]);
+        d.marks = vec![2, 5, 8];
         let clip = d.slice(3..6);
         d.replace(3..6, Vec::new());
         assert_eq!(heard(&d), [0.0, 1.0, 2.0, 6.0, 7.0, 8.0, 9.0]);
         assert_eq!(d.marks, [2, 5], "the one cut out goes, the one after moves");
-        assert_eq!(d.pins, [0..3, 3..3, 3..7], "a part cut out is empty where the cut was");
         d.replace(1..1, clip.clone());
         assert_eq!(heard(&d), [0.0, 3.0, 4.0, 5.0, 1.0, 2.0, 6.0, 7.0, 8.0, 9.0]);
         assert!(Arc::ptr_eq(&d.pieces[0].buf, &clip[0].buf), "still the same buffer");
@@ -524,34 +554,45 @@ mod tests {
         assert_eq!((d.marks[0], d.names.get(&39).unwrap().as_str()), (39, "A"), "no further than the next");
         d.toggle_mark(39, 2);
         assert_eq!(d.names.len(), 1, "its name went with it");
-        d.place_marks(&(30..90), &[42, 71]);
-        assert_eq!((d.marks.clone(), d.names.get(&71).unwrap().as_str()), (vec![42, 71], "C"));
-        d.crop(70..90);
+        d.crop(69..90);
         assert_eq!((d.marks.clone(), d.names.get(&1).unwrap().as_str()), (vec![1], "C"));
-        assert_eq!(d.parts, [Part { span: 0..10, name: "Late".into() }]);
+        assert_eq!(d.parts, [Part { span: 0..11, name: "Late".into() }]);
         let mut again = Doc::new(ramp(20));
         again.mark_as(d.cues());
         assert_eq!((again.marks, again.names, again.parts), (d.marks, d.names, d.parts));
     }
 
     #[test]
-    fn parts_stay_with_their_sound_when_it_is_trimmed_turned_round_or_worked_in_pieces() {
+    fn what_is_marked_goes_where_its_own_sound_went() {
         let mut d = Doc::new(ramp(100));
-        d.pins = vec![10..40, 40..90, 95..100];
-        let moved = |was, now, back| Moved { was, now, back };
-        let was = d.clone();
-        d.rework(0..100, whole(ramp(80)), &[moved(10..90, 0..80, false)]);
-        assert_eq!(d.pins, [0..30, 30..80, 80..80], "ends taken off move the rest along");
-        d = was.clone();
-        d.rework(0..100, whole(ramp(100)), &[moved(0..100, 0..100, true)]);
-        assert_eq!(d.pins, [60..90, 10..60, 0..5], "turned round, each is where its sound went");
-        d = was.clone();
-        let halves = [moved(0..40, 0..10, false), moved(40..100, 10..70, false)];
-        d.rework(0..100, whole(ramp(70)), &halves);
-        assert_eq!(d.pins, [3..10, 10..60, 65..70], "each piece as it was worked");
-        d = was;
-        d.replace(40..40, whole(ramp(5)));
-        assert_eq!(d.pins, [10..40, 45..95, 100..105], "put in between two, it is neither's");
+        d.marks = vec![20, 50, 80];
+        d.names = BTreeMap::from([(20, "A".into()), (50, "B".into())]);
+        d.name_part(50..80, "Part".into());
+        // Silence from 30 to 45 taken out.
+        let mut e = d.clone();
+        e.rework(20..90, whole(ramp(55)), &[(0..10, 0..10), (10..25, 10..10), (25..70, 10..55)].map(Moved::from), 1.0);
+        assert_eq!((e.marks.clone(), e.parts[0].span.clone()), (vec![20, 35, 65], 35..65));
+        assert_eq!(e.names.get(&35).map(String::as_str), Some("B"));
+        // Two pieces that change places take their names along, and what goes over both stays over both.
+        d.name_part(20..80, "Both".into());
+        d.rework(20..80, whole(ramp(60)), &[(30..60, 0..30), (0..30, 30..60)].map(Moved::from), 1.0);
+        assert_eq!(d.marks, [20, 50, 80]);
+        assert_eq!((d.names[&20].as_str(), d.names[&50].as_str()), ("B", "A"));
+        let spans: Vec<_> = d.parts.iter().map(|p| (p.span.clone(), p.name.as_str())).collect();
+        assert_eq!(spans, [(20..50, "Part"), (20..80, "Both")]);
+    }
+
+    #[test]
+    fn cutting_a_slice_anew_leaves_the_mark_it_starts_on() {
+        let mut d = Doc::new(ramp(100));
+        d.marks = vec![20, 50, 60, 80];
+        d.set_marks(&(50..80), [50, 65, 70]);
+        assert_eq!(d.marks, [20, 50, 65, 70, 80]);
+        d.clear_marks(&(50..80));
+        assert_eq!(d.marks, [20, 80]);
+        d.name_part(30..40, "P".into());
+        assert_eq!(d.clone().sliced(&(20..80)).marks, [20, 30, 40, 80]);
+        assert_eq!(d.clone().sliced(&(0..90)).marks, [20, 80], "it has marks of its own");
     }
 
     #[test]

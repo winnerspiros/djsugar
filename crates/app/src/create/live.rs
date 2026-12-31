@@ -228,6 +228,8 @@ struct Leaning {
     which: [u8; 2],
     port: Arc<str>,
     channel: u8,
+    /// A pedal most of the way up, which may rest a little short of it.
+    up: bool,
 }
 
 /// Where in the song playing starts and loops, the metronome, and the bars counted in first.
@@ -589,7 +591,7 @@ impl Live {
     }
 
     /// How keyboards play, for the screen to set.
-    pub fn rules(&self) -> &Rules {
+    pub fn rules(&self) -> &Arc<Rules> {
         &self.rules
     }
 
@@ -722,11 +724,26 @@ impl Live {
                 };
                 let told: Vec<(Arc<str>, u8)> = to.iter().filter_map(|a| controls(&gear, a.channel, m)).collect();
                 let (which, up) = match m[0] & 0xf0 {
-                    0xb0 => ([0xb0, m[1]], m[2] == 0 || m[1] == 64 && m[2] < 64),
+                    0xb0 => ([0xb0, m[1]], m[2] == 0),
                     0xd0 => ([0xd0, 0], m[1] == 0),
                     k => ([k, 0], m[1..] == [0, 64]),
                 };
-                let same = |l: &Leaning| l.which == which && (!apart || l.from == c);
+                // On a channel not listened to, only what is held from there is meant.
+                let same = |l: &Leaning| l.which == which && (!(apart || shut) || l.from == c);
+                let half = which == [0xb0, 64] && m[2] < 64;
+                if !up {
+                    // What is held on it moves with the hand; a pedal pressed anew is another's, and it is up there.
+                    leaning.retain_mut(|l| {
+                        if !same(l) || told.iter().any(|(p, ch)| *p == l.port && *ch == l.channel) {
+                            l.up = if same(l) { half } else { l.up };
+                            return true;
+                        }
+                        let anew = l.up && !half;
+                        straight(&gear, &l.port, l.channel, if anew { [m[0], m[1], 0] } else { m });
+                        l.up = half;
+                        !anew
+                    });
+                }
                 if up {
                     // Let go of, it is let go of on every synth it was held on, whatever is open by then.
                     leaning.retain(|l| {
@@ -738,7 +755,7 @@ impl Live {
                 } else if m[0] & 0xf0 != 0xb0 || matches!(m[1], 1 | 2 | 64..=69) {
                     for (port, channel) in told {
                         if !leaning.iter().any(|l| same(l) && l.port == port && l.channel == channel) {
-                            leaning.push(Leaning { from: c, which, port, channel });
+                            leaning.push(Leaning { from: c, which, port, channel, up: half });
                         }
                     }
                 }
@@ -825,8 +842,10 @@ impl Live {
                 self.take.stroke(on, here);
                 self.take.stroke(Stroke { vel: 0, tick: tick + half, ..on }, here)
             };
-            if playing && let (Some((c, n)), Some((_, line))) = (placed(r.tick), placed(r.line)) {
-                out.push(Heard::Rolled(c, n, line.at));
+            if playing && let Some((c, n)) = placed(r.tick) {
+                // Its line may lie before the music starts.
+                let line = placed(r.line).map_or(n.at, |l| l.1.at);
+                out.push(Heard::Rolled(c, n, line));
             }
         }
         for mut s in self.heard.try_iter() {
@@ -870,6 +889,13 @@ impl Live {
     /// What slot `slot` of our strip `strip` turns the sound down by now, in dB (0 or less).
     pub fn reduction(&self, strip: usize, slot: usize) -> f32 {
         self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().meters.reduction(id, slot))
+    }
+
+    /// Milliseconds our strip `strip` is held back by its own effects, and how late what it hears comes.
+    pub fn delay(&self, strip: usize) -> (f32, f32) {
+        let ms = |frames: u32| frames as f32 * 1000.0 / self.rate;
+        let (held, late) = self.strips.get(strip).map_or((0, 0), |&id| self.studio.telemetry().meters.delay(id));
+        (ms(held), ms(late))
     }
 
     /// The note slot `slot` of our strip `strip` hears, in MIDI keys with cents as the fraction; 0 for none.
@@ -1082,7 +1108,6 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let span = i64::from(steps * super::STEP) * TICK;
     let start = i64::from(lead * super::STEP) * TICK;
     b.project.looped = Some((start, start + span));
-    b.project.origin = shift * i64::from(super::STEP) * TICK;
     (b, span)
 }
 
@@ -1286,14 +1311,21 @@ mod tests {
         assert_eq!(sent(), want);
         live.aim(0);
         sink("Keys", [0xe0, 0, 90]);
-        assert!(sent().is_empty(), "a channel of the studio's own");
+        assert_eq!(sent(), [to([0xe2, 0, 90])], "the wheel is held on the synth, and moves it until it is let go of");
+        sink("Keys", [0xb0, 1, 9]);
+        assert!(sent().is_empty(), "another goes to the open channel, one of the studio's own");
         // The pedal and wheel come up with another channel open: the synth is let go of all the same.
-        for m in [[0xb0, 64, 0], [0xe0, 0, 64], [0xe0, 0, 64], [0x80, 60, 0]] {
+        for m in [[0xb0, 64, 9], [0xb0, 64, 2], [0xe0, 0, 64], [0xe0, 0, 64], [0x80, 60, 0]] {
             sink("Keys", m);
         }
         let got: Vec<_> = sent().into_iter().map(|x| x.1).collect();
-        assert_eq!(got[..2], [[0xb2, 64, 0], [0xe2, 0, 64]]);
-        assert_eq!((got.len(), got[2]), (3, [0x80, 60, 0]), "{got:?}");
+        assert_eq!(got[..3], [[0xb2, 64, 9], [0xb2, 64, 2], [0xe2, 0, 64]]);
+        assert_eq!((got.len(), got[3]), (4, [0x80, 60, 0]), "{got:?}");
+        // Pressed again for the open channel, it is all the way up on the synth it rested on.
+        for v in [127, 90, 0] {
+            sink("Keys", [0xb0, 64, v]);
+        }
+        assert_eq!(sent(), [to([0xb2, 64, 0])]);
         live.panic();
         assert_eq!(sent().len(), 3);
         // Two synths, a MIDI channel each: a pedal up on one leaves the other's down, though the rack is reordered.
@@ -1345,7 +1377,8 @@ mod tests {
             spent.as_secs_f64() * 1e3 / 50.0
         };
         let knob = time(&mut |p, n| p.strips[9].inserts[0].knobs[0] = n as f32 / 50.0);
-        let anew = time(&mut |p, n| p.strips[9].inserts[0].key = (n % 2 == 0).then_some(0));
+        let anew =
+            time(&mut |p, n| p.strips[9].inserts[0].key = (n % 2 == 0).then_some(crate::create::Ear::Channel(0)));
         eprintln!("a knob {knob:.3} ms, a new graph {anew:.3} ms");
         assert!(knob < anew);
     }

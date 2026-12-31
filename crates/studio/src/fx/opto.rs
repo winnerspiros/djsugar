@@ -30,6 +30,8 @@ const LIGHT: (f32, f32) = (10.0, 60.0);
 const CELL: (f32, f32) = (1500.0, 3000.0);
 /// How much of a long reduction the cell holds on to once the sound has gone quiet.
 const HOLDS: f32 = 0.6;
+/// A reduction too small to hear, in dB.
+const QUIET: f32 = 1e-4;
 
 /// Turn Peak reduction until the meter moves and Gain until it is as loud as before: that is all of it. The grip is
 /// gentle, three to one, or ten to one with Limit. A short peak is over at once; after a long loud stretch part of the
@@ -77,25 +79,30 @@ impl Effect for Opto {
         // Long enough to see a bass note as one level, not as each of its waves.
         let falls = coef(20.0, self.rate);
         let (gain, wet) = (self.gain.to(db_to_gain(gain), n), self.wet.to(wet, n));
+        // The foot of the knee: under it nothing comes off, and nothing is worked out.
+        let foot = db_to_gain(threshold - 0.5 * KNEE);
         let mut most = 0.0f32;
         for (i, (l, r)) in b.left.iter_mut().zip(b.right.iter_mut()).enumerate() {
             self.level = l.abs().max(r.abs()).max(self.level * falls);
-            let over = fast_gain_to_db(self.level) - threshold;
-            // Nothing below the knee, all of it above, and a curve between.
-            let over = if over <= -0.5 * KNEE {
-                0.0
-            } else if over >= 0.5 * KNEE {
-                over
+            let want = if self.level > foot {
+                let over = fast_gain_to_db(self.level) - threshold;
+                // All of it above the knee, and a curve up to there.
+                keeps * if over >= 0.5 * KNEE { over } else { (over + 0.5 * KNEE).powi(2) / (2.0 * KNEE) }
             } else {
-                (over + 0.5 * KNEE).powi(2) / (2.0 * KNEE)
+                0.0
             };
-            let want = over * keeps;
             self.light += (want - self.light) * if want > self.light { light.0 } else { light.1 };
             let fills = HOLDS * self.light;
             self.cell += (fills - self.cell) * if fills > self.cell { cell.0 } else { cell.1 };
             let down = self.light.max(self.cell);
             most = most.max(down);
-            let g = fast_db_to_gain(-down) * gain.at(i);
+            let mut g = gain.at(i);
+            if down > QUIET {
+                g *= fast_db_to_gain(-down);
+            } else {
+                // Let go of for good, so silence is not worked on in numbers too small to hear.
+                (self.light, self.cell, self.level) = (0.0, 0.0, self.level.max(1e-9));
+            }
             (*l, *r) = (mix(*l, *l * g, wet.at(i)), mix(*r, *r * g, wet.at(i)));
         }
         self.reduction = -most;

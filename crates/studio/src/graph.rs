@@ -270,8 +270,6 @@ pub struct Graph {
     /// A sound from outside for the next block, and the strip that hears it.
     outside: Stereo,
     heard_by: Option<u16>,
-    /// See [`Project::origin`].
-    pub(crate) origin: crate::tempo::Tick,
     taps: Vec<(From, usize)>,
 }
 
@@ -545,7 +543,6 @@ impl Graph {
             looped: None,
             outside: Stereo::new(BLOCK),
             heard_by: None,
-            origin: p.origin,
             taps: Vec::new(),
             tempo,
         };
@@ -866,11 +863,11 @@ impl Graph {
         Some((&b.l, &b.r, self.late_at(From::Out(i))))
     }
 
-    /// Fills the next block of `n` frames of what strip `id` hears from outside with `sound`.
-    pub(crate) fn outside(&mut self, id: u16, n: usize, sound: impl FnOnce(&mut [f32], &mut [f32])) {
+    /// Plays `left` and `right` into strip `id` in the next block, which is as long.
+    pub(crate) fn outside(&mut self, id: u16, left: &[f32], right: &[f32]) {
         self.heard_by = Some(id);
-        self.outside.clear(n);
-        sound(&mut self.outside.l[..n], &mut self.outside.r[..n]);
+        self.outside.l[..left.len()].copy_from_slice(left);
+        self.outside.r[..right.len()].copy_from_slice(right);
     }
 
     /// The master's last block.
@@ -1004,7 +1001,11 @@ fn turn(strip: &mut StripNode, id: ParamId, v: f32) {
 
 fn transport(tempo: &TempoMap, clock: Clock, offset: usize, late: usize) -> Transport {
     let tick = tempo.tick_at(clock.heard(offset, late) as f64);
-    Transport { bpm: tempo.bpm_at(tick as i64), beat: tick / PPQ as f64, playing: clock.playing }
+    Transport {
+        bpm: tempo.bpm_at(tick as i64),
+        beat: (tick + tempo.origin as f64) / PPQ as f64,
+        playing: clock.playing,
+    }
 }
 
 /// Plays the note `e` starts, with its own bend, modulation and pan.

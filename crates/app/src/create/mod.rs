@@ -16,10 +16,12 @@ pub mod export;
 pub mod figures;
 pub mod file;
 pub mod gear;
+pub mod groups;
 pub mod history;
 pub mod ideas;
 pub mod import;
 pub mod join;
+pub mod keeper;
 pub mod keys;
 pub mod kits;
 pub mod knobs;
@@ -38,12 +40,14 @@ pub mod render;
 mod ride;
 pub mod song;
 pub mod sound;
+mod starts;
 pub mod strips;
 pub mod suggest;
 pub mod surface;
 pub mod sync;
 pub mod synths;
 pub mod tables;
+pub mod takes;
 pub mod tie_sets;
 pub mod tools;
 
@@ -52,8 +56,11 @@ use std::path::PathBuf;
 
 pub use djsugar_studio::figure::Arp;
 pub use file::{LoadError, file_name, next_version, projects_dir};
+pub use groups::Group;
 pub use history::History;
-pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, SONG_PITCH, TEMPO, of_song};
+pub use knobs::{
+    CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, SONG_PITCH, STRIP_DELAY, TEMPO, of_song,
+};
 pub use rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
 pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at, reframed};
 pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
@@ -215,7 +222,21 @@ impl Default for Project {
 }
 
 /// The projects a new one starts from, by name.
-pub const TEMPLATES: [&str; 4] = ["Empty", "Beat", "Trap", "House"];
+pub const TEMPLATES: [&str; 9] =
+    ["Empty", "Beat", "Trap", "House", "Drum and bass", "Boom bap", "Techno", "Reggaeton", "Whole song"];
+
+/// What each of [`TEMPLATES`] is, in a few words.
+pub const ABOUT: [&str; TEMPLATES.len()] = [
+    "No steps yet, 124 BPM",
+    "Four drums, 124 BPM",
+    "Half time with an 808, 140 BPM",
+    "Four on the floor, 124 BPM",
+    "Broken beat, 174 BPM",
+    "Swung drums, 90 BPM",
+    "Driving bass off the beat, 134 BPM",
+    "Dembow, 95 BPM",
+    "Intro to outro, laid out, 118 BPM",
+];
 
 /// A new project from template `n` of [`TEMPLATES`]: the beat's kick, snare, hat, clap and bass set apart.
 pub fn template(n: usize) -> Project {
@@ -251,7 +272,8 @@ pub fn template(n: usize) -> Project {
             pat.steps[3][4] = 100;
             pat.steps[3][12] = 100;
         }
-        _ => p.name = "New project".into(),
+        0 => p.name = "New project".into(),
+        _ => starts::dress(&mut p, n),
     }
     p
 }
