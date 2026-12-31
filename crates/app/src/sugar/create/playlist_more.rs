@@ -37,6 +37,8 @@ pub enum Grid {
     Snap,
     /// The song's markers: a long take falls into its sections.
     Marks,
+    /// The two ends of the loop region.
+    Region,
     /// Where the sound of an audio clip hits: a drum, a note struck.
     Hits,
     /// Where the sections of a library song start, as Flow read its form.
@@ -51,13 +53,14 @@ pub enum Order {
     Mixed,
 }
 
-const GRIDS: [(&str, Grid); 8] = [
+const GRIDS: [(&str, Grid); 9] = [
     ("On every bar", Grid::Bar),
     ("On every beat", Grid::Beat),
     ("On every half beat", Grid::Half),
     ("On every step", Grid::Step),
     ("On the snap", Grid::Snap),
     ("On every marker", Grid::Marks),
+    ("At the loop region's ends", Grid::Region),
     ("On every hit of its sound", Grid::Hits),
     ("On the sections of its song", Grid::Sections),
 ];
@@ -482,12 +485,15 @@ impl Create {
         }
         let found = Found::default();
         let put = found.clone();
-        std::thread::spawn(move || {
+        let listen = move || {
             let hits = files.into_iter().map(|f| (hits_of(&f), f)).collect();
             if let Ok(mut g) = put.lock() {
                 *g = Some(hits);
             }
-        });
+        };
+        if std::thread::Builder::new().name("create-hits".into()).spawn(listen).is_err() {
+            return say(s, "No room to listen for its hits just now".into());
+        }
         self.list.hits = Some((found, asked));
         say(s, "Listening for its hits...".into());
     }
@@ -809,6 +815,7 @@ impl Create {
                     // With the snap off its lines are a tick apart: nothing to chop on.
                     Grid::Snap => self.move_snap() >= STEP / 2,
                     Grid::Marks => !p.markers.is_empty(),
+                    Grid::Region => p.looped.is_some(),
                     Grid::Hits => audio,
                     Grid::Sections => lead.is_some_and(|c| self.has_form(c)),
                     _ => true,
@@ -1042,6 +1049,10 @@ fn cuts(p: &Project, c: &Clip, grid: Grid, snap: u32) -> Vec<u32> {
         Grid::Step => every(STEP),
         Grid::Snap if snap >= STEP / 2 => every(snap),
         Grid::Marks => p.markers.iter().map(|m| m.at * STEP).filter(|t| (from + 1..to).contains(t)).collect(),
+        Grid::Region => {
+            let ends = p.looped.map_or([0, 0], |l| [l.0 * STEP, l.1 * STEP]);
+            ends.into_iter().filter(|t| (from + 1..to).contains(t)).collect()
+        }
         // Hits are listened for and sections looked up first: see `Create::find_hits` and `cut_sections`.
         Grid::Snap | Grid::Hits | Grid::Sections => Vec::new(),
     }
@@ -1241,6 +1252,16 @@ mod tests {
         let starts: Vec<u32> = places(&s).iter().filter(|c| c.0 == 0).map(|c| c.1 / STEP).collect();
         assert_eq!(starts, [8, 12, 30], "a piece a section; the markers at its ends cut nothing");
         s.create_key(Key::Char('z'), CTRL);
+
+        // The loop region's two ends: what is inside it becomes a clip of its own.
+        s.create.project.looped = Some((12, 20));
+        s.create.choose(vec![0, 1], Some(0));
+        pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Region));
+        let starts: Vec<u32> = places(&s).iter().filter(|c| c.0 == 0).map(|c| c.1 / STEP).collect();
+        assert_eq!(starts, [8, 12, 20]);
+        assert_eq!(places(&s).iter().filter(|c| c.0 == 1).count(), 4, "a piece neither end crosses is left as it is");
+        s.create_key(Key::Char('z'), CTRL);
+        s.create.project.looped = None;
 
         // The snap's own lines, and none when it is off.
         s.create.list.snap = 2;
