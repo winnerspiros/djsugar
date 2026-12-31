@@ -783,9 +783,10 @@ impl Create {
         let len = self.project.song_steps() + self.project.bar_steps();
         let of = (len, self.arrangement_open());
         let mut p = self.whole();
-        // Played for itself, whatever is soloed or muted.
+        // Played for itself, whichever strip is soloed and were it muted.
         p.strips[i].mute = false;
-        p.clips.retain(|c| !c.mute);
+        p.strips.iter_mut().for_each(|st| st.solo = false);
+        p.clips = p.clips.iter().filter(|c| p.plays(c)).cloned().collect();
         let (id, name) = (p.engine_ids().1[i], p.strips[i].name.clone());
         say(s, format!("Making {name} into audio..."));
         self.start_task(Task::Bounce, move || {
@@ -2168,7 +2169,13 @@ pub(super) mod tests {
             sound.iter().map(|v| v * v).sum::<f32>().sqrt()
         };
         let before = energy(&s);
+        // Another strip soloed keeps nothing of it out, and a track that is muted stays out.
+        s.create.project.strips[2].solo = true;
+        let p = &mut s.create.project;
+        p.clips.push(Clip { track: 9, ..p.clips[0].clone() });
+        p.track_mut(9).mute = true;
         s.with_create(|c, s| c.strip_tool(s, 1, Tool::Bounce));
+        s.create.project.strips[2].solo = false;
         for _ in 0..2000 {
             if !s.create.desk.busy() {
                 break;
