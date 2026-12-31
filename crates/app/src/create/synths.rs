@@ -281,7 +281,9 @@ impl Synths {
         let sent = move || {
             let one = |say| match say {
                 Say::Now(p, b) => Some((p.to_string(), b)),
-                Say::Key(c, key, vel, _) => Some((format!("channel {c}"), [if vel > 0 { 0x90 } else { 0x80 }, key, vel])),
+                Say::Key(c, key, vel, _) => {
+                    Some((format!("channel {c}"), [if vel > 0 { 0x90 } else { 0x80 }, key, vel]))
+                }
                 _ => None,
             };
             rx.try_iter().filter_map(one).collect()
