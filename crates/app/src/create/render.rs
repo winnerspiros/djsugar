@@ -838,14 +838,21 @@ mod tests {
         to_studio(p, &clips(p, What::Song), 0, &mut Decoded::default())
     }
 
+    /// A file of a test, gone with it.
+    struct Lent(PathBuf);
+
+    impl Drop for Lent {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     /// `secs` of a tone in a file of its own.
-    fn tone(name: &str, secs: u32) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("create-crew-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
+    fn tone(name: &str, secs: u32) -> Lent {
+        let path = std::env::temp_dir().join(format!("create-crew-{}-{name}", std::process::id()));
         let flat: Vec<f32> = (0..secs * RATE).flat_map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect();
         std::fs::write(&path, crate::sounds::wav(2, RATE, &flat)).unwrap();
-        path
+        Lent(path)
     }
 
     fn audio(b: &Built) -> Option<(AudioClip, usize)> {
@@ -868,9 +875,9 @@ mod tests {
 
     #[test]
     fn a_long_song_never_holds_a_live_build_and_plays_in_time_until_it_is_stretched() {
-        let path = tone("Long.wav", 16);
+        let file = tone("Long.wav", 16);
         let mut p = Project { bpm: 120.0, clips: Vec::new(), ..Project::default() };
-        p.clips.push(Clip { fit: true, tempo: 100.0, offset: 8, ..Clip::new(0, 0, 64, Kind::Audio(path)) });
+        p.clips.push(Clip { fit: true, tempo: 100.0, offset: 8, ..Clip::new(0, 0, 64, Kind::Audio(file.0.clone())) });
         let mut d = Decoded::live();
         assert!(audio(&to_studio(&p, &p.clips, 0, &mut d)).is_none() && d.busy(), "the build goes on without it");
         while !d.collect() {
