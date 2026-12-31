@@ -1,7 +1,7 @@
 use super::*;
 use crate::graph::Clock;
 use crate::rt_guard::assert_no_alloc;
-use crate::tempo::TempoMap;
+use crate::tempo::{TempoMap, swing};
 
 fn note(start: Tick, len: Tick, key: u8) -> Slid {
     (Note::new(start, len, key, 0.8), false)
@@ -328,4 +328,73 @@ fn a_key_tapped_faster_than_a_block_is_heard() {
     let late =
         live(f, Clock { pos: 400, ..SONG }, &[(0, 60, true), (3, 64, true), (5, 60, false), (9, 64, false)], 1600);
     assert_eq!(late, [(80, 320, 60)], "one note, as there was one step");
+}
+
+#[test]
+fn a_tap_waiting_for_its_step_outlives_an_edit_of_the_song() {
+    let f = arp(Arp::Up);
+    let mut k = Keys::new(f, 3840.0);
+    let mut tempo = TempoMap::new(120.0);
+    tempo.prepare(3840.0);
+    k.press(60, 0.8);
+    let mut on = Vec::new();
+    for at in (400..1000u64).step_by(64) {
+        k.play(&Now { tempo: &tempo, clock: Clock { pos: at, ..SONG }, from: 0, frames: 64 })
+            .for_each(|d| on.extend((d.velocity > 0.0).then_some(at + d.at as u64)));
+        if at == 400 {
+            k.release(60, true);
+            k.take_up(f, true);
+        }
+    }
+    assert_eq!(on, [480]);
+}
+
+#[test]
+fn heavy_swing_loses_no_short_step() {
+    let mut f = arp(Arp::Up);
+    (f.arp.step, f.arp.swing, f.arp.gate) = (60, 0.6, 0.1);
+    let mut want: Vec<usize> = (0..32).map(|k| 2 * swing(k * 60, 240, 0.6) as usize).collect();
+    want.sort_unstable();
+    want.dedup();
+    for clock in [STILL, SONG] {
+        let mut got: Vec<usize> =
+            live(f, clock, &[(0, 60, true), (4600, 60, false)], 5200).iter().map(|n| n.0).collect();
+        got.dedup();
+        assert!(want.iter().filter(|w| **w < 3800).all(|w| got.contains(w)), "playing {}: {got:?}", clock.playing);
+        assert!(got.iter().filter(|g| **g < 3800).all(|g| want.contains(g)), "and adds none: {got:?}");
+    }
+}
+
+#[test]
+fn what_ties_hold_ends_soon_after_the_key_is_let_go() {
+    let mut f = arp(Arp::Up);
+    f.arp.count = 16;
+    f.arp.steps[1..16].fill(Step { does: Does::Tie, ..Step::PLAIN });
+    let got = live(f, STILL, &[(0, 60, true), (192, 60, false)], 8000);
+    assert_eq!(got, [(0, 192 + 480, 60)], "a step at the most");
+}
+
+#[test]
+fn fingers_a_little_apart_strike_one_chord() {
+    let mut f = arp(Arp::Chord);
+    f.arp.gate = 0.5;
+    let hands = [(0, 60, true), (64, 64, true), (128, 67, true), (640, 60, false), (640, 64, false), (640, 67, false)];
+    let got = live(f, STILL, &hands, 1600);
+    assert_eq!(got[..3], [(0, 240, 60), (64, 240, 64), (128, 240, 67)], "joined, and ended together");
+    assert_eq!(got.len(), 6);
+}
+
+#[test]
+fn a_key_struck_again_takes_over_and_dice_fall_by_where_the_chord_starts() {
+    // A sample's steps ring on: the second, louder, takes over where it starts.
+    let mut two = vec![note(0, 4000, 60), note(960, 4000, 60)];
+    two[1].0.velocity = 0.3;
+    let got = arp(Arp::Up).run(two);
+    assert!(got.iter().all(|(n, _)| (n.velocity == 0.3) == (n.start >= 960)));
+    let at = |start: Tick| {
+        let all = [60, 62, 64, 65, 67].map(|k| note(start, 3840, k)).to_vec();
+        keys(&arp(Arp::Random).run(all))
+    };
+    assert_eq!(at(960), at(960));
+    assert_ne!(at(0), at(960));
 }

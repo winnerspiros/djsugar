@@ -322,6 +322,10 @@ impl Fingers {
     }
 
     fn key(&mut self, channel: u16, key: u8, vel: u8, held: bool) {
+        // From here on, not from when something last played.
+        if !self.busy() {
+            (self.at, self.frame) = (None, None);
+        }
         if let Some((_, p)) = self.on.iter_mut().find(|(w, _)| w.channel == channel) {
             p.key(key, f32::from(vel) / 127.0, held);
         }
@@ -331,9 +335,15 @@ impl Fingers {
     fn play(&mut self, now: Instant, frame: Option<u64>, rate: f64, mut out: impl FnMut(u16, [u8; 3])) {
         let least = (TICK.as_secs_f64() * rate) as u64;
         let since = self.at.map_or(0.0, |t| now.duration_since(t).as_secs_f64() * rate) as u64;
-        // On from the frame before, or from here where the song jumped or nothing played lately.
+        // Until the song's start has reached the speakers it stands at its first frame: keys go on by themselves.
+        let frame = frame.filter(|b| *b > 0);
+        // On from the frame before, or from here where the song jumped or nothing played lately. One it has not got
+        // past, as the place is eased back a little, waits for it to go on.
         let (from, frames) = match (self.frame, frame) {
-            (Some(a), Some(b)) if b >= a && b - a < least * 50 => (Some(a), b - a),
+            (Some(a), Some(b)) if a.abs_diff(b) < least * 50 => match b > a {
+                true => (Some(a), b - a),
+                false => return,
+            },
             (_, Some(b)) => (Some(b.saturating_sub(least)), least),
             _ => (None, since.min(least * 50)),
         };
@@ -511,6 +521,18 @@ mod tests {
         let steps: Vec<u64> = on.iter().map(|n| (n.0 * 48 + 1000) / 48).collect();
         assert_eq!(on.iter().map(|n| n.1).collect::<Vec<_>>(), [60, 64, 67, 72], "{on:?}");
         assert!(steps[1..].iter().zip([125, 250, 375]).all(|(a, b)| a.abs_diff(b) <= 2), "{steps:?}");
+        // The song's first frame stands until it is heard, and a place eased back plays nothing twice.
+        f.stop(|_, _| {});
+        f.key(4, 60, 100, true);
+        let mut struck = 0;
+        for k in 0..50u64 {
+            f.play(t + ms(2000 + k), Some(0), s.rate, |_, b| struck += usize::from(b[0] == 0x92));
+        }
+        assert_eq!(struck, 1);
+        for (k, frame) in [(0, 5990u64), (1, 6040), (2, 6010), (3, 6060), (4, 6110)] {
+            f.play(t + ms(2100 + k), Some(frame), s.rate, |_, b| struck += usize::from(b[0] == 0x92));
+        }
+        assert_eq!(struck, 2, "the step at 6000 once");
         // On another MIDI channel, what sounds on the old one is let go of there.
         p.set_sound(4, m(5));
         let mut left = Vec::new();

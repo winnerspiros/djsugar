@@ -32,6 +32,17 @@ impl Voice {
     }
 }
 
+/// Holds the note before each that slides into it, for a legato join.
+fn hold_into_slides(all: &mut [figure::Slid]) {
+    for k in 1..all.len() {
+        if all[k].1 {
+            let to = all[k].0.start + TICK * 4;
+            let before = &mut all[k - 1].0;
+            before.len = before.len.max(to - before.start);
+        }
+    }
+}
+
 /// The steps and notes of channel `from`'s part of `pat`, `whole` steps long, as they are given to channel `v`, and
 /// the engine's ticks they repeat after.
 fn given(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (Vec<figure::Slid>, i64) {
@@ -48,24 +59,28 @@ fn given(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (Vec<
         let at = i64::from(k) * STEPS + i64::from(h.shift) * TICK;
         (raised(studio::Note { start: at, len: held, ..engine(&n) }, i32::from(h.pitch), pitched), false)
     });
-    let written = pat.notes[from].iter().filter(|n| !n.mute && n.at < round).map(|n| (engine(n), n.slide));
-    let mut all: Vec<figure::Slid> = steps.chain(written).collect();
-    all.sort_by_key(|n| (n.0.start, n.0.key));
-    // A slide holds the note before into this one, for a legato join.
-    for k in 1..all.len() {
-        if all[k].1 {
-            let to = all[k].0.start + TICK * 4;
-            let before = &mut all[k - 1].0;
-            before.len = before.len.max(to - before.start);
+    let mut steps: Vec<figure::Slid> = steps.collect();
+    // A step rings on over the next, but its arpeggio ends there.
+    if ch.play.arp != Arp::Off {
+        for k in 1..steps.len() {
+            let to = steps[k].0.start - steps[k - 1].0.start;
+            steps[k - 1].0.len = steps[k - 1].0.len.min(to.max(1));
         }
     }
+    let written = pat.notes[from].iter().filter(|n| !n.mute && n.at < round).map(|n| (engine(n), n.slide));
+    let mut all: Vec<figure::Slid> = steps.into_iter().chain(written).collect();
+    all.sort_by_key(|n| (n.0.start, n.0.key));
+    hold_into_slides(&mut all);
     (all, len)
 }
 
-/// What channel `c`'s chord and arpeggio make of its part of `pat`, as notes to keep in their place.
-pub fn worked_out(p: &Project, pat: &Pattern, c: usize) -> Vec<Note> {
-    let (given, _) = given(p, pat, pat.ticks() / STEP, c, Voice::new(p, c, None));
-    let figure = p.channels[c].play.figure((p.root, p.scale), 0.0, p.channels[c].pitched());
+/// What channel `c`'s chord and arpeggio make of its part of `pat`, as notes to keep in their place, those that are
+/// muted as they were; a step sounds for `ring` where that is as long as its sample. The channel's gate is left to
+/// shorten them as they play, and what an arpeggio runs on past the end of the pattern is left off.
+pub fn worked_out(p: &Project, pat: &Pattern, c: usize, ring: Option<i64>) -> Vec<Note> {
+    let (given, round) = given(p, pat, pat.ticks() / STEP, c, Voice::new(p, c, ring));
+    let mut figure = p.channels[c].play.figure((p.root, p.scale), 0.0, p.channels[c].pitched());
+    figure.arp.gate = f32::from(p.channels[c].play.run.gate) / 100.0;
     let ours = |t: i64| (t.max(0) as f64 / TICK as f64).round() as u32;
     let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
     let note = |(n, slide): figure::Slid| Note {
@@ -82,7 +97,10 @@ pub fn worked_out(p: &Project, pat: &Pattern, c: usize) -> Vec<Note> {
             seven(n.velocity).max(1),
         )
     };
-    figure.run(figure.chords(given)).into_iter().map(note).collect()
+    let made = figure.run(figure.chords(given)).into_iter().filter(|n| n.0.start < round).map(note);
+    let mut all: Vec<Note> = made.chain(pat.notes[c].iter().filter(|n| n.mute).copied()).collect();
+    all.sort_by_key(|n| (n.at, n.pitch));
+    all
 }
 
 /// The step of channel `c`'s arpeggio pattern heard `at` steps into `pat` as it plays round.
@@ -104,6 +122,8 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
     all = figure.run(figure.chords(all));
     if play.gate > 0 && play.arp == Arp::Off {
         all.iter_mut().for_each(|n| n.0.len = (n.0.len * i64::from(play.gate) / 100).max(1));
+        // Cut shorter, a slide is still a slide.
+        hold_into_slides(&mut all);
     }
     if play.echoes > 0 {
         let step = i64::from(play.echo_step.max(1)) * TICK;
@@ -253,7 +273,7 @@ mod tests {
         (play.voicing.own, play.voicing.strum) = (1 | 1 << 5 | 1 << 14, 3);
         play.voicing.lay.bass = true;
         assert_eq!(heard(&p, 4), [(0, 96, 48), (3, 93, 60), (6, 90, 65), (9, 87, 74)]);
-        // As an arpeggio: a rest, then a step slid into, which makes the channel one voice that glides.
+        // As an arpeggio: every other step is slid into, which makes the channel one voice that glides.
         let play = &mut p.channels[4].play;
         (play.voicing, play.arp, play.arp_step) = (Default::default(), Arp::Up, 24);
         (play.octaves, play.run.count, play.run.gate) = (2, 2, 50);
@@ -280,14 +300,17 @@ mod tests {
 
     #[test]
     fn what_an_arpeggio_plays_is_worked_out_as_notes_that_sound_the_same() {
-        let mut p = bass(&[Note { pan: -20, ..Note::new(0, 192, 60, 100) }, Note::new(192, 96, 55, 80)]);
+        let muted = Note { mute: true, ..Note::new(48, 24, 90, 100) };
+        let mut p = bass(&[Note { pan: -20, ..Note::new(0, 192, 60, 100) }, muted, Note::new(192, 96, 55, 80)]);
+        p.channels[4].play.gate = 50;
         let play = &mut p.channels[4].play;
         super::super::figures::ARPS[7].put(play);
         super::super::figures::STAMPS[1].put(play);
         let before = notes(&p, &p.patterns[0], 4, 4, None).0;
-        let out = worked_out(&p, &p.patterns[0], 4);
+        let out = worked_out(&p, &p.patterns[0], 4, None);
+        assert!(out.contains(&muted));
         assert!(out.iter().any(|n| n.slide) && out[0].pan == -20);
-        (p.channels[4].play, p.patterns[0].notes[4]) = (Play::default(), out);
+        (p.channels[4].play, p.patterns[0].notes[4]) = (Play { gate: 50, ..Play::default() }, out);
         let after = notes(&p, &p.patterns[0], 4, 4, None).0;
         assert_eq!(after.len(), before.len());
         for (a, b) in after.iter().zip(&before) {
@@ -306,6 +329,18 @@ mod tests {
         assert_eq!(keys, [60, 64, 72, 76, 50]);
         p.channels[4].play.arp = Arp::Random;
         assert_eq!(heard(&p, 4), heard(&p, 4));
+    }
+
+    #[test]
+    fn a_ringing_steps_arpeggio_ends_at_the_next_step() {
+        let mut p = Project::default();
+        p.patterns[0].steps[0] = vec![0; 16];
+        (p.patterns[0].steps[0][0], p.patterns[0].steps[0][4]) = (100, 40);
+        p.patterns[0].hit_mut(0, 4).pitch = 5;
+        p.channels[0].play = Play { arp: Arp::Up, ..Play::default() };
+        let (n, _) = notes(&p, &p.patterns[0], 0, 0, Some(8 * STEPS));
+        assert_eq!(n.iter().map(|n| n.bend).collect::<Vec<_>>(), [[0.0; 4].as_slice(), &[5.0; 8]].concat());
+        assert_eq!(worked_out(&p, &p.patterns[0], 0, Some(8 * STEPS)).len(), 12, "each as long as it rang");
     }
 
     #[test]

@@ -44,6 +44,14 @@ pub(super) fn says(n: usize) -> String {
     out
 }
 
+/// Each preset's name and [`says`], in lower case, to be searched.
+fn searched(n: usize) -> &'static str {
+    static ALL: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        PRESETS.iter().enumerate().map(|(n, p)| format!("{} {}", p.name, says(n)).to_lowercase()).collect()
+    });
+    ALL.get(n).map_or("", String::as_str)
+}
+
 impl Shelf {
     fn own(&mut self) -> &mut BTreeMap<String, Vec<String>> {
         self.own.get_or_insert_with(|| {
@@ -72,11 +80,8 @@ impl Shelf {
         if !tags::of(n).all(self.asked) || !self.mine.iter().all(|t| own.contains(t)) {
             return false;
         }
-        if words.is_empty() {
-            return true;
-        }
-        let said = format!("{} {} {}", PRESETS[n].name, says(n), own.join(" ")).to_lowercase();
-        words.split_whitespace().all(|w| said.contains(w))
+        let said = searched(n);
+        words.split_whitespace().all(|w| said.contains(w) || own.iter().any(|t| t.to_lowercase().contains(w)))
     }
 }
 
@@ -206,26 +211,21 @@ impl Create {
         let all = self.listed();
         let shelf = &self.panel.shelf;
         let mut items: Vec<(String, bool, Cr)> = Vec::with_capacity(Tag::ALL.len() + 8);
-        for (k, t) in (0..).zip(Tag::ALL) {
-            let on = shelf.asked.has(t);
-            if on || all.iter().any(|n| tags::of(*n).has(t)) {
-                items.push((t.name().to_owned(), on, Cr::Sound(Sp::Tag(k))));
-            }
-        }
         for (k, t) in (0..).zip(shelf.all_own()) {
             let on = shelf.mine.contains(&t);
             if on || all.iter().any(|n| shelf.of(*n).contains(&t)) {
                 items.push((t, on, Cr::Sound(Sp::Mine(k))));
             }
         }
-        let mut at = (r.x, r.y);
-        for (label, on, t) in &items {
-            let look = if *on { kit::Look::On(kit::SUGAR) } else { kit::Look::Plain };
-            tag(p, s, r, &mut at, (None, label), look, *t);
+        for (k, t) in (0..).zip(Tag::ALL) {
+            let on = shelf.asked.has(t);
+            if on || all.iter().any(|n| tags::of(*n).has(t)) {
+                items.push((t.name().to_owned(), on, Cr::Sound(Sp::Tag(k))));
+            }
         }
+        let mut at = (r.x, r.y);
         // What the open preset is, its own tags to take off and one to add.
         if let Some(n) = preset_of(&self.project.channels[self.channel].sound).filter(|n| *n < PRESETS.len()) {
-            at.1 += LINE;
             let is: Vec<&str> = tags::of(n).iter().map(Tag::name).collect();
             let name = PRESETS[n].name;
             let line = if is.is_empty() { name.to_owned() } else { format!("{name}: {}", is.join(", ")) };
@@ -239,6 +239,11 @@ impl Create {
             }
             let add = self.named(Named::Tag(n), "Add your tag");
             tag(p, s, r, &mut at, (Some(kit::Icon::Plus), &add), kit::Look::Plain, Cr::Rename(Named::Tag(n)));
+            at = (r.x, at.1 + LINE);
+        }
+        for (label, on, t) in &items {
+            let look = if *on { kit::Look::On(kit::SUGAR) } else { kit::Look::Plain };
+            tag(p, s, r, &mut at, (None, label), look, *t);
         }
         at.1 + LINE + 2.0
     }
@@ -305,6 +310,14 @@ mod tests {
     fn presets_are_narrowed_by_tags_and_words_across_the_families() {
         for size in [(772.0, 360.0), (1920.0, 1080.0)] {
             let mut s = state();
+            // With nothing chosen yet every tag is offered, and the open preset can be given one.
+            let was = std::mem::replace(&mut s.create.project.channels[s.create.channel].sound, Sound::Preset(17));
+            tap(&mut s, size, Cr::Sound(Sp::Family(11)));
+            tap(&mut s, size, Cr::Sound(Sp::Tags));
+            let there = |s: &State, t: Cr| s.rect_of(Target::Create(t)).is_some();
+            assert!(Tag::ALL.iter().all(|t| there(&s, at(*t))) && there(&s, Cr::Rename(Named::Tag(17))), "{size:?}");
+            tap(&mut s, size, Cr::Sound(Sp::Tags));
+            s.create.project.channels[s.create.channel].sound = was;
             tap(&mut s, size, Cr::Sound(Sp::Family(11)));
             assert_eq!(names(&mut s).len(), PRESETS.len(), "every family");
             tap(&mut s, size, Cr::Sound(Sp::Tags));

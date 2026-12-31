@@ -5,7 +5,7 @@ use djsugar_studio as studio;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight};
 
-use studio::figure::{Does, HITS, STEPS, Spread, Step, Strum, TURNS};
+use studio::figure::{Does, HITS, STEPS, Spread, Step, Strum, TONES, TURNS};
 
 use super::rack::{Knob, Leaf, RATES, Rk, of, rate};
 use super::{Cr, Create, SMALL, TOUCH, fade, hit, kit, say};
@@ -223,6 +223,14 @@ impl Create {
         p.channels[self.channel].play.chord_over(p.root % 12, p.root, p.scale)
     }
 
+    /// The chord's keys with the one touched put in or taken out.
+    fn keys_touched(&self) -> Option<u32> {
+        let r = self.rack.arp.keys?;
+        let shape = self.chord_keys();
+        let own = shape.iter().filter(|k| (0..i32::from(OWN_KEYS)).contains(k)).fold(0u32, |m, k| m | 1 << k);
+        Some(own ^ 1 << key_at(r, self.tap.0, self.tap.1))
+    }
+
     /// A press on the page; what it holds, if anything.
     pub(super) fn figure_press(&mut self, s: &mut State, t: Fg) -> Option<Grip> {
         let c = self.channel;
@@ -245,6 +253,18 @@ impl Create {
                 say(s, "Copy a channel's chord and arpeggio first".into());
                 return None;
             }
+            Fg::Write => return self.write_out(s),
+            Fg::Keys => {
+                let own = self.keys_touched()?;
+                if own.count_ones() as usize >= TONES {
+                    say(s, format!("A chord has {} keys at most", TONES - 1));
+                    return None;
+                }
+                self.edit();
+                let play = self.play_of();
+                // Down to its own key it is no chord.
+                (play.chord, play.voicing.own) = (0, if own == 1 { 0 } else { own });
+            }
             _ => self.edit(),
         }
         match t {
@@ -256,15 +276,6 @@ impl Create {
             Fg::Pick(l, n) => {
                 l.put(usize::from(n) % l.len(), self.play_of());
                 self.rack.arp.open = None;
-            }
-            Fg::Keys => {
-                let r = self.rack.arp.keys?;
-                let shape = self.chord_keys();
-                let own = shape.iter().filter(|k| (0..i32::from(OWN_KEYS)).contains(k)).fold(0u32, |m, k| m | 1 << k);
-                let own = own ^ 1 << key_at(r, self.tap.0, self.tap.1);
-                let play = self.play_of();
-                // Down to its own key it is no chord.
-                (play.chord, play.voicing.own) = (0, if own == 1 { 0 } else { own });
             }
             Fg::Turn(by) => {
                 let lay = &mut self.play_of().voicing.lay;
@@ -296,7 +307,6 @@ impl Create {
                 }
             }
             Fg::Steps => return self.steps_press(),
-            Fg::Write => return self.write_out(s),
             Fg::Paste => {
                 if let Some(from) = self.rack.arp.copied {
                     from.figure_onto(self.play_of());
@@ -381,7 +391,13 @@ impl Create {
             say(s, "There is no chord or arpeggio to write out".into());
             return None;
         }
-        let count = self.project.figure_to_notes(c);
+        if !ch.layers.is_empty() {
+            say(s, "Other channels play its notes too: take them off on the Play page first".into());
+            return None;
+        }
+        self.edit();
+        let ring = self.live.as_ref().and_then(|l| l.ring(c));
+        let count = self.project.figure_to_notes(c, ring);
         Play::default().figure_onto(self.play_of());
         say(s, format!("{count} notes written; open them in Piano"));
         None
@@ -509,7 +525,7 @@ impl Create {
         }
     }
 
-    /// The chord over two octaves of keys as C plays it, those in it lit.
+    /// The song's key note's chord on two octaves of keys, drawn from C whatever that note is, those in it lit.
     fn chord_picture(&self, p: &mut Painter, r: Rect, tint: u32) {
         let on = self.chord_keys();
         for black in [false, true] {
@@ -529,7 +545,7 @@ impl Create {
         }
     }
 
-    /// What comes out of one chord held for two bars: each note where it starts, as long as it sounds, as strong as it
+    /// What comes out of one chord held for two bars at most: each note where it starts, as long as it sounds, as strong as it
     /// is loud. The chord is the channel's own on the song's key, or a plain triad there when it makes none.
     fn run_picture(&self, p: &mut Painter, f: &mut Leaf, tint: u32) {
         let Some(r) = f.place(f.width(), PICTURE) else { return };
@@ -538,7 +554,9 @@ impl Create {
         let project = &self.project;
         let ch = &project.channels[self.channel];
         let figure = ch.play.figure((project.root, project.scale), 0.0, ch.pitched());
-        let long = i64::from(SHOWN * STEP) * crate::create::render::TICK;
+        // A quick run is shown closer, so that its notes can be told apart.
+        let shown = (SHOWN * STEP).min(ch.play.arp_step * 64).next_multiple_of(4 * STEP);
+        let long = i64::from(shown) * crate::create::render::TICK;
         let minor = crate::create::SCALES[project.scale.min(crate::create::SCALES.len() - 1)].1.contains(&3);
         let given: &[u8] = if ch.play.chorded() || !ch.pitched() { &[0] } else { &[0, if minor { 3 } else { 4 }, 7] };
         let given =
@@ -549,8 +567,9 @@ impl Create {
         let rows = (hi - lo + 1.0).max(12.0);
         let (lo, h) = ((hi + lo) * 0.5 - rows * 0.5 + 0.5, ((r.h - 12.0) / rows).min(8.0));
         let mid = r.y + r.h * 0.5;
-        for beat in 1..SHOWN / 4 {
-            let x = r.x + r.w * beat as f32 / (SHOWN / 4) as f32;
+        let beats = shown / (4 * STEP);
+        for beat in 1..beats {
+            let x = r.x + r.w * beat as f32 / beats as f32;
             p.rect(x, r.y + 1.0, 1.0, r.h - 2.0, 0.0, if beat % 4 == 0 { look::BAR } else { look::BEAT });
         }
         for (n, slide) in &notes {
@@ -750,6 +769,10 @@ mod tests {
                     assert_eq!(play(&s).voicing.own, 0, "and out again");
                 }
             }
+            // An eighth key would not sound: it is not put in.
+            (0..7).for_each(|k| press(&mut s, k + 1));
+            assert_eq!(play(&s).voicing.own, 0b111_1111);
+            s.create.project.channels[4].play.voicing.own = 0;
             // From a chord by name, the keys change that one.
             s.create.project.channels[4].play.chord = 4;
             press(&mut s, 10);
@@ -819,6 +842,9 @@ mod tests {
         assert!(pat.steps[4].iter().all(|v| *v == 0));
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert_eq!((play(&s), s.create.project.patterns[0].notes[4].len()), (before, 1));
+        s.create.project.channels[4].layers = vec![5];
+        tap(&mut s, DESK, Fg::Write);
+        assert_eq!(play(&s), before, "a channel that plays them too would play the worked out ones");
         // A drum has no chord to make and nothing to write.
         s.create.channel = 0;
         paint_at(&mut s, DESK.0, DESK.1);
