@@ -560,118 +560,34 @@ impl Sink for EncodedSink {
     }
 }
 
-/// Samples per FLAC frame.
-const FLAC_BLOCK: usize = 4096;
-
 struct FlacSink {
-    out: BufWriter<File>,
+    file: sugar_flac::FlacWriter<BufWriter<File>>,
     bits: u16,
     /// None where the caller has dithered already.
     dither: Option<Dither>,
-    rate: u32,
-    config: flacenc::error::Verified<flacenc::config::Encoder>,
-    info: flacenc::component::StreamInfo,
-    fb: flacenc::source::FrameBuf,
-    fb_size: usize,
-    pending: Vec<i32>,
-    frame_number: usize,
+    ints: Vec<i32>,
 }
 
 impl FlacSink {
     fn create(path: &Path, rate: u32, bits: u16, dither: Option<Dither>) -> io::Result<Self> {
-        use flacenc::error::Verify;
-        let bad = |e: String| io::Error::new(io::ErrorKind::InvalidInput, e);
-        let mut config = flacenc::config::Encoder::default();
-        config.block_size = FLAC_BLOCK;
-        config.multithread = false;
-        let config = config.into_verified().map_err(|e| bad(format!("{e:?}")))?;
-        let info =
-            flacenc::component::StreamInfo::new(rate as usize, 2, bits as usize).map_err(|e| bad(format!("{e:?}")))?;
-        let fb = flacenc::source::FrameBuf::with_size(2, FLAC_BLOCK).map_err(|e| bad(format!("{e:?}")))?;
-        let mut sink = Self {
-            out: BufWriter::new(File::create(path)?),
-            bits,
-            dither,
-            rate,
-            config,
-            info,
-            fb,
-            fb_size: FLAC_BLOCK,
-            pending: Vec::with_capacity(FLAC_BLOCK * 2),
-            frame_number: 0,
-        };
-        sink.out.write_all(b"fLaC")?;
-        sink.write_stream_info()?;
-        Ok(sink)
-    }
-
-    /// The STREAMINFO block, the only metadata, written by hand so it can be
-    /// rewritten in place as the file grows.
-    fn write_stream_info(&mut self) -> io::Result<()> {
-        let i = &self.info;
-        let (min_frame, max_frame) =
-            if i.max_frame_size() == 0 { (0u32, 0u32) } else { (i.min_frame_size() as u32, i.max_frame_size() as u32) };
-        let mut b = Vec::with_capacity(38);
-        b.extend_from_slice(&[0x80, 0, 0, 34]); // last block, STREAMINFO, 34 bytes
-        b.extend_from_slice(&(FLAC_BLOCK as u16).to_be_bytes()); // min block (fixed size)
-        b.extend_from_slice(&(FLAC_BLOCK as u16).to_be_bytes());
-        b.extend_from_slice(&min_frame.to_be_bytes()[1..]);
-        b.extend_from_slice(&max_frame.to_be_bytes()[1..]);
-        // 20 bits rate, 3 bits channels - 1, 5 bits bits - 1, 36 bits samples.
-        let total = i.total_samples() as u64 & 0xF_FFFF_FFFF;
-        let packed: u64 = (u64::from(self.rate) << 44) | (1u64 << 41) | (u64::from(self.bits - 1) << 36) | total;
-        b.extend_from_slice(&packed.to_be_bytes());
-        b.extend_from_slice(&[0; 16]); // no MD5
-        self.out.write_all(&b)
-    }
-
-    fn encode(&mut self, samples: &[i32]) -> io::Result<()> {
-        use flacenc::component::BitRepr;
-        use flacenc::source::Fill;
-        let bad = |e: String| io::Error::other(e);
-        let frames = samples.len() / 2;
-        if self.fb_size != frames {
-            self.fb.resize(frames);
-            self.fb_size = frames;
-        }
-        self.fb.fill_interleaved(samples).map_err(|e| bad(format!("{e:?}")))?;
-        let frame = flacenc::encode_fixed_size_frame(&self.config, &self.fb, self.frame_number, &self.info)
-            .map_err(|e| bad(format!("{e:?}")))?;
-        self.frame_number += 1;
-        self.info.update_frame_info(&frame);
-        let mut sink = flacenc::bitsink::ByteSink::new();
-        frame.write(&mut sink).map_err(|e| bad(format!("{e:?}")))?;
-        self.out.write_all(sink.as_slice())
+        let file = sugar_flac::FlacWriter::new(BufWriter::new(File::create(path)?), rate, bits)?;
+        Ok(Self { file, bits, dither, ints: Vec::new() })
     }
 }
 
 impl Sink for FlacSink {
     fn write(&mut self, samples: &[f32]) -> io::Result<()> {
-        for &s in samples {
-            self.pending.push(to_int(s, self.bits, self.dither.as_mut()));
-            if self.pending.len() == FLAC_BLOCK * 2 {
-                let block = std::mem::take(&mut self.pending);
-                self.encode(&block)?;
-                self.pending = block;
-                self.pending.clear();
-            }
-        }
-        Ok(())
+        self.ints.clear();
+        self.ints.extend(samples.iter().map(|&s| to_int(s, self.bits, self.dither.as_mut())));
+        self.file.push(&self.ints)
     }
 
     fn sync(&mut self) -> io::Result<()> {
-        self.out.seek(SeekFrom::Start(4))?;
-        self.write_stream_info()?;
-        self.out.seek(SeekFrom::End(0))?;
-        self.out.flush()
+        self.file.sync()
     }
 
-    fn finish(mut self: Box<Self>) -> io::Result<()> {
-        if !self.pending.is_empty() {
-            let block = std::mem::take(&mut self.pending);
-            self.encode(&block)?;
-        }
-        self.sync()
+    fn finish(self: Box<Self>) -> io::Result<()> {
+        self.file.finish().map(drop)
     }
 
     fn full(&self, _frames: usize) -> bool {
