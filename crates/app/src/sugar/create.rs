@@ -657,6 +657,16 @@ impl Create {
         if let Named::File(list, i) = what {
             return self.file_renamed(list, i, name);
         }
+        // A value looked at and left as it is shown is not rounded to that, nor is a clip given its pattern's name.
+        let shown = match what {
+            Named::Value(id) => self.knob_value(id),
+            Named::Song(t) => self.song_value(t),
+            Named::Clip(i) if i < self.project.clips.len() => Some(self.clip_name(i)),
+            _ => None,
+        };
+        if shown.as_deref() == Some(name) {
+            return;
+        }
         self.edit();
         let slot = match what {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),

@@ -169,6 +169,8 @@ pub enum Mo {
     PlayBass,
     /// The chords taken off the markers again: a marker that only named a chord goes, a section keeps its name.
     NoChords,
+    /// The chords heard in the leading audio clip's song, as Flow kept each bar's pitches, written on markers.
+    HearChords,
     /// The chords the leading pattern clip plays, bar by bar, written on the markers.
     ReadChords,
 }
@@ -191,6 +193,7 @@ impl Create {
             Mo::Chords(n) => return self.write_chords(s, usize::from(n)),
             Mo::PlayChords | Mo::PlayBass => return self.play_chords(s, m == Mo::PlayBass),
             Mo::NoChords => return self.clear_chords(s),
+            Mo::HearChords => return self.hear_chords(s),
             Mo::ReadChords => return self.read_chords(s),
             Mo::Only | Mo::Unmute => return self.mute_but(s, if m == Mo::Only { &v } else { &[] }, m == Mo::Only),
             _ if v.is_empty() => return,
@@ -1159,15 +1162,22 @@ fn hits_of(path: &Path) -> Vec<usize> {
     Onsets::find(&Sample::stereo(t.rate as f32, left, right)).at(SENSE)
 }
 
+/// The tick of the song at which clip `c` plays frame `frame` of its file, `frames` long and played `per` frames a
+/// step; it may lie before the clip or after it.
+fn heard_at(c: &Clip, frame: usize, frames: usize, per: f64) -> Option<f64> {
+    // Backwards, the end of the file is heard first.
+    let played = if c.reverse { frames.checked_sub(frame)? } else { frame };
+    let into = (played as f64 / per.max(1e-9) * f64::from(STEP) - f64::from(c.offset_ticks())).round();
+    Some(f64::from(c.at_ticks()) + into)
+}
+
 /// The ticks of the song inside clip `c` where the hits at frames `hits` of its file are heard, the file `frames`
 /// long and played `per` frames a step. Those too near an end or each other for a piece between are left out.
 fn hit_cuts(c: &Clip, hits: &[usize], frames: usize, per: f64) -> Vec<u32> {
     let (from, to) = (f64::from(c.at_ticks()), f64::from(c.end_ticks()));
     let least = f64::from(LEAST);
     let heard = |&h: &usize| {
-        // Backwards, the end of the file is heard first.
-        let played = if c.reverse { frames.checked_sub(h)? } else { h };
-        let t = from + (played as f64 / per.max(1e-9) * f64::from(STEP) - f64::from(c.offset_ticks())).round();
+        let t = heard_at(c, h, frames, per)?;
         (t >= from + least && t + least <= to).then_some(t as u32)
     };
     let mut out: Vec<u32> = hits.iter().filter_map(heard).collect();

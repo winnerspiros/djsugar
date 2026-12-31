@@ -407,13 +407,17 @@ pub struct List {
     tapped_clip: Option<(usize, std::time::Instant)>,
     /// The chosen clips, in order, when there is more than one; `Create::clip` leads them.
     pub(super) sel: Vec<usize>,
-    /// The box the chosen clips were chosen with: from and to in ticks, its first and last track.
+    /// The box the chosen clips were chosen with, from and to in ticks, its first and last track, and where each of
+    /// them was: once they are elsewhere it is no more.
     boxed: Option<(u32, u32, usize, usize)>,
+    boxed_at: Vec<(u32, u32, usize)>,
     /// The chosen clips as they were when taken.
     pub(super) taken: Vec<Clip>,
     pub(super) copied: Vec<Clip>,
     /// The patterns those play, by the place each had: found again by them when it has moved since.
     pub(super) copied_of: HashMap<usize, crate::create::Pattern>,
+    /// How many patterns there were then.
+    pub(super) copied_among: usize,
     pub(super) hold: Option<Hold>,
     /// Where the finger holding was last, and when the song last scrolled for it.
     pub(super) at: (f32, f32),
@@ -487,9 +491,11 @@ impl Default for List {
             tapped_clip: None,
             sel: Vec::new(),
             boxed: None,
+            boxed_at: Vec::new(),
             taken: Vec::new(),
             copied: Vec::new(),
             copied_of: HashMap::new(),
+            copied_among: 0,
             hold: None,
             at: (0.0, 0.0),
             glided: None,
@@ -571,9 +577,16 @@ impl Create {
         (self.list.point, self.list.boxed) = (0, None);
     }
 
+    /// Where the chosen clips are: start, length and track of each.
+    fn chosen_places(&self) -> Vec<(u32, u32, usize)> {
+        let clips = &self.project.clips;
+        let place = |c: &Clip| (c.at_ticks(), c.len_ticks(), c.track);
+        self.chosen_clips().iter().filter_map(|&i| clips.get(i)).map(place).collect()
+    }
+
     /// The box the chosen clips were chosen with, while an edge of it runs through one of them.
     pub(super) fn box_cuts(&self) -> Option<(u32, u32, usize, usize)> {
-        let b = self.list.boxed?;
+        let b = self.list.boxed.filter(|_| self.list.boxed_at == self.chosen_places())?;
         let through = |c: &Clip| [b.0, b.1].iter().any(|&t| c.at_ticks() < t && t < c.end_ticks());
         let on = self.chosen_clips();
         on.iter()
@@ -1296,8 +1309,8 @@ impl Create {
 
     /// The finger lifted off part of the song at `at`; None when it held nothing of it.
     pub(super) fn song_release(&mut self, s: &mut State, at: (f32, f32)) -> Option<bool> {
-        let hold = self.list.hold.take()?;
         self.list.loose = false;
+        let hold = self.list.hold.take()?;
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         match hold {
             Hold::Clips { i, .. } if still && !self.touch.lane_edit && self.tapped_twice(i) => self.open_clip(s, i),
@@ -1338,7 +1351,10 @@ impl Create {
                 let snap = self.move_snap();
                 let edge = |t: f32| nearest(t as i64, snap).max(0) as u32;
                 let tracks = (top.max(0.0) as usize, (low.ceil() as usize).saturating_sub(1));
-                self.list.boxed = (!add).then_some((edge(a), edge(b), tracks.0, tracks.1));
+                let (from, to) = (edge(a), edge(b));
+                let on = !add && to > from;
+                self.list.boxed = on.then_some((from, to, tracks.0, tracks.1));
+                self.list.boxed_at = self.chosen_places();
             }
             Hold::Slice { tick, from, to } => {
                 let tracks = from.min(to).max(0) as usize..=from.max(to).max(0) as usize;

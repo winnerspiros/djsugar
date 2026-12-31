@@ -1,7 +1,7 @@
 //! The clip lists' actions by touch and keys, and the song view held to its promises on songs made by chance.
 
 use super::super::tests::{paint_at, tap};
-use super::chords::{CHORD_KEY, chord_of, section_of, voiced};
+use super::chords::{CHORD_KEY, chord_of, section_of, triad_of, voiced};
 use super::*;
 
 const DESK: (f32, f32) = (1600.0, 1000.0);
@@ -241,7 +241,7 @@ fn whatever_is_done_to_whatever_song_is_one_step_of_undo_and_leaves_it_whole() {
             26 => Mo::Only,
             27 => Mo::Unmute,
             28 => Mo::Chords(roll(6) as u8),
-            29 => [Mo::PlayChords, Mo::PlayBass, Mo::NoChords][roll(3) as usize],
+            29 => [Mo::PlayChords, Mo::PlayBass, Mo::NoChords, Mo::HearChords][roll(4) as usize],
             _ => Mo::Close,
         };
         let before = s.create.project.clone();
@@ -1122,7 +1122,15 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     let sections = vec![part(0, 4, Label::Intro), part(4, 8, Label::Verse), part(8, 16, Label::Drop)];
     let lp = |from, bars, take, score| structure::Loop { from, bars, take, score };
     let loops = vec![lp(4, 2, structure::Take::Full, 0.6), lp(8, 8, structure::Take::Drums, 0.9)];
-    let form = Arc::new(Structure { bar: 2.0, first: 0.0, sections, loops, ..Structure::default() });
+    // Four bars of C, four of A minor, four of nothing clear, four of F: the keys of each chord loud, the rest low.
+    let heard = |keys: &[usize]| std::array::from_fn(|k| if keys.contains(&k) { 230 } else { 40 });
+    let bars = [heard(&[0, 4, 7]), heard(&[9, 0, 4]), [128u8; 12], heard(&[5, 9, 0])];
+    let chroma: Vec<[u8; 12]> = bars.iter().flat_map(|b| [*b; 4]).collect();
+    assert_eq!(
+        (triad_of(&chroma[0]), triad_of(&chroma[4]), triad_of(&chroma[8])),
+        (Some((0, false)), Some((9, true)), None)
+    );
+    let form = Arc::new(Structure { bar: 2.0, first: 0.0, sections, loops, chroma, ..Structure::default() });
     let mut s = song(vec![Clip::new(0, 16, 256, Kind::Audio(path.clone())), pattern(1, 0, 16)]);
     s.create.project.bpm = 120.0;
     let from = std::time::Instant::now();
@@ -1142,6 +1150,19 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     assert_eq!(marks, [(16, "Intro"), (80, "Verse"), (144, "Drop")], "eight seconds are four bars of the song");
     pick(&mut s, Menu::Clip, Mo::Marks);
     assert_eq!(s.create.project.markers.len(), 3, "marked already, nothing is put twice");
+
+    // The chords heard in it, on the markers where they change; a section keeps its name before its chord.
+    pick(&mut s, Menu::More(Page::Chords), Mo::HearChords);
+    let marks: Vec<(u32, &str)> = s.create.project.markers.iter().map(|m| (m.at, m.name.as_str())).collect();
+    assert_eq!(marks, [(16, "Intro C"), (80, "Verse Am"), (144, "Drop"), (208, "F")], "no chord where none is clear");
+    s.create_key(Key::Char('z'), CTRL);
+    // Moved by the clip's pitch: two semitones up it is D, B minor and G.
+    s.create.project.clips[0].pitch = 2.0;
+    pick(&mut s, Menu::More(Page::Chords), Mo::HearChords);
+    let marks: Vec<(u32, &str)> = s.create.project.markers.iter().map(|m| (m.at, m.name.as_str())).collect();
+    assert_eq!(marks, [(16, "Intro D"), (80, "Verse Bm"), (144, "Drop"), (208, "G")]);
+    s.create_key(Key::Char('z'), CTRL);
+    s.create.project.clips[0].pitch = 0.0;
 
     pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Sections));
     let pieces = |s: &State| {
