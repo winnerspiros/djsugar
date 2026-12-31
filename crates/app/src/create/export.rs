@@ -424,8 +424,9 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
                     still.push(c);
                 }
             }
-            for s in &mut q.strips {
-                s.solo = false;
+            // What a strip heard alone shuts out of the mix is out of the part, unless its own channel is heard alone.
+            if x.channels.iter().any(|&c| p.channels[c].solo) {
+                q.strips.iter_mut().for_each(|s| s.solo = false);
             }
             q.add_strip("Unheard");
             q.strips[nowhere].mute = true;
@@ -926,6 +927,18 @@ mod tests {
         assert_eq!(heard_on(&p, c), [3], "with its strip alone heard, so is the snare");
         (p.strips[3].solo, p.strips[2].solo, p.strips[1].output) = (false, true, 2);
         assert_eq!(heard_on(&p, c), [1], "a strip is heard through the one it feeds");
+        // Heard through a send alone, a stem has no more than that of it.
+        (p.strips[1].output, p.strips[1].sends) = (0, vec![super::super::SendTo { to: 2, level: 0.5, pre: false }]);
+        let solo = |p: &Project, parts, sub: &str| -> f32 {
+            let o = Options { parts, formats: only(&[3]), ..Options::default() };
+            let all = export(p, &o, 0, &d.join(sub), &Job::default()).unwrap();
+            let loud = |f: &PathBuf| sugar_decode::file(f).unwrap().frames.iter().map(|x| x[0] * x[0]).sum::<f32>();
+            all.iter().map(loud).sum()
+        };
+        p.channels[4].mute = true;
+        let (mix, part) = (solo(&p, Parts::Mix, "alone"), solo(&p, Parts::Strips, "part"));
+        assert!(mix > 0.0 && (part / mix - 1.0).abs() < 0.05, "{part} of {mix}");
+        p.channels[4].mute = false;
         (p.strips[2].solo, p.strips[0].solo) = (false, true);
         assert_eq!(heard_on(&p, c), [1, 3], "the master alone is everything");
     }

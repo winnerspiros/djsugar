@@ -339,6 +339,19 @@ mod tests {
 
     use std::f32::consts::TAU;
 
+    #[test]
+    fn a_drawn_filter_is_the_one_heard() {
+        let at = [100.0, 1000.0, 4000.0];
+        let drawn =
+            |kind, res| response(&Knobs { kind, hz: 1000.0, res, drive: 0.0, shape: 0, mix: 1.0 }, &at, 48_000.0);
+        let low = drawn(2, 0.0);
+        assert!(low[0].abs() < 0.5 && (low[1] + 6.0).abs() < 4.0 && low[2] < -40.0, "{low:?}");
+        let high = drawn(3, 0.0);
+        assert!(high[0] < -35.0 && high[2].abs() < 0.5, "{high:?}");
+        assert!(drawn(1, 0.9)[1] > low[1] + 6.0, "it rings at its corner");
+        assert_eq!(drawn(0, 0.5).iter().map(|v| v.round()).collect::<Vec<_>>(), [0.0; 3]);
+    }
+
     /// The level a tone at `tone` Hz comes out of a filter set to 1 kHz at.
     fn gain(kind: u8, res: f32, tone: f32) -> f32 {
         let rate = 48_000.0;

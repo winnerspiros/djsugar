@@ -128,6 +128,13 @@ fn key_of(line: &str) -> &str {
     line.split('\t').next().unwrap_or_default()
 }
 
+/// Whether `a` cannot work beside `b`: they turn one thing, or, unless a control may do `several`, one control does
+/// both. A tie on no device's name is on any.
+fn in_the_way(a: &Binding, b: &Binding, several: bool) -> bool {
+    let meets = a.port == b.port || a.port.is_empty() || b.port.is_empty();
+    a.param == b.param || !several && a.source == b.source && meets
+}
+
 /// The middle of a tie's stretch.
 fn middle(b: &Binding) -> f32 {
     (b.low + b.high) / 2.0
@@ -162,8 +169,9 @@ impl Links {
         if on {
             self.song.push(b.line());
         } else {
-            // The one of every song that stood aside for it is this one now.
-            self.aside.retain(|a| a.param != b.param);
+            // Those of every song that stood aside for it give way to this one now.
+            let several = self.learn.several;
+            self.aside.retain(|a| !in_the_way(a, &b, several));
         }
     }
 
@@ -184,7 +192,7 @@ impl Links {
         }
         self.learn.take(std::mem::take(&mut self.aside));
         let new: Vec<Binding> = lines.iter().filter_map(|l| Binding::parse(l)).collect();
-        self.aside = self.all().iter().filter(|b| new.iter().any(|n| n.param == b.param)).cloned().collect();
+        self.stand_aside(&new);
         self.learn.take(new);
         self.song = lines.to_vec();
         true
@@ -245,6 +253,24 @@ impl Links {
     fn forget_key(&mut self, key: &str) {
         self.learn.forget(key);
         self.song.retain(|l| key_of(l) != key);
+        // What stood aside for it alone works again.
+        let several = self.learn.several;
+        let ours: Vec<Binding> = self.song.iter().filter_map(|l| Binding::parse(l)).collect();
+        let free = |a: &Binding| !ours.iter().any(|o| in_the_way(a, o, several));
+        let (back, still) = std::mem::take(&mut self.aside).into_iter().partition(free);
+        self.aside = still;
+        self.learn.take(back);
+    }
+
+    /// Has the ties of every song that are in the way of the open song's `new` ones stand aside for them.
+    fn stand_aside(&mut self, new: &[Binding]) {
+        let several = self.learn.several;
+        let away: Vec<Binding> =
+            self.all().iter().filter(|b| new.iter().any(|n| in_the_way(b, n, several))).cloned().collect();
+        for b in away {
+            self.learn.forget(&b.param);
+            self.aside.push(b);
+        }
     }
 
     /// Whether `key` waits for a control to be tied to.
@@ -273,6 +299,8 @@ impl Links {
         if let Some(key) = self.learn.armed().map(str::to_owned) {
             // Tied before, it goes on working where it did; new, a song's own knob in that song.
             let was = self.all().iter().position(|b| b.param == key).map(|n| self.in_song(n));
+            let everywhere: Vec<Binding> =
+                (0..self.all().len()).filter(|n| !self.in_song(*n)).map(|n| self.all()[n].clone()).collect();
             self.learn.from(port, m);
             if self.learn.armed().is_some() {
                 return Did::Set(Vec::new());
@@ -301,6 +329,11 @@ impl Links {
             let own = was.unwrap_or_else(|| Tie::parse(&key).is_some_and(|t| t.of_one_song()));
             if let Some(n) = self.all().iter().position(|b| b.param == tied).filter(|_| own) {
                 self.set_in_song(n, true);
+                // What the control did in every song it does again in the others.
+                let gone =
+                    |b: &Binding| b.param != key && b.param != tied && self.all().iter().all(|x| x.param != b.param);
+                let lost: Vec<Binding> = everywhere.into_iter().filter(gone).collect();
+                self.aside.extend(lost);
             }
             return Did::Learned;
         }
@@ -437,6 +470,27 @@ mod tests {
         assert_eq!(Tie::at(TEMPO, 4, 1), TEMPO, "the song's tempo is on no strip");
         let old = ParamId::new(u16::MAX, Slot::Source, 9).pack().to_string();
         assert_eq!(Tie::parse(&old), Some(Tie::Knob(ParamId::new(OPEN, Slot::Source, 9))));
+    }
+
+    #[test]
+    fn a_control_used_in_every_song_is_lent_to_one_and_given_back() {
+        let mut l = Links::default();
+        let cc = [0xb0, 74, 9];
+        l.arm(&knob(0));
+        l.message("Box", &cc, |_| None);
+        l.arm(&knob(3));
+        l.message("Box", &cc, |_| None);
+        let song = l.song();
+        let of = |l: &Links| l.all().iter().map(|b| b.param.clone()).collect::<Vec<_>>();
+        assert_eq!((of(&l), song.len()), (vec![knob(3).key()], 1));
+        assert!(l.save().contains(&knob(0).key()), "the master's is kept: {}", l.save());
+        l.open_song(&[]);
+        assert_eq!(of(&l), [knob(0).key()], "another song has it back");
+        l.open_song(&song);
+        assert_eq!(of(&l), [knob(3).key()], "one thing at a time");
+        l.forget(0);
+        assert_eq!(of(&l), [knob(0).key()], "forgotten here, it is every song's again");
+        assert!(l.song().is_empty() && l.save().lines().count() == 1);
     }
 
     #[test]

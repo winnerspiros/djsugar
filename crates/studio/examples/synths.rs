@@ -59,6 +59,13 @@ fn main() {
         ("Electric piano, tines", Kind::Epiano, vec![(5, 1.0)]),
         ("Piano, sixteen keys from the bass up", Kind::Piano, vec![(3, 1.0)]),
         ("Electric piano, reeds, tremolo, chorus", Kind::Epiano, vec![(0, 1.0), (5, 1.0), (9, 0.5), (12, 0.5)]),
+        ("Grains, eight deep", Kind::Grains { sample: Some(1) }, vec![(5, 1.0)]),
+        ("Additive, a saw", Kind::Partials { image: None }, Vec::new()),
+        (
+            "Additive, all of it, three copies",
+            Kind::Partials { image: None },
+            (7..19).map(|k| (k, 0.5)).chain([(40, 3.0)]).collect(),
+        ),
         (
             "Drum, a snare with metal, four ringing",
             Kind::Drum,
@@ -77,7 +84,9 @@ fn main() {
     ];
     let only = std::env::args().nth(1).unwrap_or_default();
     for (name, kind, knobs) in cases.into_iter().filter(|c| c.0.contains(&only)) {
-        let mut inst = InstrumentSpec::new(kind).build(&Bank::default(), rate);
+        let mut bank = Bank::default();
+        bank.insert(1, djsugar_studio::Sample::mono(rate, (0..96_000).map(|i| (i as f32 * 0.03).sin()).collect()));
+        let mut inst = InstrumentSpec::new(kind).build(&bank, rate);
         for (i, v) in knobs {
             inst.set(i, v);
         }

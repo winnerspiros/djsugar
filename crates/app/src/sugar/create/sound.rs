@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use djsugar_studio::instrument::FIRST_SLICE_KEY;
 use djsugar_studio::instrument::presets::{Family, PRESETS};
 use djsugar_studio::instrument::sampler::knob;
+use djsugar_studio::instrument::{FIRST_SLICE_KEY, grains};
 use djsugar_studio::onsets::Onsets;
 use djsugar_studio::pitch::{self, Sung};
 use sugar_layout::Rect;
@@ -57,6 +57,10 @@ pub enum Sp {
     ToPattern,
     /// The sample becomes the deep synth's own wavetable.
     Table,
+    /// The sample taken apart into its partials, for the additive synth to play at any speed on any key.
+    Partials,
+    /// The sample as a cloud of grains, from where its kept part starts.
+    Grains,
     Pitch(i8),
     FadeIn(i8),
     FadeOut(i8),
@@ -102,6 +106,9 @@ type Split = Result<Vec<(String, PathBuf)>, String>;
 /// A sample's page at least this tall has its knobs under it, and its waveform is at most this tall.
 const KNOBS_UNDER: f32 = 600.0;
 const WAVE_MOST: f32 = 400.0;
+/// Under this width the section is on a phone held upright.
+const UPRIGHT: f32 = 480.0;
+const NARROWEST: f32 = 400.0;
 /// Peaks drawn across the waveform.
 const PEAKS: usize = 400;
 /// Milliseconds a fade steps by, and decibels the gain does.
@@ -124,8 +131,8 @@ pub struct Panel {
     looking: Option<Arc<Mutex<Option<Look>>>>,
     split: Option<(String, Arc<Mutex<Option<Split>>>)>,
     pub(super) keeping: Option<super::sound_keep::Keeping>,
-    /// The drum last put in key.
-    pub(super) keyed: Option<super::sound_keep::Keyed>,
+    /// The drums put in key, one a channel.
+    pub(super) keyed: Vec<super::sound_keep::Keyed>,
     wave: Rect,
     /// The trim edge a drag on the waveform holds: start or end.
     holding_end: bool,
@@ -328,13 +335,32 @@ impl Create {
                 Some(dir) => self.tune_to_keys(s, &dir),
                 None => say(s, "No room to keep it".to_owned()),
             },
-            Sp::Table => {
-                let Sound::Sample(path, _) = &self.project.channels[ch].sound else { return };
-                let path = path.clone();
+            Sp::Table | Sp::Partials | Sp::Grains => {
+                let Sound::Sample(path, e) = &self.project.channels[ch].sound else { return };
+                let (path, from) = (path.clone(), e.start.min(e.end));
+                let note = self.looked().and_then(|l| l.2.note);
                 self.edit();
-                self.project.channels[ch].sound = Sound::Table(path);
+                let into = match t {
+                    Sp::Table => Sound::Table,
+                    Sp::Partials => Sound::Partials,
+                    _ => Sound::Grains,
+                };
+                self.project.channels[ch].sound = into(path);
                 self.project.channels[ch].knobs.clear();
-                self.wave_open();
+                if t == Sp::Grains {
+                    // From the trim's start, its own note on its key.
+                    let ch = &mut self.project.channels[ch];
+                    ch.turn(grains::POSITION, from.max(0.02));
+                    if let Some(key) = note {
+                        ch.turn(grains::ROOT, key);
+                    }
+                }
+                // What can be done with it now are the pages of its waves, or its knobs.
+                if t == Sp::Table {
+                    self.wave_open()
+                } else {
+                    self.fx.knobs = true
+                }
                 self.start(s);
                 self.audition();
             }
@@ -661,6 +687,14 @@ impl Create {
         }
     }
 
+    /// The shape and seconds of the sound file the open channel's synth plays, once it was looked at.
+    pub(super) fn synth_look(&self) -> Option<(&[f32], f32)> {
+        let (Sound::Partials(path) | Sound::Grains(path)) = &self.project.channels.get(self.channel)?.sound else {
+            return None;
+        };
+        self.panel.look.as_ref().filter(|l| l.0 == *path).map(|l| (&l.1[..], l.2))
+    }
+
     /// Starts working out the open sample's look when it changed, and takes it once made.
     fn look_tick(&mut self) {
         if let Some(slot) = &self.panel.looking
@@ -669,7 +703,8 @@ impl Create {
             self.panel.look = Some(got);
             self.panel.looking = None;
         }
-        let Some(Sound::Sample(path, _)) = self.project.channels.get(self.channel).map(|c| &c.sound) else { return };
+        let sound = self.project.channels.get(self.channel).map(|c| &c.sound);
+        let Some(Sound::Sample(path, _) | Sound::Partials(path) | Sound::Grains(path)) = sound else { return };
         if self.panel.looking.is_some() || self.panel.look.as_ref().is_some_and(|l| &l.0 == path) {
             return;
         }
@@ -708,33 +743,58 @@ impl Create {
         let name = ch.name.clone();
         let (mark, _, kind) = super::sound_mark(&self.project.channels[self.channel].sound);
         kit::badge(p, Rect::new(x, y, 36.0, 36.0), mark, look::hue(self.channel));
-        p.text_in(x + 46.0, y + 17.0, 114.0, kit::TITLE, &name);
-        p.text_in(x + 46.0, y + 32.0, 114.0, kit::CAPTION, kind);
-        x += 168.0;
+        let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
+        // On a phone held upright the marks say it without their words.
+        let small = r.w < UPRIGHT;
+        let narrow = r.w < NARROWEST;
+        let room = match (narrow, small) {
+            (true, _) => -8.0,
+            (_, true) => 64.0,
+            _ => 114.0,
+        };
+        // The narrowest have room for the badge alone.
+        if !narrow {
+            p.text_in(x + 46.0, y + 17.0, room, kit::TITLE, &name);
+            p.text_in(x + 46.0, y + 32.0, room, kit::CAPTION, kind);
+        }
+        x += room + 54.0;
+        // The FM synth's grid takes the room between the name and what stands over its other half.
+        let raised = self.fm_raised(body);
+        if raised {
+            x = r.x + r.w - 8.0 - super::fxui_fm::ASIDE;
+        }
         let hear = Target::Create(Cr::Sound(Sp::Hear));
-        let face = (Some(kit::Icon::Play), "Hear");
-        kit::tool(p, s, Rect::new(x, y, 84.0, 36.0), face, kit::Look::Main(SUGAR), hear);
-        x += 90.0;
+        let (w, word) = if small { (TOUCH, "") } else { (84.0, "Hear") };
+        kit::tool(p, s, Rect::new(x, y, w, 36.0), (Some(kit::Icon::Play), word), kit::Look::Main(SUGAR), hear);
+        x += w + 6.0;
         let on = self.rec.recording();
-        let rec = if on { format!("Stop {:.1}s", self.rec.seconds()) } else { "Record".to_owned() };
+        let rec = if on { format!("Stop {:.1}s", self.rec.seconds()) } else { word.replace("Hear", "Record") };
         let rx = x;
-        x = chip(p, s, Rect::new(x, y, 104.0, 36.0), &rec, on, Cr::Sound(Sp::Record)) + 6.0;
+        let w = if small && !on { TOUCH } else { 104.0 };
+        x = chip(p, s, Rect::new(x, y, w, 36.0), &rec, on, Cr::Sound(Sp::Record)) + 6.0;
         if on {
-            p.rect(rx + 4.0, y + 32.0, 96.0 * self.rec.level().min(1.0), 3.0, 1.5, TEXT);
+            p.rect(rx + 4.0, y + 32.0, (w - 8.0) * self.rec.level().min(1.0), 3.0, 1.5, TEXT);
         }
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
-            x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "Edit", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
+            x = chip(
+                p,
+                s,
+                Rect::new(x, y, if small { 58.0 } else { 64.0 }, 36.0),
+                "Edit",
+                false,
+                Cr::Edit(super::edit::Ed::Channel),
+            ) + 6.0;
         }
-        x = self.to_pads_chip(p, s, Rect::new(x, y, 84.0, 36.0));
+        x = self.to_pads_chip(p, s, Rect::new(x, y, if small { 50.0 } else { 84.0 }, 36.0));
         x = self.keep_chips(p, s, (x, y), r.x + r.w - 192.0);
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
-        self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
+        let w = if small { TOUCH } else { 84.0 };
+        self.knobs_chip(p, s, Rect::new(r.x + r.w - w - 8.0, y, w, 36.0));
         // Beside the knobs, and the plugins where there are any.
         let beside = if cfg!(any(target_os = "android", target_os = "ios")) { 2.0 } else { 3.0 };
-        self.wave_chip(p, s, Rect::new(r.x + r.w - 92.0 * beside, y, 84.0, 36.0));
-        let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
+        self.wave_chip(p, s, Rect::new(r.x + r.w - (w + 8.0) * beside, y, w, 36.0));
         if self.wave_shown() {
             return self.wave_page(p, s, body);
         }
@@ -911,6 +971,8 @@ impl Create {
             sung.then(|| ("To notes".to_owned(), false, Sp::ToNotes)),
             apart.then(|| ("To keys".to_owned(), false, Sp::ToKeys)),
             Some(("To synth".to_owned(), false, Sp::Table)),
+            Some(("To partials".to_owned(), false, Sp::Partials)),
+            Some(("To grains".to_owned(), false, Sp::Grains)),
             Some(("Reset".to_owned(), false, Sp::Reset)),
         ];
         // Each tool's place along its row and its width, and the row.
@@ -1184,7 +1246,10 @@ mod tests {
     fn every_preset_of_a_family_is_reached_by_dragging_the_grid() {
         let mut s = state();
         for f in 0..Family::ALL.len() {
-            press(&mut s, Sp::Family(f as u8));
+            // The one shown pressed again would show them all.
+            if usize::from(s.create.panel.family) != f {
+                press(&mut s, Sp::Family(f as u8));
+            }
             let of: Vec<usize> = djsugar_studio::instrument::presets::of(Family::ALL[f]).map(|p| p.0).collect();
             let mut seen = std::collections::HashSet::new();
             for _ in 0..of.len() + 1 {
@@ -1220,12 +1285,45 @@ mod tests {
     }
 
     #[test]
+    fn a_samples_buttons_stand_apart_on_every_phone_held_upright() {
+        let mut s = state();
+        sample(&mut s);
+        for w in [360.0, 390.0, 411.0, 479.0] {
+            super::super::tests::paint_at(&mut s, w, 800.0);
+            let row = [
+                Cr::Sound(Sp::Hear),
+                Cr::Sound(Sp::Record),
+                Cr::Edit(super::super::edit::Ed::Channel),
+                Cr::Pads(super::super::pads::Pd::ChopOpen),
+                Cr::Fx(super::super::fxui::Fx::Knobs),
+            ];
+            let at: Vec<Rect> = row.iter().map(|t| s.rect_of(Target::Create(*t)).expect("on the row")).collect();
+            assert!(at.windows(2).all(|r| r[0].x + r[0].w <= r[1].x + 0.5), "{w}: {at:?}");
+            assert!(at.iter().all(|r| r.w >= TOUCH - 0.5), "{w}: {at:?}");
+        }
+    }
+
+    #[test]
     fn a_sample_becomes_a_synth_and_undo_brings_it_back() {
         let mut s = state();
         let c = sample(&mut s);
         press(&mut s, Sp::Table);
         assert_eq!(s.create.project.channels[c].sound, Sound::Table("/x/loop.wav".into()));
         s.create_press(Cr::Undo, (0.0, 0.0));
+        assert!(edit_of(&s, c).is_plain());
+        press(&mut s, Sp::Partials);
+        assert_eq!(s.create.project.channels[c].sound, Sound::Partials("/x/loop.wav".into()));
+        assert!(s.create.knobs_shown(), "its knobs are what it is played with now");
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        s.create.sample_edit().unwrap().start = 0.4;
+        press(&mut s, Sp::Grains);
+        let ch = &s.create.project.channels[c];
+        assert_eq!(
+            (&ch.sound, ch.spec().unwrap().value(grains::POSITION)),
+            (&Sound::Grains("/x/loop.wav".into()), 0.4)
+        );
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        s.create.sample_edit().unwrap().start = 0.0;
         assert!(edit_of(&s, c).is_plain());
     }
 

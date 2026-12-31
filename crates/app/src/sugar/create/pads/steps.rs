@@ -23,9 +23,9 @@ const TURN: f32 = 90.0;
 /// The keys the first four channels' beats go to: kick, snare, hat, clap.
 const BEAT_KEYS: [u8; 4] = [36, 38, 42, 39];
 
-/// The step of a pattern `len` steps long note `n` is nearest to: one played a little early is still that step's.
+/// The step of a pattern `len` steps long note `n` is: one played a little early is still that step's.
 fn step_of(n: &Note, len: u32) -> u32 {
-    (n.at + STEP / 2) / STEP % len.max(1)
+    (n.at + STEP / 4) / STEP % len.max(1)
 }
 
 /// The step a finger is on: its pad and step, whether it paints or wipes, and the velocity it began from.
@@ -65,10 +65,16 @@ impl Create {
         note.map(|n| n.vel).or_else(step)
     }
 
-    /// The channel's steps of the rack as notes among the pads' own, so there is one place to change.
-    fn steps_as_notes(&mut self) {
-        if self.project.patterns.get(self.pattern).is_some_and(|p| p.steps[self.channel].iter().any(|v| *v > 0)) {
-            self.project.steps_to_notes(self.pattern, self.channel);
+    /// The rack's steps of the channel, which play its first pad, when that is on `key`.
+    fn rack_steps(&mut self, key: u8) -> Option<&mut Vec<u8>> {
+        let first = self.project.channels.get(self.channel)?.step_key() == key;
+        self.project.patterns.get_mut(self.pattern)?.steps.get_mut(self.channel).filter(|_| first)
+    }
+
+    /// Every step of the rack that plays `key` taken away.
+    fn rack_wiped(&mut self, key: u8) {
+        if let Some(row) = self.rack_steps(key) {
+            row.fill(0);
         }
     }
 
@@ -76,11 +82,22 @@ impl Create {
     fn pad_step_set(&mut self, i: usize, at: u32, vel: u8) {
         let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
         let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
+        // A step of the rack is changed where it is, with all else it was given there.
+        if let Some(step) = self.rack_steps(key).and_then(|row| row.get_mut(at as usize)).filter(|v| **v > 0) {
+            *step = vel;
+            if vel > 0 {
+                return;
+            }
+        }
         let Some(notes) = self.notes() else { return };
         let there = |n: &Note| n.pitch == key && step_of(n, len) == at;
         if vel == 0 {
             notes.retain(|n| !there(n));
-        } else if let Some(n) = notes.iter_mut().find(|n| there(n)) {
+            return;
+        }
+        // The one that is heard, else one that is silent there is struck again.
+        let on = notes.iter().position(|n| there(n) && !n.mute).or_else(|| notes.iter().position(there));
+        if let Some(n) = on.and_then(|i| notes.get_mut(i)) {
             (n.vel, n.mute) = (vel, false);
         } else {
             notes.push(Note::new(at * STEP, STEP, key, vel));
@@ -93,7 +110,6 @@ impl Create {
         let was = self.pad_step_at(step, key);
         self.choose_pad(i);
         self.edit();
-        self.steps_as_notes();
         let on = was.is_none();
         self.pads.stroke = Some(Stroke { pad: i, step, on, from: was.unwrap_or(HARD), way: None });
         if on {
@@ -148,7 +164,18 @@ impl Create {
         let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
         let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
         self.edit();
-        self.steps_as_notes();
+        match n {
+            // Moved along, they are notes: the rack's have no place between its steps.
+            3 | 4 if self.rack_steps(key).is_some() => {
+                self.project.steps_to_notes(self.pattern, self.channel);
+            }
+            3 | 4 => {}
+            7 => {
+                let first = self.project.channels[self.channel].step_key();
+                self.rack_wiped(first);
+            }
+            _ => self.rack_wiped(key),
+        }
         self.pads.seed = self.pads.seed.wrapping_add(1);
         let seed = self.pads.seed;
         let Some(notes) = self.notes() else { return };
@@ -195,7 +222,7 @@ impl Create {
         }
         let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
         self.edit();
-        self.steps_as_notes();
+        keys.iter().flatten().for_each(|k| self.rack_wiped(*k));
         let Some(notes) = self.notes() else { return };
         for (row, key) in rows.iter().zip(keys).filter_map(|(r, k)| Some((r, k?))) {
             notes.retain(|n| n.pitch != key);

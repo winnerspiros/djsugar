@@ -1,7 +1,7 @@
-//! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
-//! synth with the trio and the bass in front of it; strings and bars worked out from how they move; a drawbar
-//! organ; one drum designed from the ground up; an electric piano; a piano; the boom, for kicks and 808s; six-way FM.
+//! The built-in instruments: synths (subtractive, wavetable, FM, additive, analog, modelled), samplers, grains, drum
+//! machines and designers, keyboards and organs.
 
+mod analog;
 mod bass;
 pub mod boom;
 pub mod deep;
@@ -10,12 +10,16 @@ mod drums;
 pub mod epiano;
 pub mod fm;
 mod front;
+pub mod grains;
+mod held;
 pub mod kit;
 pub mod kits;
 pub mod knobs;
 pub mod multi;
 pub mod organ;
+pub mod partials;
 pub mod piano;
+mod poly;
 pub mod presets;
 pub mod region;
 pub mod sampler;
@@ -131,6 +135,18 @@ pub enum Kind {
     Boom,
     /// Six operators and a matrix of what each does to each.
     Fm,
+    /// Up to 256 sines a note, drawn by shapes or by the partials of `image`, a bank sample.
+    Partials {
+        #[serde(default)]
+        image: Option<u32>,
+    },
+    /// A cloud of short pieces of a bank sample, from any place in it.
+    Grains {
+        #[serde(default)]
+        sample: Option<u32>,
+    },
+    /// A saw and a pulse at once, a second oscillator to tie and to push with, a high-pass and a ladder.
+    Analog,
 }
 
 impl Kind {
@@ -138,7 +154,9 @@ impl Kind {
     pub fn samples(&self) -> Vec<u32> {
         match self {
             Kind::Sampler { sample, .. } => vec![*sample],
-            Kind::Deep { table } => table.iter().copied().collect(),
+            Kind::Deep { table: id } | Kind::Partials { image: id } | Kind::Grains { sample: id } => {
+                id.iter().copied().collect()
+            }
             Kind::Zones { regions } => {
                 let mut ids: Vec<u32> = regions.iter().map(|r| r.sample).collect();
                 ids.sort_unstable();
@@ -171,6 +189,9 @@ impl InstrumentSpec {
             Kind::Piano => &piano::PARAMS,
             Kind::Boom => &boom::PARAMS,
             Kind::Fm => &fm::FM_PARAMS,
+            Kind::Partials { .. } => &partials::PARAMS,
+            Kind::Grains { .. } => &grains::PARAMS,
+            Kind::Analog => &analog::PARAMS,
         }
     }
 
@@ -187,6 +208,9 @@ impl InstrumentSpec {
             Kind::Piano => &piano::KNOBS,
             Kind::Boom => &boom::KNOBS,
             Kind::Fm => &fm::KNOBS,
+            Kind::Partials { .. } => &partials::KNOBS,
+            Kind::Grains { .. } => &grains::KNOBS,
+            Kind::Analog => &analog::KNOBS,
             _ => &[],
         }
     }
@@ -204,6 +228,9 @@ impl InstrumentSpec {
             Kind::Piano => &piano::GROUPS,
             Kind::Boom => &boom::GROUPS,
             Kind::Fm => &fm::GROUPS,
+            Kind::Partials { .. } => &partials::GROUPS,
+            Kind::Grains { .. } => &grains::GROUPS,
+            Kind::Analog => &analog::GROUPS,
             Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
@@ -251,6 +278,9 @@ impl InstrumentSpec {
             Kind::Boom if self.value(boom::OVER) >= 1.5 => &[(boom::OVER, 0.0), (boom::GLIDE, 0.2)],
             Kind::Boom => &[(boom::GLIDE, 0.2)],
             Kind::Fm => &[(fm::at::GLIDE, 0.2), (fm::at::MODE, 2.0)],
+            Kind::Partials { .. } => &[(partials::at::GLIDE, 0.2), (partials::at::MODE, 2.0)],
+            Kind::Grains { .. } => &[(grains::GLIDE, 0.2), (grains::MODE, 2.0)],
+            Kind::Analog => &[(analog::knob_at::GLIDE, 0.2), (analog::knob_at::MODE, 2.0)],
             _ => return,
         };
         if knobs[0].1 > 0.0 && self.value(knobs[0].0) > 0.0 {
@@ -301,6 +331,12 @@ impl InstrumentSpec {
             Kind::Piano => Box::new(piano::Piano::new(rate)),
             Kind::Boom => Box::new(boom::Boom::new(rate)),
             Kind::Fm => Box::new(fm::Fm::new(rate)),
+            Kind::Partials { image } => {
+                let own = image.and_then(|id| partials::Image::of(bank.get(id)?));
+                Box::new(partials::new(rate, own))
+            }
+            Kind::Grains { sample } => Box::new(grains::new(rate, sample.and_then(|id| bank.get(id).cloned()))),
+            Kind::Analog => Box::new(analog::new(rate)),
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -410,6 +446,9 @@ mod tests {
             Kind::Piano,
             Kind::Boom,
             Kind::Fm,
+            Kind::Partials { image: Some(1) },
+            Kind::Grains { sample: Some(1) },
+            Kind::Analog,
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);
@@ -477,6 +516,64 @@ mod tests {
         let (mut l, mut r) = (vec![0.0; 4800], vec![0.0; 4800]);
         s.render(&mut l, &mut r);
         assert!(l.iter().any(|v| v.abs() > 0.01) && r.iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn keys_let_go_after_mono_was_turned_off_leave_no_note_hanging() {
+        let kinds = [Kind::Deep { table: None }, Kind::Analog, Kind::Partials { image: None }];
+        for kind in kinds {
+            let spec = InstrumentSpec::new(kind);
+            let mode = (0..spec.descs().len()).find(|&i| spec.choices(i).is_some_and(|c| c.contains(&"Legato")));
+            let mode = mode.expect("a knob for it");
+            let mut inst = spec.build(&Bank::default(), 48_000.0);
+            inst.set(mode, 1.0);
+            inst.note_on(60, 1.0);
+            inst.note_on(64, 1.0);
+            inst.set(mode, 0.0);
+            inst.note_off(60);
+            inst.note_off(64);
+            inst.set(mode, 1.0);
+            play(inst.as_mut(), 67, 4800);
+            inst.note_off(67);
+            // The other way round: a chord held, then mono, whose note takes one of its voices.
+            inst.set(mode, 0.0);
+            inst.note_on(60, 1.0);
+            inst.note_on(64, 1.0);
+            inst.set(mode, 1.0);
+            inst.note_on(67, 1.0);
+            [60, 64, 67].into_iter().for_each(|k| inst.note_off(k));
+            let (mut l, mut r) = (vec![0.0; 192_000], vec![0.0; 192_000]);
+            inst.render(&mut l, &mut r);
+            assert!(inst.idle(), "{:?} still sounds", spec.kind);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn one_voices_next_note_has_nothing_of_the_last_ones_place_or_bend() {
+        for kind in [Kind::Deep { table: None }, Kind::Partials { image: None }] {
+            let spec = InstrumentSpec::new(kind);
+            let mode = (0..spec.descs().len()).find(|&i| spec.choices(i).is_some_and(|c| c.contains(&"Legato")));
+            let second = |moved: bool| {
+                let mut inst = spec.build(&Bank::default(), 48_000.0);
+                inst.set(mode.expect("a knob for it"), 1.0);
+                inst.note_on(60, 1.0);
+                if moved {
+                    inst.pan(60, -1.0);
+                    inst.expression(60, 0.5, 0.0, 0.0);
+                }
+                let (mut l, mut r) = (vec![0.0; 9600], vec![0.0; 9600]);
+                inst.render(&mut l, &mut r);
+                inst.note_on(64, 1.0);
+                inst.render(&mut l, &mut r);
+                (l, r) = (vec![0.0; 9600], vec![0.0; 9600]);
+                inst.render(&mut l, &mut r);
+                (pitch(&l, 48_000.0), r.iter().any(|v| v.abs() > 0.01))
+            };
+            let (plain, after) = (second(false), second(true));
+            assert!((plain.0 - after.0).abs() < 6.0 && after.1, "{:?}: {plain:?} {after:?}", spec.kind);
+        }
     }
 
     #[test]
@@ -568,7 +665,12 @@ mod tests {
         let own = [(2, 0.5), (4, 0.5), (7, 1.0), (11, 0.5), (15, 1.0), (18, 0.0), (19, 3.5), (20, 0.3), (26, 0.5)];
         put(&mut bass, &own);
 
-        for spec in [on, trio, bass] {
+        let mut analog = InstrumentSpec::new(Kind::Analog);
+        let own = [(1, 0.5), (2, 0.3), (4, 0.6), (7, 0.2), (8, 0.3), (9, 0.3), (10, 0.5), (13, 0.4), (15, 40.0)];
+        let more = [(30, 1.0), (31, 3.5), (33, 0.1), (34, 0.3), (35, 0.2), (36, 0.3), (37, 2.0), (42, 0.15), (46, 0.3)];
+        put(&mut analog, &[&own[..], &more].concat());
+
+        for spec in [on, trio, bass, analog] {
             assert_eq!(spec.groups().iter().map(|g| g.count).sum::<usize>(), spec.descs().len());
             let plain = phrase(&spec.kind, &spec.params);
             assert_eq!(plain, phrase(&spec.kind, &spec.params), "the same every time");
@@ -589,9 +691,20 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn slid_notes_glide_on_every_synth_that_can() {
-        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Trio, Kind::Bass, Kind::Boom] {
+        for kind in [
+            Kind::Synth,
+            Kind::Deep { table: None },
+            Kind::Trio,
+            Kind::Bass,
+            Kind::Boom,
+            Kind::Partials { image: None },
+        ] {
             let mut spec = InstrumentSpec::new(kind);
             spec.slide();
+            if let Kind::Partials { .. } = spec.kind {
+                // Its sine: the crossings of a sum of many say little of its pitch.
+                spec.params[partials::at::SHAPE_A] = 3.0;
+            }
             let mut inst = spec.build(&Bank::default(), 48_000.0);
             play(inst.as_mut(), 45, 9600);
             // An octave up, on its way: neither key yet.
