@@ -21,8 +21,6 @@ mod synth;
 mod trio;
 pub mod wavetable;
 
-use std::sync::Arc;
-
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -250,7 +248,7 @@ impl InstrumentSpec {
             Kind::Drums => Box::new(DrumMachine::new(rate)),
             Kind::Bass808 => Box::new(Bass808::new(rate)),
             Kind::Deep { table } => {
-                let own = table.and_then(|id| Table::from_sample(bank.get(id)?)).map(Arc::new);
+                let own = table.and_then(|id| Table::of(bank.get(id)?));
                 Box::new(Deep::new(rate, own))
             }
             Kind::Trio => Box::new(trio::new(rate)),

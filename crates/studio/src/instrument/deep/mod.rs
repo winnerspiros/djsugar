@@ -119,7 +119,7 @@ impl Deep {
         match i {
             0 => self.basic,
             OWN => self.own.as_deref().unwrap_or(self.basic),
-            i => self.ready.get(i - 1).unwrap_or(self.basic),
+            i => self.ready.get(super::wavetable::place(i)).unwrap_or(self.basic),
         }
     }
 
