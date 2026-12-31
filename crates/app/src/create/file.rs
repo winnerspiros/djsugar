@@ -535,15 +535,15 @@ impl Clip {
 
 impl Project {
     pub fn to_json(&self) -> Value {
-        let arrangement = |name: &str, clips: &[Clip], markers: &[Marker], looped: Option<(u32, u32)>| {
+        let arrangement = |id: u32, name: &str, clips: &[Clip], markers: &[Marker], looped: Option<(u32, u32)>| {
             json!({
-                "name": name, "clips": list(clips, Clip::to_json),
+                "id": id, "name": name, "clips": list(clips, Clip::to_json),
                 "markers": list(markers, |m| json!([m.at, m.name])), "loop": looped,
             })
         };
         let arrangements = self.arrangements.iter().enumerate().map(|(i, a)| match i == self.arrangement {
-            true => arrangement(&a.name, &self.clips, &self.markers, self.looped),
-            false => arrangement(&a.name, &a.clips, &a.markers, a.looped),
+            true => arrangement(a.id, &a.name, &self.clips, &self.markers, self.looped),
+            false => arrangement(a.id, &a.name, &a.clips, &a.markers, a.looped),
         });
         json!({
             "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "pitch": self.pitch, "sig": self.sig,
@@ -575,6 +575,7 @@ impl Project {
         let clips = |v: &Value| v.list("clips").iter().filter_map(Clip::from_json).collect::<Vec<_>>();
         let pair = |x: &Value| Some((whole(x.get(0)?)?, whole(x.get(1)?)?)).filter(|(a, b)| b > a);
         let arrangement = |a: &Value| Arrangement {
+            id: a.int("id") as u32,
             name: a.text("name"),
             clips: clips(a),
             markers: {
@@ -588,9 +589,10 @@ impl Project {
             // The oldest files keep one arrangement's clips at the top.
             arrangements.push(Arrangement { name: "Arrangement 1".into(), clips: clips(v), ..Arrangement::default() });
         }
+        super::number_arrangements(&mut arrangements);
         let open = (v.int("open") as usize).min(arrangements.len() - 1);
         let out = std::mem::take(&mut arrangements[open]);
-        arrangements[open].name.clone_from(&out.name);
+        (arrangements[open].id, arrangements[open].name) = (out.id, out.name.clone());
         let track = |t: &Value| Track {
             name: t.text("name"),
             colour: t.colour(),

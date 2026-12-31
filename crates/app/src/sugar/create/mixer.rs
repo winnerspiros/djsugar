@@ -17,6 +17,7 @@ use super::fxui_pics::correlation_ink;
 use super::kit::{self, S1, S2, S3, S4};
 use super::mixer_auto::{Am, Auto};
 use super::mixer_follow::Fo;
+use super::playlist::Home;
 use super::{Cr, Create, DIM, Grab, Named, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::live::Live;
 use crate::create::render::{self, What};
@@ -88,7 +89,7 @@ enum Done {
     Reference(String, Report),
     /// What the strip of this id put out, as a file with the gain it needs, how many steps it is of and of which
     /// arrangement.
-    Bounced(u16, (PathBuf, f32), (u32, usize)),
+    Bounced(u16, (PathBuf, f32), (u32, Home)),
     Failed(String),
 }
 
@@ -780,7 +781,7 @@ impl Create {
         let Some(dir) = crate::create::projects_dir().map(|d| d.join("bounces")) else { return };
         // A bar past the song's end, for echoes to ring out.
         let len = self.project.song_steps() + self.project.bar_steps();
-        let of = (len, self.project.arrangement);
+        let of = (len, self.arrangement_open());
         let mut p = self.whole();
         // Played for itself, whatever is soloed or muted.
         p.strips[i].mute = false;
@@ -796,10 +797,10 @@ impl Create {
     }
 
     /// Puts what strip `id` put out on the song, through a strip that stands in for it: the mix stays as it was.
-    fn put_bounce(&mut self, s: &mut State, id: u16, (path, gain): (PathBuf, f32), (len, arrangement): (u32, usize)) {
-        let there = self.project.engine_ids().1.iter().position(|&n| n == id);
-        let Some(i) = there.filter(|_| arrangement < self.project.arrangements.len()) else {
-            return say(s, format!("What it was made from was deleted: the sound is {}", path.display()));
+    fn put_bounce(&mut self, s: &mut State, id: u16, (path, gain): (PathBuf, f32), (len, home): (u32, Home)) {
+        let strip = self.project.engine_ids().1.iter().position(|&n| n == id);
+        let (Some(i), Some(arrangement)) = (strip, self.arrangement_at(home)) else {
+            return say(s, format!("What it was made for is gone: the sound is {}", path.display()));
         };
         let was = self.project.strips[i].name.clone();
         let name = format!("{was} audio");

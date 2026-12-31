@@ -79,10 +79,34 @@ pub struct Marker {
 /// One of the project's arrangements: its clips, markers and loop region, kept while another is open.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Arrangement {
+    /// Its own among the project's, whatever is deleted, added or undone: work begun for it finds it by this.
+    pub id: u32,
     pub name: String,
     pub clips: Vec<Clip>,
     pub markers: Vec<Marker>,
     pub looped: Option<(u32, u32)>,
+}
+
+/// The highest number an arrangement of any project was given.
+static NUMBERED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A number no arrangement of `all` has or, since the program began, had.
+fn arrangement_id(all: &[Arrangement]) -> u32 {
+    note_numbers(all);
+    NUMBERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+fn note_numbers(all: &[Arrangement]) {
+    NUMBERED.fetch_max(all.iter().map(|a| a.id).max().unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Has those that come from a file numbered: in order when two have the same number, as in older files. None of their
+/// numbers is given again.
+pub(crate) fn number_arrangements(all: &mut [Arrangement]) {
+    if (1..all.len()).any(|i| all[..i].iter().any(|a| a.id == all[i].id)) {
+        all.iter_mut().zip(0..).for_each(|(a, n)| a.id = n);
+    }
+    note_numbers(all);
 }
 
 /// The scales the piano roll lights, as the steps of each from its root.
@@ -326,7 +350,8 @@ impl Project {
     /// A new empty arrangement, opened.
     pub fn add_arrangement(&mut self) -> usize {
         let n = self.arrangements.len();
-        self.arrangements.push(Arrangement { name: format!("Arrangement {}", n + 1), ..Arrangement::default() });
+        let id = arrangement_id(&self.arrangements);
+        self.arrangements.push(Arrangement { id, name: format!("Arrangement {}", n + 1), ..Arrangement::default() });
         self.open_arrangement(n);
         n
     }

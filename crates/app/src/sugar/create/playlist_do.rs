@@ -1,7 +1,7 @@
 //! What the SONG section's buttons, lists and keys do: to the chosen clips, a track, a marker's section, the song's
 //! time and its arrangements, and a performance launched live.
 
-use super::playlist::{Ar, Ct, Hold, Kn, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, Tm, Tr};
+use super::playlist::{Ar, Ct, Hold, Home, Kn, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, Tm, Tr};
 use super::playlist_perf::{MOTIONS, SYNC};
 use super::*;
 use crate::create::{SIZES, Track};
@@ -357,18 +357,7 @@ impl Create {
     fn pattern_now(&self, n: usize) -> Option<usize> {
         let all = &self.project.patterns;
         let Some(was) = self.list.copied_of.get(&n) else { return (n < all.len()).then_some(n) };
-        let named = |p: &crate::create::Pattern| p.name == was.name;
-        let plays = |p: &crate::create::Pattern| (&p.steps, &p.notes, p.len) == (&was.steps, &was.notes, was.len);
-        let here = |is: &dyn Fn(&crate::create::Pattern) -> bool| all.get(n).is_some_and(is).then_some(n);
-        // By both its name and its notes, then by one of them, where it was before elsewhere. Renamed and changed as
-        // well, it is told by none having come or gone.
-        here(&|p| named(p) && plays(p))
-            .or_else(|| all.iter().position(|p| named(p) && plays(p)))
-            .or_else(|| here(&named))
-            .or_else(|| all.iter().position(named))
-            .or_else(|| here(&plays))
-            .or_else(|| all.iter().position(plays))
-            .or((all.len() == self.list.copied_among).then_some(n))
+        found_again(all, was, n, self.list.copied_among)
     }
 
     /// Another project is about to be opened: what was chosen, launched or on its way for this one is let go. A copied
@@ -552,11 +541,6 @@ impl Create {
                 p.open_arrangement(if n == 0 { 1 } else { n - 1 });
                 p.arrangements.remove(n);
                 p.arrangement -= usize::from(p.arrangement > n);
-                // What is on its way for one of the others finds it by its new number, for this one nowhere.
-                let bounce = self.list.bounce.as_mut().map(|b| &mut b.3);
-                for k in bounce.into_iter().chain(self.list.stems.as_mut().map(|x| &mut x.3)) {
-                    *k = if *k == n { usize::MAX } else { *k - usize::from(*k > n) };
-                }
             }
             Ar::Remove => {}
         }
@@ -626,7 +610,7 @@ impl Create {
         });
         let clip = Clip::new(track, from, to - from, Kind::Audio(PathBuf::new()));
         let from = v.iter().map(|&i| self.project.clips[i].clone()).collect();
-        self.list.bounce = Some((job, from, clip, self.project.arrangement));
+        self.list.bounce = Some((job, from, clip, self.arrangement_open()));
         say(s, format!("Making {name}..."));
     }
 
@@ -643,9 +627,9 @@ impl Create {
             Ok(made) => made,
             Err(e) => return say(s, e),
         };
-        if arrangement >= self.project.arrangements.len() {
-            return say(s, format!("Its arrangement was deleted: the sound is {}", path.display()));
-        }
+        let Some(arrangement) = self.arrangement_at(arrangement) else {
+            return say(s, format!("What it was made for is gone: the sound is {}", path.display()));
+        };
         self.edit();
         self.in_arrangement(arrangement, |c| {
             // Those still there as they were, wherever they are among the clips now.
@@ -678,13 +662,7 @@ impl Create {
     pub(super) fn patterns_went(&mut self, was: Option<Vec<crate::create::Pattern>>) {
         let Some(was) = was.filter(|was| *was != self.project.patterns) else { return };
         let all = &self.project.patterns;
-        let went = |(k, p): (usize, &crate::create::Pattern)| {
-            let named = |q: &crate::create::Pattern| q.name == p.name;
-            let same = all.get(k).filter(|q| *q == p).map(|_| k).or_else(|| all.iter().position(|q| q == p));
-            let by_name = || all.get(k).filter(|q| named(q)).map(|_| k).or_else(|| all.iter().position(named));
-            same.or_else(by_name).or((all.len() == was.len()).then_some(k))
-        };
-        let at: Vec<Option<usize>> = was.iter().enumerate().map(went).collect();
+        let at: Vec<Option<usize>> = was.iter().enumerate().map(|(k, p)| found_again(all, p, k, was.len())).collect();
         let at = |k: usize| at.get(k).copied().flatten();
         self.list.perf.renumber(at);
         self.project.stage.retain_mut(|c| match &mut c.kind {
@@ -693,13 +671,23 @@ impl Create {
         });
     }
 
+    /// The song open and the number of its arrangement open, for work that ends when others may be.
+    pub(super) fn arrangement_open(&self) -> Home {
+        (self.history.song(), self.project.arrangements[self.project.arrangement].id)
+    }
+
+    /// Where that arrangement is; None when it is gone, or its song is.
+    pub(super) fn arrangement_at(&self, (song, id): Home) -> Option<usize> {
+        self.project.arrangements.iter().position(|a| a.id == id).filter(|_| self.history.song() == song)
+    }
+
     /// The clips of arrangement `n`, open or not.
     pub(super) fn clips_in(&self, n: usize) -> &[Clip] {
         let p = &self.project;
         if n == p.arrangement { &p.clips } else { p.arrangements.get(n).map_or(&[], |a| &a.clips) }
     }
 
-    /// Has `f` done in arrangement `n`, or in the one open when that is gone, which is the one open afterwards.
+    /// Has `f` done in arrangement `n`; the one open now is open afterwards.
     pub(super) fn in_arrangement(&mut self, n: usize, f: impl FnOnce(&mut Self)) {
         let open = self.project.arrangement;
         self.project.open_arrangement(n);
@@ -720,6 +708,18 @@ impl Create {
             Kind::Cue(_) => "Cue".into(),
         }
     }
+}
+
+/// Where in `all` the pattern is that was `was`, at `n` of `among`: told by both its name and its notes, then by one of
+/// them, there before elsewhere. Renamed and changed as well, it is told by none having come or gone.
+fn found_again(all: &[crate::create::Pattern], was: &crate::create::Pattern, n: usize, among: usize) -> Option<usize> {
+    let named = |p: &crate::create::Pattern| p.name == was.name;
+    let plays = |p: &crate::create::Pattern| (&p.steps, &p.notes, p.len) == (&was.steps, &was.notes, was.len);
+    let find = |is: &dyn Fn(&crate::create::Pattern) -> bool| {
+        all.get(n).is_some_and(is).then_some(n).or_else(|| all.iter().position(is))
+    };
+    let both = |p: &crate::create::Pattern| named(p) && plays(p);
+    find(&both).or_else(|| find(&named)).or_else(|| find(&plays)).or((all.len() == among).then_some(n))
 }
 
 /// The pattern a clip plays, by its place.
