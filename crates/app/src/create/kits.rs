@@ -217,7 +217,10 @@ impl Project {
             }
         }
         let Sound::Kit(kit) = &mut self.channels[c].sound else { return None };
-        kit.pads[i] = Pad::default();
+        // The rest were silent beside the only pad heard alone, and stay so.
+        if std::mem::take(&mut kit.pads[i]).solo && !kit.pads.iter().any(|p| p.solo) {
+            kit.pads.iter_mut().filter(|p| !p.layers.is_empty()).for_each(|p| p.mute = true);
+        }
         // It takes the place left, so that it is the first now.
         if let Some(next) = next.filter(|_| first) {
             kit.pads.swap(i, next);
@@ -349,6 +352,13 @@ mod tests {
         assert_eq!(p.patterns[0].notes[c].iter().map(|n| n.pitch).collect::<Vec<_>>(), [36]);
         assert!(p.pad_to_channel(c, 2).is_none(), "it is empty now");
         assert_eq!((p.patterns[0].steps[n][4], p.patterns[0].steps[c][4]), (0, 77), "the kick's steps stay with it");
+        let mut q = p.clone();
+        if let Sound::Kit(k) = &mut q.channels[c].sound {
+            k.pads[6].solo = true;
+        }
+        q.pad_to_channel(c, 6).unwrap();
+        let Sound::Kit(left) = &q.channels[c].sound else { panic!("pads") };
+        assert!(left.pads.iter().all(|p| p.layers.is_empty() || p.mute), "none comes in that was silent");
         let mut q = p.clone();
         let k = q.pad_to_channel(c, 0).unwrap();
         assert_eq!((q.patterns[0].steps[k][4], q.patterns[0].steps[c][4]), (77, 0), "or go where it goes");

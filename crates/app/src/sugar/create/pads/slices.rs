@@ -7,7 +7,7 @@ use sugar_ui::Painter;
 use super::super::kit::{self, S1, S2};
 use super::super::style_icons::Icon;
 use super::super::{Cr, Create, Note, SMALL, STEP, fade, hit, say};
-use super::menu::{BEAT_CUTS, EVEN, Menu, source_name};
+use super::menu::{BEAT_CUTS, EVEN, GROUPS, Menu, source_name};
 use super::{Edge, NEAR, Pd, TOOL, aside, stem, tools};
 use crate::create::look;
 use crate::create::pads::{self, Look, Played, Source, Turn};
@@ -17,8 +17,6 @@ use crate::state::{State, Target};
 const SNAP: f32 = 7.0;
 /// The least of the sound the wave shows, as a share of what is cut.
 const CLOSEST: f32 = 0.002;
-/// Slices cut each other off in this group once they play in another order than the loop's.
-const OWN_CHOKE: u8 = 8;
 
 impl Create {
     /// The look of the loop the open kit is cut from, once it is made.
@@ -178,9 +176,14 @@ impl Create {
         if turn != Turn::AsPlayed
             && let Some(k) = self.kit_mut()
         {
+            // In a group no other pad is in.
             let slices: Vec<usize> = (0..k.pads.len()).filter(|&i| k.slice(i).is_some()).collect();
-            for i in slices.into_iter().filter(|&i| k.pads[i].choke == 0).collect::<Vec<_>>() {
-                k.pads[i].choke = OWN_CHOKE;
+            let others = |g: u8| (0..k.pads.len()).any(|i| k.pads[i].choke == g && !slices.contains(&i));
+            let own = (1..=GROUPS).rev().find(|&g| !others(g)).unwrap_or(GROUPS);
+            for i in slices {
+                if k.pads[i].choke == 0 {
+                    k.pads[i].choke = own;
+                }
             }
         }
         // The rack's steps play the first pad: they go only where that is one of the slices.

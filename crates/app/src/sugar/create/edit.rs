@@ -31,7 +31,7 @@ mod whence;
 use doc::{Doc, History, Peak, Piece};
 use ops::{Done, Drawn, Op, Voices};
 use view::{EFFECT, KNOB, LEAST, OVER, RULER, TOLD};
-use whence::Played;
+use whence::{Played, Whence};
 
 /// What a press in the editor touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -342,6 +342,8 @@ pub struct Editor {
     opening: Option<(Home, String, Opening)>,
     /// What was cut or copied, kept from one sound to the next.
     clip: Option<(f32, Vec<Piece>)>,
+    /// Where that came from, for what goes by it, and its length.
+    from: Option<(Whence, usize)>,
     /// The tone to match others to: of what, and its spectrum once it has been listened to.
     like: Option<(String, Tone)>,
     listening: Option<(String, Slot<Tone>)>,
@@ -1035,6 +1037,7 @@ impl Create {
             let Some((rate, pieces)) = self.editor.clip.clone() else {
                 return say(s, "Nothing was cut or copied".into());
             };
+            let long = doc::length(&pieces);
             let d_rate = if d.rate > 0.0 { d.rate } else { rate };
             let pieces = if rate == d_rate {
                 pieces
@@ -1047,6 +1050,9 @@ impl Create {
             let n = doc::length(&pieces);
             if t == Ed::Paste {
                 d.replace(r.clone(), pieces);
+                if let Some((from, was)) = self.editor.from.as_ref().filter(|f| f.1 == long) {
+                    d.whence.pasted(r.start, n, from, *was);
+                }
             } else {
                 d.mix(r.start, &doc::join(d_rate, &pieces));
             }
@@ -1056,6 +1062,7 @@ impl Create {
         let Some(r) = e.sel.clone() else { return say(s, "Drag over a part first".into()) };
         if let Ed::Cut | Ed::Copy = t {
             self.editor.clip = Some((d.rate, d.slice(r.clone())));
+            self.editor.from = Some((d.whence.copied(&r), r.len()));
         }
         let label = match t {
             Ed::Copy => return say(s, format!("{} copied", clock(d.secs(r.len())))),

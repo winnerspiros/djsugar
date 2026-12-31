@@ -131,6 +131,28 @@ impl Whence {
         }
     }
 
+    /// The sound in `r`, to be put in elsewhere.
+    pub fn copied(&self, r: &Range<usize>) -> Whence {
+        let span = r.start as f64..r.end as f64;
+        let runs = self.0.iter().map(|x| (x, both(&x.now, &span))).filter(|(_, b)| long(b) > NEAR);
+        let own =
+            runs.map(|(x, b)| x.at(b)).map(|x| Run { now: x.now.start - span.start..x.now.end - span.start, ..x });
+        Whence(own.collect())
+    }
+
+    /// Follows `clip`, `was` frames of sound copied from a document, put in at `at`, `n` frames long now: what of it
+    /// is nowhere else in this one any more has come back there.
+    pub fn pasted(&mut self, at: usize, n: usize, clip: &Whence, was: usize) {
+        for c in &clip.0 {
+            let here = along(&(0.0..was as f64), &(at as f64..(at + n) as f64), false, &c.now);
+            let gone = |r: &&mut Run| r.of == c.of && long(&r.now) < NEAR && long(&both(&r.was, &c.was)) > NEAR;
+            for r in self.0.iter_mut().filter(gone) {
+                let part = both(&r.was, &c.was);
+                *r = Run { now: along(&c.was, &here, c.back, &part), was: part, back: c.back, slower: c.slower, ..*r };
+            }
+        }
+    }
+
     /// Follows all but `r` taken away.
     pub fn cropped(&mut self, r: &Range<usize>) {
         let (from, to) = (r.start as f64, r.end as f64);
@@ -386,6 +408,24 @@ mod tests {
             &kept(&FOUR, |_| {}, |d| turn(d, &[(0, 125), (125, 1000)])),
             &[(0.0, 1.0), (0.625, 0.875), (0.375, 0.625), (0.125, 0.375)],
         );
+    }
+
+    #[test]
+    fn a_slice_cut_out_and_pasted_elsewhere_goes_there() {
+        let moved = |d: &mut Doc| {
+            let clip = d.whence.copied(&(0..250));
+            d.replace(0..250, Vec::new());
+            d.replace(750..750, sound(250));
+            d.whence.pasted(750, 250, &clip, 250);
+        };
+        near(&kept(&FOUR, |_| {}, moved), &[FOUR[3], FOUR[0], FOUR[1], FOUR[2]]);
+        // Copied, it is still where it was.
+        let copied = |d: &mut Doc| {
+            let clip = d.whence.copied(&(0..250));
+            d.replace(1000..1000, sound(250));
+            d.whence.pasted(1000, 250, &clip, 250);
+        };
+        near(&kept(&FOUR, |_| {}, copied), &[(0.0, 0.2), (0.2, 0.4), (0.4, 0.6), (0.6, 0.8)]);
     }
 
     #[test]

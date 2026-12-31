@@ -264,7 +264,9 @@ impl Kit {
             let at = |share: f32| f64::from(share - start) * beats;
             Some(Played { beat: at(a), beats: at(b) - at(a), key: self.key_of(i) })
         };
-        let mut all: Vec<Played> = (0..self.pads.len()).filter_map(one).collect();
+        // One that is on several pads is played on the first.
+        let first = |i: &usize| (0..*i).all(|k| self.slice(k) != self.slice(*i));
+        let mut all: Vec<Played> = self.places().into_iter().filter(first).filter_map(one).collect();
         all.sort_by(|a, b| a.beat.total_cmp(&b.beat));
         all
     }

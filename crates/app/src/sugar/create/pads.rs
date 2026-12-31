@@ -1595,11 +1595,14 @@ mod tests {
         // Two bars in a pattern of one: filled and moved as two, the rack's last step going on into the second.
         s.create.project.patterns[pattern].notes[c] = vec![note(0), note(31 * STEP)];
         s.create.project.patterns[pattern].steps[c][15] = 80;
+        s.create.project.patterns[pattern].hit_mut(c, 15).pitch = 5;
         take(&mut s, Menu::Fill, 4);
-        assert_eq!((hits(&s).0, s.create.project.patterns[pattern].steps[c][15]), (vec![0, STEP, 16 * STEP], 0));
+        let pat = &s.create.project.patterns[pattern];
+        assert_eq!((hits(&s).0, pat.steps[c][16], pat.hit(c, 16).pitch), (vec![0, STEP], 80, 5));
         take(&mut s, Menu::Fill, 1);
         assert_eq!(hits(&s).0.len(), 8);
         s.create.project.patterns[pattern].notes[c].clear();
+        s.create.project.patterns[pattern].resize(16);
         // In a pattern made shorter, notes past its end are heard and so are on its next page.
         let far = 20 * STEP;
         s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(far, STEP, 36, 77));
@@ -1910,6 +1913,14 @@ mod tests {
         let mut s = state();
         cut(&mut s);
         let channels = s.create.project.channels.len();
+        // A slice copied onto another pad is no second one of the loop.
+        s.create.choose_pad(1);
+        take(&mut s, Menu::Edit, 1);
+        press(&mut s, Pd::Hit(7));
+        take(&mut s, Menu::Notes, 0);
+        assert_eq!(s.create.project.patterns[s.create.pattern].notes[s.create.channel].len(), 4);
+        s.create.choose_pad(7);
+        take(&mut s, Menu::Edit, 2);
         s.create.choose_pad(8);
         take(&mut s, Menu::Add, 0);
         // Let go on the slices page, the file is cut across the free pads.
@@ -1933,6 +1944,12 @@ mod tests {
         assert_eq!((notes.len(), notes.iter().filter(|n| n.pitch >= 52).count()), (12, 8));
         take(&mut s, Menu::Slice, 9);
         assert_eq!((kit(&s).sliced(), kit(&s).pads[8].name.as_str()), (8, "Kick"), "the drum stays where it is");
+        // Dealt out anew, the slices of each cut off their own loop's alone.
+        take(&mut s, Menu::Notes, 2);
+        press(&mut s, Pd::Hit(16));
+        take(&mut s, Menu::Notes, 2);
+        let group = |i: usize| kit(&s).pads[i].choke;
+        assert!(group(0) > 0 && group(16) > 0 && group(0) != group(16) && group(8) == 0);
         take(&mut s, Menu::Slice, 12);
         assert_eq!(kit(&s).sliced(), 8, "64 do not fit beside them");
         let _ = std::fs::remove_dir_all(dir);
