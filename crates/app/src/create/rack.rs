@@ -550,6 +550,8 @@ pub struct Pattern {
     pub hits: Vec<Vec<Hit>>,
     /// Per channel the steps it repeats after, on its own count; 0 with the pattern.
     pub loops: Vec<u32>,
+    /// Named places along it, in steps and in order: the piano roll's markers.
+    pub marks: Vec<super::Marker>,
 }
 
 impl Pattern {
@@ -562,6 +564,7 @@ impl Pattern {
             colour: 0,
             hits: vec![Vec::new(); channels],
             loops: vec![0; channels],
+            marks: Vec::new(),
         }
     }
 
