@@ -7,6 +7,7 @@ mod drive;
 mod dynamics;
 mod eq;
 mod filter;
+mod formula;
 mod hush;
 mod kit;
 mod linear;
@@ -29,6 +30,7 @@ pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
+pub use formula::*;
 pub use hush::*;
 pub use linear::*;
 pub use modulation::*;
@@ -229,6 +231,8 @@ effects! {
     LiveEq "EQ live" Eq LIVE_PARAMS LiveEq;
     LinearEq "EQ linear" Eq PARAM_EQ_PARAMS LinearEq;
     Hush "Hush" Dynamics HUSH_PARAMS Hush;
+    Loud "Loud" Dynamics LOUD_PARAMS Loud;
+    Replay "Replay" Beat REPLAY_PARAMS Replay;
 }
 
 impl EffectKind {
@@ -351,7 +355,9 @@ impl EffectSpec {
             (EffectKind::Stereo, 0) => &TAKES,
             (EffectKind::Space, 0) => &SPACES,
             (EffectKind::StepGate, 22) => &STEP_MOVES,
-            (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) => &SWITCH,
+            (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) | (EffectKind::Chorus, 6) => &SWITCH,
+            (EffectKind::Loud, 1) => &LOUD_STYLES,
+            (EffectKind::Replay, 18) => &REPLAY_PLAYS,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
             _ => return None,
         })
@@ -516,7 +522,8 @@ mod tests {
                     assert!(d.min == 0.0 && d.max == (names.len() - 1) as f32, "{k:?} {}", d.name);
                     assert_eq!(spec.text(i, d.max), names[names.len() - 1]);
                 } else {
-                    let plain = d.name.ends_with('Q') || ["Bits", "Steps"].contains(&d.name);
+                    let plain =
+                        d.name.ends_with('Q') || ["Bits", "Steps"].contains(&d.name) || *k == EffectKind::Replay;
                     assert!(plain || unit(k, d) != Unit::Number, "{k:?} {} has no unit", d.name);
                 }
             }

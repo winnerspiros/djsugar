@@ -611,6 +611,88 @@ impl Effect for Limiter {
     }
 }
 
+pub const LOUD_PARAMS: [Desc; 5] = [
+    desc("Amount", 0.0, 1.0, 0.4),
+    desc("Style", 0.0, 3.0, 0.0),
+    desc("Ceiling", -6.0, 0.0, -0.5),
+    desc("Low gain", -6.0, 6.0, 0.0),
+    desc("High gain", -6.0, 6.0, 0.0),
+];
+
+pub const LOUD_STYLES: [&str; 4] = ["Balanced", "Warm", "Bright", "Hard"];
+
+/// A style at its fullest: every band's threshold and what it is lifted by after, low to high; the ratio, the lift of
+/// what is quiet, and the push into the limiter, in dB.
+struct Style {
+    thresholds: [f32; 3],
+    gains: [f32; 3],
+    ratio: f32,
+    lift: f32,
+    push: f32,
+}
+
+const STYLES: [Style; 4] = [
+    Style { thresholds: [-26.0, -26.0, -28.0], gains: [7.0, 6.5, 8.0], ratio: 2.5, lift: 0.25, push: 6.0 },
+    Style { thresholds: [-28.0, -26.0, -30.0], gains: [9.0, 6.0, 5.0], ratio: 2.5, lift: 0.2, push: 5.0 },
+    Style { thresholds: [-24.0, -26.0, -34.0], gains: [5.0, 6.5, 12.0], ratio: 3.0, lift: 0.4, push: 5.0 },
+    Style { thresholds: [-32.0, -32.0, -34.0], gains: [12.0, 12.0, 14.0], ratio: 5.0, lift: 0.6, push: 9.0 },
+];
+
+/// Louder and fuller with one knob: three bands squeezed and lifted by a style, then a limiter that never passes the
+/// ceiling.
+#[derive(Debug)]
+pub struct Loud {
+    p: [f32; 5],
+    bands: Multiband,
+    limit: Limiter,
+}
+
+impl Loud {
+    pub fn new(rate: f32) -> Self {
+        Self { p: LOUD_PARAMS.map(|d| d.default), bands: Multiband::new(rate), limit: Limiter::new(rate) }
+    }
+}
+
+impl Effect for Loud {
+    fn set(&mut self, i: usize, v: f32) {
+        if !store(&mut self.p, &LOUD_PARAMS, i, v) {
+            return;
+        }
+        let [amount, style, ceiling, low, high] = self.p;
+        let Style { thresholds, gains, ratio, lift, push } = STYLES[style.round() as usize];
+        for k in 0..3 {
+            self.bands.set(2 + 5 * k, thresholds[k] * amount);
+            self.bands.set(3 + 5 * k, mix(1.0, ratio, amount));
+            self.bands.set(6 + 5 * k, gains[k] * amount + [low, 0.0, high][k]);
+        }
+        self.bands.set(17, lift * amount);
+        self.limit.set(0, ceiling);
+        self.limit.set(2, push * amount);
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        self.bands.process(Block { left: &mut *b.left, right: &mut *b.right, key: None, transport: b.transport });
+        self.limit.process(b);
+    }
+
+    fn reset(&mut self) {
+        self.bands.reset();
+        self.limit.reset();
+    }
+
+    fn latency(&self) -> usize {
+        self.limit.latency()
+    }
+
+    fn tail(&self) -> usize {
+        self.bands.tail() + self.limit.tail()
+    }
+
+    fn reduction(&self) -> f32 {
+        self.bands.reduction() + self.limit.reduction()
+    }
+}
+
 pub const DUCK_PARAMS: [Desc; 4] = [
     desc("Depth", 0.0, 60.0, 12.0),
     desc("Attack", 0.1, 100.0, 2.0),
@@ -985,5 +1067,23 @@ mod tests {
         };
         let (hit, passage) = (back(960), back(96_000));
         assert!(hit * 2 < passage && hit < 60, "{hit} {passage}");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn one_knob_makes_it_louder_under_the_ceiling_in_every_style() {
+        let tones = [(80.0, 0.12), (700.0, 0.08), (6000.0, 0.04)].map(|(hz, amp)| sine(hz, amp, 48_000));
+        let x: Vec<f32> = (0..48_000).map(|i| tones.iter().map(|t| t[i]).sum()).collect();
+        let loud = |style: usize, amount: f32| {
+            let mut fx = made(EffectKind::Loud, &[(0, amount), (1, style as f32)]);
+            let out = through(fx.as_mut(), &x).0;
+            assert!(peak(&out) <= db_to_gain(-0.5) + 1e-6);
+            let power = |x: &[f32]| x[24_000..].iter().map(|v| v * v).sum::<f32>();
+            10.0 * (power(&out) / power(&x)).log10()
+        };
+        for (style, name) in LOUD_STYLES.iter().enumerate() {
+            let (none, some, all) = (loud(style, 0.0), loud(style, 0.4), loud(style, 1.0));
+            assert!(none.abs() < 0.2 && some > 1.5 && all > some + 1.0, "{name}: {none} {some} {all}");
+        }
     }
 }
