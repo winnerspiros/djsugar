@@ -417,6 +417,8 @@ struct Bars {
     strip: Option<Rect>,
     spill: Vec<(std::ops::Range<usize>, bool, Cr)>,
     spilt: String,
+    /// Where a passing message goes: under the bars, where no button is.
+    notice: f32,
     /// Kept between frames so painting one allocates nothing: the browser's rows and a line of text.
     line: String,
     /// The song's bar starts.
@@ -1381,6 +1383,7 @@ impl Create {
         self.bars.spill.clear();
         self.bars.spilt.clear();
         let body = if wide { self.desk_bar(p, s, r, glide) } else { self.phone_bar(p, s, r, glide) };
+        self.bars.notice = body.y + if wide || self.files { 2.0 * TOUCH } else { kit::S2 };
         let mark = p.mark();
         if self.files {
             self.draw_sheet(p, s, body);
@@ -1494,6 +1497,11 @@ impl Create {
         kit::tool(p, s, more, (Some(Icon::More), "More"), look, Target::Create(Cr::More));
         self.bars.strip = Some(strip);
         Rect::new(r.x, r.y + h, r.w, r.h - h)
+    }
+
+    /// The top of a passing message over Create.
+    pub(super) fn notice_top(&self) -> f32 {
+        self.bars.notice
     }
 
     /// Whether what is open has a row of tools: a phone held upright keeps room for them only then.
@@ -2132,6 +2140,19 @@ mod tests {
                 let r = s.rect_of(Target::Create(t)).unwrap_or_else(|| panic!("{t:?} at {w}"));
                 assert!(r.w >= TOUCH && r.x + r.w <= w + 0.5, "{t:?} at {w}: {r:?}");
             }
+        }
+    }
+
+    /// What Create says for a moment stands under its bars, clear of the buttons at its foot.
+    #[test]
+    fn a_passing_message_stands_under_the_bars() {
+        for (w, h) in [(915.0, 412.0), (412.0, 915.0), (1920.0, 1080.0)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            paint_at(&mut s, w, h);
+            let bar = s.rect_of(Target::Create(Cr::Play)).expect("the transport is drawn");
+            let top = s.create.notice_top();
+            assert!(top >= bar.y + bar.h && top < h * 0.35, "at {w}: {top} under {bar:?}");
         }
     }
 
