@@ -373,6 +373,10 @@ pub(super) enum Hold {
 pub struct List {
     pub(super) tool: Tool,
     pub(super) snap: usize,
+    /// Alt was held as the touch began: it moves things freely, the snap left as it is.
+    loose: bool,
+    /// The clip last tapped, and when: tapped again at once it opens.
+    tapped_clip: Option<(usize, std::time::Instant)>,
     /// The chosen clips, in order, when there is more than one; `Create::clip` leads them.
     pub(super) sel: Vec<usize>,
     /// The chosen clips as they were when taken.
@@ -441,6 +445,8 @@ impl Default for List {
         List {
             tool: Tool::Draw,
             snap: 0,
+            loose: false,
+            tapped_clip: None,
             sel: Vec::new(),
             taken: Vec::new(),
             copied: Vec::new(),
@@ -537,6 +543,7 @@ impl Create {
     pub(super) fn move_snap(&self) -> u32 {
         let bar = self.project.bar_steps().max(1) * STEP;
         match SNAPS_OF_SONG[self.list.snap].1 {
+            _ if self.list.loose => 1,
             0 if self.song_px >= 14.0 => STEP,
             0 if self.song_px * 4.0 >= 10.0 => (bar / 4).max(1),
             0 | u32::MAX => bar,
@@ -650,6 +657,7 @@ impl Create {
 
     pub(super) fn lane_press(&mut self, s: &mut State, at: (f32, f32)) {
         let mods = s.wheel_mods;
+        self.list.loose = mods.alt;
         let (tick, track) = self.spot(at);
         let found = self.clip_at(at);
         // Under a finger the song moves with it; a tap puts a clip down or chooses one, and a chosen one is moved.
@@ -691,6 +699,29 @@ impl Create {
         }
     }
 
+    /// Clip `i` was tapped: true when it had been just before as well.
+    fn tapped_twice(&mut self, i: usize) -> bool {
+        let now = crate::clock::now();
+        let last = self.list.tapped_clip.replace((i, now));
+        let twice = last.is_some_and(|(k, t)| k == i && now - t < LONG_PRESS);
+        if twice {
+            self.list.tapped_clip = None;
+        }
+        twice
+    }
+
+    /// Opens what clip `i` plays: its pattern in the roll or the rack, its sound in the editor, a line's shapes.
+    fn open_clip(&mut self, s: &mut State, i: usize) {
+        self.choose(vec![i], Some(i));
+        self.shut_menu();
+        match &self.project.clips[i].kind {
+            Kind::Pattern(_) => self.press(s, Cr::Song(Sg::Clip(Ct::Open))),
+            Kind::Audio(_) => self.press(s, Cr::Edit(edit::Ed::Clip)),
+            Kind::Automation { .. } => self.open_menu(Menu::Shape, self.tap),
+            Kind::Cue(_) => {}
+        }
+    }
+
     /// A finger lifted where it landed, on nothing chosen.
     fn lane_tap(&mut self, s: &mut State, at: (f32, f32)) {
         let (_, track) = self.spot(at);
@@ -698,7 +729,10 @@ impl Create {
             return say(s, format!("{} is locked: its list unlocks it", self.track_name(track as usize)));
         }
         match self.clip_at(at) {
-            Some(i) => self.choose(vec![i], Some(i)),
+            Some(i) => {
+                self.tapped_twice(i);
+                self.choose(vec![i], Some(i));
+            }
             None => self.put_clip(s, at),
         }
         self.list.hold = None;
@@ -1083,6 +1117,7 @@ impl Create {
         let hold = self.list.hold.take()?;
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         match hold {
+            Hold::Clips { i, .. } if still && !self.touch.lane_edit && self.tapped_twice(i) => self.open_clip(s, i),
             Hold::Clips { i, on, edge: None, placed: false, .. } if still && !self.touch.lane_edit => {
                 if on && self.list.tool == Tool::Select && self.list.sel.len() > 1 {
                     let mut v = self.chosen_clips();
@@ -1384,6 +1419,11 @@ impl Create {
             Key::Home => {
                 self.song_x = 0.0;
                 self.go(s, 0);
+                return true;
+            }
+            Key::PageUp | Key::PageDown => {
+                let mid = self.lanes.r.x + self.lanes.r.w * 0.5;
+                self.zoom_at(mid, if key == Key::PageUp { 1.25 } else { 0.8 });
                 return true;
             }
             Key::End => {

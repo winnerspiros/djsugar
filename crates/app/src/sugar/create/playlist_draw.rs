@@ -430,6 +430,18 @@ impl Create {
                     if let Some(w) = peaks {
                         let per = playlist_wave::frames_per_step(&self.project, c, &w, bpm);
                         playlist_wave::draw(p, body, (cx, self.song_px), c, &w, per, ink);
+                    } else if body.w > 90.0 {
+                        let (text, ink) = match self.list.waves.lost(path) {
+                            true => ("Its file is not there", kit::REC),
+                            false => ("Reading its file...", kit::TEXT2),
+                        };
+                        p.text_in(
+                            body.x + 8.0,
+                            body.y + body.h * 0.5 + 3.5,
+                            body.w - 12.0,
+                            Style { colour: ink, ..SMALL },
+                            text,
+                        );
                     }
                     self.audio_look(p, b, body, (cx, cw), c, ink, chosen);
                 }

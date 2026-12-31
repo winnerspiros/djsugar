@@ -184,6 +184,7 @@ fn a_tap_on_the_chosen_clip_and_a_hold_open_its_list() {
     for _ in 0..2 {
         s.create_press(Cr::Lane, at);
         s.create_release(Cr::Lane, at);
+        crate::clock::pass(LONG_PRESS * 2);
     }
     paint_at(&mut s, PHONE.0, PHONE.1);
     assert_eq!(s.create.list.menu, Some(Menu::Clip));
@@ -289,6 +290,38 @@ fn a_finger_moves_the_song_and_taps_place_choose_and_then_move_clips() {
     s.pointer_down(1, at.0, at.1);
     s.pointer_up(1, at.1);
     assert_eq!(places(&s)[2], (2, 64, 16), "a tap on an empty row puts one down");
+}
+
+#[test]
+fn alt_moves_freely_and_a_clip_tapped_twice_opens() {
+    let mut s = song(DESK);
+    s.wheel_mods = Mods { alt: true, ..Mods::default() };
+    let (a, b) = (on(&s, 4.0, 0.0, 0.7), on(&s, 9.5, 0.0, 0.7));
+    drag(&mut s, Cr::Lane, a, b);
+    assert!((s.create.project.clips[0].at_ticks() as i32 - 132).abs() <= 1, "between the lines");
+    s.wheel_mods = Mods::default();
+    s.create_key(Key::Char('z'), CTRL);
+    let px = s.create.song_px;
+    s.create_key(Key::PageUp, Mods::default());
+    assert!(s.create.song_px > px);
+    s.create_key(Key::PageDown, Mods::default());
+    paint_at(&mut s, DESK.0, DESK.1);
+    // Tapped, then again a while after: its list. Twice at once: what it plays.
+    s.create.choose(Vec::new(), None);
+    let at = on(&s, 4.0, 0.0, 0.7);
+    let tap = |s: &mut State| {
+        s.create_press(Cr::Lane, at);
+        s.create_release(Cr::Lane, at);
+    };
+    tap(&mut s);
+    crate::clock::pass(LONG_PRESS * 2);
+    tap(&mut s);
+    assert_eq!((s.create.list.menu, s.create.section), (Some(Menu::Clip), SONG));
+    s.create.shut_menu();
+    crate::clock::pass(LONG_PRESS * 2);
+    tap(&mut s);
+    tap(&mut s);
+    assert_eq!((s.create.list.menu, s.create.section), (None, RACK), "a pattern of steps opens in the rack");
 }
 
 #[test]
@@ -1026,6 +1059,42 @@ fn a_big_song_scrolls_fast_at_every_zoom() {
         assert!(ms < budget, "{ms:.1} ms a frame at {px}");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What an edit costs while the studio plays: a big song built for the engine and handed to it.
+#[test]
+fn an_edit_of_a_big_song_reaches_the_studio_within_a_frame() {
+    if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+        return;
+    }
+    let mut p = crate::create::Project::default();
+    for _ in 0..12 {
+        p.add_channel("Lead", Sound::Synth { wave: 0, attack: 4, release: 80, glide: 0 });
+    }
+    for k in 0..24 {
+        let n = if k == 0 { 0 } else { p.add_pattern() };
+        for c in 0..p.channels.len() {
+            p.patterns[n].notes[c] = (0..32).map(|i| Note::new(i * STEP, STEP, 40 + (i % 36) as u8, 100)).collect();
+        }
+    }
+    p.clips =
+        (0..600u32).map(|i| Clip::new((i % 12) as usize, i / 12 * 16, 16, Kind::Pattern(i as usize % 24))).collect();
+    let (mut live, mut voice) = Live::start(&p, What::Song, 48_000.0);
+    live.play();
+    listen(&mut *voice, 512);
+    let ms = (0..8)
+        .map(|k| {
+            p.clips[5].at = 16 * k;
+            let t = djsugar_engine::thread_cpu_ns();
+            let wall = std::time::Instant::now();
+            live.sync(&p, What::Song);
+            let cpu = djsugar_engine::thread_cpu_ns().zip(t).map(|(b, a)| (b - a) as f64 / 1e6);
+            listen(&mut *voice, 512);
+            cpu.unwrap_or(wall.elapsed().as_secs_f64() * 1e3)
+        })
+        .fold(f64::INFINITY, f64::min);
+    eprintln!("an edit of 600 clips, 24 patterns, 17 channels: {ms:.2} ms");
+    assert!(ms < if cfg!(debug_assertions) { 60.0 } else { 8.0 }, "{ms:.1} ms");
 }
 
 /// The SONG view as pictures on a landscape phone and a desktop, written where CREATE_SHOTS names.
