@@ -97,8 +97,13 @@ pub fn name(d: Dial) -> &'static str {
     spec(d).0
 }
 
-pub fn start(d: Dial) -> f32 {
-    spec(d).4
+/// Where dial `d` of `pad` starts: a cutoff where its filter takes nothing away, or least.
+pub fn start(d: Dial, pad: &Pad) -> f32 {
+    match pad.heard_tone().map(|t| t.pass) {
+        Some(Pass::High) if d == Dial::Cutoff => 20.0,
+        Some(Pass::Band | Pass::Notch) if d == Dial::Cutoff => 1000.0,
+        _ => spec(d).4,
+    }
 }
 
 /// How far round a dial at `v` is.

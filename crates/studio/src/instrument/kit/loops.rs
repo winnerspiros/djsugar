@@ -86,8 +86,8 @@ impl Kit {
     }
 
     /// Puts the slices of `new`, a loop just cut, on the pads with nothing on them, a bank of their own where one is
-    /// free, and opens it. The first pad and how many slices found room; none when no pad is free, or that very
-    /// loop is on the pads already.
+    /// free, and opens it. The first pad and how many slices found room; none when no pad is free, or one
+    /// plays that very sound: it would be taken for a slice.
     pub fn add_loop(&mut self, new: Self) -> Option<(usize, usize)> {
         let file = new.cut?;
         // Loops whose slices are all gone from the pads are forgotten.
@@ -97,7 +97,7 @@ impl Kit {
         if open {
             (self.cut, self.bpm, self.fit) = (None, None, false);
         }
-        if self.cut.as_ref() == Some(&file) || self.more.iter().any(|l| l.file == file) {
+        if self.plays(&file) {
             return None;
         }
         let free = |k: &Self, i: usize| k.pads.get(i).is_none_or(|p| p.layers.is_empty());
@@ -156,13 +156,22 @@ impl Kit {
         true
     }
 
-    /// Cuts the open loop anew into `parts`; a slice that starts where one did keeps that one's settings. False, and
-    /// nothing done, when there are not pads enough for them.
+    /// Cuts the open loop anew into `parts`; a slice that starts where one did keeps that one's settings, and one
+    /// that starts inside another its strip, colour and what it cuts off. False, and nothing done, when there are not pads enough for them.
     pub fn recut(&mut self, parts: &[(f32, f32)]) -> bool {
         let Some(file) = self.cut.clone() else { return false };
         let new = Self::slices(&file, parts, None).pads.into_iter().zip(parts).map(|(new, &part)| {
             let same = |i: &usize| self.slice(*i).is_some_and(|p| (p.0 - part.0).abs() < 1e-4);
-            let mut pad = self.places().into_iter().find(same).map_or(new, |i| self.pads[i].clone());
+            let over = |i: &usize| self.slice(*i).is_some_and(|p| (p.0..p.1).contains(&part.0));
+            let like = |i: usize| {
+                let was = &self.pads[i];
+                Pad { strip: was.strip, colour: was.colour, choke: was.choke, cuts: was.cuts, ..new.clone() }
+            };
+            let places = self.places();
+            let mut pad = match places.iter().find(|i| same(i)) {
+                Some(&i) => self.pads[i].clone(),
+                None => places.iter().find(|i| over(i)).map_or_else(|| new.clone(), |&i| like(i)),
+            };
             pad.layers[0].part = part;
             pad
         });
@@ -328,6 +337,14 @@ mod tests {
         let mut k = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.5), (0.5, 1.0)], Some(120.0));
         assert_eq!(k.cut_at(0.25), Some(1));
         assert_eq!(k.cut_at(0.25), None, "one is there");
+        let mut fine = k.clone();
+        (fine.pads[1].strip, fine.pads[1].choke, fine.pads[1].key) = (Some(3), 2, Some(90));
+        fine.recut(&[(0.0, 0.25), (0.25, 0.3), (0.3, 0.5), (0.5, 1.0)]);
+        let of = |i: usize| (fine.pads[i].strip, fine.pads[i].choke, fine.pads[i].key);
+        assert_eq!(
+            [of(0), of(1), of(2), of(3)],
+            [(None, 0, None), (Some(3), 2, Some(90)), (Some(3), 2, None), (None, 0, None)]
+        );
         // Of two pads on the same part, the one asked for is cut.
         let mut two = k.clone();
         *two.pad_mut(9) = two.pads[0].clone();

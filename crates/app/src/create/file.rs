@@ -23,7 +23,7 @@ use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
 use super::{Arrangement, COLOURS, Marker, NOTE_COLOURS, PPQ, Project, SCALES, STEP, sound, tables};
 
 /// The newest format this build reads: 2 has automation of any knob, tracks, and slots by effect name; 3 the ready
-/// kits' drums, which builds before it would open as empty pads.
+/// kits' drums and all else pads were given with them, which builds before it would leave out.
 pub const VERSION: u64 = 3;
 
 /// Why a project was not opened.
@@ -566,10 +566,7 @@ impl Clip {
 impl Project {
     /// The format of its file: no newer than what is in it, so that builds before this one open what they can play.
     fn version(&self) -> u64 {
-        let made = |k: &super::pads::Kit| {
-            k.pads.iter().flat_map(|p| &p.layers).any(|l| matches!(l.source, super::pads::Source::Made(_)))
-        };
-        if self.channels.iter().any(|c| matches!(&c.sound, Sound::Kit(k) if made(k))) { VERSION } else { 2 }
+        if self.channels.iter().any(|c| matches!(&c.sound, Sound::Kit(k) if !k.is_plain())) { VERSION } else { 2 }
     }
 
     pub fn to_json(&self) -> Value {
@@ -1047,6 +1044,16 @@ mod tests {
         let mut q = p.clone();
         q.add_channel("808", Sound::Kit(super::super::kits::ready(0).unwrap()));
         assert_eq!(q.to_json().int("version"), 3, "they would lose its drums");
+        let mut drums = pads::Kit::drums();
+        q.channels.last_mut().unwrap().sound = Sound::Kit(drums.clone());
+        assert_eq!(q.to_json().int("version"), 2);
+        let mut both = drums.clone();
+        both.add_loop(pads::Kit::slices(Path::new("a.wav"), &[(0.0, 0.5), (0.5, 1.0)], Some(120.0))).unwrap();
+        q.channels.last_mut().unwrap().sound = Sound::Kit(both);
+        assert_eq!(q.to_json().int("version"), 3, "or stretch its drums with the loop beside them");
+        drums.pads[2].key = Some(60);
+        q.channels.last_mut().unwrap().sound = Sound::Kit(drums);
+        assert_eq!(q.to_json().int("version"), 3, "or play it on another key");
         assert_eq!(Project::from_json(&q.to_json()), Some(q));
         v["version"] = json!(VERSION + 1);
         std::fs::write(&song, v.to_string()).unwrap();

@@ -63,10 +63,10 @@ impl Read {
 }
 
 /// The words a drum sample's name has, and the pad each belongs on; the first that is there decides.
-const WORDS: [(&[&str], usize); 15] = [
-    (&["openhat", "openhihat", "hatopen", "hihatopen", "ohh", "oh", "open"], 10),
-    (&["pedalhat", "hatpedal", "pedal", "phh", "foot"], 8),
-    (&["closedhat", "hihat", "hat", "hats", "hh", "chh", "ch", "closed"], 6),
+const WORDS: [(&[&str], usize); 18] = [
+    (&["openhat", "openhihat", "hatopen", "hihatopen", "ohh", "oh"], 10),
+    (&["pedalhat", "hatpedal", "phh"], 8),
+    (&["closedhat", "hihat", "hat", "hats", "hh", "chh", "ch"], 6),
     (&["kick", "kik", "bd", "bassdrum", "kk"], 0),
     (&["rimshot", "rim", "sidestick", "stick", "rs"], 1),
     (&["snare", "sd", "sn", "snr"], 2),
@@ -79,6 +79,10 @@ const WORDS: [(&[&str], usize); 15] = [
     (&["ride"], 15),
     (&["crash", "cymbal", "cym", "splash", "china"], 13),
     (&["perc", "percussion", "shaker", "cowbell", "conga", "bongo", "tamb", "tambourine", "clave", "block"], 14),
+    // Said of other drums too: alone they are a hat's.
+    (&["open"], 10),
+    (&["pedal", "foot"], 8),
+    (&["closed"], 6),
 ];
 
 /// The pad of a bank a sample called `name` belongs on: found by its words, whole or two run together, so that
@@ -102,7 +106,10 @@ fn place(name: &str) -> Option<usize> {
     let pairs: Vec<String> = words.windows(2).map(|w| w.concat()).collect();
     let is = |of: &[&str]| words.iter().chain(&pairs).any(|w| of.contains(&w.as_str()));
     // A pair says more than either of its words: "open hat" is no closed one.
-    WORDS.iter().find(|(of, _)| is(of)).map(|w| w.1)
+    let at = WORDS.iter().find(|(of, _)| is(of))?.1;
+    // A hat is what else is said of it, wherever in the name.
+    let how = WORDS[WORDS.len() - 3..].iter().find(|(of, _)| at == 6 && is(of));
+    Some(how.map_or(at, |w| w.1))
 }
 
 /// A kit of the samples in `files`: each on the pad its name says, a second of a kind on the same pad of the next
@@ -188,9 +195,15 @@ impl Project {
             layers: if layers { ch.layers.clone() } else { Vec::new() },
             ..ch.clone()
         };
-        // What plays the pads from another channel plays this one there too.
-        for other in self.channels.iter_mut().filter(|o| o.layers.contains(&c)) {
-            other.layers.push(n);
+        // What plays the pads from another channel plays this one there too. Its steps play the first pad alone, and
+        // would play this one with it: where it has some, this one is left out unless it has notes for it.
+        for o in 0..self.channels.len() {
+            let steps_there = self.patterns.iter().any(|p| p.steps.get(o).is_some_and(|r| r.iter().any(|v| *v > 0)));
+            let noted =
+                || self.patterns.iter().any(|p| p.notes.get(o).is_some_and(|r| r.iter().any(|x| x.pitch == key)));
+            if self.channels[o].layers.contains(&c) && (steps || !steps_there || noted()) {
+                self.channels[o].layers.push(n);
+            }
         }
         for p in &mut self.patterns {
             p.notes[n] = p.notes[c].iter().filter(|n| n.pitch == key).copied().collect();
@@ -274,6 +287,14 @@ impl Project {
             for p in &mut self.patterns {
                 p.steps[c].fill(0);
                 p.hits[c].clear();
+            }
+            // What played it by steps alone does so where it is now, and no pad left behind.
+            for o in 0..self.channels.len() {
+                let (rows, has) = (&self.patterns, |r: &Vec<u8>| r.iter().any(|v| *v > 0));
+                let stepped = rows.iter().any(|p| p.steps.get(o).is_some_and(has));
+                if stepped && rows.iter().all(|p| p.notes.get(o).is_none_or(Vec::is_empty)) {
+                    self.channels[o].layers.retain(|l| *l != c);
+                }
             }
         }
         let Sound::Kit(kit) = &mut self.channels[c].sound else { return None };
@@ -360,6 +381,8 @@ mod tests {
         ] {
             assert_eq!(place(name), Some(at), "{name}");
         }
+        assert_eq!((place("Conga Open"), place("Kick Open 2"), place("Bongo closed")), (Some(14), Some(0), Some(14)));
+        assert_eq!((place("HH 909 Open"), place("Open 3"), place("Hat Foot")), (Some(10), Some(10), Some(8)));
         assert_eq!((place("Chord stab"), place("Vox"), place("")), (None, None, None));
     }
 
@@ -437,6 +460,19 @@ mod tests {
         assert_eq!((q.patterns[0].steps[k][4], q.patterns[0].steps[n][4]), (90, 90));
         assert!(q.channels[n].layers.is_empty() && q.channels[k].layers == [4]);
         assert_eq!(q.channels[2].layers, [k, n], "played from another channel, it still is");
+        // Steps of a channel layered onto the kit play its first pad alone, and still do.
+        let mut other = Project::default();
+        let k = other.add_channel("Drums", Sound::Kit(ready(0).unwrap()));
+        other.channels[1].layers = vec![k];
+        other.patterns[0].steps[1][4] = 90;
+        other.patterns[0].notes[1].clear();
+        let mut one = other.clone();
+        other.pads_to_channels(k);
+        assert_eq!(other.channels[1].layers, [k, k + 1]);
+        let snare = one.pad_to_channel(k, 2).unwrap();
+        assert_eq!(one.channels[1].layers, [k]);
+        let kick = one.pad_to_channel(k, 0).unwrap();
+        assert_eq!((snare, &one.channels[1].layers[..]), (k + 1, &[kick][..]));
         // The one on its key stands first now, though another came before it.
         let Sound::Kit(kit) = &mut q.channels[k].sound else { panic!("pads") };
         let (one, hat) = (kit.pads[0].clone(), kit.pads[6].clone());

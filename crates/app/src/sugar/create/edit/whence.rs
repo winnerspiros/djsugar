@@ -287,6 +287,8 @@ pub struct Played {
     /// The parts played then, each with what it is of: one whose sound was cut out would not say itself.
     parts: Vec<Followed>,
     tempos: Vec<Tempo>,
+    /// What they played before it was last kept, which an undo of the song has them play again.
+    pub before: Option<Box<Played>>,
 }
 
 /// The tempo a channel's loop has, and how much slower than at first the loop was that it is for.
@@ -308,6 +310,7 @@ impl Played {
             whence: d.whence.clone(),
             parts: parts.into_iter().map(of).collect(),
             tempos: Vec::new(),
+            before: None,
         }
     }
 
@@ -341,7 +344,7 @@ impl Played {
 
     /// What is played of `d` once that is kept in `file`: nothing yet, until it is [`Played::put`] on the pads.
     pub fn next(file: PathBuf, d: &Doc) -> Played {
-        Played { file, long: d.len(), whence: d.whence.clone(), parts: Vec::new(), tempos: Vec::new() }
+        Played { file, long: d.len(), whence: d.whence.clone(), parts: Vec::new(), tempos: Vec::new(), before: None }
     }
 
     /// Whether any pad plays it.

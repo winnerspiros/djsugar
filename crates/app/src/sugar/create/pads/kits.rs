@@ -159,8 +159,7 @@ impl Create {
             return;
         }
         self.edit();
-        let on = self.pads.shelf.on.take();
-        let was = self.pads.shelf.tiles().find(|t| on.as_ref() == Some(&t.which())).map(|t| t.name());
+        let named = self.pads.shelf.tiles().any(|t| t.name() == self.project.channels[c].name);
         let played = self.project.patterns.iter().any(|p| !p.notes[c].is_empty());
         let ch = &mut self.project.channels[c];
         let Sound::Kit(old) = &mut ch.sound else { return };
@@ -171,8 +170,8 @@ impl Create {
             p.colour = if p.colour == 0 { was.colour } else { p.colour };
         }
         *old = new;
-        // A channel still named for the pads or its last kit takes the new one's name.
-        if ch.name == "Drum pads" || was.is_some_and(|w| w == ch.name) {
+        // A channel still named for the pads or a kit takes the new one's name.
+        if ch.name == "Drum pads" || named {
             name.clone_into(&mut ch.name);
         }
         self.pads.shelf.on = Some(which);

@@ -309,6 +309,7 @@ impl Create {
         self.editor.let_go();
         self.zones.let_go();
         self.panel.keyed.clear();
+        self.pads.new_song();
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.look_for_sounds(false);
         self.unpause();

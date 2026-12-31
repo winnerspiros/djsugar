@@ -341,6 +341,12 @@ impl Panel {
             || !self.ringing.is_empty()
     }
 
+    /// Another song is open: what was under way for a channel of the last one is not for this one's.
+    pub(super) fn new_song(&mut self) {
+        (self.shelf, self.chopping, self.opening) = (kits::Shelf::default(), None, None);
+        (self.menu, self.moving, self.hearing, self.view) = (None, None, None, None);
+    }
+
     pub(super) fn look(&self, of: &Source) -> Option<&Look> {
         self.looks.iter().find(|l| l.0 == *of)?.1.as_ref()
     }
@@ -460,8 +466,9 @@ impl Create {
                 if last.is_some_and(|l| l.0 == d && crate::clock::elapsed(l.1) < TWICE) {
                     self.pads.tapped = None;
                     self.edit();
-                    self.turn_dial(d, dials::start(d));
-                    self.pads.from = dials::unit(d, dials::start(d));
+                    self.turn_dial(d, |p| dials::start(d, p));
+                    let now = self.kit().and_then(|k| k.pads.get(i)).map_or(0.0, |p| dials::start(d, p));
+                    self.pads.from = dials::unit(d, now);
                     self.sound_pad(s);
                 }
             }
@@ -581,7 +588,7 @@ impl Create {
                     // Turned, it was no tap.
                     self.pads.tapped = None;
                 }
-                self.turn_dial(d, v);
+                self.turn_dial(d, |_| v);
             }
             Pd::Curve | Pd::Response => self.shape_drag(t, x, y),
             Pd::Step(_) | Pd::Cell(..) => self.pad_step_drag(x, y),
@@ -604,15 +611,18 @@ impl Create {
     }
 
     /// Puts dial `d` at `v`: a layer's on its layer, the rest on every pad the knobs turn now.
-    fn turn_dial(&mut self, d: Dial, v: f32) {
+    fn turn_dial(&mut self, d: Dial, v: impl Fn(&Pad) -> f32) {
         let layer = self.pads.layer;
         if dials::LAYER.contains(&d) {
             let i = self.pads.chosen;
             if let Some(k) = self.kit_mut() {
-                dials::turn(k.pad_mut(i), layer, d, Some(v));
+                let pad = k.pad_mut(i);
+                let v = v(pad);
+                dials::turn(pad, layer, d, Some(v));
             }
         } else {
             self.each(|p| {
+                let v = v(p);
                 dials::turn(p, layer, d, Some(v));
             });
         }
@@ -710,13 +720,14 @@ impl Create {
         let Some(n) = ROWS.iter().position(|r| *r == c.to_ascii_lowercase()) else { return false };
         let (at, vel) =
             if self.pads.levels { (self.pads.chosen, level(n)) } else { (usize::from(self.pads.bank) * BANK + n, 0.8) };
-        self.strike(s, at, vel);
+        self.start(s);
         if let (Some(live), Some(key)) = (&self.live, self.kit().map(|k| k.key_of(at)))
             && let Some(track) = live.hold(self.channel, key, By::Letter)
         {
             self.pads.ringing.retain(|r| (r.0, r.1) != (track, key));
             self.pads.ringing.push((track, key, crate::clock::now()));
         }
+        self.strike(s, at, vel);
         true
     }
 
@@ -784,6 +795,17 @@ impl Create {
         self.hold_pad(s, i, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
     }
 
+    /// The pads are not on the screen: nothing held there sounds on.
+    pub(super) fn pads_quiet(&mut self) {
+        let fingers = self.pads.down.drain(..).chain(self.pads.rolling.drain(..).map(|r| (r.pad, r.track, r.key)));
+        let fingers = fingers.map(|(n, track, key)| (track, key, By::Finger(n)));
+        for (track, key, by) in fingers.chain(self.pads.ringing.drain(..).map(|r| (r.0, r.1, By::Letter))) {
+            if let Some(live) = &self.live {
+                live.let_go(track, key, &by);
+            }
+        }
+    }
+
     /// Nothing is held any more, whatever fingers are still down.
     pub(super) fn pads_let_go(&mut self) {
         self.pads.rolling.clear();
@@ -802,13 +824,13 @@ impl Create {
     /// Plays pad `i` under a finger on pad `n`: once, or again and again until it lifts.
     fn hold_pad(&mut self, s: &mut State, n: usize, i: usize, velocity: f32) {
         if self.pads.roll == 0 {
-            self.strike(s, i, velocity);
+            // Held first: another that lets go of the key now leaves it to this one.
+            self.start(s);
             if let (Some(live), Some(key)) = (&self.live, self.kit().map(|k| k.key_of(i))) {
-                self.pads
-                    .down
-                    .extend(live.hold(self.channel, key, By::Finger(n as u8)).map(|track| (n as u8, track, key)));
+                let track = live.hold(self.channel, key, By::Finger(n as u8));
+                self.pads.down.extend(track.map(|track| (n as u8, track, key)));
             }
-            return;
+            return self.strike(s, i, velocity);
         }
         self.start(s);
         if let (Some(live), Some(k)) = (&self.live, self.kit()) {
@@ -1021,19 +1043,28 @@ impl Create {
             && let Some((name, onto, _)) = self.pads.chopping.take()
         {
             match got {
-                Some((kit, look, sound)) => {
+                Some((mut kit, look, sound)) => {
                     self.edit();
                     if let Some(live) = &mut self.live
                         && let Source::File(path) = &look.source
                     {
                         live.decoded().keep(path, sound);
                     }
-                    self.pads.keep_look(look.source.clone(), Some(look));
                     let c = onto.and_then(|id| self.project.engine_ids().0.iter().position(|x| *x == id));
+                    // Cut as finely as the pads free there hold it, to its end.
+                    let all = kit.pads.len();
+                    let on = c.and_then(|c| self.project.channels.get(c)).map(|c| &c.sound);
+                    if let (Some(Sound::Kit(here)), Some(file), Some(span)) = (on, kit.cut.clone(), kit.span()) {
+                        let free = PADS - here.pads.iter().filter(|p| !p.layers.is_empty()).count();
+                        if (1..all).contains(&free) {
+                            kit = Kit::slices(&file, &look.at_hits(span, self.pads.sense, free), kit.bpm);
+                        }
+                    }
+                    self.pads.keep_look(look.source.clone(), Some(look));
                     let n = kit.pads.len();
                     match c.and_then(|c| self.project.channels.get_mut(c)).map(|c| &mut c.sound) {
                         Some(Sound::Kit(here)) => match here.add_loop(kit) {
-                            Some((first, on)) => {
+                            Some((first, _)) => {
                                 // In a colour of its own among the pads.
                                 let colours = crate::create::COLOURS.len() - 1;
                                 let own = (here.more.len() * 3 + self.channel) % colours + 1;
@@ -1042,13 +1073,15 @@ impl Create {
                                         here.pads[i].colour = own as u8;
                                     }
                                 }
-                                let of =
-                                    if on < n { format!("{on} of its {n} slices fit") } else { format!("{n} slices") };
-                                say(s, format!("{name} is on the pads: {of}"));
+                                let of = if n < all { ", as many as there was room for" } else { "" };
+                                say(
+                                    s,
+                                    format!("{name} is on the pads: {n} slice{}{of}", if n == 1 { "" } else { "s" }),
+                                );
                                 self.channel = c.unwrap_or(self.channel);
                                 self.choose_pad(first);
                             }
-                            None => say(s, "No pad is free, or this loop is on them already".into()),
+                            None => say(s, "No pad is free, or one plays this sound already".into()),
                         },
                         _ => {
                             say(s, format!("{name} is cut into {n} pads"));
@@ -1494,6 +1527,7 @@ mod tests {
     use super::*;
     use crate::create::PPQ;
     use crate::state::View;
+    use djsugar_studio::instrument::region::{Pass, Tone};
 
     fn state() -> State {
         let mut s = State::new(None, |_| None, None, 48_000);
@@ -1561,6 +1595,19 @@ mod tests {
         assert!(p.reverse && p.held && p.mute && p.choke == 2);
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert!(!kit(&s).pads[2].mute);
+    }
+
+    #[test]
+    fn a_cutoff_starts_where_its_filter_lets_all_through() {
+        let mut s = state();
+        for (pass, want) in [(Pass::Low, 20_000.0), (Pass::High, 20.0), (Pass::Band, 1000.0)] {
+            let i = s.create.pads.chosen;
+            let Some(k) = s.create.kit_mut() else { panic!("pads") };
+            k.pad_mut(i).filter = Some(Tone { pass, cutoff: 500.0, resonance: 0.3 });
+            press(&mut s, Pd::Dial(Dial::Cutoff));
+            press(&mut s, Pd::Dial(Dial::Cutoff));
+            assert_eq!(kit(&s).pads[i].filter, Some(Tone { pass, cutoff: want, resonance: 0.3 }));
+        }
     }
 
     #[test]
@@ -1786,6 +1833,13 @@ mod tests {
         }
         s.create.pads.shelf.show(&[], vec![dir.clone()]);
         super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        // Another song opened while it is read is left alone.
+        press(&mut s, Pd::Kit(8));
+        assert!(s.create.pads.shelf.busy());
+        let same = s.create.project.clone();
+        s.create.put_project(same, None);
+        assert!(!s.create.pads.shelf.busy());
+        s.create.pads.shelf.show(&[], vec![dir.clone()]);
         press(&mut s, Pd::Kit(8));
         for _ in 0..500 {
             if !s.create.pads.shelf.busy() {
@@ -1994,7 +2048,14 @@ mod tests {
         assert!(s.create.pads.ringing.is_empty());
         assert_eq!(s.create.live.as_ref().unwrap().holders(), [By::Finger(2)]);
         s.create_release(Cr::Pads(Pd::Hit(2)), (10.0, 300.0));
+        assert_eq!(s.create.live.as_ref().unwrap().holders(), []);
+        // Another view opened at once: nothing is left sounding.
+        s.create_key(crate::state::Key::Char('c'), Default::default());
+        s.create_press(Cr::Pads(Pd::Hit(1)), (10.0, 300.0));
+        assert_eq!(s.create.live.as_ref().unwrap().holders().len(), 2);
+        s.create_quiet();
         assert_eq!(s.create.live.take().unwrap().holders(), []);
+        assert!(s.create.pads.ringing.is_empty() && s.create.pads.down.is_empty());
         // The bank's pads all go the way the chosen one does.
         s.create.pads.scope = 1;
         take(&mut s, Menu::Choke, 1);
@@ -2196,6 +2257,30 @@ mod tests {
         assert!(group(0) > 0 && group(16) > 0 && group(0) != group(16) && group(8) == 0);
         take(&mut s, Menu::Slice, 12);
         assert_eq!(kit(&s).sliced(), 8, "64 do not fit beside them");
+        // With room for few slices it is cut in as many, to its end; and not where a pad plays that sound already.
+        let mut s = state();
+        for i in 0..PADS - 5 {
+            *s.create.kit_mut().unwrap().pad_mut(i) = Pad::of("Kick", Source::Drum(0));
+        }
+        for fits in [true, false] {
+            s.create.picked = Some(("Second".into(), path.clone()));
+            press(&mut s, Pd::ChopHere);
+            for _ in 0..500 {
+                if !s.create.pads.cutting() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                super::super::tests::paint_at(&mut s, 890.0, 411.0);
+            }
+            assert_eq!((1..=5).contains(&kit(&s).sliced()), fits, "{}", kit(&s).sliced());
+            if fits {
+                assert_eq!(kit(&s).span(), Some((0.0, 1.0)));
+                let k = s.create.kit_mut().unwrap();
+                (PADS - 5..PADS).for_each(|i| *k.pad_mut(i) = Pad::default());
+                (k.cut, k.bpm) = (None, None);
+                *k.pad_mut(PADS - 1) = Pad::of("Mine", Source::File(path.clone()));
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
