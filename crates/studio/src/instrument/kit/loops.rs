@@ -224,7 +224,8 @@ impl Kit {
     /// unless there is a gap between the two.
     pub fn move_cut(&mut self, i: usize, at: f32) {
         let Some(part) = self.slice(i) else { return };
-        let before = self.earlier(i).and_then(|k| Some((k, self.slice(k)?)));
+        let all = self.places().into_iter().filter_map(|k| Some((k, self.slice(k)?))).filter(|(_, p)| p.0 < part.0);
+        let before = all.max_by(|a, b| a.1.0.total_cmp(&b.1.0));
         let touches = before.filter(|(_, p)| (p.1 - part.0).abs() < 1e-5);
         let low = match (touches, before) {
             (Some((_, p)), _) => p.0 + LEAST,
@@ -366,6 +367,11 @@ mod tests {
         (k.pad_mut(3).strip, k.pad_mut(3).key) = (Some(2), Some(70));
         k.cut_at(0.2);
         assert_eq!((k.sliced(), k.pads[3].strip, k.key_of(3)), (4, Some(2), 70));
+        // One on two pads is cut on the pad that was taken hold of, and the one before it follows.
+        let mut k = Kit::slices(Path::new("a.wav"), &four, None);
+        *k.pad_mut(5) = k.pads[1].clone();
+        k.move_cut(5, 0.2);
+        assert_eq!((k.slice(5), k.slice(0)), (Some((0.2, 0.5)), Some((0.0, 0.2))));
         // The slice before an emptied pad keeps its end, and the one after goes no further back than that.
         let mut k = Kit::slices(Path::new("a.wav"), &four, None);
         k.pads[2] = Pad::default();

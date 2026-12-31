@@ -198,12 +198,22 @@ const TABS: [&str; 7] = ["Edit", "Level", "Time", "Clean", "Effect", "Slice", "K
 #[derive(Clone, Debug, PartialEq)]
 enum Home {
     Channel(PathBuf),
-    /// The pads that played part of this file, which the document's pins follow, and how much slower than at first it
-    /// was then.
-    Pads(PathBuf, Vec<super::pads::Part>, f64),
+    /// The pads that played this file.
+    Pads(Box<Played>),
     /// The arrangement's clip that played this file from this step.
     Clip(PathBuf, u32),
     Nowhere,
+}
+
+/// What pads play of a file.
+#[derive(Clone, Debug, PartialEq)]
+struct Played {
+    file: PathBuf,
+    /// The parts of it, which the document's pins follow, and whether a pad plays all of it.
+    parts: Vec<super::pads::Part>,
+    whole: bool,
+    /// How much slower than at first the document was then.
+    slower: f64,
 }
 
 /// The tempo's grid and the key heard in the whole sound.
@@ -428,21 +438,29 @@ fn pinned(d: &Doc) -> Vec<(f32, f32)> {
     d.pins.iter().map(|p| (share(p.start), share(p.end))).collect()
 }
 
-/// Where share `at` of a sound is after an edit that moved `places` (in order: a share before, and after), in
-/// proportion between the two about it.
-fn between(places: &[(f32, f32)], at: f32) -> f32 {
-    let i = places.partition_point(|p| p.0 < at).min(places.len().saturating_sub(1));
-    let (Some(&b), a) = (places.get(i), places[i.saturating_sub(1)]) else { return at };
-    if b.0 - a.0 < 1e-6 { b.1 } else { a.1 + (b.1 - a.1) * ((at - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) }
+/// Where `part` of a sound is after an edit that put each of `parts` where `now` says: its start in proportion
+/// between the starts about it, its end between the ends.
+fn between(parts: &[super::pads::Part], now: &[(f32, f32)], part: (f32, f32)) -> Option<(f32, f32)> {
+    let along = |mut places: Vec<(f32, f32)>, at: f32| {
+        places.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let i = places.partition_point(|p| p.0 < at);
+        let (a, b) = (i.checked_sub(1).and_then(|i| places.get(i)), places.get(i));
+        let (a, b) = (a.or(b)?, b.or(a)?);
+        let share = if b.0 - a.0 < 1e-6 { 1.0 } else { (at - a.0) / (b.0 - a.0) };
+        Some(a.1 + (b.1 - a.1) * share)
+    };
+    let start = along(parts.iter().zip(now).map(|(p, n)| (p.part.0, n.0)).collect(), part.0)?;
+    let end = along(parts.iter().zip(now).map(|(p, n)| (p.part.1, n.1)).collect(), part.1)?;
+    Some((start.min(end), start.max(end)))
 }
 
 impl Session {
     fn new(home: Home, name: String, doc: Doc) -> Session {
         let mut doc = doc;
-        if let Home::Pads(_, parts, _) = &home {
+        if let Home::Pads(played) = &home {
             let n = doc.len();
             let frame = |share: f32| ((f64::from(share) * n as f64).round() as usize).min(n);
-            doc.pins = parts.iter().map(|p| frame(p.part.0)..frame(p.part.1)).collect();
+            doc.pins = played.parts.iter().map(|p| frame(p.part.0)..frame(p.part.1)).collect();
         }
         Session {
             home,
@@ -859,8 +877,9 @@ impl Create {
             }
             Ed::Pad => {
                 if let Some(path) = self.pad_file() {
-                    let parts = self.parts_of(&path);
-                    self.ed_open(Home::Pads(path.clone(), parts, 1.0), super::stem(&path), path);
+                    let (parts, whole) = self.parts_of(&path);
+                    let home = Home::Pads(Box::new(Played { file: path.clone(), parts, whole, slower: 1.0 }));
+                    self.ed_open(home, super::stem(&path), path);
                 }
                 return;
             }
@@ -1261,9 +1280,10 @@ impl Create {
             e.kept = e.hist.id();
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
-                Home::Pads(_, parts, _) => {
-                    let now = parts.iter().zip(pinned(&d)).map(|(p, part)| super::pads::Part { part, ..*p }).collect();
-                    Home::Pads(path, now, d.slower)
+                Home::Pads(was) => {
+                    let parts = was.parts.iter().zip(pinned(&d));
+                    let parts = parts.map(|(p, part)| super::pads::Part { part, ..*p }).collect();
+                    Home::Pads(Box::new(Played { file: path, parts, whole: was.whole, slower: d.slower }))
                 }
                 _ => Home::Channel(path),
             };
@@ -1294,30 +1314,29 @@ impl Create {
                 }
                 found
             }
-            Home::Pads(was, parts, at) => {
-                let (now, slower) = (pinned(d), (d.slower / at) as f32);
-                let ends = |p: &(f32, f32)| [p.0, p.1];
-                let mut places: Vec<(f32, f32)> =
-                    parts.iter().flat_map(|p| ends(&p.part)).zip(now.iter().flat_map(ends)).collect();
-                places.extend([(0.0, 0.0), (1.0, 1.0)]);
-                places.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            Home::Pads(played) => {
+                let (parts, now, slower) = (&played.parts, pinned(d), (d.slower / played.slower) as f32);
                 let ids = self.project.engine_ids().0;
                 let kits = self.project.channels.iter_mut().zip(ids).filter_map(|(c, id)| match &mut c.sound {
                     Sound::Kit(k) => Some((k, id)),
                     _ => None,
                 });
                 let all = kits.filter_map(|(k, id)| {
-                    // A part new or moved since the sound was opened goes by where those about it went.
+                    // One new or moved since the sound was opened goes where another that plays the same did, and one
+                    // cut anew where those about it went.
                     let moved = |pad, layer, part: (f32, f32)| {
-                        let own =
-                            |p: &super::pads::Part| p.part == part && (p.channel, p.pad, p.layer) == (id, pad, layer);
-                        match parts.iter().position(own) {
-                            Some(at) => now.get(at).copied(),
-                            None if part == (0.0, 1.0) => None,
-                            None => Some((between(&places, part.0), between(&places, part.1))),
+                        let same = |p: &super::pads::Part| p.part == part;
+                        let own = |p: &super::pads::Part| same(p) && (p.channel, p.pad, p.layer) == (id, pad, layer);
+                        if let Some(at) = parts.iter().position(own) {
+                            return now.get(at).copied();
                         }
+                        if part == (0.0, 1.0) {
+                            return None;
+                        }
+                        let at = parts.iter().position(same);
+                        at.and_then(|at| now.get(at).copied()).or_else(|| between(parts, &now, part))
                     };
-                    k.play_instead(was, path, moved, slower).then_some(())
+                    k.play_instead(&played.file, path, moved, slower).then_some(())
                 });
                 all.count() > 0
             }
@@ -1384,9 +1403,10 @@ impl Create {
                 let n = done.sound.len();
                 // Nearly all of what the pads play of it slower is the loop at another tempo.
                 let loops = d.pins.iter().cloned().reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
-                let loops = loops.unwrap_or(0..d.len());
+                let whole = matches!(&e.home, Home::Pads(p) if p.whole);
+                let loops = loops.filter(|_| !whole).unwrap_or(0..d.len());
                 let worked = job.span.end.min(loops.end).saturating_sub(job.span.start.max(loops.start));
-                if worked * 10 >= loops.len() * 9 {
+                if worked > 0 && worked * 10 >= loops.len() * 9 {
                     d.slower *= done.slower;
                 }
                 d.rework(job.span.clone(), doc::whole(done.sound), &done.moved);

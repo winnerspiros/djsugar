@@ -1562,6 +1562,12 @@ mod tests {
         s.create.project.patterns[pattern].steps[c][3] = 90;
         s.create.project.patterns[pattern].hit_mut(c, 3).shift = 14;
         assert_eq!(s.create.pad_step_at(3, 36), Some(90));
+        // Moved a step on and back, it is as late as it was.
+        press(&mut s, Pd::Row(0));
+        take(&mut s, Menu::Fill, 4);
+        assert_eq!((s.create.pad_step_at(4, 36), s.create.pad_step_at(3, 36)), (Some(90), None));
+        assert_eq!(s.create.project.patterns[pattern].hit(c, 4).shift, 14);
+        take(&mut s, Menu::Fill, 3);
         // Played late, it is still that step's, and a tap takes it away; a muted note there is struck again.
         press(&mut s, Pd::Cell(0, 3));
         assert_eq!((s.create.pad_step_at(2, 36), s.create.pad_step_at(3, 36)), (None, None));

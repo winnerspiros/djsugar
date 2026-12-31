@@ -23,9 +23,9 @@ const TURN: f32 = 90.0;
 /// The keys the first four channels' beats go to: kick, snare, hat, clap.
 const BEAT_KEYS: [u8; 4] = [36, 38, 42, 39];
 
-/// The step of a pattern `len` steps long note `n` is nearest to, as the rack takes notes for its steps.
+/// The step of a pattern `len` steps long note `n` is nearest to; halfway it is the one before's.
 fn step_of(n: &Note, len: u32) -> u32 {
-    (n.at + STEP / 2) / STEP % len.max(1)
+    ((n.at + STEP / 2 - 1) / STEP).min(len.saturating_sub(1))
 }
 
 /// The step a finger is on: its pad and step, whether it paints or wipes, and the velocity it began from.
@@ -77,6 +77,19 @@ impl Create {
         if let Some(row) = self.rack_steps(key) {
             row.fill(0);
             self.project.patterns[self.pattern].hits[c].clear();
+        }
+    }
+
+    /// The steps of the rack that play `key` moved `by` later, round the pattern's end, with all they were given.
+    fn rack_turned(&mut self, key: u8, by: usize) {
+        let c = self.channel;
+        let Some(row) = self.rack_steps(key) else { return };
+        row.rotate_right(by);
+        let len = row.len();
+        let hits = &mut self.project.patterns[self.pattern].hits[c];
+        if !hits.is_empty() {
+            hits.resize(len, Default::default());
+            hits.rotate_right(by);
         }
     }
 
@@ -167,11 +180,7 @@ impl Create {
         let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
         self.edit();
         match n {
-            // Moved along, they are notes: the rack's have no place between its steps.
-            3 | 4 if self.rack_steps(key).is_some() => {
-                self.project.steps_to_notes(self.pattern, self.channel);
-            }
-            3 | 4 => {}
+            3 | 4 => self.rack_turned(key, if n == 3 { len as usize - 1 } else { 1 }),
             7 => {
                 let first = self.project.channels[self.channel].step_key();
                 self.rack_wiped(first);

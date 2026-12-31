@@ -408,7 +408,8 @@ impl Engine {
         let line = if r.new && self.playing {
             let tempo = &self.graph.tempo;
             let (step, origin) = (every.max(1) as f64, self.graph.origin as f64);
-            let behind = (((tick - origin) / step + 0.01).floor() * step + origin).round();
+            let here = tempo.tick_at(self.pos as f64);
+            let behind = (((here - origin) / step + 0.01).floor() * step + origin).round();
             // A loop that starts between two lines has none before its first.
             let start = self.graph.looped.filter(|&(a, b)| self.looping && (a..b).contains(&self.pos));
             let start = start.map_or(f64::MIN, |l| tempo.tick_at(l.0 as f64).round());
