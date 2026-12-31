@@ -135,23 +135,35 @@ impl Along {
         let n = window(rate);
         let per = ((LOOK * rate / (n / DEEP) as f32) as usize).max(1);
         let mut looks: Vec<Vec<f32>> = Vec::new();
-        let (mut smooth, mut count) = (vec![0.0f32; n / 2 + 1], 0);
-        rework(x, n, |_, spec| {
+        let (mut smooth, mut count, mut heard) = (vec![0.0f32; n / 2 + 1], 0, 0);
+        let half = (n / 2) as isize;
+        rework(x, n, |at, spec| {
             if count % per == 0 {
                 looks.push(vec![f32::MAX; n / 2 + 1]);
             }
+            count += 1;
+            // Only windows wholly inside: part of one is quieter than the noise is.
+            if at < half || at + half > x.len() as isize {
+                return;
+            }
+            heard += 1;
             let low = looks.last_mut();
             for ((s, c), low) in smooth.iter_mut().zip(spec.iter()).zip(low.into_iter().flatten()) {
                 let p = c.norm_sqr();
-                *s = if count < DEEP { p.max(*s) } else { *s * 0.8 + p * 0.2 };
-                *low = low.min(*s);
+                *s = if heard == 1 { p } else { *s * 0.8 + p * 0.2 };
+                // It has to have settled to be believed.
+                if heard > 2 * DEEP {
+                    *low = low.min(*s);
+                }
             }
-            count += 1;
         });
         // Each look takes the quietest of those about it.
         let reach = ((SAME * 0.5 / LOOK) as usize).max(1);
         let near = |k: usize| k.saturating_sub(reach)..(k + reach + 1).min(looks.len());
-        let least = |k: usize, bin: usize| looks[near(k)].iter().map(|l| l[bin]).fold(f32::MAX, f32::min) * UNDER;
+        let least = |k: usize, bin: usize| {
+            let low = looks[near(k)].iter().map(|l| l[bin]).fold(f32::MAX, f32::min);
+            if low < f32::MAX { low * UNDER } else { 0.0 }
+        };
         let looks = (0..looks.len()).map(|k| (0..=n / 2).map(|bin| least(k, bin)).collect()).collect();
         Along { per, looks }
     }
@@ -428,7 +440,7 @@ mod tests {
         let x = hiss.iter().zip(tone(440.0, n, 0.4)).enumerate().map(|(i, (h, t))| if on(i) { h + t } else { *h });
         let s = Sample::mono(RATE, x.collect());
         let out = denoise(&s, &Hiss::Changing, 30.0, 0.0);
-        for at in [50_000..70_000, 194_000..214_000] {
+        for at in [0..20_000, 50_000..70_000, 194_000..214_000] {
             let (before, after) = (power(&s.left[at.clone()]), power(&out.left[at.clone()]));
             assert!(before - after > 14.0, "{at:?}: {before} to {after} dB");
         }

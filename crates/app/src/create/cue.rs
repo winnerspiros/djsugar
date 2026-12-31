@@ -9,6 +9,8 @@ use std::path::Path;
 /// The most markers read from a file, and bytes of their names.
 const MOST: usize = 10_000;
 const WORDS: u64 = 1 << 20;
+/// The most chunks looked through for one: a broken file may be made of millions.
+const CHUNKS: usize = 4096;
 
 /// Goes to the chunk `id` of a WAV file; its length, and how long the file says it is itself.
 fn find(f: &mut File, id: &[u8; 4]) -> io::Result<Option<(u32, u32)>> {
@@ -20,7 +22,10 @@ fn find(f: &mut File, id: &[u8; 4]) -> io::Result<Option<(u32, u32)>> {
     }
     let whole = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
     let mut chunk = [0; 8];
-    while f.read_exact(&mut chunk).is_ok() {
+    for _ in 0..CHUNKS {
+        if f.read_exact(&mut chunk).is_err() {
+            break;
+        }
         let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
         if &chunk[..4] == id {
             return Ok(Some((len, whole)));
@@ -200,7 +205,10 @@ fn marked(path: &Path) -> io::Result<Cues> {
 fn find_list(f: &mut File) -> io::Result<Option<u32>> {
     f.seek(SeekFrom::Start(12))?;
     let mut head = [0; 12];
-    while f.read_exact(&mut head).is_ok() {
+    for _ in 0..CHUNKS {
+        if f.read_exact(&mut head).is_err() {
+            break;
+        }
         let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
         if &head[..4] == b"LIST" && &head[8..] == b"adtl" {
             return Ok(Some(len.saturating_sub(4)));

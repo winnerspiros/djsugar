@@ -1,7 +1,6 @@
 //! Time and pitch drawn anew, off the audio thread: any place of a sound comes out where it is wanted, its pitch
-//! steady or gliding, and its vowels where they were or somewhere of their own. A phase vocoder that turns both sides
-//! as one, so what stood in the middle stays there, and that plays each hit as it was recorded, stretching what
-//! lies between.
+//! steady or gliding, its vowels kept or moved. A phase vocoder that turns both sides as one, so the middle stays in
+//! the middle, and plays each hit as it was recorded, stretching what lies between.
 
 use std::sync::Arc;
 

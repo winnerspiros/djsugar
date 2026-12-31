@@ -1,6 +1,8 @@
 //! What the editor can do to a span of sound: each [`Op`] is plain data, worked off the screen's thread, so it can
 //! be heard first, applied, or done again to another span.
 
+use std::ops::Range;
+
 use djsugar_studio::Sample;
 use djsugar_studio::dsp::db_to_gain;
 use djsugar_studio::fx::{Block, EffectSpec, MOST};
@@ -89,7 +91,7 @@ fn along(points: &[(usize, f32)], n: usize, mut f: impl FnMut(usize, f32)) {
     (0..first.0.min(n)).for_each(|i| f(i, first.1));
     for w in points.windows(2) {
         let (a, b) = (w[0], w[1]);
-        let step = (b.1 - a.1) / (b.0 - a.0).max(1) as f32;
+        let step = (b.1 - a.1) / b.0.saturating_sub(a.0).max(1) as f32;
         (a.0..b.0.min(n)).for_each(|i| f(i, a.1 + step * (i - a.0) as f32));
     }
     (last.0.min(n)..n).for_each(|i| f(i, last.1));
@@ -156,13 +158,13 @@ pub struct Done {
     pub sound: Sample,
     pub tail: Option<Sample>,
     pub said: Option<String>,
-    /// Where each part begins now, when it was worked a part at a time.
-    pub starts: Vec<usize>,
+    /// Which part of the span each part of the new sound was; nothing when all of it was changed evenly.
+    pub moved: Vec<(Range<usize>, Range<usize>)>,
 }
 
 impl Done {
     pub fn new(sound: Sample) -> Done {
-        Done { sound, tail: None, said: None, starts: Vec::new() }
+        Done { sound, tail: None, said: None, moved: Vec::new() }
     }
 
     /// What was taken out of `own` to make this.
@@ -176,6 +178,15 @@ impl Done {
         }
         Ok(Done::new(gone))
     }
+}
+
+/// The most frames a sound may be stretched to on its way: over half an hour at 48 kHz, less where memory is short.
+const LONGEST: f64 = if cfg!(any(target_os = "android", target_os = "ios")) { 3e7 } else { 1e8 };
+
+/// Whether `n` frames can be made so many times as long and moved so many semitones: higher is longer on the way.
+fn holds(n: usize, ratio: f64, semis: f32) -> Result<(), String> {
+    let long = n as f64 * ratio * f64::from(semis / 12.0).exp2().max(1.0);
+    if long > LONGEST { Err("That is too long to make at once: pick a shorter part".into()) } else { Ok(()) }
 }
 
 /// How long an effect may ring on, the level it is let die to, and what it hears ahead to settle.
@@ -279,9 +290,11 @@ impl Op {
     /// each ringing on over the next. A part it has nothing to do to stays as it is.
     pub fn each(&self, rate: f32, parts: usize, read: impl Fn(usize) -> Sample) -> Result<Done, String> {
         let mut all = super::doc::silence(rate, 0);
-        let (mut starts, mut tails, mut failed) = (Vec::with_capacity(parts), Vec::new(), Vec::new());
+        let (mut moved, mut tails, mut failed) = (Vec::with_capacity(parts), Vec::new(), Vec::new());
+        let mut was = 0;
         for k in 0..parts {
             let own = read(k);
+            let long = own.len();
             let done = match self.run(&own, 0, 0) {
                 Ok(d) => d,
                 Err(e) => {
@@ -289,7 +302,13 @@ impl Op {
                     Done::new(own)
                 }
             };
-            starts.push(all.len());
+            let to = all.len();
+            if done.moved.is_empty() {
+                moved.push((was..was + long, to..to + done.sound.len()));
+            }
+            let later = |(a, b): (Range<usize>, Range<usize>)| (was + a.start..was + a.end, to + b.start..to + b.end);
+            moved.extend(done.moved.into_iter().map(later));
+            was += long;
             all.left.extend(done.sound.left);
             all.right.extend(done.sound.right);
             tails.extend(done.tail.map(|t| (all.len(), t)));
@@ -307,7 +326,7 @@ impl Op {
                 to.right[k] += t.right[i];
             }
         }
-        Ok(Done { tail: (over > 0).then_some(ring), said: Some(format!("{parts} slices")), starts, ..Done::new(all) })
+        Ok(Done { tail: (over > 0).then_some(ring), said: Some(format!("{parts} slices")), moved, ..Done::new(all) })
     }
 
     fn work(&self, mut s: Sample) -> Result<Done, String> {
@@ -355,7 +374,10 @@ impl Op {
             Op::Mono => widened(s, 0.0),
             Op::Width(w) => widened(s, *w),
             Op::Silence => super::doc::silence(s.rate, n),
-            Op::Stretch(t) => Warp { vowels: t.vowels, ..Warp::even(t.nature, n, t.ratio, t.semis) }.run(&s),
+            Op::Stretch(t) => {
+                holds(n, t.ratio, t.semis)?;
+                Warp { vowels: t.vowels, ..Warp::even(t.nature, n, t.ratio, t.semis) }.run(&s)
+            }
             Op::Bend(nature, map) => return Ok(slices::bend(&s, *nature, map)),
             Op::Shuffle(cuts, seed) => return Ok(slices::shuffled(&s, cuts, *seed)),
             Op::Speed(by) => respeed(&s, *by),
@@ -382,12 +404,12 @@ impl Op {
             Op::Paint(_, How::Blend) => return Err("There is nothing beside it to blend into".into()),
             Op::Redraw => return Err("There is nothing beside it to go by".into()),
             Op::Close(db) => {
-                let (out, secs) = closed(&s, db_to_gain(*db));
-                if secs == 0.0 {
+                let done = closed(&s, db_to_gain(*db));
+                if done.moved.len() < 2 {
                     return Err("No silence that long is in it".into());
                 }
-                said = Some(format!("{secs:.1} s of silence out"));
-                out
+                let secs = (n - done.sound.len()) as f32 / s.rate;
+                return Ok(Done { said: Some(format!("{secs:.1} s of silence out")), ..done });
             }
             Op::Declip => {
                 let (out, n) = repair::declip(&s);
@@ -406,12 +428,17 @@ impl Op {
             Op::Gate(db) => gated(s, db_to_gain(*db)),
             Op::TrimEnds(db) => {
                 let r = sounding(&s, db_to_gain(*db)).ok_or("All of it is under that level")?;
-                s.trimmed(r.start, r.end)
+                let long = r.len();
+                let moved = vec![(0..r.start, 0..0), (r.clone(), 0..long), (r.end..n, long..long)];
+                return Ok(Done { moved, ..Done::new(s.trimmed(r.start, r.end)) });
             }
             Op::Effect(i) => return effect(i, &s, 0, 0),
             Op::Match(to, share) => return effect(&matched(&s, to, *share), &s, 0, 0),
             Op::Round => return round(&s, 0, 0),
             Op::Shape(d) => {
+                if !d.lanes[Lane::Pitch as usize].is_empty() {
+                    holds(n, 1.0, OCTAVE)?;
+                }
                 d.put_on(&mut s);
                 s
             }
@@ -476,7 +503,7 @@ fn loud(s: &Sample, over: f32) -> (Vec<bool>, usize) {
 }
 
 /// The span from the first to the last sound over `over`.
-pub fn sounding(s: &Sample, over: f32) -> Option<std::ops::Range<usize>> {
+pub fn sounding(s: &Sample, over: f32) -> Option<Range<usize>> {
     let first = s.left.iter().zip(&s.right).position(|(l, r)| l.abs().max(r.abs()) > over)?;
     let last = s.left.iter().zip(&s.right).rposition(|(l, r)| l.abs().max(r.abs()) > over)?;
     Some(first..last + 1)
@@ -487,7 +514,7 @@ const PAUSE: f32 = 0.4;
 const KEPT: f32 = 0.2;
 
 /// The spans of `s` under `over` that last for a pause.
-fn pauses(s: &Sample, over: f32) -> Vec<std::ops::Range<usize>> {
+fn pauses(s: &Sample, over: f32) -> Vec<Range<usize>> {
     let (open, per) = loud(s, over);
     let mut out = Vec::new();
     let mut i = 0;
@@ -507,12 +534,12 @@ pub fn returns(s: &Sample, over: f32) -> Vec<usize> {
     pauses(s, over).into_iter().filter(|p| p.end < s.len()).map(|p| p.end - ahead).collect()
 }
 
-/// `s` with its pauses made short, and the seconds taken out.
-fn closed(s: &Sample, over: f32) -> (Sample, f32) {
+/// `s` with its pauses made short.
+fn closed(s: &Sample, over: f32) -> Done {
     let keep = (s.rate * KEPT) as usize;
     let cross = (s.rate * 0.01) as usize;
     let mut out = super::doc::silence(s.rate, 0);
-    let (mut from, mut taken) = (0, 0);
+    let (mut from, mut moved) = (0, Vec::new());
     for p in pauses(s, over) {
         // Half of what is kept on each side, so what dies away and what is breathed in are not cut.
         let (a, b) = (p.start + keep / 2, p.end - keep / 2);
@@ -526,12 +553,14 @@ fn closed(s: &Sample, over: f32) -> (Sample, f32) {
             out.left[at] += (s.left[new] - out.left[at]) * t;
             out.right[at] += (s.right[new] - out.right[at]) * t;
         }
-        taken += b - a;
+        moved.extend([(from..a, end - (a - from)..end), (a..b, end..end)]);
         from = b;
     }
     out.left.extend_from_slice(&s.left[from..]);
     out.right.extend_from_slice(&s.right[from..]);
-    (out, taken as f32 / s.rate)
+    let end = out.len();
+    moved.push((from..s.len(), end - (s.len() - from)..end));
+    Done { moved, ..Done::new(out) }
 }
 
 fn gated(mut s: Sample, over: f32) -> Sample {
@@ -711,6 +740,8 @@ mod tests {
         assert!(at.len() == 1 && at[0].abs_diff(60_000) <= 1_440, "{at:?}");
         let d = run(Op::Close(-40.0), &s);
         assert_eq!(d.sound.len(), 96_000 - (48_000 - 9_600));
+        let at = d.moved.iter().find(|m| m.0.contains(&70_000)).unwrap();
+        assert_eq!(at.1.start + 70_000 - at.0.start, 70_000 - 38_400, "what is after it is as much sooner");
         assert_eq!((d.sound.left[11_000], d.sound.left[16_000], d.sound.left[23_000]), (0.3, 0.0, 0.3));
         assert!(Op::Close(-40.0).run(&tone(200.0, 48_000), 0, 0).is_err());
     }
@@ -790,6 +821,12 @@ mod tests {
     }
 
     #[test]
+    fn what_would_not_fit_in_memory_is_not_begun() {
+        assert!(holds(48_000 * 600, 1.0, 12.0).is_ok(), "ten minutes an octave up");
+        assert!(holds(48_000 * 600, 8.0, 0.0).is_err() && holds(48_000 * 60, 8.0, -12.0).is_ok());
+    }
+
+    #[test]
     fn a_pitch_drawn_moves_the_sound_only_where_it_is_drawn() {
         let s = tone(440.0, 48_000);
         let lanes = [Vec::new(), Vec::new(), vec![(20_000, 0.5), (24_000, 1.0)]];
@@ -805,15 +842,71 @@ mod tests {
         let parts = [vec![0.1; 1_000], vec![0.4; 500], vec![0.0; 300]];
         let read = |k: usize| Sample::mono(RATE, parts[k].clone());
         let d = Op::Normalize(0.0).each(RATE, 3, read).unwrap();
-        assert_eq!(d.starts, [0, 1_000, 1_500]);
+        assert_eq!(d.moved, [(0..1_000, 0..1_000), (1_000..1_500, 1_000..1_500), (1_500..1_800, 1_500..1_800)]);
         assert!((d.sound.left[10] - 1.0).abs() < 1e-4 && (d.sound.left[1_200] - 1.0).abs() < 1e-4);
         let d = Op::Speed(2.0).each(RATE, 3, read).unwrap();
-        assert_eq!((d.starts, d.sound.len()), (vec![0, 500, 750], 900));
+        assert_eq!(d.moved, [(0..1_000, 0..500), (1_000..1_500, 500..750), (1_500..1_800, 750..900)]);
         let d = Op::TrimEnds(-20.0).each(RATE, 3, read).unwrap();
         assert_eq!(d.sound.len(), 1_800, "a silent part it can do nothing to stays");
         assert!(Op::Declip.each(RATE, 3, read).is_err(), "nothing to do to any");
         let d = Op::Effect(Box::new(EffectSpec::new(EffectKind::Reverb))).each(RATE, 3, read).unwrap();
         assert!(d.sound.left[1_700].abs() > 1e-4 && d.tail.is_some(), "the last, silent, hears the others ring");
+    }
+
+    #[test]
+    fn no_work_falls_over_a_sound_too_short_for_it() {
+        let sight = super::super::paint::Sight::new(RATE);
+        let stroke = super::super::paint::Stroke { points: vec![(5.0, 0.5), (900.0, 0.9)], reach: (40.0, 0.1), sight };
+        let band = Mask { band: Some((20.0, 9e4)), overtones: true, ..Mask::default() };
+        let strokes = Mask { strokes: vec![stroke], overtones: true, ..Mask::default() };
+        let time = |nature, ratio, semis, vowels| Op::Stretch(Time { nature, ratio, semis, vowels });
+        let lanes = [vec![(2, 0.4)], vec![(0, 1.0), (1, 0.0)], vec![(0, 0.5), (7, 1.0)]];
+        let mut all = vec![
+            Op::Loudness(-14.0),
+            Op::FadeIn(1),
+            Op::FadeOut(1),
+            Op::Centre,
+            Op::Speed(3.0),
+            Op::Denoise(spectrum::Hiss::Quietest, 18.0, 3.0),
+            Op::Denoise(spectrum::Hiss::Changing, 18.0, 0.0),
+            Op::Declick(1.0, repair::Tick::Click),
+            Op::Declick(1.0, repair::Tick::Crackle),
+            Op::Declip,
+            Op::Dehum,
+            Op::Depop(4.0),
+            Op::Deroom(1.0, 0.1),
+            Op::Redraw,
+            Op::Close(-20.0),
+            Op::Gate(-20.0),
+            Op::TrimEnds(-90.0),
+            Op::Paint(Box::new(band.clone()), How::Level(0.0, 1.0)),
+            Op::Paint(Box::new(band), How::Blend),
+            Op::Paint(Box::new(strokes.clone()), How::Level(1.0, 0.0)),
+            Op::Paint(Box::new(strokes), How::Blend),
+            Op::Round,
+            Op::Shape(Box::new(Drawn { lanes, ..Drawn::default() })),
+            Op::Match(Box::new([-30.0; BANDS.len()]), 1.0),
+        ];
+        for nature in Kind::ALL {
+            all.extend([time(nature, 0.1, 24.0, Some(-12.0)), time(nature, 8.0, -24.0, None)]);
+        }
+        let mut noise = djsugar_studio::dsp::Noise::default();
+        for (rate, sizes) in [(8_000.0, [1, 2, 300]), (192_000.0, [1, 31, 2_500])] {
+            for n in sizes {
+                let s = Sample::stereo(rate, (0..n).map(|_| noise.white()).collect(), vec![0.0; n]);
+                for op in &all {
+                    for (lead, after) in [(0, 0), (n / 2, 0), (0, n / 2), (n / 3, n / 3)] {
+                        let Ok(done) = op.run(&s, lead, after) else { continue };
+                        let whole = done.sound.left.iter().chain(&done.sound.right).all(|x| x.is_finite());
+                        assert!(whole, "{} on {n} at {rate} from {lead}", op.name());
+                    }
+                }
+                let cuts = [0, n / 2, n];
+                let map = cuts.map(|c| (c, c * 2)).to_vec();
+                assert_eq!(Op::Bend(Kind::Drums, map).run(&s, 0, 0).unwrap().sound.len(), n * 2);
+                assert_eq!(Op::Shuffle(vec![0, n / 2], 3).run(&s, 0, 0).unwrap().sound.len(), n);
+            }
+        }
     }
 
     #[test]

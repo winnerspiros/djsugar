@@ -550,8 +550,8 @@ impl Create {
         if !keep || name.is_empty() {
             return;
         }
-        if let Named::Flag(i) = what {
-            return self.ed_named(i, name);
+        if let Named::Flag(_) = what {
+            return self.ed_named(name);
         }
         self.edit();
         let slot = match what {

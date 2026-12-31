@@ -248,7 +248,11 @@ impl Session {
                 let lo = i.checked_sub(1).map_or(0, |k| points[k].0 + 1);
                 let hi = points.get(i + 1).map_or(n, |p| p.0.saturating_sub(1));
                 if let Some(p) = points.get_mut(i) {
-                    *p = (at.clamp(lo, hi.max(lo)), if (high - 0.5).abs() < 0.03 { 0.5 } else { high });
+                    // With no room between them it only goes up and down.
+                    *p = (
+                        if hi >= lo { at.clamp(lo, hi) } else { p.0 },
+                        if (high - 0.5).abs() < 0.03 { 0.5 } else { high },
+                    );
                 }
             }
             Some(Grab::Edge(end)) => {

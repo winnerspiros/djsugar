@@ -330,6 +330,8 @@ type Slot<T> = Arc<Mutex<Option<T>>>;
 type Opening = Slot<Result<Doc, String>>;
 
 struct Job {
+    /// The document's step it works on.
+    of: u64,
     want: Want,
     label: String,
     span: Range<usize>,
@@ -387,6 +389,8 @@ pub struct Session {
     /// Whether touches on the spectrum paint, what they have painted, and whether overtones go with what is picked.
     brush: bool,
     strokes: Vec<Stroke>,
+    /// How long the sound was when they were: at another length they lie over something else.
+    long: usize,
     overtones: bool,
     /// What is picked as it was last drawn, and of what view.
     veil: Option<(Mask, Range<usize>, f64, f64, Sight)>,
@@ -421,6 +425,12 @@ pub struct Session {
     hearing: Option<Slot<Heard>>,
     heard_at: Option<u64>,
     job: Option<Job>,
+    /// A take that came in while something was worked on.
+    waiting: Option<Sample>,
+    /// What was picked in each step when it was left, by the step's number.
+    picked: std::collections::HashMap<u64, Option<Range<usize>>>,
+    /// The marker or part being named, by where it is: its place among the others may change meanwhile.
+    named: Option<Range<usize>>,
     grab: Option<Grab>,
     was: Option<Range<usize>>,
     tapped: Option<(Instant, f32)>,
@@ -537,6 +547,7 @@ fn write(path: &Path, d: &Doc, r: Range<usize>) -> Result<(), String> {
 
 impl Session {
     fn new(home: Home, name: String, doc: Doc) -> Session {
+        let long = doc.len();
         let sight = Sight::new(if doc.rate > 0.0 { doc.rate } else { 48_000.0 });
         Session {
             home,
@@ -556,6 +567,7 @@ impl Session {
             sight,
             brush: false,
             strokes: Vec::new(),
+            long,
             overtones: false,
             veil: None,
             probe: None,
@@ -582,6 +594,9 @@ impl Session {
             hearing: None,
             heard_at: None,
             job: None,
+            waiting: None,
+            picked: Default::default(),
+            named: None,
             grab: None,
             was: None,
             tapped: None,
@@ -622,9 +637,32 @@ impl Session {
         self.settle();
     }
 
+    /// Takes down what is picked, to be picked again when this step is come back to.
+    fn remember(&mut self) {
+        self.picked.insert(self.hist.id(), self.sel.clone());
+    }
+
+    /// Goes to step `i`; at another length, what was picked there is picked again.
+    fn go(&mut self, i: usize) {
+        self.remember();
+        if !self.hist.go(i) {
+            return;
+        }
+        if self.doc().len() != self.long
+            && let Some(sel) = self.picked.get(&self.hist.id())
+        {
+            (self.sel, self.band) = (sel.clone(), None);
+        }
+        self.settle();
+    }
+
     /// Keeps the cursor, selection and view inside the document as it is now.
     fn settle(&mut self) {
         let n = self.doc().len();
+        if n != self.long {
+            self.strokes.clear();
+            self.long = n;
+        }
         self.cursor = self.cursor.min(n);
         self.sel = self.sel.take().map(|r| r.start.min(n)..r.end.min(n)).filter(|r| r.len() > 1);
         for points in &mut self.drawn.lanes {
@@ -793,12 +831,15 @@ impl Session {
             let done = if want == Want::Rest { done.and_then(|m| m.less(&d.read(own))) } else { done };
             done.map(Got::Work)
         });
-        self.job = Some(Job { want, label, span, slot, since: crate::clock::now() });
+        self.job = Some(Job { of: self.hist.id(), want, label, span, slot, since: crate::clock::now() });
     }
 
     /// Writes `files` (each a span of the document) in the background, to go to `to` once they are.
     fn save(&mut self, to: Where, files: Vec<(PathBuf, Range<usize>)>) {
-        let d = self.doc().clone();
+        let mut d = self.doc().clone();
+        if to == Where::Keys {
+            d = d.sliced(&self.span());
+        }
         let cut = matches!(to, Where::Channels | Where::Clips);
         let slot = away("create-keep", move || {
             for (path, r) in &files {
@@ -814,7 +855,8 @@ impl Session {
             Ok(Got::Files(files.into_iter().map(|f| f.0).collect()))
         });
         let span = self.span();
-        self.job = Some(Job { want: Want::Save(to), label: "Keep".into(), span, slot, since: crate::clock::now() });
+        let since = crate::clock::now();
+        self.job = Some(Job { of: self.hist.id(), want: Want::Save(to), label: "Keep".into(), span, slot, since });
     }
 
     /// Listens again once the document has changed and nothing listens yet.
@@ -907,7 +949,7 @@ impl Session {
     }
 
     fn dirty(&self) -> bool {
-        self.hist.id() != self.kept
+        self.hist.id() != self.kept || self.waiting.is_some()
     }
 }
 
@@ -926,8 +968,9 @@ const CLIPS: usize = 256;
 
 impl Editor {
     pub fn busy(&self) -> bool {
-        let working =
-            |s: &Session| s.job.is_some() || s.hearing.is_some() || s.louding.is_some() || s.drawing.is_some();
+        let working = |s: &Session| {
+            s.waiting.is_some() || s.job.is_some() || s.hearing.is_some() || s.louding.is_some() || s.drawing.is_some()
+        };
         self.opening.is_some() || self.listening.is_some() || self.open.as_ref().is_some_and(|s| working(s))
     }
 
@@ -983,6 +1026,12 @@ impl Create {
             self.section = SOUND;
             return;
         };
+        if e.job.is_some() {
+            // What is being worked on lies where it lay: the take goes in after.
+            e.waiting = Some(x);
+            return say(s, "The take goes in when the work is done".into());
+        }
+        e.remember();
         let mut d = e.doc().clone();
         let x = if x.rate == d.rate { x } else { ops::respeed(&x, f64::from(x.rate / d.rate)) };
         let r = e.sel.clone().unwrap_or(e.cursor..e.cursor);
@@ -1102,9 +1151,7 @@ impl Create {
             },
             Ed::Go(i) => {
                 e.list = false;
-                if e.hist.go(usize::from(i)) {
-                    e.settle();
-                }
+                e.go(usize::from(i));
             }
             Ed::Tab(n) => {
                 (e.tab, e.rows) = (usize::from(n), 0);
@@ -1194,7 +1241,14 @@ impl Create {
             Ed::Learn => {
                 e.noise = match (&e.noise, &e.sel) {
                     (Some(_), _) => None,
-                    (None, Some(r)) => Some(Box::new(spectrum::Print::of(&e.doc().read(r.clone()), true))),
+                    (None, Some(r)) if r.len() < spectrum::window(e.doc().rate) * 2 => {
+                        return say(s, "Pick a little more of the noise: a tenth of a second at least".into());
+                    }
+                    (None, Some(r)) => {
+                        // Half a minute tells all there is to a noise.
+                        let end = r.end.min(r.start + (e.doc().rate * 30.0) as usize);
+                        Some(Box::new(spectrum::Print::of(&e.doc().read(r.start..end), true)))
+                    }
                     (None, None) => return say(s, "Pick a part with only the noise in it".into()),
                 };
             }
@@ -1206,7 +1260,7 @@ impl Create {
             }
             Ed::Unmark => {
                 let mut d = e.doc().clone();
-                d.set_marks(&e.span(), []);
+                d.clear_marks(&e.span());
                 e.push("Clear marks", d);
             }
             Ed::Part(p) => (e.part, e.rows) = (p, 0),
@@ -1259,6 +1313,7 @@ impl Create {
     /// Cut, copy, paste and the rest that only moves sound about.
     fn ed_clip(&mut self, s: &mut State, t: Ed) {
         let Some(e) = self.editor.open.as_deref_mut() else { return };
+        e.remember();
         let mut d = e.doc().clone();
         if let Ed::Paste | Ed::PasteMix = t {
             let Some((rate, pieces)) = self.editor.clip.clone() else {
@@ -1346,7 +1401,7 @@ impl Create {
                     _ => "Mark hits",
                 };
                 let (slot, since) = (away("create-marks", listen), crate::clock::now());
-                e.job = Some(Job { want: Want::Mark, label: label.into(), span: r, slot, since });
+                e.job = Some(Job { of: e.hist.id(), want: Want::Mark, label: label.into(), span: r, slot, since });
                 return;
             }
         };
@@ -1402,7 +1457,7 @@ impl Create {
                 parts.into_iter().map(one).collect::<Result<_, _>>().map(Got::Files)
             });
             let since = crate::clock::now();
-            e.job = Some(Job { want: Want::Save(to), label: "Save each".into(), span, slot, since });
+            e.job = Some(Job { of: e.hist.id(), want: Want::Save(to), label: "Save each".into(), span, slot, since });
             return;
         }
         if to == Where::File {
@@ -1416,7 +1471,7 @@ impl Create {
                 render::keep(&dir, &safe, format, rate as u32, &frames).map(|f| Got::Files(vec![f]))
             });
             let since = crate::clock::now();
-            e.job = Some(Job { want: Want::Save(to), label: "Save".into(), span, slot, since });
+            e.job = Some(Job { of: e.hist.id(), want: Want::Save(to), label: "Save".into(), span, slot, since });
             return;
         }
         let Some(dir) = super::sound::own_dir("edits") else { return say(s, "No room to keep it".into()) };
@@ -1424,9 +1479,12 @@ impl Create {
         let file = |k: usize| dir.join(format!("{safe}-{stamp}-{k}.wav"));
         let spans = match to {
             Where::Home => vec![all],
-            Where::Channels | Where::Clips => e.doc().regions(&e.span()),
+            Where::Channels | Where::Clips => e.doc().clone().sliced(&e.span()).regions(&e.span()),
             _ => vec![e.span()],
         };
+        if to == Where::Keys && e.doc().clone().sliced(&e.span()).regions(&e.span()).len() < 2 {
+            return say(s, "Cut it into slices first, with Hits or Beats".into());
+        }
         let most = if to == Where::Channels { CHANNELS } else { CLIPS };
         if matches!(to, Where::Channels | Where::Clips) && !(2..=most).contains(&spans.len()) {
             return say(s, format!("Mark 2 to {most} slices first, with Beats, Hits or Mark"));
@@ -1435,20 +1493,26 @@ impl Create {
     }
 
     /// What marker or part `i` is called, to be typed over.
-    pub(super) fn ed_flag_name(&self, i: usize) -> Option<String> {
-        self.editor.open.as_deref()?.flag_name(i)
+    pub(super) fn ed_flag_name(&mut self, i: usize) -> Option<String> {
+        let e = self.editor.open.as_deref_mut()?;
+        e.named = e.flag_span(i);
+        e.flag_name(i)
     }
 
-    pub(super) fn ed_named(&mut self, i: usize, name: &str) {
-        if let Some(e) = self.editor.open.as_deref_mut().filter(|e| e.job.is_none()) {
+    pub(super) fn ed_named(&mut self, name: &str) {
+        if let Some(e) = self.editor.open.as_deref_mut()
+            && let Some(i) = e.named.take().and_then(|span| e.flag_at(&span))
+        {
             e.name_flag(i, name);
         }
     }
 
     /// Puts what was written where it goes.
-    fn ed_saved(&mut self, s: &mut State, to: Where, span: &Range<usize>, files: Vec<PathBuf>) {
+    fn ed_saved(&mut self, s: &mut State, to: Where, of: u64, span: &Range<usize>, files: Vec<PathBuf>) {
         let Some(e) = self.editor.open.as_deref() else { return };
-        let (d, name, home) = (e.doc().clone(), e.name.clone(), e.home.clone());
+        let cut = matches!(to, Where::Keys | Where::Channels | Where::Clips);
+        let d = e.doc().clone();
+        let (d, name, home) = (if cut { d.sliced(span) } else { d }, e.name.clone(), e.home.clone());
         let Some(path) = files.first().cloned() else { return };
         if to == Where::File {
             let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1531,7 +1595,7 @@ impl Create {
         if let Some(e) = self.editor.open.as_deref_mut()
             && to == Where::Home
         {
-            e.kept = e.hist.id();
+            e.kept = of;
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
                 _ => Home::Channel(path),
@@ -1605,11 +1669,16 @@ impl Create {
         let Some(e) = self.editor.open.as_deref_mut() else { return };
         e.listen();
         e.look();
+        if e.job.is_none()
+            && let Some(x) = e.waiting.take()
+        {
+            return self.ed_take(s, x);
+        }
         let Some(got) = e.job.as_ref().and_then(|j| taken(&j.slot)) else { return };
         let Some(job) = e.job.take() else { return };
         match (got, job.want) {
             (Err(why), _) => say(s, why),
-            (Ok(Got::Files(files)), Want::Save(to)) => self.ed_saved(s, to, &job.span, files),
+            (Ok(Got::Files(files)), Want::Save(to)) => self.ed_saved(s, to, job.of, &job.span, files),
             (Ok(Got::Marks(marks)), _) => {
                 let n = e.marked(&job.label, &job.span, marks);
                 say(s, format!("{n} slices"));
@@ -1627,13 +1696,10 @@ impl Create {
             (Ok(Got::Work(done)), _) => {
                 let mut d = e.doc().clone();
                 let n = done.sound.len();
-                d.replace(job.span.clone(), doc::whole(done.sound));
+                e.remember();
+                d.rework(job.span.clone(), doc::whole(done.sound), &done.moved);
                 if let Some(t) = &done.tail {
                     d.mix(job.span.start + n, t);
-                }
-                if done.starts.len() > 1 {
-                    let to = job.span.start;
-                    d.place_marks(&(to..to + n), &done.starts[1..].iter().map(|m| to + m).collect::<Vec<_>>());
                 }
                 e.strokes.clear();
                 if job.label == Op::Shape(Box::default()).name() {
@@ -1821,8 +1887,8 @@ impl Create {
         let editing = self.editing();
         let Some(e) = self.editor.open.as_deref_mut().filter(|_| editing) else { return false };
         let to = if back { e.hist.at().checked_sub(1) } else { Some(e.hist.at() + 1) };
-        if e.job.is_none() && to.is_some_and(|i| e.hist.go(i)) {
-            e.settle();
+        if let Some(i) = to.filter(|_| e.job.is_none()) {
+            e.go(i);
         }
         true
     }
@@ -1948,7 +2014,7 @@ impl Create {
         }
         if e.flagging {
             let typed = match &self.naming {
-                Some((super::Named::Flag(i), text)) => Some((*i, text.as_str())),
+                Some((super::Named::Flag(_), text)) => e.named.clone().map(|span| (span, text.as_str())),
                 _ => None,
             };
             e.list_flags(p, s, Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, tabs.y - r.y - kit::S1), typed);
@@ -2094,6 +2160,8 @@ mod tests {
         s.create_drag(Cr::Edit(Ed::Wave), w.x + w.w * 0.6, y);
         s.create_release(Cr::Edit(Ed::Wave), (w.x + w.w * 0.6, y));
         assert!(ed(&mut s).sel.is_none() && ed(&mut s).strokes[0].points.len() > 1);
+        press(&mut s, Ed::Mark);
+        assert_eq!(ed(&mut s).strokes.len(), 1, "a marker moves nothing under it");
         super::super::tests::paint_at(&mut s, 900.0, 420.0);
         press(&mut s, Ed::Do(Act::Erase));
         settle(&mut s);
@@ -2102,6 +2170,11 @@ mod tests {
         let off = |r: Range<usize>, f: &dyn Fn(usize) -> f32| r.map(|i| (x[i] - f(i)).abs()).fold(0.0, f32::max);
         assert!(off(15_000..17_000, &low) < 0.02, "gone under it: {}", off(15_000..17_000, &low));
         assert!(off(1_000..9_000, &|i| low(i) + high(i)) < 0.01, "and there before it");
+        s.create_press(Cr::Edit(Ed::Wave), (w.x + w.w * 0.4, y));
+        s.create_release(Cr::Edit(Ed::Wave), (w.x + w.w * 0.4, y));
+        ed(&mut s).sel = Some(0..RATE);
+        press(&mut s, Ed::Delete);
+        assert!(ed(&mut s).strokes.is_empty(), "what it lay over is somewhere else now");
         // Its tab left, the wave shows again.
         press(&mut s, Ed::Tab(0));
         assert!(!ed(&mut s).spectral);
@@ -2355,8 +2428,73 @@ mod tests {
         let loudest = (0..now.len()).max_by(|a, b| now[*a].abs().total_cmp(&now[*b].abs())).unwrap();
         assert!(loudest.abs_diff(d.marks[0]) < 60, "the hit is under it: {loudest}");
         assert!(now[RATE + 100..].iter().zip(&x[RATE + 100..]).all(|(a, b)| a == b), "past the next, nothing moved");
+        let mut d = ed(&mut s).doc().clone();
+        d.marks = vec![4_000, 8_000, 12_000];
+        d.names.insert(4_000, "First".into());
+        ed(&mut s).push("Marks", d);
+        let (op, span) = ed(&mut s).pulled(1, 9_000).unwrap();
+        ed(&mut s).work_on(op, Want::Apply, span);
+        settle(&mut s);
+        let d = ed(&mut s).doc().clone();
+        assert_eq!((d.marks.clone(), d.names.len()), (vec![4_000, 9_000, 12_000], 1), "its neighbours stay");
+        press(&mut s, Ed::Unmark);
         press(&mut s, Ed::Even);
         assert_eq!(ed(&mut s).doc().regions(&(0..RATE * 2)).len(), 16);
+        done(dir);
+    }
+
+    #[test]
+    fn a_take_that_comes_while_something_is_worked_on_goes_in_after_it() {
+        let (mut s, dir) = opened("wait", vec![0.25; RATE]);
+        ed(&mut s).cursor = RATE;
+        press(&mut s, Ed::Do(Act::Normalize));
+        let kept = ed(&mut s).hist.id();
+        s.with_create(|c, s| c.ed_take(s, Sample::mono(RATE as f32, vec![0.5; 100])));
+        assert_eq!((ed(&mut s).doc().len(), ed(&mut s).hist.id()), (RATE, kept), "not yet");
+        settle(&mut s);
+        let d = ed(&mut s).doc().clone();
+        assert_eq!((d.len(), d.read(RATE..RATE + 1).left[0]), (RATE + 100, 0.5));
+        assert!((d.read(0..1).left[0] - 0.891).abs() < 1e-3, "and the work is done too");
+        done(dir);
+    }
+
+    #[test]
+    fn a_name_typed_while_something_is_worked_on_goes_to_its_own_marker() {
+        let (mut s, dir) = opened("late-name", (0..RATE * 2).map(|i| (i as f32 * 0.2).sin() * 0.3).collect());
+        let mut d = ed(&mut s).doc().clone();
+        d.marks = vec![4_000, 8_000];
+        ed(&mut s).push("Marks", d);
+        s.create_press(Cr::Rename(crate::sugar::create::Named::Flag(1)), (0.0, 0.0));
+        ed(&mut s).sel = Some(0..4_000);
+        ed(&mut s).work(Op::Speed(2.0), Want::Apply);
+        s.type_text("Second");
+        s.key(Key::Enter, Mods::default());
+        settle(&mut s);
+        let d = ed(&mut s).doc().clone();
+        assert_eq!((d.marks.clone(), d.names.get(&6_000).map(String::as_str)), (vec![2_000, 6_000], Some("Second")));
+        // Undone, what was picked is as it was picked.
+        assert_eq!(ed(&mut s).sel, Some(0..2_000));
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert_eq!((ed(&mut s).sel.clone(), ed(&mut s).doc().len()), (Some(0..4_000), RATE * 2));
+        done(dir);
+    }
+
+    #[test]
+    fn regions_alone_are_slices_for_the_keys() {
+        let (mut s, dir) = opened("region-keys", (0..RATE * 2).map(|i| (i as f32 * 0.2).sin() * 0.3).collect());
+        press(&mut s, Ed::Keys);
+        assert!(ed(&mut s).job.is_none(), "one slice is none");
+        let mut d = ed(&mut s).doc().clone();
+        d.name_part(0..RATE, "A".into());
+        d.name_part(RATE..RATE * 2, "B".into());
+        ed(&mut s).push("Regions", d);
+        press(&mut s, Ed::Keys);
+        settle(&mut s);
+        let c = s.create.channel;
+        let Sound::Sample(path, _) = s.create.project.channels[c].sound.clone() else { panic!() };
+        assert_eq!(cue::read(&path), [RATE]);
+        assert_eq!(s.create.project.patterns[s.create.pattern].notes[c].len(), 2);
         done(dir);
     }
 

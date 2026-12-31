@@ -52,6 +52,17 @@ impl Session {
         Some(if name.is_empty() { other } else { name.to_owned() })
     }
 
+    /// Where flag `i` is, a marker at both ends of nothing; and the flag that is there.
+    pub(super) fn flag_span(&self, i: usize) -> Option<Range<usize>> {
+        let d = self.doc();
+        let part = || d.parts.get(i.checked_sub(d.marks.len())?).map(|p| p.span.clone());
+        d.marks.get(i).map(|m| *m..*m).or_else(part)
+    }
+
+    pub(super) fn flag_at(&self, span: &Range<usize>) -> Option<usize> {
+        self.flags().into_iter().find(|f| f.span == *span).map(|f| f.i)
+    }
+
     pub(super) fn name_flag(&mut self, i: usize, name: &str) {
         let mut d = self.doc().clone();
         match d.marks.get(i) {
@@ -79,12 +90,7 @@ impl Session {
 
     /// The cursor put on a marker, or a part picked, and brought into view.
     pub(super) fn go_flag(&mut self, i: usize) {
-        let d = self.doc();
-        let span = match (d.marks.get(i), i.checked_sub(d.marks.len()).and_then(|k| d.parts.get(k))) {
-            (Some(m), _) => *m..*m,
-            (None, Some(p)) => p.span.clone(),
-            _ => return,
-        };
+        let Some(span) = self.flag_span(i) else { return };
         (self.cursor, self.band) = (span.start, None);
         self.sel = Some(span.clone()).filter(|s| s.len() > 1);
         self.show(&span);
@@ -213,7 +219,7 @@ impl Session {
     }
 
     /// All that is marked in a list: gone to, named or taken away at a touch. `typed` is the name being typed.
-    pub(super) fn list_flags(&mut self, p: &mut Painter, s: &mut State, r: Rect, typed: Option<(usize, &str)>) {
+    pub(super) fn list_flags(&mut self, p: &mut Painter, s: &mut State, r: Rect, typed: Option<(Range<usize>, &str)>) {
         let ed = |t: Ed| Target::Create(Cr::Edit(t));
         let all = self.flags();
         let rows = ((r.h / TOUCH) as usize).saturating_sub(1).max(1);
@@ -261,7 +267,7 @@ impl Session {
             kit::badge(p, Rect::new(q.x + kit::S2, q.y + 9.0, 30.0, 30.0), mark, hue);
             let (x, room) = (q.x + 48.0, q.w - 48.0 - 2.0 * TOUCH - kit::S1);
             let own = self.flag_name(f.i).unwrap_or_default();
-            let name = typed.filter(|t| t.0 == f.i).map_or(own, |t| format!("{}|", t.1));
+            let name = typed.as_ref().filter(|t| t.0 == f.span).map_or(own, |t| format!("{}|", t.1));
             let ink = if f.name.is_empty() { kit::TEXT2 } else { kit::TEXT };
             p.text_in(x, q.y + 21.0, room, Style { colour: ink, ..kit::BODY }, &name);
             let time = match f.span.len() {
