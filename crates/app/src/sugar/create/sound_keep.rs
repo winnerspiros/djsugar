@@ -169,20 +169,19 @@ impl Create {
         }
     }
 
-    /// The key the open channel's sound is kept at, and whether it is as a step plays it: at the step's key where
-    /// it has steps; else in the middle of the notes written for it, so that they are least stretched; else where it
-    /// is best heard. With steps and a line both, it is as long as the line needs,
-    /// and the gate ends its steps.
-    fn kept_key(&self) -> (u8, bool) {
+    /// The key the open channel's sound is kept at: a step's where it has steps; else in the middle of the notes written for it, so that they are least stretched; else where it
+    /// is best heard. One sample is carried to the other keys from there, so a line that crosses what a boom stays
+    /// under goes on up where the boom starts an octave down again.
+    fn kept_key(&self) -> u8 {
         let c = self.channel;
         let steps = self.project.patterns.iter().any(|p| p.steps.get(c).is_some_and(|s| s.iter().any(|v| *v > 0)));
         let notes = self.project.patterns.iter().filter_map(|p| p.notes.get(c)).flatten();
         let mut keys: Vec<u8> = notes.map(|n| n.pitch).collect();
         keys.sort_unstable();
         match keys.get(keys.len() / 2) {
-            _ if steps => (self.project.channels[c].step_key(), keys.is_empty()),
-            Some(middle) => (*middle, false),
-            None => (self.audition_key(), false),
+            _ if steps => self.project.channels[c].step_key(),
+            Some(middle) => *middle,
+            None => self.audition_key(),
         }
     }
 
@@ -190,30 +189,26 @@ impl Create {
         let channel = &self.project.channels[self.channel];
         let Some(mut spec) = channel.spec().filter(|_| self.panel.keeping.is_none()) else { return };
         let (id, name) = (channel.id, channel.name.clone());
-        let (mut key, stepped) = self.kept_key();
+        let mut key = self.kept_key();
         let track = match spec.kind {
             Kind::Drum => spec.value(drum::TRACK),
             Kind::Boom => spec.value(boom::TRACK),
             _ => 1.0,
         };
         let pitch = self.moved(channel, track);
-        // One that rings on is let go at once, to end as it does after a step; a step's is held for the step.
         let (c, rings) = (self.channel, spec.rings_on());
-        // The plain synth glides, and so plays one note at a time, only where a note slides.
-        let slides = || self.project.patterns.iter().any(|p| p.notes.get(c).is_some_and(|n| n.iter().any(|n| n.slide)));
-        let one = spec.single() && (!matches!(channel.sound, Sound::Synth { .. }) || slides());
-        let held = match (rings, stepped) {
-            (true, _) => 0.0,
-            (_, true) => 15.0 / self.project.bpm.max(1.0),
-            _ => {
-                let notes = self.project.patterns.iter().filter_map(|p| p.notes.get(c)).flatten();
-                let ticks = notes.map(|n| n.len).max().unwrap_or(0) as f32;
-                (ticks / PPQ as f32 * 60.0 / self.project.bpm.max(1.0)).clamp(HELD, LONGEST)
-            }
-        };
-        let velocity = spec.descs().iter().position(|d| d.name == "Velocity");
-        let velocity = velocity.map_or(1.0, |i| spec.value(i).clamp(0.0, 1.0));
-        let release = spec.release().unwrap_or(30.0);
+        let notes = || self.project.patterns.iter().filter_map(|p| p.notes.get(c)).flatten();
+        // As it is played: a note that slides has any sound glide, and the plain synth glides for no other.
+        if notes().any(|n| n.slide) {
+            spec.slide();
+        }
+        let one = spec.single() && (!matches!(channel.sound, Sound::Synth { .. }) || notes().any(|n| n.slide));
+        // One that rings on is let go at once, to end as it does after a step; any other is held for as long as the
+        // longest note written, and the gate ends its steps.
+        let ticks = notes().map(|n| n.len).max().unwrap_or(0) as f32;
+        let longest = (ticks / PPQ as f32 * 60.0 / self.project.bpm.max(1.0)).clamp(HELD, LONGEST);
+        let held = if rings { 0.0 } else { longest };
+        let (velocity, release) = (spec.sensitivity(), spec.release().unwrap_or(30.0));
         // At a key that plays as it stands, as high as a step on the channel sounds: the notes under it are then
         // where they were.
         let mut tune = 0.0;
@@ -423,11 +418,11 @@ mod tests {
             }
         };
         clear(&mut s);
-        assert_eq!(s.create.kept_key(), (72, false), "with nothing to play, where it is best heard");
+        assert_eq!(s.create.kept_key(), 72, "with nothing to play, where it is best heard");
         for pitch in [40, 45, 52] {
             s.create.project.patterns[0].notes[c].push(crate::create::Note::new(0, 24, pitch, 100));
         }
-        assert_eq!(s.create.kept_key(), (45, false), "amid its notes");
+        assert_eq!(s.create.kept_key(), 45, "amid its notes");
         // A line of long notes is kept as long as the longest.
         let long = std::env::temp_dir().join(format!("create-kept-long-{}", std::process::id()));
         std::fs::create_dir_all(&long).unwrap();
@@ -446,10 +441,10 @@ mod tests {
             .project
             .set_sound(c, Sound::Preset(PRESETS.iter().position(|p| p.name == "Nylon guitar").unwrap() as u16));
         s.create.project.patterns[0].steps[c][0] = 100;
-        assert_eq!(s.create.kept_key(), (60, false), "at the steps' key where it has both");
+        assert_eq!(s.create.kept_key(), 60, "at the steps' key where it has both");
         clear(&mut s);
         s.create.project.patterns[0].steps[c][0] = 100;
-        assert_eq!(s.create.kept_key(), (60, true));
+        assert_eq!(s.create.kept_key(), 60);
         let dir = std::env::temp_dir().join(format!("create-kept-step-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         s.create.project.channels[c].solo = true;

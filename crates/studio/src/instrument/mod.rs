@@ -288,11 +288,20 @@ impl InstrumentSpec {
         }
     }
 
+    /// How much of a note's velocity is heard in how loud it is, 0 to 1.
+    pub fn sensitivity(&self) -> f32 {
+        match self.kind {
+            Kind::Trio => DEEP_PARAMS[deep::at::VELOCITY].default,
+            Kind::Sampler { .. } | Kind::Zones { .. } => self.value(sampler::knob::VELOCITY_VOLUME),
+            _ => self.descs().iter().position(|d| d.name == "Velocity").map_or(1.0, |i| self.value(i)),
+        }
+    }
+
     /// Milliseconds a note takes to go once its key is up, where a knob says.
     pub fn release(&self) -> Option<f32> {
         let k = match self.kind {
-            // It has no knob for it.
-            Kind::Bass808 => return Some(60.0),
+            // It has no knob for it, and is counted to a hundredth as the others are.
+            Kind::Bass808 => return Some(60.0 * 4.6),
             Kind::Drum => return (!self.rings_on()).then_some(80.0),
             Kind::Deep { .. } => deep::at::ENV + deep::at::RELEASE,
             _ => self.descs().iter().position(|d| matches!(d.name, "Release" | "Damping"))?,
@@ -507,6 +516,7 @@ mod tests {
         assert!(of(Kind::Bass808).single() && of(Kind::Boom).single() && !of(Kind::Organ).single());
         assert!(of(Kind::Drum).rings_on() && !of(Kind::Boom).rings_on() && !of(Kind::Piano).rings_on());
         assert_eq!(of(Kind::Synth).release(), Some(250.0));
+        assert_eq!((of(Kind::Trio).sensitivity(), of(Kind::Boom).sensitivity()), (0.8, 0.7));
         assert!((of(Kind::Boom).release().unwrap() - 80.0).abs() < 0.1);
         assert!(of(Kind::Struck).release().is_some() && of(Kind::Drum).release().is_none());
         assert!((of(Kind::Boom).glides().unwrap() - 80.0).abs() < 0.1 && of(Kind::Bass).glides().is_some());

@@ -814,7 +814,10 @@ impl Instrument for Sampler {
             }
             let i = self.place();
             let glide = match self.last_key {
-                Some(last) if self.p[knob::GLIDE] > 0.0 => (f32::from(last) - f32::from(key)) * follow,
+                // One voice slides from a held key alone, which `slide_over` has done: struck, a note starts in tune.
+                Some(last) if self.p[knob::GLIDE] > 0.0 && self.p[knob::VOICES] >= 1.5 => {
+                    (f32::from(last) - f32::from(key)) * follow
+                }
                 _ => 0.0,
             };
             let spread = self.noise.white() * self.p[knob::SPREAD];
@@ -1157,6 +1160,12 @@ mod tests {
         assert!((hz(&l[12_000..]) - 400.0).abs() < 2.0, "{}", hz(&l[12_000..]));
         assert!(jump(&l) < 0.05);
         assert_eq!(sm.voices.iter().filter(|v| v.env.stage != Stage::Idle).count(), 1);
+        // Struck with nothing held, a note is in tune from its start.
+        sm.note_off(72);
+        play(&mut sm, 9600);
+        sm.note_on(60, 1.0);
+        let (l, _) = play(&mut sm, 2400);
+        assert!((hz(&l) - 200.0).abs() < 25.0, "{}", hz(&l));
         sm.set(knob::GLIDE, 0.0);
         sm.note_on(48, 1.0);
         assert!(jump(&play(&mut sm, 4800).0) < 0.05, "a voice taken over fades out");
