@@ -878,7 +878,7 @@ impl Create {
             0 => self.pad_page(p, s, body),
             1 => self.layers_page(p, s, body),
             2 => self.cuts_page(p, s, body),
-            _ => self.steps_page(p, s, body),
+            _ => self.pad_steps(p, s, body),
         }
     }
 
@@ -917,8 +917,8 @@ impl Create {
                 b.w,
                 b.h,
                 kit::R2,
-                kit::mix(ground, SUGAR, top + 0.8 * struck),
-                kit::mix(ground, SUGAR, 0.7 * struck),
+                super::style_canvas::mix(ground, SUGAR, top + 0.8 * struck),
+                super::style_canvas::mix(ground, SUGAR, 0.7 * struck),
                 1.0,
                 kit::LINE,
             );
@@ -1136,7 +1136,7 @@ impl Create {
     }
 
     /// Sixteen steps of the open pattern for the chosen pad, two rows of eight.
-    fn steps_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+    fn pad_steps(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let Some(pat) = self.project.patterns.get(self.pattern) else { return };
         let pages = pat.len.div_ceil(BANK as u32).max(1);
         self.pads.step_page = self.pads.step_page.min(pages - 1);
@@ -1159,7 +1159,8 @@ impl Create {
             let b = Rect::new(r.x + (k % 8) as f32 * (w + gap), r.y + LINE + (k / 8) as f32 * (h + gap), w, h);
             let on = pat.notes[self.channel].iter().find(|n| n.pitch == key && n.at / STEP == step);
             let ground = if k / 4 % 2 == 0 { kit::INK4 } else { kit::INK3 };
-            let fill = on.map_or(ground, |n| kit::mix(ground, SUGAR, 0.4 + 0.6 * f32::from(n.vel) / 127.0));
+            let fill =
+                on.map_or(ground, |n| super::style_canvas::mix(ground, SUGAR, 0.4 + 0.6 * f32::from(n.vel) / 127.0));
             let edge = if now == Some(step) { TEXT } else { kit::LINE };
             p.outlined(b.x, b.y, b.w, b.h, kit::R1, fill, if now == Some(step) { 2.0 } else { 1.0 }, edge);
             hit(s, b, Target::Create(Cr::Pads(Pd::Step(k as u8))));

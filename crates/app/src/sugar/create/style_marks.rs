@@ -49,7 +49,7 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
 }
 
 fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
-    use pianoroll::{Menu, Pr};
+    use pianoroll::{Menu, Mode, Pr};
     Some(match t {
         Pr::Menu(Menu::Mode) => (Icon::Pencil, 0),
         Pr::Menu(Menu::Notes) => (Icon::Select, 1),
@@ -59,21 +59,19 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Menu(Menu::Chord) => (Icon::Chord, 1),
         Pr::Menu(Menu::Tools) => (Icon::Tools, 2),
         Pr::Menu(Menu::View) => (Icon::Eye, 3),
-        Pr::Mode(n) => (
-            [
-                Icon::Pencil,
-                Icon::Brush,
-                Icon::Eraser,
-                Icon::Mute,
-                Icon::Split,
-                Icon::Select,
-                Icon::Search,
-                Icon::Volume,
-            ]
-            .get(usize::from(n))
-            .copied()?,
-            0,
-        ),
+        Pr::Mode(m) => {
+            let mark = match m {
+                Mode::Draw => Icon::Pencil,
+                Mode::Paint => Icon::Brush,
+                Mode::Erase => Icon::Eraser,
+                Mode::Mute => Icon::Mute,
+                Mode::Slice => Icon::Split,
+                Mode::Select => Icon::Select,
+                Mode::Zoom => Icon::Search,
+                Mode::Hear => Icon::Volume,
+            };
+            (mark, 0)
+        }
         Pr::Lock => (Icon::Lock, 1),
         Pr::Progression(_) => (Icon::Wand, 2),
         Pr::Feel(_) => (Icon::Dice, 2),

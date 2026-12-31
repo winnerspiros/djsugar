@@ -21,8 +21,8 @@ fn song((w, h): (f32, f32)) -> State {
 
 /// Where step `step` of track `track` is on the screen, `down` of the way down its row.
 fn on(s: &State, step: f32, track: f32, down: f32) -> (f32, f32) {
-    let g = s.create.lanes;
-    (g.r.x + (step - g.x0) * g.px, g.r.y + (track - g.y0 + down) * g.row)
+    let (g, (y, h)) = (s.create.lanes, s.create.track_box(track as usize));
+    (g.r.x + (step - g.x0) * g.px, y + (track.fract() + down) * h)
 }
 
 fn drag(s: &mut State, t: Cr, from: (f32, f32), to: (f32, f32)) {

@@ -30,7 +30,7 @@ pub use file::{LoadError, file_name, next_version, projects_dir};
 pub use history::History;
 pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, TEMPO};
 pub use rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
-pub use song::{CURVES, Clip, Kind, Point, Track, curve, fade_ease, level_at};
+pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at};
 pub use strips::{Insert, KNOBS, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
 /// Ticks to a beat.
@@ -114,6 +114,8 @@ pub struct Project {
     pub strips: Vec<Strip>,
     /// Outside effects that slots name by place.
     pub plugins: Vec<PluginRef>,
+    /// Recordings of spaces that slots play through, named by place too.
+    pub impulses: Vec<PathBuf>,
     pub root: u8,
     pub scale: usize,
     /// The tempo lane: (step, bpm) points ramped between, from `bpm` at the start; and metre changes by step.
@@ -159,6 +161,7 @@ impl Default for Project {
             stage: Vec::new(),
             tracks: Vec::new(),
             plugins: Vec::new(),
+            impulses: Vec::new(),
             strips: vec![Strip::new("Master"), Strip::new("Drums"), Strip::new("Bass"), Strip::new("FX")],
             root: 0,
             scale: 2,
