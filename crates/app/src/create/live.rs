@@ -225,6 +225,8 @@ struct Leaning {
     which: [u8; 2],
     port: Arc<str>,
     channel: u8,
+    /// A pedal most of the way up, which may rest a little short of it.
+    up: bool,
 }
 
 /// Where in the song playing starts and loops, the metronome, and the bars counted in first.
@@ -662,24 +664,31 @@ impl Live {
                 };
                 let told: Vec<(Arc<str>, u8)> = to.iter().filter_map(|a| controls(&gear, a.channel, m)).collect();
                 let (which, up) = match m[0] & 0xf0 {
-                    0xb0 => ([0xb0, m[1]], m[2] == 0 || m[1] == 64 && m[2] < 64),
+                    0xb0 => ([0xb0, m[1]], m[2] == 0),
                     0xd0 => ([0xd0, 0], m[1] == 0),
                     k => ([k, 0], m[1..] == [0, 64]),
                 };
                 let apart = seat.is_some_and(Seat::parts);
                 // On a channel not listened to, only what is held from there is meant.
                 let same = |l: &Leaning| l.which == which && (!(apart || shut) || l.from == c);
-                for l in leaning.iter().filter(|l| !up && same(l)) {
-                    if !told.iter().any(|(p, ch)| *p == l.port && *ch == l.channel) {
-                        straight(&gear, &l.port, l.channel, m);
-                    }
+                let half = which == [0xb0, 64] && m[2] < 64;
+                if !up {
+                    // What is held on it moves with the hand; a pedal pressed anew is another's, and it is up there.
+                    leaning.retain_mut(|l| {
+                        if !same(l) || told.iter().any(|(p, ch)| *p == l.port && *ch == l.channel) {
+                            l.up = if same(l) { half } else { l.up };
+                            return true;
+                        }
+                        let anew = l.up && !half;
+                        straight(&gear, &l.port, l.channel, if anew { [m[0], m[1], 0] } else { m });
+                        l.up = half;
+                        !anew
+                    });
                 }
                 if up {
                     // Let go of, it is let go of on every synth it was held on, whatever is open by then.
                     leaning.retain(|l| {
                         if same(l) && !told.iter().any(|(p, ch)| *p == l.port && *ch == l.channel) {
-                            // A pedal on its way up is up there: it may come to rest a little short of it.
-                            let m = if m[0] & 0xf0 == 0xb0 { [m[0], m[1], 0] } else { m };
                             straight(&gear, &l.port, l.channel, m);
                         }
                         !same(l)
@@ -687,7 +696,7 @@ impl Live {
                 } else if m[0] & 0xf0 != 0xb0 || matches!(m[1], 1 | 2 | 64..=69) {
                     for (port, channel) in told {
                         if !leaning.iter().any(|l| same(l) && l.port == port && l.channel == channel) {
-                            leaning.push(Leaning { from: c, which, port, channel });
+                            leaning.push(Leaning { from: c, which, port, channel, up: half });
                         }
                     }
                 }
@@ -1221,8 +1230,13 @@ mod tests {
             sink("Keys", m);
         }
         let got: Vec<_> = sent().into_iter().map(|x| x.1).collect();
-        assert_eq!(got[..2], [[0xb2, 64, 0], [0xe2, 0, 64]]);
-        assert_eq!((got.len(), got[2][0]), (3, 0x82), "{got:?}");
+        assert_eq!(got[..3], [[0xb2, 64, 9], [0xb2, 64, 2], [0xe2, 0, 64]]);
+        assert_eq!((got.len(), got[3][0]), (4, 0x82), "{got:?}");
+        // Pressed again for the open channel, it is all the way up on the synth it rested on.
+        for v in [127, 90, 0] {
+            sink("Keys", [0xb0, 64, v]);
+        }
+        assert_eq!(sent(), [to([0xb2, 64, 0])]);
         live.panic();
         assert_eq!(sent().len(), 3);
         // Two synths, a MIDI channel each: a pedal up on one leaves the other's down, though the rack is reordered.
