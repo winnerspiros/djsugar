@@ -1354,6 +1354,7 @@ mod tests {
         let grids =
             [Grid::Bar, Grid::Beat, Grid::Half, Grid::Step, Grid::Snap, Grid::Marks, Grid::Region, Grid::Sections];
         let orders = [Order::Kept, Order::Back, Order::Mixed];
+        let mut decoded = render::Decoded::default();
         let mut changed = 0;
         for round in 0..900 {
             let kind = |k: u64, n: u64| match k {
@@ -1423,6 +1424,8 @@ mod tests {
             assert!(s.create.chosen_clips().windows(2).all(|w| w[0] < w[1]), "{what} chose a clip twice");
             if after != before {
                 changed += 1;
+                // And it can still be played: the engine's project is made of it.
+                drop(render::to_studio(&after, &render::clips(&after, What::Song), 0, &mut decoded));
                 s.create_key(Key::Char('z'), CTRL);
                 assert!(s.create.project == before, "{what}: one undo did not bring the song back");
                 s.create_key(Key::Char('y'), CTRL);
@@ -1448,6 +1451,7 @@ mod tests {
         let mut dice = Dice(0x0dd5_eed5_7777_0001);
         let mut roll = |n: u64| (dice.next() >> 11) % n;
         let (mut changed, mut idle) = (0, Vec::new());
+        let mut decoded = render::Decoded::default();
         for round in 0..1500 {
             let kind = |k: u64, n: u64| match k {
                 0 | 1 => Kind::Pattern(n as usize % 3),
@@ -1538,6 +1542,7 @@ mod tests {
             s.create_key(Key::Char('z'), CTRL);
             if after != before {
                 changed += 1;
+                drop(render::to_studio(&after, &render::clips(&after, What::Song), 0, &mut decoded));
                 assert!(s.create.project == before, "{what}: one undo did not bring the song back");
                 s.create_key(Key::Char('y'), CTRL);
                 assert!(s.create.project == after, "{what}: redo did not do it again");
