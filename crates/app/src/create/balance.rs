@@ -326,6 +326,18 @@ const WORDS: [(Role, &[&str]); 6] = [
 /// Those of a whole kit, whatever else is in the name.
 const KITS: [&str; 5] = ["drums", "kit", "beat", "beats", "breakbeat"];
 
+/// All that has something to play in `what` of `p`.
+pub fn cast(p: &Project, what: What) -> Vec<From> {
+    let clips = render::clips(p, what);
+    let mut all = sources(p, &clips);
+    let played = |c: usize| {
+        let has = |c: usize| clips.iter().any(|q| matches!(q.kind, Kind::Pattern(i) if !p.patterns[i].is_empty(c)));
+        has(c) || p.channels.iter().enumerate().any(|(k, x)| x.layers.contains(&c) && !x.mute && has(k))
+    };
+    all.retain(|x| !matches!(x, From::Channel(id) if !channel(p, *id).is_some_and(played)));
+    all
+}
+
 /// Where each of `parts` is in `p` now: a track may have moved. None when one is gone or plays something else.
 pub fn found(parts: &[Part], p: &Project) -> Option<Vec<From>> {
     let last = p.clips.iter().map(|c| c.track + 1).max().unwrap_or(0);
@@ -715,6 +727,10 @@ pub fn listen(p: &Project, what: What, watch: &Watch) -> Option<Vec<Part>> {
         .map(|(x, &id)| match own_strip(p, x.from) {
             Some(s) => {
                 let st = &p.strips[s];
+                if past_its_fader(p, s) {
+                    let trim = power(st.trim).sqrt();
+                    return (studio::Target::Dry(built.strips[s]), reach(p, s) / trim.max(1e-3));
+                }
                 // From its fader on: its own is in the sound already.
                 let own = strip_volume(p, s) * power(st.trim).sqrt();
                 (studio::Target::Stem(built.strips[s]), reach(p, s) / own.max(1e-3))
@@ -889,22 +905,25 @@ fn level(parts: &[&Part], moves: &mut [Move], ear: &Bands) {
         })
         .collect();
     let plain: Vec<Vec<f32>> = parts.iter().map(|x| weighed(x, &[1.0; BANDS.len()])).collect();
-    let before = whole(&vec![0.0; parts.len()], &plain);
     let plays = |i: usize| heard::loudness(&shaped[i]).is_finite();
     let free: Vec<usize> = (0..parts.len()).filter(|&i| parts[i].held.is_none() && plays(i)).collect();
     if free.is_empty() || parts.len() < 2 {
         moves.iter_mut().for_each(|m| m.level = 0.0);
         return;
     }
-    // The rest go about a voice or a lead whose level is not ours to move; without one, the whole stays as loud as it
-    // was.
-    let carries = |x: &Part| matches!(x.role, Role::Voice | Role::Lead);
+    // The rest go about a part that carries the song and whose level is not ours to move, a voice before drums; without
+    // one, they stay together as loud as they were.
+    let carries = |x: &Part| rank(x) <= Role::ALL.iter().position(|r| *r == Role::Drums).unwrap_or(0);
     let stays = |x: &Part| matches!(x.held, Some(AUTOMATED | FOLLOWS | PAST));
     let fixed = (0..parts.len()).filter(|&i| carries(parts[i]) && stays(parts[i]) && plays(i));
     let anchor = fixed.min_by_key(|&i| rank(parts[i]));
     let by = match anchor {
         Some(i) => heard::loudness(&shaped[i]) - parts[i].role.level(),
-        None => before - whole(&want, &shaped),
+        None => {
+            let only = |of: &[Vec<f32>]| -> Vec<Vec<f32>> { free.iter().map(|&i| of[i].clone()).collect() };
+            let wanted: Vec<f32> = free.iter().map(|&i| want[i]).collect();
+            whole(&vec![0.0; free.len()], &only(&plain)) - whole(&wanted, &only(&shaped))
+        }
     };
     free.iter().for_each(|&i| want[i] += by);
     // Peaks of different sounds seldom meet: they add up as their power does. The free parts go down for what the others
@@ -1378,6 +1397,11 @@ mod tests {
         (drums.held, drums.sound.peaks) = (Some(AUTOMATED), vec![1.4; 40]);
         let moves = plan(&[drums, steady(Role::Voice, -20.0, (1000.0, 2500.0))], levels);
         assert!(moves[1].level > -3.0, "{moves:?}");
+        // Nor does a plugin with outputs of its own, of which one is heard: what is free stays as loud as it was.
+        let mut kit = steady(Role::Drums, -14.0, (40.0, 8000.0));
+        kit.held = Some("Has several outputs of its own");
+        let moves = plan(&[kit, steady(Role::Chords, -30.0, (300.0, 900.0))], levels);
+        assert!(moves[1].level.abs() < 0.5, "{moves:?}");
         // A riser that is ridden says nothing of how loud the song is.
         let mut riser = steady(Role::Effect, -20.0, (1000.0, 4000.0));
         riser.held = Some(AUTOMATED);
@@ -1545,6 +1569,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
     fn what_its_fader_does_not_move_is_left_and_says_so() {
         let mut p = Project::default();
         let ids = p.engine_ids().0;
@@ -1553,6 +1578,11 @@ mod tests {
         p.strips[2].sends = vec![super::super::SendTo { to: 3, level: 1.0, pre: true }];
         p.strips[2].output = NOWHERE;
         assert_eq!(part(&p).held, Some("Heard before its fader"));
+        // With the fader down it is heard all the same.
+        let mut q = song();
+        q.strips[2].sends = p.strips[2].sends.clone();
+        (q.strips[2].output, q.strips[2].volume) = (NOWHERE, 0.0);
+        assert!(heard(&q).iter().any(|x| x.name == "Bass" && x.held == Some(PAST)));
         p.channels[4].outputs = vec![3];
         assert_eq!(part(&p).held, Some("Has several outputs of its own"));
         p.channels[4].outputs = vec![2];
