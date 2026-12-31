@@ -2,7 +2,7 @@
 //! the song's time. A list opens where it was asked for, in as many columns as its rows need, and is dragged along
 //! when it still does not fit.
 
-use super::playlist::{Ar, Ct, Hold, Kn, List, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tm, Tr};
+use super::playlist::{Ar, Ct, Hold, Kn, List, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tm, Tr, Typed};
 use super::playlist_auto::{Au, EASES, RATES, SHAPES};
 use super::playlist_perf::{MOTIONS, SYNC};
 use super::*;
@@ -25,6 +25,8 @@ pub enum Menu {
     TrackColour(u16),
     TrackSize(u16),
     Marker(u16),
+    /// A point of the tempo lane.
+    Tempo(u16),
     Time,
     Look,
     Arrangement,
@@ -99,7 +101,10 @@ impl Create {
         if let Cr::Song(Sg::Menu(m)) = act {
             return self.open_menu(m, self.list.menu_at);
         }
-        self.shut_menu();
+        // A number is typed where it stands, so its list stays.
+        if !matches!(act, Cr::Song(Sg::Type(_))) {
+            self.shut_menu();
+        }
         self.press(s, act);
     }
 
@@ -231,6 +236,20 @@ impl Create {
                 row("Delete the section", false, Sg::Marker(n, Mk::Cut)),
                 row("Delete the marker", false, Sg::Marker(n, Mk::Remove)),
             ],
+            Menu::Tempo(i) => {
+                let Some(value) = self.song_value(Typed::Tempo(i)) else { return Vec::new() };
+                let mut v = vec![row(
+                    format!("Tempo: {}", self.named(Named::Song(Typed::Tempo(i)), &value)),
+                    false,
+                    Sg::Type(Typed::Tempo(i)),
+                )];
+                // The song's first step has nothing before it to come from.
+                if p.tempo[usize::from(i)].0 > 0 {
+                    v.push(row("Change at once, no glide", false, Sg::Jump(i)));
+                }
+                v.push(row("Delete the point", false, Sg::Untempo(i)));
+                v
+            }
             Menu::Time => {
                 let mut v =
                     vec![plain("Marker at the cursor", Cr::Mark), plain("Metre change at the cursor", Cr::Metre)];
@@ -308,8 +327,12 @@ impl Create {
                     Kind::Automation { points, .. } => points.get(list.point).map(|q| q.ease),
                     _ => None,
                 });
-                let mut v: Vec<Row> =
-                    EASES.iter().map(|(l, e)| row(*l, now == Some(*e), Sg::Auto(Au::Ease(*e)))).collect();
+                let mut v = Vec::new();
+                if let Some(value) = self.song_value(Typed::Point) {
+                    let value = self.named(Named::Song(Typed::Point), &value).into_owned();
+                    v.push(row(format!("Value: {value}"), false, Sg::Type(Typed::Point)));
+                }
+                v.extend(EASES.iter().map(|(l, e)| row(*l, now == Some(*e), Sg::Auto(Au::Ease(*e)))));
                 v.push(row("Delete the point", false, Sg::Auto(Au::Drop)));
                 v
             }
@@ -544,6 +567,7 @@ impl Create {
                 for k in Kn::ALL {
                     let b = Rect::new(x, r.y + 2.0, 60.0, r.h - 4.0);
                     let (label, value) = k.shown(&c);
+                    let value = self.named(Named::Song(Typed::Knob(k)), &value).into_owned();
                     let lit = if self.list.hold == Some(Hold::Turn(k)) { 1.0 } else { 0.0 };
                     let centre = |p: &mut Painter, y: f32, st: Style, text: &str| {
                         let w = p.text_width(st, text).min(b.w);

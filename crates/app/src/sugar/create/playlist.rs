@@ -101,6 +101,11 @@ pub enum Sg {
     Turn(Kn),
     /// What playlist_more does to the chosen clips.
     More(playlist_more::Mo),
+    /// A number typed over the one there.
+    Type(Typed),
+    /// A point of the tempo lane: the tempo before it kept until it comes, or the point taken away.
+    Jump(u16),
+    Untempo(u16),
 }
 
 /// Done to the chosen clips.
@@ -281,6 +286,15 @@ impl Kn {
             Kn::Speed => ("Speed", format!("{:.0}%", v * 100.0)),
         }
     }
+}
+
+/// A number typed on the song: where the open automation clip's point is, a point of the tempo lane, a knob of the
+/// chosen audio clips.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Typed {
+    Point,
+    Tempo(u16),
+    Knob(Kn),
 }
 
 /// Which edge of a clip is pulled.
@@ -501,6 +515,11 @@ impl Default for List {
     }
 }
 
+/// A tempo to the hundredth, as short as it is.
+pub(super) fn tempo_text(bpm: f32) -> String {
+    format!("{}", (bpm * 100.0).round() / 100.0)
+}
+
 /// `v` on the nearest multiple of `snap`.
 fn nearest(v: i64, snap: u32) -> i64 {
     let s = i64::from(snap.max(1));
@@ -547,6 +566,61 @@ impl Create {
         let (n, d) = self.project.sig_at(step);
         let len = u32::from(n) * 16 / u32::from(d.max(1));
         (self.project.bar_start(step) * STEP, len.max(1) * STEP)
+    }
+
+    /// The number at `t` as it is typed.
+    pub(super) fn song_value(&self, t: Typed) -> Option<String> {
+        let c = self.clip.and_then(|i| self.project.clips.get(i));
+        match (t, c.map(|c| &c.kind)) {
+            (Typed::Point, Some(Kind::Automation { param, points })) => {
+                Some(self.knob_at(*param, points.get(self.list.point)?.level)?.0)
+            }
+            (Typed::Point, _) => None,
+            (Typed::Tempo(i), _) => self.project.tempo.get(usize::from(i)).map(|q| tempo_text(q.1)),
+            (Typed::Knob(k), _) => {
+                let v = k.of(c?);
+                Some(match k {
+                    Kn::Gain => fxui::db_text(v),
+                    Kn::Pan | Kn::Speed => format!("{:.0}", v * 100.0),
+                    Kn::Pitch => format!("{v}"),
+                })
+            }
+        }
+    }
+
+    /// The number typed for `t` taken, as [`Create::song_value`] shows it.
+    pub(super) fn song_typed(&mut self, t: Typed, text: &str) {
+        match t {
+            Typed::Point => {
+                let (Some(i), k) = (self.clip, self.list.point) else { return };
+                let Some(Kind::Automation { param, .. }) = self.project.clips.get(i).map(|c| &c.kind) else { return };
+                let level = self.knob_read(*param, text);
+                if let (Some(level), Some(Kind::Automation { points, .. })) =
+                    (level, self.project.clips.get_mut(i).map(|c| &mut c.kind))
+                    && let Some(q) = points.get_mut(k)
+                {
+                    q.level = level;
+                }
+            }
+            Typed::Tempo(i) => {
+                if let (Some(v), Some(q)) = (fxui::number(text), self.project.tempo.get_mut(usize::from(i))) {
+                    q.1 = v.clamp(40.0, 240.0);
+                }
+            }
+            Typed::Knob(k) => {
+                let Some(v) = fxui::number(text) else { return };
+                let v = match k {
+                    Kn::Gain => 10.0f32.powf(v / 20.0).min(2.0),
+                    Kn::Pan => (v / 100.0).clamp(-1.0, 1.0),
+                    Kn::Pitch => v.clamp(-24.0, 24.0),
+                    Kn::Speed => (v / 100.0).clamp(0.25, 4.0),
+                };
+                for i in self.chosen_clips() {
+                    let c = &mut self.project.clips[i];
+                    k.put(c, &c.clone(), v);
+                }
+            }
+        }
     }
 
     /// The snap things are moved by, in ticks: AUTO is the finest line drawn.
@@ -878,7 +952,7 @@ impl Create {
         let at = self.tap;
         self.list.at = at;
         self.list.hold = None;
-        if self.list.menu.is_some() && !matches!(t, Cr::Song(Sg::Row(_) | Sg::Menu(_) | Sg::Shut)) {
+        if self.list.menu.is_some() && !matches!(t, Cr::Song(Sg::Row(_) | Sg::Menu(_) | Sg::Shut | Sg::Type(_))) {
             self.shut_menu();
         }
         match t {
@@ -917,10 +991,14 @@ impl Create {
     /// gives.
     fn tempo_press(&mut self) {
         let (g, (x, y), lane) = (self.lanes, self.tap, self.touch.tempo_lane);
-        self.begin();
         let reach = self.reach(NEAR);
+        let far = |q: &(u32, f32)| ((q.0 as f32 - g.x0) * g.px + g.r.x - x).abs();
+        let all = self.project.tempo.iter().enumerate();
+        let near = all.filter(|q| far(q.1) < reach).min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|q| q.0);
+        if near.is_none() {
+            self.begin();
+        }
         let tempo = &mut self.project.tempo;
-        let near = tempo.iter().position(|q| ((q.0 as f32 - g.x0) * g.px + g.r.x - x).abs() < reach);
         let i = near.unwrap_or_else(|| {
             let step = ((g.step_at(x).max(0.0) / 4.0).round() * 4.0) as u32;
             let i = tempo.partition_point(|q| q.0 < step);
@@ -1034,6 +1112,10 @@ impl Create {
             }
             Hold::Marker { .. } | Hold::Ruler { .. } => {}
             Hold::Tempo { i, step, bpm, .. } => {
+                if !self.touch.lane_edit && dx.hypot(dy) < 6.0 {
+                    return true;
+                }
+                self.begin();
                 let tempo = &mut self.project.tempo;
                 let lo = i.checked_sub(1).map_or(0, |k| tempo[k].0 + 1);
                 let hi = tempo.get(i + 1).map_or(u32::MAX, |q| q.0 - 1);
@@ -1197,9 +1279,8 @@ impl Create {
                 self.go(s, to);
             }
             Hold::Marker { i, moved: false, .. } => self.marker_tap(s, i),
-            // A tap on a tempo point already there takes it away.
-            Hold::Tempo { i, fresh: false, .. } if still => {
-                self.project.tempo.remove(i);
+            Hold::Tempo { i, fresh: false, .. } if still && !self.touch.lane_edit => {
+                self.open_menu(Menu::Tempo(i as u16), at);
             }
             Hold::List(_, n) if still => self.menu_pick(s, usize::from(n)),
             Hold::Rows(_) if still => {
@@ -1226,7 +1307,7 @@ impl Create {
 
     /// A long press or a right click on part of the song: the list of what can be done there; on empty rows a held
     /// finger draws a box and a right click opens what can be placed.
-    pub(super) fn song_hold(&mut self, t: Cr, at: (f32, f32)) {
+    pub(super) fn song_hold(&mut self, s: &mut State, t: Cr, at: (f32, f32)) {
         match t {
             Cr::Lane if self.launch => {}
             Cr::Lane => {
@@ -1260,6 +1341,11 @@ impl Create {
                     |m: &crate::create::Marker| (0.0..60.0).contains(&(at.0 - g.r.x - (m.at as f32 - g.x0) * g.px));
                 let found = self.project.markers.iter().rposition(on);
                 self.open_menu(found.map_or(Menu::Time, |i| Menu::Marker(i as u16)), at);
+            }
+            // Held still a knob's value is typed; one being turned goes on.
+            Cr::Song(Sg::Turn(k)) if !self.touch.lane_edit => {
+                self.list.hold = None;
+                self.rename(s, Named::Song(Typed::Knob(k)));
             }
             Cr::Song(Sg::Header(n) | Sg::Light(n)) => {
                 self.undo_touch();

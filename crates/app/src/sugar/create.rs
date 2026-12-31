@@ -238,6 +238,8 @@ pub enum Named {
     Pad(usize),
     /// The formula of a strip's follower.
     Formula(usize, usize),
+    /// A number of the song's.
+    Song(playlist::Typed),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -588,6 +590,7 @@ impl Create {
             Named::Clip(i) => self.project.clips.get_mut(i).map(|c| &mut c.name),
             Named::Arrangement(i) => self.project.arrangements.get_mut(i).map(|a| &mut a.name),
             Named::Value(id) => return self.knob_typed(id, name),
+            Named::Song(t) => return self.song_typed(t, name),
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
             Named::Pattern(i) => self.project.patterns.get_mut(i).map(|p| &mut p.name),
             Named::Group(i) => self.project.channels.get_mut(i).map(|c| &mut c.group),
@@ -613,6 +616,7 @@ impl Create {
             Named::Clip(i) => (i < self.project.clips.len()).then(|| self.clip_name(i)),
             Named::Arrangement(i) => self.project.arrangements.get(i).map(|a| a.name.clone()),
             Named::Value(id) => self.knob_value(id),
+            Named::Song(t) => self.song_value(t),
             Named::Channel(i) => self.project.channels.get(i).map(|c| c.name.clone()),
             Named::Pattern(i) => self.project.patterns.get(i).map(|p| p.name.clone()),
             Named::Group(i) => self.project.channels.get(i).map(|c| c.group.clone()),
@@ -1760,7 +1764,7 @@ impl State {
     /// Whether holding `t`, or a right click on it, does something of its own.
     pub(crate) fn create_holds(t: Cr) -> bool {
         use playlist::Sg;
-        let song = matches!(t, Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_)));
+        let song = matches!(t, Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_) | Sg::Turn(_)));
         let roll = matches!(t, Cr::Roll(pianoroll::Pr::Grid | pianoroll::Pr::Lane));
         song || roll || matches!(t, Cr::Mute(_) | Cr::Turn(_) | Cr::Fader(_)) || Create::rack_holds(t)
     }
@@ -1778,7 +1782,7 @@ impl State {
             }
             Cr::Lane | Cr::Ruler | Cr::Song(_) => {
                 c.grab = None;
-                c.song_hold(t, at);
+                c.song_hold(s, t, at);
             }
             Cr::Roll(t) => {
                 c.roll.mods = s.wheel_mods;
