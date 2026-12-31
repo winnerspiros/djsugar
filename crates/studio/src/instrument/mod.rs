@@ -16,6 +16,7 @@ pub mod piano;
 pub mod presets;
 pub mod region;
 pub mod sampler;
+pub mod shape;
 mod struck;
 mod synth;
 mod trio;
@@ -51,6 +52,10 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn hurry(&mut self, _key: u8, _by: f32) {}
     /// Every sounding note let go at once (stop, loop wrap, seek).
     fn all_off(&mut self);
+    /// The music stopped: what would ring on under a pedal or by itself is let go too.
+    fn quiet(&mut self) {
+        self.all_off();
+    }
     /// A sounding note bent (semitones), pressed and slid (0 to 1); instruments without expression ignore it.
     fn expression(&mut self, _key: u8, _bend: f32, _pressure: f32, _slide: f32) {}
     /// A sounding note placed left (-1) to right (1); instruments without voices of their own ignore it.
@@ -67,6 +72,8 @@ pub trait Instrument: Send + std::fmt::Debug {
     }
     /// Turns knob `index`, while voices sound too.
     fn set(&mut self, index: usize, value: f32);
+    /// Turns knob `index` of the shape around it ([`shape::KNOBS`]); one played plain has none.
+    fn shape(&mut self, _index: usize, _value: f32) {}
     fn render(&mut self, left: &mut [f32], right: &mut [f32]);
     /// [`Instrument::render`] over the frames `at` of `out`, for an instrument with several outputs: those past the
     /// first are added to `extras` as far as there are any, the rest to `out`.
@@ -81,6 +88,9 @@ pub struct InstrumentSpec {
     pub kind: Kind,
     #[serde(default)]
     pub params: Vec<f32>,
+    /// The knobs of the [`shape`] its notes pass through; empty plays it plain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shape: Vec<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -137,7 +147,7 @@ impl Kind {
 
 impl InstrumentSpec {
     pub fn new(kind: Kind) -> Self {
-        Self { kind, params: Vec::new() }
+        Self { kind, params: Vec::new(), shape: Vec::new() }
     }
 
     pub fn descs(&self) -> &'static [Desc] {
@@ -242,7 +252,21 @@ impl InstrumentSpec {
         self.params.get(i).copied().unwrap_or_else(|| self.descs().get(i).map_or(0.0, |d| d.default))
     }
 
+    /// The shape's knob `i`; none where it is played plain.
+    pub fn shaped(&self, i: usize) -> Option<f32> {
+        let d = shape::PARAMS.get(i).filter(|_| !self.shape.is_empty())?;
+        Some(self.shape.get(i).copied().unwrap_or(d.default))
+    }
+
     pub fn build(&self, bank: &Bank, rate: f32) -> Box<dyn Instrument> {
+        match self.shape.is_empty() {
+            true => self.plain(bank, rate),
+            false => Box::new(shape::Shaped::new(rate, &self.shape, || self.plain(bank, rate))),
+        }
+    }
+
+    /// The instrument alone.
+    fn plain(&self, bank: &Bank, rate: f32) -> Box<dyn Instrument> {
         let mut inst: Box<dyn Instrument> = match &self.kind {
             Kind::Synth => Box::new(Synth::new(rate)),
             Kind::Sampler { sample, slices } => Box::new(Sampler::new(bank.get(*sample).cloned(), slices, rate)),
@@ -453,7 +477,8 @@ mod tests {
     /// Two notes over each other and let go, with `params` as they are: a third of a second in all.
     fn phrase(kind: &Kind, params: &[f32]) -> Vec<f32> {
         let rate = 16_000.0;
-        let mut inst = InstrumentSpec { kind: kind.clone(), params: params.to_vec() }.build(&Bank::default(), rate);
+        let mut inst = InstrumentSpec { params: params.to_vec(), ..InstrumentSpec::new(kind.clone()) }
+            .build(&Bank::default(), rate);
         inst.transport(Transport { bpm: 120.0, beat: 0.0, playing: true });
         let mut out = Vec::new();
         let mut run = |inst: &mut dyn Instrument, frames: usize| {

@@ -1,6 +1,6 @@
-# What the knobs, faders and buttons of known gear do in Create, by the port's name. From the makers' own MIDI
-# charts for the preset each unit starts in. A map of your own goes in the create-maps folder, written the same way,
-# and comes before these.
+# What the knobs, faders and buttons of known gear do in Create, by the port's name, for the preset each unit starts
+# in. None has been tried on the unit itself yet: where one is wrong, a map of your own put right goes in the
+# create-maps folder, written the same way, and comes before these.
 #
 #   name <shown>            starts a map
 #   port <words>            in the port's name, any case; several lines for several names

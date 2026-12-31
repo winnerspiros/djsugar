@@ -640,6 +640,11 @@ impl Create {
             Act::Volume(c, v) => self.turn_channel(c, 0, |_| v),
             Act::Pan(c, by) => self.turn_channel(c, 1, |v| v + by),
             Act::Centre(c) => self.turn_channel(c, 1, |_| 0.5),
+            Act::Turn(id, by) => {
+                let now = self.project.learned(id).unwrap_or(0.0);
+                let to = by.map_or_else(|| self.project.start(id), |by| (now + by).clamp(0.0, 1.0));
+                self.gear_turns(id, to);
+            }
             Act::Master(v) => self.gear_turns(ParamId::new(0, Slot::Strip, STRIP_GAIN), v),
             Act::Mute(c) if there(c) => {
                 self.edit();

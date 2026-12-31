@@ -222,12 +222,15 @@ pub fn hear(rate: u32, frames: &[[f32; 2]]) -> Option<Beat> {
     if alike(&mean[..bar], &mean[bar..]) > SAME {
         long = bar;
     }
+    let tops: [f32; 3] = std::array::from_fn(|d| mean.iter().fold(0.0f32, |m, c| m.max(c[d])));
     let mut rows: [Vec<Stroke>; 3] = std::array::from_fn(|d| {
-        let top = mean.iter().fold(0.0f32, |m, c| m.max(c[d]));
+        let top = tops[d];
         let there = top > THERE[d];
         let stroke = |k: usize| {
             let share = mean[k][d] / top.max(1e-9);
-            if !there || share < LEAST[d] {
+            // The beater's click is heard among the hats.
+            let click = d == HAT && mean[k][KICK] >= LEAST[KICK] * tops[KICK];
+            if !there || share < if click { 0.37 } else { LEAST[d] } {
                 return Stroke::default();
             }
             let late = sum[k].1[d] / sum[k].0[d].max(1e-9);

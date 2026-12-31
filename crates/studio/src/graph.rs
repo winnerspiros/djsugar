@@ -97,8 +97,9 @@ impl Mend {
 /// What an instrument is, to tell whether an edit left it the same one.
 #[derive(Debug, PartialEq)]
 enum Same {
-    /// Its kind, and the samples it plays by address: a kept instrument holds them, so no other can be there.
-    BuiltIn(Kind, Vec<usize>),
+    /// Its kind, the samples it plays by address (a kept instrument holds them, so no other can be there), and
+    /// how many of it a shape is around, 0 for none.
+    BuiltIn(Kind, Vec<usize>, usize),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Plugin(crate::fx::PluginRef),
 }
@@ -110,6 +111,8 @@ struct Source {
     play: Option<(Box<dyn Instrument>, Same)>,
     /// The instrument's knobs as they stand.
     values: Vec<f32>,
+    /// Its shape's, while it has one.
+    shape: Vec<f32>,
     late: usize,
     events: Arc<[Event]>,
     cursor: usize,
@@ -217,6 +220,9 @@ pub struct Graph {
     /// Tasks whose sound nobody listens to are passed over.
     needed: Vec<bool>,
     pub(crate) looped: Option<(u64, u64)>,
+    /// A sound from outside for the next block, and the strip that hears it.
+    outside: Stereo,
+    heard_by: Option<u16>,
     taps: Vec<(From, usize)>,
 }
 
@@ -264,7 +270,10 @@ fn instrument(t: &Track, bank: &Bank, setup: &crate::Setup) -> Option<(Box<dyn I
     match &t.source {
         TrackSource::Instrument(spec) => {
             let samples = spec.kind.samples().into_iter().filter_map(|s| bank.get(s)).map(|s| Arc::as_ptr(s).addr());
-            Some((spec.build(bank, setup.sample_rate), Same::BuiltIn(spec.kind.clone(), samples.collect())))
+            Some((
+                spec.build(bank, setup.sample_rate),
+                Same::BuiltIn(spec.kind.clone(), samples.collect(), crate::instrument::shape::made(&spec.shape)),
+            ))
         }
         TrackSource::Audio => None,
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -397,15 +406,19 @@ impl Graph {
             .iter()
             .map(|t| {
                 let play = instrument(t, bank, setup);
-                let values = match &t.source {
-                    TrackSource::Instrument(spec) => (0..spec.descs().len()).map(|i| spec.value(i)).collect(),
-                    _ => Vec::new(),
+                let (values, shape) = match &t.source {
+                    TrackSource::Instrument(spec) => (
+                        (0..spec.descs().len()).map(|i| spec.value(i)).collect(),
+                        (0..).map_while(|i| spec.shaped(i)).collect(),
+                    ),
+                    _ => (Vec::new(), Vec::new()),
                 };
                 Source {
                     id: t.id,
                     late: play.as_ref().filter(|_| p.compensate).map_or(0, |(i, _)| i.latency()),
                     play,
                     values,
+                    shape,
                     events: laid.events(t, &p.patterns, &tempo),
                     cursor: 0,
                     held: 0,
@@ -471,6 +484,8 @@ impl Graph {
             sources,
             nodes,
             looped: None,
+            outside: Stereo::new(BLOCK),
+            heard_by: None,
             taps: Vec::new(),
             tempo,
         };
@@ -545,7 +560,7 @@ impl Graph {
     fn automate(&mut self, lanes: Vec<Compiled>) {
         for lane in lanes {
             let id = lane.param;
-            if id.slot == Slot::Source {
+            if matches!(id.slot, Slot::Source | Slot::Shape) {
                 if let Some(s) = self.sources.iter_mut().find(|s| s.id == id.strip) {
                     s.lanes.push(lane);
                 }
@@ -686,11 +701,21 @@ impl Graph {
         }
     }
 
+    /// The music stopped: every note let go, pedals too.
+    pub fn quiet(&mut self) {
+        for s in &mut self.sources {
+            s.held = 0;
+            if let Some((i, _)) = &mut s.play {
+                i.quiet();
+            }
+        }
+    }
+
     pub fn set_param(&mut self, id: ParamId, v: f32) {
         match id.slot {
-            Slot::Source => {
+            Slot::Source | Slot::Shape => {
                 if let Some(s) = self.sources.iter_mut().find(|s| s.id == id.strip) {
-                    s.set(id.index, v);
+                    s.set(id, v);
                 }
             }
             _ => {
@@ -747,13 +772,27 @@ impl Graph {
 
     /// Every strip's levels and slot readings.
     pub(crate) fn report(&mut self, meters: &Meters) {
-        self.nodes.iter_mut().for_each(|n| meters.put_strip(&mut n.strip));
+        self.nodes.iter_mut().for_each(|n| meters.put_strip(&mut n.strip, n.late));
     }
 
     /// What strip `id` put out in the last block.
     pub(crate) fn heard(&self, id: u16) -> Option<(&[f32], &[f32])> {
         let n = if id == 0 { self.nodes.last() } else { self.nodes.iter().find(|n| n.strip.id == id) };
         n.map(|n| (&n.strip.buf.l[..], &n.strip.buf.r[..]))
+    }
+
+    /// What strip `id` put out in the last block, and how many frames late it is.
+    pub(crate) fn put_out(&self, id: u16) -> Option<(&[f32], &[f32], usize)> {
+        let i = self.nodes.iter().position(|n| n.strip.id == id)?;
+        let b = &self.nodes[i].strip.buf;
+        Some((&b.l, &b.r, self.late_at(From::Out(i))))
+    }
+
+    /// Fills the next block of `n` frames of what strip `id` hears from outside with `sound`.
+    pub(crate) fn outside(&mut self, id: u16, n: usize, sound: impl FnOnce(&mut [f32], &mut [f32])) {
+        self.heard_by = Some(id);
+        self.outside.clear(n);
+        sound(&mut self.outside.l[..n], &mut self.outside.r[..n]);
     }
 
     /// The master's last block.
@@ -796,6 +835,7 @@ impl Graph {
             sources: self.sources.as_mut_ptr(),
             nodes: self.nodes.as_mut_ptr(),
             tempo: &self.tempo,
+            outside: self.heard_by.take().map(|id| (id, &self.outside)),
             graph: PhantomData,
         };
         let (needed, took) = (&self.needed, &self.took);
@@ -825,6 +865,7 @@ struct Parts<'a> {
     sources: *mut Source,
     nodes: *mut Node,
     tempo: &'a TempoMap,
+    outside: Option<(u16, &'a Stereo)>,
     graph: PhantomData<&'a mut Graph>,
 }
 
@@ -869,7 +910,8 @@ impl Parts<'_> {
                 Some((at, send.map(|k| &sends[k])))
             }
         };
-        node.run(sound, self.tempo, clock, n);
+        let outside = self.outside.filter(|o| o.0 == node.strip.id).map(|o| o.1);
+        node.run(sound, outside, self.tempo, clock, n);
     }
 }
 
@@ -878,7 +920,7 @@ fn turn(strip: &mut StripNode, id: ParamId, v: f32) {
     match id.slot {
         Slot::Strip => strip.set(id.index, v),
         Slot::Insert(n) => strip.set_insert(usize::from(n), id.index, v),
-        Slot::Source => {}
+        Slot::Source | Slot::Shape => {}
     }
 }
 
@@ -899,12 +941,19 @@ fn start(src: &mut dyn Instrument, e: &Event) {
 }
 
 impl Source {
-    fn set(&mut self, index: u8, v: f32) {
-        if let Some((i, _)) = &mut self.play {
-            i.set(usize::from(index), v);
-            if let Some(kept) = self.values.get_mut(usize::from(index)) {
-                *kept = v;
-            }
+    /// Turns a knob of its instrument, or of the shape around that.
+    fn set(&mut self, id: ParamId, v: f32) {
+        let Some((i, _)) = &mut self.play else { return };
+        let k = usize::from(id.index);
+        let kept = if id.slot == Slot::Shape {
+            i.shape(k, v);
+            self.shape.get_mut(k)
+        } else {
+            i.set(k, v);
+            self.values.get_mut(k)
+        };
+        if let Some(kept) = kept {
+            *kept = v;
         }
     }
 
@@ -934,7 +983,7 @@ impl Source {
                 let tick = tempo.tick_at(clock.heard(from, 0) as f64);
                 for i in 0..self.lanes.len() {
                     if let Some(v) = self.lanes[i].step(tick) {
-                        self.set(self.lanes[i].param.index, v);
+                        self.set(self.lanes[i].param, v);
                     }
                 }
             }
@@ -1034,7 +1083,12 @@ impl Source {
         }
         for i in 0..self.values.len() {
             if self.values[i] != old.values[i] {
-                self.set(i as u8, self.values[i]);
+                self.set(ParamId::new(self.id, Slot::Source, i as u8), self.values[i]);
+            }
+        }
+        for i in 0..self.shape.len() {
+            if self.shape[i] != old.shape[i] {
+                self.set(ParamId::new(self.id, Slot::Shape, i as u8), self.shape[i]);
             }
         }
         // Notes the edit took away or moved are let go; for the others the next event of their key ends them.
@@ -1135,12 +1189,16 @@ impl Node {
     fn run<'a>(
         &mut self,
         sound: impl Fn(From, Option<usize>) -> Option<(&'a Stereo, Option<&'a [f32; STEPS]>)>,
+        outside: Option<&Stereo>,
         tempo: &TempoMap,
         clock: Clock,
         n: usize,
     ) {
         self.strip.buf.clear(n);
-        let mut fed = false;
+        let mut fed = outside.is_some();
+        if let Some(x) = outside {
+            self.strip.buf.add(x, 0..n, (1.0, 1.0));
+        }
         for x in &mut self.inputs {
             fed |= x.mix(sound(x.from, x.send), n, &mut self.strip.buf, &mut self.passing);
         }
