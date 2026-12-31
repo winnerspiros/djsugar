@@ -241,7 +241,7 @@ fn whatever_is_done_to_whatever_song_is_one_step_of_undo_and_leaves_it_whole() {
             26 => Mo::Only,
             27 => Mo::Unmute,
             28 => Mo::Chords(roll(6) as u8),
-            29 => Mo::PlayChords,
+            29 => [Mo::PlayChords, Mo::PlayBass][roll(2) as usize],
             _ => Mo::Close,
         };
         let before = s.create.project.clone();
@@ -742,6 +742,24 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     assert!(s.create.project.track(1).mute && !s.create.project.clips[1].mute, "the track, not the clip found first");
     assert!(s.create.list.menu.is_none() && !s.create_typing());
 
+    // Enter on no words does nothing; a list too long to spell out is found as a list, and opens.
+    let before = s.create.project.clone();
+    s.create_key(Key::Char('k'), CTRL);
+    paint_at(&mut s, DESK.0, DESK.1);
+    s.create.typed_end(true);
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert!(s.create.project == before && s.create.list.menu.is_none());
+    s.create.choose(vec![0], Some(0));
+    s.create.project.add_pattern();
+    s.create_key(Key::Char('k'), CTRL);
+    s.create.typed_mut().push_str("another pat");
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(labels(&s)[1..], ["Clip: Play another pattern >"]);
+    tap(&mut s, Cr::Song(Sg::Row(1)));
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(s.create.list.menu, Some(Menu::More(Page::Patterns)), "the list it names, to pick from");
+    s.create.shut_menu();
+
     // Shut by a touch beside it, nothing is done and typing ends.
     let before = s.create.project.clone();
     s.create_key(Key::Char('k'), ALT);
@@ -818,9 +836,24 @@ fn chords_are_written_along_the_song_as_markers_and_played_on_a_channel() {
     assert_eq!(s.create.more_rows(&s, Page::Chords)[0].label, "Cm  Ab  Eb  Bb");
     (s.create.project.root, s.create.project.scale) = (5, 1);
     assert_eq!(s.create.more_rows(&s, Page::Chords)[0].label, "F  C  Dm  Bb");
+    // Their bass: the root of each chord, low, on whatever channel is open.
+    (s.create.project.root, s.create.project.scale, s.create.channel) = (0, 1, 3);
+    s.create.project.markers = [(0, "C"), (16, "Verse Am/E"), (32, "F#m7")]
+        .iter()
+        .map(|&(at, name)| Marker { at, name: name.into() })
+        .collect();
+    s.create.project.looped = Some((0, 48));
+    pick(&mut s, Menu::More(Page::Chords), Mo::PlayBass);
+    let n = s.create.project.patterns.len() - 1;
+    let low: Vec<(u32, u32, u8)> =
+        s.create.project.patterns[n].notes[3].iter().map(|x| (x.at / STEP, x.len / STEP, x.pitch)).collect();
+    assert_eq!(
+        (low, s.create.project.patterns[n].name.as_str()),
+        (vec![(0, 16, 36), (16, 16, 45), (32, 16, 42)], "Bass line")
+    );
     // A marker that names no chord does not stop the one sounding: it is held to the next chord, or the end.
     s.create.project.markers = vec![Marker { at: 0, name: "Am".into() }, Marker { at: 16, name: "Drop".into() }];
-    s.create.project.looped = Some((0, 48));
+    (s.create.project.looped, s.create.channel) = (Some((0, 48)), keys);
     pick(&mut s, Menu::More(Page::Chords), Mo::PlayChords);
     let n = s.create.project.patterns.len() - 1;
     let held = &s.create.project.patterns[n].notes[keys];

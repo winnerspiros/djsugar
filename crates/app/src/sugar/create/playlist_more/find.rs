@@ -48,7 +48,9 @@ impl Create {
             _ => {}
         }
         if std::mem::take(&mut self.list.finder.run) && open {
-            let first = self.found_rows(s).into_iter().next();
+            // Enter on no words at all asks for nothing.
+            let asked = !self.list.finder.query.trim().is_empty();
+            let first = self.found_rows(s).into_iter().next().filter(|_| asked);
             self.shut_menu();
             if let Some(row) = first {
                 self.press(s, row.act);
@@ -86,21 +88,21 @@ impl Create {
                 return;
             }
             match r.act {
-                Cr::Song(Sg::Menu(sub)) => {
-                    // Every knob, pattern and sound has a list of its own to be picked from.
-                    let long = matches!(
-                        sub,
-                        Menu::Knobs(_)
-                            | Menu::KnobsOf(..)
-                            | Menu::Patterns
-                            | Menu::More(Page::Find | Page::Sources | Page::Patterns)
-                    );
-                    if depth < 2 && !long {
-                        // A clip's own lists go by their names alone: "Chop", "Place".
-                        let name = r.label.trim_end_matches(" >");
-                        let path = if path == "Clip" { name.to_owned() } else { format!("{path}: {name}") };
-                        self.gather(s, (&path, sub, depth + 1), words, out);
-                    }
+                // Every knob, pattern and sound has a list of its own: such a list is found, not what is in it.
+                Cr::Song(Sg::Menu(sub))
+                    if depth < 2
+                        && !matches!(
+                            sub,
+                            Menu::Knobs(_)
+                                | Menu::KnobsOf(..)
+                                | Menu::Patterns
+                                | Menu::More(Page::Sources | Page::Patterns)
+                        ) =>
+                {
+                    // A clip's own lists go by their names alone: "Chop", "Place".
+                    let name = r.label.trim_end_matches(" >");
+                    let path = if path == "Clip" { name.to_owned() } else { format!("{path}: {name}") };
+                    self.gather(s, (&path, sub, depth + 1), words, out);
                 }
                 Cr::Song(Sg::More(Mo::Find | Mo::FindOn)) => {}
                 _ => {
