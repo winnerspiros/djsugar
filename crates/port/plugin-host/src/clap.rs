@@ -593,7 +593,8 @@ pub fn load(
             .map_err(|e| format!("{name} failed to start: {e}"))?;
 
     // A stereo output, and a stereo input unless it is an instrument,
-    // which has none.
+    // which has none. Every port gets buffers, or a plugin that counts on
+    // them reads past the end: the second input is its sidechain.
     let handle = instance.plugin_handle();
     let ports = handle.get_extension::<PluginAudioPorts>().ok_or_else(|| format!("{name} has no audio ports"))?;
     let mut buf = AudioPortInfoBuffer::new();
@@ -608,6 +609,15 @@ pub fn load(
             return Err(format!("{name} is not a stereo effect or instrument"));
         }
     }
+    let mut buffers = |is_input: bool| -> Vec<Vec<Vec<f32>>> {
+        (0..ports.count(&handle, is_input))
+            .map(|i| ports.get(&handle, i, is_input, &mut buf).map_or(0, |p| p.channel_count))
+            .map(|channels| vec![vec![0.0; max_frames]; channels as usize])
+            .collect()
+    };
+    let (input, output) = (buffers(true), buffers(false));
+    let channels = |ports: &[Vec<Vec<f32>>]| ports.iter().map(Vec::len).sum::<usize>();
+    let sidechain = input.get(1).is_some_and(|p| !p.is_empty());
 
     // Its first parameters, as the slot's parameters: the DJ's picks, then
     // those on its remote controls pages, in the pages' order (what its
@@ -657,11 +667,11 @@ pub fn load(
 
     let effect = ClapEffect {
         processor: processor.into(),
-        input: [vec![0.0; max_frames], vec![0.0; max_frames]],
-        output: [vec![0.0; max_frames], vec![0.0; max_frames]],
-        in_ports: AudioPorts::with_capacity(CHANNELS, 1),
-        has_input,
-        out_ports: AudioPorts::with_capacity(CHANNELS, 1),
+        in_ports: AudioPorts::with_capacity(channels(&input), input.len()),
+        out_ports: AudioPorts::with_capacity(channels(&output), output.len()),
+        input,
+        output,
+        keyed: false,
         events: EventBuffer::with_capacity(MAX_PARAMS + MAX_EVENTS + 4),
         out_events: EventBuffer::with_capacity(64),
         ids: params.iter().map(|(id, _)| *id).collect(),
@@ -677,17 +687,18 @@ pub fn load(
             resizable: false,
             param_ids: params.iter().map(|(id, _)| *id).collect(),
         })),
-        info: Info { name, params: params.into_iter().map(|(_, p)| p).collect(), all: listed, latency },
+        info: Info { name, params: params.into_iter().map(|(_, p)| p).collect(), all: listed, latency, sidechain },
     })
 }
 
 struct ClapEffect {
     processor: PluginAudioProcessor<Host>,
-    input: [Vec<f32>; CHANNELS],
-    output: [Vec<f32>; CHANNELS],
+    /// Every port's channels: the sound first (an instrument has none), then the sidechain.
+    input: Vec<Vec<Vec<f32>>>,
+    output: Vec<Vec<Vec<f32>>>,
+    /// This block brought a sidechain.
+    keyed: bool,
     in_ports: AudioPorts,
-    /// False for an instrument, which takes notes instead of audio.
-    has_input: bool,
     out_ports: AudioPorts,
     events: EventBuffer,
     out_events: EventBuffer,
@@ -722,6 +733,20 @@ fn transport_event(t: &Transport) -> TransportEvent {
 }
 
 impl Effect for ClapEffect {
+    fn sidechain(&mut self, [left, right]: [&[f32]; CHANNELS]) {
+        match self.input.get_mut(1).map(Vec::as_mut_slice) {
+            Some([mono]) => {
+                mono.iter_mut().zip(left.iter().zip(right)).for_each(|(m, (l, r))| *m = (l + r) * 0.5);
+            }
+            Some([l, r, ..]) => {
+                l[..left.len()].copy_from_slice(left);
+                r[..right.len()].copy_from_slice(right);
+            }
+            _ => return,
+        }
+        self.keyed = true;
+    }
+
     fn process(
         &mut self,
         input: [&[f32]; CHANNELS],
@@ -759,27 +784,23 @@ impl Effect for ClapEffect {
                 self.events.push(&MidiEvent::new(n.frame, 0, n.data));
             }
         }
-        for (ch, data) in input.iter().enumerate() {
-            self.input[ch][..frames].copy_from_slice(data);
+        for (buf, data) in self.input.iter_mut().take(1).flatten().zip(input) {
+            buf[..frames].copy_from_slice(data);
+        }
+        if !std::mem::take(&mut self.keyed) {
+            self.input.iter_mut().skip(1).flatten().for_each(|buf| buf[..frames].fill(0.0));
         }
         let transport = (transport.bpm > 0.0).then(|| transport_event(transport));
-        let [in_l, in_r] = &mut self.input;
-        let ports = usize::from(self.has_input);
-        let inputs = self.in_ports.with_input_buffers(
-            [AudioPortBuffer {
-                latency: 0,
-                channels: AudioPortBufferType::f32_input_only(
-                    [&mut in_l[..frames], &mut in_r[..frames]].into_iter().map(InputChannel::variable),
-                ),
-            }]
-            .into_iter()
-            .take(ports),
-        );
-        let [out_l, out_r] = &mut self.output;
-        let mut outputs = self.out_ports.with_output_buffers([AudioPortBuffer {
+        let inputs = self.in_ports.with_input_buffers(self.input.iter_mut().map(|port| AudioPortBuffer {
             latency: 0,
-            channels: AudioPortBufferType::f32_output_only([&mut out_l[..frames], &mut out_r[..frames]].into_iter()),
-        }]);
+            channels: AudioPortBufferType::f32_input_only(
+                port.iter_mut().map(|c| InputChannel::variable(&mut c[..frames])),
+            ),
+        }));
+        let mut outputs = self.out_ports.with_output_buffers(self.output.iter_mut().map(|port| AudioPortBuffer {
+            latency: 0,
+            channels: AudioPortBufferType::f32_output_only(port.iter_mut().map(|c| &mut c[..frames])),
+        }));
         self.out_events.clear();
         let ok = match self.processor.as_started_mut() {
             Ok(p) => p
@@ -797,7 +818,7 @@ impl Effect for ClapEffect {
         self.steady += frames as u64;
         for (ch, o) in output.into_iter().enumerate() {
             if ok {
-                o.copy_from_slice(&self.output[ch][..frames]);
+                o.copy_from_slice(&self.output[0][ch][..frames]);
             } else {
                 o.copy_from_slice(input[ch]);
             }

@@ -1,124 +1,808 @@
-//! Outside plugins (CLAP, VST3, Audio Units) as inserts and instruments, each in its own helper process so a crash
-//! or a stall costs only that slot: a late block plays dry (or silent, for an instrument).
+//! Outside plugins (CLAP, VST3, Audio Units) as inserts and instruments. Each runs in a helper process of its own, so
+//! a crash or a stall costs only that slot. [`Plugins`] keeps the helpers across edits; a [`Hosted`] is one graph's
+//! hold on a helper.
+//!
+//! The audio thread hands a helper a block and takes up the one before, so plugins work side by side on other cores
+//! and nobody waits for one that keeps up. That makes every plugin late by [`LATE`] frames on top of its own, which
+//! the graph makes up for. A block that does not come back in time plays dry (silent, for an instrument).
 
-use std::time::Duration;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
 
-use djsugar_plugin_host::{Connection, Helper, Midi, Options, Plugin, Transport as HostTransport, spawn};
+use djsugar_plugin_host::{
+    Action, Connection, Editor, Helper, Limits, Midi, Options, Param, Plugin, Policy, Status,
+    Transport as HostTransport, spawn,
+};
 
-use crate::fx::{Block, Effect, PluginFormat, PluginRef, Transport};
+use crate::Setup;
+use crate::fx::{Block, Effect, EffectKind, PLUGIN_KNOBS, PluginFormat, PluginRef, Transport};
 use crate::instrument::Instrument;
+use crate::mixer::Late;
+use crate::param::Slot;
+use crate::project::{Project, TrackSource};
 
+/// Frames a helper is given at a time.
+const BLOCK: usize = 128;
+/// Frames a plugin comes late because of that.
+pub const LATE: usize = 2 * BLOCK;
 const MAX_EVENTS: usize = 128;
+const KNOBS: usize = PLUGIN_KNOBS.len();
+/// How long a render to a file waits for a block.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How often the helpers are looked after.
+const LOOK: Duration = Duration::from_millis(250);
 
-/// A running plugin.
-pub struct Hosted {
-    conn: Connection,
-    /// Kept so the helper lives as long as the slot; dropped off the audio thread with the graph.
-    _helper: Helper,
-    rate: f32,
-    events: Vec<Midi>,
-    out: [Vec<f32>; 2],
-    silence: Vec<f32>,
-    transport: Transport,
+/// Where in the mixer a plugin sits: a strip's id, and its instrument or an insert slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub strip: u16,
+    pub slot: Slot,
 }
 
-impl std::fmt::Debug for Hosted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Hosted").field("rate", &self.rate).finish_non_exhaustive()
+/// How a plugin is doing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Loading; its slot plays dry until it is there.
+    Starting,
+    Running,
+    /// It failed to load, or crashed or hung too often; the text says which.
+    Stopped(String),
+}
+
+/// One of a plugin's knobs as it stands, 0 to 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Knob {
+    pub name: String,
+    pub value: f32,
+}
+
+fn unit(p: &Param, v: f32) -> f32 {
+    let (min, max) = (p.min as f32, p.max as f32);
+    if max > min { ((v - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// Locks off the audio thread. What a panic left behind is still whole here: every change is a single store.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Beats that pass in `frames`.
+fn beats(t: Transport, frames: usize, rate: f32) -> f64 {
+    if t.playing { frames as f64 * t.bpm / 60.0 / f64::from(rate) } else { 0.0 }
+}
+
+/// The audio thread's side of one plugin.
+struct Stream {
+    conn: Option<Connection>,
+    effect: bool,
+    /// The block being filled, the one the helper has, and the one being played.
+    filling: [Vec<f32>; 2],
+    given: [Vec<f32>; 2],
+    playing: [Vec<f32>; 2],
+    /// The sidechain of the block being filled, and whether there is any.
+    side: [Vec<f32>; 2],
+    keyed: bool,
+    at: usize,
+    out: bool,
+    /// What the helper has is from before a gap.
+    old: bool,
+    /// Holds the untouched sound as long as the plugin holds its own.
+    held: Late,
+    events: Vec<Midi>,
+    start: Transport,
+    rate: f32,
+    deadline: Duration,
+    /// Each knob's place among the plugin's parameters with its range, and the value it last got.
+    knobs: Vec<Option<(usize, f32, f32)>>,
+    turned: [f32; KNOBS],
+    /// Notes held, and frames of silence since.
+    keys: u128,
+    quiet: usize,
+}
+
+impl Stream {
+    fn new(effect: bool, setup: &Setup) -> Self {
+        let block = || [vec![0.0; BLOCK], vec![0.0; BLOCK]];
+        let half = Duration::from_secs_f32(BLOCK as f32 / setup.sample_rate * 0.5);
+        Self {
+            conn: None,
+            effect,
+            filling: block(),
+            given: block(),
+            playing: block(),
+            side: block(),
+            keyed: false,
+            at: 0,
+            out: false,
+            old: false,
+            held: Late::default(),
+            events: Vec::with_capacity(MAX_EVENTS),
+            start: Transport::default(),
+            rate: setup.sample_rate,
+            deadline: if setup.offline { PATIENCE } else { half },
+            knobs: Vec::new(),
+            turned: [f32::NAN; KNOBS],
+            keys: 0,
+            quiet: 0,
+        }
+    }
+
+    /// Takes `left` and `right` in and gives back what came in [`LATE`] frames ago, through the plugin.
+    fn run(&mut self, b: Block<'_>, knobs: &[AtomicU32; KNOBS]) {
+        let Block { left, right, key, transport: t } = b;
+        let mut done = 0;
+        while done < left.len() {
+            if self.at == 0 {
+                self.start = t;
+                self.start.beat += beats(t, done, self.rate);
+            }
+            let n = (BLOCK - self.at).min(left.len() - done);
+            for (ch, side) in [&mut *left, &mut *right].into_iter().enumerate() {
+                let (new, at) = (&mut side[done..done + n], self.at..self.at + n);
+                self.filling[ch][at.clone()].copy_from_slice(new);
+                new.copy_from_slice(&self.playing[ch][at]);
+            }
+            if let Some((l, r)) = key {
+                self.side[0][self.at..self.at + n].copy_from_slice(&l[done..done + n]);
+                self.side[1][self.at..self.at + n].copy_from_slice(&r[done..done + n]);
+                self.keyed = true;
+            }
+            self.at += n;
+            done += n;
+            if self.at == BLOCK {
+                self.turn(knobs);
+            }
+        }
+    }
+
+    /// Takes up the block the helper has and hands it the one just filled.
+    fn turn(&mut self, knobs: &[AtomicU32; KNOBS]) {
+        self.at = 0;
+        let [l, r] = &mut self.playing;
+        let wet = match &mut self.conn {
+            Some(c) if self.out => c.collect([l, r], self.deadline).is_wet(),
+            _ => false,
+        };
+        if std::mem::take(&mut self.old) {
+            self.playing.iter_mut().for_each(|side| side.fill(0.0));
+        } else if !wet {
+            for (to, dry) in self.playing.iter_mut().zip(&self.given) {
+                if self.effect { to.copy_from_slice(dry) } else { to.fill(0.0) }
+            }
+        }
+        let silent = self.playing.iter().flatten().all(|v| v.abs() < 1e-5);
+        self.quiet = if silent && self.keys == 0 && self.events.is_empty() { self.quiet + BLOCK } else { 0 };
+        self.out = false;
+        if let Some(c) = &mut self.conn {
+            for (i, knob) in self.knobs.iter().enumerate() {
+                let v = f32::from_bits(knobs[i].load(Ordering::Relaxed));
+                if let Some((param, min, max)) = *knob
+                    && !v.is_nan()
+                    && v.to_bits() != self.turned[i].to_bits()
+                {
+                    self.turned[i] = v;
+                    c.set_param(param, min + (max - min) * v);
+                }
+            }
+            let t = HostTransport { bpm: self.start.bpm, beat: self.start.beat, playing: self.start.playing };
+            let side = std::mem::take(&mut self.keyed).then_some([&self.side[0][..], &self.side[1][..]]);
+            self.out = c.send_keyed([&self.filling[0], &self.filling[1]], side, t, &self.events).is_ok();
+        }
+        if self.out || self.conn.is_none() {
+            self.events.clear();
+        } else {
+            // It is still on an earlier block: the notes wait, so none hangs.
+            self.events.iter_mut().for_each(|e| e.frame = 0);
+        }
+        std::mem::swap(&mut self.filling, &mut self.given);
+        let [l, r] = &mut self.given;
+        self.held.run(l, r);
+    }
+
+    fn event(&mut self, data: [u8; 3]) {
+        if self.events.len() < MAX_EVENTS {
+            self.events.push(Midi { frame: self.at as u32, data });
+        }
+    }
+
+    fn reset(&mut self) {
+        for side in self.filling.iter_mut().chain(&mut self.given).chain(&mut self.playing) {
+            side.fill(0.0);
+        }
+        self.held.clear();
+        self.old = self.out;
     }
 }
 
-impl Hosted {
-    /// Starts `p` in a helper, or None when it can't run (no helper binary, or the plugin failed to load).
-    pub fn start(p: &PluginRef, helper: &std::path::Path, rate: f32, max_frames: usize) -> Option<Self> {
-        let plugin = match p.format {
-            PluginFormat::Clap => Plugin::Clap { file: p.file.clone(), id: p.id.clone() },
-            PluginFormat::Vst3 => Plugin::Vst3 { file: p.file.clone(), id: p.id.clone() },
-            PluginFormat::AudioUnit => Plugin::Au { id: p.id.clone() },
+/// One plugin and its helper, shared by the graphs that play it, the app and the thread that starts it.
+struct Slotted {
+    plugin: Mutex<PluginRef>,
+    place: Mutex<Place>,
+    effect: bool,
+    /// Knob values asked for, as `f32` bits; NaN leaves the plugin's own.
+    knobs: [AtomicU32; KNOBS],
+    /// What the project's knobs were last, to tell a turned one from one the plugin's window moved.
+    spec: Mutex<Vec<f32>>,
+    /// Only ever tried, never waited for, by the audio thread.
+    stream: Mutex<Stream>,
+    helper: Mutex<Option<Helper>>,
+    phase: Mutex<Phase>,
+    latency: AtomicUsize,
+    policy: Mutex<Policy>,
+    /// Set when it started or stopped, for the app to build the graph anew.
+    changed: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for Slotted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Slotted").field("place", &self.place).field("phase", &self.phase).finish_non_exhaustive()
+    }
+}
+
+/// What starting a helper takes.
+#[derive(Clone)]
+struct Start {
+    helper: Option<PathBuf>,
+    rate: f32,
+}
+
+impl Slotted {
+    fn new(p: &PluginRef, params: &[f32], place: Place, setup: &Setup, changed: &Arc<AtomicBool>) -> Arc<Self> {
+        let effect = place.slot != Slot::Source;
+        // A saved state holds the knobs too, and newer ones when they were turned in the plugin's own window.
+        let first = |i: usize| if p.state.is_none() { params.get(i).copied().unwrap_or(f32::NAN) } else { f32::NAN };
+        // A plugin too slow for a second straight counts as hung; how much of a core it takes is the maker's call.
+        let limits = Limits {
+            max_missed: (setup.sample_rate / BLOCK as f32) as u32,
+            cpu_budget: f32::INFINITY,
+            ..Limits::default()
         };
-        let opts = Options {
-            helper: helper.to_path_buf(),
-            plugin,
-            sample_rate: rate as u32,
-            max_frames,
-            title: None,
-            state: p.state.clone(),
-            picks: p.knobs.iter().copied().enumerate().collect(),
-        };
-        let (conn, helper) = spawn(&opts).ok()?;
-        Some(Self {
-            conn,
-            _helper: helper,
-            rate,
-            events: Vec::with_capacity(MAX_EVENTS),
-            out: [vec![0.0; max_frames], vec![0.0; max_frames]],
-            silence: vec![0.0; max_frames],
-            transport: Transport::default(),
+        Arc::new(Self {
+            plugin: Mutex::new(p.clone()),
+            place: Mutex::new(place),
+            effect,
+            knobs: std::array::from_fn(|i| AtomicU32::new(first(i).to_bits())),
+            spec: Mutex::new(params.to_vec()),
+            stream: Mutex::new(Stream::new(effect, setup)),
+            helper: Mutex::new(None),
+            phase: Mutex::new(Phase::Starting),
+            latency: AtomicUsize::new(0),
+            policy: Mutex::new(Policy::new(limits)),
+            changed: changed.clone(),
         })
     }
 
-    /// Half the block's own length: a helper that takes longer is late.
-    fn deadline(&self, frames: usize) -> Duration {
-        Duration::from_secs_f32(frames as f32 / self.rate * 0.5)
+    /// Changes the stream off the audio thread. Tried again and again rather than waited for, so the audio thread
+    /// never has a sleeper to wake when it lets go.
+    fn stream(&self) -> MutexGuard<'_, Stream> {
+        loop {
+            match self.stream.try_lock() {
+                Ok(s) => return s,
+                Err(TryLockError::Poisoned(s)) => return s.into_inner(),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_micros(200)),
+            }
+        }
     }
 
-    fn host_transport(&self) -> HostTransport {
-        HostTransport { bpm: self.transport.bpm, beat: self.transport.beat, playing: self.transport.playing }
+    /// Starts a helper on a thread of its own; the slot plays dry meanwhile.
+    fn start(self: &Arc<Self>, start: Start) {
+        *lock(&self.phase) = Phase::Starting;
+        let (weak, p) = (Arc::downgrade(self), lock(&self.plugin).clone());
+        let begun = std::thread::Builder::new().name("plugin-start".into()).spawn(move || {
+            let started = launch(&p, &start);
+            // The slot may be gone by now: then so is the helper.
+            if let Some(slot) = weak.upgrade() {
+                slot.install(started);
+            }
+        });
+        if let Err(e) = begun {
+            self.install(Err(e.to_string()));
+        }
     }
 
-    fn queue(&mut self, m: Midi) {
-        if self.events.len() < MAX_EVENTS {
-            self.events.push(m);
+    fn install(&self, started: Result<(Connection, Helper), String>) {
+        let phase = match started {
+            Ok((conn, helper)) => {
+                let latency = helper.info().latency as usize;
+                let held = Late::new(latency);
+                let knobs = places(&lock(&self.plugin).knobs, &helper.info().params);
+                *lock(&self.helper) = Some(helper);
+                let mut s = self.stream();
+                s.held = held;
+                s.knobs = knobs;
+                s.turned = [f32::NAN; KNOBS];
+                s.out = false;
+                let old = s.conn.replace(conn);
+                drop(s);
+                drop(old);
+                self.latency.store(latency, Ordering::Relaxed);
+                Phase::Running
+            }
+            Err(e) => Phase::Stopped(e),
+        };
+        *lock(&self.phase) = phase;
+        self.changed.store(true, Ordering::Relaxed);
+    }
+
+    /// Lets the helper go; the slot plays dry.
+    fn stop(&self, why: String) {
+        let conn = self.stream().conn.take();
+        drop(conn);
+        *lock(&self.helper) = None;
+        *lock(&self.phase) = Phase::Stopped(why);
+        self.changed.store(true, Ordering::Relaxed);
+    }
+
+    /// Brings it to what the project says now. `Err` when only a new start can.
+    fn follow(&self, p: &PluginRef, params: &[f32]) -> Result<(), ()> {
+        let mut spec = lock(&self.spec);
+        for (i, v) in params.iter().enumerate().take(KNOBS) {
+            if spec.get(i) != Some(v) {
+                self.knobs[i].store(v.to_bits(), Ordering::Relaxed);
+            }
+        }
+        *spec = params.to_vec();
+        drop(spec);
+        let mut known = lock(&self.plugin);
+        if known.knobs != p.knobs {
+            known.knobs.clone_from(&p.knobs);
+            if let Some(h) = &*lock(&self.helper) {
+                let knobs = places(&p.knobs, &h.info().params);
+                if knobs.iter().any(Option::is_none) {
+                    known.state = h.save_state().ok().or_else(|| p.state.clone());
+                    return Err(());
+                }
+                let mut s = self.stream();
+                s.knobs = knobs;
+                s.turned = [f32::NAN; KNOBS];
+            }
+        }
+        if p.state.is_some() && known.state != p.state {
+            known.state.clone_from(&p.state);
+            if let (Some(state), Some(h)) = (&p.state, &*lock(&self.helper)) {
+                self.knobs.iter().for_each(|k| k.store(f32::NAN.to_bits(), Ordering::Relaxed));
+                if h.load_state(state).is_err() {
+                    return Err(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What to do about a helper that crashed or hangs; `None` when it is well.
+    fn check(&self) -> Option<(Action, &'static str)> {
+        let mut helper = lock(&self.helper);
+        let h = helper.as_mut()?;
+        let mut policy = lock(&self.policy);
+        if h.is_gone() || h.status() != Status::Running {
+            return Some((policy.on_crash(), "it crashed"));
+        }
+        match policy.on_missed(h.missed_in_row()) {
+            Action::Keep => None,
+            act => Some((act, "it stopped answering")),
+        }
+    }
+}
+
+/// Where each picked parameter id is among the plugin's parameters, with its range.
+fn places(ids: &[u32], params: &[Param]) -> Vec<Option<(usize, f32, f32)>> {
+    let find = |id: &u32| {
+        let i = params.iter().position(|p| p.id == *id)?;
+        Some((i, params[i].min as f32, params[i].max as f32))
+    };
+    ids.iter().take(KNOBS).map(find).collect()
+}
+
+fn launch(p: &PluginRef, start: &Start) -> Result<(Connection, Helper), String> {
+    let helper = start.helper.clone().ok_or("this build runs no plugins")?;
+    let plugin = match p.format {
+        PluginFormat::Clap => Plugin::Clap { file: p.file.clone(), id: p.id.clone() },
+        PluginFormat::Vst3 => Plugin::Vst3 { file: p.file.clone(), id: p.id.clone() },
+        PluginFormat::AudioUnit => Plugin::Au { id: p.id.clone() },
+    };
+    let opts = Options {
+        helper,
+        plugin,
+        sample_rate: start.rate as u32,
+        max_frames: BLOCK,
+        title: None,
+        state: p.state.clone(),
+        picks: p.knobs.iter().copied().take(KNOBS).enumerate().collect(),
+    };
+    spawn(&opts).map_err(|e| e.to_string())
+}
+
+/// The plugins a studio runs, by their [`Place`]. The project says which there should be; an edit keeps those that
+/// are still wanted running and starts or stops the rest. Everything here is for the app's threads, not the audio one.
+#[derive(Debug, Default)]
+pub struct Plugins {
+    slots: Mutex<Vec<Arc<Slotted>>>,
+    changed: Arc<AtomicBool>,
+    looked: Mutex<Option<Instant>>,
+    start: Mutex<Option<(Option<PathBuf>, f32)>>,
+}
+
+impl Plugins {
+    /// Makes the running plugins those `p` asks for. New ones load in the background, except for a render to a file,
+    /// which waits for them.
+    pub(crate) fn arrange(&self, p: &Project, setup: &Setup) {
+        let mut wanted: Vec<(Place, &PluginRef, &[f32])> = Vec::new();
+        let strips = p.tracks.iter().map(|t| (t.id, &t.strip)).chain(p.buses.iter().map(|b| (b.id, &b.strip)));
+        for (strip, s) in strips.chain([(0, &p.master)]) {
+            for (n, f) in s.inserts.iter().enumerate() {
+                if let EffectKind::Plugin(p) = &f.kind {
+                    wanted.push((Place { strip, slot: Slot::Insert(n as u8) }, p, &f.params));
+                }
+            }
+        }
+        for t in &p.tracks {
+            if let TrackSource::Plugin(p) = &t.source {
+                wanted.push((Place { strip: t.id, slot: Slot::Source }, p, &[]));
+            }
+        }
+        let start = Start { helper: setup.plugin_helper.clone(), rate: setup.sample_rate };
+        *lock(&self.start) = Some((start.helper.clone(), start.rate));
+        let mut slots = lock(&self.slots);
+        let mut free: Vec<Option<Arc<Slotted>>> = slots.drain(..).map(Some).collect();
+        let mut kept: Vec<Option<Arc<Slotted>>> = vec![None; wanted.len()];
+        // The same plugin where it was with the sound it had; then one that moved, by its sound; then what is left
+        // of the same plugin on the same strip.
+        let fits: [fn(&Slotted, Place, &PluginRef) -> bool; 4] = [
+            |s, at, p| *lock(&s.place) == at && lock(&s.plugin).state == p.state,
+            |s, at, p| lock(&s.place).strip == at.strip && lock(&s.plugin).state == p.state,
+            |s, at, _| lock(&s.place).strip == at.strip,
+            |s, _, p| lock(&s.plugin).state == p.state,
+        ];
+        for fits in fits {
+            for ((place, p, _), kept) in wanted.iter().zip(&mut kept).filter(|(_, k)| k.is_none()) {
+                let same = |s: &Slotted| {
+                    let q = lock(&s.plugin);
+                    s.effect == (place.slot != Slot::Source) && (q.format, &q.file, &q.id) == (p.format, &p.file, &p.id)
+                };
+                let found = free.iter_mut().find(|s| s.as_ref().is_some_and(|s| same(s) && fits(s, *place, p)));
+                *kept = found.and_then(Option::take);
+            }
+        }
+        for ((place, p, params), kept) in wanted.into_iter().zip(kept) {
+            let slot = match kept {
+                Some(s) => {
+                    *lock(&s.place) = place;
+                    if s.follow(p, params).is_err() {
+                        s.start(start.clone());
+                    }
+                    s
+                }
+                None => {
+                    let s = Slotted::new(p, params, place, setup, &self.changed);
+                    s.start(start.clone());
+                    s
+                }
+            };
+            slots.push(slot);
+        }
+        if setup.offline {
+            while slots.iter().any(|s| *lock(&s.phase) == Phase::Starting) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    fn at(&self, place: Place) -> Option<Arc<Slotted>> {
+        lock(&self.slots).iter().find(|s| *lock(&s.place) == place).cloned()
+    }
+
+    /// The graph's hold on the plugin at `place`, after [`Plugins::arrange`].
+    pub(crate) fn hosted(&self, place: Place) -> Option<Hosted> {
+        let slot = self.at(place)?;
+        let latency = LATE + slot.latency.load(Ordering::Relaxed);
+        let rate = lock(&self.start).as_ref().map_or(48_000.0, |s| s.1);
+        Some(Hosted { slot, latency, ring: (rate * 10.0) as usize, transport: Transport::default() })
+    }
+
+    /// Whether a plugin finished loading or stopped since this last asked: load the project again
+    /// ([`crate::Studio::load`]) then, so the graph makes up for its delay.
+    pub fn changed(&self) -> bool {
+        self.changed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Restarts a plugin that crashed or hangs, or stops it for good the second time. Called by every
+    /// [`crate::Studio::send`]; call it now and then when idle.
+    pub(crate) fn tend(&self) {
+        let mut looked = lock(&self.looked);
+        if looked.is_some_and(|t| t.elapsed() < LOOK) {
+            return;
+        }
+        *looked = Some(Instant::now());
+        let Some((helper, rate)) = lock(&self.start).clone() else { return };
+        for s in lock(&self.slots).iter() {
+            match s.check() {
+                Some((Action::Disable, why)) => s.stop(why.into()),
+                Some((_, why)) => {
+                    s.stop(why.into());
+                    s.start(Start { helper: helper.clone(), rate });
+                }
+                None => {}
+            }
+        }
+    }
+
+    pub fn phase(&self, place: Place) -> Option<Phase> {
+        self.at(place).map(|s| lock(&s.phase).clone())
+    }
+
+    /// Starts a stopped plugin again with the sound it was last known to have.
+    pub fn restart(&self, place: Place) {
+        let start = lock(&self.start).clone();
+        if let (Some(s), Some((helper, rate))) = (self.at(place), start)
+            && matches!(*lock(&s.phase), Phase::Stopped(_))
+        {
+            lock(&s.policy).reset();
+            s.start(Start { helper, rate });
+        }
+    }
+
+    fn with<R>(&self, place: Place, f: impl FnOnce(&Helper) -> R) -> Option<R> {
+        let slot = self.at(place)?;
+        let helper = lock(&slot.helper);
+        helper.as_ref().map(f)
+    }
+
+    /// The plugin's own name for itself, once it runs.
+    pub fn name(&self, place: Place) -> Option<String> {
+        self.with(place, |h| h.info().name.clone())
+    }
+
+    /// Its helper's process id, for a report of what is running.
+    pub fn process(&self, place: Place) -> Option<u32> {
+        self.with(place, Helper::id)
+    }
+
+    /// The share of real time it takes (1 is all of one core).
+    pub fn load(&self, place: Place) -> f32 {
+        self.with(place, Helper::load).unwrap_or(0.0)
+    }
+
+    /// Opens or closes the plugin's own window.
+    pub fn show_editor(&self, place: Place, open: bool) {
+        self.with(place, |h| h.set_editor(open));
+    }
+
+    /// Whether its window is up; `Editor::Missing` when it has none.
+    pub fn editor(&self, place: Place) -> Editor {
+        self.with(place, Helper::editor).unwrap_or(Editor::Closed)
+    }
+
+    /// Every parameter it has, as (id, name): what [`PluginRef::knobs`] picks from. Its maker's own choice of the
+    /// first ones comes from [`Plugins::suggested`].
+    pub fn parameters(&self, place: Place) -> Vec<(u32, String)> {
+        self.with(place, |h| h.info().all.clone()).unwrap_or_default()
+    }
+
+    /// The parameters its maker puts on hardware knobs, or else its first ones: up to 16 ids.
+    pub fn suggested(&self, place: Place) -> Vec<u32> {
+        self.with(place, |h| h.info().params.iter().take(KNOBS).map(|p| p.id).collect()).unwrap_or_default()
+    }
+
+    /// The slot's knobs ([`PluginRef::knobs`]) as they stand, also when the plugin's window moved them.
+    pub fn knobs(&self, place: Place) -> Vec<Knob> {
+        let Some(slot) = self.at(place) else { return Vec::new() };
+        let ids = lock(&slot.plugin).knobs.clone();
+        let helper = lock(&slot.helper);
+        let Some(h) = &*helper else { return Vec::new() };
+        let (seq, values) = h.param_values();
+        let params = &h.info().params;
+        let knob = |id: &u32| {
+            let i = params.iter().position(|p| p.id == *id)?;
+            let value = if seq == 0 { params[i].value as f32 } else { values[i] };
+            Some(Knob { name: params[i].name.clone(), value: unit(&params[i], value) })
+        };
+        ids.iter().take(KNOBS).filter_map(knob).collect()
+    }
+
+    /// The plugin's whole sound as it is now, to keep as [`PluginRef::state`] when the project is saved. Waits for
+    /// the plugin, a few seconds at worst.
+    pub fn state(&self, place: Place) -> Option<Vec<u8>> {
+        let slot = self.at(place)?;
+        let state = lock(&slot.helper).as_ref()?.save_state().ok()?;
+        lock(&slot.plugin).state = Some(state.clone());
+        Some(state)
+    }
+
+    /// Loads one of its own presets, by the reference `djsugar_plugin_host::presets` lists. False when it can't.
+    pub fn load_preset(&self, place: Place, reference: &str) -> bool {
+        let Some(slot) = self.at(place) else { return false };
+        slot.knobs.iter().for_each(|k| k.store(f32::NAN.to_bits(), Ordering::Relaxed));
+        lock(&slot.helper).as_ref().is_some_and(|h| h.load_preset(reference).is_ok())
+    }
+}
+
+/// One graph's hold on a running plugin.
+#[derive(Debug)]
+pub struct Hosted {
+    slot: Arc<Slotted>,
+    /// What the graph was built for: a plugin still loading adds its own when it is there ([`Plugins::changed`]).
+    latency: usize,
+    /// How long an effect may ring.
+    ring: usize,
+    transport: Transport,
+}
+
+impl Hosted {
+    /// The stream, unless the app is changing it this very moment.
+    fn stream(&self) -> Option<MutexGuard<'_, Stream>> {
+        match self.slot.stream.try_lock() {
+            Ok(s) => Some(s),
+            Err(TryLockError::Poisoned(s)) => Some(s.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn send(&self, data: [u8; 3]) {
+        if let Some(mut s) = self.stream() {
+            s.event(data);
+        }
+    }
+
+    fn turn(&self, index: usize, value: f32) {
+        if let Some(k) = self.slot.knobs.get(index) {
+            k.store(value.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         }
     }
 }
 
 impl Effect for Hosted {
     fn set(&mut self, index: usize, value: f32) {
-        self.conn.set_param(index, value);
+        self.turn(index, value);
     }
 
     fn process(&mut self, b: Block<'_>) {
-        let n = b.left.len();
-        self.transport = b.transport;
-        let (t, deadline) = (self.host_transport(), self.deadline(n));
-        let [ol, or] = &mut self.out;
-        self.conn.process([&*b.left, &*b.right], [&mut ol[..n], &mut or[..n]], t, deadline);
-        b.left.copy_from_slice(&ol[..n]);
-        b.right.copy_from_slice(&or[..n]);
+        if let Some(mut s) = self.stream() {
+            s.run(b, &self.slot.knobs);
+        }
     }
+
+    fn reset(&mut self) {
+        if let Some(mut s) = self.stream() {
+            s.reset();
+        }
+    }
+
+    fn latency(&self) -> usize {
+        self.latency
+    }
+
+    fn tail(&self) -> usize {
+        self.ring
+    }
+}
+
+/// How far a bent note may go, in semitones: what plugins take the whole pitch wheel for unless told.
+const BEND: f32 = 2.0;
+
+fn seven(v: f32) -> u8 {
+    (v * 127.0).round().clamp(0.0, 127.0) as u8
 }
 
 impl Instrument for Hosted {
     fn note_on(&mut self, key: u8, velocity: f32) {
-        self.queue(Midi::note_on(0, 0, key, (velocity * 127.0).round().clamp(1.0, 127.0) as u8));
+        if let Some(mut s) = self.stream() {
+            s.event([0x90, key & 127, seven(velocity).max(1)]);
+            s.keys |= 1 << (key & 127);
+        }
     }
 
     fn note_off(&mut self, key: u8) {
-        self.queue(Midi::note_off(0, 0, key));
+        if let Some(mut s) = self.stream() {
+            s.event([0x80, key & 127, 0]);
+            s.keys &= !(1 << (key & 127));
+        }
     }
 
     fn all_off(&mut self) {
-        // All notes off on channel 1.
-        self.queue(Midi { frame: 0, data: [0xB0, 123, 0] });
+        if let Some(mut s) = self.stream() {
+            // Every key by itself too: not every plugin knows the message for all.
+            let mut keys = std::mem::take(&mut s.keys);
+            while keys != 0 {
+                s.event([0x80, keys.trailing_zeros() as u8, 0]);
+                keys &= keys - 1;
+            }
+            s.event([0xB0, 123, 0]);
+        }
+    }
+
+    /// The wheel bends every note of the plugin alike; pressure is the key's own, and the slide is MIDI's timbre.
+    fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
+        let wheel = ((bend / BEND).clamp(-1.0, 1.0) * 8191.0 + 8192.0) as u16;
+        self.send([0xE0, (wheel & 127) as u8, (wheel >> 7) as u8]);
+        self.send([0xA0, key & 127, seven(pressure)]);
+        self.send([0xB0, 74, seven(slide)]);
+    }
+
+    fn transport(&mut self, t: Transport) {
+        self.transport = t;
+    }
+
+    fn idle(&self) -> bool {
+        // While the song plays a plugin may start by itself.
+        !self.transport.playing && self.stream().is_some_and(|s| s.events.is_empty() && s.quiet > self.ring / 10)
+    }
+
+    fn latency(&self) -> usize {
+        self.latency
     }
 
     fn set(&mut self, index: usize, value: f32) {
-        self.conn.set_param(index, value);
+        self.turn(index, value);
     }
 
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
-        let n = left.len();
-        let (t, deadline) = (self.host_transport(), self.deadline(n));
-        let [ol, or] = &mut self.out;
-        let quiet = &self.silence[..n];
-        let out = self.conn.process_events([quiet, quiet], [&mut ol[..n], &mut or[..n]], t, &self.events, deadline);
-        self.events.clear();
-        if out.is_wet() {
-            for i in 0..n {
-                left[i] += ol[i];
-                right[i] += or[i];
-            }
+        let t = self.transport;
+        let Some(mut s) = self.stream() else { return };
+        let rate = s.rate;
+        let passed = beats(t, left.len(), rate);
+        let (mut out, mut at) = ([[0.0f32; BLOCK]; 2], 0);
+        for (left, right) in left.chunks_mut(BLOCK).zip(right.chunks_mut(BLOCK)) {
+            let [l, r] = &mut out;
+            let (l, r) = (&mut l[..left.len()], &mut r[..left.len()]);
+            l.fill(0.0);
+            r.fill(0.0);
+            let transport = Transport { beat: t.beat + beats(t, at, rate), ..t };
+            s.run(Block { left: &mut *l, right: &mut *r, key: None, transport }, &self.slot.knobs);
+            at += left.len();
+            left.iter_mut().zip(l).for_each(|(o, v)| *o += *v);
+            right.iter_mut().zip(r).for_each(|(o, v)| *o += *v);
         }
+        drop(s);
+        self.transport.beat += passed;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fx::EffectSpec;
+    use crate::rt_guard::assert_no_alloc;
+
+    #[test]
+    fn a_slot_whose_plugin_cannot_run_passes_the_sound_on_in_time() {
+        let mut p = Project::new("None");
+        let plugin = PluginRef {
+            format: PluginFormat::Clap,
+            file: "none.clap".into(),
+            id: "none".into(),
+            state: None,
+            knobs: vec![1],
+        };
+        let t = p.add_track("T", TrackSource::Plugin(plugin.clone()));
+        p.track_mut(t).unwrap().strip.inserts.push(EffectSpec::new(EffectKind::Plugin(plugin)));
+        let setup = Setup { offline: true, ..Setup::new(48_000.0) };
+        setup.plugins.arrange(&p, &setup);
+        let insert = Place { strip: t, slot: Slot::Insert(0) };
+        assert!(matches!(setup.plugins.phase(insert), Some(Phase::Stopped(_))));
+        assert!(setup.plugins.changed() && !setup.plugins.changed());
+        let mut fx = setup.plugins.hosted(insert).unwrap();
+        let mut inst = setup.plugins.hosted(Place { slot: Slot::Source, ..insert }).unwrap();
+        assert_eq!(Effect::latency(&fx), LATE);
+        assert_no_alloc(|| {
+            // Blocks that do not line up with the helper's.
+            for step in 0..30 {
+                let (mut l, mut r) = ([0.0; 50], [0.0; 50]);
+                for i in 0..50 {
+                    (l[i], r[i]) = ((step * 50 + i + 1) as f32, -1.0);
+                }
+                let transport = Transport { bpm: 120.0, beat: 0.0, playing: true };
+                fx.process(Block { left: &mut l, right: &mut r, key: None, transport });
+                for (i, v) in l.iter().enumerate() {
+                    assert_eq!(*v, (step * 50 + i + 1).saturating_sub(LATE) as f32);
+                }
+                inst.note_on(60, 1.0);
+                inst.note_off(60);
+                let (mut l, mut r) = ([0.5; 50], [0.5; 50]);
+                inst.render(&mut l, &mut r);
+                assert!(l.iter().chain(&r).all(|v| *v == 0.5), "an instrument that is not there is silent");
+            }
+        });
     }
 }
