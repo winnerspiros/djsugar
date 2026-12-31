@@ -131,6 +131,7 @@ impl Kept {
             (a.sig != b.sig || a.metre != b.metre, "Time signature"),
             (a.swing != b.swing, "Swing"),
             (a.compensate != b.compensate, "Delay compensation"),
+            (a.plugins != b.plugins, "Plugin sound"),
             (a.markers != b.markers, "Markers"),
             (a.looped != b.looped, "Loop"),
             (a.tracks != b.tracks, "Tracks"),

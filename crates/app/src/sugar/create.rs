@@ -898,6 +898,13 @@ impl Create {
             // Only the click follows while playing: the start and count-in hold until the next play.
             let held = if live.playing() { live.planned() } else { plan };
             live.plan(Plan { click, ..held });
+            if let Some(moved) = live.plugin_windows(&self.project) {
+                if moved.edit {
+                    self.history.keep(&self.project);
+                    self.dirty = true;
+                }
+                self.project = moved.project;
+            }
             live.sync(&self.project, what);
             live.aim(self.channel);
         }
