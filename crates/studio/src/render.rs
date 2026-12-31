@@ -40,7 +40,7 @@ pub fn renders(
 }
 
 /// The longest one span rings on before the next of [`takes`], in seconds.
-const RING: f32 = 4.0;
+const RING: f32 = 8.0;
 
 /// Renders several spans of the song one after another as [`renders`] does each, with its plugins started once. `got`
 /// is handed the targets of each span as it is done, and `step` hears the share done of the span at hand. False when
@@ -62,13 +62,16 @@ pub fn takes(
     graph.looped = None;
     let mut tempo = p.tempo.clone();
     tempo.prepare(f64::from(rate));
+    let strips = p.tracks.iter().map(|t| &t.strip).chain(p.buses.iter().map(|b| &b.strip)).chain([&p.master]);
+    let wet = strips.flat_map(|s| &s.inserts).any(|e| !e.bypass);
     for (n, &(from, to)) in spans.iter().enumerate() {
         if n > 0 {
             // What still rings of the span before is let die away first.
             studio.send(Command::Stop);
-            // Echoes leave gaps: only a whole second of quiet is the end of them.
+            // Echoes leave gaps of up to four beats or two seconds: only a longer quiet is the end of them.
+            let gap = if wet { (240.0 / tempo.bpm_at(from)).max(2.0) as f32 + 0.2 } else { 0.2 };
             let (mut left, mut still) = ((RING * rate) as usize, 0);
-            while left > 0 && still < rate as usize {
+            while left > 0 && still < (gap * rate) as usize {
                 let n = engine.step(left);
                 let quiet = |x: &[f32]| x[..n].iter().all(|v| v.abs() < 1e-4);
                 let all = engine.graph().tapped().all(|(sound, _)| quiet(&sound.l) && quiet(&sound.r));
