@@ -231,7 +231,7 @@ impl Over {
         // Past the end the sound grows, and no mark moves for it.
         let more = pieces.slice(r.len()..n);
         d.replace(r.clone(), pieces.slice(0..r.len()));
-        d.pieces.extend(more);
+        d.grow(more);
         (d, self.from..self.from + n)
     }
 }

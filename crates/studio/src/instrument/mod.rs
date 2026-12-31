@@ -15,6 +15,7 @@ mod held;
 pub mod kit;
 pub mod kits;
 pub mod knobs;
+pub mod map;
 pub mod multi;
 pub mod organ;
 pub mod partials;

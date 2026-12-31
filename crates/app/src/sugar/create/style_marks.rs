@@ -13,6 +13,7 @@ use super::{
     record::Rc,
     shell::Sh,
     sound::Sp,
+    zones::Zn,
 };
 
 /// The mark `t` is known by, and the group of a tool row it stands with: what is chosen or placed, what is done to
@@ -45,6 +46,7 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Browse(Br::Fits) => (Icon::Key, 0),
         Cr::Browse(Br::Kinds) => (Icon::Filter, 0),
         Cr::Pads(t) => pads(t)?,
+        Cr::Zones(t) => zones(t)?,
         Cr::RemoveChannel => (Icon::Delete, 1),
         Cr::Solo => (Icon::Solo, 1),
         Cr::Fill(3 | 4) => (Icon::Rotate, 1),
@@ -268,6 +270,7 @@ fn mix(t: Mx) -> Option<(Icon, u8)> {
         Mx::Do(Tool::Left) => (Icon::Left, 1),
         Mx::Do(Tool::Right) => (Icon::Right, 1),
         Mx::Do(Tool::Paste) => (Icon::Paste, 1),
+        Mx::Do(Tool::Bounce) => (Icon::Sound, 1),
         _ => return None,
     })
 }
@@ -435,6 +438,21 @@ fn rec(t: Rc) -> Option<(Icon, u8)> {
     })
 }
 
+fn zones(t: Zn) -> Option<(Icon, u8)> {
+    Some(match t {
+        Zn::Add => (Icon::Browse, 0),
+        Zn::Spread => (Icon::Fit, 1),
+        Zn::Remove => (Icon::Delete, 1),
+        Zn::Loop => (Icon::Loop, 0),
+        Zn::Find => (Icon::Search, 1),
+        Zn::Reverse => (Icon::Reverse, 0),
+        Zn::Fixed => (Icon::Lock, 0),
+        Zn::Turns => (Icon::Stems, 1),
+        // The rest stand in a place too narrow for a mark beside their words, or show the keys themselves.
+        _ => return None,
+    })
+}
+
 fn pads(t: Pd) -> Option<(Icon, u8)> {
     use super::pads::Menu;
     Some(match t {
@@ -502,6 +520,12 @@ fn sound(t: Sp) -> Option<(Icon, u8)> {
         Sp::Stems => (Icon::Stems, 0),
         Sp::InKey => (Icon::Key, 1),
         Sp::ToAudio => (Icon::Sound, 2),
+        Sp::More => (Icon::More, 2),
+        Sp::TrimSilence => (Icon::Shrink, 1),
+        Sp::Mono => (Icon::Middle, 1),
+        Sp::SwapSides => (Icon::Swap, 1),
+        Sp::Invert => (Icon::Rotate, 1),
+        Sp::Level => (Icon::Minus, 1),
         _ => return None,
     })
 }

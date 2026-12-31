@@ -352,7 +352,8 @@ impl Create {
         let mut marks: Vec<(u32, Label)> =
             label_at(&c, c.at_ticks() + LEAST, &form, &w, per).map(|l| (c.at_ticks(), l)).into_iter().collect();
         marks.extend(section_cuts(&c, &form, &w, per));
-        let marks: Vec<(u32, Label)> = marks.into_iter().map(|(t, l)| ((t + STEP / 2) / STEP, l)).collect();
+        let mut marks: Vec<(u32, Label)> = marks.into_iter().map(|(t, l)| ((t + STEP / 2) / STEP, l)).collect();
+        marks.dedup_by_key(|m| m.0);
         let fresh: Vec<&(u32, Label)> =
             marks.iter().filter(|m| !self.project.markers.iter().any(|x| x.at == m.0)).collect();
         if fresh.is_empty() {
@@ -437,8 +438,17 @@ impl Create {
         let p = &mut self.project;
         let mut told = Vec::new();
         if let Some(bpm) = tempo {
+            // Not fitted, it took the steps its sound takes at the song's old tempo and its own speed: it is given
+            // those of the new, and plays the same sound on.
+            let by = f64::from(bpm) / f64::from(p.bpm_at(p.clips[i].at as f32)).max(1.0);
+            let c = &mut p.clips[i];
+            if !c.fit {
+                let scaled = |t: u32| (f64::from(t) * by * f64::from(c.speed)).round() as u32;
+                c.set_ticks(c.at_ticks(), scaled(c.len_ticks()), scaled(c.offset_ticks()));
+                c.speed = 1.0;
+            }
+            (c.fit, c.tempo) = (true, bpm);
             p.bpm = bpm;
-            (p.clips[i].fit, p.clips[i].tempo) = (true, bpm);
             told.push(format!("{bpm:.0} BPM"));
         }
         if let Some((tonic, minor)) = key {
@@ -632,6 +642,10 @@ impl Create {
     /// Takes the hits found since the last frame and cuts on them the clips that asked, where they still stand as
     /// they did.
     pub(super) fn hits_tick(&mut self, s: &mut State) {
+        // Not under a finger, which holds clips by their places: the cuts wait for it to lift.
+        if self.list.hold.is_some() {
+            return;
+        }
         let Some((found, asked)) = &self.list.hits else { return };
         if found.lock().map_or(true, |g| g.is_none()) {
             return;
@@ -775,7 +789,8 @@ impl Create {
         let to = v.iter().map(|&i| clips[i].end_ticks()).max().unwrap_or(0);
         let (end, what) = self.fill_end(to);
         let turn = to - from;
-        if turn == 0 || end <= to {
+        // Less than a step of room is the song's end rounded up, no room to fill.
+        if turn == 0 || end < to + STEP {
             return say(s, "They reach the song's end: set a loop region past them to fill it".into());
         }
         let rounds = (end - to).div_ceil(turn);
@@ -1159,13 +1174,23 @@ fn glued(p: &Project, a: &Clip, b: &Clip) -> Option<Clip> {
     whole.fades.1 = b.fades.1;
     match (&a.kind, &b.kind) {
         (Kind::Automation { param, points: first }, Kind::Automation { points: second, .. }) => {
+            // A line with no points is the knob's middle all along: nothing to join a drawn one to.
+            let (end, start) = (first.last()?, second.first()?);
             let share = la as f32 / (la + lb) as f32;
             let mut points: Vec<Point> = first.iter().map(|q| Point { at: q.at * share, ..*q }).collect();
-            let rest = second.iter().map(|q| Point { at: share + q.at * (1.0 - share), ..*q });
-            // Where a cut left a point on each side of it, the later one carries the line on.
+            let mut rest: Vec<Point> =
+                second.iter().map(|q| Point { at: share + q.at * (1.0 - share), ..*q }).collect();
+            // Each side held its level to where they meet: a point there keeps that, where the side had none.
+            if end.at < 1.0 - 1e-5 {
+                points.push(Point::new(share, end.level));
+            }
+            if start.at > 1e-5 {
+                rest.insert(0, Point::new(share, start.level));
+            }
+            // Where both sides have the same point there, as a cut leaves them, the later one carries the line on.
             let seam = |x: &Point, y: &Point| (x.at - y.at).abs() < 1e-5 && x.level == y.level;
-            if let (Some(x), Some(y)) = (points.last(), rest.clone().next())
-                && seam(x, &y)
+            if let (Some(x), Some(y)) = (points.last(), rest.first())
+                && seam(x, y)
             {
                 points.pop();
             }
@@ -1173,8 +1198,10 @@ fn glued(p: &Project, a: &Clip, b: &Clip) -> Option<Clip> {
             whole.kind = Kind::Automation { param: *param, points };
         }
         _ => {
+            // A pattern comes round whole only when no channel of it has a loop of its own.
+            let whole_round = |x: &Pattern| if x.loops.iter().all(|&l| l == 0) { x.ticks() } else { 0 };
             let turn = match a.kind {
-                Kind::Pattern(n) => p.patterns.get(n).map_or(0, Pattern::ticks),
+                Kind::Pattern(n) => p.patterns.get(n).map_or(0, whole_round),
                 _ => 0,
             };
             let (stops, starts) = (a.offset_ticks() + la, b.offset_ticks());
@@ -1307,7 +1334,8 @@ fn envelope(c: &Clip, w: &Peaks, per: f64, secs: f64) -> Vec<Point> {
     for k in 0..=count {
         let (a, b) = ((first + k as f64 * each) as usize, (first + (k + 1) as f64 * each) as usize);
         let (a, b) = if c.reverse { (w.frames().saturating_sub(b), w.frames().saturating_sub(a)) } else { (a, b) };
-        let [low, high] = if b > a { w.span(a, b) } else { [0.0, 0.0] };
+        // The last point is the clip's end: what sounds after it is not the clip's.
+        let [low, high] = if b > a && k < count { w.span(a, b) } else { [0.0, 0.0] };
         level = high.max(-low).max(level * fall);
         moves.push((k as f32 / count as f32, level));
     }

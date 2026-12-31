@@ -12,7 +12,7 @@ pub fn hint(t: Pr) -> (&'static str, &'static str) {
         ),
         Pr::Keys => ("Hear a key; drag to scroll, with Ctrl to zoom", ""),
         Pr::Lane => ("Draw how loud each note is, or what the lane shows", ""),
-        Pr::Ruler => ("Tap for the marker, twice to play from it; drag for the part that loops", ""),
+        Pr::Ruler => ("Tap for the marker, twice to play from it; drag to choose the notes that start there", ""),
         Pr::Overview => ("The whole pattern: drag to the part to see", ""),
         Pr::Seam => ("Drag to give the lane more room, or less", ""),
         Pr::Menu(m) => (menu(m), ""),
@@ -66,7 +66,9 @@ pub fn hint(t: Pr) -> (&'static str, &'static str) {
         Pr::All => ("Chooses every note", ""),
         Pr::Invert => ("Chooses the notes that are not chosen", ""),
         Pr::Space(true) => ("Opens a gap as long as the chosen notes, or a bar at the marker", ""),
-        Pr::Space(false) => ("Takes the chosen notes out and closes the gap", ""),
+        Pr::Space(false) => {
+            ("Takes out the time the chosen notes take, or a bar at the marker, with every note in it", "")
+        }
         Pr::MarkHere => ("Names this place in the pattern, or takes its name away", "M"),
         Pr::Mark(_) => ("A named place: tap to go there, again to name it", "Ctrl Left, Right"),
         Pr::Preset(_) => ("Sets the tool's knobs like this", ""),
@@ -74,7 +76,7 @@ pub fn hint(t: Pr) -> (&'static str, &'static str) {
         Pr::SendTo(_) => ("Sends the chosen notes to this channel", ""),
         Pr::Copying => ("Notes sent to another channel also stay here", ""),
         Pr::FindKey => ("Tells the song's key from its notes, and sets it", ""),
-        Pr::Rekey => ("When the key is changed, every channel's notes go with it", ""),
+        Pr::Rekey => ("When the key is changed, the notes of every channel that plays keys go with it", ""),
         // The ground round a list and the list's own say nothing; nor does a button that has no line yet.
         _ => ("", ""),
     }
@@ -140,6 +142,9 @@ fn quick(q: Quick) -> (&'static str, &'static str) {
         Quick::More(More::EveryOther) => ("Chooses every other start", ""),
         Quick::More(More::Muted) => ("Chooses the notes that are muted", ""),
         Quick::More(More::Chance) => ("Chooses half of the notes, by chance", ""),
+        Quick::More(More::SameKeys) => ("Chooses every note on the keys of the chosen ones: a drum's every hit", ""),
+        Quick::More(More::OnBeat) => ("Chooses the notes that start on a beat", ""),
+        Quick::More(More::OffBeat) => ("Chooses the notes that start between two beats", ""),
     }
 }
 

@@ -22,7 +22,7 @@ use super::sound::Sp;
 use super::wave::Wt;
 use super::windows::Wn;
 use super::*;
-use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
+use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID, effect_kind};
 
 /// What a control does, and the key that does it too.
 pub(super) type Hint = (&'static str, &'static str);
@@ -108,6 +108,7 @@ pub(super) fn hint(t: Cr) -> Hint {
         Cr::Wave(t) => (wave(t), ""),
         Cr::Audio(t) => (audio(t), ""),
         Cr::Pads(t) => super::pads::hint(t),
+        Cr::Zones(t) => super::zones::hint(t),
         Cr::Edit(t) => super::edit::hints::hint(t),
         Cr::Rec(t) => rec(t),
     }
@@ -581,6 +582,7 @@ fn mix(t: Mx) -> Hint {
         Mx::Do(Tool::Left | Tool::Right) => ("Moves the strip", "Alt Left, Right"),
         Mx::Do(Tool::Copy) => ("Copies the strip's effects", "Ctrl C"),
         Mx::Do(Tool::Paste) => ("Puts the copied effects here", "Ctrl V"),
+        Mx::Do(Tool::Bounce) => ("The strip as an audio clip on the song, playing in its place", ""),
         Mx::Cross(..) => ("Joins the row to the column, or parts them", ""),
         Mx::Ground(_) => ("Drag to scroll", ""),
         Mx::Loud(_) => ("Measures the master and makes it as loud as it should be", ""),
@@ -602,14 +604,10 @@ fn fx(t: Fx) -> Hint {
         Fx::Slot(_) => "Another effect of the strip",
         Fx::Pick => "Another effect for this slot",
         Fx::Kind(0) => "Empties the slot",
-        // What the effect is for, where it says; the tile itself is the button.
-        Fx::Kind(k) => {
-            let kind = djsugar_studio::fx::EffectKind::ALL.get(usize::from(k) - 1);
-            match kind.map(djsugar_studio::fx::EffectKind::about) {
-                Some(about) if !about.is_empty() => about,
-                _ => "Puts this effect in",
-            }
-        }
+        Fx::Kind(n) => match effect_kind(n).map_or("", |k| k.about()) {
+            "" => "Puts this effect in",
+            about => about,
+        },
         Fx::Shut => "Shuts the list",
         Fx::On => "The effect on or off",
         #[cfg(not(any(target_os = "android", target_os = "ios")))]

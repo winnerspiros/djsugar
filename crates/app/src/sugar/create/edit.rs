@@ -828,7 +828,7 @@ impl Session {
         let (n, whence) = (self.hist.now().len(), &self.hist.now().whence);
         let same = n == was.len();
         let to = |p: usize| match whence.since(&was.whence, &(p as f64..p as f64 + 1.0)) {
-            Some(r) => Some((r.start.round() as usize).min(n)),
+            Some((r, _)) => Some((r.start.round() as usize).min(n)),
             None if p >= was.len() => Some(n),
             None => same.then_some(p),
         };
@@ -1103,7 +1103,7 @@ impl Session {
         let long = d.secs(d.len()) > LISTEN;
         if long {
             // What was heard was of another sound.
-            (self.heard, self.heard_of) = (None, Some(self.hist.id()));
+            (self.heard, self.heard_of, self.heard_at) = (None, Some(self.hist.id()), None);
         }
         if self.hearing.is_some() || self.heard_at == Some(self.hist.id()) || long {
             return;
@@ -1275,7 +1275,6 @@ impl Create {
             say(s, format!("{} is not kept yet: tap again to leave it", e.name));
             return false;
         }
-        Create::rec_safe_done(std::mem::take(&mut e.safe));
         true
     }
 
@@ -2008,8 +2007,8 @@ impl Create {
         let ticks = |frames: usize| (d.secs(frames) / per * f64::from(STEP)).round() as u32;
         let told = match to {
             Where::Home => match self.ed_home(&mut home, &d, &path, &mut parts) {
-                true => format!("{name} is kept"),
-                false => {
+                Some(how) => format!("{name} is kept{how}"),
+                None => {
                     // Where it came from is gone: this is its home from now on.
                     home = Home::Nowhere;
                     self.channel = self.project.add_channel(&name, Sound::Sample(path.clone(), Default::default()));
@@ -2103,7 +2102,9 @@ impl Create {
         {
             e.kept = of;
             e.base = (d.len(), d.whence.clone());
-            Create::rec_safe_done(std::mem::take(&mut e.safe));
+            if e.waiting.is_empty() {
+                Create::rec_safe_done(std::mem::take(&mut e.safe));
+            }
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
                 Home::Pads(..) => Home::Pads(path.clone(), Some(Box::new(Played::kept(path, &d, parts)))),
@@ -2114,10 +2115,10 @@ impl Create {
         say(s, told);
     }
 
-    /// The channel or clip that played the file the document was read from plays `path` now; false when it is gone.
-    /// What of the file it played, it plays still, wherever that is now.
-    fn ed_home(&mut self, home: &mut Home, d: &Doc, path: &Path, parts: &mut Vec<Followed>) -> bool {
-        let Some((long, base)) = self.editor.open.as_deref().map(|e| e.base.clone()) else { return false };
+    /// The channel or clip that played the file the document was read from plays `path` now, and a
+    /// word on what that changed; none when it is gone. What of the file it played, it plays still, wherever that is.
+    fn ed_home(&mut self, home: &mut Home, d: &Doc, path: &Path, parts: &mut Vec<Followed>) -> Option<&'static str> {
+        let (long, base) = self.editor.open.as_deref()?.base.clone();
         let n = d.len().max(1) as f64;
         match home {
             Home::Channel(was) => {
@@ -2132,53 +2133,106 @@ impl Create {
                     if (e.start, e.end) != (0.0, 1.0) {
                         let of = |share: f32| f64::from(share) * long as f64;
                         let now = d.whence.since(&base, &(of(e.start)..of(e.end)));
-                        (e.start, e.end) = now.map_or((0.0, 1.0), |r| ((r.start / n) as f32, (r.end / n) as f32));
+                        (e.start, e.end) = match now {
+                            Some((r, true)) => ((r.start / n) as f32, (r.end / n) as f32),
+                            // Dealt out among the rest, no one part is it any more.
+                            Some(_) => (e.start, e.end),
+                            None => (0.0, 1.0),
+                        };
                     }
                 }
-                found
+                found.then_some("")
             }
-            Home::Pads(_, None) => false,
+            Home::Pads(_, None) => None,
             Home::Pads(_, Some(played)) => {
                 let ids = self.project.engine_ids().0;
                 let all = self.project.channels.iter_mut().zip(ids).filter_map(|(c, id)| match &mut c.sound {
                     Sound::Kit(k) => played.put(k, id, d, path, parts).then_some(()),
                     _ => None,
                 });
-                all.count() > 0
+                (all.count() > 0).then_some("")
             }
             Home::Clip(was, at) => {
-                let clips = &mut self.project.clips;
+                let clips = &self.project.clips;
                 let plays = |c: &crate::create::Clip| c.kind == Kind::Audio(was.clone());
                 // Moved along the song meanwhile, it is found by its sound when no other plays that.
                 let here = clips.iter().position(|c| c.at == *at && plays(c));
                 let alone = || clips.iter().position(plays).filter(|_| clips.iter().filter(|c| plays(c)).count() == 1);
-                let Some(i) = here.or_else(alone) else { return false };
-                let c = &mut clips[i];
+                let i = here.or_else(alone)?;
+                let mut song = render::tempo_map(&self.project, 0);
+                song.prepare(f64::from(d.rate));
+                // The tempo a fitted sound goes by: its own, or the one heard in it.
+                let heard = self.list.waves.get(was, true).1;
+                let c = &mut self.project.clips[i];
+                let own = if c.tempo > 0.0 { Some(f64::from(c.tempo)) } else { heard };
                 *at = c.at;
                 for t in c.takes.iter_mut().filter(|t| *t == was) {
                     path.clone_into(t);
                 }
                 c.kind = Kind::Audio(path.to_owned());
-                // Ticks of the song to a frame of the sound, when it plays as it is.
-                let per = f64::from(STEP) / (60.0 / f64::from(self.project.bpm.max(20.0)) / 4.0 * f64::from(d.rate));
-                let whole =
-                    c.offset_ticks() == 0 && (f64::from(c.len_ticks()) - long as f64 * per).abs() <= f64::from(STEP);
-                if whole && !c.fit && c.speed == 1.0 {
+                if c.fit && own.is_none() {
+                    // No beat is heard in it: it fills its clip, whatever it is.
+                    return Some("");
+                }
+                // Frames of the sound to its ticks on the song, as they are played: a fitted one goes by its beats, any
+                // other by the time there is from its start, counted by the tempo at the clip before the song's own.
+                let (at, off, len) = (f64::from(c.at_ticks()), f64::from(c.offset_ticks()), f64::from(c.len_ticks()));
+                let beat = |bpm: f64| 15.0 / bpm.max(20.0) * f64::from(d.rate) / f64::from(STEP);
+                let place = |tick: f64| song.sample_at(tick * render::TICK as f64);
+                let tick = |frame: f64| song.tick_at(frame) / render::TICK as f64;
+                let here = beat(song.bpm_at((at * render::TICK as f64) as i64));
+                let fast = f64::from(c.speed);
+                let fit = own.filter(|_| c.fit).map(beat);
+                let skipped = match fit {
+                    Some(per) => off * per,
+                    None if off <= at => place(at) - place(at - off),
+                    None => off * here,
+                };
+                let shown = fit.map_or_else(|| place(at + len) - place(at), |per| len * per);
+                // Stretched, its own tempo is another; it is told from now on, not heard again.
+                let slower = d.whence.slower(&base, &(0.0..long as f64));
+                let fitted = own.filter(|_| c.fit).map(|bpm| bpm / slower);
+                c.tempo = fitted.map_or(c.tempo, |bpm| bpm as f32);
+                let fitted = fitted.map(beat);
+                let to_off = |frames: f64| match fitted {
+                    Some(per) => frames / per,
+                    None if frames <= place(at) => at - tick(place(at) - frames),
+                    None => frames / here,
+                };
+                let to_len = |frames: f64, fit: Option<f64>| {
+                    fit.map_or_else(|| tick(place(at) + frames) - at, |per| frames / per)
+                };
+                let long = long as f64;
+                if off == 0.0 && (to_len(long / fast, fit) - len).abs() <= f64::from(STEP) {
                     // One that showed all of the sound shows all of it still.
-                    c.set_ticks(c.at_ticks(), ((n * per / f64::from(STEP)).ceil() as u32 * STEP).max(STEP), 0);
-                } else if !c.fit && c.speed == 1.0 && !c.reverse {
-                    let from = f64::from(c.offset_ticks()) / per;
-                    let of = from..from + f64::from(c.len_ticks()) / per;
-                    if let (Some(was), Some(now)) = (base.since(&base, &of), d.whence.since(&base, &of)) {
-                        let by = ((now.end - now.start) - (was.end - was.start)) * per;
-                        let len = (f64::from(c.len_ticks()) + by).round().max(1.0) as u32;
-                        c.set_ticks(c.at_ticks(), len, (now.start * per).round() as u32);
+                    let steps = (to_len(n / fast, fitted) / f64::from(STEP) - 1e-6).ceil() as u32;
+                    c.set_ticks(c.at_ticks(), (steps * STEP).max(STEP), 0);
+                } else {
+                    let (a, b) = (skipped * fast, (skipped + shown) * fast);
+                    // Backwards, it is counted from the end.
+                    let of = if c.reverse { long - b..long - a } else { a..b };
+                    if let (Some((was, _)), Some((now, true))) = (base.since(&base, &of), d.whence.since(&base, &of)) {
+                        let by = if c.reverse { (n - now.end) - (long - was.end) } else { now.start - was.start };
+                        let more = (now.end - now.start) - (was.end - was.start);
+                        let off = to_off((skipped + by / fast).max(0.0)).round() as u32;
+                        let shifted = off != c.offset_ticks();
+                        c.set_ticks(
+                            c.at_ticks(),
+                            to_len((shown + more / fast).max(0.0), fitted).round().max(1.0) as u32,
+                            off,
+                        );
+                        if shifted && c.takes.len() > 1 {
+                            // Its other takes begin where it did, so they would be out of step with it.
+                            c.takes = vec![path.to_owned()];
+                            c.fades = (c.fades.0.min(c.len), c.fades.1.min(c.len));
+                            return Some(", without its other takes: it begins elsewhere now");
+                        }
                     }
                 }
                 c.fades = (c.fades.0.min(c.len), c.fades.1.min(c.len));
-                true
+                Some("")
             }
-            Home::Nowhere => false,
+            Home::Nowhere => None,
         }
     }
 
@@ -2194,7 +2248,9 @@ impl Create {
                         }
                         home => home,
                     };
-                    self.editor.open = Some(Box::new(Session::new(home, name, d)));
+                    // Only now is the one before it left for good, and what it had on disk with it.
+                    let old = self.editor.open.replace(Box::new(Session::new(home, name, d)));
+                    Create::rec_safe_done(old.map_or(Vec::new(), |e| e.safe));
                 }
                 Some(Err(e)) => say(s, e),
                 None => self.editor.opening = Some((home, name, slot)),
@@ -2964,6 +3020,94 @@ mod tests {
         press(&mut s, Ed::Keep);
         settle(&mut s);
         assert_eq!(s.create.project.channels.len(), n, "and again");
+        done(dir);
+    }
+
+    #[test]
+    fn a_clip_of_what_was_pasted_or_moved_about_plays_it_still_and_one_out_of_step_lets_its_takes_go() {
+        let (mut s, dir) = opened("astray-clip", (0..RATE * 8).map(|i| (i as f32 * 0.05).sin() * 0.3).collect());
+        s.create.project.bpm = 120.0;
+        let mut c = crate::create::Clip::new(0, 0, 16, Kind::Audio(dir.join("loop.wav")));
+        c.offset = 8;
+        s.create.project.clips = vec![c];
+        s.create.clip = Some(0);
+        press(&mut s, Ed::Clip);
+        settle(&mut s);
+        let shows = |s: &State| (s.create.project.clips[0].offset, s.create.project.clips[0].len);
+        let keep = |s: &mut State| {
+            press(s, Ed::Keep);
+            settle(s);
+        };
+        // A second put in before it, and one inside it.
+        for at in [0, RATE * 3] {
+            (ed(&mut s).cursor, ed(&mut s).sel) = (at, Some(at..at + RATE));
+            press(&mut s, Ed::Blank);
+        }
+        keep(&mut s);
+        assert_eq!(shows(&s), (16, 24));
+        // It starts inside what was put in, and nothing moves.
+        s.create.project.clips[0].offset = 4;
+        ed(&mut s).sel = None;
+        press(&mut s, Ed::Do(Act::Normalize));
+        settle(&mut s);
+        keep(&mut s);
+        assert_eq!(shows(&s), (4, 24));
+        let mut d = ed(&mut s).doc().clone();
+        d.marks = (1..10).map(|k| k * RATE).collect();
+        ed(&mut s).push("Marks", d);
+        press(&mut s, Ed::Do(Act::Shuffle));
+        settle(&mut s);
+        keep(&mut s);
+        assert_eq!(shows(&s), (4, 24), "dealt out, it is left as it is");
+        let own = s.create.project.clips[0].kind.clone();
+        let Kind::Audio(path) = own else { panic!() };
+        s.create.project.clips[0].takes = vec![path, "/other".into()];
+        ed(&mut s).sel = Some(0..RATE / 4);
+        press(&mut s, Ed::Delete);
+        keep(&mut s);
+        assert_eq!((shows(&s), s.create.project.clips[0].takes.len()), ((2, 24), 1));
+        done(dir);
+    }
+
+    #[test]
+    fn a_clip_past_a_change_of_tempo_or_fitted_to_it_plays_the_same_part() {
+        let (mut s, dir) = opened("tempo-clip", (0..RATE * 20).map(|i| (i as f32 * 0.05).sin() * 0.3).collect());
+        (s.create.project.bpm, s.create.project.tempo) = (120.0, vec![(0, 120.0), (32, 120.0), (33, 60.0)]);
+        // Cut two bars after the song halves its tempo: four seconds and four more into its file.
+        let mut c = crate::create::Clip::new(0, 48, 8, Kind::Audio(dir.join("loop.wav")));
+        c.offset = 48;
+        s.create.project.clips = vec![c];
+        s.create.clip = Some(0);
+        press(&mut s, Ed::Clip);
+        settle(&mut s);
+        let cut = |s: &mut State, r: Range<usize>| {
+            ed(s).sel = Some(r);
+            press(s, Ed::Delete);
+            press(s, Ed::Keep);
+            settle(s);
+            let c = &s.create.project.clips[0];
+            (c.offset_ticks(), c.len_ticks())
+        };
+        assert_eq!(cut(&mut s, RATE * 11..RATE * 12), (48 * STEP, 8 * STEP), "after what it shows");
+        let (off, len) = cut(&mut s, RATE..RATE * 2);
+        assert!(
+            off.abs_diff(40 * STEP) <= 1 && len.abs_diff(8 * STEP) <= 1,
+            "a second is eight steps at the start: {off} {len}"
+        );
+        let c = &mut s.create.project.clips[0];
+        (c.fit, c.tempo) = (true, 120.0);
+        c.set_ticks(48 * STEP, 8 * STEP, 32 * STEP);
+        assert_eq!(cut(&mut s, 0..RATE), (24 * STEP, 8 * STEP), "by its own beats");
+        // Slower by a quarter it is at another tempo, and the same beats of it play.
+        ed(&mut s).sel = None;
+        ed(&mut s).vals[Par::Length as usize] = 125.0;
+        press(&mut s, Ed::Do(Act::Stretch));
+        settle(&mut s);
+        press(&mut s, Ed::Keep);
+        settle(&mut s);
+        let c = &s.create.project.clips[0];
+        assert!((c.tempo - 96.0).abs() < 0.01, "{}", c.tempo);
+        assert!(c.offset_ticks().abs_diff(24 * STEP) <= 1 && c.len_ticks().abs_diff(8 * STEP) <= 1, "{c:?}");
         done(dir);
     }
 

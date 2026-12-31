@@ -22,6 +22,8 @@ use crate::create::{Insert, KNOBS, effect_kind, look};
 use crate::state::{State, Target};
 
 const GRID: u32 = look::SIXTEENTH;
+/// The room a level meter takes at the end of a picture.
+const METER: f32 = 18.0;
 /// The decibels either side of flat an equalizer's picture spans.
 const EQ_DB: f32 = 24.0;
 /// Points across the live spectrum, and what it falls a frame in dB.
@@ -590,9 +592,9 @@ impl Create {
             let (d, names) = (spec.descs(), Style { colour: kit::TEXT3, ..TINY });
             let (a, b) = (usize::from(a), usize::from(b));
             let across = format!("{} >", d[a].name);
-            // Inside the picture: under it stand the frequencies.
-            p.text(g.x + g.w - S1 - p.text_width(names, &across), g.y + g.h - S1, names, &across);
-            p.text(r.x + S1, r.y + 10.0, names, &format!("^ {}", d[b].name));
+            // Inside the picture, clear of a meter at its end: under it stand the frequencies.
+            p.text(g.x + g.w - METER - p.text_width(names, &across), g.y + g.h - S1, names, &across);
+            p.text(g.x + S1, r.y + 10.0, names, &format!("^ {}", d[b].name));
             if s.pressed(Target::Create(Cr::Fx(Fx::Pad(a as u8, b as u8)))) {
                 let at = |n: usize| self.open_knob(n as u8).and_then(|id| self.project.learned(id)).unwrap_or_default();
                 let (x, y) = (g.x + g.w * at(a), g.y + g.h * (1.0 - at(b)));
