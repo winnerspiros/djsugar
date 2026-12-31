@@ -191,8 +191,16 @@ fn row(name: String, side: impl Into<String>, tint: u32, pick: Pick) -> Row {
 }
 
 fn pad_row(name: &'static str) -> Row {
-    let stem = Path::new(name).file_stem().unwrap_or_default().to_string_lossy().replace('-', " ");
+    let stem = Path::new(name).file_stem().unwrap_or_default().to_string_lossy().replace(['-', '_'], " ");
+    // "01 kick" is numbered for its folder's order only.
+    let stem = stem.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
+    let stem = if stem.is_empty() || !name.contains('/') { name_of(name) } else { stem.to_owned() };
     row(stem, "PAD", kit::AUDIO, Pick::Pad(name))
+}
+
+/// A bundled sound's file name as words.
+fn name_of(name: &str) -> String {
+    Path::new(name).file_stem().unwrap_or_default().to_string_lossy().replace(['-', '_'], " ")
 }
 
 fn file_row(f: &Found) -> Row {
@@ -345,7 +353,8 @@ impl Create {
         rows
     }
 
-    /// The name of row `i` and what it is added as; none for a folder, a MIDI file or a project.
+    /// The name of row `i`, as `Cr::Item(i)` counts them, and what it is added as; none for a folder, a MIDI file or a project.
+    #[cfg_attr(not(test), allow(dead_code, reason = "a row dragged out to the rack or the song is taken by it"))]
     pub(super) fn browsed(&self, s: &State, i: usize) -> Option<(String, Browsed)> {
         let r = self.browser.rows.get(i)?;
         self.taken(s, &r.pick).map(|b| (r.name.clone(), b))

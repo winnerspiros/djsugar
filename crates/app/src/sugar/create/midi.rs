@@ -39,6 +39,11 @@ type Surfaced = (String, Profile, [u8; 3]);
 /// The keys a grid's pads play on their own: by port, each note's MIDI channel and key.
 type PadKeys = Arc<Mutex<Vec<(String, [Option<(u8, u8)>; 128])>>>;
 
+/// Where how keys, pads and takes work is kept.
+pub fn ways_file() -> Option<std::path::PathBuf> {
+    crate::store::dir().map(|d| d.join("create-keys.txt"))
+}
+
 /// Create's MIDI state.
 #[derive(Debug, Default)]
 pub struct Desk {
@@ -64,6 +69,38 @@ pub struct Desk {
     met: Vec<String>,
     pub sync: Option<Sync>,
     pub(super) panel: super::midi_panel::Panel,
+}
+
+impl Desk {
+    /// As it was set the last time.
+    pub fn kept() -> Desk {
+        let text = ways_file().filter(|_| !cfg!(test)).and_then(|f| std::fs::read_to_string(f).ok());
+        Desk::read(&text.unwrap_or_default())
+    }
+
+    fn read(text: &str) -> Desk {
+        let has = |w: &str| text.split_whitespace().any(|x| x == w);
+        let curve = text.split_whitespace().find_map(|x| x.strip_prefix("curve=")?.parse().ok()).unwrap_or(0);
+        Desk {
+            recording: Recording { on_grid: !has("as-played"), replace: has("replace") },
+            follow: has("follow"),
+            curve: if usize::from(curve) < keys::CURVES.len() { curve } else { 0 },
+            pads_open: has("pads-open"),
+            ..Desk::default()
+        }
+    }
+
+    /// How keys, pads and takes work, in the words [`Desk::read`] knows.
+    pub fn ways(&self) -> String {
+        let words = [
+            (!self.recording.on_grid, "as-played"),
+            (self.recording.replace, "replace"),
+            (self.follow, "follow"),
+            (self.pads_open, "pads-open"),
+        ];
+        let on: String = words.iter().filter(|w| w.0).map(|w| format!("{} ", w.1)).collect();
+        format!("{on}curve={}", self.curve)
+    }
 }
 
 /// Buttons MIDI learn and the maps of known gear can press, by name.
@@ -726,6 +763,20 @@ mod tests {
             c.do_action(s, "step 2 3");
             assert_eq!(c.project.patterns[0].steps[1][2], 0);
         });
+    }
+
+    #[test]
+    fn how_keys_work_is_kept() {
+        let d = Desk {
+            curve: 2,
+            pads_open: true,
+            recording: Recording { on_grid: false, replace: true },
+            ..Desk::default()
+        };
+        let back = Desk::read(&d.ways());
+        assert_eq!((back.curve, back.pads_open, back.recording, back.follow), (2, true, d.recording, false));
+        assert_eq!(Desk::read("").recording, Recording::default());
+        assert_eq!(Desk::read("curve=99").curve, 0);
     }
 
     #[test]

@@ -504,7 +504,7 @@ impl Default for Create {
             idea: [0; 4],
             capture: ideas::Capture::default(),
             desk: Box::default(),
-            midi: Box::default(),
+            midi: Box::new(midi::Desk::kept()),
             browser: Box::default(),
             sheet: Default::default(),
             out: Default::default(),
@@ -913,9 +913,9 @@ impl Create {
                 }
             }
             Cr::Export => self.open_sheet(Some(browser_files::EXPORT)),
-            Cr::Out(t) => self.export_press(s, t),
+            // Pressed when the finger lifts, so the page can be dragged along by them.
+            Cr::Out(_) | Cr::Midi(_) => self.grab = Some(Grab::Level(self.sheet.scroll)),
             Cr::Sheet(t) => self.sheet_press(s, t),
-            Cr::Midi(t) => self.midi_press(s, t),
             Cr::Browse(t) => self.browser_press(s, t),
             Cr::TempoLane => self.tempo_press(),
             Cr::Metre => {
@@ -1591,7 +1591,9 @@ impl Create {
                 tempo[i] = ((to.max(0.0) as u32).clamp(lo, hi.max(lo)), (bpm - dy * per).clamp(40.0, 240.0).round());
             }
             (Cr::Item(_), Some(Grab::Level(from))) => self.scroll[3] = (from - dy).max(0.0),
-            (Cr::Sheet(browser_files::Sh::Body), Some(Grab::Level(from))) => self.sheet.scroll = (from - dy).max(0.0),
+            (Cr::Sheet(browser_files::Sh::Body) | Cr::Out(_) | Cr::Midi(_), Some(Grab::Level(from))) => {
+                self.sheet.scroll = (from - dy).max(0.0)
+            }
             (Cr::Recent(_), Some(Grab::Level(from))) => self.files_scroll[1] = (from - dy).max(0.0),
             (Cr::MidiFile(_), Some(Grab::Level(from))) => self.files_scroll[2] = (from - dy).max(0.0),
             (Cr::Ruler, Some(Grab::Ruler(from, moved))) => {
@@ -1663,6 +1665,8 @@ impl Create {
                 }
             }
             (Cr::Item(i), _) => self.browse_tap(s, i),
+            (Cr::Out(t), _) => self.export_press(s, t),
+            (Cr::Midi(t), _) => self.midi_press(s, t),
             (Cr::Recent(i), _) => {
                 if let Some(path) = self.recent.get(i).cloned() {
                     self.open_file(s, path);

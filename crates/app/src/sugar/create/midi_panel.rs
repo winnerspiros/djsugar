@@ -113,6 +113,14 @@ impl Create {
         self.midi.sync.get_or_insert_with(|| if cfg!(test) { Sync::default() } else { Sync::load() })
     }
 
+    /// Sets how keys, pads and takes work, kept for the next time.
+    fn midi_ways(&mut self, set: impl FnOnce(&mut super::midi::Desk)) {
+        set(&mut self.midi);
+        if let Some(f) = super::midi::ways_file().filter(|_| !cfg!(test)) {
+            let _ = std::fs::write(f, self.midi.ways());
+        }
+    }
+
     pub(super) fn midi_press(&mut self, s: &mut State, t: Md) {
         let rec = self.midi.recording;
         match t {
@@ -139,11 +147,11 @@ impl Create {
                 }
                 say(s, "Every note is let go of".into());
             }
-            Md::OnGrid(on_grid) => self.midi.recording = Recording { on_grid, ..rec },
-            Md::Replace(replace) => self.midi.recording = Recording { replace, ..rec },
-            Md::PadsOpen(on) => self.midi.pads_open = on,
-            Md::Curve(n) => self.midi.curve = n,
-            Md::Follow(on) => self.midi.follow = on,
+            Md::OnGrid(on_grid) => self.midi_ways(|m| m.recording = Recording { on_grid, ..rec }),
+            Md::Replace(replace) => self.midi_ways(|m| m.recording = Recording { replace, ..rec }),
+            Md::PadsOpen(on) => self.midi_ways(|m| m.pads_open = on),
+            Md::Curve(n) => self.midi_ways(|m| m.curve = n),
+            Md::Follow(on) => self.midi_ways(|m| m.follow = on),
             Md::Jump(on) => {
                 self.links().jump = on;
                 self.keep_links();

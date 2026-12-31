@@ -426,6 +426,61 @@ impl Create {
 mod tests {
     use super::*;
 
+    fn picture(s: &mut State, (w, h, scale): (u32, u32, f32), to: &str) {
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
+        p.begin(scale);
+        crate::sugar::paint(&mut p, s, w as f32 / scale, h as f32 / scale);
+        let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
+        gpu.render(&mut p, 0);
+        gpu.read(|px| {
+            let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+            for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                for c in row[..px.width as usize * 4].chunks(4) {
+                    out.extend_from_slice(&[c[2], c[1], c[0]]);
+                }
+            }
+            std::fs::write(to, out).unwrap();
+        });
+    }
+
+    /// The sheet's pages and the browser as pictures, written where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn sheet_shots() {
+        use super::super::{BROWSE, RACK, browser};
+        use crate::state::View;
+        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        for (tag, w, h, scale) in
+            [("phone", 2316u32, 1080u32, 2.6f32), ("tall", 1080, 2316, 2.6), ("desktop", 1920, 1080, 1.0)]
+        {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            s.create.recent = ["Night Drive", "Beat 12", "Autosave"].map(|n| format!("/p/{n}.json").into()).to_vec();
+            s.create.midis = ["Chords in A", "Bassline"].map(|n| format!("/Downloads/{n}.mid").into()).to_vec();
+            s.create.links().arm(&crate::create::links::Tie::Do("play".into()));
+            s.create.links().message(&[0xb0, 41, 127], |_| None);
+            let volume = djsugar_studio::param::ParamId::new(0, djsugar_studio::param::Slot::Strip, 0);
+            s.create.links().arm(&crate::create::links::Tie::Knob(volume));
+            s.create.links().message(&[0xb0, 74, 1], |_| None);
+            s.with_create(|c, s| c.midi_press(s, super::super::midi_panel::Md::AddSynth));
+            for (name, tab) in
+                [("project", PROJECT), ("export", EXPORT), ("gear", DEVICES), ("tied", TIED), ("sync", SYNC)]
+            {
+                (s.create.files, s.create.sheet.tab, s.create.section) = (true, tab, RACK);
+                picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-{name}.ppm"));
+            }
+            s.create.files = false;
+            for (name, tab) in [("sounds", browser::SOUNDS), ("files", browser::FILES)] {
+                (s.create.section, s.create.browse) = (BROWSE, tab);
+                super::super::tests::paint_at(&mut s, w as f32 / scale, h as f32 / scale);
+                s.with_create(|c, s| c.browse_tap(s, if tab == browser::SOUNDS { 6 } else { 20 }));
+                s.toast = None;
+                picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-browser-{name}.ppm"));
+            }
+        }
+    }
+
     #[test]
     fn versions_count_up() {
         assert_eq!(next_version("Beat"), "Beat 2");

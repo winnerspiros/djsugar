@@ -541,8 +541,8 @@ mod tests {
         p.channels[1].volume = 0.5;
         let out = s.show("LP", grid, &shown(&p));
         assert!(out.contains(&l.light(3, 1, 21).to_vec()) && out.contains(&l.light(4, 1, 0).to_vec()));
-        for n in 0..SCALES.len() {
-            assert!((0..8).all(|r| (0..8).all(|c| grid_key(11, n, r, c).is_some())), "{}", SCALES[n].0);
+        for (n, (name, _)) in SCALES.iter().enumerate() {
+            assert!((0..8).all(|r| (0..8).all(|c| grid_key(11, n, r, c).is_some())), "{name}");
         }
     }
 }
