@@ -361,7 +361,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     for (i, st) in p.strips.iter().enumerate() {
         let Some(s) = sp.strip_mut(strips[i]) else { continue };
         (s.trim_db, s.gain_db, s.pan, s.width) = (st.trim, db(st.volume), st.pan, st.width);
-        (s.flip, s.swap, s.mute, s.fx_off) = (st.flip, st.swap, st.mute, st.fx_off);
+        (s.flip, s.swap, s.mute, s.fx_off, s.solo) = (st.flip, st.swap, st.mute, st.fx_off, st.solo);
         s.delay_ms = st.delay;
         let used = st.inserts.iter().rposition(|x| !x.is_empty()).map_or(0, |k| k + 1);
         s.inserts = st.inserts[..used]
@@ -422,7 +422,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         tracks[ci] = Some(id);
         let mut t = track(id, &ch.name, source);
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
-        t.strip.solo = ch.solo || p.soloed(ch.strip);
+        t.strip.solo = ch.solo;
         t.strip.output = into(ch.strip);
         let voice = play::Voice::new(p, ci, ring);
         t.outputs = ch.outputs.iter().map(|&o| strips.get(o).copied().unwrap_or(0)).collect();
@@ -468,7 +468,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         if sp.track(id).is_none() {
             let to = p.track(c.track);
             let mut t = track(id, "Audio", studio::TrackSource::Audio);
-            (t.strip.output, t.strip.solo) = (into(to.strip), p.soloed(to.strip));
+            t.strip.output = into(to.strip);
             sp.tracks.push(t);
         }
         if let Some(t) = sp.track_mut(id) {
@@ -749,15 +749,25 @@ mod tests {
     }
 
     #[test]
-    fn a_strip_heard_alone_plays_what_comes_through_others_too() {
+    #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
+    fn a_strip_heard_alone_plays_what_comes_into_it_and_only_that() {
+        // The hats alone, on a strip of their own into the drums' and sent to the FX.
         let mut p = Project::default();
         let own = p.add_strip("Hat");
-        (p.channels[2].strip, p.strips[own].output, p.strips[1].solo) = (own, 1, true);
-        let b = built(&p);
-        let solo = |c: usize| b.project.track(b.tracks[c].unwrap()).unwrap().strip.solo;
-        assert!(solo(0) && solo(2) && !solo(4), "the bass is not on it");
-        p.strips[2].sends = vec![SendTo { to: 1, level: 0.5, pre: false }];
-        assert!(p.soloed(2) && !p.soloed(3), "now some of it is");
+        (p.channels[2].strip, p.strips[own].output) = (own, 1);
+        p.strips[own].sends = vec![SendTo { to: 3, level: 0.5, pre: false }];
+        [0, 1].into_iter().for_each(|c| p.patterns[0].steps[c].fill(0));
+        let loud = |p: &Project| render(p, What::Song, RATE).iter().map(|v| v * v).sum::<f32>().sqrt();
+        let with = |s: usize| {
+            let mut q = p.clone();
+            q.strips[s].solo = true;
+            loud(&q) / loud(&p)
+        };
+        // The hats are heard by the drums' strip at 0.8 and the FX' at 0.4 of what they are.
+        assert!((with(1) - 0.8 / 1.2).abs() < 0.02, "through another strip: {}", with(1));
+        assert!((with(3) - 0.4 / 1.2).abs() < 0.02, "a return without what is dry: {}", with(3));
+        assert!(with(2) < 1e-3, "nothing plays into the bass's");
+        assert!(p.soloed(own) == p.strips[own].solo);
     }
 
     #[test]
