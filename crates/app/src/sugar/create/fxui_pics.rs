@@ -556,7 +556,8 @@ impl Create {
             let (d, names) = (spec.descs(), Style { colour: kit::TEXT3, ..TINY });
             let (a, b) = (usize::from(a), usize::from(b));
             let across = format!("{} >", d[a].name);
-            p.text(g.x + g.w - p.text_width(names, &across), r.y + r.h - S1, names, &across);
+            // Inside the picture: under it stand the frequencies.
+            p.text(g.x + g.w - S1 - p.text_width(names, &across), g.y + g.h - S1, names, &across);
             p.text(r.x + S1, r.y + 10.0, names, &format!("^ {}", d[b].name));
             if s.pressed(Target::Create(Cr::Fx(Fx::Pad(a as u8, b as u8)))) {
                 let at = |n: usize| self.open_knob(n as u8).and_then(|id| self.project.learned(id)).unwrap_or_default();

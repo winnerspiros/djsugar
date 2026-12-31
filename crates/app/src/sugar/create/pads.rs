@@ -21,7 +21,7 @@ use self::dials::Dial;
 pub use self::hints::hint;
 pub use self::menu::Menu;
 use self::menu::source_name;
-use super::kit::{self, S1, S2};
+use super::kit::{self, S1, S2, S3};
 use super::rack_drop::Browsed;
 use super::style_icons::Icon;
 use super::{Cr, Create, DIM, LABEL, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say, stem};
@@ -1332,11 +1332,10 @@ impl Create {
         let shown = (r.h / FILE_ROW) as usize;
         for (k, name) in names.iter().enumerate().skip(first).take(shown) {
             let b = Rect::new(r.x, r.y + (k - first) as f32 * FILE_ROW, r.w, FILE_ROW - 4.0);
-            let lit = on == Some(k);
-            p.rect(b.x, b.y, b.w, b.h, kit::R2, if lit { fade(SUGAR, 0x40) } else { kit::INK2 });
-            p.text_in(b.x + 10.0, b.y + b.h * 0.5 + 4.0, b.w - 20.0, Style { colour: TEXT, ..LABEL }, name);
-            let t = if n == 0 { Pd::File(k as u16) } else { Pd::Preset(k as u16) };
-            hit(s, b, Target::Create(Cr::Pads(t)));
+            let t = Target::Create(Cr::Pads(if n == 0 { Pd::File(k as u16) } else { Pd::Preset(k as u16) }));
+            kit::row(p, s, b, on == Some(k), t);
+            p.text_in(b.x + S3, b.y + b.h * 0.5 + 4.0, b.w - S3 * 2.0, kit::BODY, name);
+            hit(s, b, t);
         }
     }
 
@@ -1379,7 +1378,7 @@ impl Create {
             let x = |k: u8| map.x + f32::from(k) / 128.0 * map.w;
             let y = |v: u8| map.y + (1.0 - f32::from(v) / 128.0) * map.h;
             let (x0, y0) = (x(keys.0), y(hard.1 + 1));
-            let ink = fade(if i % 2 == 0 { SUGAR } else { kit::NOTE }, 0x70);
+            let ink = fade(kit::NOTE, if i % 2 == 0 { 0x50 } else { 0x28 });
             p.outlined(
                 x0,
                 y0,
