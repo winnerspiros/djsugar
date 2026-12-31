@@ -531,10 +531,7 @@ impl Create {
             Pd::Kit(_) => self.pads.from = self.pads.shelf.scroll,
             Pd::KeepKit => self.keep_kit(s),
             Pd::EmptyKit => self.empty_kit(),
-            Pd::StepPage => {
-                let pages = self.project.patterns[self.pattern].len.div_ceil(BANK as u32).max(1);
-                self.pads.step_page = (self.pads.step_page + 1) % pages;
-            }
+            Pd::StepPage => self.pads.step_page = (self.pads.step_page + 1) % self.step_pages(),
             Pd::File(_) | Pd::Preset(_) => {
                 let list = usize::from(matches!(t, Pd::Preset(_)));
                 self.pads.from = self.pads.scroll[list];
@@ -1580,10 +1577,21 @@ mod tests {
         let far = 20 * STEP;
         s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(far, STEP, 36, 77));
         assert_eq!((s.create.pad_step_at(15, 36), s.create.pad_step_at(20, 36)), (None, Some(77)));
-        s.create.pads.step_page = 1;
-        press(&mut s, Pd::Cell(0, 4));
-        assert_eq!(s.create.pad_step_at(20, 36), None);
-        s.create.pads.step_page = 0;
+        press(&mut s, Pd::StepPage);
+        assert_eq!(s.create.pads.step_page, 1);
+        // Wiped along, the finger stays in that bar though it is gone with its last hit.
+        s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(6 * STEP, STEP, 36, 50));
+        super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
+        let (a, b) = (at(&s, Pd::Cell(0, 4)).unwrap(), s.create.pads.laid.r);
+        let t = Cr::Pads(Pd::Cell(0, 4));
+        s.create_press(t, a);
+        s.create_drag(t, a.0 + 12.0, a.1);
+        super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
+        s.create_drag(t, b.x + b.w * 6.5 / 16.0, a.1);
+        s.create_release(t, (b.x + b.w * 6.5 / 16.0, a.1));
+        assert_eq!((s.create.pad_step_at(20, 36), s.create.pad_step_at(6, 36)), (None, Some(50)));
+        assert_eq!(s.create.pads.step_page, 0);
+        press(&mut s, Pd::Cell(0, 6));
         s.create.project.patterns[pattern].steps[c][3] = 90;
         press(&mut s, Pd::Hit(2));
         take(&mut s, Menu::Fill, 6);
