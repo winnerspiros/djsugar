@@ -133,6 +133,13 @@ pub struct Span {
 const RUN: usize = 64;
 
 impl Span {
+    /// Whether the other plays the same sound at the same place.
+    pub(crate) fn same(&self, o: &Span) -> bool {
+        let place = |s: &Span| (s.start, s.end, s.from, s.step, s.left, s.right);
+        let fades = |s: &Span| [(s.fade_in.frames, s.fade_in.ease), (s.fade_out.frames, s.fade_out.ease)];
+        place(self) == place(o) && fades(self) == fades(o) && Arc::ptr_eq(&self.sample, &o.sample)
+    }
+
     /// Adds what the clip plays from sample `pos` on to `left` and `right`.
     pub fn mix(&self, pos: u64, left: &mut [f32], right: &mut [f32]) {
         let until = self.end.min(pos + left.len().min(right.len()) as u64);
