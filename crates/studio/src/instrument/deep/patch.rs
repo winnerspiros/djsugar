@@ -1,6 +1,6 @@
 //! The deep synth's knobs, and what they come to once worked out for the voices.
 
-use super::filter::{Knobs, TYPES};
+use super::filter::{DRIVES, Knobs, TYPES};
 use super::modulate::{SHAPES, STEPS, Slopes};
 use super::osc::{LANES, Stack, WARPS};
 use crate::instrument::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
@@ -182,13 +182,14 @@ pub mod at {
     pub const NOISE_LEVEL: usize = NOISE + 1;
     pub const NOISE_ROUTE: usize = NOISE + 2;
     pub const FILTER: usize = NOISE + 3;
-    pub const PER_FILTER: usize = 7;
+    pub const PER_FILTER: usize = 8;
     pub const CUTOFF: usize = 1;
     pub const RESONANCE: usize = 2;
     pub const DRIVE: usize = 3;
     pub const TRACK: usize = 4;
     pub const SWEEP: usize = 5;
     pub const MIX: usize = 6;
+    pub const DRIVE_SHAPE: usize = 7;
     pub const SERIES: usize = FILTER + FILTERS * PER_FILTER;
     pub const ENV: usize = SERIES + 1;
     pub const PER_ENV: usize = 8;
@@ -269,6 +270,7 @@ macro_rules! filter {
             knob(concat!($f, " key track"), 0.0, 1.0, 0.0, Shown::Percent),
             knob(concat!($f, " envelope 2"), -8.0, 8.0, 0.0, Shown::Octaves),
             knob(concat!($f, " mix"), 0.0, 1.0, 1.0, Shown::Percent),
+            choice(concat!($f, " drive shape"), &DRIVES, 0),
         ]
     };
 }
@@ -643,6 +645,7 @@ impl Patch {
                 hz: 0.0,
                 res: k[at::RESONANCE],
                 drive: k[at::DRIVE],
+                shape: k[at::DRIVE_SHAPE].round() as u8,
                 mix: k[at::MIX],
             };
             self.cutoff[f] = [k[at::CUTOFF], k[at::TRACK], k[at::SWEEP] * 12.0];

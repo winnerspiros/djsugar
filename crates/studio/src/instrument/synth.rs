@@ -4,6 +4,7 @@
 
 use std::f32::consts::TAU;
 
+use super::knobs::Shown;
 use super::wavetable::Table;
 use super::{Instrument, VOICES, pick_voice};
 use crate::dsp::{Adsr, Svf, coef, db_to_gain, key_to_hz, poly_blep};
@@ -28,7 +29,28 @@ pub const SYNTH_PARAMS: [Desc; 17] = [
     desc("Volume", -60.0, 6.0, -6.0),
     desc("Glide", 0.0, 2000.0, 0.0),
 ];
-const GLIDE: usize = 16;
+pub(super) const GLIDE: usize = 16;
+
+/// How the knobs read.
+pub(super) const SHOWN: [Shown; 17] = [
+    Shown::Choice(&["Analog", "Wavetable", "FM"]),
+    Shown::Choice(&["Saw", "Square", "Triangle", "Sine"]),
+    Shown::Cents,
+    Shown::Percent,
+    Shown::Times,
+    Shown::Plain,
+    Shown::Milliseconds,
+    Shown::Hz,
+    Shown::Percent,
+    Shown::Octaves,
+    Shown::Milliseconds,
+    Shown::Milliseconds,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Milliseconds,
+    Shown::Decibels,
+    Shown::Milliseconds,
+];
 
 /// The triangle's frame in [`Table::basic`].
 const TRIANGLE: usize = 1;

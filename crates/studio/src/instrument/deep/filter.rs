@@ -8,6 +8,8 @@ use crate::instrument::wavetable::vowel;
 
 pub const TYPES: [&str; 12] =
     ["Off", "Low 12", "Low 24", "High 12", "High 24", "Band 12", "Band 24", "Notch", "Peak", "Ladder", "Comb", "Vowel"];
+/// The ways a filter's drive bends what goes in.
+pub const DRIVES: [&str; 4] = ["Soft", "Hard", "Fold", "Crush"];
 const LADDER: u8 = 9;
 const COMB: u8 = 10;
 const VOWEL: u8 = 11;
@@ -27,6 +29,8 @@ pub struct Knobs {
     /// 0 to 1.
     pub res: f32,
     pub drive: f32,
+    /// One of [`DRIVES`].
+    pub shape: u8,
     pub mix: f32,
 }
 
@@ -40,6 +44,8 @@ pub struct Filter {
     s: [[f32; 2]; 6],
     line: Vec<[f32; 2]>,
     at: usize,
+    /// The last frame into the drive.
+    into: [f32; 2],
 }
 
 /// A soft limit to -1..1 that is straight near zero.
@@ -47,6 +53,36 @@ pub struct Filter {
 pub fn soft(x: f32) -> f32 {
     let x = x.clamp(-3.0, 3.0);
     x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
+}
+
+/// Bends `x`, `up` times as loud, by one of [`DRIVES`]. The first three give the mean of the bend between a frame
+/// and the last (from its area), so the harmonics it makes hardly fold back as noise.
+fn drive(shape: u8, up: f32, amount: f32, x: &mut [f32], last: &mut f32) {
+    let down = up.powf(-0.4);
+    match shape {
+        1 => {
+            mean(x, up, down, last, |x| x.clamp(-1.0, 1.0), |x| if x.abs() < 1.0 { x * x * 0.5 } else { x.abs() - 0.5 })
+        }
+        2 => mean(x, up, down.max(0.5), last, f32::sin, |x| -x.cos()),
+        3 => {
+            let steps = 2.0 + 120.0 * (1.0 - amount).powi(3);
+            x.iter_mut().for_each(|x| *x = (*x * steps + 128.5) as i32 as f32 / steps - 128.0 / steps);
+        }
+        _ => mean(x, up, down, last, |x| x / (1.0 + x * x).sqrt(), |x| (1.0 + x * x).sqrt()),
+    }
+}
+
+/// `bend` averaged between frames, `area` being what it adds up to from nought.
+#[inline(always)]
+fn mean(x: &mut [f32], up: f32, down: f32, last: &mut f32, bend: impl Fn(f32) -> f32, area: impl Fn(f32) -> f32) {
+    let mut from = *last;
+    for x in x {
+        let to = *x * up;
+        let step = to - from;
+        let y = if step.abs() > 0.05 { (area(to) - area(from)) / step } else { bend((to + from) * 0.5) };
+        (*x, from) = (y * down, to);
+    }
+    *last = from;
 }
 
 /// What a state-variable step multiplies by, for a bend `g` and a damping `k`.
@@ -95,13 +131,14 @@ impl Default for Filter {
 
 impl Filter {
     pub fn new() -> Self {
-        Self { kind: 0, wide: false, last: None, s: [[0.0; 2]; 6], line: vec![[0.0; 2]; LINE], at: 0 }
+        Self { kind: 0, wide: false, last: None, s: [[0.0; 2]; 6], line: vec![[0.0; 2]; LINE], at: 0, into: [0.0; 2] }
     }
 
     /// Silent and still, for a new note.
     pub fn reset(&mut self) {
         self.last = None;
         self.s = [[0.0; 2]; 6];
+        self.into = [0.0; 2];
         if self.kind == COMB {
             self.line.fill([0.0; 2]);
         }
@@ -119,6 +156,7 @@ impl Filter {
         }
         if wide && !self.wide {
             self.s.iter_mut().for_each(|s| s[1] = s[0]);
+            self.into[1] = self.into[0];
             if k.kind == COMB {
                 self.line.iter_mut().for_each(|s| s[1] = s[0]);
             }
@@ -127,10 +165,9 @@ impl Filter {
         let dry = *x;
         let sides = if wide { 2 } else { 1 };
         if k.drive > 0.0 {
-            let up = 1.0 + 15.0 * k.drive * k.drive;
-            let down = up.powf(-0.4);
-            for x in x[..sides].iter_mut().flat_map(|x| &mut x[..n]) {
-                *x = soft(*x * up) * down;
+            let up = 1.0 + 23.0 * k.drive * k.drive;
+            for (x, into) in x[..sides].iter_mut().zip(&mut self.into) {
+                drive(k.shape, up, k.drive, &mut x[..n], into);
             }
         }
         if wide {
@@ -270,7 +307,7 @@ mod tests {
     fn gain(kind: u8, res: f32, tone: f32) -> f32 {
         let rate = 48_000.0;
         let mut f = Filter::new();
-        let k = Knobs { kind, hz: 1000.0, res, drive: 0.0, mix: 1.0 };
+        let k = Knobs { kind, hz: 1000.0, res, mix: 1.0, ..Knobs::default() };
         let mut peak = 0.0f32;
         for block in 0..1500 {
             let mut x: Pair = [[0.0; TICK]; 2];
@@ -319,9 +356,26 @@ mod tests {
                     x[1][i] = -x[0][i];
                 }
                 let hz = if block.is_multiple_of(3) { 30.0 } else { 19_000.0 };
-                let k = Knobs { kind, hz, res: 1.0, drive: (block % 2) as f32, mix: 1.0 };
+                let k = Knobs { kind, hz, res: 1.0, drive: (block % 2) as f32, shape: (block % 4) as u8, mix: 1.0 };
                 f.run(&k, &mut x, TICK, block % 5 > 1, 44_100.0);
                 assert!(x.iter().flatten().all(|v| v.abs() < 60.0), "{kind} at {block}");
+            }
+        }
+    }
+
+    #[test]
+    fn drives_keep_quiet_sound_and_hold_loud_sound() {
+        for shape in 0..DRIVES.len() as u8 {
+            for (level, amount) in [(0.01f32, 0.0), (0.9, 1.0)] {
+                let mut x: Vec<f32> = (0..480).map(|i| level * (TAU * i as f32 / 480.0).sin()).collect();
+                let quiet = x.clone();
+                drive(shape, 1.0 + 23.0 * amount * amount, amount, &mut x, &mut 0.0);
+                let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!(peak <= 1.001, "{shape}: {peak}");
+                if amount == 0.0 {
+                    let far = x.iter().zip(&quiet).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+                    assert!(far < 0.005, "{shape}: {far}");
+                }
             }
         }
     }

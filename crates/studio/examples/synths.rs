@@ -33,6 +33,9 @@ fn main() {
         ("Deep, 3 x 7 copies, 2 filters, LFO", deep.clone(), stack),
         ("Deep, 4 operator FM", deep.clone(), fm),
         ("Deep, FM in a ring", deep, ring),
+        ("Trio", Kind::Trio, Vec::new()),
+        ("Trio, 3 x 4 copies", Kind::Trio, vec![(18, 4.0)]),
+        ("Bass", Kind::Bass, vec![(2, 0.5), (4, 0.5)]),
     ];
     let only = std::env::args().nth(1).unwrap_or_default();
     for (name, kind, knobs) in cases.into_iter().filter(|c| c.0.contains(&only)) {
