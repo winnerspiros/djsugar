@@ -91,8 +91,8 @@ pub struct Panel {
     pub(super) sounds: Option<u16>,
     pub(super) choosing: bool,
     pub(super) device: super::midi_device::Page,
-    /// The tie whose settings are open.
-    pub(super) tie: Option<usize>,
+    /// What the tie whose settings are open is of, by its key.
+    pub(super) tie: Option<String>,
 }
 
 impl Panel {
@@ -495,7 +495,7 @@ impl Create {
         ];
         left.y = kit::choices(p, s, (left, r), "", h, with);
         let mut right = if two { Rect::new(left.x + w + kit::S3, top, w, r.h) } else { left };
-        caption(p, &mut right, "Decks and create follow the clock of");
+        caption(p, &mut right, "Decks and Create follow the clock of");
         if ins.is_empty() && kit::within(r, Rect::new(right.x, right.y, 1.0, 28.0)) {
             p.text_in(right.x, right.y + 18.0, w, SMALL, "No MIDI input is plugged in");
             right.y += 28.0;

@@ -844,14 +844,13 @@ impl Create {
         self.refresh(s);
         self.finger_up(s);
         (self.tap, self.fine_drag) = (at, fine);
-        self.work_at(at);
         if !self.learn_touch(t) {
             self.press_now(s, t);
         }
     }
 
     fn press_now(&mut self, s: &mut State, t: Cr) {
-        (self.grab, self.fx.grip, self.touch.lane_edit) = (None, None, false);
+        (self.grab, self.fx.grip, self.touch.lane_edit, self.midi.edited) = (None, None, false, false);
         // A touch anywhere takes the name typed so far.
         // (The words that find an action are no name: a touch picks from the list, it does not press Enter.)
         if let Some(what) = self.naming.as_ref().map(|n| n.0) {
