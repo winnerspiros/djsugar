@@ -150,6 +150,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Shift Delete", "Silence"),
     ("Shift arrows", "Pull the pick's end"),
     ("Alt arrows", "By one frame"),
+    ("Ctrl Shift arrows", "Pull it far"),
     ("[ and ]", "Halve, double the pick"),
     (", and .", "Back, on by its length"),
     ("Tab", "Next part"),
