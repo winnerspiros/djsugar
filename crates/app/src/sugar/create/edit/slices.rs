@@ -184,7 +184,7 @@ impl Session {
     pub(super) fn tighten(&self, song: &Project) -> Result<Op, String> {
         let cuts = self.cuts()?;
         let rate = f64::from(self.doc().rate);
-        let mut ratio = self.heard.and_then(|h| h.grid).map_or(1.0, |g| g.bpm / f64::from(song.bpm.max(20.0)));
+        let mut ratio = self.heard()?.and_then(|h| h.grid).map_or(1.0, |g| g.bpm / f64::from(song.bpm.max(20.0)));
         // Heard at half or twice its tempo, it is still the same beat.
         while ratio > 1.5 {
             ratio *= 0.5;

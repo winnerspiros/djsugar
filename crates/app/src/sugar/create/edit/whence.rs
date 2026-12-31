@@ -171,6 +171,11 @@ impl Whence {
         (out.or(gone.map(|g| g.start..g.start)).unwrap_or_else(|| at()..at()), how)
     }
 
+    /// Where the frames `r` of the document as it was `then` are now; none when nothing is left of them.
+    pub fn since(&self, then: &Whence, r: &Range<f64>) -> Option<Range<f64>> {
+        Some(self.now(&then.before(r)).0).filter(|r| long(r) >= NEAR)
+    }
+
     /// Where the frames `now` of the document were in the sound as it was opened.
     fn before(&self, now: &Range<f64>) -> Range<f64> {
         Whence(self.0.iter().map(Run::turned).collect()).now(now).0
