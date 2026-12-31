@@ -7,7 +7,7 @@ use super::super::pianoroll_chords::along;
 use super::{
     Ctx, KNOBS, Knob, OFF_ON, Picked, RATES, Say, dice, int, join, list, pc, rate, round_to, share, split, times,
 };
-use crate::create::{COLOURS, Note, PPQ, STEP};
+use crate::create::{COLOURS, Note, STEP};
 
 /// The note colours by name, as [`COLOURS`] has them.
 const HUES: &[&str] = &["Channel's", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Violet", "Pink"];
@@ -464,7 +464,7 @@ fn choose(m: More, notes: &[Note], sel: &[usize], near: u32) -> Vec<usize> {
         // A start is on the beat it is nearest to within a quarter of the snap.
         More::OnBeat | More::OffBeat => {
             let slack = near / 2;
-            let on = |i: &usize| (notes[*i].at + slack) % PPQ <= slack * 2;
+            let on = |i: &usize| (notes[*i].at + slack) % crate::create::PPQ <= slack * 2;
             of.iter().copied().filter(|i| on(i) == (m == More::OnBeat)).collect()
         }
         _ => {
@@ -483,6 +483,7 @@ fn choose(m: More, notes: &[Note], sel: &[usize], near: u32) -> Vec<usize> {
 mod tests {
     use super::super::Tool;
     use super::*;
+    use crate::create::PPQ;
 
     const C: Ctx = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0 };
 
