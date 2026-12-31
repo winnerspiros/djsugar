@@ -54,8 +54,9 @@ pub enum Br {
     InTime,
     /// The open channel's sound kept among the player's own.
     Keep,
-    /// The picked song's drums taken as a pattern.
+    /// The picked song's drums taken as a pattern: what is picked here, or from the rack the song picked last.
     Beat,
+    SongBeat,
 }
 
 /// What a row is.
@@ -551,6 +552,7 @@ impl Create {
                 self.hear_pick(s);
             }
             Br::Beat => self.take_beat(s),
+            Br::SongBeat => self.song_beat(s),
             Br::Replace => self.take(s, true),
             Br::Keep => {
                 let Some(dir) = presets::dir() else { return say(s, "There is nowhere to keep it".into()) };

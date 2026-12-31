@@ -40,7 +40,7 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Browse(Br::Keep) => (Icon::Save, 1),
         Cr::Browse(Br::Replace) => (Icon::Rotate, 0),
         Cr::Browse(Br::InTime) => (Icon::Tempo, 1),
-        Cr::Browse(Br::Beat) => (Icon::Steps, 2),
+        Cr::Browse(Br::Beat | Br::SongBeat) => (Icon::Steps, 2),
         Cr::Browse(Br::Hear) => (Icon::Play, 0),
         Cr::Browse(Br::Fits) => (Icon::Key, 0),
         Cr::Browse(Br::Kinds) => (Icon::Filter, 0),

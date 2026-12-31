@@ -570,7 +570,7 @@ impl Create {
     }
 
     fn edit(&mut self) {
-        self.automix_step();
+        self.history.keep(&self.project);
         self.dirty = true;
     }
 
@@ -765,7 +765,7 @@ impl Create {
             && let Some(live) = &mut self.live
         {
             live.plan(plan);
-            live.sync(&self.project, what);
+            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
             live.play();
         }
     }
@@ -810,15 +810,14 @@ impl Create {
             // Only the click follows while playing: the start and count-in hold until the next play.
             let held = if live.playing() { live.planned() } else { plan };
             live.plan(Plan { click, ..held });
-        }
-        if let Some(moved) = self.live.as_mut().and_then(|l| l.plugin_windows(&self.project)) {
-            if moved.edit {
-                self.edit();
+            if let Some(moved) = live.plugin_windows(&self.project) {
+                if moved.edit {
+                    self.history.keep(&self.project);
+                    self.dirty = true;
+                }
+                self.project = moved.project;
             }
-            self.project = moved.project;
-        }
-        if let Some(live) = &mut self.live {
-            live.sync(&self.project, what);
+            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
         }
         self.aim_keys();
         self.sound_tick(s);
@@ -894,7 +893,6 @@ impl Create {
                 self.project.sig = SIGS[at % SIGS.len()];
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
-            Cr::Undo | Cr::Redo if self.automix_end() => say(s, "Auto mix let go: the mix is as it was".into()),
             Cr::Undo => {
                 self.history.undo(&mut self.project);
                 self.roll.sel.clear();

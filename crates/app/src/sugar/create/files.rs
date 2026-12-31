@@ -157,7 +157,6 @@ impl Create {
                 }
             }
             List::Steps => {
-                self.automix_end();
                 if self.history.jump(i, &mut self.project) {
                     self.dirty = true;
                 }
@@ -277,7 +276,7 @@ impl Create {
         {
             crate::log::note(&format!("Create could not back up {}: {e}", path.display()));
         }
-        match self.settled().save(&path) {
+        match self.whole().save(&path) {
             Ok(()) => {
                 say(s, format!("Saved {}", stem(&path)));
                 self.path = Some(path);
@@ -302,7 +301,7 @@ impl Create {
         let Some(dir) = projects_dir() else { return };
         self.dirty = false;
         self.shelf.saved = Some(crate::clock::now());
-        let p = self.settled();
+        let p = self.whole();
         self.shelf.saving = Some(std::thread::spawn(move || p.save(&dir.join(AUTOSAVE_NAME)).is_ok()));
     }
 
