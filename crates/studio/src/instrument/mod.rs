@@ -1,5 +1,6 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
-//! synth with the trio and the bass in front of it; and strings and bars worked out from how they move.
+//! synth with the trio and the bass in front of it; strings and bars worked out from how they move; and a drawbar
+//! organ.
 
 mod bass;
 pub mod deep;
@@ -8,6 +9,7 @@ mod front;
 pub mod kit;
 pub mod knobs;
 pub mod multi;
+pub mod organ;
 pub mod presets;
 pub mod region;
 pub mod sampler;
@@ -93,6 +95,8 @@ pub enum Kind {
     Bass,
     /// Plucked strings, struck bars, bells and glasses, modelled.
     Struck,
+    /// Tone wheels behind nine drawbars, with percussion, vibrato and a turning speaker.
+    Organ,
 }
 
 impl Kind {
@@ -107,7 +111,9 @@ impl Kind {
                 ids.dedup();
                 ids
             }
-            Kind::Synth | Kind::Drums | Kind::Bass808 | Kind::Trio | Kind::Bass | Kind::Struck => Vec::new(),
+            Kind::Synth | Kind::Drums | Kind::Bass808 | Kind::Trio | Kind::Bass | Kind::Struck | Kind::Organ => {
+                Vec::new()
+            }
         }
     }
 }
@@ -127,6 +133,7 @@ impl InstrumentSpec {
             Kind::Trio => &trio::PARAMS,
             Kind::Bass => &bass::PARAMS,
             Kind::Struck => &struck::PARAMS,
+            Kind::Organ => &organ::PARAMS,
         }
     }
 
@@ -137,6 +144,7 @@ impl InstrumentSpec {
             Kind::Trio => &trio::KNOBS,
             Kind::Bass => &bass::KNOBS,
             Kind::Struck => &struck::KNOBS,
+            Kind::Organ => &organ::KNOBS,
             _ => &[],
         }
     }
@@ -148,6 +156,7 @@ impl InstrumentSpec {
             Kind::Trio => &trio::GROUPS,
             Kind::Bass => &bass::GROUPS,
             Kind::Struck => &struck::GROUPS,
+            Kind::Organ => &organ::GROUPS,
             Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
@@ -221,6 +230,7 @@ impl InstrumentSpec {
             Kind::Trio => Box::new(trio::new(rate)),
             Kind::Bass => Box::new(bass::new(rate)),
             Kind::Struck => Box::new(struck::Struck::new(rate)),
+            Kind::Organ => Box::new(organ::Organ::new(rate)),
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -287,6 +297,7 @@ mod tests {
             Kind::Trio,
             Kind::Bass,
             Kind::Struck,
+            Kind::Organ,
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);
