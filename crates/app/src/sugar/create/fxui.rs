@@ -86,6 +86,8 @@ pub enum Fx {
     /// The operators' classic layouts to choose from, and one of them.
     Layouts,
     Layout(u8),
+    /// The board a wave is drawn on.
+    Wave(super::fxui_wave::Wv),
     /// The strip's whole chain kept, the list of those kept, one put on the strip.
     KeepChain,
     Chains,
@@ -124,6 +126,8 @@ pub(super) enum Over {
     Places(ParamId),
     /// The operators' classic layouts.
     Layouts,
+    /// The board a wave is drawn on.
+    Wave,
 }
 
 /// A setting kept by the user: a preset of one effect, by the effect's name, or a strip's whole chain.
@@ -159,6 +163,8 @@ pub struct Panel {
     wheeled: Option<(ParamId, std::time::Instant)>,
     /// Where the finger drawing over a picture was last.
     pen: Option<(f32, f32)>,
+    /// The wave being drawn.
+    pub(super) wave: super::fxui_wave::Drawing,
     /// The picture as last drawn, to turn a touch into a frequency and a gain.
     pub(super) graph: Rect,
 }
@@ -537,6 +543,7 @@ impl Create {
             Fx::Places(n) => self.show(Over::Places(n)),
             Fx::Layouts => self.show(Over::Layouts),
             Fx::Layout(n) => self.lay_out(n),
+            Fx::Wave(t) => self.wave_press(s, t),
             Fx::Shut => {
                 self.fx.over = Over::None;
                 // Shut with nothing picked, an empty slot has no panel to go back to.
@@ -675,6 +682,7 @@ impl Create {
             Fx::Node(b) => self.node_drag(b, x, y),
             Fx::Pad(a, b) => self.pad_drag(a, b, x, y),
             Fx::Env(a, b) => self.env_drag(a, b, x, y),
+            Fx::Wave(super::fxui_wave::Wv::Draw) => self.wave_drag(x, y),
             Fx::Draw => {
                 let from = self.fx.pen.replace((x, y));
                 self.draw_columns(from, (x, y));

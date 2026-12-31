@@ -26,6 +26,7 @@ mod fxui_pics;
 mod fxui_plug;
 mod fxui_shape;
 mod fxui_synth;
+mod fxui_wave;
 mod kit;
 mod midi;
 mod midi_panel;
@@ -1044,6 +1045,10 @@ impl Create {
         }
         if let Cr::Roll(t) = t {
             return self.roll_release(t, at);
+        }
+        if t == Cr::Fx(fxui::Fx::Wave(fxui_wave::Wv::Draw)) {
+            self.wave_release(s);
+            return true;
         }
         let grab = self.grab.take();
         if !still {

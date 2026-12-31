@@ -546,5 +546,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         shot(&mut s, "presets");
+        let mut s = open(Kind::Deep { table: None }, "Oscillator A");
+        s.with_create(|c, s| c.fx_press(s, Fx::Wave(super::super::fxui_wave::Wv::Open)));
+        shot(&mut s, "wave");
+        s.with_create(|c, s| c.fx_press(s, Fx::Wave(super::super::fxui_wave::Wv::Bars(true))));
+        shot(&mut s, "bars");
     }
 }

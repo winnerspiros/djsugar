@@ -12,6 +12,7 @@ use sugar_ui::{Painter, Style};
 use super::fxui::{Fx, Item, Over};
 use super::fxui_pics::{peaks, trace};
 use super::fxui_shape::Envelope;
+use super::fxui_wave::Wv;
 use super::kit::{self, S1, S2, S3};
 use super::mixer::{TINY, cut};
 use super::{Cr, Create, SMALL, TOUCH, chip, fade, hit, sound};
@@ -113,6 +114,9 @@ impl Create {
             let names = spec.choices(usize::from(id.index.saturating_sub(CHANNEL_KNOB)));
             return self.place_list(p, s, body, id, names);
         }
+        if self.fx.over == Over::Wave && self.draws_wave() {
+            return self.wave_board(p, s, body, tint);
+        }
         if self.fx.over == Over::Layouts {
             return self.layout_list(p, s, body, &spec, tint);
         }
@@ -122,7 +126,15 @@ impl Create {
             let wide = if r.w < 480.0 { 108.0 } else { PARTS };
             let side = Rect::new(body.x, body.y, wide, body.h);
             hit(s, side, Target::Create(Cr::Fx(Fx::Ground)));
-            let rows = parts.len() + usize::from(turned);
+            // Under the sections: a wave of one's own where it can have one, and the sound as it came.
+            let mut more = Vec::new();
+            if self.draws_wave() {
+                more.push(("Draw a wave", Fx::Wave(Wv::Open)));
+            }
+            if turned {
+                more.push(("As it came", Fx::Plain));
+            }
+            let rows = parts.len() + more.len();
             let most = (rows as f32 * (TOUCH + S1) - side.h).max(0.0);
             self.fx.scroll_to(most);
             for n in 0..rows {
@@ -132,7 +144,7 @@ impl Create {
                 }
                 match parts.get(n) {
                     Some(x) => chip(p, s, b, x.0, n == part, Cr::Fx(Fx::Part(n as u8))),
-                    None => chip(p, s, b, "As it came", false, Cr::Fx(Fx::Plain)),
+                    None => more.get(n - parts.len()).map_or(0.0, |m| chip(p, s, b, m.0, false, Cr::Fx(m.1))),
                 };
             }
             body = Rect::new(body.x + wide + S3, body.y, body.w - wide - S3, body.h);
