@@ -503,10 +503,8 @@ mod tests {
         c as f32 * rate / x.len() as f32
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
-    fn every_instrument_sounds_without_allocating() {
-        let rate = 48_000.0;
+    /// Every instrument there is, and a bank with the sample some of them play.
+    fn all(rate: f32) -> (Bank, [Kind; 17]) {
         let mut bank = Bank::default();
         bank.insert(1, crate::Sample::mono(rate, (0..24_000).map(|i| (i as f32 * 0.05).sin()).collect()));
         let kinds = [
@@ -528,12 +526,80 @@ mod tests {
             Kind::Grains { sample: Some(1) },
             Kind::Analog,
         ];
+        (bank, kinds)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_instrument_sounds_without_allocating() {
+        let rate = 48_000.0;
+        let (bank, kinds) = all(rate);
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);
             let (l, _) = play(inst.as_mut(), 36, 9600);
             let peak = l.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(peak > 0.05 && peak.is_finite(), "{k:?}: {peak}");
         }
+    }
+
+    /// As automation and a hand on the panel do it: any knob to any place at any moment, while a chord sounds.
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn knobs_turned_at_random_while_notes_sound_stay_finite_bounded_and_ask_for_no_memory() {
+        let rate = 48_000.0;
+        let (bank, kinds) = all(rate);
+        const KEYS: [u8; 4] = [36, 48, 55, 64];
+        let mut loud = Vec::new();
+        for k in kinds {
+            let spec = InstrumentSpec::new(k.clone());
+            let descs = spec.descs();
+            let mut dice = crate::dsp::Noise::default();
+            let mut roll = |n: usize| ((0.5 + 0.5 * dice.white()) * n as f32) as usize % n.max(1);
+            // How loud two seconds of the chord come, with one of `turn`'s knobs set before each short stretch.
+            let hear = |inst: &mut dyn Instrument, turn: &mut dyn FnMut(usize, &mut dyn Instrument)| {
+                let mut top = 0.0f32;
+                let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+                assert_no_alloc(|| {
+                    for n in 0..1500 {
+                        // The chord is struck again and again, and let go now and then.
+                        if n % 150 == 0 {
+                            KEYS.iter().for_each(|key| inst.note_on(*key, 1.0));
+                        } else if n % 150 == 100 {
+                            KEYS.iter().for_each(|key| inst.note_off(*key));
+                        }
+                        turn(n, inst);
+                        (l, r) = ([0.0; 64], [0.0; 64]);
+                        inst.render(&mut l, &mut r);
+                        let here = l.iter().chain(&r).fold(0.0f32, |m, v| if v.is_finite() { m.max(v.abs()) } else { f32::MAX });
+                        top = top.max(here);
+                    }
+                });
+                top
+            };
+            let mut inst = spec.build(&bank, rate);
+            let top = hear(inst.as_mut(), &mut |n, inst| {
+                if n % 4 != 0 {
+                    let i = roll(descs.len());
+                    // Often to an end, where the edges of its range are.
+                    let at = (roll(1000) as f32 / 666.0 - 0.25).clamp(0.0, 1.0);
+                    inst.set(i, descs[i].min + (descs[i].max - descs[i].min) * at);
+                }
+            });
+            // Nothing a knob does in a moment may come out far over what its settings give standing still.
+            let mut most = 1.0f32;
+            for way in 0..8 {
+                let mut still = spec.build(&bank, rate);
+                for (i, d) in descs.iter().enumerate() {
+                    let up = if way < 2 { way == 0 } else { roll(2) == 0 };
+                    still.set(i, if up { d.max } else { d.min });
+                }
+                most = most.max(hear(still.as_mut(), &mut |_, _| {}));
+            }
+            if !(top < 8.0 * most) {
+                loud.push(format!("{k:?}: {top} over {most}"));
+            }
+        }
+        assert!(loud.is_empty(), "{loud:?}");
     }
 
     #[test]
