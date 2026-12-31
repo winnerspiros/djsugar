@@ -485,6 +485,17 @@ pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
 
+/// The song from one step to another as strip `strip` puts it out, after its effects, fader and pan (0 the master).
+pub fn bounce(p: &Project, strip: usize, (from, to): (u32, u32), rate: u32) -> studio::Sample {
+    let clips = clips(p, What::Song);
+    let b = to_studio(p, &clips, 0, &mut Decoded::default());
+    let target = match b.strips.get(strip) {
+        Some(&id) if strip > 0 => studio::Target::Stem(id),
+        _ => studio::Target::Master,
+    };
+    studio::render(&b.project, &b.bank, &setup(rate as f32), target, (ticks(from), ticks(to)), 0.0)
+}
+
 pub use djsugar_engine::audio_out::AudioFormat as Format;
 
 /// A file name in `dir` from `name` that is not taken yet.

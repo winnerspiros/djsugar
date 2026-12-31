@@ -22,6 +22,8 @@ pub(super) const KNOB: f32 = 60.0;
 pub(super) const OVER: f32 = 22.0;
 pub(super) const RULER: f32 = 18.0;
 pub(super) const TOLD: f32 = 16.0;
+/// The grid's steps, as notes of the song's tempo.
+const GRIDS: [&str; 7] = ["1/16", "1/8", "1/4", "1/2", "1 BAR", "2 BARS", "4 BARS"];
 /// The least height the waveform keeps.
 pub(super) const LEAST: f32 = 84.0;
 
@@ -42,7 +44,7 @@ fn within(a: (f32, f32), b: (f32, f32), (lo, hi): (f32, f32)) -> Option<((f32, f
 
 impl Session {
     /// The open tab's buttons.
-    pub(super) fn tools(&self, clip: bool) -> Vec<Item<'static>> {
+    pub(super) fn tools(&self, clip: bool, like: Option<&str>) -> Vec<Item<'static>> {
         use row::{button, plain, stepper};
         let ed = Cr::Edit;
         let act = |l: &'static str, a: Act| plain(l, ed(Ed::Do(a)));
@@ -138,6 +140,11 @@ impl Session {
                 }
                 all.extend([plain("HEAR", ed(Ed::Try(Act::Effect))), act("PUT ON", Act::Effect)]);
                 all.extend([act("VOICE ONLY", Act::Voice), act("NO VOICE", Act::NoVoice)]);
+                let name = like.map_or_else(|| "LIKE THIS".into(), |n| n.chars().take(14).collect::<String>());
+                all.push(button(name, lit(like.is_some()), ed(Ed::Like)));
+                if like.is_some() {
+                    all.extend([step(format!("{:.0}% ALIKE", v(Par::Match)), Par::Match), act("MATCH", Act::Match)]);
+                }
                 all
             }
             5 => vec![
@@ -145,10 +152,16 @@ impl Session {
                 plain("BEATS", ed(Ed::Beats)),
                 step(format!("SENSE {:.0}%", v(Par::Sense)), Par::Sense),
                 plain("HITS", ed(Ed::Hits)),
+                plain("NOTES", ed(Ed::Notes)),
+                step(GRIDS[(v(Par::Grid) as usize).min(GRIDS.len() - 1)].into(), Par::Grid),
+                plain("GRID", ed(Ed::Grid)),
                 plain("CLEAR", ed(Ed::Unmark)),
                 button("WORK ON EACH", lit(self.each), ed(Ed::Each)),
                 button("SLICES TO KEYS", Look::On(kit::SUGAR), ed(Ed::Keys)),
                 plain("TO CHANNELS", ed(Ed::Channels)),
+                step(format!("KEY {}", look::name(v(Par::Root) as u8)), Par::Root),
+                button("LOOP THIS", lit(self.doc().looped.is_some()), ed(Ed::SetLoop)),
+                act("SMOOTH LOOP", Act::Round),
             ],
             _ => vec![
                 button("KEEP", Look::On(kit::SUGAR), ed(Ed::Keep)),
@@ -280,9 +293,13 @@ impl Session {
         }
         self.look();
         self.overview(p, s, playing);
-        self.ruler(p, Rect::new(r.x, r.y + OVER, r.w, RULER));
+        let ruler = Rect::new(r.x, r.y + OVER, r.w, RULER);
+        self.ruler(p, ruler);
         p.rect(wave.x, wave.y, wave.w, wave.h, kit::R2, kit::INK0);
         hit(s, wave, Target::Create(Cr::Edit(Ed::Wave)));
+        // The ruler is thin: the markers' flags under it are its own too.
+        let held = Rect::new(ruler.x, ruler.y, ruler.w, RULER + 14.0);
+        hit(s, held, Target::Create(Cr::Edit(Ed::Scrub)));
         if self.doc().is_empty() {
             return kit::centred(p, wave, kit::BODY, "Empty: record with REC, or paste");
         }
@@ -304,6 +321,12 @@ impl Session {
                 p.rect(x - w * 0.5, wave.y, w, wave.h, 0.0, tint);
             }
         };
+        if let Some(l) = &self.doc().looped {
+            let (a, b) = (inside(self.x_of(l.span.start)), inside(self.x_of(l.span.end)));
+            p.rect(a, wave.y + wave.h - 4.0, (b - a).max(1.0), 4.0, 2.0, kit::PLAY);
+            line(p, l.span.start, 1.5, fade(kit::PLAY, 0xa0));
+            line(p, l.span.end, 1.5, fade(kit::PLAY, 0xa0));
+        }
         for m in &self.doc().marks {
             line(p, *m, 1.0, fade(kit::AUDIO, 0xc0));
             let x = self.x_of(*m);
@@ -483,7 +506,7 @@ impl Session {
             p.rect(at(f as f64), r.y, 1.5, r.h - 1.0, 0.0, kit::PLAY);
         }
         // The strip is thin: touched a little above and below it too.
-        hit(s, Rect::new(r.x, r.y - 6.0, r.w, r.h + RULER + 6.0), Target::Create(Cr::Edit(Ed::Overview)));
+        hit(s, Rect::new(r.x, r.y - 6.0, r.w, r.h + 6.0), Target::Create(Cr::Edit(Ed::Overview)));
     }
 
     pub(super) fn ruler(&self, p: &mut Painter, r: Rect) {

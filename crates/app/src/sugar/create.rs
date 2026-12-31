@@ -3189,8 +3189,16 @@ impl Create {
         let mut y = fb.y + fb.h + 6.0;
         if self.browse > 0 {
             let name = self.picked.as_ref().map_or("Tap a sound to pick it", |p| p.0.as_str());
-            p.text_in(r.x + 10.0, y + 14.0, r.w - 20.0, Style { colour: DIM, ..BODY }, name);
-            y += 22.0;
+            // Picked, it can go straight into the audio editor.
+            if self.picked.is_some() {
+                let b = Rect::new(r.x + r.w - 8.0 - TOUCH, y, TOUCH, 36.0);
+                chip(p, s, b, "EDIT", false, Cr::Edit(edit::Ed::Picked));
+                p.text_in(r.x + 10.0, y + 22.0, r.w - 28.0 - TOUCH, Style { colour: DIM, ..BODY }, name);
+                y += 42.0;
+            } else {
+                p.text_in(r.x + 10.0, y + 14.0, r.w - 20.0, Style { colour: DIM, ..BODY }, name);
+                y += 22.0;
+            }
             let n = if self.browse == 1 { 3.0 } else { 2.0 };
             let w = (r.w - 16.0 - 6.0 * (n - 1.0)) / n;
             let on = self.picked.is_some();

@@ -34,6 +34,8 @@ pub enum Rc {
     /// The list of inputs, and one of them picked.
     Inputs,
     Input(u16),
+    /// The list of strips to render into the editor.
+    Bounce,
     /// The device's channels, the next pick of them.
     Channels,
     Hear,
@@ -44,6 +46,12 @@ pub enum Rc {
     Loop,
     /// Milliseconds a take is moved earlier.
     Nudge(i8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum List {
+    Inputs,
+    Strips,
 }
 
 /// Where a take goes.
@@ -111,7 +119,8 @@ const LEAST: f64 = 2.0;
 
 pub struct Recorder {
     pub open: bool,
-    list: bool,
+    /// The list open over the song: the inputs, or the strips.
+    list: Option<List>,
     /// The inputs offered, by name; the last is all that plays.
     inputs: Vec<String>,
     input: usize,
@@ -136,7 +145,7 @@ impl Default for Recorder {
     fn default() -> Self {
         Recorder {
             open: false,
-            list: false,
+            list: None,
             inputs: Vec::new(),
             input: 0,
             picks: Vec::new(),
@@ -171,6 +180,10 @@ const ALL_THAT_PLAYS: &str = "All that plays";
 impl Recorder {
     pub fn recording(&self) -> bool {
         self.taking.is_some()
+    }
+
+    pub fn shut_list(&mut self) {
+        self.list = None;
     }
 
     pub fn busy(&self) -> bool {
@@ -408,7 +421,7 @@ impl Create {
             Rc::Take => {}
             Rc::Open => {
                 r.open ^= true;
-                r.list = false;
+                r.list = None;
                 if r.open {
                     r.look();
                     self.line_up(s);
@@ -417,11 +430,12 @@ impl Create {
                 }
             }
             Rc::Inputs => {
-                r.list ^= true;
+                r.list = (r.list != Some(List::Inputs)).then_some(List::Inputs);
                 r.look();
             }
+            Rc::Bounce => r.list = (r.list != Some(List::Strips)).then_some(List::Strips),
             Rc::Input(i) => {
-                r.list = false;
+                r.list = None;
                 r.input = usize::from(i).min(r.inputs.len().saturating_sub(1));
                 r.pick = None;
                 r.save();
@@ -664,8 +678,16 @@ impl Create {
         p.rect(x + kit::S2, y + 2.0, r.w - 2.0 * kit::S2, 3.0, 1.5, kit::INK0);
         p.rect(x + kit::S2, y + 2.0, (r.w - 2.0 * kit::S2) * level, 3.0, 1.5, tint);
         row::draw(p, s, (x, y + METER + kit::S1), &places, &items);
-        if self.rec.list {
-            self.rec_list(p, s, room);
+        match self.rec.list {
+            Some(List::Inputs) => {
+                let names = self.rec.inputs.iter().map(String::as_str).collect::<Vec<_>>();
+                rows(p, s, room, &names, Some(self.rec.input), |i| Cr::Rec(Rc::Input(i as u16)));
+            }
+            Some(List::Strips) => {
+                let names = self.project.strips.iter().map(|s| s.name.as_str()).collect::<Vec<_>>();
+                rows(p, s, room, &names, None, |i| Cr::Edit(super::edit::Ed::Bounce(i as u16)));
+            }
+            None => {}
         }
     }
 
@@ -687,7 +709,7 @@ impl Create {
         let cr = Cr::Rec;
         let mut items = vec![
             row::button(label, Look::On(kit::REC), cr(Rc::Take)),
-            row::button(name, on(c.list, kit::AUDIO), cr(Rc::Inputs)),
+            row::button(name, on(c.list == Some(List::Inputs), kit::AUDIO), cr(Rc::Inputs)),
         ];
         if c.picks.len() > 1 && !c.all_that_plays() {
             items.push(row::plain(pick, cr(Rc::Channels)));
@@ -701,27 +723,9 @@ impl Create {
             row::button("PUNCH OUT", on(c.punch.1, kit::REC), cr(Rc::PunchOut)),
             row::button("LOOP TAKES", on(c.looped, kit::REC), cr(Rc::Loop)),
             row::stepper(nudge, cr(Rc::Nudge(-1)), cr(Rc::Nudge(1))),
+            row::button("RENDER TO EDIT", on(c.list == Some(List::Strips), kit::AUDIO), cr(Rc::Bounce)),
         ]);
         items
-    }
-
-    /// The inputs to pick from, over the bottom of `r`.
-    fn rec_list(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let n = self.rec.inputs.len().min((r.h / TOUCH) as usize).max(1);
-        let w = (r.w - 2.0 * kit::S2).min(420.0);
-        let b = Rect::new(r.x + kit::S2, r.y + r.h - n as f32 * TOUCH - kit::S1, w, n as f32 * TOUCH);
-        p.layer();
-        p.outlined(b.x, b.y, b.w, b.h, kit::R3, kit::INK2, 1.0, kit::LINE);
-        for (i, name) in self.rec.inputs.iter().enumerate().skip(self.rec.inputs.len() - n) {
-            let row = i + n - self.rec.inputs.len();
-            let q = Rect::new(b.x, b.y + row as f32 * TOUCH, b.w, TOUCH);
-            let chosen = i == self.rec.input;
-            if chosen {
-                p.rect(q.x + 2.0, q.y + 2.0, q.w - 4.0, q.h - 4.0, kit::R2, kit::INK4);
-            }
-            p.text_in(q.x + kit::S3, q.y + 29.0, q.w - 2.0 * kit::S3, kit::BODY, name);
-            hit(s, q, Target::Create(Cr::Rec(Rc::Input(i as u16))));
-        }
     }
 
     /// The take growing on the song as it is recorded, and the punch's edges, over the playlist's grid.
@@ -758,6 +762,25 @@ impl Create {
             let h = (v.min(1.0) * (g.row - 12.0) * 0.5).max(0.5);
             p.rect(x0 + i as f32 * 2.0, mid - h, 1.5, h * 2.0, 0.0, kit::REC);
         }
+    }
+}
+
+/// Names to pick from over the bottom of `r`, in as many columns as they need.
+fn rows(p: &mut Painter, s: &mut State, r: Rect, names: &[&str], chosen: Option<usize>, t: impl Fn(usize) -> Cr) {
+    let high = ((r.h / TOUCH) as usize).clamp(1, 8);
+    let columns = names.len().div_ceil(high).max(1);
+    let w = ((r.w - 2.0 * kit::S2) / columns as f32).min(if columns > 1 { 240.0 } else { 420.0 });
+    let n = names.len().min(high);
+    let b = Rect::new(r.x + kit::S2, r.y + r.h - n as f32 * TOUCH - kit::S1, w * columns as f32, n as f32 * TOUCH);
+    p.layer();
+    p.outlined(b.x, b.y, b.w, b.h, kit::R3, kit::INK2, 1.0, kit::LINE);
+    for (i, name) in names.iter().enumerate() {
+        let q = Rect::new(b.x + (i / high) as f32 * w, b.y + (i % high) as f32 * TOUCH, w, TOUCH);
+        if chosen == Some(i) {
+            p.rect(q.x + 2.0, q.y + 2.0, q.w - 4.0, q.h - 4.0, kit::R2, kit::INK4);
+        }
+        p.text_in(q.x + kit::S3, q.y + 29.0, q.w - 2.0 * kit::S3, kit::BODY, name);
+        hit(s, q, Target::Create(t(i)));
     }
 }
 
