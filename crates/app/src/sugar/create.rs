@@ -29,6 +29,7 @@ mod kit;
 mod midi;
 mod midi_panel;
 mod mixer;
+mod mixer_follow;
 mod pads;
 mod pianoroll;
 mod pianoroll_chords;
@@ -223,6 +224,8 @@ pub enum Named {
     Group(usize),
     /// A pad of the open channel's kit.
     Pad(usize),
+    /// The formula of a strip's follower.
+    Formula(usize, usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -547,7 +550,8 @@ impl Create {
         self.finding = false;
         let Some((what, text)) = self.naming.take() else { return };
         let name = text.trim();
-        if !keep || name.is_empty() {
+        // A formula taken out whole leaves the loudness alone.
+        if !keep || (name.is_empty() && !matches!(what, Named::Formula(..))) {
             return;
         }
         self.edit();
@@ -565,6 +569,9 @@ impl Create {
                 Some(Sound::Kit(kit)) => kit.pads.get_mut(i).map(|p| &mut p.name),
                 _ => None,
             },
+            Named::Formula(i, n) => {
+                self.project.strips.get_mut(i).and_then(|s| s.followers.get_mut(n)).map(|f| &mut f.formula)
+            }
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -587,6 +594,9 @@ impl Create {
                 Some(Sound::Kit(kit)) => kit.pads.get(i).map(|p| p.name.clone()),
                 _ => None,
             },
+            Named::Formula(i, n) => {
+                self.project.strips.get(i).and_then(|s| s.followers.get(n)).map(|f| f.formula.clone())
+            }
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
