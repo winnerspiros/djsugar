@@ -2,6 +2,7 @@
 //! its sends and its levels. [`crate::graph`] joins strips and runs them.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::dsp::{db_to_gain, gain_to_db, pan_gains};
 use crate::fx::{Block, Effect, EffectKind, EffectSpec, KeyTap, MOST, Transport};
@@ -11,6 +12,7 @@ use crate::param::{
     STRIP_WIDTH, Slot,
 };
 use crate::project::{Follower, MOST_DELAY, Output, Project, Strip};
+use crate::sample::Bank;
 
 /// Frames a strip runs at a time: automation moves on these steps.
 pub const SUB: usize = 64;
@@ -105,6 +107,8 @@ pub(crate) struct Insert {
     pub(crate) key: Option<Key>,
     fx: Box<dyn Effect>,
     kind: EffectKind,
+    /// The recorded space it plays through, told apart by where it is kept.
+    impulse: Option<usize>,
     /// The effect's knobs; a plugin's own are followed by [`crate::plugin`].
     values: Vec<f32>,
     on: bool,
@@ -119,13 +123,15 @@ pub(crate) struct Insert {
 
 impl Insert {
     /// `place` is the strip's id and the slot.
-    fn new(f: &EffectSpec, place: (u16, u8), key: Option<Key>, setup: &crate::Setup) -> Self {
-        let fx = f.build(setup.sample_rate).unwrap_or_else(|| plugin_effect(place, setup));
+    fn new(f: &EffectSpec, place: (u16, u8), key: Option<Key>, bank: &Bank, setup: &crate::Setup) -> Self {
+        let impulse = f.impulse.and_then(|id| bank.get(id));
+        let fx = f.build_with(setup.sample_rate, impulse.map(|s| &**s)).unwrap_or_else(|| plugin_effect(place, setup));
         let mut i = Self {
             key,
             late: Late::new(fx.latency()),
             fx,
             kind: f.kind.clone(),
+            impulse: impulse.map(|s| Arc::as_ptr(s).addr()),
             values: if matches!(f.kind, EffectKind::Plugin(_)) {
                 Vec::new()
             } else {
@@ -362,7 +368,7 @@ pub(crate) fn fader_gain(db: f32) -> f32 {
     if db <= -60.0 { 0.0 } else { db_to_gain(db) }
 }
 
-pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, setup: &crate::Setup) -> StripNode {
+pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, bank: &Bank, setup: &crate::Setup) -> StripNode {
     let key = |from: Option<u16>, tap: KeyTap| {
         let mut ids = p.tracks.iter().map(|t| t.id).chain(p.buses.iter().map(|b| b.id));
         Some(Key { from: ids.position(|id| Some(id) == from)?, tap })
@@ -370,7 +376,7 @@ pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, setup: &crate::Setup)
     let hears = |f: &EffectSpec| key(f.sidechain, f.key_tap);
     let follows = |f: &Follower| Some(Following::new(f, key(Some(f.from), f.tap)?, setup.sample_rate));
     let delay = (s.delay_ms.clamp(-MOST_DELAY, MOST_DELAY) * 0.001 * setup.sample_rate).round();
-    let inserts = s.inserts.iter().enumerate().map(|(n, f)| Insert::new(f, (id, n as u8), hears(f), setup)).collect();
+    let inserts = s.inserts.iter().enumerate().map(|(n, f)| Insert::new(f, (id, n as u8), hears(f), bank, setup)).collect();
     let sends = s.sends.iter().map(|x| SendNode { level: fader_gain(x.level_db), pre: x.pre_fader }).collect();
     let trim = db_to_gain(s.trim_db);
     let mut strip = StripNode {
@@ -573,9 +579,10 @@ impl StripNode {
     /// the fader moves from where it was. Trades boxes only, so it neither allocates nor frees.
     pub(crate) fn adopt(&mut self, old: &mut StripNode) {
         for i in 0..self.inserts.len() {
-            let nth = self.inserts[..i].iter().filter(|x| x.kind == self.inserts[i].kind).count();
+            let alike = |a: &Insert, b: &Insert| a.kind == b.kind && a.impulse == b.impulse;
+            let nth = self.inserts[..i].iter().filter(|x| alike(x, &self.inserts[i])).count();
             let new = &mut self.inserts[i];
-            let mut same = old.inserts.iter_mut().filter(|x| x.kind == new.kind);
+            let mut same = old.inserts.iter_mut().filter(|x| alike(x, new));
             if let Some(o) = same.nth(nth) {
                 new.adopt(o);
             }
@@ -646,7 +653,7 @@ mod tests {
     const RATE: f32 = 48_000.0;
 
     fn strip(s: &Strip) -> StripNode {
-        build_strip(s, 1, &Project::new("S"), &Setup::new(RATE))
+        build_strip(s, 1, &Project::new("S"), &Bank::default(), &Setup::new(RATE))
     }
 
     /// The strip's output for `steps` steps of a left and a right level.

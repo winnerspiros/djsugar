@@ -373,7 +373,7 @@ impl Graph {
             .iter()
             .enumerate()
             .map(|(i, (id, s))| Node {
-                strip: build_strip(s, *id, p, setup),
+                strip: build_strip(s, *id, p, bank, setup),
                 inputs: if i < sources.len() { vec![Input::new(From::Source(i), None, 1.0)] } else { Vec::new() },
                 keys: Vec::new(),
                 input: None,
