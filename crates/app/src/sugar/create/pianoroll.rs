@@ -18,6 +18,7 @@ use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Soun
 use crate::state::{Key, Mods, State, Target};
 
 mod key;
+mod marks;
 mod record;
 mod send;
 mod span;
@@ -175,6 +176,9 @@ pub enum Pr {
     Invert,
     /// Time put in, or taken out, where the chosen notes are, or a bar of it at the marker.
     Space(bool),
+    /// A marker put at the cursor, or taken from it; and marker `n` of the pattern tapped.
+    MarkHere,
+    Mark(u16),
     /// A setting of the open tool's knobs taken, ready-made ones first, or taken away while FORGET is on; and
     /// its knobs as they stand kept as one.
     Preset(u8),
@@ -608,7 +612,7 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 51] = [
+const TYPED: [(With, char, Pr); 52] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
     (With::None, 'd', Pr::Mode(Mode::Erase)),
@@ -622,6 +626,7 @@ const TYPED: [(With, char, Pr); 51] = [
     (With::None, 'k', Pr::Lock),
     (With::None, 'g', Pr::Ghosts),
     (With::None, 'l', Pr::LoopSpan),
+    (With::None, 'm', Pr::MarkHere),
     (With::Shift, 'q', Pr::Quick(Quick::Starts)),
     (With::Shift, 'd', Pr::Quick(Quick::Short)),
     (With::Ctrl, 'a', Pr::All),
@@ -1214,6 +1219,7 @@ impl Create {
                 self.roll.hold = Some(Hold::Keys);
             }
             Pr::Ruler => self.roll.hold = Some(Hold::Range { from: self.roll.grid.tick_at(at.0), moved: false }),
+            Pr::Mark(i) => self.roll_mark_tap(s, usize::from(i)),
             Pr::Overview => {
                 self.roll.hold = Some(Hold::Overview(self.roll_span()));
                 self.roll_moved(at);
@@ -1283,6 +1289,7 @@ impl Create {
                 | Pr::Backdrop
                 | Pr::Follow
                 | Pr::Replace
+                | Pr::MarkHere
                 | Pr::LoopSpan
                 | Pr::Copying
                 | Pr::Rekey
@@ -1526,6 +1533,7 @@ impl Create {
                 self.roll.told = Some(kept.map_or_else(|e| e, |name| format!("Kept as {name}")));
                 self.roll.presets = tools::presets::kept(tool);
             }
+            Pr::MarkHere => self.roll_mark(),
             Pr::Space(insert) => {
                 let (snap, notes) = (ctx.snap.max(1), self.roll_notes());
                 let sel = || self.roll.sel.iter().filter_map(|&i| notes.get(i));
@@ -1551,6 +1559,7 @@ impl Create {
             | Pr::Menu(_)
             | Pr::Away
             | Pr::List
+            | Pr::Mark(_)
             | Pr::Knob(_) => {}
         }
         self.roll_clamp();
@@ -2307,6 +2316,8 @@ impl Create {
                     self.roll_rotate(by);
                 } else if m.shift || m.alt {
                     self.roll_nudge(by);
+                } else if m.ctrl {
+                    self.roll_to_mark(key == Key::Right);
                 } else {
                     self.roll.marker = (i64::from(self.roll.marker) + by).max(0) as u32;
                 }
@@ -2952,6 +2963,49 @@ mod tests {
         s.create.roll_do(Pr::Backdrop);
         assert!(shapes(&mut s) + 40 < with, "its columns are drawn, and gone when it is off");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn markers_name_places_along_a_pattern_and_the_cursor_goes_to_them() {
+        let mut s = open(DESK, &[(0, 4, 60), (40, 4, 64)]);
+        let marks = |s: &State| -> Vec<(u32, String)> {
+            s.create.project.patterns[0].marks.iter().map(|m| (m.at, m.name.clone())).collect()
+        };
+        s.create.roll.marker = 16 * STEP;
+        s.create_key(Key::Char('m'), Mods::default());
+        s.create.roll.marker = 4 * STEP + 3;
+        swipe(&mut s, Pr::Menu(Menu::Tools), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.rect_of(Target::Create(Cr::Roll(Pr::MarkHere))).is_some(), "the list has it");
+        swipe(&mut s, Pr::MarkHere, &[(300.0, 300.0)]);
+        swipe(&mut s, Pr::Away, &[(5.0, 5.0)]);
+        assert_eq!(marks(&s), [(4, "Verse".to_string()), (16, "Intro".to_string())], "in order, each a new part");
+        s.create.roll.marker = 0;
+        s.create_key(Key::Right, ctrl());
+        s.create_key(Key::Right, ctrl());
+        s.create_key(Key::Right, ctrl());
+        assert_eq!(s.create.roll.marker, 16 * STEP, "to the next, and no further than the last");
+        s.create_key(Key::Left, ctrl());
+        assert_eq!(s.create.roll.marker, 4 * STEP);
+        paint_at(&mut s, DESK.0, DESK.1);
+        let flag = s.rect_of(Target::Create(Cr::Roll(Pr::Mark(1)))).expect("a marker in view has its flag");
+        assert!(flag.w >= 47.5 && flag.y < s.create.roll.grid.r.y, "{flag:?}");
+        swipe(&mut s, Pr::Mark(1), &[(flag.x + 4.0, flag.y + 4.0)]);
+        assert_eq!(s.create.roll.marker, 16 * STEP, "a tap takes the cursor there");
+        swipe(&mut s, Pr::Mark(1), &[(flag.x + 4.0, flag.y + 4.0)]);
+        assert!(s.create.naming.is_some(), "a second tap names it");
+        s.create.typed_mut().clear();
+        s.create.typed_mut().push_str("Hook");
+        paint_at(&mut s, DESK.0, DESK.1);
+        s.create.typed_end(true);
+        assert_eq!(marks(&s)[1], (16, "Hook".to_string()));
+        // Kept in the file, and taken away by the same button that put it.
+        let back = Project::from_json(&s.create.project.to_json()).expect("it reads back");
+        assert_eq!(back.patterns[0].marks, s.create.project.patterns[0].marks);
+        s.create_key(Key::Char('m'), Mods::default());
+        assert_eq!(marks(&s), [(4, "Verse".to_string())]);
+        undo(&mut s);
+        assert_eq!(marks(&s).len(), 2, "one step of undo");
     }
 
     #[test]

@@ -228,6 +228,8 @@ pub enum Cr {
 /// What a new name is typed for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Named {
+    /// A marker of the open pattern, in the piano roll.
+    RollMark(usize),
     Strip(usize),
     Track(usize),
     Marker(usize),
@@ -612,6 +614,9 @@ impl Create {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
             Named::Track(i) => Some(&mut self.project.track_mut(i).name),
             Named::Marker(i) => self.project.markers.get_mut(i).map(|m| &mut m.name),
+            Named::RollMark(i) => {
+                self.project.patterns.get_mut(self.pattern).and_then(|p| p.marks.get_mut(i)).map(|m| &mut m.name)
+            }
             Named::Clip(i) => self.project.clips.get_mut(i).map(|c| &mut c.name),
             Named::Arrangement(i) => self.project.arrangements.get_mut(i).map(|a| &mut a.name),
             Named::Value(id) => return self.knob_typed(id, name),
@@ -640,6 +645,9 @@ impl Create {
             Named::Strip(i) => self.project.strips.get(i).map(|s| s.name.clone()),
             Named::Track(i) => Some(self.project.track(i).name),
             Named::Marker(i) => self.project.markers.get(i).map(|m| m.name.clone()),
+            Named::RollMark(i) => {
+                self.project.patterns.get(self.pattern).and_then(|p| p.marks.get(i)).map(|m| m.name.clone())
+            }
             Named::Clip(i) => (i < self.project.clips.len()).then(|| self.clip_name(i)),
             Named::Arrangement(i) => self.project.arrangements.get(i).map(|a| a.name.clone()),
             Named::Value(id) => self.knob_value(id),

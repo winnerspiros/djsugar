@@ -362,6 +362,7 @@ impl Pattern {
         json!({
             "name": self.name, "len": self.len, "steps": self.steps, "colour": self.colour, "loops": self.loops,
             "notes": list(&self.notes, |row| list(row, |n| n.to_json())), "hits": list(&self.hits, hits),
+            "marks": list(&self.marks, |m| json!([m.at, m.name])),
         })
     }
 
@@ -377,6 +378,9 @@ impl Pattern {
         for (row, from) in p.notes.iter_mut().zip(v.list("notes")) {
             row.extend(from.as_array().into_iter().flatten().filter_map(Note::from_json));
         }
+        let mark = |m: &Value| Some(Marker { at: whole(m.get(0)?)?, name: m.get(1)?.as_str()?.to_owned() });
+        p.marks = v.list("marks").iter().filter_map(mark).collect();
+        p.marks.sort_by_key(|m| m.at);
         for (n, from) in p.loops.iter_mut().zip(v.list("loops")) {
             *n = whole(from).unwrap_or(0).min(MOST_STEPS);
         }
