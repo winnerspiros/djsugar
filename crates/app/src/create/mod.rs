@@ -43,6 +43,7 @@ pub mod surface;
 pub mod sync;
 pub mod synths;
 pub mod tables;
+pub mod takes;
 pub mod tie_sets;
 pub mod tools;
 

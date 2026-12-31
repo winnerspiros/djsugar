@@ -264,22 +264,18 @@ const NEAR: usize = 200;
 /// was played to. `looped` is the span the studio goes round in; `latest` as [`Tape::looked`].
 pub fn passes(beats: &[Beat], (out, rate): (f64, f64), late: f64, looped: (u64, u64), latest: bool) -> Vec<Pass> {
     // While the song runs on, the mix's count and the song's place keep their distance.
-    let apart = |b: &Beat| (b.out + u64::from(b.frames)) as i64 - b.at as i64;
+    let gap = |b: &Beat| (b.out + u64::from(b.frames)) as i64 - b.at as i64;
     let mut runs: Vec<(usize, usize)> = Vec::new();
     // Before the song is first heard (a late effect holds it back) its place stands still.
     for (i, b) in beats.iter().enumerate().filter(|(_, b)| b.playing && b.at > 0) {
         match runs.last_mut() {
-            Some((a, z)) if apart(&beats[*a]) == apart(b) => *z = i,
+            Some((a, z)) if gap(&beats[*a]) == gap(b) => *z = i,
             _ => runs.push((i, i)),
         }
     }
-    // The input's clock against the mix's, in seconds: each buffer's is off by as much as the devices' own
-    // buffers, so the middle of many is taken.
     let ahead = |a: usize, z: usize| {
         let near = &beats[a.saturating_sub(NEAR)..(z + 1 + NEAR).min(beats.len())];
-        let mut d: Vec<f64> = near.iter().map(|b| b.came as f64 / rate - b.out as f64 / out).collect();
-        d.sort_by(f64::total_cmp);
-        if latest { d[d.len() - 1] } else { d[d.len() / 2] }
+        apart(near, (out, rate), latest)
     };
     let made = runs.iter().enumerate().map(|(k, &(a, z))| {
         let (first, last) = (&beats[a], &beats[z]);
@@ -290,7 +286,7 @@ pub fn passes(beats: &[Beat], (out, rate): (f64, f64), late: f64, looped: (u64, 
         // Going round inside a buffer, the pass ran on to the loop's end.
         let goes_round = runs.get(k + 1).is_some_and(|r| r.0 == z + 1 && beats[r.0].at < last.at);
         let to = if goes_round { looped.1 } else { last.at };
-        let heard = (from as i64 + apart(first)) as f64 / out;
+        let heard = (from as i64 + gap(first)) as f64 / out;
         Pass { from, to, input: (heard + ahead(a, z) + late) * rate }
     });
     made.filter(|p| p.to > p.from).collect()
@@ -301,11 +297,13 @@ pub fn together(x: &[[f32; 2]], lanes: usize) -> Vec<[f32; 2]> {
     x.chunks_exact(lanes).map(|f| f.iter().fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]])).collect()
 }
 
-/// Seconds the input lies behind the mix's count, by the middle of many buffers.
-fn apart(beats: &[Beat], (out, rate): (f64, f64)) -> f64 {
+/// Seconds the input's clock is ahead of the mix's. Each buffer's is off by as much as the devices' own buffers, so
+/// the middle of many is taken, or the latest where [`Tape::looked`].
+pub fn apart(beats: &[Beat], (out, rate): (f64, f64), latest: bool) -> f64 {
     let mut d: Vec<f64> = beats.iter().map(|b| b.came as f64 / rate - b.out as f64 / out).collect();
     d.sort_by(f64::total_cmp);
-    d.get(d.len() / 2).copied().unwrap_or(0.0)
+    let i = if latest { d.len().saturating_sub(1) } else { d.len() / 2 };
+    d.get(i).copied().unwrap_or(0.0)
 }
 
 /// Seconds from a probe's start in the mix, at its frame `began`, to its coming in: `x` is what was recorded, whose
@@ -320,7 +318,7 @@ pub fn delay(
     let mono = x.iter().map(|f| (f[0] + f[1]) * 0.5).collect();
     let heard = djsugar_studio::Sample::mono(rate as f32, mono).at_rate(out as f32);
     // Where in the recording the mix played the probe, had it come at once.
-    let from = (began as f64 / out + apart(beats, (out, rate))) * out - first as f64 / rate * out;
+    let from = (began as f64 / out + apart(beats, (out, rate), false)) * out - first as f64 / rate * out;
     let at = from.max(0.0) as usize;
     let d = djsugar_engine::round_trip::delay_fine(probe, heard.left.get(at..)?)?;
     Some((d + at as f64 - from) / out).filter(|d| (0.0..0.9).contains(d))

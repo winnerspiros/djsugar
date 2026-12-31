@@ -807,7 +807,7 @@ impl Create {
                 }
                 self.project = moved.project;
             }
-            live.sync(&self.project, what);
+            live.sync(self.rec.heard(&self.project, self.clip), what);
         }
         self.aim_keys();
         self.sound_tick(s);
@@ -879,13 +879,17 @@ impl Create {
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
+                let lanes = self.lanes_mark();
                 self.history.undo(&mut self.project);
+                self.lanes_find(lanes);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
             }
             Cr::Redo => {
+                let lanes = self.lanes_mark();
                 self.history.redo(&mut self.project);
+                self.lanes_find(lanes);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
@@ -1082,7 +1086,7 @@ impl Create {
                 self.presets_drag(from, dy)
             }
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
-            (Cr::Rec(t), _) => self.rec_drag(t, x),
+            (Cr::Rec(record::Rc::Lane(record::lanes::Ln::Sweep(_))), _) => self.lanes_drag(x),
             (Cr::Fader(_), Some(Grab::Level(_))) => self.fader_drag(dy),
             (Cr::Turn(id), Some(Grab::Level(v))) => self.turn_drag(id, v, (dx, dy)),
             (Cr::Mix(m), _) => self.mix_drag(m, x, y),
@@ -1109,12 +1113,12 @@ impl Create {
         if let Cr::Pads(t) = t {
             return self.pads_release(s, t, at);
         }
-        if let Cr::Rec(_) = t {
-            self.rec_release();
-            return true;
-        }
         if let Cr::Edit(t) = t {
             self.ed_release(s, t, at);
+            return true;
+        }
+        if let Cr::Rec(record::Rc::Lane(record::lanes::Ln::Sweep(_))) = t {
+            self.lanes_release(at.0);
             return true;
         }
         if self.touch.pinch.take().is_some() {
@@ -1181,6 +1185,7 @@ impl Create {
         match key {
             Key::F(1) => self.shell_press(shell::Sh::Keys),
             Key::Escape if self.shell.keys => self.shell_press(shell::Sh::Keys),
+            Key::Escape if self.list.menu.is_none() && !self.files && self.lanes_key() => {}
             Key::F(10) => self.shell_press(shell::Sh::Split),
             Key::Char('t') if m.ctrl && m.shift => self.shell_press(shell::Sh::Tap),
             _ => return self.view_key(s, key, m),

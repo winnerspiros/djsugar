@@ -32,6 +32,7 @@ mod ops;
 mod paint;
 mod paint_view;
 mod pick;
+pub mod punch;
 mod repair;
 pub mod row;
 mod slices;
@@ -1245,6 +1246,9 @@ impl Create {
             Ed::Rec => return self.rec_begin(s, Dest::Editor),
             _ => {}
         }
+        if self.ed_held(s, t) {
+            return;
+        }
         let tap = self.tap;
         let Some(e) = self.editor.open.as_deref_mut() else { return };
         if t != Ed::Done {
@@ -2220,6 +2224,9 @@ impl Create {
     /// Steps the editor's own history back or on; false when it does not show.
     pub(super) fn ed_undo(&mut self, back: bool) -> bool {
         let editing = self.editing();
+        if editing && self.rec.over() {
+            return true;
+        }
         let Some(e) = self.editor.open.as_deref_mut().filter(|_| editing) else { return false };
         let to = if back { e.hist.at().checked_sub(1) } else { Some(e.hist.at() + 1) };
         if let Some(i) = to.filter(|_| e.job.is_none()) {
@@ -2294,7 +2301,7 @@ impl Create {
             return kit::centred(p, r, kit::BODY, &format!("Opening {name}..."));
         };
         e.beat = self.project.seconds_per_step() * 4.0;
-        let playing = self.booth.as_ref().and_then(|b| b.playing());
+        let playing = self.rec.placed(self.booth.as_ref().and_then(|b| b.playing()));
         let taking = self.rec.recording().then(|| format!("Stop {:.1}s", self.rec.seconds()));
         let snap = match e.snap {
             Snap::Off => "Snap off",
@@ -2306,6 +2313,7 @@ impl Create {
             (if playing.is_some() { "Stop" } else { "Play" }, playing.is_some(), Cr::Edit(Ed::Play)),
             ("Loop", e.looped, Cr::Edit(Ed::Loop)),
             (taking.as_deref().unwrap_or("Rec"), taking.is_some(), Cr::Edit(Ed::Rec)),
+            ("Recorder", self.rec.open, Cr::Rec(super::record::Rc::Open)),
             (if e.both { "Both" } else { "Spectrum" }, e.spectral, Cr::Edit(Ed::Spectrum)),
             (snap, e.snap != Snap::Off, Cr::Edit(Ed::Snap)),
             (if e.sel.is_some() { "Zoom" } else { "Fit" }, false, Cr::Edit(Ed::Zoom)),
@@ -2315,6 +2323,19 @@ impl Create {
         ];
         let (_, top) = self.tool_row(p, s, r, &items);
         let r = Rect::new(r.x, r.y + top, r.w, r.h - top);
+        // The recorder has the place of the buttons while it is open.
+        if self.rec.open {
+            let strip = self.rec_strip(p, r, true);
+            let room = strip.room;
+            let room = Rect::new(room.x + kit::S2, room.y, room.w - 2.0 * kit::S2, room.h - kit::S1);
+            e.sound(p, s, room, playing);
+            self.rec_over(p, &e);
+            if e.list {
+                e.steps(p, s, room);
+            }
+            self.editor.open = Some(e);
+            return self.rec_panel(p, s, strip);
+        }
         // The buttons stand at the bottom, as high as they need; the sound has all the rest.
         let like = self.editor.like.as_ref().map(|l| l.0.as_str());
         let tools = e.tools(self.editor.clip.is_some(), !self.editor.rough, like);

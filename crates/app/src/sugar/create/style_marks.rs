@@ -385,6 +385,7 @@ fn work(a: Act) -> (Icon, u8) {
 fn rec(t: Rc) -> Option<(Icon, u8)> {
     Some(match t {
         Rc::Open => (Icon::Mic, 1),
+        Rc::Takes => (Icon::Stems, 1),
         Rc::Take => (Icon::Rec, 0),
         Rc::Inputs => (Icon::Mic, 0),
         Rc::Hear => (Icon::Volume, 0),
@@ -396,9 +397,7 @@ fn rec(t: Rc) -> Option<(Icon, u8)> {
         Rc::Measure => (Icon::Count, 2),
         Rc::Catch => (Icon::Undo, 2),
         Rc::Bounce => (Icon::Sound, 2),
-        Rc::Takes => (Icon::Stems, 2),
-        Rc::KeepPlayed => (Icon::Check, 2),
-        Rc::LanePage => (Icon::Next, 2),
+        Rc::Way => (Icon::Route, 1),
         _ => return None,
     })
 }
