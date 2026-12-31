@@ -38,6 +38,25 @@ pub enum Mode {
     Toggle,
     /// On while held.
     Gate,
+    /// Endless encoders whose bit 64 means down: 1 to 63 up, 65 to 127 down by 1 to 63.
+    Signed,
+    /// Endless encoders about 64: 65 up by one, 63 down by one.
+    Offset,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 6] = [Mode::Absolute, Mode::Relative, Mode::Toggle, Mode::Gate, Mode::Signed, Mode::Offset];
+
+    /// How far an endless encoder's byte turns; none for the other modes.
+    pub fn turn(self, v: u8) -> Option<f32> {
+        let v = f32::from(v & 0x7F);
+        match self {
+            Mode::Relative => Some(if v < 64.0 { v } else { v - 128.0 }),
+            Mode::Signed => Some(if v < 64.0 { v } else { 64.0 - v }),
+            Mode::Offset => Some(v - 64.0),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +77,7 @@ impl Binding {
             Source::Bend { channel } => format!("bend {channel}"),
             Source::Pressure { channel } => format!("pressure {channel}"),
         };
-        let mode = ["absolute", "relative", "toggle", "gate"][self.mode as usize];
+        let mode = ["absolute", "relative", "toggle", "gate", "signed", "offset"][self.mode as usize];
         format!("{}\t{src}\t{mode}\t{}\t{}", self.param, self.low, self.high)
     }
 
@@ -83,6 +102,8 @@ impl Binding {
             "relative" => Mode::Relative,
             "toggle" => Mode::Toggle,
             "gate" => Mode::Gate,
+            "signed" => Mode::Signed,
+            "offset" => Mode::Offset,
             _ => Mode::Absolute,
         };
         Some(Binding { source, param: param.to_string(), mode, low, high })
@@ -171,9 +192,8 @@ impl Learn {
             let last = self.values.get(&b.param).map_or(0.0, |v| ((v - b.low) / (b.high - b.low)).clamp(0.0, 1.0));
             let unit = match (b.source, status & 0xF0) {
                 (Source::Control { channel: c, number }, 0xB0) if c == channel && number == d1 => match b.mode {
-                    Mode::Relative => {
-                        let step = if d2 < 64 { f32::from(d2) } else { f32::from(d2) - 128.0 };
-                        Some((last + step / 127.0).clamp(0.0, 1.0))
+                    Mode::Relative | Mode::Signed | Mode::Offset => {
+                        b.mode.turn(d2).map(|step| (last + step / 127.0).clamp(0.0, 1.0))
                     }
                     Mode::Toggle => (d2 >= 64).then_some(if last >= 0.5 { 0.0 } else { 1.0 }),
                     Mode::Gate => Some(if d2 >= 64 { 1.0 } else { 0.0 }),
@@ -215,7 +235,9 @@ impl Learn {
     pub fn echo(&self, param: &str, value: f32) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         for b in self.bindings.iter().filter(|b| b.param == param) {
-            let unit = ((value - b.low) / (b.high - b.low).max(f32::EPSILON)).clamp(0.0, 1.0);
+            // A range may run backwards, for a control turned the other way.
+            let span = if b.high == b.low { 1.0 } else { b.high - b.low };
+            let unit = ((value - b.low) / span).clamp(0.0, 1.0);
             let seven = (unit * 127.0).round() as u8;
             match b.source {
                 Source::Control { channel, number } => out.push(vec![0xB0 | channel, number, seven]),
@@ -297,6 +319,20 @@ mod tests {
         assert!((up - 20.0 / 127.0).abs() < 1e-6, "{up}");
         let down = l.message(&[0xB0, 80, 118])[0].1;
         assert!(down.abs() < 1e-6, "{down}");
+    }
+
+    #[test]
+    fn encoders_of_each_kind_and_a_backwards_range() {
+        assert_eq!([Mode::Relative, Mode::Signed, Mode::Offset].map(|m| m.turn(127).unwrap()), [-1.0, -63.0, 63.0]);
+        assert_eq!([Mode::Relative, Mode::Signed, Mode::Offset].map(|m| m.turn(65).unwrap()), [-63.0, -1.0, 1.0]);
+        let mut l = Learn::default();
+        l.arm("vol");
+        l.message(&[0xB0, 40, 1]);
+        l.set_mode("vol", Mode::Absolute, 1.0, 0.0);
+        assert_eq!(l.message(&[0xB0, 40, 127])[0].1, 0.0);
+        assert_eq!(l.echo("vol", 0.0), vec![vec![0xB0, 40, 127]], "shown turned the same way");
+        l.set_mode("vol", Mode::Offset, 0.0, 1.0);
+        assert_eq!(Learn::load(&l.save()).bindings(), l.bindings());
     }
 
     #[test]

@@ -395,7 +395,7 @@ impl Create {
             Dm::Automate => self.automate(s, id),
             Dm::Learn => {
                 self.learning = true;
-                self.learned().arm(&id.pack().to_string());
+                self.links().arm(&crate::create::links::Tie::Knob(id));
                 say(s, "Move a knob or fader on your controller".into());
             }
             Dm::Shut => {}

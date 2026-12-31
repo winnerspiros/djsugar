@@ -3241,6 +3241,11 @@ impl State {
         }
     }
 
+    /// A bundled sound's file, as bytes.
+    pub(crate) fn sample_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        (self.read)(name)
+    }
+
     fn on_disk(&self, source: &Source) -> Option<std::path::PathBuf> {
         match source {
             Source::File(p) => Some(p.to_path_buf()),
@@ -8549,6 +8554,13 @@ impl State {
     /// Plays Create's studio in the main mix, or takes it out; false with no sound running.
     pub(crate) fn set_voice(&mut self, voice: Option<Box<dyn djsugar_engine::Voice>>) -> bool {
         self.control.as_deref().map(|c| c.set_voice(voice)).is_some()
+    }
+
+    /// Has the MIDI clock go out and come in as `y` says.
+    pub(crate) fn set_midi_sync(&self, y: &crate::create::sync::Sync) {
+        if let Some(c) = self.control.as_deref() {
+            c.set_midi_sync(y);
+        }
     }
 
     /// The MIDI clock Create follows, while the decks are set to follow one.

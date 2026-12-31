@@ -98,12 +98,12 @@ const FILE_ROW: f32 = 48.0;
 /// The width of the switch to the instrument's knobs.
 const KNOBS: f32 = 66.0;
 
-type Slot<T> = Arc<Mutex<Option<T>>>;
+pub(super) type Slot<T> = Arc<Mutex<Option<T>>>;
 type Chopped = Option<(Kit, Look, Arc<djsugar_studio::Sample>)>;
 type Opened = (Option<Arc<Loaded>>, Vec<String>, Vec<((u8, u8), (u8, u8))>);
 
 /// Work done beside the screen, its answer taken once there.
-fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
+pub(super) fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
     let slot = Arc::new(Mutex::new(None));
     let out = slot.clone();
     let _ = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
@@ -207,6 +207,11 @@ impl std::fmt::Debug for Panel {
 }
 
 impl Panel {
+    /// Whether a song is being cut across the pads.
+    pub fn cutting(&self) -> bool {
+        self.chopping.is_some()
+    }
+
     pub fn busy(&self) -> bool {
         self.looking.is_some()
             || self.chopping.is_some()
@@ -845,21 +850,6 @@ impl Create {
         }
     }
 
-    /// Under the browser's own buttons: the picked sound cut across pads, or put on the open pad.
-    pub(super) fn pads_from_browser(&mut self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
-        if self.browse == 0 {
-            return 0.0;
-        }
-        let on = self.picked.is_some();
-        let w = (r.w - 6.0) * 0.5;
-        let label = if self.pads.chopping.is_some() { "Cutting..." } else { "Cut to pads" };
-        chip(p, s, Rect::new(r.x, r.y, w, r.h), label, on, Cr::Pads(Pd::Chop));
-        if self.kit().is_some() {
-            chip(p, s, Rect::new(r.x + w + 6.0, r.y, w, r.h), "Onto the pad", on, Cr::Pads(Pd::AddPicked));
-        }
-        LINE
-    }
-
     pub(super) fn pads_section(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let r = Rect::new(r.x + S2, r.y + S2, r.w - 2.0 * S2, r.h - 2.0 * S2);
         self.pads.lists = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
@@ -1262,7 +1252,7 @@ fn pad_layers(kit: Option<&Kit>, i: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{SOUND, sounds};
+    use super::super::SOUND;
     use super::*;
     use crate::create::PPQ;
     use crate::state::View;
@@ -1270,8 +1260,7 @@ mod tests {
     fn state() -> State {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
-        let i = sounds().iter().position(|x| x.0 == "Drum pads").unwrap();
-        s.create.item(i);
+        super::super::tests::add_sound(&mut s, "Drum pads");
         s
     }
 
@@ -1498,8 +1487,7 @@ mod tests {
             std::fs::write(dir.join(n), crate::sounds::wav(2, 44_100, &flat)).unwrap();
         }
         let mut s = state();
-        let i = sounds().iter().position(|x| x.0 == "Multi-sample").unwrap();
-        s.create.item(i);
+        super::super::tests::add_sound(&mut s, "Multi-sample");
         s.create.pads.files = Some(vec![dir.clone()]);
         super::super::tests::paint_at(&mut s, 890.0, 411.0);
         let r = s.rect_of(Target::Create(Cr::Pads(Pd::File(0)))).expect("the folder is listed");
