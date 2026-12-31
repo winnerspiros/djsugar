@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use djsugar_studio::Sample;
 use djsugar_studio::fx::EffectKind;
 use djsugar_studio::onsets::Onsets;
+use djsugar_studio::warp::Kind as Nature;
 use sugar_layout::Rect;
 use sugar_ui::Painter;
 
@@ -28,7 +29,7 @@ mod spectrum;
 mod view;
 
 use doc::{Doc, History, Peak, Piece};
-use ops::{Done, Drawn, Op, Voices};
+use ops::{Done, Drawn, Lane, Op, Time, Voices};
 use view::{EFFECT, KNOB, LEAST, OVER, RULER, TOLD};
 
 /// What a press in the editor touched.
@@ -67,8 +68,11 @@ pub enum Ed {
     KnobPage,
     /// The effect's next or last ready-made setting.
     Preset(i8),
-    /// The volume (false) or the pan (true) drawn over the sound.
-    Draw(bool),
+    /// The volume, the pan or the pitch drawn over the sound.
+    Draw(Lane),
+    /// What the sound is, for how it is stretched; and whether its vowels stay when its pitch moves.
+    Kind(i8),
+    Vowels,
     /// Whether work is done to each slice of the selection by itself.
     Each,
     /// The last work done once more, here.
@@ -119,6 +123,7 @@ pub enum Act {
     Stretch,
     Speed,
     FitTempo,
+    FitBeats,
     FitKey,
     Denoise,
     Declick,
@@ -158,10 +163,16 @@ pub enum Par {
     Match,
     /// The key a looped sound is at its own pitch on.
     Root,
+    /// Hundredths of a semitone with the pitch.
+    Cents,
+    /// Semitones the vowels are moved.
+    Vowels,
+    /// Beats of the song a span is made to last; none for the nearest whole beat.
+    Beats,
 }
 
 /// Each value's start, step and ends.
-const PARS: [(f32, f32, f32, f32); 15] = [
+const PARS: [(f32, f32, f32, f32); 18] = [
     (-3.0, 1.0, -48.0, 48.0),
     (-1.0, 1.0, -24.0, 0.0),
     (-14.0, 1.0, -40.0, -6.0),
@@ -177,6 +188,9 @@ const PARS: [(f32, f32, f32, f32); 15] = [
     (2.0, 1.0, 0.0, 6.0),
     (70.0, 10.0, 10.0, 100.0),
     (60.0, 1.0, 1.0, 127.0),
+    (0.0, 5.0, -50.0, 50.0),
+    (0.0, 1.0, -12.0, 12.0),
+    (0.0, 1.0, 0.0, 64.0),
 ];
 
 /// Where an edge or the cursor goes when it is let near something.
@@ -299,8 +313,11 @@ pub struct Session {
     /// Its setting picked last; 0 for its own start.
     preset: usize,
     drawn: Drawn,
-    /// Whether touches draw the volume or the pan.
-    drawing_level: Option<bool>,
+    /// What touches draw.
+    drawing_level: Option<Lane>,
+    nature: Nature,
+    /// Whether the vowels stay, moved by [`Par::Vowels`], or go with the pitch.
+    vowels: bool,
     each: bool,
     last: Option<Op>,
     page: usize,
@@ -442,6 +459,8 @@ impl Session {
             preset: 0,
             drawn: Drawn::default(),
             drawing_level: None,
+            nature: Nature::default(),
+            vowels: false,
             each: false,
             last: None,
             page: 0,
@@ -492,7 +511,7 @@ impl Session {
         let n = self.doc().len();
         self.cursor = self.cursor.min(n);
         self.sel = self.sel.take().map(|r| r.start.min(n)..r.end.min(n)).filter(|r| r.len() > 1);
-        for points in [&mut self.drawn.volume, &mut self.drawn.pan] {
+        for points in &mut self.drawn.lanes {
             points.retain(|p| p.0 <= n);
         }
         self.view(self.from, self.per);
@@ -567,16 +586,22 @@ impl Session {
             Act::Mono => Op::Mono,
             Act::Width => Op::Width(v(Par::Width) / 100.0),
             Act::Silence => Op::Silence,
-            Act::Stretch => Op::Stretch(f64::from(v(Par::Length)) / 100.0, v(Par::Pitch)),
+            Act::Stretch => {
+                Op::Stretch(self.time(f64::from(v(Par::Length)) / 100.0, v(Par::Pitch) + v(Par::Cents) / 100.0))
+            }
             Act::Speed => Op::Speed(f64::from(v(Par::Speed)) / 100.0),
             Act::FitTempo => {
                 let g = self.heard.and_then(|h| h.grid).ok_or("No steady beat was heard in it")?;
-                Op::Stretch(g.bpm / f64::from(song.bpm.max(20.0)), 0.0)
+                Op::Stretch(self.time(g.bpm / f64::from(song.bpm.max(20.0)), 0.0))
+            }
+            Act::FitBeats => {
+                let secs = self.doc().secs(self.span().len());
+                Op::Stretch(self.time(self.beats(song, secs) * song.seconds_per_step() * 4.0 / secs.max(1e-3), 0.0))
             }
             Act::FitKey => {
                 let k = self.heard.and_then(|h| h.key).ok_or("No key was heard in it")?;
                 let minor = crate::create::SCALES[song.scale.min(crate::create::SCALES.len() - 1)].1.contains(&3);
-                Op::Stretch(1.0, f32::from(key_shift(k, song.root % 12, minor)))
+                Op::Stretch(self.time(1.0, f32::from(key_shift(k, song.root % 12, minor))))
             }
             Act::Denoise => Op::Denoise(self.noise.clone(), v(Par::Denoise)),
             Act::Declick => Op::Declick(v(Par::Clicks) / 100.0),
@@ -591,10 +616,23 @@ impl Session {
             Act::Round => Op::Round,
             // It needs the tone kept outside the document: see [`Create::ed_op`].
             Act::Match => return Err("Pick a sound to be like, and tap Like this".into()),
-            Act::Drawn => Op::Shape(Box::new(self.drawn.clone())),
+            Act::Drawn => Op::Shape(Box::new(Drawn { time: self.time(1.0, 0.0), ..self.drawn.clone() })),
             Act::Voice => Op::Voice(Voices::Only),
             Act::NoVoice => Op::Voice(Voices::Without),
         })
+    }
+
+    /// The sound's length and pitch changed as the Time tab stands.
+    fn time(&self, ratio: f64, semis: f32) -> Time {
+        Time { nature: self.nature, ratio, semis, vowels: self.vowels.then(|| self.val(Par::Vowels)) }
+    }
+
+    /// The beats of the song a span of `secs` is fitted to: those asked for, or as many whole ones as are nearest.
+    fn beats(&self, song: &crate::create::Project, secs: f64) -> f64 {
+        match self.val(Par::Beats) {
+            0.0 => (secs / (song.seconds_per_step() * 4.0)).round().max(1.0),
+            n => f64::from(n),
+        }
     }
 
     /// Starts `op` over the selection, or each slice of it, on a thread of its own.
@@ -704,9 +742,9 @@ impl Session {
         n
     }
 
-    /// The points touches draw: the pan's while it is drawn, else the volume's.
+    /// The points touches draw.
     fn points(&mut self) -> &mut Vec<(usize, f32)> {
-        if self.drawing_level == Some(true) { &mut self.drawn.pan } else { &mut self.drawn.volume }
+        &mut self.drawn.lanes[self.drawing_level.unwrap_or_default() as usize]
     }
 
     /// The effect's knobs at its next or last ready-made setting; the one before the first is its own start.
@@ -943,7 +981,12 @@ impl Create {
             Ed::Knob(n) => e.grab = e.fx.knobs.get(usize::from(n)).map(|v| Grab::Knob(n, *v)),
             Ed::KnobPage => e.page += 1,
             Ed::Preset(by) => e.pick_preset(by),
-            Ed::Draw(pan) => e.drawing_level = (e.drawing_level != Some(pan)).then_some(pan),
+            Ed::Draw(lane) => e.drawing_level = (e.drawing_level != Some(lane)).then_some(lane),
+            Ed::Kind(by) => {
+                let n = Nature::ALL.len() as i32;
+                e.nature = Nature::ALL[(e.nature as i32 + i32::from(by)).rem_euclid(n) as usize];
+            }
+            Ed::Vowels => e.vowels ^= true,
             Ed::Each => {
                 e.each ^= true;
                 if e.each && e.doc().regions(&e.span()).len() < 2 {
@@ -1692,7 +1735,7 @@ mod tests {
     #[test]
     fn a_volume_drawn_over_the_sound_is_put_on_it_and_a_tap_takes_a_point_away() {
         let (mut s, dir) = opened("draw", vec![0.2; RATE]);
-        press(&mut s, Ed::Draw(false));
+        press(&mut s, Ed::Draw(Lane::Volume));
         let r = ed(&mut s).wave;
         let tap = |s: &mut State, u: f32, h: f32| {
             let at = (r.x + u * r.w, r.y + (1.0 - h) * r.h);
@@ -1703,7 +1746,7 @@ mod tests {
         tap(&mut s, 1.0, 0.0);
         tap(&mut s, 0.7, 0.9);
         tap(&mut s, 0.7, 0.9);
-        assert_eq!(ed(&mut s).drawn.volume.len(), 2, "the third went again");
+        assert_eq!(ed(&mut s).drawn.lanes[0].len(), 2, "the third went again");
         super::super::tests::paint_at(&mut s, 900.0, 420.0);
         press(&mut s, Ed::Do(Act::Drawn));
         settle(&mut s);
@@ -1824,6 +1867,28 @@ mod tests {
         s.create.project.bpm = 120.0;
         press(&mut s, Ed::Grid);
         assert_eq!(ed(&mut s).doc().marks, [RATE / 2, RATE, RATE * 3 / 2]);
+        done(dir);
+    }
+
+    #[test]
+    fn a_part_is_fitted_to_whole_beats_of_the_song() {
+        let (mut s, dir) = opened("beats", (0..RATE * 2).map(|i| (i as f32 * 0.31).sin() * 0.4).collect());
+        s.create.project.bpm = 130.0;
+        press(&mut s, Ed::Kind(-1));
+        assert_eq!(ed(&mut s).nature, Nature::Smooth);
+        press(&mut s, Ed::Kind(1));
+        press(&mut s, Ed::Do(Act::FitBeats));
+        settle(&mut s);
+        let beat = 60.0 / 130.0;
+        let secs = |s: &mut State| {
+            let d = ed(s).doc();
+            d.secs(d.len())
+        };
+        assert!((secs(&mut s) - 4.0 * beat).abs() < 1e-3, "2 s are nearest four beats: {}", secs(&mut s));
+        ed(&mut s).vals[Par::Beats as usize] = 8.0;
+        press(&mut s, Ed::Do(Act::FitBeats));
+        settle(&mut s);
+        assert!((secs(&mut s) - 8.0 * beat).abs() < 1e-3);
         done(dir);
     }
 
@@ -1971,7 +2036,8 @@ mod tests {
             Op::Declip,
             Op::Dehum,
             Op::Speed(1.1),
-            Op::Stretch(1.1, 0.0),
+            Op::Stretch(Time { ratio: 1.1, ..Time::default() }),
+            Op::Stretch(Time { semis: 3.0, vowels: Some(0.0), nature: Nature::Voice, ..Time::default() }),
             Op::Effect(Box::new(djsugar_studio::fx::EffectSpec::new(EffectKind::Reverb))),
         ] {
             time(op.name(), &mut || drop(op.run(&s, 0, 0)));

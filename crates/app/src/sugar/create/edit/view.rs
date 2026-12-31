@@ -9,12 +9,13 @@ use sugar_ui::{Painter, Style};
 use super::super::{Cr, hit, kit};
 use super::doc::Peak;
 use super::row::{self, Item};
-use super::{Act, Ed, Grab, NEAR, PICKS, Par, Session, Snap, clock, ops, spectrum};
+use super::{Act, Ed, Grab, Lane, NEAR, PICKS, Par, Session, Snap, clock, ops, spectrum};
 use crate::create::{CURVES, KNOBS, effect_kind, insert_name, look, render};
 use crate::state::{State, Target};
 use crate::sugar::fade;
 use kit::{Look, TOUCH};
 
+const TIME: usize = 2;
 pub(super) const EFFECT: usize = 4;
 /// A knob's cell.
 pub(super) const KNOB: f32 = 60.0;
@@ -68,14 +69,16 @@ impl Session {
             }
             // Drawing, only what is drawn is on hand.
             1 if self.drawing_level.is_some() || !self.drawn.is_empty() => vec![
-                button("Draw volume", lit(self.drawing_level == Some(false)), ed(Ed::Draw(false))),
-                button("Draw pan", lit(self.drawing_level == Some(true)), ed(Ed::Draw(true))),
+                button("Draw volume", lit(self.drawing_level == Some(Lane::Volume)), ed(Ed::Draw(Lane::Volume))),
+                button("Draw pan", lit(self.drawing_level == Some(Lane::Pan)), ed(Ed::Draw(Lane::Pan))),
+                button("Draw pitch", lit(self.drawing_level == Some(Lane::Pitch)), ed(Ed::Draw(Lane::Pitch))),
                 plain("Hear", ed(Ed::Try(Act::Drawn))),
                 button("Put on", Look::On(kit::SUGAR), ed(Ed::Do(Act::Drawn))),
             ],
             1 => vec![
-                plain("Draw volume", ed(Ed::Draw(false))),
-                plain("Draw pan", ed(Ed::Draw(true))),
+                plain("Draw volume", ed(Ed::Draw(Lane::Volume))),
+                plain("Draw pan", ed(Ed::Draw(Lane::Pan))),
+                plain("Draw pitch", ed(Ed::Draw(Lane::Pitch))),
                 step(format!("{:+.0} dB", v(Par::Gain)), Par::Gain),
                 act("Gain", Act::Gain),
                 step(format!("{:.0} dB peak", v(Par::Peak)), Par::Peak),
@@ -92,16 +95,33 @@ impl Session {
                 act("Invert", Act::Invert),
                 act("Centre", Act::Centre),
             ],
-            2 => vec![
-                step(format!("Length {:.0}%", v(Par::Length)), Par::Length),
-                step(format!("Pitch {:+.0}", v(Par::Pitch)), Par::Pitch),
-                plain("Hear", ed(Ed::Try(Act::Stretch))),
-                act("Stretch", Act::Stretch),
-                step(format!("Tape {:.0}%", v(Par::Speed)), Par::Speed),
-                act("Speed", Act::Speed),
-                act("Fit tempo", Act::FitTempo),
-                act("Fit key", Act::FitKey),
-            ],
+            TIME => {
+                let mut all = vec![
+                    stepper(self.nature.name(), ed(Ed::Kind(-1)), ed(Ed::Kind(1))),
+                    step(format!("Length {:.0}%", v(Par::Length)), Par::Length),
+                    step(format!("Pitch {:+.0}", v(Par::Pitch)), Par::Pitch),
+                    step(format!("Fine {:+.0}", v(Par::Cents)), Par::Cents),
+                    button("Keep vowels", lit(self.vowels), ed(Ed::Vowels)),
+                ];
+                if self.vowels {
+                    all.push(step(format!("Vowels {:+.0}", v(Par::Vowels)), Par::Vowels));
+                }
+                let beats = match v(Par::Beats) {
+                    0.0 => "Nearest beat".into(),
+                    n => format!("{n:.0} beats"),
+                };
+                all.extend([
+                    plain("Hear", ed(Ed::Try(Act::Stretch))),
+                    act("Stretch", Act::Stretch),
+                    act("Fit tempo", Act::FitTempo),
+                    act("Fit key", Act::FitKey),
+                    step(beats, Par::Beats),
+                    act("Fit beats", Act::FitBeats),
+                    step(format!("Tape {:.0}%", v(Par::Speed)), Par::Speed),
+                    act("Speed", Act::Speed),
+                ]);
+                all
+            }
             3 => {
                 let mut all = vec![
                     button(
@@ -365,9 +385,9 @@ impl Session {
 
     /// The volume and pan drawn over the sound, the one being drawn on top with its points.
     fn levels(&self, p: &mut Painter, r: Rect) {
-        let lanes = [(false, &self.drawn.volume, kit::PLAY), (true, &self.drawn.pan, kit::NOTE)];
-        for (pan, points, tint) in lanes {
-            let on = self.drawing_level == Some(pan);
+        let tints = [(Lane::Volume, kit::PLAY), (Lane::Pan, kit::AUTO), (Lane::Pitch, kit::NOTE)];
+        for (points, (lane, tint)) in self.drawn.lanes.iter().zip(tints) {
+            let on = self.drawing_level == Some(lane);
             if !on && points.is_empty() {
                 continue;
             }
@@ -577,6 +597,13 @@ impl Session {
             }
             if let Some((tonic, minor)) = h.key {
                 and(sugar_analysis::Key { tonic, minor }.name().into());
+            }
+        }
+        let ratio = self.val(Par::Length) / 100.0;
+        if self.tab == TIME && ratio != 1.0 {
+            and(format!("stretched {} s", clock(d.secs(q.len()) * f64::from(ratio))).into());
+            if let Some(g) = self.heard.and_then(|h| h.grid) {
+                and(format!("{:.1} BPM", g.bpm / f64::from(ratio)).into());
             }
         }
         and(format!("{:.1} kHz", d.rate / 1000.0).into());
