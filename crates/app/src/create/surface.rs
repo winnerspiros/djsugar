@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 
 use djsugar_controllers::surface::{Edge, Hui, HuiEvent, Layout, Mackie, Profile};
+use djsugar_studio::param::{ParamId, STRIP_SEND, Slot};
 
-use super::{Project, SCALES};
+use super::{CHANNEL_KNOB, CHANNEL_PAN, Project, SCALES};
 
 /// Strips a surface shows at once; banks move by this many channels.
 pub const STRIPS: usize = 8;
@@ -17,8 +18,15 @@ const SOLO: u8 = 0x08;
 const MUTE: u8 = 0x10;
 const SELECT: u8 = 0x18;
 const KNOB_PRESS: u8 = 0x20;
+/// What the eight knobs turn: sends, pans, the open channel's instrument.
+const TO_SEND: u8 = 0x29;
+const TO_PAN: u8 = 0x2A;
+const TO_INSTRUMENT: u8 = 0x2B;
 const BANK_LEFT: u8 = 0x2E;
 const BANK_RIGHT: u8 = 0x2F;
+/// The next eight of the instrument's knobs, and those before.
+const LEFT: u8 = 0x62;
+const RIGHT: u8 = 0x63;
 const ONE_LEFT: u8 = 0x30;
 const ONE_RIGHT: u8 = 0x31;
 const SAVE: u8 = 0x50;
@@ -48,6 +56,8 @@ pub enum Act {
     /// A channel's pan turned by this much of its travel; pressed, back to the middle.
     Pan(usize, f32),
     Centre(usize),
+    /// Another knob turned by this much of its travel; pressed (none), back to where it starts.
+    Turn(ParamId, Option<f32>),
     Master(f32),
     Mute(usize),
     Solo(usize),
@@ -65,6 +75,34 @@ pub enum Act {
     Do(&'static str),
     /// Bytes to answer the surface with at once.
     Reply(Vec<u8>),
+}
+
+/// What a surface's eight knobs turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Knobs {
+    #[default]
+    Pan,
+    Send,
+    /// The open channel's instrument, from this knob on.
+    Instrument(u8),
+}
+
+impl Knobs {
+    /// The knob of the project that surface knob `n` turns, `channel` being the one it stands under.
+    fn id(self, p: &Project, open: usize, channel: usize, n: u8) -> Option<ParamId> {
+        match self {
+            Knobs::Pan => Some(ParamId::new(u16::try_from(channel).ok()?, Slot::Source, CHANNEL_PAN)),
+            Knobs::Send => {
+                let strip = p.channels.get(channel)?.strip;
+                Some(ParamId::new(strip as u16, Slot::Strip, STRIP_SEND))
+            }
+            Knobs::Instrument(from) => {
+                let i = CHANNEL_KNOB.checked_add(from)?.checked_add(n)?;
+                Some(ParamId::new(u16::try_from(open).ok()?, Slot::Source, i))
+            }
+        }
+        .filter(|id| p.learned(*id).is_some())
+    }
 }
 
 /// What a grid's pads are.
@@ -125,6 +163,9 @@ pub struct Surfaces {
     bank: usize,
     hui: HashMap<String, Hui>,
     pages: HashMap<String, Page>,
+    knobs: Knobs,
+    /// The project's knobs the surface's eight turn, as last shown.
+    turns: [Option<ParamId>; STRIPS],
     /// Steps scrolled along on the steps page.
     along: usize,
     sent: HashMap<String, HashMap<u32, Vec<u8>>>,
@@ -171,14 +212,35 @@ impl Surfaces {
                     self.mark(port, 0xE0 | u32::from(strip), Mackie::fader(strip, value).to_vec());
                     if strip == MASTER { vec![Act::Master(value)] } else { vec![Act::Volume(on(0, strip), value)] }
                 }
-                Some(Mackie::Knob { strip, step }) => vec![Act::Pan(on(0, strip), f32::from(step) / 64.0)],
+                Some(Mackie::Knob { strip, step }) => match (self.knobs, self.turns.get(usize::from(strip))) {
+                    (Knobs::Pan, _) => vec![Act::Pan(on(0, strip), f32::from(step) / 64.0)],
+                    (_, Some(&Some(id))) => vec![Act::Turn(id, Some(f32::from(step) / 64.0))],
+                    _ => Vec::new(),
+                },
                 Some(Mackie::Jog { step }) => vec![Act::Jog(step)],
                 Some(Mackie::Button { id, down: true }) => match id {
                     REC_ARM..SOLO => vec![Act::Select(on(REC_ARM, id)), Act::Record],
                     SOLO..MUTE => vec![Act::Solo(on(SOLO, id))],
                     MUTE..SELECT => vec![Act::Mute(on(MUTE, id))],
                     SELECT..KNOB_PRESS => vec![Act::Select(on(SELECT, id))],
-                    KNOB_PRESS..0x28 => vec![Act::Centre(on(KNOB_PRESS, id))],
+                    KNOB_PRESS..=0x27 => match (self.knobs, self.turns[usize::from(id - KNOB_PRESS)]) {
+                        (Knobs::Pan, _) => vec![Act::Centre(on(KNOB_PRESS, id))],
+                        (_, Some(id)) => vec![Act::Turn(id, None)],
+                        _ => Vec::new(),
+                    },
+                    TO_PAN => self.layer(Knobs::Pan),
+                    TO_SEND => self.layer(Knobs::Send),
+                    TO_INSTRUMENT => self.layer(Knobs::Instrument(0)),
+                    LEFT | RIGHT => match self.knobs {
+                        Knobs::Instrument(from) if id == LEFT => {
+                            self.layer(Knobs::Instrument(from.saturating_sub(STRIPS as u8)))
+                        }
+                        // On only while there are more.
+                        Knobs::Instrument(from) if self.turns[STRIPS - 1].is_some() => {
+                            self.layer(Knobs::Instrument(from.saturating_add(STRIPS as u8)))
+                        }
+                        _ => Vec::new(),
+                    },
                     BANK_LEFT => self.bank(-(STRIPS as isize)),
                     BANK_RIGHT => self.bank(STRIPS as isize),
                     ONE_LEFT => self.bank(-1),
@@ -278,6 +340,11 @@ impl Surfaces {
         }
     }
 
+    fn layer(&mut self, knobs: Knobs) -> Vec<Act> {
+        self.knobs = knobs;
+        Vec::new()
+    }
+
     fn bank(&mut self, by: isize) -> Vec<Act> {
         self.shift(by);
         Vec::new()
@@ -298,6 +365,14 @@ impl Surfaces {
         let mut all: Vec<(u32, Vec<u8>)> = Vec::new();
         match profile {
             Profile::Mackie => {
+                self.turns = std::array::from_fn(|n| self.knobs.id(now.project, now.channel, self.bank + n, n as u8));
+                for (id, on) in [
+                    (TO_PAN, self.knobs == Knobs::Pan),
+                    (TO_SEND, self.knobs == Knobs::Send),
+                    (TO_INSTRUMENT, matches!(self.knobs, Knobs::Instrument(_))),
+                ] {
+                    all.push((u32::from(id), Mackie::light(id, on, false).to_vec()));
+                }
                 self.show_strips(now, true, &mut all);
                 let master = now.project.strips.first().map_or(0.0, |s| s.volume);
                 all.push((0xE0 | u32::from(MASTER), Mackie::fader(MASTER, master).to_vec()));
@@ -337,11 +412,24 @@ impl Surfaces {
                 for (first, on) in [(MUTE, mute), (SOLO, solo), (SELECT, open), (REC_ARM, open && now.recording)] {
                     all.push((u32::from(first + s8), Mackie::light(first + s8, on, false).to_vec()));
                 }
-                let ring = if c.is_some() { Mackie::ring(s8, 1, (pan + 1.0) / 2.0) } else { [0xB0, 0x30 + s8, 0] };
+                let turned = self.turns[s].filter(|_| self.knobs != Knobs::Pan);
+                let ring = match (self.knobs, turned.and_then(|id| now.project.learned(id))) {
+                    (Knobs::Pan, _) if c.is_some() => Mackie::ring(s8, 1, (pan + 1.0) / 2.0),
+                    // Filled up from the left, as a level is.
+                    (_, Some(v)) => Mackie::ring(s8, 2, v),
+                    _ => [0xB0, 0x30 + s8, 0],
+                };
                 all.push((0x30 + 0x3000 + u32::from(s8), ring.to_vec()));
                 let cell = |t: &str| format!("{t:<7}").chars().take(7).collect::<String>();
                 all.push((0x1000 + u32::from(s8), Mackie::display(s8 * 7, &cell(name), false)));
+                // Under the name, what the knob there turns or stands at.
                 let side = match (pan * 100.0).round() as i32 {
+                    _ if self.knobs != Knobs::Pan => {
+                        let name = |id| now.project.knob(id).map_or("", |k| k.desc.name);
+                        turned.map_or_else(String::new, |id| {
+                            if self.knobs == Knobs::Send { "Send".into() } else { name(id).into() }
+                        })
+                    }
                     _ if c.is_none() => String::new(),
                     0 => "C".into(),
                     v if v < 0 => format!("L{}", -v),
@@ -495,6 +583,31 @@ mod tests {
         assert_eq!(s.read("X-Touch", Profile::Mackie, [0x90, SOLO, 0x7F]), [Act::Solo(STRIPS)]);
         s.read("X-Touch", Profile::Mackie, [0x90, ONE_LEFT, 0x7F]);
         assert_eq!(s.first(), STRIPS - 1);
+    }
+
+    #[test]
+    fn the_eight_knobs_turn_pans_sends_or_the_open_instrument_in_pages() {
+        let mut s = Surfaces::default();
+        let p = Project::default();
+        let bass = Shown { channel: 4, ..shown(&p) };
+        let press = |s: &mut Surfaces, id: u8| s.read("X", Profile::Mackie, [0x90, id, 0x7F]);
+        s.show("X", Profile::Mackie, &bass);
+        press(&mut s, TO_INSTRUMENT);
+        let out = s.show("X", Profile::Mackie, &bass);
+        assert!(out.contains(&Mackie::light(TO_INSTRUMENT, true, false).to_vec()));
+        let knob = |n: u8| ParamId::new(4, Slot::Source, CHANNEL_KNOB + n);
+        let name = p.knob(knob(0)).unwrap().desc.name;
+        let cell: String = format!("{name:<7}").chars().take(7).collect();
+        assert!(out.contains(&Mackie::display(56, &cell, false)), "the knob's own name stands under it");
+        assert_eq!(s.read("X", Profile::Mackie, [0xB0, 0x12, 0x04]), [Act::Turn(knob(2), Some(4.0 / 64.0))]);
+        press(&mut s, RIGHT);
+        s.show("X", Profile::Mackie, &bass);
+        assert_eq!(press(&mut s, KNOB_PRESS + 1), [Act::Turn(knob(9), None)]);
+        press(&mut s, TO_SEND);
+        s.show("X", Profile::Mackie, &bass);
+        assert!(s.read("X", Profile::Mackie, [0xB0, 0x10, 0x04]).is_empty(), "no send, nothing to turn");
+        press(&mut s, TO_PAN);
+        assert_eq!(s.read("X", Profile::Mackie, [0xB0, 0x10, 0x04]), [Act::Pan(0, 4.0 / 64.0)]);
     }
 
     #[test]

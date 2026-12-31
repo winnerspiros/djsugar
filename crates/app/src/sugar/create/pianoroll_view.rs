@@ -441,7 +441,7 @@ impl Create {
                     vec![
                         one("Hear notes", roll.aloud, Pr::Aloud),
                         one("Type notes", roll.typing, Pr::Typing),
-                        one("Record replaces", roll.replace, Pr::Replace),
+                        one("Record replaces", self.midi.recording.replace, Pr::Replace),
                     ],
                 ),
             ],

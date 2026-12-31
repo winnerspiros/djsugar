@@ -78,7 +78,11 @@ impl Create {
         let lane = TEMPO_ROW;
         let low = if self.clip_knobs_shown() && self.clip.is_some() { KNOBS_ROW } else { 0.0 };
         // Track names down the left, as wide as the screen can spare.
-        let names_w = if room { 136.0 } else { 92.0 };
+        let names_w = match r.w {
+            _ if room => 136.0,
+            w if w >= 1000.0 => 112.0,
+            _ => 92.0,
+        };
         let above = top + over + head + lane;
         let g = Rect::new(r.x + names_w, r.y + above, r.w - names_w, (r.h - above - low).max(self.list.row));
         self.bars.areas[2] = Rect::new(r.x, g.y, r.w, g.h);
@@ -88,7 +92,7 @@ impl Create {
         let row = g.h / fit;
         let used = self.project.clips.iter().map(|c| c.track + 2).max().unwrap_or(0);
         let tracks = used.max(self.project.tracks.len() + 1).max(fit as usize);
-        let top_track = self.lay_tracks(tracks, row, g.h);
+        let (top_track, tracks) = self.lay_tracks(tracks, row, g.h);
         self.lanes = Grid { r: g, px: self.song_px, x0: self.song_x, row };
         let (song_x, song_px) = (self.song_x, self.song_px);
         let sx = move |step: f32| g.x + (step - song_x) * song_px;
@@ -264,12 +268,16 @@ impl Create {
     }
 
     /// Lays `tracks` tracks out from the first one shown, each `row` tall by its own size and those of a folded
-    /// group with no height at all; gives that first one. They scroll a whole track at a time.
-    fn lay_tracks(&mut self, tracks: usize, row: f32, room: f32) -> usize {
+    /// group with no height at all; gives that first one and how many there are, with as many more as fill the view.
+    /// They scroll a whole track at a time.
+    fn lay_tracks(&mut self, least: usize, row: f32, room: f32) -> (usize, usize) {
         let mut tops = std::mem::take(&mut self.list.tops);
         tops.clear();
         let (mut y, mut folded) = (0.0f32, false);
-        for t in 0..tracks {
+        for t in 0.. {
+            if t >= least && y > room - 0.5 {
+                break;
+            }
             tops.push(y);
             let track = self.project.tracks.get(t);
             if !track.is_some_and(|t| t.under) {
@@ -279,6 +287,7 @@ impl Create {
             }
             y += row * f32::from(track.map_or(100, |t| t.size)) / 100.0;
         }
+        let tracks = tops.len();
         tops.push(y);
         let per = row / self.list.row;
         // The last tracks end at the view's end, or as near over it as a whole one allows.
@@ -291,7 +300,7 @@ impl Create {
         let from = tops[first];
         tops.iter_mut().for_each(|t| *t -= from);
         self.list.tops = tops;
-        first
+        (first, tracks)
     }
 
     /// A clip of a group folded away: a thin bar along the foot of its head's row.
@@ -352,7 +361,7 @@ impl Create {
             let strip = self.project.strips.get(track.strip).filter(|_| track.strip > 0);
             let sub = strip.map_or_else(|| format!("{}", t + 1), |x| format!("{} to {}", t + 1, x.name));
             let lock = if track.fixed { "  locked" } else { "" };
-            let sub = if head { format!("   {sub}{lock}") } else { format!("{sub}{lock}") };
+            let sub = if head { format!("     {sub}{lock}") } else { format!("{sub}{lock}") };
             p.text_in(x, mid + 12.0, wide, kit::CAPTION, &sub);
             if head {
                 let (ax, ay) = (x, mid + 8.5);
@@ -363,7 +372,11 @@ impl Create {
                 p.tri(arrow, 0.5, TEXT);
             }
         }
-        look::light(p, r.x + r.w - 16.0, mid, if named { ink } else { kit::TEXT3 }, !track.mute, track.solo);
+        // An empty track with no name has nothing to light: its light comes with its first clip, or when it is
+        // muted or soloed ahead of one.
+        if named || track.mute || track.solo {
+            look::light(p, r.x + r.w - 16.0, mid, if named { ink } else { kit::TEXT3 }, !track.mute, track.solo);
+        }
         hit(s, r, Target::Create(Cr::Song(Sg::Header(t as u16))));
         let light = Rect::new(r.x + r.w - 34.0, r.y, 34.0, r.h);
         hit(s, light, Target::Create(Cr::Song(Sg::Light(t as u16))));
@@ -441,8 +454,11 @@ impl Create {
             let dot = tint((c.group % (COLOURS.len() as u32 - 1)) as u8 + 1);
             p.rect(b.x + b.w - 9.0, b.y + 4.0, 6.0, 6.0, 3.0, dot);
         }
-        let st = Style { colour: words, ..look::CLIP_NAME };
-        p.text_in(nx, b.y + 11.0, b.w - (nx - b.x) - if c.group > 0 { 12.0 } else { 4.0 }, st, &name);
+        // Narrower than this a name is a letter and dots: what is inside says more.
+        if b.w >= 40.0 {
+            let st = Style { colour: words, ..look::CLIP_NAME };
+            p.text_in(nx, b.y + 11.0, b.w - (nx - b.x) - if c.group > 0 { 12.0 } else { 4.0 }, st, &name);
+        }
     }
 
     /// What the finger is drawing over the song: a box of clips, or the line a cut will fall on.
@@ -740,6 +756,21 @@ fn line_look(p: &mut Painter, (whole, body): (Rect, Rect), points: &[Point], ink
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_names_get_more_room_as_the_song_gets_wider() {
+        let names = |w: f32, h: f32| {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            s.create.section = SONG;
+            super::super::tests::paint_at(&mut s, w, h);
+            let whole = s.create.bars.areas[2];
+            s.create.lanes.r.x - whole.x
+        };
+        for ((w, h), want) in [((900.0, 412.0), 92.0), ((1400.0, 412.0), 112.0), ((1400.0, 900.0), 136.0)] {
+            assert!((names(w, h) - want).abs() < 0.01, "{w} by {h}: {} for {want}", names(w, h));
+        }
+    }
 
     #[test]
     fn a_pattern_is_drawn_from_its_marks_in_order_and_each_channel_by_its_row() {

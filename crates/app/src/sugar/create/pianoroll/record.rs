@@ -20,7 +20,7 @@ impl Create {
     /// Clears the notes the playhead has come to since the last frame, while a replacing take runs on a pattern.
     /// Stopping, or opening another channel, ends the take: the next one replaces what this one put in.
     pub(super) fn roll_replace(&mut self) {
-        let taking = self.recording && self.roll.replace && !self.song;
+        let taking = self.recording && self.midi.recording.replace && !self.song;
         let Some(head) = taking.then(|| self.roll_head()).flatten() else {
             self.roll.wipe.on = None;
             return;

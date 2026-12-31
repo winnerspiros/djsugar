@@ -1,7 +1,6 @@
-//! An electric piano: a tine, a reed or a string in front of a pickup. What swings is nearly a sine; the pickup hears
-//! it bent, more the harder the key is hit, so a soft note is round and a hard one barks, and the bark dies away
-//! before the note does. A bell rings over the tine's first moment, a knock comes from the key, and the amplifier
-//! adds its tremolo, chorus and dirt.
+//! An electric piano: a tine, a reed or a string in front of a pickup, which hears its swing bent, more the harder the
+//! key is hit: a soft note is round, a hard one barks and the bark dies first. A bell rings over the tine's start, a
+//! knock comes from the key, and the amplifier adds tremolo, chorus and dirt.
 
 use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
 use super::{Instrument, VOICES, pick_voice};
@@ -264,6 +263,14 @@ impl Instrument for Epiano {
                 let (keeps, bell_keeps) = if v.held { (v.keeps, v.bell_keeps) } else { (lets_go, lets_go) };
                 let inv = v.push.sqrt().recip();
                 let side = [(1.0 - v.pan).min(1.0), (1.0 + v.pan).min(1.0)];
+                // The bell and the knock are over long before the note: what is not heard is not worked out.
+                let (ringing, knocking) = (v.bell > 1e-5 && v.bell_step > 0.0, v.knock * p[KNOCK] > 1e-5);
+                if !ringing {
+                    v.bell = 0.0;
+                }
+                if !knocking {
+                    v.knock = 0.0;
+                }
                 for i in 0..n {
                     if v.rising > 0 {
                         v.level += v.rise;
@@ -276,16 +283,21 @@ impl Instrument for Epiano {
                     } else {
                         fast_sin(v.turn + make.twist * fast_sin(v.turn)) + make.octave * fast_sin(2.0 * v.turn)
                     };
-                    let swing = v.level * wave + v.bell * fast_sin(v.bell_turn);
+                    let mut swing = v.level * wave;
                     v.turn = wrapped(v.turn + v.step);
-                    v.bell_turn = wrapped(v.bell_turn + v.bell_step);
-                    v.bell *= bell_keeps;
+                    if ringing {
+                        swing += v.bell * fast_sin(v.bell_turn);
+                        v.bell_turn = wrapped(v.bell_turn + v.bell_step);
+                        v.bell *= bell_keeps;
+                    }
                     // The pickup: it hears a small swing as it is and a wide one flattened, unevenly when off centre.
-                    let heard = (fast_tanh(swing * v.push + lean) - leant) * inv;
-                    let hiss = v.noise.white();
-                    v.dull += (hiss - v.dull) * 0.04;
-                    let x = heard + v.knock * v.dull * p[KNOCK];
-                    v.knock *= knocks;
+                    let mut x = (fast_tanh(swing * v.push + lean) - leant) * inv;
+                    if knocking {
+                        let hiss = v.noise.white();
+                        v.dull += (hiss - v.dull) * 0.04;
+                        x += v.knock * v.dull * p[KNOCK];
+                        v.knock *= knocks;
+                    }
                     all[0][i] += x * side[0];
                     all[1][i] += x * side[1];
                 }

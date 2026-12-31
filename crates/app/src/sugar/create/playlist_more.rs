@@ -35,6 +35,14 @@ pub enum Grid {
     Hits,
 }
 
+/// The order clips are laid end to end in: as they come, the last first, or by chance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Kept,
+    Back,
+    Mixed,
+}
+
 const GRIDS: [(&str, Grid); 7] = [
     ("On every bar", Grid::Bar),
     ("On every beat", Grid::Beat),
@@ -78,6 +86,8 @@ pub enum Mo {
     Snap(bool),
     /// The chosen clips moved so the first of them starts at the cursor.
     Here,
+    /// The chosen clips of each track laid end to end from where the first starts.
+    Row(Order),
     /// The chosen clips again and again, to the end of the loop region or of the song.
     Fill,
     /// The chosen pattern clips play this pattern; the chosen audio clips the sound picked in Browse.
@@ -109,6 +119,7 @@ impl Create {
             Mo::Join => return self.join(s, &v),
             Mo::Snap(ends) => return self.on_snap(s, &v, ends),
             Mo::Here => return self.at_cursor(s, &v),
+            Mo::Row(order) => return self.in_a_row(s, &v, order),
             Mo::Fill => return self.fill(s, &v),
             Mo::Play(n) => return self.swap(s, &v, &Kind::Pattern(usize::from(n))),
             Mo::Sound => {
@@ -126,7 +137,7 @@ impl Create {
     /// touch places, in the song or not.
     fn choose_source(&mut self, s: &mut State, n: usize) {
         let clips = &self.project.clips;
-        let Some(kind) = sources(&self.project).into_iter().nth(n) else { return };
+        let Some((kind, _)) = sources(&self.project).into_iter().nth(n) else { return };
         let on: Vec<usize> = (0..clips.len()).filter(|&i| same(&clips[i].kind, &kind)).collect();
         let name = self.kind_name(s, &kind);
         if let Kind::Pattern(k) = kind {
@@ -322,6 +333,41 @@ impl Create {
         if let Some(i) = self.clip {
             self.show_clip(i);
         }
+    }
+
+    /// Lays clips `v` end to end on each of their tracks, from where the first of them starts: as they come, the
+    /// last first, or shuffled. The slices of a break become another break; pieces left apart close up.
+    fn in_a_row(&mut self, s: &mut State, v: &[usize], order: Order) {
+        let clips = &self.project.clips;
+        let mut tracks: Vec<usize> = v.iter().map(|&i| clips[i].track).collect();
+        tracks.sort_unstable();
+        tracks.dedup();
+        let mut dice = Dice::new();
+        let mut moves: Vec<(usize, u32)> = Vec::new();
+        for t in tracks {
+            let mut row: Vec<usize> = v.iter().copied().filter(|&i| clips[i].track == t).collect();
+            row.sort_by_key(|&i| clips[i].at_ticks());
+            let Some(mut at) = row.first().map(|&i| clips[i].at_ticks()) else { continue };
+            match order {
+                Order::Kept => {}
+                Order::Back => row.reverse(),
+                Order::Mixed => dice.shuffle(&mut row),
+            }
+            for i in row {
+                moves.push((i, at));
+                at += clips[i].len_ticks();
+            }
+        }
+        moves.retain(|&(i, at)| clips[i].at_ticks() != at);
+        if moves.is_empty() {
+            return say(s, "They lie that way already".into());
+        }
+        self.edit();
+        for &(i, at) in &moves {
+            let c = &mut self.project.clips[i];
+            c.set_ticks(at, c.len_ticks(), c.offset_ticks());
+        }
+        say(s, clips_of(v.len()) + " end to end");
     }
 
     /// Where filling stops, in ticks, and what ends there: the loop region when it goes on past tick `to`, else
@@ -521,7 +567,7 @@ impl Create {
             }
             Page::Place => {
                 let to = self.chosen_clips().iter().filter_map(|&i| p.clips.get(i)).map(Clip::end_ticks).max();
-                vec![
+                let mut v = vec![
                     row("Start on the snap  (Q)", false, Sg::More(Mo::Snap(false))),
                     row("Start and end on the snap  (Shift+Q)", false, Sg::More(Mo::Snap(true))),
                     row("Start at the cursor", false, Sg::More(Mo::Here)),
@@ -531,12 +577,19 @@ impl Create {
                         Sg::More(Mo::Fill),
                     ),
                     row("Delete and close the gap  (Shift+Del)", false, Sg::More(Mo::Close)),
-                ]
+                ];
+                if self.list.sel.len() > 1 {
+                    v.extend([
+                        row("End to end", false, Sg::More(Mo::Row(Order::Kept))),
+                        row("End to end, the last first", false, Sg::More(Mo::Row(Order::Back))),
+                        row("End to end, shuffled", false, Sg::More(Mo::Row(Order::Mixed))),
+                    ]);
+                }
+                v
             }
             Page::Sources => {
                 let all = sources(p).into_iter().enumerate().take(usize::from(u16::MAX));
-                all.map(|(n, kind)| {
-                    let count = p.clips.iter().filter(|c| same(&c.kind, &kind)).count();
+                all.map(|(n, (kind, count))| {
                     let label = format!("{}  x{count}", self.kind_name(s, &kind));
                     let colour = if let Kind::Pattern(k) = kind { tint(p.patterns[k].colour) } else { 0 };
                     let on = lead.is_some_and(|c| same(&c.kind, &kind));
@@ -557,19 +610,60 @@ impl Create {
     }
 }
 
+/// Chance for a shuffle, new at every press.
+struct Dice(u64);
+
+impl Dice {
+    fn new() -> Self {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Dice(now.map_or(1, |d| d.as_nanos() as u64) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// `v` in an order it did not have, each as likely as another.
+    fn shuffle(&mut self, v: &mut [usize]) {
+        let was = v.to_vec();
+        for k in (1..v.len()).rev() {
+            v.swap(k, (self.next() % (k as u64 + 1)) as usize);
+        }
+        if v == was.as_slice() {
+            v.rotate_left(1);
+        }
+    }
+}
+
 /// "1 clip", "3 clips".
 fn clips_of(n: usize) -> String {
     format!("{n} clip{}", if n == 1 { "" } else { "s" })
 }
 
+/// What a clip plays, to tell the clips of one thing by: a pattern's or an FX device's place, a file, a knob.
+#[derive(PartialEq, Eq, Hash)]
+enum Plays<'a> {
+    Pattern(usize),
+    Audio(&'a Path),
+    Knob(ParamId),
+    Cue(usize),
+}
+
+fn plays(kind: &Kind) -> Plays<'_> {
+    match kind {
+        Kind::Pattern(n) => Plays::Pattern(*n),
+        Kind::Audio(path) => Plays::Audio(path),
+        Kind::Automation { param, .. } => Plays::Knob(*param),
+        Kind::Cue(d) => Plays::Cue(*d),
+    }
+}
+
 /// Whether two clips play the same thing: one pattern, one file, one device's cue, or ride one knob.
 fn same(a: &Kind, b: &Kind) -> bool {
-    match (a, b) {
-        (Kind::Pattern(x), Kind::Pattern(y)) | (Kind::Cue(x), Kind::Cue(y)) => x == y,
-        (Kind::Audio(x), Kind::Audio(y)) => x == y,
-        (Kind::Automation { param: x, .. }, Kind::Automation { param: y, .. }) => x == y,
-        _ => false,
-    }
+    plays(a) == plays(b)
 }
 
 /// Clips `a` and `b` as one, when `b` starts where `a` ends on its track and plays on from where `a` stops (a
@@ -617,16 +711,27 @@ fn glued(p: &Project, a: &Clip, b: &Clip) -> Option<Clip> {
     (like == whole).then_some(whole)
 }
 
-/// What the song can play, each once: every pattern, then the sounds, knobs and cues its clips have, in the order
-/// they first come.
-fn sources(p: &Project) -> Vec<Kind> {
-    let mut out: Vec<Kind> = (0..p.patterns.len()).map(Kind::Pattern).collect();
-    for c in p.clips.iter().filter(|c| !matches!(c.kind, Kind::Pattern(_))) {
-        if !out.iter().any(|k| same(k, &c.kind)) {
-            out.push(match &c.kind {
-                Kind::Automation { param, .. } => Kind::Automation { param: *param, points: Vec::new() },
-                kind => kind.clone(),
-            });
+/// What the song can play, each once with how many clips play it: every pattern, then the sounds, knobs and cues
+/// its clips have, in the order they first come. One pass over the clips, however many there are.
+fn sources(p: &Project) -> Vec<(Kind, usize)> {
+    let mut out: Vec<(Kind, usize)> = (0..p.patterns.len()).map(|n| (Kind::Pattern(n), 0)).collect();
+    let mut places: HashMap<Plays, usize> = HashMap::new();
+    for c in &p.clips {
+        let n = match &c.kind {
+            Kind::Pattern(n) => *n,
+            kind => *places.entry(plays(kind)).or_insert_with(|| {
+                out.push((
+                    match kind {
+                        Kind::Automation { param, .. } => Kind::Automation { param: *param, points: Vec::new() },
+                        kind => kind.clone(),
+                    },
+                    0,
+                ));
+                out.len() - 1
+            }),
+        };
+        if let Some(of) = out.get_mut(n) {
+            of.1 += 1;
         }
     }
     out
@@ -790,7 +895,8 @@ mod tests {
     fn more_shots() {
         let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
         std::fs::create_dir_all(&dir).unwrap();
-        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+        let sizes = [("phone", 2316u32, 1080u32, 2.6f32), ("upright", 1080, 2316, 2.6), ("desktop", 1920, 1080, 1.0)];
+        for (tag, w, h, scale) in sizes {
             let pages = [
                 ("clip", Menu::Clip),
                 ("choose", Menu::More(Page::Choose)),
@@ -880,6 +986,41 @@ mod tests {
         assert_eq!(s.create.project.looped, Some((0, 16)));
         tap(&mut s, Cr::Loop);
         assert_eq!(s.create.project.looped, None, "and off again");
+    }
+
+    #[test]
+    fn chosen_clips_are_laid_end_to_end_as_they_come_backwards_or_shuffled() {
+        let on = |s: &State, t: usize| -> Vec<(u32, u32)> {
+            let mut v: Vec<_> = s.create.project.clips.iter().filter(|c| c.track == t).map(|c| (c.at, c.len)).collect();
+            v.sort_unstable();
+            v
+        };
+        let mut s =
+            song(vec![pattern(0, 4, 2), pattern(0, 10, 6), pattern(0, 20, 3), pattern(0, 40, 8), pattern(1, 9, 5)]);
+        s.create.choose(vec![0, 1, 2, 4], Some(0));
+        pick(&mut s, Menu::More(Page::Place), Mo::Row(Order::Kept));
+        assert_eq!(on(&s, 0), [(4, 2), (6, 6), (12, 3), (40, 8)], "from where the first started; one not chosen stays");
+        assert_eq!(on(&s, 1), [(9, 5)], "alone on its track it has nowhere to go");
+        pick(&mut s, Menu::More(Page::Place), Mo::Row(Order::Back));
+        assert_eq!(on(&s, 0), [(4, 3), (7, 6), (13, 2), (40, 8)], "the last first");
+        for _ in 0..8 {
+            let before = on(&s, 0);
+            pick(&mut s, Menu::More(Page::Place), Mo::Row(Order::Mixed));
+            let now = on(&s, 0);
+            assert_ne!(now, before, "another order every time");
+            assert!(now[..3].windows(2).all(|w| w[0].0 + w[0].1 == w[1].0) && now[0].0 == 4, "end to end: {now:?}");
+            let mut lens: Vec<u32> = now[..3].iter().map(|c| c.1).collect();
+            lens.sort_unstable();
+            assert_eq!(lens, [2, 3, 6], "the same clips");
+        }
+        // Already so, nothing is kept for undo.
+        s.create.choose(vec![3, 4], Some(3));
+        pick(&mut s, Menu::More(Page::Place), Mo::Row(Order::Kept));
+        s.create.choose(vec![0, 1, 2], Some(0));
+        for _ in 0..10 {
+            s.create_key(Key::Char('z'), CTRL);
+        }
+        assert_eq!(on(&s, 0), [(4, 2), (10, 6), (20, 3), (40, 8)], "ten steps back: as it began");
     }
 
     #[test]

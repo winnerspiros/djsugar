@@ -122,6 +122,9 @@ pub enum Ct {
     Open,
     Reverse,
     Fit,
+    /// A fitted sound's own tempo set right when it was heard at twice or at half of it.
+    Halve,
+    Twice,
     Stretch,
     Curve(u8),
     Take(u8),
@@ -255,9 +258,11 @@ impl Kn {
         let v = self.of(c);
         match self {
             Kn::Gain if v < 0.001 => ("Gain", "off".into()),
+            Kn::Gain if (v - 1.0).abs() < 0.005 => ("Gain", "0 dB".into()),
             Kn::Gain => ("Gain", format!("{:+.1} dB", 20.0 * v.log10())),
             Kn::Pan if v.abs() < 0.01 => ("Pan", "centre".into()),
             Kn::Pan => ("Pan", format!("{:.0}{}", v.abs() * 100.0, if v < 0.0 { "L" } else { "R" })),
+            Kn::Pitch if v == 0.0 => ("Pitch", "0 st".into()),
             Kn::Pitch => ("Pitch", format!("{v:+.0} st")),
             Kn::Speed => ("Speed", format!("{:.0}%", v * 100.0)),
         }
@@ -406,6 +411,11 @@ pub struct List {
     pub(super) matching: bool,
     pub(super) unmatched: Vec<(PathBuf, f32)>,
     pub(super) stems: Option<playlist_match::Stems>,
+    /// The project's sounds made ready before the studio first plays, the files they are from, and when that was
+    /// last looked at.
+    pub(super) ahead: Option<render::Decoded>,
+    pub(super) ahead_of: Vec<PathBuf>,
+    pub(super) ahead_at: Option<std::time::Instant>,
     /// Sounds listened to for the hits their clips are chopped on.
     pub(super) hits: Option<playlist_more::Listening>,
 }
@@ -448,6 +458,9 @@ impl Default for List {
             matching: true,
             unmatched: Vec::new(),
             stems: None,
+            ahead: None,
+            ahead_of: Vec::new(),
+            ahead_at: None,
             hits: None,
         }
     }
@@ -1348,7 +1361,9 @@ impl Create {
         self.match_tick(s);
         self.stems_tick(s);
         self.hits_tick(s);
-        if self.section != SONG {
+        self.ahead_tick();
+        // Shown beside another view it goes with the playhead as well.
+        if self.section != SONG && self.shell.other != Some(SONG) {
             return;
         }
         if let Some(at) = self.playhead().filter(|_| self.what() == What::Song) {

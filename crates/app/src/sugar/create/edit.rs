@@ -1665,11 +1665,14 @@ mod tests {
     #[test]
     fn work_runs_away_from_the_screen_and_an_unkept_sound_asks_before_it_goes() {
         let (mut s, dir) = opened("work", vec![0.25; RATE]);
-        press(&mut s, Ed::Do(Act::Normalize));
-        assert!(ed(&mut s).job.is_some());
+        // Work that takes its time: its answer is only put in the slot after the next button is pressed.
+        let (slot, since) = (Slot::default(), Instant::now());
+        ed(&mut s).job = Some(Job { want: Want::Mark, label: "Slow".into(), span: 0..RATE, slot, since });
         press(&mut s, Ed::Do(Act::Reverse));
+        assert!(ed(&mut s).job.take().is_some_and(|j| j.label == "Slow"), "one at a time");
+        press(&mut s, Ed::Do(Act::Normalize));
         settle(&mut s);
-        assert_eq!(ed(&mut s).hist.labels().collect::<Vec<_>>(), ["Opened", "Normalize"], "one at a time");
+        assert_eq!(ed(&mut s).hist.labels().collect::<Vec<_>>(), ["Opened", "Normalize"]);
         let top = ops::peak(&ed(&mut s).doc().read(0..RATE));
         assert!((ops::level(top) + 1.0).abs() < 0.01);
         drag(&mut s, 0.0, 0.5);

@@ -404,8 +404,6 @@ pub struct Roll {
     /// left be.
     ticked: Option<Instant>,
     seen: bool,
-    /// A take clears the open channel's notes as it comes to them, and the take doing so.
-    pub replace: bool,
     wipe: record::Wipe,
     /// Kept between frames so that painting one allocates nothing: which notes are chosen, where notes start
     /// in order, and a line of text.
@@ -480,7 +478,6 @@ impl Default for Roll {
             deaf: false,
             spread: None,
             ticked: None,
-            replace: false,
             wipe: record::Wipe::default(),
             seen: true,
             chosen: Vec::new(),
@@ -1380,7 +1377,7 @@ impl Create {
                 self.roll.want.clear();
             }
             Pr::Typing => self.roll.typing ^= true,
-            Pr::Replace => self.roll.replace ^= true,
+            Pr::Replace => self.midi_ways(|m| m.recording.replace ^= true),
             Pr::Fit => self.roll.fit = true,
             Pr::LaneKind(n) => {
                 self.roll.lane = usize::from(n) % LANES.len();

@@ -13,6 +13,7 @@ use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
 use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 
+use super::crew::{Crew, Kept};
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, of_song};
 use super::pads::Sounds;
 use super::rack::SYNTH_GLIDE;
@@ -152,6 +153,14 @@ fn source(ch: &Channel, slides: bool, made: Option<Inst>) -> Option<studio::Trac
             let v = (spec.value(tune) + ch.pitch).clamp(d.min, d.max);
             set(&mut spec, tune, v);
         }
+        // Every note told to glide, an instrument whose own glide is at nothing takes a short one.
+        _ if ch.play.glide => {
+            if let Some((i, d)) = spec.descs().iter().enumerate().find(|(_, d)| d.name == "Glide")
+                && spec.value(i) == d.min
+            {
+                set(&mut spec, i, if d.max > 1.0 { 80.0 } else { 0.3 });
+            }
+        }
         _ => {}
     }
     // A slid note glides; a sound without its own glide takes a short one.
@@ -177,63 +186,205 @@ const LONG: f64 = 60.0;
 type Slices = Vec<(usize, usize)>;
 type Made = (Arc<studio::Sample>, Slices);
 
-/// Sound files read once and heard once, and their edits made once, kept for the next build.
+/// Sound files read once and heard once, and their edits made once, kept for the next build. The studio that plays
+/// live has a [`Crew`]: what takes long is done beside it, and a build plays what is ready.
 #[derive(Debug, Default)]
 pub struct Decoded {
     /// None for one that would not decode.
-    files: HashMap<PathBuf, Option<Arc<studio::Sample>>>,
+    files: Files,
     heard: HashMap<PathBuf, Heard>,
-    edited: HashMap<String, Made>,
+    edited: Kept<String, Made>,
     /// Audio clips stretched and pitched, by what they are made from.
-    clips: HashMap<String, Arc<studio::Sample>>,
+    clips: Kept<String, Stretch>,
     sounds: Sounds,
+    crew: Option<Crew<Got>>,
+    build: u64,
 }
 
-/// The sound file at `path`, read once.
-fn raw(files: &mut HashMap<PathBuf, Option<Arc<studio::Sample>>>, path: &Path) -> Option<Arc<studio::Sample>> {
-    files.entry(path.to_owned()).or_insert_with(|| super::pads::read(path).map(Arc::new)).clone()
+type Files = Kept<PathBuf, Option<Arc<studio::Sample>>>;
+
+/// The seconds up to which a sound is read and edited where it is asked for: a hit takes less than a frame.
+const SHORT: f64 = 12.0;
+/// The frames of sounds out of use that are kept, about a minute and a half, for an undo or a step back.
+const IDLE: usize = 4_000_000;
+
+/// What the crew brings back.
+#[derive(Debug)]
+enum Got {
+    File(PathBuf, Option<Arc<studio::Sample>>),
+    Multi(PathBuf, u16, Option<Arc<super::pads::Loaded>>),
+    Heard(PathBuf, Heard),
+    Edited(String, Made),
+    Stretch(String, Stretch),
+}
+
+/// Part of a file, `from` to `to` of its frames as it is played, at another speed and pitch.
+#[derive(Clone, Debug)]
+struct Stretch {
+    path: PathBuf,
+    speed: f64,
+    pitch: f32,
+    reverse: bool,
+    from: usize,
+    to: usize,
+    made: Arc<studio::Sample>,
+}
+
+impl Stretch {
+    fn make(raw: &studio::Sample, mut s: Stretch, whole: bool) -> Stretch {
+        let n = raw.len();
+        let cut = (!whole).then(|| match s.reverse {
+            true => raw.trimmed(n.saturating_sub(s.to), n.saturating_sub(s.from)),
+            false => raw.trimmed(s.from, s.to),
+        });
+        s.made = Arc::new(cut.as_ref().unwrap_or(raw).stretched(1.0 / s.speed, s.pitch));
+        s
+    }
+}
+
+/// The sound file at `path`, read once: here when it is short or there is no crew, else by the crew, none until then.
+fn raw(files: &mut Files, crew: &mut Option<Crew<Got>>, build: u64, path: &Path) -> Option<Arc<studio::Sample>> {
+    if let Some(s) = files.get(path, build) {
+        return s.clone();
+    }
+    if let Some(crew) = crew {
+        let key = format!("read {}", path.display());
+        if crew.waits(&key) {
+            return None;
+        }
+        if sugar_decode::seconds(path).is_some_and(|s| s > SHORT) {
+            let file = path.to_owned();
+            crew.want(&key, move || {
+                let s = super::pads::read(&file).map(Arc::new);
+                Got::File(file, s)
+            });
+            return None;
+        }
+    }
+    let s = super::pads::read(path).map(Arc::new);
+    files.put(path.to_owned(), s.clone(), build);
+    s
 }
 
 impl Decoded {
+    /// For the studio that plays live: a build never waits for a long sound.
+    pub fn live() -> Self {
+        Decoded { crew: Crew::new("create-sounds"), ..Decoded::default() }
+    }
+
     /// Takes in a sound file already read, and a multi-sample already loaded, so the next build finds them.
     pub fn keep(&mut self, path: &Path, s: Arc<studio::Sample>) {
-        self.files.insert(path.to_owned(), Some(s));
+        self.files.put(path.to_owned(), Some(s), self.build);
     }
 
     pub fn keep_multi(&mut self, path: &Path, n: u16, loaded: Option<Arc<super::pads::Loaded>>) {
         self.sounds.keep(path, n, loaded);
     }
 
-    fn raw(&mut self, path: &Path) -> Option<Arc<studio::Sample>> {
-        raw(&mut self.files, path)
+    /// Takes in what the crew has done since the last look; true when a build would find more than the last did.
+    pub fn collect(&mut self) -> bool {
+        let Some((got, again)) = self.crew.as_mut().map(Crew::collect) else { return false };
+        let new = !got.is_empty();
+        for g in got {
+            match g {
+                Got::File(path, s) => self.files.put(path, s, self.build),
+                Got::Multi(path, n, s) => self.sounds.keep(&path, n, s),
+                Got::Heard(path, h) => _ = self.heard.insert(path, h),
+                Got::Edited(key, made) => self.edited.put(key, made, self.build),
+                Got::Stretch(key, s) => self.clips.put(key, s, self.build),
+            }
+        }
+        new || again
     }
 
-    /// `path` as `edit` makes it for a song at (bpm, root, minor), with its slices; `key` names the result.
-    fn get(&mut self, path: &Path, edit: &Edit, key: &str, (bpm, root, minor): (f64, u8, bool)) -> Option<Made> {
+    /// Whether sounds are still being made ready.
+    pub fn busy(&self) -> bool {
+        self.crew.as_ref().is_some_and(Crew::busy)
+    }
+
+    /// A build is over: what it did without is asked for, and what has gone out of use is let go.
+    fn settle(&mut self) {
+        let Some(crew) = &mut self.crew else { return };
+        crew.settle();
+        self.files.tidy(self.build, IDLE, |s| s.as_ref().map_or(0, |s| s.len()));
+        self.edited.tidy(self.build, IDLE, |m| m.0.len());
+        self.clips.tidy(self.build, IDLE, |s| s.made.len());
+        self.build += 1;
+    }
+
+    fn raw(&mut self, path: &Path) -> Option<Arc<studio::Sample>> {
+        raw(&mut self.files, &mut self.crew, self.build, path)
+    }
+
+    /// The multi-sample at `path`, loaded once.
+    fn multi(
+        &mut self,
+        path: &Path,
+        n: u16,
+        sp: &mut studio::Project,
+        bank: &mut studio::Bank,
+    ) -> Option<Vec<studio::instrument::Region>> {
+        if let Some(crew) = self.crew.as_mut().filter(|_| !self.sounds.has(path, n)) {
+            let file = path.to_owned();
+            crew.want(&format!("multi {n} {}", path.display()), move || {
+                let made = super::pads::load(&file, n).map(Arc::new);
+                Got::Multi(file, n, made)
+            });
+            return None;
+        }
+        self.sounds.multi(path, n, sp, bank)
+    }
+
+    /// The tempo and key of `path`, listened to once; none while the crew listens.
+    fn hear(&mut self, path: &Path, raw: &Arc<studio::Sample>) -> Option<Heard> {
+        if let Some(h) = self.heard.get(path) {
+            return Some(*h);
+        }
+        if let Some(crew) = &mut self.crew {
+            let (file, raw) = (path.to_owned(), raw.clone());
+            crew.want(&format!("hear {}", path.display()), move || Got::Heard(file, hear(&raw)));
+            return None;
+        }
+        let h = hear(raw);
+        self.heard.insert(path.to_owned(), h);
+        Some(h)
+    }
+
+    /// `path` as `edit` makes it for a song at (bpm, root, minor), with its slices; `key` names the result. A long
+    /// one the crew is still at plays as it was recorded.
+    fn get(&mut self, path: &Path, edit: &Edit, key: &str, song: (f64, u8, bool)) -> Option<Made> {
         let raw = self.raw(path)?;
         if edit.is_plain() {
             return Some((raw, Vec::new()));
         }
-        if let Some(done) = self.edited.get(key) {
+        if let Some(done) = self.edited.get(key, self.build) {
             return Some(done.clone());
         }
-        let heard = if edit.fit_tempo || edit.fit_key || edit.slicing == Slicing::Beats {
-            *self.heard.entry(path.to_owned()).or_insert_with(|| hear(&raw))
-        } else {
-            Heard::default()
+        let long = raw.len() as f64 > SHORT * f64::from(raw.rate);
+        let known = self.heard.get(path).copied();
+        let (file, edit) = (path.to_owned(), *edit);
+        let make = move |raw: &studio::Sample| {
+            let listens = edit.fit_tempo || edit.fit_key || edit.slicing == Slicing::Beats;
+            let heard = if listens { known.unwrap_or_else(|| hear(raw)) } else { Heard::default() };
+            let (s, mut slices) = edit.apply(raw, heard, song.0, song.1, song.2);
+            if edit.slicing == Slicing::Marks {
+                slices = edit.marked(&super::cue::read(&file), raw.len(), s.len());
+            }
+            (Arc::new(s), slices)
         };
-        let (s, mut slices) = edit.apply(&raw, heard, bpm, root, minor);
-        if edit.slicing == Slicing::Marks {
-            slices = edit.marked(&super::cue::read(path), raw.len(), s.len());
+        if let Some(crew) = self.crew.as_mut().filter(|_| long) {
+            let (name, whole) = (key.to_owned(), raw.clone());
+            crew.want(&format!("edit {key}"), move || Got::Edited(name, make(&whole)));
+            return (edit.slicing == Slicing::Whole).then_some((raw, Vec::new()));
         }
-        let done = (Arc::new(s), slices);
-        self.edited.insert(key.to_owned(), done.clone());
+        let done = make(&raw);
+        self.edited.put(key.to_owned(), done.clone(), self.build);
         Some(done)
     }
 
-    /// The sound audio clip `c` of `path` plays, and how: its own when it plays at the speed it was recorded or as a
-    /// record sped up, else stretched and pitched. `before` and `len` are the seconds into it the clip starts and
-    /// the seconds it lasts, `bpm` the song's tempo there.
+    /// The sound clip `c` of `path` plays from `before` seconds in for `len`, `bpm` the tempo there, and how: its own
+    /// at the speed it was recorded or as a record sped up, else stretched and pitched. While the crew stretches it,
+    /// it plays in time as a record sped up, or at the pitch it last had.
     fn clip(
         &mut self,
         c: &Clip,
@@ -248,11 +399,9 @@ impl Decoded {
         let mut speed = f64::from(c.speed.clamp(0.25, 4.0));
         if c.fit && !raw.is_empty() {
             // At its own tempo's share of the song's, or else to fill the clip.
-            let own = match c.tempo > 0.0 {
-                true => Some(f64::from(c.tempo)),
-                false => self.heard.entry(path.to_owned()).or_insert_with(|| hear(&raw)).bpm,
-            };
-            speed *= own.map_or(raw.len() as f64 / rate / (before + len).max(0.01), |b| bpm / b);
+            let own = if c.tempo > 0.0 { Some(Some(f64::from(c.tempo))) } else { self.hear(path, &raw).map(|h| h.bpm) };
+            let fill = || raw.len() as f64 / rate / (before + len).max(0.01);
+            speed *= own.map_or(1.0, |own| own.map_or_else(fill, |b| bpm / b));
         }
         let speed = speed.clamp(0.05, 20.0);
         let tune = 12.0 * speed.log2();
@@ -260,19 +409,49 @@ impl Decoded {
             (a.tune, a.offset) = (c.pitch, (before * speed * rate) as u64);
             return Some((raw, a));
         }
-        // A long file is stretched only where the clip plays it.
+        // A long file is stretched only where the clip plays it; what was made for more of the clip serves the rest
+        // of it, so playing from further on stretches nothing again.
         let (from, to) = ((before * speed * rate) as usize, ((before + len) * speed * rate).ceil() as usize);
-        let part = (raw.len() as f64 > LONG * rate).then_some((from, to));
-        let key = format!("{}|{speed}|{}|{}|{part:?}", path.display(), c.pitch, c.reverse && part.is_some());
-        let made = self.clips.entry(key).or_insert_with(|| {
-            let n = raw.len();
-            let cut = part.map(|(a, b)| {
-                if c.reverse { raw.trimmed(n.saturating_sub(b), n.saturating_sub(a)) } else { raw.trimmed(a, b) }
-            });
-            Arc::new(cut.as_ref().unwrap_or(&raw).stretched(1.0 / speed, c.pitch))
-        });
-        a.offset = if part.is_some() { 0 } else { (before * rate) as u64 };
-        Some((made.clone(), a))
+        let whole = raw.len() as f64 <= LONG * rate;
+        let (first, last) = if whole { (0, usize::MAX) } else { (from, to) };
+        let build = self.build;
+        let part = |s: &Stretch| {
+            // The rounding of a cut clip's seconds is a frame or two.
+            s.path == path && s.speed == speed && s.from <= first + 4 && s.to >= last.saturating_sub(4)
+        };
+        let fits = |s: &Stretch| part(s) && s.pitch == c.pitch && (whole || s.reverse == c.reverse);
+        let place = |s: &Stretch| ((from.saturating_sub(s.from)) as f64 / speed) as u64;
+        if let Some(s) = self.clips.find(build, fits) {
+            a.offset = place(s);
+            return Some((s.made.clone(), a));
+        }
+        let key = format!("{}|{speed}|{}|{}|{first}|{last}", path.display(), c.pitch, c.reverse && !whole);
+        let blank = Arc::new(studio::Sample::stereo(raw.rate, Vec::new(), Vec::new()));
+        let plan = Stretch {
+            path: path.to_owned(),
+            speed,
+            pitch: c.pitch,
+            reverse: c.reverse,
+            from: first,
+            to: last,
+            made: blank,
+        };
+        if let Some(crew) = &mut self.crew {
+            let (name, file) = (key.clone(), raw.clone());
+            crew.want(&key, move || Got::Stretch(name, Stretch::make(&file, plan, whole)));
+            let same_time = |s: &Stretch| part(s) && (whole || s.reverse == c.reverse);
+            if let Some(s) = self.clips.find(build, same_time) {
+                a.offset = place(s);
+                return Some((s.made.clone(), a));
+            }
+            (a.tune, a.offset) = (tune as f32, from as u64);
+            return Some((raw, a));
+        }
+        let made = Stretch::make(&raw, plan, whole);
+        a.offset = place(&made);
+        let sound = made.made.clone();
+        self.clips.put(key, made, build);
+        Some((sound, a))
     }
 }
 
@@ -389,10 +568,10 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         };
         let regions = match &ch.sound {
             Sound::Kit(kit) => {
-                let Decoded { files, sounds, .. } = &mut *decoded;
-                Some(sounds.kit(kit, &mut sp, &mut bank, |f| raw(files, f)))
+                let Decoded { files, sounds, crew, build, .. } = &mut *decoded;
+                Some(sounds.kit(kit, &mut sp, &mut bank, |f| raw(files, crew, *build, f)))
             }
-            Sound::Multi(path, n) => decoded.sounds.multi(path, *n, &mut sp, &mut bank),
+            Sound::Multi(path, n) => decoded.multi(path, *n, &mut sp, &mut bank),
             _ => None,
         };
         // A step plays a sample whole, or its first slice.
@@ -405,7 +584,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let from =
             (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
         let from: Vec<usize> = from.collect();
-        let slides = p.patterns.iter().any(|pat| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide)));
+        let slid = |pat: &super::Pattern| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide));
+        let slides = ch.play.glide || p.patterns.iter().any(slid);
         let made = match (&ch.sound, file) {
             (Sound::Table(path), _) => {
                 (decoded.raw(path)).map(|s| Inst::Deep { table: Some(put(&mut sp, &mut bank, path, s)) })
@@ -510,6 +690,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             s.automation.push(lane);
         }
     }
+    decoded.settle();
     Built { project: sp, bank, tracks, strips }
 }
 
@@ -596,6 +777,64 @@ mod tests {
 
     fn built(p: &Project) -> Built {
         to_studio(p, &clips(p, What::Song), 0, &mut Decoded::default())
+    }
+
+    /// `secs` of a tone in a file of its own.
+    fn tone(name: &str, secs: u32) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("create-crew-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let flat: Vec<f32> = (0..secs * RATE).flat_map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect();
+        std::fs::write(&path, crate::sounds::wav(2, RATE, &flat)).unwrap();
+        path
+    }
+
+    fn audio(b: &Built) -> Option<(AudioClip, usize)> {
+        let t = b.project.tracks.iter().find(|t| t.name == "Audio")?;
+        let studio::ClipBody::Audio(a) = t.clips[0].body else { return None };
+        Some((a, b.bank.get(a.sample)?.len()))
+    }
+
+    /// Builds as [`crate::create::live::Live`] does until nothing is on its way; gives the last build.
+    fn settled(p: &Project, d: &mut Decoded) -> Built {
+        let mut b = to_studio(p, &p.clips, 0, d);
+        while d.busy() {
+            if d.collect() {
+                b = to_studio(p, &p.clips, 0, d);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        b
+    }
+
+    #[test]
+    fn a_long_song_never_holds_a_live_build_and_plays_in_time_until_it_is_stretched() {
+        let path = tone("Long.wav", 16);
+        let mut p = Project { bpm: 120.0, clips: Vec::new(), ..Project::default() };
+        p.clips.push(Clip { fit: true, tempo: 100.0, offset: 8, ..Clip::new(0, 0, 64, Kind::Audio(path)) });
+        let mut d = Decoded::live();
+        assert!(audio(&to_studio(&p, &p.clips, 0, &mut d)).is_none() && d.busy(), "the build goes on without it");
+        while !d.collect() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // Read but not yet stretched: a record sped up, from the same place in the song.
+        let (a, frames) = audio(&to_studio(&p, &p.clips, 0, &mut d)).expect("it plays now");
+        assert_eq!(frames, 16 * RATE as usize);
+        assert!((a.tune - 12.0 * 1.2f32.log2()).abs() < 1e-3 && a.offset == u64::from(RATE) * 12 / 10, "{a:?}");
+        let (live, plain) = (settled(&p, &mut d), to_studio(&p, &p.clips, 0, &mut Decoded::default()));
+        let (done, want) = (audio(&live).unwrap(), audio(&plain).unwrap());
+        assert_eq!((done.0.tune, done.0.offset, done.1), (0.0, want.0.offset, want.1), "then as an export has it");
+        // Turned through many speeds, only what is at work and the last are made; from further on, nothing is.
+        for k in 0..40u16 {
+            p.clips[0].speed = 1.0 + f32::from(k) * 0.01;
+            to_studio(&p, &p.clips, 0, &mut d);
+        }
+        settled(&p, &mut d);
+        assert!(d.clips.len() <= 4, "{} made", d.clips.len());
+        let made = d.clips.len();
+        let rest = p.clips[0].halves(16 * STEP).unwrap().1;
+        to_studio(&p, &[rest], 0, &mut d);
+        assert!(!d.busy() && d.clips.len() == made, "played from further on");
     }
 
     #[test]

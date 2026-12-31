@@ -33,6 +33,9 @@ pub enum Pl {
     /// The list of its parameters, and one taken as a knob or let go.
     Parameters,
     Take(u32),
+    /// Where an instrument's output past the first goes: the list of strips, and one of them.
+    Into(u8),
+    Strip(u8, usize),
 }
 
 /// The plugins of one sort as tiles, then how the looking goes.
@@ -75,6 +78,18 @@ impl Create {
             }
             Pl::Parameters => self.show(Over::Parameters),
             Pl::Take(id) => self.take_parameter(s, id),
+            Pl::Into(n) => self.show(Over::Output(n)),
+            Pl::Strip(n, to) => {
+                self.edit();
+                let c = &mut self.project.channels[self.channel];
+                let own = c.strip;
+                let n = usize::from(n);
+                if c.outputs.len() <= n {
+                    c.outputs.resize(n + 1, own);
+                }
+                c.outputs[n] = to;
+                self.fx.over = Over::None;
+            }
             Pl::Window | Pl::Restart => {
                 let Some((all, place)) = self.live.as_ref().and_then(|l| l.plugin(at.0, at.1)) else { return };
                 if t == Pl::Restart {
@@ -220,6 +235,15 @@ impl Create {
                 Cr::Fx(Fx::Plug(Pl::Parameters)),
             );
             x += 92.0 + S2;
+            // A parameter moved in its own window can be taken as a knob here at once.
+            let taken = ins.and_then(|i| self.plug_ref(i)).map(|p| p.knobs.as_slice()).unwrap_or_default();
+            let moved = self.live.as_ref().and_then(|l| l.plugin_touched());
+            if let Some(t) = moved.filter(|t| t.place == place && !taken.contains(&t.id)) {
+                let label = format!("Add {}", t.name);
+                let w = (p.text_width(kit::LABEL, &label) + S3 * 2.0).clamp(80.0, 180.0);
+                chip(p, s, Rect::new(x, r.y, w, TOUCH), &label, false, Cr::Fx(Fx::Plug(Pl::Take(t.id))));
+                x += w + S2;
+            }
         }
         p.text_in(x, r.y + 28.0, r.x + r.w - x, Style { colour: ink, ..SMALL }, &said);
         under
@@ -244,14 +268,16 @@ impl Create {
                 all.into_iter().map(|(id, name)| (name, taken.contains(&id), Fx::Plug(Pl::Take(id)), None)).collect();
             return self.list_rows(p, s, body, &rows);
         }
-        let names: Vec<String> =
-            live.map(|(all, at)| all.knobs(at)).unwrap_or_default().into_iter().map(|x| x.name).collect();
+        let known = live.map(|(all, at)| all.knobs(at)).unwrap_or_default();
         let items: Vec<Item> = (0..taken.len().min(KNOBS))
             .map(|n| {
                 let v = ins.knobs[n];
                 let id = ParamId::new(i as u16, Slot::Insert(k), n as u8);
-                let name = names.get(n).cloned().unwrap_or_else(|| format!("Knob {}", n + 1)).into();
-                Item { id, name, text: format!("{:.0}%", v * 100.0), places: None, v, d: KNOB }
+                let own = known.get(n);
+                let name = own.map_or_else(|| format!("Knob {}", n + 1), |k| k.name.clone()).into();
+                // In the plugin's own words, where it has any.
+                let text = own.filter(|k| !k.text.is_empty()).map(|k| k.text.clone());
+                Item { id, name, text: text.unwrap_or_else(|| format!("{:.0}%", v * 100.0)), places: None, v, d: KNOB }
             })
             .collect();
         if items.is_empty() {
@@ -270,6 +296,27 @@ impl Create {
         self.fx.over == Over::Instruments || matches!(self.project.channels[self.channel].sound, Sound::Plugin(_))
     }
 
+    /// A button for each of an instrument's outputs past the first, saying which strip it plays into. The room under
+    /// them.
+    fn plug_outputs(&self, p: &mut Painter, s: &mut State, r: Rect, names: &[String]) -> Rect {
+        if names.is_empty() {
+            return r;
+        }
+        let ch = &self.project.channels[self.channel];
+        let cols = ((r.w / 180.0).floor() as usize).max(1);
+        let w = (r.w - S1 * (cols - 1) as f32) / cols as f32;
+        // As many rows as leave the name under them its room.
+        let rows = names.len().div_ceil(cols).min(((r.h - 60.0) / (TOUCH + S1)).floor().max(1.0) as usize);
+        for (n, name) in names.iter().enumerate().take(rows * cols) {
+            let to = ch.outputs.get(n).and_then(|&k| self.project.strips.get(k));
+            let to = to.map_or("with the first", |st| st.name.as_str());
+            let b = Rect::new(r.x + (n % cols) as f32 * (w + S1), r.y + (n / cols) as f32 * (TOUCH + S1), w, TOUCH);
+            chip(p, s, b, &format!("{name}:  {to}"), false, Cr::Fx(Fx::Plug(Pl::Into(n as u8))));
+        }
+        let used = rows as f32 * (TOUCH + S1);
+        Rect::new(r.x, r.y + used, r.w, r.h - used)
+    }
+
     /// The way to the outside instruments, where the computer may have some.
     pub(super) fn plug_chip(&self, p: &mut Painter, s: &mut State, r: Rect) {
         if !plugins::list().is_empty() || plugins::scanning().is_some() {
@@ -284,6 +331,16 @@ impl Create {
             return self.list_rows(p, s, r, &rows);
         }
         let body = self.plug_head(p, s, r, None);
+        if let Over::Output(n) = self.fx.over {
+            let ch = &self.project.channels[self.channel];
+            let on = ch.outputs.get(usize::from(n)).copied().unwrap_or(ch.strip);
+            let strips = self.project.strips.iter().enumerate();
+            let rows: Vec<_> =
+                strips.map(|(k, st)| (st.name.clone(), k == on, Fx::Plug(Pl::Strip(n, k)), None)).collect();
+            return self.list_rows(p, s, body, &rows);
+        }
+        let outputs = self.live.as_ref().and_then(|l| l.plugin(self.channel, None)).map(|(all, at)| all.outputs(at));
+        let body = self.plug_outputs(p, s, body, &outputs.unwrap_or_default());
         let Sound::Plugin(plugin) = &self.project.channels[self.channel].sound else { return };
         let name = plugin.file.file_stem().map_or(plugin.id.clone(), |f| f.to_string_lossy().into_owned());
         let c = Rect::new(body.x, body.y + S3, body.w, 40.0);
@@ -348,5 +405,24 @@ mod tests {
         let presets =
             s.hits.iter().any(|h| matches!(h.target, Target::Create(Cr::Sound(super::super::sound::Sp::Preset(_)))));
         assert!(!presets);
+    }
+
+    #[test]
+    fn an_instruments_second_output_is_sent_to_a_strip_by_touch() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.section = super::super::SOUND;
+        let c = s.create.channel;
+        s.create.project.set_sound(c, Sound::Plugin(plugin(&[])));
+        s.create.project.channels[c].strip = 1;
+        s.with_create(|c, s| c.plug_press(s, Pl::Into(1)));
+        for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {
+            paint_at(&mut s, w, h);
+            let t = Target::Create(Cr::Fx(Fx::Plug(Pl::Strip(1, 3))));
+            assert!(s.rect_of(t).is_some(), "the strips are listed at {w}");
+        }
+        s.with_create(|c, s| c.plug_press(s, Pl::Strip(1, 3)));
+        assert_eq!(s.create.project.channels[c].outputs, [1, 3], "the one before it stays with the channel");
+        assert_eq!(s.create.fx.over, Over::None);
     }
 }

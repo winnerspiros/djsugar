@@ -357,6 +357,14 @@ fn a_library_song_lands_in_the_songs_time_and_key() {
     let c = s.create.project.clips.last().unwrap().clone();
     assert_eq!((c.at, c.track, c.fit, c.tempo, c.pitch), (32, 2, true, 120.0, -2.0));
     assert_eq!(c.len, 128, "sixteen seconds at 120 are eight bars, whatever the song's tempo");
+    // Heard at twice its tempo: set right it plays half as fast, over half the steps.
+    let last = s.create.project.clips.len() - 1;
+    s.create.choose(vec![last], Some(last));
+    clip(&mut s, Ct::Halve);
+    let c = &s.create.project.clips[last];
+    assert_eq!((c.tempo, c.len, c.fit), (60.0, 64, true));
+    clip(&mut s, Ct::Twice);
+    assert_eq!(s.create.project.clips[last].len, 128);
     // Alone in an empty project it gives the project its tempo and key.
     s.create.project = crate::create::template(0);
     s.create.project.clips.clear();
@@ -730,6 +738,17 @@ fn a_tap_on_the_ruler_carries_the_song_there_while_it_plays() {
     // Past the screen's side the view goes with it.
     let g = s.create.lanes;
     assert!((g.x0..g.x0 + g.r.w / g.px).contains(&at), "{} to {at}", g.x0);
+    // And under the piano roll, with the roll the view in hand.
+    (s.create.section, s.create.shell.other) = (PIANO, Some(SONG));
+    paint_at(&mut s, DESK.0, DESK.1);
+    s.create.song_x = 0.0;
+    paint_at(&mut s, DESK.0, DESK.1);
+    s.with_create(|c, s| c.go(s, 120));
+    listen(&mut *v, 9_600);
+    paint_at(&mut s, DESK.0, DESK.1);
+    paint_at(&mut s, DESK.0, DESK.1);
+    let (at, g) = (s.create.playhead().unwrap(), s.create.lanes);
+    assert!((g.x0..g.x0 + g.r.w / g.px).contains(&at), "{} to {at}", g.x0);
 }
 
 #[test]
@@ -911,8 +930,10 @@ fn song_shots() {
         ("song_phone", 2316u32, 1080u32, 2.6f32),
         ("song_phone_menu", 2316, 1080, 2.6),
         ("song_desktop", 1920, 1080, 1.0),
+        ("song_desktop_menu", 1920, 1080, 1.0),
         ("song_desktop_line", 1920, 1080, 1.0),
         ("song_desktop_live", 1920, 1080, 1.0),
+        ("song_desktop_groups", 1920, 1080, 1.0),
         ("song_upright", 1080, 2316, 2.6),
     ] {
         let size = (w as f32 / scale, h as f32 / scale);
@@ -968,6 +989,15 @@ fn song_shots() {
         if name == "song_desktop_line" {
             s.create.list.row = 72.0;
         }
+        if name == "song_desktop_groups" {
+            // One group open and one folded, a tall track and a locked one.
+            let p = &mut s.create.project;
+            for t in [1, 2, 4, 5] {
+                p.track_mut(t).under = true;
+            }
+            (p.track_mut(0).name, p.track_mut(3).name) = ("Drums".into(), "Tops".into());
+            (p.track_mut(3).folded, p.track_mut(2).fixed, p.track_mut(6).size) = (true, true, 200);
+        }
         if name == "song_desktop_live" {
             s.create.launch = true;
             for i in [0, 20, audio] {
@@ -980,7 +1010,7 @@ fn song_shots() {
             std::thread::sleep(std::time::Duration::from_millis(5));
             s.create.list.waves.collect();
         }
-        if name == "song_phone_menu" {
+        if name.ends_with("_menu") {
             s.create.open_menu(Menu::Clip, (400.0, 150.0));
             s.create.list.menu_since = None;
         }
