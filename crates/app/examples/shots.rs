@@ -1792,7 +1792,7 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
             if !tap.starts_with("Route") || ui.targets().iter().any(|t| t.0 == tap) {
                 break;
             }
-            ui.drag("PrefsScroll", 0.0, -60.0);
+            ui.wheel(100.0, 100.0, -60.0);
             ui.render(r);
         }
         if !ui.tap(tap) {
