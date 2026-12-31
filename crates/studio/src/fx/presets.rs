@@ -75,6 +75,7 @@ impl EffectKind {
             EffectKind::Pump => super::pump::PUMP_PRESETS,
             EffectKind::Rider => super::rider::RIDER_PRESETS,
             EffectKind::Tilt => super::tilt::TILT_PRESETS,
+            EffectKind::Formant => super::formant::FORMANT_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }

@@ -9,6 +9,7 @@ mod drive;
 mod dynamics;
 mod eq;
 mod filter;
+mod formant;
 mod formula;
 mod grain;
 mod heat;
@@ -44,6 +45,7 @@ pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
+pub use formant::*;
 pub use formula::*;
 pub use grain::*;
 pub use heat::*;
@@ -269,6 +271,7 @@ effects! {
     Pump "Pump" Dynamics PUMP_PARAMS Pump;
     Rider "Rider" Dynamics RIDER_PARAMS Rider;
     Tilt "Tilt" Eq TILT_PARAMS Tilt;
+    Formant "Formant" Pitch FORMANT_PARAMS Formant;
 }
 
 impl EffectKind {
