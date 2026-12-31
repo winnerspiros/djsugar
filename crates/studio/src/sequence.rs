@@ -82,7 +82,7 @@ pub fn spans(track: &Track, bank: &Bank, tempo: &TempoMap, rate: f32) -> Vec<Spa
     for clip in &track.clips {
         let ClipBody::Audio { sample, offset, gain_db } = clip.body else { continue };
         let Some(s) = bank.get(sample) else { continue };
-        let s = if (s.rate - rate).abs() < 0.5 { s.clone() } else { Arc::new(s.at_rate(rate)) };
+        let s = crate::sample::at_rate(s, rate);
         let start = tempo.sample_at(clip.start as f64).round() as u64;
         let end = tempo.sample_at((clip.start + clip.len) as f64).round() as u64;
         out.push(Span { start, end, offset, gain: crate::dsp::db_to_gain(gain_db), sample: s });

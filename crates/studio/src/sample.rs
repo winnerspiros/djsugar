@@ -1,9 +1,12 @@
 //! Audio the project plays: decoded samples held by id, with slicing and keylock time-stretch done off the audio thread.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use djsugar_stretch::Stretch;
+
+use crate::onsets::Onsets;
+use crate::sinc;
 
 /// Stereo audio, one buffer per channel.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,25 +71,14 @@ impl Sample {
         Self { rate: self.rate, left: take(0), right: take(1) }
     }
 
-    /// Resampled to `rate` (linear), for audio recorded at another rate.
+    /// Resampled to `rate`, for audio recorded at another rate.
     pub fn at_rate(&self, rate: f32) -> Self {
         if (rate - self.rate).abs() < 0.5 || self.is_empty() {
             return Self { rate, ..self.clone() };
         }
         let step = f64::from(self.rate / rate);
-        let n = (self.len() as f64 / step) as usize;
-        let read = |b: &[f32]| {
-            (0..n)
-                .map(|i| {
-                    let p = i as f64 * step;
-                    let j = p as usize;
-                    let f = (p - j as f64) as f32;
-                    let a = b[j.min(b.len() - 1)];
-                    a + (b[(j + 1).min(b.len() - 1)] - a) * f
-                })
-                .collect()
-        };
-        Self { rate, left: read(&self.left), right: read(&self.right) }
+        let [left, right] = sinc::whole([&self.left, &self.right], step, (self.len() as f64 / step) as usize);
+        Self { rate, left, right }
     }
 
     /// Frames `from..to` only (clamped).
@@ -144,29 +136,35 @@ impl Sample {
 
     /// Slices that start where the level jumps (drum hits, notes): `sense` 0..1, higher finds more.
     pub fn onset_slices(&self, sense: f32) -> Vec<(usize, usize)> {
-        let hop = (self.rate * 0.01) as usize;
-        let hop = hop.max(32);
-        let energy: Vec<f32> = (0..self.len() / hop)
-            .map(|h| (h * hop..(h + 1) * hop).map(|i| self.left[i].abs() + self.right[i].abs()).sum::<f32>())
-            .collect();
-        let rise = 1.5 + 6.0 * (1.0 - sense.clamp(0.0, 1.0));
-        let floor = energy.iter().copied().fold(0.0, f32::max) * 0.02;
-        let mut starts = vec![0usize];
-        let min_gap = (self.rate * 0.05) as usize;
-        for h in 1..energy.len() {
-            let before = energy[h.saturating_sub(4)..h].iter().sum::<f32>() / (h - h.saturating_sub(4)) as f32;
-            let at = h * hop;
-            if energy[h] > floor
-                && energy[h] > rise * (before + 1e-6)
-                && at - starts.last().copied().unwrap_or(0) > min_gap
-            {
-                starts.push(at);
-            }
-        }
-        let mut out: Vec<_> = starts.windows(2).map(|w| (w[0], w[1])).collect();
-        out.push((*starts.last().unwrap_or(&0), self.len()));
-        out
+        Onsets::find(self).slices(sense)
     }
+}
+
+/// `s` at `rate`: itself if it is there already, else made once and handed out again for as long as `s` is kept.
+/// Not for the audio thread.
+pub fn at_rate(s: &Arc<Sample>, rate: f32) -> Arc<Sample> {
+    type Made = (Weak<Sample>, u32, Arc<Sample>);
+    static MADE: Mutex<Vec<Made>> = Mutex::new(Vec::new());
+    if (s.rate - rate).abs() < 0.5 {
+        return s.clone();
+    }
+    let find = |made: &mut Vec<Made>| {
+        made.retain(|m| m.0.strong_count() > 0);
+        let own = |m: &&Made| std::ptr::eq(m.0.as_ptr(), Arc::as_ptr(s)) && m.1 == rate.to_bits();
+        made.iter().find(own).map(|m| m.2.clone())
+    };
+    if let Some(got) = MADE.lock().ok().and_then(|mut m| find(&mut m)) {
+        return got;
+    }
+    let new = Arc::new(s.at_rate(rate));
+    if let Ok(mut m) = MADE.lock() {
+        // Another thread may have made it meanwhile: the same one goes to all.
+        if let Some(got) = find(&mut m) {
+            return got;
+        }
+        m.push((Arc::downgrade(s), rate.to_bits(), new.clone()));
+    }
+    new
 }
 
 /// The samples a project's clips and samplers name, by id. Shared with the audio thread through `Arc`s.
@@ -262,6 +260,14 @@ mod tests {
         let s = Sample::mono(44_100.0, vec![0.5; 44_100]);
         let r = s.at_rate(48_000.0);
         assert!(r.len().abs_diff(48_000) <= 1);
-        assert!((r.left[1000] - 0.5).abs() < 1e-6);
+        assert!((r.left[1000] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_shared_sample_changes_rate_once() {
+        let s = Arc::new(Sample::mono(44_100.0, vec![0.5; 441]));
+        let (a, b) = (at_rate(&s, 48_000.0), at_rate(&s, 48_000.0));
+        assert!(Arc::ptr_eq(&a, &b) && !Arc::ptr_eq(&a, &at_rate(&s, 96_000.0)));
+        assert!(Arc::ptr_eq(&s, &at_rate(&s, 44_100.0)));
     }
 }

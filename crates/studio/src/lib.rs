@@ -9,6 +9,7 @@ pub mod fx;
 pub mod instrument;
 pub mod loudness;
 pub mod mixer;
+pub mod onsets;
 pub mod param;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod plugin;
@@ -16,6 +17,7 @@ pub mod project;
 pub mod render;
 pub mod sample;
 pub mod sequence;
+mod sinc;
 pub mod tempo;
 
 pub use engine::{Command, Engine, Notes, Studio, Telemetry, connect};
