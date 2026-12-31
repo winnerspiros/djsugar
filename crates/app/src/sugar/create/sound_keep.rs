@@ -44,16 +44,16 @@ pub(super) struct Keyed {
     was: f32,
 }
 
-/// `key` as `spec` plays it, from its start to where it is over.
-fn note(spec: &InstrumentSpec, key: u8) -> Sample {
+/// `key` as `spec` plays it, held for `held` seconds, from its start to where it is over.
+fn note(spec: &InstrumentSpec, key: u8, held: f32) -> Sample {
     let mut inst = spec.build(&Bank::default(), RATE);
     let (mut l, mut r) = (Vec::new(), Vec::new());
     inst.note_on(key, 1.0);
-    let mut held = true;
+    let mut down = true;
     while !inst.idle() && l.len() < (MOST * RATE) as usize {
-        if held && l.len() >= (HELD * RATE) as usize {
+        if down && l.len() >= (held * RATE) as usize {
             inst.note_off(key);
-            held = false;
+            down = false;
         }
         let from = l.len();
         l.resize(from + 256, 0.0);
@@ -182,19 +182,24 @@ impl Create {
             Kind::Boom => spec.value(boom::KEY_UP) < 0.5,
             _ => false,
         };
+        // One that rings on is let go at once, to end as it does after a step.
+        let held = if rings { 0.0 } else { HELD };
         // At a key that plays as it stands, as high as a step on the channel sounds: the notes under it are then
         // where they were.
         let key = if spec.kind == Kind::Boom {
             let sounds = key.saturating_add_signed(whole);
             let key = boom::unfolded(|i| spec.value(i), sounds).saturating_add_signed(-whole);
-            // Without the channel's pitch that key may be over what it stays under.
+            // There it is made to sound what the channel does, less what the new channel's pitch will add.
+            let heard = boom::sounds(|i| spec.value(i), f32::from(key) + f32::from(whole));
+            let far = f32::from(whole) + f32::from(key) - f32::from(boom::HOME);
             spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
+            spec.params[boom::PITCH] = heard - far * track;
             spec.params[boom::UNDER] = 127.0;
             key
         } else {
             key
         };
-        let file = aside("create-keep", move || written(&dir, &note(&spec, key)));
+        let file = aside("create-keep", move || written(&dir, &note(&spec, key, held)));
         self.panel.keeping = Some(Keeping { id, name, pitch, rings, key, file });
     }
 
@@ -330,6 +335,14 @@ mod tests {
     }
 
     #[test]
+    fn one_that_rings_on_is_kept_no_longer_than_after_a_step() {
+        let mut spec = InstrumentSpec::new(Kind::Boom);
+        spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
+        (spec.params[boom::KEY_UP], spec.params[boom::SUSTAIN], spec.params[boom::DECAY]) = (0.0, 0.5, 0.3);
+        assert!(note(&spec, 36, 0.0).len() < note(&spec, 36, HELD).len() / 4);
+    }
+
+    #[test]
     fn a_designed_note_becomes_a_sample_on_a_channel_of_its_own_in_tune() {
         let mut s = open("808 sub");
         paint_at(&mut s, 890.0, 411.0);
@@ -381,7 +394,18 @@ mod tests {
         s.create.keep_note_in(dir.clone());
         wait(&mut s);
         assert_eq!((one_shot(&s), s.create.project.channels[s.create.channel].step_key()), (1.0, 60));
-        let was = was + 5;
+        // The same on every key, it is kept in the octave it sounds in.
+        let flat = InstrumentSpec::new(Kind::Boom);
+        s.create.channel = s.create.project.add_channel("Flat", Sound::Studio(flat));
+        let c = s.create.channel;
+        s.create.project.channels[c].turn(boom::TRACK, 0.0);
+        s.create.keep_note_in(dir.clone());
+        wait(&mut s);
+        let ch = &s.create.project.channels[s.create.channel];
+        let Sound::Sample(path, _) = &ch.sound else { panic!("a sample") };
+        assert_eq!(ch.step_key(), 60);
+        assert!((sounds(path) - 36.0).abs() < 0.3, "{}", sounds(path));
+        let was = was + 7;
         // Whoever has gone on to another channel stays there, and another project gets nothing of this one's.
         s.create.channel = from;
         s.create.keep_note_in(dir.clone());

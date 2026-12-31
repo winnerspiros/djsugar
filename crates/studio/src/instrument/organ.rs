@@ -164,8 +164,8 @@ pub struct Organ {
     at: usize,
     scan: f32,
     rotary: Rotary,
-    /// The key whose modulation has the speaker turning fast.
-    fast: Option<usize>,
+    /// The keys whose modulation has the speaker turning fast, a bit each.
+    fast: u128,
     /// It was asked to since the last frame heard: other notes of the same chord do not take that back.
     asked: bool,
     /// Frames since anything sounded.
@@ -201,7 +201,7 @@ impl Organ {
             at: 0,
             scan: 0.0,
             rotary,
-            fast: None,
+            fast: 0,
             asked: false,
             quiet: 0,
         };
@@ -216,7 +216,7 @@ impl Organ {
     }
 
     fn speaker(&mut self) {
-        let speed = if self.fast.is_some() { SPEAKERS.len() as f32 - 1.0 } else { self.p[ROTARY] };
+        let speed = if self.fast != 0 { SPEAKERS.len() as f32 - 1.0 } else { self.p[ROTARY] };
         self.rotary.set(0, (speed - 1.0).max(0.0));
         self.rotary.set(2, self.p[DEPTH]);
     }
@@ -298,8 +298,8 @@ impl Instrument for Organ {
             self.perc[w] += gain * self.taper[w];
         }
         // The next note without modulation lets the speaker slow down again.
-        if self.fast.is_some() && !self.asked {
-            self.fast = None;
+        if self.fast != 0 && !self.asked {
+            self.fast = 0;
             self.speaker();
         }
         self.tick = (self.tick + 0.5 * gain).min(1.0);
@@ -312,6 +312,10 @@ impl Instrument for Organ {
         if self.keys[key] > 0.0 {
             self.keys[key] = 0.0;
             self.held -= 1;
+            // The last that asked for the speaker leaves it fast until the next note.
+            if self.fast & !(1 << key) != 0 {
+                self.fast &= !(1 << key);
+            }
             self.tick = (self.tick + 0.2).min(1.0);
             self.dirty = true;
         }
@@ -332,14 +336,14 @@ impl Instrument for Organ {
             self.bend = bend;
             self.retune = true;
         }
-        // Only the key that asked for it takes it back: the others' own slides say nothing of it.
-        let key = usize::from(key.min(127));
+        // Only the keys that asked for it take it back: the others' own slides say nothing of it.
+        let bit = 1 << key.min(127);
         if slide > FASTER {
-            self.asked |= self.fast.is_none();
-            self.fast = Some(key);
+            self.asked |= self.fast == 0;
+            self.fast |= bit;
             self.speaker();
-        } else if self.fast == Some(key) {
-            self.fast = None;
+        } else if self.fast & bit != 0 {
+            self.fast &= !bit;
             self.speaker();
         }
     }
@@ -636,14 +640,20 @@ mod tests {
         let mut o = organ(&[(ROTARY, 2.0)]);
         o.note_on(60, 1.0);
         o.expression(60, 0.0, 0.0, 0.5);
-        assert!(o.fast.is_none(), "a pad's slide at rest asks for nothing");
+        assert!(o.fast == 0, "a pad's slide at rest asks for nothing");
         o.expression(60, 0.0, 0.0, 1.0);
         o.note_on(64, 1.0);
-        assert!(o.fast.is_some(), "a plain note of the same chord does not take it back");
+        assert!(o.fast != 0, "a plain note of the same chord does not take it back");
         render(&mut o, 64);
         o.expression(64, 0.0, 0.7, 0.0);
-        assert!(o.fast.is_some(), "nor does another held key pressed on");
+        assert!(o.fast != 0, "nor does another held key pressed on");
         o.note_on(67, 1.0);
-        assert!(o.fast.is_none());
+        assert!(o.fast == 0);
+        // Asked by two keys, one let go: the other's going back is heard.
+        [64, 67].into_iter().for_each(|k| o.expression(k, 0.0, 0.0, 1.0));
+        o.note_off(67);
+        assert!(o.fast != 0);
+        o.expression(64, 0.0, 0.0, 0.0);
+        assert!(o.fast == 0);
     }
 }
