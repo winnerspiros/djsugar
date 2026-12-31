@@ -164,6 +164,8 @@ impl Create {
         let played = self.project.patterns.iter().any(|p| !p.notes[c].is_empty());
         let ch = &mut self.project.channels[c];
         let Sound::Kit(old) = &mut ch.sound else { return };
+        // A pad this kit has nothing for keeps its own for the next.
+        new.pads.resize(new.pads.len().max(old.pads.len()), Default::default());
         for (p, was) in new.pads.iter_mut().zip(&old.pads) {
             (p.strip, p.key) = (was.strip, if played { was.key } else { p.key.or(was.key) });
             p.colour = if p.colour == 0 { was.colour } else { p.colour };

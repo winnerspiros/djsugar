@@ -22,8 +22,9 @@ use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
 use super::{Arrangement, COLOURS, Marker, NOTE_COLOURS, PPQ, Project, SCALES, STEP, sound, tables};
 
-/// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
-pub const VERSION: u64 = 2;
+/// The newest format this build reads: 2 has automation of any knob, tracks, and slots by effect name; 3 the ready
+/// kits' drums, which builds before it would open as empty pads.
+pub const VERSION: u64 = 3;
 
 /// Why a project was not opened.
 #[derive(Debug, PartialEq, Eq)]
@@ -563,6 +564,14 @@ impl Clip {
 }
 
 impl Project {
+    /// The format of its file: no newer than what is in it, so that builds before this one open what they can play.
+    fn version(&self) -> u64 {
+        let made = |k: &super::pads::Kit| {
+            k.pads.iter().flat_map(|p| &p.layers).any(|l| matches!(l.source, super::pads::Source::Made(_)))
+        };
+        if self.channels.iter().any(|c| matches!(&c.sound, Sound::Kit(k) if made(k))) { VERSION } else { 2 }
+    }
+
     pub fn to_json(&self) -> Value {
         let arrangement = |id: u32, name: &str, clips: &[Clip], markers: &[Marker], looped: Option<(u32, u32)>| {
             json!({
@@ -575,7 +584,7 @@ impl Project {
             false => arrangement(a.id, &a.name, &a.clips, &a.markers, a.looped),
         });
         json!({
-            "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "pitch": self.pitch, "sig": self.sig,
+            "version": self.version(), "name": self.name, "about": self.about, "bpm": self.bpm, "pitch": self.pitch, "sig": self.sig,
             "swing": self.swing, "root": self.root, "scale": self.scale, "compensate": self.compensate,
             "channels": list(&self.channels, Channel::to_json), "patterns": list(&self.patterns, Pattern::to_json),
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
@@ -1034,6 +1043,11 @@ mod tests {
         p.save(&dir.join("Song v3.json")).unwrap();
         assert_eq!(next_version(&dir.join("Song v2.json")), dir.join("Song v4.json"));
         let mut v = p.to_json();
+        assert_eq!(v.int("version"), 2, "older builds open it");
+        let mut q = p.clone();
+        q.add_channel("808", Sound::Kit(super::super::kits::ready(0).unwrap()));
+        assert_eq!(q.to_json().int("version"), 3, "they would lose its drums");
+        assert_eq!(Project::from_json(&q.to_json()), Some(q));
         v["version"] = json!(VERSION + 1);
         std::fs::write(&song, v.to_string()).unwrap();
         assert_eq!(Project::load(&song), Err(LoadError::Newer(VERSION + 1)));

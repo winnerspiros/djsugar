@@ -131,6 +131,8 @@ struct Source {
     extras: Vec<Stereo>,
     /// The track's own fader over each of those, which never pass its strip, and the automation of its knobs.
     faders: Vec<StripNode>,
+    /// All its outputs together before any fader, where there are more than one: what a sidechain on it hears.
+    whole: Option<Stereo>,
     rides: Vec<Compiled>,
     /// `out` and `extras` are all zeros.
     quiet: bool,
@@ -194,6 +196,8 @@ enum From {
     Source(usize),
     /// The second number of the outputs past the first of a track's instrument.
     Extra(usize, usize),
+    /// All the outputs of a track's instrument.
+    Whole(usize),
     /// What a strip hears, before its effects.
     Input(usize),
     /// After its effects, before its fader.
@@ -204,12 +208,12 @@ enum From {
 impl From {
     /// Straight from a track's instrument, before any strip.
     fn raw(self) -> bool {
-        matches!(self, Self::Source(_) | Self::Extra(..))
+        matches!(self, Self::Source(_) | Self::Extra(..) | Self::Whole(_))
     }
 
     fn strip(self) -> usize {
         match self {
-            Self::Source(i) | Self::Extra(i, _) | Self::Input(i) | Self::Dry(i) | Self::Out(i) => i,
+            Self::Source(i) | Self::Extra(i, _) | Self::Whole(i) | Self::Input(i) | Self::Dry(i) | Self::Out(i) => i,
         }
     }
 }
@@ -413,12 +417,12 @@ fn routes(strips: &[(u16, &Strip)], nodes: &[Node]) -> (Vec<Route>, Vec<KeyRoute
     for (i, node) in nodes.iter().enumerate() {
         for (ear, k) in node.strip.ears() {
             let from = match k.tap {
-                KeyTap::PreFx if k.from < node_tracks(nodes) => From::Source(k.from),
+                KeyTap::PreFx if k.from < node_tracks(nodes) => From::Whole(k.from),
                 KeyTap::PreFx => From::Input(k.from),
                 KeyTap::PostFx => From::Dry(k.from),
                 KeyTap::PostFader => From::Out(k.from),
             };
-            if matches!(from, From::Source(_)) || joins(k.from, i) {
+            if from.raw() || joins(k.from, i) {
                 keys.push(KeyRoute { from, to: i, ear });
             }
         }
@@ -493,6 +497,7 @@ impl Graph {
                     out: Stereo::new(BLOCK),
                     extras: t.outputs.iter().map(|_| Stereo::new(BLOCK)).collect(),
                     faders: t.outputs.iter().map(|_| bare_fader(t, p, bank, setup)).collect(),
+                    whole: (!t.outputs.is_empty()).then(|| Stereo::new(BLOCK)),
                     rides: Vec::new(),
                     quiet: true,
                     clips: 0,
@@ -581,7 +586,7 @@ impl Graph {
     /// How late the sound at `f` is, once its strip's own lateness is known.
     fn late_at(&self, f: From) -> usize {
         match f {
-            From::Source(i) | From::Extra(i, _) => self.sources[i].late,
+            From::Source(i) | From::Extra(i, _) | From::Whole(i) => self.sources[i].late,
             From::Input(i) => self.nodes[i].late,
             From::Dry(i) | From::Out(i) => self.nodes[i].late + self.nodes[i].strip.latency(),
         }
@@ -711,7 +716,7 @@ impl Graph {
             }
             for f in self.nodes[i].inputs.iter().map(|x| x.from).chain(self.nodes[i].keys.iter().map(|k| k.from)) {
                 match f {
-                    From::Source(s) | From::Extra(s, _) => self.needed[s] = true,
+                    From::Source(s) | From::Extra(s, _) | From::Whole(s) => self.needed[s] = true,
                     _ => open.push(f.strip()),
                 }
             }
@@ -987,7 +992,11 @@ impl Parts<'_> {
             unsafe {
                 if f.raw() {
                     let s = self.sources.add(f.strip());
-                    let at = if let From::Extra(_, k) = f { &(&(*s).extras)[k] } else { &(*s).out };
+                    let at = match f {
+                        From::Extra(_, k) => &(&(*s).extras)[k],
+                        From::Whole(_) => (*s).whole.as_ref().unwrap_or(&(*s).out),
+                        _ => &(*s).out,
+                    };
                     return (!(*s).quiet).then_some((at, None));
                 }
                 let from = self.nodes.add(f.strip());
@@ -1110,6 +1119,10 @@ impl Source {
                     self.ride(self.rides[i].param, v);
                 }
             }
+            if let Some(whole) = &mut self.whole {
+                whole.set(&self.out, from..to);
+                self.extras.iter().for_each(|x| whole.add(x, from..to, (1.0, 1.0)));
+            }
             for (x, f) in self.extras.iter_mut().zip(&mut self.faders) {
                 std::mem::swap(x, &mut f.buf);
                 f.fader(from..to, true);
@@ -1118,14 +1131,14 @@ impl Source {
         }
         self.mend.run(&mut self.out.l[..n], &mut self.out.r[..n]);
         let silent = |s: &Stereo| peak_of(&s.l[..n]).max(peak_of(&s.r[..n])) == 0.0;
-        self.quiet = silent(&self.out) && self.extras.iter().all(silent);
+        self.quiet = silent(&self.out) && self.extras.iter().chain(&self.whole).all(silent);
         if self.quiet {
             self.hush(BLOCK);
         }
     }
 
     fn hush(&mut self, n: usize) {
-        self.extras.iter_mut().chain([&mut self.out]).for_each(|s| s.clear(n));
+        self.extras.iter_mut().chain(&mut self.whole).chain([&mut self.out]).for_each(|s| s.clear(n));
     }
 
     /// Lets every note of the instrument go.

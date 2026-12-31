@@ -27,6 +27,7 @@ use super::style_icons::Icon;
 use super::zones::Zn;
 use super::{Cr, Create, DIM, LABEL, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say, stem};
 use crate::create::Channel;
+use crate::create::live::By;
 use crate::create::look;
 use crate::create::pads::{self, BANK, Kit, LAYERS, Loaded, Look, Order, PADS, Pad, Source};
 use crate::state::{State, Target};
@@ -232,7 +233,7 @@ pub struct Panel {
     /// The dial touched last, and when.
     tapped: Option<(Dial, Instant)>,
     /// A key of the computer's keyboard's pad, let go of a moment after.
-    ringing: Vec<(usize, u8, Instant)>,
+    ringing: Vec<(u16, u8, Instant)>,
     hits: Vec<(usize, Instant)>,
     /// Looks made, the newest last; None for a sound that would not open.
     looks: Vec<(Source, Option<Look>)>,
@@ -527,7 +528,7 @@ impl Create {
                 let Some((source, part)) = self.slice(i) else { return };
                 let at = self.pads.look(&source).map_or((part.0 + part.1) * 0.5, |l| l.middle(part));
                 self.edit();
-                if let Some(n) = self.kit_mut().and_then(|k| k.cut_at(at)) {
+                if let Some(n) = self.kit_mut().and_then(|k| k.cut_slice(i, at)) {
                     self.choose_pad(n);
                 } else {
                     say(s, "No room for another cut".into());
@@ -593,7 +594,7 @@ impl Create {
                 let Some(r) = self.pads.rolling.iter_mut().find(|r| r.pad == n) else { return };
                 r.vel = (r.from - (y - r.y) / TURN).clamp(0.05, 1.0);
                 if let Some(live) = &self.live {
-                    live.roll_on(r.track, r.key, r.vel, r.every);
+                    live.roll_on(r.track, r.key, r.vel, r.every, By::Finger(n));
                 }
             }
             Pd::File(_) => self.pads.scroll[0] = (self.pads.from - dy).max(0.0),
@@ -623,9 +624,10 @@ impl Create {
             Pd::Hit(n) => {
                 self.roll_ends(n);
                 // What it struck, though the levels were switched or another channel opened since.
-                let down: Vec<_> = self.pads.down.extract_if(.., |d| d.0 == n).collect();
-                if let Some(live) = &self.live {
-                    down.into_iter().for_each(|(_, track, key)| live.let_go(track, key));
+                for (_, track, key) in self.pads.down.extract_if(.., |d| d.0 == n) {
+                    if let Some(live) = &self.live {
+                        live.let_go(track, key, &By::Finger(n));
+                    }
                 }
             }
             Pd::Pick(n) if still && n != u16::MAX => self.pad_menu_let(s, usize::from(n)),
@@ -709,11 +711,11 @@ impl Create {
         let (at, vel) =
             if self.pads.levels { (self.pads.chosen, level(n)) } else { (usize::from(self.pads.bank) * BANK + n, 0.8) };
         self.strike(s, at, vel);
-        if let Some(k) = self.kit() {
-            let key = k.key_of(at);
-            let c = self.channel;
-            self.pads.ringing.retain(|r| (r.0, r.1) != (c, key));
-            self.pads.ringing.push((c, key, crate::clock::now()));
+        if let (Some(live), Some(key)) = (&self.live, self.kit().map(|k| k.key_of(at)))
+            && let Some(track) = live.hold(self.channel, key, By::Letter)
+        {
+            self.pads.ringing.retain(|r| (r.0, r.1) != (track, key));
+            self.pads.ringing.push((track, key, crate::clock::now()));
         }
         true
     }
@@ -782,14 +784,18 @@ impl Create {
         self.hold_pad(s, i, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
     }
 
+    /// Nothing is held any more, whatever fingers are still down.
+    pub(super) fn pads_let_go(&mut self) {
+        self.pads.rolling.clear();
+        self.pads.down.clear();
+    }
+
     /// Pad `n` let go: its roll ends, or goes on for another finger on the same key.
     fn roll_ends(&mut self, n: u8) {
-        let Some(at) = self.pads.rolling.iter().position(|r| r.pad == n) else { return };
-        let r = self.pads.rolling.remove(at);
-        let other = self.pads.rolling.iter().rev().find(|o| (o.track, o.key) == (r.track, r.key));
-        let (vel, every) = other.map_or((0.0, 0), |o| (o.vel, o.every));
-        if let Some(live) = &self.live {
-            live.roll_on(r.track, r.key, vel, every);
+        for r in self.pads.rolling.extract_if(.., |r| r.pad == n) {
+            if let Some(live) = &self.live {
+                live.let_go(r.track, r.key, &By::Finger(n));
+            }
         }
     }
 
@@ -797,15 +803,18 @@ impl Create {
     fn hold_pad(&mut self, s: &mut State, n: usize, i: usize, velocity: f32) {
         if self.pads.roll == 0 {
             self.strike(s, i, velocity);
-            let struck = self.live.as_ref().and_then(|l| l.track(self.channel)).zip(self.kit().map(|k| k.key_of(i)));
-            self.pads.down.extend(struck.map(|(track, key)| (n as u8, track, key)));
+            if let (Some(live), Some(key)) = (&self.live, self.kit().map(|k| k.key_of(i))) {
+                self.pads
+                    .down
+                    .extend(live.hold(self.channel, key, By::Finger(n as u8)).map(|track| (n as u8, track, key)));
+            }
             return;
         }
         self.start(s);
         if let (Some(live), Some(k)) = (&self.live, self.kit()) {
             let key = k.key_of(i);
             let (y, every) = (self.tap.1, i64::from(self.pads.roll));
-            let Some(track) = live.roll(self.channel, key, velocity, every) else { return };
+            let Some(track) = live.roll(self.channel, key, velocity, every, By::Finger(n as u8)) else { return };
             self.pads.rolling.retain(|r| usize::from(r.pad) != n);
             self.pads.rolling.push(Rolling { pad: n as u8, track, key, from: velocity, vel: velocity, y, every });
         }
@@ -986,10 +995,10 @@ impl Create {
             live.rules().roll(self.channel, if self.kit().is_some() { self.pads.roll } else { 0 });
         }
         let live = &self.live;
-        self.pads.ringing.retain(|(channel, key, at)| {
+        self.pads.ringing.retain(|(track, key, at)| {
             let on = crate::clock::elapsed(*at) < FLASH;
             if let Some(live) = live.as_ref().filter(|_| !on) {
-                live.audition(*channel, *key, 0.0);
+                live.let_go(*track, *key, &By::Letter);
             }
             on
         });
@@ -1762,8 +1771,12 @@ mod tests {
         assert_eq!(kit(&s).pads[2].layers[0].source, Source::Made("Snare 808".into()));
         assert_eq!(c.project.channels[c.channel].name, "808");
         assert_eq!(c.project.patterns[c.pattern].notes[c.channel].len(), 1);
+        if let Some(k) = s.create.kit_mut() {
+            (k.pad_mut(20).strip, k.pad_mut(20).key) = (Some(3), Some(90));
+        }
         press(&mut s, Pd::Kit(3));
         assert_eq!(s.create.project.channels[s.create.channel].name, "Trap");
+        assert_eq!((kit(&s).pads[20].strip, kit(&s).key_of(20)), (Some(3), 90), "what it has no drum for stays too");
         // A folder of samples: read beside the screen, each on the pad its name says.
         let dir = std::env::temp_dir().join(format!("create-kit-folder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1797,7 +1810,7 @@ mod tests {
 
     #[test]
     fn a_roll_begun_just_before_a_line_is_written_once_that_has_passed() {
-        use crate::create::live::{Heard, Live};
+        use crate::create::live::{Heard, Live, Plan};
         use crate::create::render::What;
         let s = state();
         let (mut live, mut voice) = Live::start(&s.create.project, What::Pattern(0), 44_100.0);
@@ -1808,23 +1821,55 @@ mod tests {
         // A sixteenth is 5,335 frames.
         let (mut l, mut r) = (vec![0.0; 5_200], vec![0.0; 5_200]);
         voice.render(&mut l, &mut r);
-        live.roll(s.create.channel, 38, 0.8, 240);
+        live.roll(s.create.channel, 38, 0.8, 240, By::Finger(0));
         voice.render(&mut l[..32], &mut r[..32]);
-        live.roll(s.create.channel, 38, 0.0, 0);
+        live.roll(s.create.channel, 38, 0.0, 0, By::Finger(0));
         voice.render(&mut l[..32], &mut r[..32]);
         assert_eq!(lines(&mut live), Vec::<u32>::new(), "played again if it were written now");
         std::thread::sleep(Duration::from_millis(60));
         assert_eq!((lines(&mut live), lines(&mut live)), (vec![24], vec![]));
         // Stopped before then, it is written all the same.
-        live.roll(s.create.channel, 38, 0.8, 240);
+        live.roll(s.create.channel, 38, 0.8, 240, By::Finger(0));
         voice.render(&mut l[..5_100], &mut r[..5_100]);
-        live.roll(s.create.channel, 38, 0.0, 0);
+        live.roll(s.create.channel, 38, 0.0, 0, By::Finger(0));
         voice.render(&mut l[..32], &mut r[..32]);
         let mut written = lines(&mut live);
         live.stop();
         voice.render(&mut l[..32], &mut r[..32]);
         written.extend(lines(&mut live));
         assert_eq!(written, [24]);
+        // Held from the bar counted in, it is written from the music's start, once for each line.
+        live.plan(Plan { lead: 4, ..live.planned() });
+        live.sync(&s.create.project, What::Pattern(0));
+        live.play();
+        live.roll(s.create.channel, 38, 0.8, 240, By::Finger(0));
+        (0..6).for_each(|_| voice.render(&mut l, &mut r));
+        live.roll(s.create.channel, 38, 0.0, 0, By::Finger(0));
+        voice.render(&mut l[..32], &mut r[..32]);
+        assert_eq!(lines(&mut live), [0, 24]);
+        // One still to be written goes where its channel is by then, and into no other pattern.
+        let mut p = s.create.project.clone();
+        live.plan(Plan { lead: 0, ..live.planned() });
+        for other in [false, true] {
+            live.sync(&p, What::Pattern(0));
+            live.play();
+            voice.render(&mut l, &mut r);
+            let c = p.channels.iter().position(|c| matches!(c.sound, Sound::Kit(_))).unwrap();
+            live.roll(c, 38, 0.8, 240, By::Finger(0));
+            voice.render(&mut l[..32], &mut r[..32]);
+            live.roll(c, 38, 0.0, 0, By::Finger(0));
+            voice.render(&mut l[..32], &mut r[..32]);
+            assert_eq!(lines(&mut live), Vec::<u32>::new());
+            p.remove_channel(0);
+            live.sync(&p, What::Pattern(0));
+            live.opened(What::Pattern(usize::from(other)));
+            std::thread::sleep(Duration::from_millis(60));
+            let got: Vec<_> = live.heard().into_iter().filter(|h| matches!(h, Heard::Rolled(..))).collect();
+            assert!(
+                matches!(got[..], [Heard::Rolled(to, _, 24)] if to == c - 1 && !other) || other && got.is_empty(),
+                "{got:?}"
+            );
+        }
     }
 
     #[test]
@@ -1838,10 +1883,10 @@ mod tests {
         let (mut live, mut voice) = Live::start(&s.create.project, What::Pattern(0), 44_100.0);
         live.play();
         let (mut l, mut r) = (vec![0.0; 21_339], vec![0.0; 21_339]);
-        live.roll(s.create.channel, 38, 0.8, 240);
+        live.roll(s.create.channel, 38, 0.8, 240, By::Finger(0));
         voice.render(&mut l, &mut r);
         assert!(l.iter().any(|v| v.abs() > 0.05), "it is heard");
-        live.roll(s.create.channel, 38, 0.0, 0);
+        live.roll(s.create.channel, 38, 0.0, 0, By::Finger(0));
         voice.render(&mut l, &mut r);
         let notes: Vec<(u32, u8, u8)> = live
             .heard()
@@ -1875,8 +1920,18 @@ mod tests {
         s.create.pads.levels = true;
         s.create_press(Cr::Pads(Pd::Hit(6)), (10.0, 300.0));
         assert_eq!(s.create.pads.down.iter().map(|d| (d.0, d.2)).collect::<Vec<_>>(), [(6, 39)]);
+        // Another finger on the same key goes on holding it.
+        s.create_press(Cr::Pads(Pd::Hit(9)), (10.0, 300.0));
         s.create.pads.levels = false;
         s.create_release(Cr::Pads(Pd::Hit(6)), (10.0, 300.0));
+        assert_eq!(s.create.pads.down.iter().map(|d| (d.0, d.2)).collect::<Vec<_>>(), [(9, 39)]);
+        // So does one that rolls it.
+        s.create.pads.roll = 240;
+        s.create_press(Cr::Pads(Pd::Hit(3)), (10.0, 300.0));
+        s.create_release(Cr::Pads(Pd::Hit(9)), (10.0, 300.0));
+        assert_eq!(s.create.live.as_ref().unwrap().holders(), [By::Finger(3)]);
+        s.create_release(Cr::Pads(Pd::Hit(3)), (10.0, 300.0));
+        s.create_release(Cr::Pads(Pd::Hit(9)), (10.0, 300.0));
         assert!(s.create.pads.down.is_empty());
         s.create.pads.roll = 240;
         let live = s.create.live.take().unwrap();
@@ -1926,8 +1981,20 @@ mod tests {
         press(&mut s, Pd::Levels);
         assert!(s.create_key(crate::state::Key::Char('c'), Default::default()));
         assert_eq!(s.create.pads.hits.last().map(|h| h.0), Some(2), "C is the third pad");
+        let (live, _voice) =
+            crate::create::live::Live::start(&s.create.project, crate::create::render::What::Pattern(0), 44_100.0);
+        s.create.live = Some(live);
+        s.create_key(crate::state::Key::Char('c'), Default::default());
         s.create_key(crate::state::Key::Char('c'), Default::default());
         assert_eq!(s.create.pads.ringing.len(), 1, "struck again, it is let go of once");
+        // A finger on it holds it on past that.
+        s.create_press(Cr::Pads(Pd::Hit(2)), (10.0, 300.0));
+        s.create.pads.ringing[0].2 -= FLASH;
+        s.with_create(|c, s| c.pads_tick(s));
+        assert!(s.create.pads.ringing.is_empty());
+        assert_eq!(s.create.live.as_ref().unwrap().holders(), [By::Finger(2)]);
+        s.create_release(Cr::Pads(Pd::Hit(2)), (10.0, 300.0));
+        assert_eq!(s.create.live.take().unwrap().holders(), []);
         // The bank's pads all go the way the chosen one does.
         s.create.pads.scope = 1;
         take(&mut s, Menu::Choke, 1);
@@ -2061,6 +2128,10 @@ mod tests {
     fn slices_are_brought_to_one_level() {
         let mut s = state();
         cut(&mut s);
+        // More than the pads hold is refused, and nothing is left off the end.
+        let was = kit(&s).clone();
+        recut(&mut s, |l, span, _| l.every(span, 0.0625, 120.0));
+        assert_eq!(*kit(&s), was);
         recut(&mut s, |l, span, _| l.every(span, 0.5, 120.0));
         // Every other one is the quiet tail of a hit.
         assert_eq!(kit(&s).sliced(), 16);

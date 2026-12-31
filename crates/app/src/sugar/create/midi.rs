@@ -89,6 +89,8 @@ pub struct Desk {
     keyboards: (Vec<String>, Option<Instant>),
     /// The ports greeted, to greet one plugged in anew.
     met: Vec<String>,
+    /// The ports there were, to let go of what is held on one pulled out.
+    plugged: Vec<String>,
     pub sync: Option<Sync>,
     pub(super) panel: super::midi_panel::Panel,
     pub(super) touches: super::midi_touch::Touches,
@@ -234,7 +236,10 @@ impl Create {
     /// the loop was, or stepped in one after another when stopped (see [`super::pianoroll_step`]). Over the song it
     /// goes where the song is.
     pub(super) fn take_keys(&mut self) {
-        let Some(heard) = self.live.as_mut().map(Live::heard) else { return };
+        let what = self.what();
+        let Some(live) = &mut self.live else { return };
+        live.opened(what);
+        let heard = live.heard();
         let playing = self.live.as_ref().is_some_and(Live::playing);
         if !playing && !self.midi.fresh.is_empty() && heard.is_empty() {
             self.midi.fresh.clear();
@@ -947,6 +952,11 @@ impl Create {
         }
         self.greet(s);
         let Some(desk) = &s.desk else { return };
+        if let Some(live) = self.live.as_ref().filter(|l| l.gear_holds()) {
+            let now: Vec<String> = desk.ports().into_iter().map(|p| p.0).collect();
+            live.unplugged(|p| !now.iter().any(|x| x == p) && self.midi.plugged.iter().any(|x| x == p));
+            self.midi.plugged = now;
+        }
         let outs = desk.outputs();
         if !outs.iter().any(|o| o.1.is_some_and(|p| p != Profile::Keys)) {
             return;

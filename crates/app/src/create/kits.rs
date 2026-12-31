@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::pads::{BANK, DEPTH, ENTRIES, Kit, Loop, PADS, Pad, Source, audio_in};
-use super::{Channel, Project, Sound};
+use super::{Channel, Clip, Ear, Kind, Project, Sound};
+use djsugar_studio::param::Slot;
 
 pub use djsugar_studio::instrument::kits::{names, ready};
 
@@ -199,7 +200,47 @@ impl Project {
             }
             p.loops[n] = p.loops[c];
         }
+        self.share_rides(c, n);
         Some(n)
+    }
+
+    /// What moves channel `c`'s knobs moves those of channel `n`, new now, too: copies on tracks that are free there and
+    /// muted or soloed as the first ones' are, new ones where there are none.
+    fn share_rides(&mut self, c: usize, n: usize) {
+        let mut ways: Vec<(bool, bool)> = self.tracks.iter().map(|t| (t.mute, t.solo)).collect();
+        let used = self.all_clips().flatten().map(|x| x.track + 1).max().unwrap_or(0);
+        ways.resize(ways.len().max(used), (false, false));
+        let had = ways.len();
+        for clips in self.all_clips() {
+            for k in 0..clips.len() {
+                let mut ride = clips[k].clone();
+                let Kind::Automation { param, .. } = &mut ride.kind else { continue };
+                if (param.slot, usize::from(param.strip)) != (Slot::Source, c) {
+                    continue;
+                }
+                param.strip = n as u16;
+                let over = |x: &Clip| x.at < ride.at + ride.len && ride.at < x.at + x.len;
+                let (way, free) = (ways[ride.track], |t: usize| !clips.iter().any(|x| x.track == t && over(x)));
+                ride.track = (0..ways.len()).find(|&t| ways[t] == way && free(t)).unwrap_or_else(|| {
+                    ways.push(way);
+                    ways.len() - 1
+                });
+                clips.push(ride);
+            }
+        }
+        for (t, way) in ways.into_iter().enumerate().skip(had) {
+            let t = self.track_mut(t);
+            (t.mute, t.solo) = way;
+        }
+    }
+
+    /// Whether pad `i` of channel `c` and another cut each other off, which they do on one channel only.
+    pub fn pad_chokes(&self, c: usize, i: usize) -> bool {
+        let Some(Sound::Kit(kit)) = self.channels.get(c).map(|ch| &ch.sound) else { return false };
+        let cut = |a: &Pad, b: &Pad| b.choke > 0 && (a.choke == b.choke || a.cuts == b.choke);
+        let Some(pad) = kit.pads.get(i).filter(|p| !p.layers.is_empty()) else { return false };
+        let others = kit.pads.iter().enumerate().filter(|(k, p)| *k != i && !p.layers.is_empty());
+        others.into_iter().any(|(_, p)| cut(pad, p) || cut(p, pad))
     }
 
     /// Pad `i` of channel `c` taken out to a channel of its own with its notes; that channel.
@@ -212,7 +253,23 @@ impl Project {
         // that one too, and what is layered under the channel hears them there.
         let first = kit.pads.iter().position(|p| !p.layers.is_empty()) == Some(i);
         let next = (i + 1..kit.pads.len()).find(|&k| twin(k));
+        let kicks = || {
+            let named = |k: &usize| !kit.pads[*k].layers.is_empty() && place(&kit.pads[*k].name) == Some(0);
+            (0..kit.pads.len()).filter(named)
+        };
+        let kick = kicks().find(|&k| kit.key_of(k) == Kit::key(0)).or_else(|| kicks().next()) == Some(i);
         let n = self.part_pad(c, i, first, !shared)?;
+        // What ducks to a kit ducks to its kick.
+        if kick && !shared {
+            for s in &mut self.strips {
+                s.inserts
+                    .iter_mut()
+                    .filter(|x| x.key == Some(Ear::Channel(c)))
+                    .for_each(|x| x.key = Some(Ear::Channel(n)));
+                let ears = s.followers.iter_mut().filter(|f| f.from == Ear::Channel(c));
+                ears.for_each(|f| f.from = Ear::Channel(n));
+            }
+        }
         if first && !shared {
             for p in &mut self.patterns {
                 p.steps[c].fill(0);
@@ -281,6 +338,8 @@ impl Project {
 mod tests {
     use super::super::Note;
     use super::*;
+    use crate::create::Insert;
+    use djsugar_studio::param::ParamId;
 
     #[test]
     fn a_samples_name_says_its_pad() {
@@ -402,6 +461,35 @@ mod tests {
         let Sound::Kit(alone) = &q.channels[n].sound else { panic!("pads") };
         let bpms: Vec<_> = alone.regions(|_| Some((1, 10))).iter().map(|r| r.bpm).collect();
         assert_eq!(bpms, [Some(120.0), Some(100.0)]);
+        // What ducks to the kit goes on ducking to its kick, and the kit's fade is the pad's too, on a free track.
+        let mut q = p.clone();
+        q.strips[1].inserts[0] = Insert { key: Some(Ear::Channel(c)), ..Insert::new(6) };
+        let fade = Kind::Automation { param: ParamId::new(c as u16, Slot::Source, 0), points: Vec::new() };
+        q.clips.push(Clip::new(0, 0, 16, fade));
+        assert!(q.pad_chokes(c, 6) && !q.pad_chokes(c, 0));
+        q.pad_to_channel(c, 6).unwrap();
+        if let Sound::Kit(k) = &mut q.channels[c].sound {
+            *k.pad_mut(16) = Pad { key: None, ..k.pads[0].clone() };
+        }
+        let mut other = q.clone();
+        other.pad_to_channel(c, 16).unwrap();
+        assert_eq!(other.strips[1].inserts[0].key, Some(Ear::Channel(c)), "a second kick is not what it ducks to");
+        let k = q.pad_to_channel(c, 0).unwrap();
+        assert_eq!(q.strips[1].inserts[0].key, Some(Ear::Channel(k)));
+        let of = |x: &Clip| if let Kind::Automation { param, .. } = &x.kind { Some(param.strip) } else { None };
+        let rides: Vec<_> = q.clips.iter().filter_map(|x| Some((usize::from(of(x)?), x.track))).collect();
+        assert_eq!(rides.iter().map(|r| r.0).collect::<Vec<_>>(), [c, k - 1, k]);
+        assert!(rides[0].1 != rides[1].1 && rides[1].1 != rides[2].1 && rides[0].1 != rides[2].1, "{rides:?}");
+        assert!(q.clips.iter().filter(|x| of(x).is_some()).all(|x| q.plays(x)));
+        // One on a muted track is no more heard on the pad's channel, one on a soloed track is.
+        for (mute, solo) in [(true, false), (false, true)] {
+            let mut q = q.clone();
+            let at = rides[0].1;
+            (q.track_mut(at).mute, q.track_mut(at).solo) = (mute, solo);
+            q.pad_to_channel(c, 1).unwrap();
+            let new = q.clips.last().unwrap();
+            assert_eq!((q.plays(new), new.track == at), (solo, false));
+        }
         // A pad put on another key keeps its notes.
         p.set_pad_key(c, 0, Some(60));
         assert_eq!((p.patterns[0].notes[c][0].pitch, p.channels[c].step_key()), (60, 60));

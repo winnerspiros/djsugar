@@ -78,7 +78,7 @@ impl Reaches {
 /// The keys held and what each set off, to let go of just that.
 #[derive(Debug, Default)]
 pub struct Held {
-    /// By the channel played, or the pads, and the key.
+    /// By the track of the channel played, and the key.
     keys: HashMap<(u16, u8), Vec<Strike>>,
 }
 
@@ -94,12 +94,6 @@ impl Held {
         let Some(gone) = self.keys.remove(&on) else { return };
         let held = |s: &Strike| self.keys.values().flatten().any(|h| (h.track, h.key) == (s.track, s.key));
         gone.iter().filter(|s| !held(s)).for_each(&mut put);
-    }
-
-    /// The key held that sounds `key` on `track`.
-    pub fn of(&self, track: u16, key: u8) -> Option<(u16, u8)> {
-        let sounds = |v: &Vec<Strike>| v.iter().any(|s| (s.track, s.key) == (track, key));
-        self.keys.iter().find(|(_, v)| sounds(v)).map(|(on, _)| *on)
     }
 
     /// What `key` of `on` sounds.

@@ -438,16 +438,21 @@ impl Create {
     /// The chosen pad on a channel of its own.
     fn pad_to_channel(&mut self, s: &mut State) {
         let (c, i) = (self.channel, self.pads.chosen);
+        let apart =
+            if self.project.pad_chokes(c, i) { "; it and the pads left no longer cut each other off" } else { "" };
         self.edit();
         match self.project.pad_to_channel(c, i) {
-            Some(n) => say(s, format!("{} is a channel now, with its notes", self.project.channels[n].name)),
+            Some(n) => say(s, format!("{} is a channel now, with its notes{apart}", self.project.channels[n].name)),
             None => say(s, "This pad is empty".into()),
         }
     }
 
     fn all_to_channels(&mut self, s: &mut State) {
+        let c = self.channel;
+        let chokes = (0..self.kit().map_or(0, |k| k.pads.len())).any(|i| self.project.pad_chokes(c, i));
+        let apart = if chokes { "; hats and others that cut each other off ring on" } else { "" };
         self.edit();
-        let n = self.project.pads_to_channels(self.channel);
-        say(s, format!("{n} pads are channels now, with their notes"));
+        let n = self.project.pads_to_channels(c);
+        say(s, format!("{n} pads are channels now, with their notes{apart}"));
     }
 }

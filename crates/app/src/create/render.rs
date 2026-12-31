@@ -1273,6 +1273,29 @@ mod tests {
     }
 
     #[test]
+    fn what_ducks_to_a_kit_hears_the_pads_on_other_strips_too() {
+        let mut p = Project::default();
+        let c = p.add_channel("Pads", Sound::Kit(super::super::kits::ready(0).unwrap()));
+        p.patterns[0].notes[c] = vec![Note::new(0, 24, 36, 127)];
+        // A kick gates another drum: nothing of it is let through but while the kick is heard.
+        p.patterns[0].steps.iter_mut().for_each(|row| row.fill(0));
+        p.patterns[0].steps[0][0] = 100;
+        p.channels[0].strip = 2;
+        let gate = (0..).find(|&n| super::super::effect_kind(n) == Some(&EffectKind::Gate)).unwrap();
+        p.strips[2].inserts[0] =
+            super::super::Insert { key: Some(super::super::Ear::Channel(c)), ..super::super::Insert::new(gate) };
+        let peak = |p: &Project| bounce(p, 2, (0, 16), RATE).left.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let open = peak(&p);
+        let Sound::Kit(kit) = &mut p.channels[c].sound else { panic!("pads") };
+        kit.pads[0].strip = Some(3);
+        assert!(open > 0.05 && (peak(&p) - open).abs() < open * 0.01, "{} of {open}", peak(&p));
+        p.channels[c].mute = true;
+        assert!((peak(&p) - open).abs() < open * 0.01, "muted it is heard there as well: {}", peak(&p));
+        p.patterns[0].notes[c].clear();
+        assert!(peak(&p) < open * 0.1, "{} of {open}", peak(&p));
+    }
+
+    #[test]
     fn a_cut_clip_plays_on_from_the_cut_and_solo_reaches_the_engine() {
         let mut p = Project::default();
         p.clips[0] = Clip { offset: 8, len: 8, ..p.clips[0].clone() };
