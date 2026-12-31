@@ -287,6 +287,11 @@ impl Played {
         Played { file, long: d.len(), whence: d.whence.clone(), parts: Vec::new(), tempos: Vec::new() }
     }
 
+    /// Whether any pad plays it.
+    pub fn anywhere(&self) -> bool {
+        !self.tempos.is_empty()
+    }
+
     /// Has the pads of `kit`, the channel's by its id, play `next`, where `d` is kept, in place of what they did; what
     /// they play of it is put down there. Whether any played this.
     pub fn put(&self, kit: &mut Kit, channel: u16, d: &Doc, next: &mut Played) -> bool {

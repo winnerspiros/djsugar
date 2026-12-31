@@ -503,6 +503,13 @@ impl Engine {
         next
     }
 
+    /// The lines may be elsewhere now: what is repeated while the song plays keeps to them.
+    fn lines_moved(&mut self) {
+        if self.playing {
+            self.again();
+        }
+    }
+
     /// The song starts, stops or jumps: what is repeated goes on from its next line there.
     fn again(&mut self) {
         for i in 0..REPEATS {
@@ -539,7 +546,10 @@ impl Engine {
                 self.since = 0;
                 self.again();
             }
-            Command::Looping(on) => self.looping = on,
+            Command::Looping(on) => {
+                self.looping = on;
+                self.lines_moved();
+            }
             Command::Param(id, v) => self.graph.set_param(id, v),
             Command::Note { track, key, velocity } => self.graph.note(track, key, velocity),
             Command::Repeat { track, key, velocity, every } => self.repeat(track, key, velocity, every),
@@ -569,6 +579,7 @@ impl Engine {
                     self.mend.cut();
                 }
                 std::mem::swap(&mut self.graph, &mut g);
+                self.lines_moved();
                 self.spend(Spent::Graph(g));
             }
             Command::Capture(to) => {
@@ -902,6 +913,18 @@ mod tests {
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
         assert_eq!(onsets(&render(&mut e, 10_000, 256)), [0, 6_500]);
         assert_eq!(s.struck().map(|x| x.line).collect::<Vec<_>>(), [240.0, 480.0], "each line has one strike");
+        // A new tempo under it moves its lines: at 60 a sixteenth is 12,000 frames.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.play();
+        s.notes().repeat(track, 60, 1.0, PPQ / 4);
+        assert_eq!(onsets(&render(&mut e, 3_000, 256)), [0]);
+        let mut q = p.clone();
+        q.tempo = crate::TempoMap::new(60.0);
+        s.load(&q, &bank);
+        let x = render(&mut e, 20_000, 256);
+        // The first sound after an edit is led in over its first few samples.
+        assert_eq!((x[6_000], onsets(&x)[1]), (0.0, 18_000));
+        assert!(x[5_000..6_000].iter().all(|v| *v == 0.0) && x[6_001] > 0.0);
         // Let go before the engine came to it, it is struck once.
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
