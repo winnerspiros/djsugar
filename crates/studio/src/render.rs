@@ -78,13 +78,20 @@ pub fn takes(
             // Echoes leave gaps of up to four beats or two seconds: only a longer quiet is the end of them.
             let slow = tempo.bpm_at(spans[n - 1].1).min(tempo.bpm_at(from)).max(1.0);
             let gap = if wet { (240.0 / slow).max(2.0) as f32 + 0.2 } else { 0.2 };
-            let (mut left, mut still) = ((RING * rate) as usize, 0);
+            let (mut left, mut still, mut told) = ((RING * rate) as usize, 0, 0);
             while left > 0 && still < (gap * rate) as usize {
                 let n = engine.step(left);
                 let quiet = |x: &[f32]| x[..n].iter().all(|v| v.abs() < 1e-4);
                 let all = engine.graph().tapped().all(|(sound, _)| quiet(&sound.l) && quiet(&sound.r));
                 still = if all { still + n } else { 0 };
                 left -= n.min(left);
+                told += n;
+                if told as f32 >= rate * 0.05 {
+                    told = 0;
+                    if !step(0.0) {
+                        return false;
+                    }
+                }
             }
         }
         let a = tempo.sample_at(from as f64);
