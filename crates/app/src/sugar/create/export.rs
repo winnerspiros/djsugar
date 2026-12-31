@@ -164,7 +164,7 @@ impl Create {
         for (i, (on, f)) in o.formats.iter().enumerate() {
             let x = left.x + i as f32 * (fw + kit::S1);
             let look = if *on { kit::Look::On(SUGAR) } else { kit::Look::Plain };
-            let kind = f.kind().to_uppercase();
+            let kind = super::capital(f.kind());
             let b = Rect::new(x, left.y + kit::S4, fw, h);
             if kit::within(body, b) {
                 kit::small(p, s, b, &kind, look, t(Ex::Format(i as u8)));
@@ -218,8 +218,8 @@ impl Create {
         let clock = format!("{}:{:02}", secs as u64 / 60, secs as u64 % 60);
         let size = match bytes as f64 / 1e6 {
             mb if mb < 1.0 => format!("{:.0} kB", mb * 1000.0),
-            mb if mb < 1000.0 => format!("{mb:.0} mb"),
-            mb => format!("{:.1} gb", mb / 1000.0),
+            mb if mb < 1000.0 => format!("{mb:.0} MB"),
+            mb => format!("{:.1} GB", mb / 1000.0),
         };
         let what = match files {
             0 => "Nothing plays there yet, or no format is picked".to_owned(),
@@ -230,7 +230,8 @@ impl Create {
         p.text_in(x, r.y + 26.0, room, line, &what);
         let dir = crate::prepare::mix::export::default_dir();
         p.text_in(x, r.y + 46.0, room, SMALL, &format!("Into {}", dir.display()));
-        kit::button(p, s, b, "Export", kit::Look::Main(SUGAR), Target::Create(Cr::Out(Ex::Go)));
+        let face = (Some(kit::Icon::Export), "Export");
+        kit::tool(p, s, b, face, kit::Look::Main(SUGAR), Target::Create(Cr::Out(Ex::Go)));
         if !self.out.made.is_empty() {
             let d = Rect::new(b.x - 120.0 - kit::S2, b.y, 120.0, b.h);
             p.rect(d.x - kit::S2, r.y + 1.0, d.w + kit::S2, r.h - 1.0, 0.0, fade(kit::INK2, 0xff));

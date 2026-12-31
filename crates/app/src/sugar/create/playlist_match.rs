@@ -38,6 +38,10 @@ impl Create {
 
     /// Takes what was heard since the last frame to the clips waiting for it, those not turned by hand meanwhile.
     pub(super) fn match_tick(&mut self, s: &mut State) {
+        // Not under a finger: a clip being carried goes back to how it was taken at each move.
+        if self.list.hold.is_some() || self.list.unmatched.is_empty() {
+            return;
+        }
         let waiting = std::mem::take(&mut self.list.unmatched);
         for (path, secs) in waiting {
             let Some((bpm, key)) = self.list.waves.heard(&path) else {
@@ -64,6 +68,8 @@ impl Create {
         }
         let alone = self.project.clips.iter().enumerate().all(|(k, c)| k == i || !matches!(c.kind, Kind::Audio(_)));
         let p = &mut self.project;
+        // The tempo it was put down at, before it can change the project's.
+        let song = p.bpm_at(p.clips[i].at as f32);
         let noted = p.patterns.iter().any(|x| x.notes.iter().any(|n| !n.is_empty()));
         let blank = (0..p.channels.len()).all(|c| p.patterns.iter().all(|x| x.is_empty(c)));
         if alone && blank && p.tempo.is_empty() {
@@ -80,7 +86,6 @@ impl Create {
             Some(k) if SCALES[p.scale.min(SCALES.len() - 1)].1.len() < 12 => key_shift(k, p.root, minor),
             _ => 0,
         };
-        let song = p.bpm_at(p.clips[i].at as f32);
         let c = &mut p.clips[i];
         let was = c.len;
         (c.fit, c.tempo, c.pitch) = (true, bpm, f32::from(shift));
@@ -165,7 +170,29 @@ impl Create {
         say(s, format!("{name}: {} stems, a track each", stems.len()));
     }
 
-    fn own_tempo(&mut self, path: &Path) -> Option<f32> {
+    /// Takes the chosen sounds' own tempo as `by` times what it was taken for: they play as many times slower or
+    /// faster, over as many times the steps.
+    pub(super) fn right_tempo(&mut self, s: &mut State, by: f32) {
+        let mut said = None;
+        for i in self.chosen_clips() {
+            let c = &self.project.clips[i];
+            let Kind::Audio(path) = c.kind.clone() else { continue };
+            let own = if c.tempo > 0.0 { Some(c.tempo) } else { self.own_tempo(&path) };
+            let Some(bpm) = own.map(|t| t * by).filter(|t| (20.0..=400.0).contains(t)) else { continue };
+            if said.is_none() {
+                self.edit();
+            }
+            let c = &mut self.project.clips[i];
+            (c.fit, c.tempo) = (true, bpm);
+            let scaled = |t: u32| (t as f32 * by).round() as u32;
+            c.set_ticks(c.at_ticks(), scaled(c.len_ticks()).max(1), scaled(c.offset_ticks()));
+            c.fades = (c.fades.0.min(c.len), c.fades.1.min(c.len.saturating_sub(c.fades.0)));
+            said = Some(bpm);
+        }
+        say(s, said.map_or("Its tempo is not known yet".into(), |b| format!("Taken as {b:.0} BPM")));
+    }
+
+    pub(super) fn own_tempo(&mut self, path: &Path) -> Option<f32> {
         let kept = meta_cache::get(path).map(|m| m.bpm).filter(|&b| b > 0.0);
         kept.or_else(|| self.list.waves.heard(path)?.0.map(|b| b as f32))
     }

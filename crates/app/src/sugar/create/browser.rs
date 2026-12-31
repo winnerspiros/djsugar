@@ -113,7 +113,7 @@ pub struct Browser {
     index: Option<Index>,
     kept: Option<Kept>,
     /// Counts changes to what is kept, for the rows to follow.
-    changes: u32,
+    pub(super) changes: u32,
     rows: Vec<Row>,
     made: Option<Made>,
     chosen: Option<Pick>,
@@ -146,14 +146,14 @@ impl Browser {
             && self.look.is_none()
     }
 
-    fn kept(&mut self) -> &mut Kept {
+    pub(super) fn kept(&mut self) -> &mut Kept {
         self.kept.get_or_insert_with(|| {
             let text = kept_file().filter(|_| !cfg!(test)).and_then(|f| std::fs::read_to_string(f).ok());
             Kept::parse(&text.unwrap_or_default())
         })
     }
 
-    fn keep(&mut self) {
+    pub(super) fn keep(&mut self) {
         self.changes += 1;
         let text = self.kept().text();
         if let Some(f) = kept_file().filter(|_| !cfg!(test)) {
@@ -180,17 +180,8 @@ fn key(p: &Pick) -> Option<String> {
 
 /// A sound's kind as its row says it.
 fn sound_kind(s: &Sound) -> (&'static str, u32) {
-    match s {
-        Sound::Synth { .. } => ("Synth", kit::NOTE),
-        Sound::Bass808 => ("808", kit::NOTE),
-        Sound::Studio(_) | Sound::Table(_) => ("Synth", kit::NOTE),
-        Sound::Kit(_) => ("Pads", SUGAR),
-        Sound::Multi(..) => ("Multi", kit::NOTE),
-        Sound::Midi(_) => ("MIDI out", kit::NOTE),
-        Sound::Plugin(_) => ("Plugin", kit::AUTO),
-        Sound::Preset(n) => (PRESETS.get(usize::from(*n)).map_or("", |p| p.family.name()), kit::NOTE),
-        _ => ("Drum", SUGAR),
-    }
+    let (_, tint, kind) = super::sound_mark(s);
+    (kind, tint)
 }
 
 fn row(name: String, side: impl Into<String>, tint: u32, pick: Pick) -> Row {
@@ -228,7 +219,7 @@ fn file_row(f: &Found) -> Row {
             row(
                 f.name(),
                 side.trim_start(),
-                if t.kind.is_some() { SUGAR } else { kit::AUDIO },
+                if t.kind.is_some() { kit::DRUMS } else { kit::AUDIO },
                 Pick::File(f.path.clone()),
             )
         }
@@ -573,6 +564,12 @@ impl Create {
         }
     }
 
+    /// One of the player's own sounds onto the open channel.
+    pub(super) fn take_own(&mut self, s: &mut State, file: PathBuf) {
+        self.browser.chosen = Some(Pick::Own(file));
+        self.take(s, true);
+    }
+
     /// Takes the sound picked: onto the open channel, or a new one.
     pub(super) fn take(&mut self, s: &mut State, onto: bool) {
         let Some(pick) = self.browser.chosen.clone() else { return say(s, "Pick a sound first".into()) };
@@ -870,12 +867,12 @@ impl Create {
         let project = matches!(pick, Pick::Project(_));
         let file = matches!(pick, Pick::File(_) | Pick::Song(_) | Pick::Pad(_));
         let mut row = vec![(
-            if matches!(pick, Pick::Midi(_) | Pick::Project(_)) { "Add to song" } else { "+ Channel" },
+            if matches!(pick, Pick::Midi(_) | Pick::Project(_)) { "Add to song" } else { "Channel" },
             true,
             Cr::AddChannel,
         )];
         if file {
-            row.push(("+ Clip", false, Cr::AddClip));
+            row.push(("Song", false, Cr::AddClip));
         }
         if project {
             row.push(("Open", false, Cr::Browse(Br::Replace)));
@@ -884,7 +881,7 @@ impl Create {
             row.push((label, false, Cr::Browse(Br::Replace)));
         }
         if matches!(pick, Pick::Song(_)) {
-            row.push(("+ Stems", false, Cr::Sound(sound::Sp::Stems)));
+            row.push(("Stems", false, Cr::Sound(sound::Sp::Stems)));
         }
         let mut second = vec![(if starred { "Starred" } else { "Star" }, starred, Cr::Browse(Br::Star))];
         if file {
@@ -894,6 +891,7 @@ impl Create {
         let h = if r.w <= DOCK { 40.0 } else { kit::TOUCH };
         let mut third = Vec::new();
         if file {
+            third.push(("Edit", false, Cr::Edit(super::edit::Ed::Picked)));
             third.push((if self.pads.cutting() { "Cutting" } else { "Cut to pads" }, false, Cr::Pads(pads::Pd::Chop)));
             if self.pads_open() {
                 third.push(("Onto the pad", false, Cr::Pads(pads::Pd::AddPicked)));
@@ -906,8 +904,12 @@ impl Create {
             for (i, &(label, on, t)) in items.iter().enumerate() {
                 let b = Rect::new(inner.x + i as f32 * (w + kit::S1), y + k as f32 * (h + kit::S1), w, h);
                 if b.y + b.h <= r.y + r.h + 1.0 {
-                    let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Plain };
-                    kit::small(p, s, b, label, look, Target::Create(t));
+                    let look = match t {
+                        Cr::AddChannel => kit::Look::Main(SUGAR),
+                        _ if on => kit::Look::On(SUGAR),
+                        _ => kit::Look::Plain,
+                    };
+                    kit::small_tool(p, s, b, (super::mark_of(t).map(|m| m.0), label), look, Target::Create(t));
                 }
             }
         }

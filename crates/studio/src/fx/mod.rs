@@ -3,12 +3,14 @@
 
 mod blur;
 mod convolve;
+mod dehum;
 mod delay;
 mod double;
 mod drive;
 mod dynamics;
 mod eq;
 mod filter;
+mod formant;
 mod formula;
 mod grain;
 mod heat;
@@ -19,13 +21,17 @@ mod linear;
 mod modulation;
 mod pitch;
 mod presets;
+mod pump;
 mod rhythm;
+mod rider;
+mod rig;
 mod smear;
 mod space;
 mod stereo;
 mod strip;
 #[cfg(test)]
 mod testkit;
+mod tilt;
 mod vinyl;
 mod vocoder;
 
@@ -33,6 +39,7 @@ use serde::{Deserialize, Serialize};
 
 pub use blur::*;
 pub use convolve::*;
+pub use dehum::*;
 pub use delay::*;
 pub use double::*;
 pub use drive::*;
@@ -40,6 +47,7 @@ pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
+pub use formant::*;
 pub use formula::*;
 pub use grain::*;
 pub use heat::*;
@@ -49,11 +57,15 @@ pub use linear::*;
 pub use modulation::*;
 pub use pitch::*;
 pub use presets::Preset;
+pub use pump::*;
 pub use rhythm::*;
+pub use rider::*;
+pub use rig::*;
 pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use strip::*;
+pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
 
@@ -257,6 +269,12 @@ effects! {
     Strip "Strip" Dynamics STRIP_PARAMS Strip;
     Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
     Blur "Blur" Reverb BLUR_PARAMS Blur;
+    Rig "Rig" Drive RIG_PARAMS Rig;
+    Pump "Pump" Dynamics PUMP_PARAMS Pump;
+    Rider "Rider" Dynamics RIDER_PARAMS Rider;
+    Tilt "Tilt" Eq TILT_PARAMS Tilt;
+    Formant "Formant" Pitch FORMANT_PARAMS Formant;
+    Dehum "Dehum" Eq DEHUM_PARAMS Dehum;
 }
 
 impl EffectKind {
@@ -390,6 +408,9 @@ impl EffectSpec {
             (EffectKind::Strip, 15) => &STRIP_ORDERS,
             (EffectKind::Vinyl, 3) => &MAINS,
             (EffectKind::Blur, 3) => &SWITCH,
+            (EffectKind::Rig, 2) => &AMP_VOICES,
+            (EffectKind::Rig, 8) => &SPEAKERS,
+            (EffectKind::Dehum, 0) => &MAINS,
             _ => return None,
         })
     }
