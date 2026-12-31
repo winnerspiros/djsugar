@@ -12561,6 +12561,7 @@ impl State {
     /// Lets go of every finger and the mouse, as when the window loses focus.
     pub fn release_all(&mut self) {
         self.keys_released();
+        self.create_quiet();
         for d in &mut self.drags {
             d.moved = true;
         }
@@ -14680,6 +14681,11 @@ impl State {
         }
         let to = if aside { "the Sidelist" } else { "Automix" };
         self.toast = Some((format!("Added \"{name}\" to {to}"), crate::clock::now()));
+    }
+
+    /// Whether what is held is a right click, answered as a finger held there would be.
+    pub(crate) fn right_clicked(&self) -> bool {
+        self.drags.iter().any(|d| d.id == CONTEXT)
     }
 
     /// Where the fingers down on targets `on` are.

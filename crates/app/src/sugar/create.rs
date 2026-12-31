@@ -973,7 +973,7 @@ impl Create {
                 gone.iter().rev().for_each(|&i| drop(self.project.clips.remove(i)));
                 self.choose(Vec::new(), None);
             }
-        } else {
+        } else if self.section == PIANO {
             self.roll_do(pianoroll::Pr::Delete);
         }
     }
@@ -984,7 +984,7 @@ impl Create {
         }
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
         match (t, self.grab) {
-            (Cr::Roll(_), _) => self.roll_drag(x, y),
+            (Cr::Roll(t), _) => self.roll_drag(t, x, y),
             (Cr::Shell(t), _) => self.shell_drag(t, dy),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
@@ -1657,6 +1657,13 @@ impl State {
         self.create.drag(t, x, y);
     }
 
+    /// Create is not on the screen: no key it held for a touch sounds on.
+    pub(crate) fn create_quiet(&mut self) {
+        if self.create.roll.sounding() {
+            self.create.roll_silence();
+        }
+    }
+
     /// Whether holding `t`, or a right click on it, does something of its own.
     pub(crate) fn create_holds(t: Cr) -> bool {
         use playlist::Sg;
@@ -1682,7 +1689,7 @@ impl State {
             }
             Cr::Roll(t) => {
                 c.roll.mods = s.wheel_mods;
-                c.roll_hold(t, at);
+                if s.right_clicked() { c.roll_click(t, at) } else { c.roll_held() }
             }
             Cr::Mute(i) => {
                 c.grab = None;

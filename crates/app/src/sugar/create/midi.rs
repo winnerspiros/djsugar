@@ -208,9 +208,11 @@ impl Create {
                 Heard::Down { key, vel, channel, playing } => {
                     self.capture.hear(now, key, vel);
                     if self.recording && !playing {
+                        self.roll_records();
                         self.edit();
                         self.project.record(self.pattern, channel, key, vel, self.roll.marker);
                         self.roll.marker += self.snap_ticks().max(1);
+                        self.roll_recorded();
                     }
                 }
                 Heard::Note(channel, n) if self.recording => self.keep_take(channel, n),
@@ -221,6 +223,7 @@ impl Create {
 
     /// Puts one note of a take down.
     fn keep_take(&mut self, channel: usize, n: Note) {
+        self.roll_records();
         if self.midi.fresh.is_empty() {
             self.edit();
         }
@@ -243,6 +246,7 @@ impl Create {
         }
         notes.push(n);
         self.midi.fresh.push((pattern, channel, n));
+        self.roll_recorded();
     }
 
     /// Where in the open pattern the song's tick `at` is: in its clip there, or in one put down on that bar.

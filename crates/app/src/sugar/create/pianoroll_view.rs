@@ -549,17 +549,25 @@ fn notes(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32) {
     let (g, plain) = (roll.grid, roll.shown > MANY);
     let mut shown = 0;
     // The chosen ones over the rest.
+    // Every note a slide could come from, in time order, when there are slides to draw.
+    let mut starts = std::mem::take(&mut roll.starts);
+    starts.clear();
+    if open.iter().any(|n| n.slide) {
+        starts.extend(open.iter().filter(|n| !n.mute).map(|n| (n.at, n.len, n.pitch)));
+        starts.sort_unstable();
+    }
     for over in [false, true] {
-        for (i, n) in open.iter().enumerate().filter(|(i, _)| roll.chosen[*i] == over) {
+        for (_, n) in open.iter().enumerate().filter(|(i, _)| roll.chosen[*i] == over) {
             let Some(b) = place(roll, n) else { continue };
             shown += 1;
             block(p, b, n, hue(n, tint), over, plain, &mut roll.text);
             if n.slide {
-                slid(p, roll, open, i, b);
+                let k = starts.partition_point(|s| s.0 < n.at);
+                slid(p, roll, k.checked_sub(1).map(|k| starts[k]), n, b);
             }
         }
     }
-    roll.shown = shown;
+    (roll.shown, roll.starts) = (shown, starts);
     // A chosen note's end has a grip to pull, where it is wide enough to have one.
     for n in open.iter().zip(&roll.chosen).filter(|(_, c)| **c).map(|(n, _)| n) {
         let whole = g.x_of((n.at + n.len) as f32) <= g.r.x + g.r.w;
@@ -582,16 +590,14 @@ fn block(p: &mut Painter, b: Rect, n: &Note, tint: u32, chosen: bool, plain: boo
     look::note(p, b, tint, tone, (if n.slide { 6.0 } else { 0.0 }, text));
 }
 
-/// A slid note's glide, drawn from the note it comes from.
-fn slid(p: &mut Painter, roll: &Roll, open: &[Note], i: usize, b: Rect) {
+/// A slid note's glide, drawn from the note `before` it (its start, length and key).
+fn slid(p: &mut Painter, roll: &Roll, before: Option<(u32, u32, u8)>, n: &Note, b: Rect) {
     let g = roll.grid;
-    let n = &open[i];
-    let before = open.iter().filter(|x| x.at < n.at && !x.mute).max_by_key(|x| x.at);
     let mid = b.y + b.h * 0.5;
-    if let Some(f) = before.filter(|_| g.x_of(n.at as f32) >= g.r.x) {
-        let from = g.y_of(f32::from(roll.rows.of[usize::from(f.pitch & 127)]) + 0.5);
+    if let Some((at, len, pitch)) = before.filter(|_| g.x_of(n.at as f32) >= g.r.x) {
+        let from = g.y_of(f32::from(roll.rows.of[usize::from(pitch & 127)]) + 0.5);
         let from = from.clamp(g.r.y, g.r.y + g.r.h);
-        let x = (g.x_of((f.at + f.len).min(n.at) as f32) - 6.0).max(g.r.x);
+        let x = (g.x_of((at + len).min(n.at) as f32) - 6.0).max(g.r.x);
         p.line((x, from), (b.x + 3.0, mid), 1.5, fade(look::HEAD, 0xb0));
     }
     p.tri([(b.x + 1.0, b.y + 2.0), (b.x + 1.0, b.y + b.h - 2.0), (b.x + 7.0_f32.min(b.w), mid)], 0.5, look::HEAD);
@@ -681,7 +687,7 @@ fn overview(p: &mut Painter, roll: &Roll, open: &[Note], tint: u32, span: f32) {
         if x < o.x + o.w && (x - *seen).abs() >= 1.0 {
             *seen = x;
             let y = o.y + 3.0 + (f32::from(hi) - f32::from(n.pitch)) / tall * (o.h - 8.0);
-            let w = (n.len as f32 / STEP as f32 * by).clamp(1.0, o.x + o.w - x);
+            let w = (n.len as f32 / STEP as f32 * by).max(1.0).min(o.x + o.w - x);
             p.rect(x, y, w, 2.0, 0.0, fade(hue(n, tint), 0xc0));
         }
     }
