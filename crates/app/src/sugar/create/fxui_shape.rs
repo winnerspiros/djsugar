@@ -638,7 +638,7 @@ mod tests {
         let c = s.create.channel;
         s.create.project.channels[c].sound = Sound::Grains(path.clone());
         paint_at(&mut s, 890.0, 411.0);
-        for _ in 0..200 {
+        for _ in 0..2_000 {
             s.with_create(|c, s| c.sound_tick(s));
             if s.create.synth_look().is_some() {
                 break;

@@ -982,6 +982,7 @@ impl Create {
             let one = |(lane, x): (usize, Vec<[f32; 2]>)| {
                 let origin = origin.filter(|_| lane == 0);
                 let made = lay((&x, first, rate), &all, &clock, kept, origin).ok_or("Nothing was heard")?;
+                drop(x);
                 let write = |(k, take): (usize, &Sample)| {
                     let path = dir.join(format!("take-{stamp}-{}-{}.opus", lane + 1, k + 1));
                     super::sound::write_audio(&path, take).map(|()| path)
