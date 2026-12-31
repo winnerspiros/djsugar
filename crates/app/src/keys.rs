@@ -111,4 +111,18 @@ mod tests {
             assert_eq!(key_of(&s.binds, 'l'), Some(Chord::char('z')));
         }
     }
+
+    #[test]
+    fn ctrl_alt_and_a_digit_opens_the_page_at_that_place() {
+        use crate::state::View;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let m = Mods { ctrl: true, alt: true, ..Mods::default() };
+        for (c, want) in
+            [('1', View::Dj), ('3', View::Lib), ('5', View::Stream), ('9', View::Create), ('0', View::Games)]
+        {
+            s.key(Key::Char(c), m);
+            s.key_up(Key::Char(c));
+            assert_eq!(s.view, want, "Ctrl+Alt+{c}");
+        }
+    }
 }
