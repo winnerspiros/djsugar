@@ -17,6 +17,8 @@ pub enum Page {
     Chop,
     Place,
     Patterns,
+    /// The tempo an audio clip is taken to have, set right when it was heard at half or twice what it is.
+    Tempo,
     /// Everything the song plays, each once, with how many clips play it.
     Sources,
 }
@@ -54,6 +56,12 @@ const SENSE: f32 = 0.6;
 /// The shortest piece a cut on a hit leaves, in ticks.
 const LEAST: u32 = STEP / 4;
 
+/// What a tempo heard wrong is put right by: a listener takes a slow song at twice its beat, a fast one at half,
+/// and three for two where the beat is in triplets.
+const TEMPOS: [(&str, u32, u32); 4] = [("Half", 1, 2), ("Two thirds", 2, 3), ("Half again", 3, 2), ("Double", 2, 1)];
+/// The tempos a sound can be said to have.
+const TEMPO_RANGE: (f32, f32) = (30.0, 300.0);
+
 /// The most clips one press makes: more than that was not meant, and would only slow the song.
 const MOST: usize = 2048;
 /// As loud as a clip's gain goes.
@@ -85,6 +93,8 @@ pub enum Mo {
     Sound,
     /// The chosen audio clips as loud as their sound goes before it clips.
     Level,
+    /// The chosen audio clips' own tempo by a ratio of [`TEMPOS`], or (past its end) back to what is heard in them.
+    Tempo(u8),
     /// The chosen clips deleted, and what comes after them on their tracks moved up to where they were.
     Close,
 }
@@ -116,6 +126,7 @@ impl Create {
                 return self.swap(s, &v, &Kind::Audio(path));
             }
             Mo::Level => return self.level(s, &v),
+            Mo::Tempo(n) => return self.retime(s, &v, usize::from(n)),
             Mo::Close => return self.close_up(s, &v),
         };
         self.choose(found, self.clip);
@@ -423,6 +434,44 @@ impl Create {
         say(s, if gains.len() == 1 { format!("Gain {db:+.1} dB") } else { clips_of(gains.len()) + " at full level" });
     }
 
+    /// Says the audio clips among `v` are at ratio `n` of [`TEMPOS`] times the tempo they were taken to have, or at
+    /// the one heard in them; fitted to the song, they play as much slower or faster, and take as many more or
+    /// fewer steps for the same sound.
+    fn retime(&mut self, s: &mut State, v: &[usize], n: usize) {
+        let mut now: Vec<(usize, f32, f32)> = Vec::new();
+        for &i in v {
+            let Kind::Audio(path) = &self.project.clips[i].kind else { continue };
+            let (path, said) = (path.clone(), self.project.clips[i].tempo);
+            let heard = self.own_tempo(&path);
+            let Some(was) = Some(said).filter(|&t| t > 0.0).or(heard) else { continue };
+            let to = match TEMPOS.get(n) {
+                Some(&(_, a, b)) => was * a as f32 / b as f32,
+                None => heard.unwrap_or(was),
+            };
+            if (to - was).abs() > 1e-3 || !self.project.clips[i].fit {
+                now.push((i, was, to));
+            }
+        }
+        let Some(&(_, _, to)) = now.first() else {
+            return say(s, "No tempo was heard in it yet: nothing to put right".into());
+        };
+        if let Some(out) = now.iter().map(|t| t.2).find(|t| !(TEMPO_RANGE.0..=TEMPO_RANGE.1).contains(t)) {
+            return say(s, format!("{out:.0} BPM is no tempo a song has"));
+        }
+        self.edit();
+        for &(i, was, to) in &now {
+            let c = &mut self.project.clips[i];
+            let scaled = |t: u32| (f64::from(t) * f64::from(to) / f64::from(was)).round() as u32;
+            // Fitted already, the same sound takes as many more steps as its beats are said to be more.
+            if c.fit {
+                c.set_ticks(c.at_ticks(), scaled(c.len_ticks()), scaled(c.offset_ticks()));
+                c.fades = (scaled(c.fades.0).min(c.len), scaled(c.fades.1).min(c.len));
+            }
+            (c.fit, c.tempo) = (true, to);
+        }
+        say(s, format!("Taken as {to:.0} BPM, and played in time with the song"));
+    }
+
     /// Deletes clips `v` and moves what comes later on each of their tracks earlier by the room they leave: no gap
     /// stays, and nothing is moved onto a clip that reached under one of them.
     fn close_up(&mut self, s: &mut State, v: &[usize]) {
@@ -465,6 +514,10 @@ impl Create {
             }
             Kind::Audio(path) => {
                 out.push(row("Full level", false, Sg::More(Mo::Level)));
+                let known =
+                    Some(lead.tempo).filter(|&t| t > 0.0).or(crate::library::meta_cache::get(path).map(|m| m.bpm));
+                let tempo = known.filter(|&t| t > 0.0).map_or(String::new(), |t| format!(": {t:.0} BPM"));
+                out.push(more(format!("Its tempo{tempo}"), Menu::More(Page::Tempo)));
                 if let Some((name, _)) = self.picked.as_ref().filter(|x| x.1 != *path) {
                     out.push(row(format!("Play {name} instead"), false, Sg::More(Mo::Sound)));
                 }
@@ -532,6 +585,15 @@ impl Create {
                     ),
                     row("Delete and close the gap  (Shift+Del)", false, Sg::More(Mo::Close)),
                 ]
+            }
+            Page::Tempo => {
+                let mut v: Vec<Row> = (0..TEMPOS.len())
+                    .map(|n| {
+                        row(format!("{} of what it is taken as", TEMPOS[n].0), false, Sg::More(Mo::Tempo(n as u8)))
+                    })
+                    .collect();
+                v.push(row("As it is heard", false, Sg::More(Mo::Tempo(TEMPOS.len() as u8))));
+                v
             }
             Page::Sources => {
                 let all = sources(p).into_iter().enumerate().take(usize::from(u16::MAX));
@@ -1178,6 +1240,50 @@ mod tests {
         assert!(s.create.project.clips[2].takes.is_empty(), "the takes of the old sound go with it");
         s.create_key(Key::Char('z'), CTRL);
         assert_eq!(s.create.project.clips[2].takes.len(), 2);
+    }
+
+    #[test]
+    fn a_tempo_heard_at_half_or_twice_is_put_right_and_the_clip_takes_the_steps_of_its_beats() {
+        let mut loop_ = Clip::new(0, 8, 32, Kind::Audio("nowhere/loop.wav".into()));
+        (loop_.fit, loop_.tempo, loop_.offset, loop_.fades) = (true, 87.0, 4, (2, 6));
+        let mut s =
+            song(vec![loop_, pattern(1, 0, 16), Clip::new(2, 0, 16, Kind::Audio("nowhere/unheard.wav".into()))]);
+        s.create.choose(vec![0, 1], Some(0));
+        pick(&mut s, Menu::More(Page::Tempo), Mo::Tempo(3));
+        let c = s.create.project.clips[0].clone();
+        assert_eq!(
+            (c.tempo, c.at, c.len, c.offset, c.fades),
+            (174.0, 8, 64, 8, (4, 12)),
+            "twice the beats, twice the steps"
+        );
+        assert_eq!(places(&s)[1], (1, 0, 384), "a pattern clip has no tempo of its own");
+        pick(&mut s, Menu::More(Page::Tempo), Mo::Tempo(0));
+        assert_eq!((s.create.project.clips[0].tempo, s.create.project.clips[0].len), (87.0, 32));
+        pick(&mut s, Menu::More(Page::Tempo), Mo::Tempo(1));
+        assert_eq!(
+            (s.create.project.clips[0].tempo, s.create.project.clips[0].len),
+            (58.0, 21),
+            "two thirds: 21 and a third"
+        );
+        s.create_key(Key::Char('z'), CTRL);
+        // Out of any song's range it says so and changes nothing; so does a sound no tempo is known of.
+        pick(&mut s, Menu::More(Page::Tempo), Mo::Tempo(0));
+        pick(&mut s, Menu::More(Page::Tempo), Mo::Tempo(0));
+        assert_eq!(s.create.project.clips[0].tempo, 43.5);
+        pick(&mut s, Menu::More(Page::Tempo), Mo::Tempo(0));
+        assert_eq!(s.create.project.clips[0].tempo, 43.5, "21.75 BPM is no tempo");
+        s.create.choose(vec![2], Some(2));
+        let before = s.create.project.clips[2].clone();
+        pick(&mut s, Menu::More(Page::Tempo), Mo::Tempo(3));
+        assert_eq!(s.create.project.clips[2], before);
+        // The clip's list names the tempo it is taken as.
+        s.create.choose(vec![0], Some(0));
+        let rows = s.create.more_clip_rows();
+        assert!(
+            rows.iter().any(|r| r.label == "Its tempo: 44 BPM >"),
+            "{:?}",
+            rows.iter().map(|r| &r.label).collect::<Vec<_>>()
+        );
     }
 
     #[test]
