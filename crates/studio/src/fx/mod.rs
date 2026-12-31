@@ -15,6 +15,7 @@ mod formant;
 mod formula;
 mod frames;
 mod grain;
+mod harmony;
 mod heat;
 mod hush;
 mod imager;
@@ -55,6 +56,7 @@ pub use filter::*;
 pub use formant::*;
 pub use formula::*;
 pub use grain::*;
+pub use harmony::*;
 pub use heat::*;
 pub use hush::*;
 pub use imager::*;
@@ -285,6 +287,7 @@ effects! {
     Tame "Tame" Eq TAME_PARAMS Tame;
     Carve "Carve" Dynamics CARVE_PARAMS Carve;
     Opto "Opto" Dynamics OPTO_PARAMS Opto;
+    Harmony "Harmony" Pitch HARMONY_PARAMS Harmony;
 }
 
 impl EffectKind {
@@ -422,6 +425,9 @@ impl EffectSpec {
             (EffectKind::Rig, 8) => &SPEAKERS,
             (EffectKind::Dehum, 0) => &MAINS,
             (EffectKind::Opto, 2) => &SWITCH,
+            (EffectKind::Harmony, 0) => &NOTES,
+            (EffectKind::Harmony, 1) => &TUNE_SCALES,
+            (EffectKind::Harmony, 2 | 4) => &INTERVALS,
             _ => return None,
         })
     }
