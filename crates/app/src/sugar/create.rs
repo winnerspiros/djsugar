@@ -29,6 +29,7 @@ mod kit;
 mod midi;
 mod midi_panel;
 mod mixer;
+mod mixer_follow;
 mod pads;
 mod pianoroll;
 mod pianoroll_chords;
@@ -221,6 +222,10 @@ pub enum Named {
     Pattern(usize),
     /// A group channel `n` goes in.
     Group(usize),
+    /// A pad of the open channel's kit.
+    Pad(usize),
+    /// The formula of a strip's follower.
+    Formula(usize, usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -464,7 +469,7 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Trio", Inst::Trio),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
-            ("Organ", Inst::Organ),
+            ("Tone wheel organ", Inst::Organ),
             ("Piano", Inst::Piano),
             ("Electric piano", Inst::Epiano),
             ("Drum designer", Inst::Drum),
@@ -545,7 +550,8 @@ impl Create {
         self.finding = false;
         let Some((what, text)) = self.naming.take() else { return };
         let name = text.trim();
-        if !keep || name.is_empty() {
+        // A formula taken out whole leaves the loudness alone.
+        if !keep || (name.is_empty() && !matches!(what, Named::Formula(..))) {
             return;
         }
         self.edit();
@@ -559,6 +565,13 @@ impl Create {
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
             Named::Pattern(i) => self.project.patterns.get_mut(i).map(|p| &mut p.name),
             Named::Group(i) => self.project.channels.get_mut(i).map(|c| &mut c.group),
+            Named::Pad(i) => match self.project.channels.get_mut(self.channel).map(|c| &mut c.sound) {
+                Some(Sound::Kit(kit)) => kit.pads.get_mut(i).map(|p| &mut p.name),
+                _ => None,
+            },
+            Named::Formula(i, n) => {
+                self.project.strips.get_mut(i).and_then(|s| s.followers.get_mut(n)).map(|f| &mut f.formula)
+            }
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -577,6 +590,13 @@ impl Create {
             Named::Channel(i) => self.project.channels.get(i).map(|c| c.name.clone()),
             Named::Pattern(i) => self.project.patterns.get(i).map(|p| p.name.clone()),
             Named::Group(i) => self.project.channels.get(i).map(|c| c.group.clone()),
+            Named::Pad(i) => match self.project.channels.get(self.channel).map(|c| &c.sound) {
+                Some(Sound::Kit(kit)) => kit.pads.get(i).map(|p| p.name.clone()),
+                _ => None,
+            },
+            Named::Formula(i, n) => {
+                self.project.strips.get(i).and_then(|s| s.followers.get(n)).map(|f| f.formula.clone())
+            }
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
@@ -992,8 +1012,11 @@ impl Create {
             (Cr::Shell(t), _) => self.shell_drag(t, (dx, dy)),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
-            (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
+            (Cr::Sound(sound::Sp::Preset(_) | sound::Sp::Own(_)), Some(Grab::Level(from))) => {
+                self.presets_drag(from, dy)
+            }
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
+            (Cr::Rec(t), _) => self.rec_drag(t, x),
             (Cr::Fader(_), Some(Grab::Level(_))) => self.fader_drag(dy),
             (Cr::Turn(id), Some(Grab::Level(v))) => self.turn_drag(id, v, (dx, dy)),
             (Cr::Mix(m), _) => self.mix_drag(m, x, y),
@@ -1019,6 +1042,10 @@ impl Create {
         }
         if let Cr::Pads(t) = t {
             return self.pads_release(s, t, at);
+        }
+        if let Cr::Rec(_) = t {
+            self.rec_release();
+            return true;
         }
         if let Cr::Edit(t) = t {
             self.ed_release(t, at);

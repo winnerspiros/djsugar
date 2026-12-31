@@ -74,7 +74,8 @@ pub(super) fn shape(n: usize, len: u32, rate: u32) -> Vec<Point> {
         seed ^= seed << 5;
         (seed >> 8) as f32 / (1 << 24) as f32
     };
-    let (line, s) = (Ease::LINE, Ease::Smooth(0.35));
+    // Half a turn of a cosine from one point to the next: round at the top and the bottom.
+    let (line, s) = (Ease::LINE, Ease::Wave(1));
     let mut out = Vec::new();
     for k in 0..count {
         let a = k as f32 * each;
@@ -470,6 +471,7 @@ mod tests {
         }
         let sine = shape(4, 64, 16);
         let at = |f: f32| level_at(&sine, f);
+        assert!((at(0.0625) - 0.5).abs() < 0.01 && at(0.115) > 0.97, "round at the top: {sine:?}");
         assert!(at(0.0) < 0.01 && at(0.125) > 0.99 && at(0.25) < 0.01 && at(0.375) > 0.99, "four swings: {sine:?}");
     }
 

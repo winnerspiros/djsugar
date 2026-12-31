@@ -349,7 +349,8 @@ impl Create {
         let clips = &self.project.clips;
         let Some(c) = self.clip.and_then(|i| clips.get(i)) else { return Vec::new() };
         let many = v.len() > 1;
-        let mut out = Vec::new();
+        // What it opens first, then what every clip has done to it, then what only its kind has.
+        let (mut out, mut own) = (Vec::new(), Vec::new());
         match &c.kind {
             Kind::Pattern(_) => out.push(row("Open its pattern", false, Sg::Clip(Ct::Open))),
             Kind::Automation { param, .. } => {
@@ -357,50 +358,51 @@ impl Create {
                 out.push(more("Shapes", Menu::Shape));
             }
             Kind::Audio(_) => {
-                out.extend([
-                    plain("Open in the editor", Cr::Edit(edit::Ed::Clip)),
+                out.push(plain("Open in the editor", Cr::Edit(edit::Ed::Clip)));
+                own.extend([
                     row("Backwards", c.reverse, Sg::Clip(Ct::Reverse)),
                     row("Fit to the tempo", c.fit, Sg::Clip(Ct::Fit)),
                 ]);
                 // Heard at twice or half of what it is, a tap sets it right.
                 if c.fit && c.tempo > 0.0 {
-                    out.push(row(
+                    own.push(row(
                         format!("It is {:.0} BPM, not {:.0}", c.tempo * 0.5, c.tempo),
                         false,
                         Sg::Clip(Ct::Halve),
                     ));
-                    out.push(row(
+                    own.push(row(
                         format!("It is {:.0} BPM, not {:.0}", c.tempo * 2.0, c.tempo),
                         false,
                         Sg::Clip(Ct::Twice),
                     ));
                 }
-                out.extend([
+                own.extend([
                     row("Split into its stems", false, Sg::Clip(Ct::Stems)),
                     more("Fades", Menu::Fade),
                     row("Knobs back to plain", false, Sg::Clip(Ct::Plain)),
                 ]);
                 if c.takes.len() > 1 {
-                    out.push(more("Takes", Menu::Take));
+                    own.push(more("Takes", Menu::Take));
                 }
             }
             Kind::Cue(_) => {}
         }
         out.extend([
             row("Duplicate  (Ctrl+B)", false, Sg::Clip(Ct::Double)),
-            row("Copy", false, Sg::Clip(Ct::Copy)),
-            row("Cut", false, Sg::Clip(Ct::Cut)),
+            row("Copy  (Ctrl+C)", false, Sg::Clip(Ct::Copy)),
+            row("Cut  (Ctrl+X)", false, Sg::Clip(Ct::Cut)),
         ]);
         if !self.list.copied.is_empty() {
             out.push(row("Paste at the cursor", false, Sg::Clip(Ct::Paste)));
         }
         out.extend([
             row("Rename", false, Sg::Clip(Ct::Rename)),
-            row("Mute", c.mute, Sg::Clip(Ct::Mute)),
+            row("Mute  (Shift+M)", c.mute, Sg::Clip(Ct::Mute)),
             row("Split in two", false, Sg::Clip(Ct::Split)),
             row("Split at the cursor", false, Sg::Clip(Ct::SplitHere)),
             more("Colour", Menu::Colour),
         ]);
+        out.append(&mut own);
         if many {
             out.push(row("Group", c.group > 0, Sg::Clip(Ct::Group)));
         }
@@ -416,7 +418,7 @@ impl Create {
         }
         out.extend(self.more_clip_rows());
         out.push(plain("Loop it", Cr::Loop));
-        out.push(row("Delete", false, Sg::Clip(Ct::Delete)));
+        out.push(row("Delete  (Del)", false, Sg::Clip(Ct::Delete)));
         out
     }
 
@@ -428,8 +430,15 @@ impl Create {
             return self.shut_menu();
         }
         hit(s, r, Target::Create(Cr::Song(Sg::Shut)));
-        let h = if roomy(r) { SLIM } else { TOUCH };
-        let wide = rows.iter().map(|x| p.text_width(BODY, &x.label)).fold(0.0f32, f32::max) + 40.0;
+        let desk = roomy(r);
+        let h = if desk { SLIM } else { TOUCH };
+        // The key that does the same stands at a row's end, and only where there is a keyboard.
+        let wide = rows.iter().map(|x| {
+            let (label, key) = words(&x.label);
+            let key = if desk { key } else { "" };
+            p.text_width(BODY, label) + if key.is_empty() { 0.0 } else { p.text_width(SMALL, key) + kit::S4 }
+        });
+        let wide = wide.fold(0.0f32, f32::max) + 40.0;
         let cw = wide.clamp(NARROW, BROAD).min(r.w - 2.0 * kit::S3);
         let fit = (((r.h - 2.0 * kit::S2) / h) as usize).clamp(1, 16);
         let most = (((r.w - 2.0 * kit::S3) / cw) as usize).max(1);
@@ -465,9 +474,18 @@ impl Create {
                 p.rect(tx, b.y + b.h * 0.5 - 6.0, 12.0, 12.0, 4.0, q.tint);
                 tx += 20.0;
             }
-            let ink = Style { colour: if q.on { SUGAR } else { TEXT }, ..BODY };
+            let (label, key) = words(&q.label);
+            let ink = match () {
+                () if q.on => SUGAR,
+                () if label.starts_with("Delete") => kit::REC,
+                () => TEXT,
+            };
+            let ink = Style { colour: ink, ..BODY };
+            if desk && !key.is_empty() {
+                p.text(b.x + b.w - kit::S2 - p.text_width(SMALL, key), b.y + b.h * 0.5 + 3.8, SMALL, key);
+            }
             // A list behind a row has its arrow at the end rather than typed after its name.
-            let (label, more) = q.label.strip_suffix(" >").map_or((q.label.as_str(), false), |l| (l, true));
+            let (label, more) = label.strip_suffix(" >").map_or((label, false), |l| (l, true));
             p.text_in(tx, b.y + b.h * 0.5 + 4.3, b.x + b.w - tx - if more { 22.0 } else { kit::S1 }, ink, label);
             if more {
                 kit::icon(p, (b.x + b.w - 14.0, b.y + b.h * 0.5), 5.5, Icon::Right, kit::TEXT3);
@@ -538,6 +556,7 @@ impl Create {
                 ]);
                 if let Some((k, n)) = c.take_of().filter(|t| t.1 > 1) {
                     items.push((format!("Take {k}/{n}"), false, Cr::Song(Sg::Menu(Menu::Take))));
+                    items.push(("Takes".into(), false, Cr::Rec(super::record::Rc::Takes)));
                 }
             }
             Kind::Automation { param, .. } => items.extend([
@@ -566,6 +585,11 @@ impl Create {
 /// Whether `r` is a desktop's room rather than a phone's, either way up.
 pub(super) fn roomy(r: Rect) -> bool {
     r.w >= 700.0 && r.h >= 520.0
+}
+
+/// A row's words, and the key in brackets after them that does the same.
+fn words(label: &str) -> (&str, &str) {
+    label.split_once("  (").map_or((label, ""), |(l, k)| (l, k.trim_end_matches(')')))
 }
 
 /// The clip colours as rows, `now` lit.

@@ -1353,7 +1353,8 @@ impl Create {
         self.match_tick(s);
         self.stems_tick(s);
         self.hits_tick(s);
-        if self.section != SONG {
+        // Shown beside another view it goes with the playhead as well.
+        if self.section != SONG && self.shell.other != Some(SONG) {
             return;
         }
         if let Some(at) = self.playhead().filter(|_| self.what() == What::Song) {

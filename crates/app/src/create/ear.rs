@@ -193,6 +193,53 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_on_disk_is_heard_mapped_and_loaded_as_a_multi_sample() {
+        let dir = std::env::temp_dir().join(format!("create-ear-{}", std::process::id()));
+        let maps = dir.join("maps");
+        std::fs::create_dir_all(&maps).unwrap();
+        let rate = 48_000u32;
+        // Three plucked notes with silence between: A2, a little flat E3, C4.
+        let mut mono: Vec<f32> = vec![0.0; 2400];
+        for key in [45.0f32, 51.85, 60.0] {
+            let hz = 440.0 * 2f32.powf((key - 69.0) / 12.0);
+            mono.extend((0..28_800).map(|i| {
+                let t = i as f32 / rate as f32;
+                0.5 * (-3.0 * t).exp()
+                    * ((std::f32::consts::TAU * hz * t).sin() + 0.4 * (2.0 * std::f32::consts::TAU * hz * t).sin())
+            }));
+            mono.extend(std::iter::repeat_n(0.0, 4800));
+        }
+        let flat: Vec<f32> = mono.iter().flat_map(|x| [*x, *x]).collect();
+        let take = dir.join("my take 1.wav");
+        std::fs::write(&take, crate::sounds::wav(2, rate, &flat)).unwrap();
+
+        let s = super::super::pads::read(&take).unwrap();
+        let hits = djsugar_studio::onsets::Onsets::find(&s).at(0.6);
+        assert_eq!(hits.len(), 3, "{hits:?}");
+        let notes = found(&s, &pitch::tune(&s), &hits);
+        let heard: Vec<f32> = notes.iter().map(|n| n.key).collect();
+        assert_eq!(heard.len(), 3, "{heard:?}");
+        assert!(heard.iter().zip([45.0, 51.85, 60.0]).all(|(a, b)| (a - b).abs() < 0.05), "{heard:?}");
+        for (n, at) in notes.iter().zip([2400usize, 36_000, 69_600]) {
+            assert!(n.from.abs_diff(at) < 480 && n.to > at + 14_400 && n.to <= at + 31_000, "{n:?} from {at}");
+        }
+
+        let map = maps.join("keys.sfz");
+        std::fs::write(&map, keys_sfz(&take.to_string_lossy(), &notes).unwrap()).unwrap();
+        let loaded = super::super::pads::load(&map, 0).expect("the map plays");
+        assert_eq!(
+            (loaded.sounds.len(), loaded.sounds[0].len()),
+            (1, s.len()),
+            "the one file, found by its whole path"
+        );
+        let zones: Vec<_> = loaded.regions.iter().map(|r| (r.keys, r.root)).collect();
+        assert_eq!(zones, [((0, 48), Some(45)), ((49, 56), Some(52)), ((57, 127), Some(60))]);
+        assert!((loaded.regions[1].tune - 0.15).abs() < 0.05, "the flat one is tuned up: {}", loaded.regions[1].tune);
+        assert!(loaded.regions.iter().all(|r| r.to.is_some_and(|to| to > r.from && to <= s.len())));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn only_the_part_kept_becomes_notes() {
         let heard = [sung(0, 6000, 50, 1.0), sung(12_000, 18_000, 52, 1.0), sung(24_000, 30_000, 54, 1.0)];
         let got = notes(&heard, 48_000.0, 120.0, (10_000, 20_000));
