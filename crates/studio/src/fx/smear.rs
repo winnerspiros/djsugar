@@ -25,6 +25,8 @@ pub(super) const SMEAR_PRESETS: &[Preset] = &[
 
 /// The passes in the chain at Amount's most.
 const STAGES: usize = 48;
+/// How long Freq and Q take to follow their knobs, in frames at 48 kHz.
+const SLEW: f32 = 1440.0;
 
 /// A chain of all-passes tuned alike. Each holds the sound near Freq back a little; many of them turn a drum hit
 /// into a falling chirp and give a bass a wet, vowel-like start, without making anything louder or quieter. Mixed
@@ -35,7 +37,8 @@ pub struct Smear {
     p: [f32; 4],
     /// Each pass's two memories, for both sides.
     z: [[Pair; 2]; STAGES],
-    /// The pass's two coefficients, moving over each block.
+    /// Where Freq and Q stand on their way to the knobs, and the pass's two coefficients, moving over each block.
+    at: [f32; 2],
     c: [Glide; 2],
     /// Passes in use, the last of them in part; not a number before the first block.
     passes: f32,
@@ -60,6 +63,7 @@ impl Smear {
             rate,
             p: SMEAR_PARAMS.map(|d| d.default),
             z: [[[0.0; 2]; 2]; STAGES],
+            at: [f32::NAN; 2],
             c: [Glide::default(); 2],
             passes: f32::NAN,
             mix: Glide::default(),
@@ -102,7 +106,15 @@ impl Effect for Smear {
     fn process(&mut self, b: Block<'_>) {
         let [freq, _, q, mix] = self.p;
         let n = b.left.len();
-        let (sin, cos) = (TAU * (freq / self.rate).min(0.45)).sin_cos();
+        // Freq and Q go to their knobs over a few tens of ms, by ratio: a chain this long rings out if they jump.
+        let follows = 1.0 - (-(n as f32) * 48_000.0 / (SLEW * self.rate)).exp();
+        let (hz, q) = if self.at[0].is_nan() {
+            (freq, q)
+        } else {
+            (self.at[0] * (freq / self.at[0]).powf(follows), self.at[1] * (q / self.at[1]).powf(follows))
+        };
+        self.at = [hz, q];
+        let (sin, cos) = (TAU * (hz / self.rate).min(0.45)).sin_cos();
         let alpha = sin / (2.0 * q);
         let [c1, c2] = &mut self.c;
         let (c1, c2) = (c1.to(-2.0 * cos / (1.0 + alpha), n), c2.to((1.0 - alpha) / (1.0 + alpha), n));

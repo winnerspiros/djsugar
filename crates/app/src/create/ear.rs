@@ -23,7 +23,8 @@ pub fn name(key: f32) -> String {
 }
 
 /// The notes of a tune heard in a sound at `rate`, as a song at `bpm` plays them: those that start within `span`
-/// (frames), the first at the very start, each on the nearest step and at least a step long, none over the next.
+/// (frames) for as long as they last in it, the first at the very start, each on the nearest step and at least a
+/// step long, none over the next.
 pub fn notes(sung: &[Sung], rate: f32, bpm: f64, span: (usize, usize)) -> Vec<Note> {
     let step = |frame: usize| {
         let ticks = frame as f64 / f64::from(rate.max(1.0)) * bpm / 60.0 * f64::from(PPQ);
@@ -38,7 +39,7 @@ pub fn notes(sung: &[Sung], rate: f32, bpm: f64, span: (usize, usize)) -> Vec<No
             at = at.max(last.at + STEP);
             last.len = last.len.min(at - last.at);
         }
-        let len = step(n.to).saturating_sub(step(n.from)).max(1) * STEP;
+        let len = step(n.to.min(span.1)).saturating_sub(step(n.from)).max(1) * STEP;
         out.push(Note::new(at, len, n.key, (40.0 + 87.0 * n.level.clamp(0.0, 1.0)).round() as u8));
     }
     out
@@ -364,7 +365,14 @@ mod tests {
     fn only_the_part_kept_becomes_notes() {
         let heard = [sung(0, 6000, 50, 1.0), sung(12_000, 18_000, 52, 1.0), sung(24_000, 30_000, 54, 1.0)];
         let got = notes(&heard, 48_000.0, 120.0, (10_000, 20_000));
-        assert_eq!(got.iter().map(|n| (n.at, n.pitch)).collect::<Vec<_>>(), [(0, 52)]);
+        assert_eq!(got.iter().map(|n| (n.at, n.len, n.pitch)).collect::<Vec<_>>(), [(0, STEP, 52)]);
+        let long = [sung(0, 6000, 50, 1.0), sung(12_000, 48_000, 52, 1.0)];
+        let cut = notes(&long, 48_000.0, 120.0, (0, 24_000));
+        assert_eq!(
+            cut.iter().map(|n| (n.at, n.len)).collect::<Vec<_>>(),
+            [(0, STEP), (2 * STEP, 2 * STEP)],
+            "cut short"
+        );
         assert!(notes(&heard, 48_000.0, 120.0, (40_000, 50_000)).is_empty());
         assert!(notes(&[], 48_000.0, 120.0, (0, usize::MAX)).is_empty());
     }

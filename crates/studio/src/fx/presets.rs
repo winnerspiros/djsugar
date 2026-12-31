@@ -10,7 +10,7 @@ pub struct Preset {
     pub knobs: &'static [(u8, f32)],
 }
 
-const fn p(name: &'static str, knobs: &'static [(u8, f32)]) -> Preset {
+pub(super) const fn p(name: &'static str, knobs: &'static [(u8, f32)]) -> Preset {
     Preset { name, knobs }
 }
 
@@ -78,6 +78,18 @@ impl EffectKind {
             EffectKind::Formant => super::formant::FORMANT_PRESETS,
             EffectKind::Dehum => super::dehum::DEHUM_PRESETS,
             EffectKind::Tame => super::tame::TAME_PRESETS,
+            EffectKind::Carve => super::carve::CARVE_PRESETS,
+            EffectKind::Opto => super::opto::OPTO_PRESETS,
+            EffectKind::Harmony => super::harmony::HARMONY_PRESETS,
+            EffectKind::Looper => super::looper::LOOP_PRESETS,
+            EffectKind::Sweep => super::sweep::SWEEP_PRESETS,
+            EffectKind::Rise => super::rise::RISE_PRESETS,
+            EffectKind::Voice => super::voice::VOICE_PRESETS,
+            EffectKind::Drums => super::drums::DRUMS_PRESETS,
+            EffectKind::Master => super::master::MASTER_PRESETS,
+            EffectKind::Warp => super::warp::WARP_PRESETS,
+            EffectKind::Lows => super::lows::LOWS_PRESETS,
+            EffectKind::Lush => super::lush::LUSH_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
@@ -114,6 +126,7 @@ const REVERB: &[Preset] = &[
     p("Big hall", &[(0, 0.85), (1, 0.3), (3, 0.35), (4, 25.0)]),
     p("Endless", &[(0, 1.0), (1, 0.2), (3, 0.5), (4, 40.0)]),
     p("Send, all wet", &[(3, 1.0)]),
+    p("Behind the voice", &[(0, 0.7), (3, 0.35), (4, 40.0), (8, 0.7)]),
 ];
 const CHORUS: &[Preset] = &[
     p("Gentle", &[(0, 0.4), (1, 1.5), (4, 0.35)]),
@@ -369,6 +382,7 @@ const STEREO: &[Preset] = &[
     p("One side late", &[(3, 14.0)]),
     p("Swap the sides", &[(0, 1.0)]),
     p("Only the sides", &[(0, 5.0), (2, 1.0)]),
+    p("Offset taken out", &[(8, 1.0)]),
 ];
 const SPACE: &[Preset] = &[
     p("Live room", &[(0, 0.0), (1, 0.5), (3, 0.0), (6, 0.2)]),

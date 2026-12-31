@@ -6,23 +6,29 @@ use std::path::Path;
 
 use crate::resample::Quality;
 
-/// A file format and its quality: kbit/s for Opus and MP3, bits for FLAC and WAV (32 for float WAV).
+/// A file format and its quality: kbit/s for Opus, MP3 and Vorbis, bits for FLAC and WAV (32 for float WAV).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AudioFormat {
     Opus(u32),
     Mp3(u32),
     Flac(u16),
     Wav(u16),
+    Vorbis(u32),
 }
 
 /// Each kind at its usual quality, Opus first as the default.
-pub const KINDS: [AudioFormat; 4] =
-    [AudioFormat::Opus(160), AudioFormat::Mp3(320), AudioFormat::Flac(24), AudioFormat::Wav(24)];
+pub const KINDS: [AudioFormat; 5] = [
+    AudioFormat::Opus(160),
+    AudioFormat::Mp3(320),
+    AudioFormat::Flac(24),
+    AudioFormat::Wav(24),
+    AudioFormat::Vorbis(192),
+];
 /// Opus is only made at 48 kHz.
 pub const OPUS_RATE: u32 = 48_000;
 
 /// Every format and quality offered, by kind, as a menu lists them; [`NAMES`] are their labels.
-pub const CHOICES: [AudioFormat; 14] = [
+pub const CHOICES: [AudioFormat; 19] = [
     AudioFormat::Opus(96),
     AudioFormat::Opus(128),
     AudioFormat::Opus(160),
@@ -37,8 +43,13 @@ pub const CHOICES: [AudioFormat; 14] = [
     AudioFormat::Wav(16),
     AudioFormat::Wav(24),
     AudioFormat::Wav(32),
+    AudioFormat::Vorbis(128),
+    AudioFormat::Vorbis(160),
+    AudioFormat::Vorbis(192),
+    AudioFormat::Vorbis(256),
+    AudioFormat::Vorbis(320),
 ];
-pub const NAMES: [&str; 14] = [
+pub const NAMES: [&str; 19] = [
     "Opus 96 kbit/s",
     "Opus 128 kbit/s",
     "Opus 160 kbit/s",
@@ -53,6 +64,11 @@ pub const NAMES: [&str; 14] = [
     "WAV 16 bit",
     "WAV 24 bit",
     "WAV 32 bit float",
+    "Vorbis 128 kbit/s",
+    "Vorbis 160 kbit/s",
+    "Vorbis 192 kbit/s",
+    "Vorbis 256 kbit/s",
+    "Vorbis 320 kbit/s",
 ];
 
 impl Default for AudioFormat {
@@ -62,13 +78,14 @@ impl Default for AudioFormat {
 }
 
 impl AudioFormat {
-    /// The kind alone: "Opus", "MP3", "FLAC" or "WAV".
+    /// The kind alone: "Opus", "MP3", "FLAC", "WAV" or "Vorbis".
     pub fn kind(self) -> &'static str {
         match self {
             AudioFormat::Opus(_) => "Opus",
             AudioFormat::Mp3(_) => "MP3",
             AudioFormat::Flac(_) => "FLAC",
             AudioFormat::Wav(_) => "WAV",
+            AudioFormat::Vorbis(_) => "Vorbis",
         }
     }
 
@@ -79,12 +96,13 @@ impl AudioFormat {
             AudioFormat::Mp3(_) => &[128, 192, 256, 320],
             AudioFormat::Flac(_) => &[16, 24],
             AudioFormat::Wav(_) => &[16, 24, 32],
+            AudioFormat::Vorbis(_) => &[128, 160, 192, 256, 320],
         }
     }
 
     pub fn quality(self) -> u32 {
         match self {
-            AudioFormat::Opus(k) | AudioFormat::Mp3(k) => k,
+            AudioFormat::Opus(k) | AudioFormat::Mp3(k) | AudioFormat::Vorbis(k) => k,
             AudioFormat::Flac(b) | AudioFormat::Wav(b) => u32::from(b),
         }
     }
@@ -101,13 +119,14 @@ impl AudioFormat {
             AudioFormat::Mp3(_) => AudioFormat::Mp3(q),
             AudioFormat::Flac(_) => AudioFormat::Flac(q as u16),
             AudioFormat::Wav(_) => AudioFormat::Wav(q as u16),
+            AudioFormat::Vorbis(_) => AudioFormat::Vorbis(q),
         }
     }
 
     /// The quality in words: "160 kbit/s", "24 bit", "32 bit float".
     pub fn quality_name(self) -> String {
         match self {
-            AudioFormat::Opus(k) | AudioFormat::Mp3(k) => format!("{k} kbit/s"),
+            AudioFormat::Opus(k) | AudioFormat::Mp3(k) | AudioFormat::Vorbis(k) => format!("{k} kbit/s"),
             AudioFormat::Wav(32) => "32 bit float".into(),
             AudioFormat::Flac(b) | AudioFormat::Wav(b) => format!("{b} bit"),
         }
@@ -124,6 +143,7 @@ impl AudioFormat {
             AudioFormat::Mp3(_) => "mp3",
             AudioFormat::Flac(_) => "flac",
             AudioFormat::Wav(_) => "wav",
+            AudioFormat::Vorbis(_) => "ogg",
         }
     }
 
@@ -139,13 +159,14 @@ impl AudioFormat {
         }
     }
 
-    /// The rate a file of sound at `rate` is made at: Opus at 48 kHz, MP3 at the nearest it takes.
+    /// The rate a file of sound at `rate` is made at: Opus at 48 kHz, MP3 and Vorbis at the nearest they take.
     pub fn rate(self, rate: u32) -> u32 {
         match self {
             AudioFormat::Opus(_) => OPUS_RATE,
             AudioFormat::Mp3(_) if sugar_mp3::RATES.contains(&rate) => rate,
-            AudioFormat::Mp3(_) if rate.is_multiple_of(OPUS_RATE) => OPUS_RATE,
-            AudioFormat::Mp3(_) => 44_100,
+            AudioFormat::Vorbis(_) if sugar_vorbis::RATES.contains(&rate) => rate,
+            AudioFormat::Mp3(_) | AudioFormat::Vorbis(_) if rate.is_multiple_of(OPUS_RATE) => OPUS_RATE,
+            AudioFormat::Mp3(_) | AudioFormat::Vorbis(_) => 44_100,
             _ => rate,
         }
     }
@@ -205,7 +226,7 @@ impl Convert {
     }
 }
 
-/// Writes interleaved stereo, -1..1, into a file of an [`AudioFormat`], at any rate: Opus and MP3 convert it.
+/// Writes interleaved stereo, -1..1, into a file of an [`AudioFormat`], at any rate: Opus, MP3 and Vorbis convert it.
 pub struct ExportWriter {
     file: Encoder,
     convert: Option<Box<Convert>>,
@@ -214,6 +235,7 @@ pub struct ExportWriter {
 enum Encoder {
     Opus(Box<sugar_opus::OggOpusWriter<BufWriter<File>>>, [Vec<f32>; 2]),
     Mp3(Box<sugar_mp3::Mp3Writer<BufWriter<File>>>, [Vec<f32>; 2]),
+    Vorbis(Box<sugar_vorbis::OggVorbisWriter<BufWriter<File>>>, [Vec<f32>; 2]),
     Flac(crate::FlacFile),
     Wav { out: BufWriter<File>, bits: u16, bytes: u64 },
 }
@@ -258,6 +280,9 @@ impl Encoder {
             AudioFormat::Mp3(k) => {
                 Encoder::Mp3(Box::new(sugar_mp3::Mp3Writer::new(out()?, rate, k)?), Default::default())
             }
+            AudioFormat::Vorbis(k) => {
+                Encoder::Vorbis(Box::new(sugar_vorbis::OggVorbisWriter::new(out()?, rate, k)?), Default::default())
+            }
             AudioFormat::Flac(bits) => Encoder::Flac(crate::FlacFile::create(path, rate, bits)?),
             AudioFormat::Wav(bits) => {
                 let mut out = out()?;
@@ -296,6 +321,10 @@ impl Encoder {
                 split(lr);
                 w.push(&lr[0], &lr[1])
             }
+            Encoder::Vorbis(w, lr) => {
+                split(lr);
+                w.push(&lr[0], &lr[1])
+            }
             Encoder::Wav { out, bits, bytes } => {
                 for &x in s {
                     if *bits == 32 {
@@ -317,6 +346,7 @@ impl Encoder {
             Encoder::Flac(f) => f.finish(),
             Encoder::Opus(w, _) => w.finish()?.flush(),
             Encoder::Mp3(w, _) => w.finish()?.flush(),
+            Encoder::Vorbis(w, _) => w.finish()?.flush(),
             Encoder::Wav { mut out, bytes, .. } => {
                 let data = u32::try_from(bytes).unwrap_or(u32::MAX);
                 out.seek(SeekFrom::Start(4))?;
@@ -412,10 +442,14 @@ mod tests {
 
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
     #[test]
-    fn sound_at_another_rate_is_converted_for_opus_and_mp3() {
+    fn sound_at_another_rate_is_converted_for_the_encoders_that_need_it() {
         let dir = std::env::temp_dir().join(format!("djsugar-audio-rate-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (format, from, to) in [(AudioFormat::Opus(160), 44_100, 48_000), (AudioFormat::Mp3(256), 96_000, 48_000)] {
+        for (format, from, to) in [
+            (AudioFormat::Opus(160), 44_100, 48_000),
+            (AudioFormat::Mp3(256), 96_000, 48_000),
+            (AudioFormat::Vorbis(192), 88_200, 44_100),
+        ] {
             let path = dir.join(format!("r.{}", format.extension()));
             let n = from as usize * 2;
             write_file(&path, format, from, &tone(from, n)).unwrap();

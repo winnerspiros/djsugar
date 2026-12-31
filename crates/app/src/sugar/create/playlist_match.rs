@@ -38,6 +38,16 @@ impl Create {
         }
     }
 
+    /// The steps of the song the sound at `path` will take when it is put down, as far as is known before it is heard.
+    pub(super) fn steps_of(&self, path: &Path) -> u32 {
+        let known = meta_cache::get(path).filter(|m| self.list.matching && m.bpm > 0.0 && m.secs >= LOOP);
+        let steps = known.map_or_else(
+            || sugar_decode::seconds(path).unwrap_or(8.0) / self.project.seconds_per_step(),
+            |m| f64::from(m.secs * m.bpm / 15.0),
+        );
+        (steps as u32).max(1)
+    }
+
     /// Takes what was heard since the last frame to the clips waiting for it, those not turned by hand meanwhile.
     pub(super) fn match_tick(&mut self, s: &mut State) {
         // Not under a finger: a clip being carried goes back to how it was taken at each move.
@@ -226,6 +236,39 @@ impl Create {
             said = Some(bpm);
         }
         say(s, said.map_or("Its tempo is not known yet".into(), |b| format!("Taken as {b:.0} BPM")));
+    }
+
+    /// Has `change` done to audio clip `i`, which goes on playing the same part of its sound: from the same place at
+    /// another speed, and from that part's end when it is turned round.
+    pub(super) fn same_part(&mut self, i: usize, change: impl Fn(&mut Clip)) {
+        let Some(was) = self.project.clips.get(i).cloned() else { return };
+        let mut now = was.clone();
+        change(&mut now);
+        if let Kind::Audio(path) = &was.kind
+            && let Some(frames) = self.list.waves.get(path, now.fit).0.map(|w| w.frames() as f64)
+            && let (Some(before), Some(after)) = (self.frames_a_tick(&was, path), self.frames_a_tick(&now, path))
+        {
+            let mut from = f64::from(was.offset_ticks()) * before;
+            if was.reverse != now.reverse {
+                // What is past the sound's end is silence: left out, or turned round it would be other sound.
+                let heard = ((frames - from) / before).round().max(1.0) as u32;
+                now.resize(was.len_ticks().min(heard));
+                now.fades = (now.fades.0.min(now.len), now.fades.1.min(now.len.saturating_sub(now.fades.0)));
+                from = frames - from - f64::from(now.len_ticks()) * before;
+            }
+            now.set_ticks(now.at_ticks(), now.len_ticks(), (from / after).round().max(0.0) as u32);
+        }
+        self.project.clips[i] = now;
+    }
+
+    /// The frames of its file `path` clip `c` plays a tick; None while the tempo it is fitted by is not known.
+    fn frames_a_tick(&mut self, c: &Clip, path: &Path) -> Option<f64> {
+        let bpm = self.list.waves.heard(path).and_then(|h| h.0);
+        if c.fit && c.tempo <= 0.0 && bpm.is_none() {
+            return None;
+        }
+        let w = self.list.waves.get(path, c.fit).0?;
+        Some(playlist_wave::frames_per_step(&self.project, c, &w, bpm) / f64::from(STEP))
     }
 
     pub(super) fn own_tempo(&mut self, path: &Path) -> Option<f32> {

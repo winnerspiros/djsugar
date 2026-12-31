@@ -85,6 +85,11 @@ impl Sound {
         low / mean.iter().sum::<f32>().max(1e-20)
     }
 
+    /// Its highest sample.
+    pub fn top(&self) -> f32 {
+        self.peaks.iter().copied().fold(0.0, f32::max)
+    }
+
     /// How many dB more there is on the right than on the left.
     pub fn leans(&self) -> f32 {
         db(self.sides[1]) - db(self.sides[0])

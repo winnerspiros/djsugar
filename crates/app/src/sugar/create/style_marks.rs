@@ -4,7 +4,7 @@ use super::style::Icon;
 use super::{
     Cr,
     browser::Br,
-    edit::{Act, Ed},
+    edit::{Act, Ed, Pick},
     fxui::Fx,
     mixer::Mx,
     pads::Pd,
@@ -40,7 +40,10 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Browse(Br::Keep) => (Icon::Save, 1),
         Cr::Browse(Br::Replace) => (Icon::Rotate, 0),
         Cr::Browse(Br::InTime) => (Icon::Tempo, 1),
-        Cr::Browse(Br::Beat) => (Icon::Steps, 2),
+        Cr::Browse(Br::Beat | Br::SongBeat) => (Icon::Steps, 2),
+        Cr::Browse(Br::Hear) => (Icon::Play, 0),
+        Cr::Browse(Br::Fits) => (Icon::Key, 0),
+        Cr::Browse(Br::Kinds) => (Icon::Filter, 0),
         Cr::Pads(t) => pads(t)?,
         Cr::RemoveChannel => (Icon::Delete, 1),
         Cr::Solo => (Icon::Solo, 1),
@@ -64,12 +67,14 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Sound(t) => sound(t)?,
         Cr::Wave(super::wave::Wt::Page | super::wave::Wt::Take) => (Icon::Bass, 0),
         Cr::Shell(Sh::Tap) => (Icon::Tempo, 0),
+        Cr::Shell(Sh::Ask) => (Icon::Eye, 0),
+        Cr::Key(_) => (Icon::Search, 0),
         _ => return None,
     })
 }
 
 fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
-    use super::pianoroll_tools::Tool;
+    use super::pianoroll_tools::{Quick, Tool};
     use pianoroll::{Menu, Mode, Pr};
     Some(match t {
         Pr::Menu(Menu::Mode) => (Icon::Pencil, 0),
@@ -89,8 +94,8 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Menu(Menu::View) => (Icon::Eye, 3),
         Pr::Menu(Menu::Phrases) => (Icon::Note, 2),
         Pr::Menu(Menu::Lane) => (Icon::Steps, 3),
-        Pr::Quick(super::pianoroll_tools::Quick::Mute) => (Icon::Mute, 1),
-        Pr::Quick(super::pianoroll_tools::Quick::Slide) => (Icon::Slide, 1),
+        Pr::Quick(Quick::Mute) => (Icon::Mute, 1),
+        Pr::Quick(Quick::Slide) => (Icon::Slide, 1),
         Pr::Mode(m) => {
             let mark = match m {
                 Mode::Draw => Icon::Pencil,
@@ -121,10 +126,26 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::All | Pr::Invert => (Icon::Select, 1),
         Pr::Line => (Icon::Fade, 3),
         Pr::Listen => (Icon::Mic, 2),
+        Pr::Steps => (Icon::Rack, 2),
+        Pr::Keep | Pr::KeepMidi => (Icon::Save, 2),
+        Pr::Forget => (Icon::Delete, 2),
+        Pr::Replace => (Icon::Rec, 3),
+        Pr::Space(more) => (if more { Icon::Plus } else { Icon::Minus }, 3),
+        Pr::SameColour => (Icon::Select, 1),
         Pr::Done(true) => (Icon::Check, 0),
         Pr::Done(false) => (Icon::Close, 0),
         Pr::Reset => (Icon::Rotate, 0),
         Pr::Another => (Icon::Dice, 0),
+        Pr::Quick(Quick::More(m)) if m.chooses() => (Icon::Select, 1),
+        Pr::SendTo(_) => (Icon::Route, 1),
+        Pr::Copying => (Icon::Clone, 1),
+        Pr::Rekey => (Icon::Link, 1),
+        Pr::Names => (Icon::Chord, 3),
+        Pr::Backdrop => (Icon::Sound, 3),
+        Pr::LaneSize => (Icon::Length, 3),
+        Pr::LoopSpan => (Icon::Loop, 3),
+        Pr::MarkHere => (Icon::Mark, 3),
+        Pr::KeepKnobs => (Icon::Save, 2),
         _ => return None,
     })
 }
@@ -158,7 +179,7 @@ fn song(t: playlist::Sg) -> Option<(Icon, u8)> {
         Sg::Menu(Menu::Build) => (Icon::Wand, 4),
         Sg::Clip(c) => (
             match c {
-                Ct::Cut | Ct::Split | Ct::SplitHere => Icon::Split,
+                Ct::Cut | Ct::Split | Ct::SplitHere | Ct::SplitBox => Icon::Split,
                 Ct::Copy | Ct::Double => Icon::Clone,
                 Ct::Paste => Icon::Paste,
                 Ct::Delete => Icon::Delete,
@@ -211,6 +232,8 @@ fn rack(t: Rk) -> Option<(Icon, u8)> {
         Rk::Graph => (Icon::Steps, 0),
         Rk::Tracker => (Icon::Song, 0),
         Rk::Filter => (Icon::Filter, 1),
+        Rk::Invert => (Icon::Ghost, 1),
+        Rk::Mono => (Icon::Note, 1),
         Rk::Random => (Icon::Dice, 1),
         Rk::Cut => (Icon::Split, 1),
         Rk::Copy | Rk::Clone => (Icon::Clone, 1),
@@ -226,7 +249,7 @@ fn rack(t: Rk) -> Option<(Icon, u8)> {
 }
 
 fn mix(t: Mx) -> Option<(Icon, u8)> {
-    use super::mixer::Tool;
+    use super::mixer::{Ask, Tool, groups::Gp};
     Some(match t {
         Mx::Auto(_) => (Icon::Wand, 0),
         Mx::Add => (Icon::Plus, 0),
@@ -234,6 +257,10 @@ fn mix(t: Mx) -> Option<(Icon, u8)> {
         Mx::Link => (Icon::Link, 0),
         Mx::Compare => (Icon::Ghost, 0),
         Mx::Shut => (Icon::Left, 0),
+        Mx::Map => (Icon::Eye, 0),
+        Mx::Hold => (Icon::Fade, 3),
+        Mx::Group(Gp::Make | Gp::Part) => (Icon::Stems, 0),
+        Mx::Ask(Ask::Duck) => (Icon::Duck, 1),
         Mx::Ask(_) => (Icon::Route, 1),
         Mx::Do(Tool::Clone | Tool::Copy) => (Icon::Clone, 1),
         Mx::Do(Tool::Remove) => (Icon::Delete, 1),
@@ -252,10 +279,11 @@ fn fx(t: Fx) -> Option<(Icon, u8)> {
         Fx::On => (Icon::Power, 0),
         Fx::Keep | Fx::KeepChain => (Icon::Save, 1),
         Fx::Presets | Fx::Chains => (Icon::Browse, 1),
-        Fx::Keys => (Icon::Route, 1),
+        Fx::Keys => (Icon::Duck, 1),
         Fx::Knobs => (Icon::Tools, 1),
         Fx::Step(by) => (if by < 0 { Icon::Left } else { Icon::Right }, 1),
         Fx::Page => (Icon::Next, 1),
+        Fx::Fm(t) => (super::fxui_fm::mark(t)?, 1),
         _ => return None,
     })
 }
@@ -274,65 +302,120 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
         Ed::History => (Icon::Undo, 3),
         Ed::Cut => (Icon::Split, 1),
         Ed::Copy => (Icon::Clone, 1),
-        Ed::Paste | Ed::PasteMix => (Icon::Paste, 1),
+        Ed::Paste | Ed::Over => (Icon::Paste, 1),
+        Ed::PasteMix => (Icon::Stems, 1),
+        Ed::Repeat => (Icon::Rotate, 1),
+        Ed::Blank => (Icon::Plus, 1),
         Ed::Delete => (Icon::Delete, 1),
         Ed::Crop => (Icon::Fit, 1),
-        Ed::Mark => (Icon::Mark, 1),
-        Ed::Try(_) => (Icon::Volume, 2),
-        Ed::Learn => (Icon::Mic, 2),
-        Ed::Beats | Ed::Hits => (Icon::Steps, 2),
-        Ed::NewChannel => (Icon::Rack, 2),
-        Ed::ToSong => (Icon::Song, 2),
-        Ed::ToFile | Ed::Keep => (Icon::Save, 2),
-        Ed::Do(a) => (
-            match a {
-                Act::Gain | Act::Normalize | Act::Loudness => Icon::Volume,
-                Act::FadeIn | Act::FadeOut | Act::Width => Icon::Fade,
-                Act::Reverse | Act::Swap | Act::Invert => Icon::Reverse,
-                Act::Mono | Act::Centre => Icon::Link,
-                Act::Silence => Icon::Mute,
-                Act::Stretch | Act::Speed => Icon::Length,
-                Act::FitTempo => Icon::Tempo,
-                Act::FitKey => Icon::Key,
-                Act::Denoise | Act::Declick | Act::Declip | Act::Dehum => Icon::Wand,
-                Act::Gate => Icon::Filter,
-                Act::TrimEnds => Icon::Fit,
-                Act::Erase => Icon::Eraser,
-                Act::Isolate => Icon::Select,
-                Act::BoxGain => Icon::Volume,
-                Act::Effect | Act::Drawn | Act::Match | Act::Tune => Icon::Check,
-                Act::Round => Icon::Loop,
-                Act::Voice => Icon::Mic,
-                Act::NoVoice => Icon::Stems,
+        Ed::Smooth => (Icon::Slide, 1),
+        Ed::Mark => (Icon::Mark, 2),
+        Ed::Again => (Icon::Rotate, 2),
+        Ed::Pick(p) => (
+            match p {
+                Pick::Half => Icon::Shrink,
+                Pick::Double => Icon::Length,
+                Pick::Along(by) => {
+                    if by < 0 {
+                        Icon::Left
+                    } else {
+                        Icon::Right
+                    }
+                }
+                Pick::Part(by) => {
+                    if by < 0 {
+                        Icon::Prev
+                    } else {
+                        Icon::Next
+                    }
+                }
+                Pick::Step => Icon::Select,
+                Pick::Rest => Icon::End,
+                Pick::Before => Icon::Start,
             },
-            2,
+            4,
         ),
-        Ed::Draw(_) => (Icon::Pencil, 1),
-        Ed::Curve => (Icon::Slide, 1),
+        Ed::Side => (Icon::Solo, 1),
+        Ed::Curve => (Icon::Slide, 5),
+        Ed::Draw(_) => (Icon::Pencil, 6),
+        Ed::Try(_) | Ed::Rest(_) => (Icon::Volume, 2),
+        Ed::First => (Icon::Play, 1),
+        Ed::Learn => (Icon::Mic, 1),
+        Ed::Like => (Icon::Star, 5),
+        Ed::Beats | Ed::Hits | Ed::Grid => (Icon::Steps, 2),
         Ed::Notes => (Icon::Note, 2),
-        Ed::Grid => (Icon::Metre, 2),
-        Ed::Quantize => (Icon::Snap, 2),
-        Ed::Drums => (Icon::Drum, 2),
-        Ed::Warp => (Icon::Length, 1),
+        Ed::Unmark => (Icon::Close, 2),
+        Ed::Each => (Icon::Stems, 3),
+        Ed::Pads => (Icon::Rack, 4),
+        Ed::Keys => (Icon::Piano, 4),
+        Ed::Channels | Ed::NewChannel => (Icon::Rack, 4),
+        Ed::SetLoop => (Icon::Loop, 5),
+        Ed::ToSong | Ed::Clips => (Icon::Song, 4),
+        Ed::ToFile | Ed::Keep => (Icon::Save, 4),
+        Ed::Do(a) => work(a),
+        Ed::Flags => (Icon::Mark, 2),
+        Ed::Region => (Icon::Select, 2),
         Ed::Tune => (Icon::Piano, 1),
         Ed::InKey => (Icon::Key, 2),
         Ed::InTune => (Icon::Fit, 2),
-        Ed::Mouth => (Icon::Mic, 2),
-        Ed::Unmark => (Icon::Close, 1),
-        Ed::Each => (Icon::Views, 1),
-        Ed::Again => (Icon::Rotate, 1),
-        Ed::SetLoop => (Icon::Loop, 1),
-        Ed::Like => (Icon::Eye, 2),
-        Ed::Keys => (Icon::Keys, 2),
-        Ed::Channels => (Icon::Rack, 2),
+        Ed::Vowels => (Icon::Mic, 3),
+        Ed::Files => (Icon::Save, 4),
         Ed::Picked => (Icon::Sound, 1),
+        Ed::Brush(on) => (if on { Icon::Brush } else { Icon::Select }, 1),
+        Ed::Unpaint => (Icon::Close, 1),
+        Ed::Overtones => (Icon::Stems, 1),
+        Ed::Changing => (Icon::Rotate, 1),
+        Ed::Pauses => (Icon::Mute, 2),
+        Ed::Even => (Icon::Metre, 2),
+        Ed::Pull => (Icon::Length, 1),
         _ => return None,
     })
+}
+
+/// The mark of the audio editor's work on a sound.
+fn work(a: Act) -> (Icon, u8) {
+    match a {
+        Act::Silence => (Icon::Mute, 2),
+        Act::Reverse => (Icon::Reverse, 2),
+        Act::TrimEnds => (Icon::Fit, 3),
+        Act::Gain => (Icon::Volume, 2),
+        Act::Normalize => (Icon::Peak, 2),
+        Act::Loudness => (Icon::Tempo, 2),
+        Act::FadeIn => (Icon::Fade, 5),
+        Act::FadeOut => (Icon::FadeOut, 5),
+        Act::Centre => (Icon::Middle, 7),
+        Act::Even => (Icon::Mixer, 7),
+        Act::Swap => (Icon::Swap, 7),
+        Act::Mono => (Icon::Link, 7),
+        Act::Invert => (Icon::Bass, 7),
+        Act::Width | Act::Stretch => (Icon::Length, 7),
+        Act::Speed => (Icon::Tempo, 7),
+        Act::FitTempo | Act::FitBeats => (Icon::Fit, 7),
+        Act::FitKey => (Icon::Key, 7),
+        Act::Denoise => (Icon::Wand, 1),
+        Act::Declick | Act::Decrackle | Act::Depop | Act::Deess => (Icon::Eraser, 2),
+        Act::Deroom => (Icon::Shrink, 2),
+        Act::Redraw | Act::Blend => (Icon::Pencil, 4),
+        Act::Close => (Icon::Shrink, 3),
+        Act::Tighten => (Icon::Snap, 2),
+        Act::Shuffle => (Icon::Rotate, 2),
+        Act::Declip => (Icon::Peak, 2),
+        Act::Dehum | Act::Gate => (Icon::Filter, 2),
+        Act::Erase => (Icon::Eraser, 4),
+        Act::Isolate => (Icon::Select, 4),
+        Act::BoxGain => (Icon::Volume, 4),
+        Act::Effect | Act::Drawn | Act::Tune => (Icon::Check, 2),
+        Act::Match => (Icon::Link, 5),
+        Act::Round => (Icon::Slide, 5),
+        Act::Voice => (Icon::Mic, 3),
+        Act::NoVoice => (Icon::Mute, 3),
+    }
 }
 
 fn rec(t: Rc) -> Option<(Icon, u8)> {
     Some(match t {
         Rc::Open => (Icon::Mic, 1),
+        Rc::Takes => (Icon::Stems, 1),
         Rc::Take => (Icon::Rec, 0),
         Rc::Inputs => (Icon::Mic, 0),
         Rc::Hear => (Icon::Volume, 0),
@@ -344,9 +427,9 @@ fn rec(t: Rc) -> Option<(Icon, u8)> {
         Rc::Measure => (Icon::Count, 2),
         Rc::Catch => (Icon::Undo, 2),
         Rc::Bounce => (Icon::Sound, 2),
-        Rc::Takes => (Icon::Stems, 2),
-        Rc::KeepPlayed => (Icon::Check, 2),
-        Rc::LanePage => (Icon::Next, 2),
+        Rc::Way => (Icon::Route, 1),
+        Rc::Lost => (Icon::Undo, 0),
+        Rc::Wait => (Icon::Count, 1),
         _ => return None,
     })
 }
@@ -412,6 +495,8 @@ fn sound(t: Sp) -> Option<(Icon, u8)> {
         Sp::ToNotes => (Icon::Note, 2),
         Sp::ToKeys => (Icon::Keys, 2),
         Sp::Table => (Icon::Sound, 2),
+        Sp::Partials => (Icon::Spectrum, 2),
+        Sp::Grains => (Icon::Steps, 2),
         Sp::Reset => (Icon::Rotate, 2),
         Sp::Stems => (Icon::Stems, 0),
         Sp::InKey => (Icon::Key, 1),

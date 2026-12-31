@@ -10,6 +10,8 @@ pub(super) type Hearing = (String, Slot<Result<Vec<Beat>, String>>);
 
 /// Longer than this, in seconds, it is a song rather than a loop.
 const SONG_SECS: f64 = 45.0;
+/// Shorter than this, it is one hit rather than a loop.
+const LOOP_SECS: f64 = 1.5;
 
 impl Create {
     /// Listens to what is picked for its beat: a loop or a stem as it is, a song by its drums alone, split off here
@@ -18,15 +20,9 @@ impl Create {
         if self.browser.beat.is_some() {
             return;
         }
-        // Asked for in the rack with no song picked, the library is where to pick one.
-        let song = matches!(self.browser.chosen, Some(Pick::Song(_) | Pick::File(_) | Pick::Pad(_)));
-        let Some((name, path)) = self.picked.clone().filter(|_| song || self.section == BROWSE) else {
-            self.section = BROWSE;
-            self.browse_tab(s, browser::SONGS);
-            return say(s, "Pick a song, then Take its beat".into());
-        };
+        let Some((name, path)) = self.picked.clone() else { return say(s, "Pick a song first".into()) };
         say(s, format!("Listening for the beat of {name}..."));
-        let (stem, title) = (self.browse == browser::STEMS, name.clone());
+        let (stem, title) = (self.stems.iter().any(|x| x.1 == path), name.clone());
         let work = move || {
             let song = !stem && sugar_decode::seconds(&path).is_none_or(|t| t > SONG_SECS);
             let drums = if song { sound::split(&path, &title)?.into_iter().next().map(|d| d.1) } else { None };
@@ -34,6 +30,19 @@ impl Create {
             Ok(borrow::hear(t.rate, &t.frames))
         };
         self.browser.beat = Some((name, aside("create-beat", work)));
+    }
+
+    /// The rack's way to it: the song picked last, or else the library to pick one from.
+    pub(super) fn song_beat(&mut self, s: &mut State) {
+        let long = |p: &PathBuf| sugar_decode::seconds(p).is_none_or(|t| t > LOOP_SECS);
+        let song = matches!(self.browser.chosen, Some(Pick::Song(_) | Pick::File(_)))
+            && self.picked.as_ref().is_some_and(|x| long(&x.1));
+        if song || self.browser.beat.is_some() {
+            return self.take_beat(s);
+        }
+        self.section = BROWSE;
+        self.browse_tab(s, browser::SONGS);
+        say(s, "Pick a song, then Take its beat".into());
     }
 
     /// Takes the beats once heard: a pattern of each, the song's main one opened in the rack. A project with nothing in
@@ -90,7 +99,7 @@ mod tests {
         s.create.project = crate::create::template(0);
         s.create.project.patterns.iter_mut().for_each(|p| p.steps.iter_mut().for_each(|r| r.fill(0)));
         // From the rack with nothing picked, the library opens to pick from.
-        s.with_create(|c, s| c.take_beat(s));
+        s.with_create(|c, s| c.song_beat(s));
         assert!(s.create.browser.beat.is_none() && s.create.section == BROWSE);
         s.create.picked = Some(("Four".into(), path.clone()));
         s.with_create(|c, s| c.take_beat(s));

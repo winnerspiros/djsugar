@@ -2,11 +2,14 @@
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
 mod blur;
+mod carve;
+mod chain;
 mod convolve;
 mod dehum;
 mod delay;
 mod double;
 mod drive;
+mod drums;
 mod dynamics;
 mod eq;
 mod filter;
@@ -14,37 +17,49 @@ mod formant;
 mod formula;
 mod frames;
 mod grain;
+mod harmony;
 mod heat;
 mod hush;
 mod imager;
 mod kit;
 mod linear;
+mod looper;
+mod lows;
+mod lush;
+mod master;
 mod modulation;
+mod opto;
 mod pitch;
 mod presets;
 mod pump;
 mod rhythm;
 mod rider;
 mod rig;
+mod rise;
 mod smear;
 mod space;
 mod stereo;
 mod strip;
+mod sweep;
 mod tame;
 #[cfg(test)]
 mod testkit;
 mod tilt;
 mod vinyl;
 mod vocoder;
+mod voice;
+mod warp;
 
 use serde::{Deserialize, Serialize};
 
 pub use blur::*;
+pub use carve::*;
 pub use convolve::*;
 pub use dehum::*;
 pub use delay::*;
 pub use double::*;
 pub use drive::*;
+pub use drums::*;
 pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
@@ -52,25 +67,35 @@ pub use filter::*;
 pub use formant::*;
 pub use formula::*;
 pub use grain::*;
+pub use harmony::*;
 pub use heat::*;
 pub use hush::*;
 pub use imager::*;
 pub use linear::*;
+pub use looper::*;
+pub use lows::*;
+pub use lush::*;
+pub use master::*;
 pub use modulation::*;
+pub use opto::*;
 pub use pitch::*;
 pub use presets::Preset;
 pub use pump::*;
 pub use rhythm::*;
 pub use rider::*;
 pub use rig::*;
+pub use rise::*;
 pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use strip::*;
+pub use sweep::*;
 pub use tame::*;
 pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
+pub use voice::*;
+pub use warp::*;
 
 use crate::param::{Desc, desc};
 use crate::sample::Sample;
@@ -141,6 +166,8 @@ pub enum Group {
     Stereo,
     Pitch,
     Beat,
+    /// Several effects in one slot, for one kind of sound.
+    Chain,
 }
 
 impl Group {
@@ -156,6 +183,7 @@ impl Group {
             Group::Stereo => "Stereo",
             Group::Pitch => "Pitch",
             Group::Beat => "Beat",
+            Group::Chain => "All in one",
         }
     }
 }
@@ -269,23 +297,35 @@ effects! {
     Imager "Imager" Stereo IMAGER_PARAMS Imager;
     Heat "Heat" Drive HEAT_PARAMS Heat;
     Double "Double" Modulation DOUBLE_PARAMS Double;
-    Strip "Strip" Dynamics STRIP_PARAMS Strip;
+    Strip "Strip" Chain STRIP_PARAMS Strip;
     Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
     Blur "Blur" Reverb BLUR_PARAMS Blur;
-    Rig "Rig" Drive RIG_PARAMS Rig;
+    Rig "Rig" Chain RIG_PARAMS Rig;
     Pump "Pump" Dynamics PUMP_PARAMS Pump;
     Rider "Rider" Dynamics RIDER_PARAMS Rider;
     Tilt "Tilt" Eq TILT_PARAMS Tilt;
     Formant "Formant" Pitch FORMANT_PARAMS Formant;
     Dehum "Dehum" Eq DEHUM_PARAMS Dehum;
     Tame "Tame" Eq TAME_PARAMS Tame;
+    Carve "Carve" Dynamics CARVE_PARAMS Carve;
+    Opto "Opto" Dynamics OPTO_PARAMS Opto;
+    Harmony "Harmony" Pitch HARMONY_PARAMS Harmony;
+    Looper "Loop" Beat LOOP_PARAMS Looper;
+    Sweep "Sweep" Filter SWEEP_PARAMS Sweep;
+    Rise "Rise" Beat RISE_PARAMS Rise;
+    Voice "Voice" Chain VOICE_PARAMS Voice;
+    Drums "Drums" Chain DRUMS_PARAMS Drums;
+    Master "Master" Chain MASTER_PARAMS Master;
+    Warp "Warp" Beat WARP_PARAMS Warp;
+    Lows "Low end" Chain LOWS_PARAMS Lows;
+    Lush "Lush" Chain LUSH_PARAMS Lush;
 }
 
 impl EffectKind {
     /// Whether it listens to a sidechain, for the panel to offer one.
     pub fn keyed(&self) -> bool {
-        use EffectKind::{Compressor, Duck, Filter, Gate, LiveEq, Vocoder};
-        matches!(self, Compressor | Gate | Duck | Filter | LiveEq | Vocoder)
+        use EffectKind::{Carve, Compressor, Duck, Filter, Gate, LiveEq, Vocoder};
+        matches!(self, Compressor | Gate | Duck | Filter | LiveEq | Vocoder | Carve)
     }
 }
 
@@ -404,7 +444,8 @@ impl EffectSpec {
             (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) | (EffectKind::Chorus, 6) => &SWITCH,
             (EffectKind::Loud, 1) => &LOUD_STYLES,
             (EffectKind::Replay, 18) => &REPLAY_PLAYS,
-            (EffectKind::Stereo, 1 | 2) => &SWITCH,
+            (EffectKind::Warp, 20 | 21) => &WARP_SHAPES,
+            (EffectKind::Stereo, 1 | 2 | 8) => &SWITCH,
             (EffectKind::Grain, 9) => &SWITCH,
             (EffectKind::Imager, 5) => &SOLOS,
             (EffectKind::Heat, 8) => &HEATS,
@@ -415,6 +456,13 @@ impl EffectSpec {
             (EffectKind::Rig, 2) => &AMP_VOICES,
             (EffectKind::Rig, 8) => &SPEAKERS,
             (EffectKind::Dehum, 0) => &MAINS,
+            (EffectKind::Opto, 2) => &SWITCH,
+            (EffectKind::Harmony, 0) => &NOTES,
+            (EffectKind::Harmony, 1) => &TUNE_SCALES,
+            (EffectKind::Harmony, 2 | 4) => &INTERVALS,
+            (EffectKind::Looper, 0) => &LOOP_DOES,
+            (EffectKind::Sweep, 2) => &SLOPES,
+            (EffectKind::Master, 5) => &LOUD_STYLES,
             _ => return None,
         })
     }
@@ -592,6 +640,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// As automation and a hand on the panel do it: any knob to any place at any moment, while the sound plays.
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn knobs_turned_at_random_while_playing_stay_finite_and_bounded() {
+        let (x, y) = music(48_000);
+        let mut loud = Vec::new();
+        for k in EffectKind::ALL {
+            let spec = EffectSpec::new(k.clone());
+            let (descs, mut fx) = (spec.descs(), spec.build(RATE).unwrap());
+            let mut dice = crate::dsp::Noise::default();
+            let (mut l, mut r) = (x.clone(), y.clone());
+            for (n, (l, r)) in l.chunks_mut(MOST).zip(r.chunks_mut(MOST)).enumerate() {
+                // Three blocks in four a knob jumps: often to an end, where the edges of its range are.
+                if n % 4 != 0 {
+                    let i = ((0.5 + 0.5 * dice.white()) * descs.len() as f32) as usize % descs.len();
+                    let d = descs[i];
+                    let at = (0.5 + 0.75 * dice.white()).clamp(0.0, 1.0);
+                    fx.set(i, d.min + (d.max - d.min) * at);
+                }
+                // Now and then the song is stopped and started somewhere else, and for a while has no sidechain.
+                if n % 97 == 96 {
+                    fx.reset();
+                }
+                let playing = n % 300 < 250;
+                let beat = if n % 194 < 97 { (n * MOST) as f64 / 24_000.0 } else { 3.0 };
+                let transport = Transport { bpm: 120.0, beat, playing };
+                let m = l.len();
+                let key = (n % 50 < 40).then_some((&y[n * MOST..][..m], &x[n * MOST..][..m]));
+                fx.process(Block { left: l, right: r, key, transport });
+            }
+            // What it gives with its knobs standing at their ends, all at the top, all at the bottom and six ways
+            // at random, is as loud as it may be asked to be; nothing a knob does in a moment may come out far over
+            // that, or over what went in.
+            let mut most = peak(&x).max(peak(&y));
+            for way in 0..8 {
+                let mut still = spec.build(RATE).unwrap();
+                for (i, d) in descs.iter().enumerate() {
+                    let top = if way < 2 { way == 0 } else { dice.white() > 0.0 };
+                    still.set(i, if top { d.max } else { d.min });
+                }
+                still.prepare();
+                let (mut sl, mut sr) = (x.clone(), y.clone());
+                run(still.as_mut(), &mut sl, &mut sr, Some((&y, &x)));
+                most = most.max(peak(&sl)).max(peak(&sr));
+            }
+            let top = peak(&l).max(peak(&r));
+            if !(l.iter().chain(&r).all(|v| v.is_finite()) && top < 8.0 * most) {
+                loud.push(format!("{k:?}: {top} over {most}"));
+            }
+        }
+        assert!(loud.is_empty(), "{loud:?}");
     }
 
     #[test]

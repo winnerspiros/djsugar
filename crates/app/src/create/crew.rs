@@ -111,6 +111,13 @@ impl<K: Eq + Hash + Clone, V> Kept<K, V> {
         })
     }
 
+    pub fn forget<Q: ?Sized + Eq + Hash>(&mut self, k: &Q)
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        self.0.remove(k);
+    }
+
     /// The first that `is` right, used by build `build`.
     pub fn find(&mut self, build: u64, is: impl Fn(&V) -> bool) -> Option<&V> {
         self.0.values_mut().find(|(v, _)| is(v)).map(|(v, at)| {

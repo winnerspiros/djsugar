@@ -1,7 +1,7 @@
 //! The SONG section drawn: its few buttons, the overview, the ruler and tempo lane, the tracks, and the clips with
 //! what is inside them.
 
-use super::playlist::{CLIP_TITLE, Hold, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tr};
+use super::playlist::{CLIP_TITLE, Hold, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tr, tempo_text};
 use super::playlist_menu::{Menu, roomy, tint};
 use super::*;
 use crate::create::look;
@@ -59,6 +59,9 @@ impl Create {
         if self.clip.and_then(|i| self.project.clips.get(i)).is_some_and(|c| matches!(c.kind, Kind::Audio(_))) {
             items.push(("Edit", false, Cr::Edit(edit::Ed::Clip)));
         }
+        if self.has_takes() {
+            items.push(("Takes", self.rec.lanes.open, Cr::Rec(record::Rc::Takes)));
+        }
         items.push(("Record", self.rec.open, Cr::Rec(record::Rc::Open)));
         items.extend([
             ("Time", lit(Menu::Time), menu(Menu::Time)),
@@ -86,6 +89,10 @@ impl Create {
         let above = top + over + head + lane;
         let g = Rect::new(r.x + names_w, r.y + above, r.w - names_w, (r.h - above - low).max(self.list.row));
         self.bars.areas[2] = Rect::new(r.x, g.y, r.w, g.h);
+        // Upright on a phone it opens far enough out for four bars or so to be seen.
+        if !std::mem::replace(&mut self.list.seen, true) && g.w < 400.0 {
+            self.song_px = self.song_px.min(g.w / (4.4 * self.project.bar_steps().max(1) as f32));
+        }
         // The tracks scroll a whole one at a time and a whole number of them fills the view, each a little taller
         // or lower than picked, so none is ever drawn half over the ruler or off the end.
         let fit = (g.h / self.list.row).round().max(1.0);
@@ -518,6 +525,22 @@ impl Create {
         }
     }
 
+    /// Where a sound of so many steps carried to `at` would go, drawn on the song, and that in words.
+    pub(super) fn drop_look(&self, p: &mut Painter, steps: u32, at: (f32, f32)) -> String {
+        let (from, track) = self.drop_spot(at);
+        let name = self.track_name(track);
+        if !self.free(track) {
+            return format!("{name} is locked");
+        }
+        let g = self.lanes;
+        let x = |step: f32| (g.r.x + (step - g.x0) * g.px).clamp(g.r.x, g.r.x + g.r.w);
+        let start = from as f32 / STEP as f32;
+        let (y, h) = self.track_box(track);
+        let (a, b, low) = (x(start), x(start + steps.max(1) as f32), (y + h).min(g.r.y + g.r.h));
+        p.outlined(a, y + 2.0, (b - a).max(3.0), (low - y - 5.0).max(3.0), 4.0, fade(SUGAR, 0x30), 1.5, SUGAR);
+        format!("{}, {name}", self.place_words(from))
+    }
+
     /// The song's tempo lane in `r` (the song from `x`): its curve, points and metre changes, named at the left.
     fn tempo_lane(&mut self, p: &mut Painter, s: &mut State, r: Rect, x: f32) {
         let (pr, px, x0) = (&self.project, self.song_px, self.song_x);
@@ -539,7 +562,7 @@ impl Create {
             let qx = lane.x + (step as f32 - x0) * px;
             if qx >= lane.x - 4.0 && qx <= lane.x + lane.w {
                 p.outlined(qx - 4.0, y(bpm) - 4.0, 8.0, 8.0, 4.0, kit::INK1, 2.0, TEMPO);
-                p.text(qx + 7.0, lane.y + 11.0, Style { colour: TEMPO, ..kit::CAPTION }, &format!("{bpm:.0}"));
+                p.text(qx + 7.0, lane.y + 11.0, Style { colour: TEMPO, ..kit::CAPTION }, &tempo_text(bpm));
             }
         }
         for &(step, (n, d)) in &pr.metre {

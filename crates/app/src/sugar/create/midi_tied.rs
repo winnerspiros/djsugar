@@ -50,17 +50,24 @@ pub fn ways(b: &Binding) -> &'static [Mode] {
 }
 
 impl Create {
+    /// The place among the ties of the one whose settings are open.
+    fn tie_shown(&mut self) -> Option<usize> {
+        let key = self.midi.panel.tie.clone()?;
+        self.links().all().iter().position(|b| b.param == key)
+    }
+
     pub(super) fn tied_press(&mut self, s: &mut State, t: Td) {
         if let Td::Several(on) = t {
             self.links().set_several(on);
             return self.keep_links();
         }
         if let Td::Pick(i) = t {
+            let key = self.links().all().get(i).map(|b| b.param.clone());
             let was = &mut self.midi.panel.tie;
-            *was = (*was != Some(i)).then_some(i);
+            *was = if *was == key { None } else { key };
             return;
         }
-        let Some(i) = self.midi.panel.tie else { return };
+        let Some(i) = self.tie_shown() else { return };
         let Some(b) = self.links().all().get(i).cloned() else { return };
         if t == Td::Again {
             if let Some(tie) = Tie::parse(&b.param) {
@@ -84,8 +91,8 @@ impl Create {
             Td::Flip => std::mem::swap(&mut b.low, &mut b.high),
             Td::Any(true) => b.port.clear(),
             // The device it is on now is the one last heard from.
-            Td::Any(false) => b.port = heard.unwrap_or_default(),
-            Td::Pick(_) | Td::Again | Td::Several(_) | Td::Here(_) => {}
+            Td::Any(false) if b.port.is_empty() => b.port = heard.unwrap_or_default(),
+            Td::Any(false) | Td::Pick(_) | Td::Again | Td::Several(_) | Td::Here(_) => {}
         });
         self.keep_links();
     }
@@ -117,7 +124,7 @@ impl Create {
         let t = |x: Md| Target::Create(Cr::Midi(x));
         self.sheet.ground(s, r);
         let ties = self.links().all().to_vec();
-        self.midi.panel.tie = self.midi.panel.tie.filter(|i| *i < ties.len());
+        let shown = self.tie_shown();
         if ties.is_empty() {
             let how = "Press Learn, touch any knob, fader or button here, then move the one on your gear";
             kit::empty(p, r, Icon::Link, "Nothing is tied yet", how);
@@ -138,7 +145,7 @@ impl Create {
         for (i, b) in ties.iter().enumerate() {
             let line = Rect::new(at.x, at.y, w, LINE - kit::S1);
             at.y += LINE;
-            let chosen = self.midi.panel.tie == Some(i);
+            let chosen = shown == Some(i);
             if kit::within(r, line) {
                 let pick = t(Md::Tie(Td::Pick(i)));
                 p.outlined(line.x, line.y, line.w, line.h, kit::R2, kit::INK3, 1.0, kit::LINE_SOFT);
@@ -205,7 +212,7 @@ impl Create {
         let only = if b.port.is_empty() { "The one last moved" } else { b.port.as_str() };
         let on = [("Any device", b.port.is_empty(), t(Td::Any(true))), (only, !b.port.is_empty(), t(Td::Any(false)))];
         at.y = kit::choices(p, s, (at, view), "It is on", h, on);
-        let own = self.midi.panel.tie.is_some_and(|i| self.links().in_song(i));
+        let own = self.tie_shown().is_some_and(|i| self.links().in_song(i));
         let works = [("This song", own, t(Td::Here(true))), ("Every song", !own, t(Td::Here(false)))];
         at.y = kit::choices(p, s, (at, view), "It works in", h, works);
         kit::choices(p, s, (at, view), "", h, [("Learn it again", false, t(Td::Again))])
@@ -264,10 +271,11 @@ mod tests {
         }
         s.create.links().jump = true;
         s.create.keep_links();
-        for x in [Td::Pick(0), Td::End(false, 5), Td::End(true, -5), Td::End(true, -5), Td::Bend(1), Td::Flip] {
+        let at = s.create.links().all().iter().position(|b| b.param != "do play").unwrap();
+        for x in [Td::Pick(at), Td::End(false, 5), Td::End(true, -5), Td::End(true, -5), Td::Bend(1), Td::Flip] {
             tap(&mut s, Md::Tie(x));
         }
-        let b = s.create.links().all()[0].clone();
+        let b = s.create.links().all()[at].clone();
         assert_eq!((b.low, b.high, b.bend, b.port.as_str()), (0.9, 0.05, 0.25, "Box"));
         s.with_create(|c, s| c.take_move(s, "Box", [0xb0, 40, 127]));
         assert!((s.create.project.strips[1].volume - 0.05).abs() < 1e-3, "turned round, it stops at the low end");
@@ -280,7 +288,7 @@ mod tests {
         assert_eq!(s.create.links().all().len(), 1);
         s.create.project = song;
         s.with_create(|c, s| c.take_moves(s));
-        s.create.midi.panel.tie = s.create.links().all().iter().position(|b| b.param != "do play");
+        assert!(s.create.tie_shown().is_some(), "back in its song, it is the one shown again");
         tap(&mut s, Md::Tie(Td::Here(false)));
         assert!(s.create.project.ties.is_empty());
         let tie = |s: &mut State| s.create.links().all().iter().find(|b| b.param != "do play").unwrap().clone();
@@ -292,6 +300,9 @@ mod tests {
         s.create.links().cancel();
         tap(&mut s, Md::Tie(Td::Any(false)));
         assert_eq!(tie(&mut s).port, "Other", "the one last moved");
+        s.create.midi.panel.hear("Third", [0x90, 1, 1]);
+        tap(&mut s, Md::Tie(Td::Any(false)));
+        assert_eq!(tie(&mut s).port, "Other", "pressed again it stays");
         for (w, h) in [(915.0, 412.0), (412.0, 915.0), (360.0, 800.0)] {
             let mut seen = Vec::new();
             for k in 0..30 {

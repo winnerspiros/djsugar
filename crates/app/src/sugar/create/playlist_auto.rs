@@ -4,7 +4,7 @@
 use super::playlist::{Hold, POINT};
 use super::playlist_menu::Menu;
 use super::*;
-use crate::create::{CHANNEL_PITCH, Point, SLOTS, level_at, of_song};
+use crate::create::{Point, SLOTS, STRIP_DELAY, TEMPO, level_at};
 use djsugar_studio::automation::{Ease, thinned};
 
 /// Done to the open automation clip.
@@ -106,10 +106,10 @@ pub(super) fn shape(n: usize, len: u32, rate: u32) -> Vec<Point> {
     out
 }
 
-/// Whether a line in the song turns knob `id`: the tempo has a lane of its own, and pitches are set as notes
-/// are laid out.
+/// Whether a line in the song turns knob `id`: the tempo has a lane of its own.
 fn rides(id: ParamId) -> bool {
-    !of_song(id) && (id.slot, id.index) != (Slot::Source, CHANNEL_PITCH)
+    // The engine takes the delay only in a new build.
+    id != TEMPO && (id.slot, id.index) != (Slot::Strip, STRIP_DELAY)
 }
 
 /// A knob being turned: the value it had last, and its moves as (step, level).
@@ -183,7 +183,7 @@ impl Create {
     /// The first track with nothing on it from step `at` for `len`, after the ones that play there.
     pub(super) fn free_track(&self, at: u32, len: u32) -> usize {
         let hit = |t: usize| self.project.clips.iter().any(|c| c.track == t && c.at < at + len && c.at + c.len > at);
-        (0..).find(|&t| !hit(t)).unwrap_or(0)
+        (0..).find(|&t| self.free(t) && !hit(t)).unwrap_or(0)
     }
 
     /// Scrolls the song so clip `i` is on the screen.

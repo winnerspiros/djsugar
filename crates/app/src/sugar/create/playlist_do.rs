@@ -55,6 +55,24 @@ impl Create {
             }
             Sg::Turn(k) => self.knob_press(k),
             Sg::More(m) => self.more_do(s, m),
+            Sg::Type(t) => self.rename(s, Named::Song(t)),
+            Sg::Untempo(i) if usize::from(i) < self.project.tempo.len() => {
+                self.edit();
+                self.project.tempo.remove(usize::from(i));
+            }
+            Sg::Jump(i) => {
+                let (i, tempo) = (usize::from(i), &self.project.tempo);
+                // The tempo the song comes from, held to the step before.
+                if let Some(&(at, _)) = tempo.get(i).filter(|q| q.0 > 0) {
+                    let before = if i > 0 { tempo[i - 1] } else { (0, self.project.bpm) };
+                    self.edit();
+                    match i > 0 && before.0 == at - 1 {
+                        true => self.project.tempo[i - 1].1 = self.project.bpm_at(before.0.saturating_sub(1) as f32),
+                        false => self.project.tempo.insert(i, (at - 1, before.1)),
+                    }
+                }
+            }
+            Sg::Untempo(_) => {}
         }
     }
 
@@ -153,12 +171,15 @@ impl Create {
             Ct::Copy | Ct::Cut => {
                 self.list.copied =
                     v.iter().map(|&i| Clip { launched: false, ..self.project.clips[i].clone() }).collect();
+                let plays = self.list.copied.iter().filter_map(pattern_of);
+                self.list.copied_of = plays.map(|n| (n, self.project.patterns[n].clone())).collect();
+                self.list.copied_among = self.project.patterns.len();
                 if c == Ct::Cut {
                     self.delete();
                 }
                 return;
             }
-            Ct::Paste => return self.paste_clips(),
+            Ct::Paste => return self.paste_clips(s),
             Ct::Delete => return self.delete(),
             Ct::Double => return self.double(),
             Ct::Split => return self.split_clip(),
@@ -166,6 +187,14 @@ impl Create {
                 let at = self.playhead().filter(|_| self.what() == What::Song).unwrap_or(self.cursor as f32);
                 self.touch.lane_edit = false;
                 return self.cut_at((at * STEP as f32) as u32, |i, _| v.is_empty() || v.contains(&i));
+            }
+            Ct::SplitBox => {
+                self.touch.lane_edit = false;
+                return self.cut_box();
+            }
+            Ct::Find => {
+                say(s, "Looking for it...".into());
+                return self.look_for_sounds(true);
             }
             Ct::Bounce => return self.bounce(s),
             Ct::Stems => return self.split_stems(s),
@@ -195,6 +224,15 @@ impl Create {
             Ct::Unique => {
                 p.make_unique(&v);
             }
+            Ct::Reverse | Ct::Fit | Ct::Plain => {
+                for i in v.into_iter().filter(|&i| audio(&self.project.clips[i])).collect::<Vec<_>>() {
+                    self.same_part(i, |q| match c {
+                        Ct::Reverse => q.reverse = !first.reverse,
+                        Ct::Fit => q.fit = !first.fit,
+                        _ => (q.gain, q.clip_pan, q.pitch, q.speed, q.fades) = (1.0, 0.0, 0.0, 1.0, (0, 0)),
+                    });
+                }
+            }
             Ct::Parts => self.split_parts(s, &v),
             Ct::Merge => match p.merge_clips(&v) {
                 Some(i) => self.choose(vec![i], Some(i)),
@@ -206,12 +244,7 @@ impl Create {
                     match c {
                         Ct::Mute => q.mute = !first.mute,
                         Ct::Colour(n) => q.colour = n,
-                        Ct::Reverse if audio(q) => q.reverse = !first.reverse,
-                        Ct::Fit if audio(q) => q.fit = !first.fit,
                         Ct::Curve(n) if audio(q) => q.curve = n,
-                        Ct::Plain if audio(q) => {
-                            (q.gain, q.clip_pan, q.pitch, q.speed, q.fades) = (1.0, 0.0, 0.0, 1.0, (0, 0));
-                        }
                         Ct::Take(n) => {
                             if let (Kind::Audio(path), Some(t)) = (&mut q.kind, q.takes.get(usize::from(n))) {
                                 path.clone_from(t);
@@ -226,14 +259,14 @@ impl Create {
 
     /// Gives each channel of the patterns clips `v` play a pattern and a clip of its own, on tracks with room.
     fn split_parts(&mut self, s: &mut State, v: &[usize]) {
-        let pattern = |c: &Clip| if let Kind::Pattern(n) = c.kind { Some(n) } else { None };
-        let mut whole: Vec<usize> = v.iter().filter_map(|&i| pattern(&self.project.clips[i])).collect();
+        let mut whole: Vec<usize> = v.iter().filter_map(|&i| pattern_of(&self.project.clips[i])).collect();
         whole.sort_unstable();
         whole.dedup();
         let mut made = 0;
         // The last pattern first: splitting one only moves those after it.
         for &n in whole.iter().rev() {
-            let own: Vec<usize> = v.iter().copied().filter(|&i| pattern(&self.project.clips[i]) == Some(n)).collect();
+            let own: Vec<usize> =
+                v.iter().copied().filter(|&i| pattern_of(&self.project.clips[i]) == Some(n)).collect();
             let parts = self.project.split_pattern(n);
             let mut track = own.iter().map(|&i| self.project.clips[i].track).max().unwrap_or(0);
             for k in 0..parts {
@@ -288,18 +321,26 @@ impl Create {
     }
 
     /// The clips copied, put where the cursor is, on the tracks they came from or the next with room.
-    fn paste_clips(&mut self) {
-        let copied = self.list.copied.clone();
+    fn paste_clips(&mut self, s: &mut State) {
+        let mut copied = self.list.copied.clone();
+        copied.retain_mut(|c| match &mut c.kind {
+            Kind::Pattern(n) => self.pattern_now(*n).map(|now| *n = now).is_some(),
+            _ => true,
+        });
+        if copied.len() < self.list.copied.len() {
+            say(s, "Clips of a pattern that was deleted are left out".into());
+        }
         let Some(from) = copied.iter().map(Clip::at_ticks).min() else { return };
         let to = self.cursor * STEP;
         let clash = |rows: usize| {
-            copied.iter().any(|c| {
-                let (a, b) = (c.at_ticks() - from + to, c.at_ticks() - from + to + c.len_ticks());
-                self.project
-                    .clips
-                    .iter()
-                    .any(|o| o.track == c.track + rows && o.at_ticks() < b && o.at_ticks() + o.len_ticks() > a)
-            })
+            copied.iter().any(|c| !self.free(c.track + rows))
+                || copied.iter().any(|c| {
+                    let (a, b) = (c.at_ticks() - from + to, c.at_ticks() - from + to + c.len_ticks());
+                    self.project
+                        .clips
+                        .iter()
+                        .any(|o| o.track == c.track + rows && o.at_ticks() < b && o.at_ticks() + o.len_ticks() > a)
+                })
         };
         let rows = (0..).find(|&n| !clash(n)).unwrap_or(0);
         let copies = copied.iter().map(|c| {
@@ -309,6 +350,34 @@ impl Create {
         });
         let copies = copies.collect();
         self.put_copies(copies, to, rows);
+    }
+
+    /// Where the pattern that was at `n` as clips were copied is now: there still, whatever was done to it, or moved.
+    fn pattern_now(&self, n: usize) -> Option<usize> {
+        let all = &self.project.patterns;
+        let Some(was) = self.list.copied_of.get(&n) else { return (n < all.len()).then_some(n) };
+        let named = |p: &crate::create::Pattern| p.name == was.name;
+        let plays = |p: &crate::create::Pattern| (&p.steps, &p.notes, p.len) == (&was.steps, &was.notes, was.len);
+        let there = all.get(n).is_some_and(|p| named(p) || plays(p)).then_some(n);
+        // Renamed and changed as well, it is told by none having come or gone.
+        there
+            .or_else(|| all.iter().position(|p| named(p) && plays(p)))
+            .or_else(|| all.iter().position(named))
+            .or_else(|| all.iter().position(plays))
+            .or((all.len() == self.list.copied_among).then_some(n))
+    }
+
+    /// Another project is about to be opened: what was chosen, launched or on its way for this one is let go. A copied
+    /// sound can be pasted there; a pattern or a knob is only this one's.
+    pub(super) fn song_left(&mut self) {
+        self.choose(Vec::new(), None);
+        self.shut_menu();
+        self.launch = false;
+        let list = &mut self.list;
+        list.copied.retain(|c| matches!(c.kind, Kind::Audio(_)));
+        (list.hold, list.bounce, list.stems, list.target, list.touched) = (None, None, None, None, None);
+        (list.perf, list.auto) = Default::default();
+        list.unmatched.clear();
     }
 
     /// Adds `copies` moved on by `by` ticks and `rows` tracks, in groups of their own, and chooses them.
@@ -450,6 +519,7 @@ impl Create {
     }
 
     fn arr_do(&mut self, s: &mut State, a: Ar) {
+        self.midi.paused = None;
         let n = self.project.arrangement;
         match a {
             Ar::Rename => return self.rename(s, Named::Arrangement(n)),
@@ -537,7 +607,8 @@ impl Create {
             }
         });
         let clip = Clip::new(track, from, to - from, Kind::Audio(PathBuf::new()));
-        self.list.bounce = Some((job, v, clip));
+        let from = v.iter().map(|&i| self.project.clips[i].clone()).collect();
+        self.list.bounce = Some((job, from, clip));
         say(s, format!("Making {name}..."));
     }
 
@@ -552,8 +623,9 @@ impl Create {
         };
         self.edit();
         clip.gain = gain;
-        for i in v {
-            if let Some(c) = self.project.clips.get_mut(i) {
+        // Those still there as they were, wherever they are among the clips now.
+        for was in v {
+            if let Some(c) = self.project.clips.iter_mut().find(|c| **c == was) {
                 c.mute = true;
             }
         }
@@ -575,6 +647,11 @@ impl Create {
             Kind::Cue(_) => "Cue".into(),
         }
     }
+}
+
+/// The pattern a clip plays, by its place.
+fn pattern_of(c: &Clip) -> Option<usize> {
+    if let Kind::Pattern(n) = c.kind { Some(n) } else { None }
 }
 
 /// `p`'s clips from step `from` to `to` played into a lossless file in `dir`, as mixer strip `strip` puts them out or,

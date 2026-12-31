@@ -1,8 +1,9 @@
-//! The editor's work on the spectrum: the picture of it, taking noise out by a print of it, lowering or keeping a
-//! box of time and pitch, and hearing where the hits are.
+//! The editor's work on the spectrum: the picture of it, taking noise and a room's ring out of it, and hearing where a
+//! tune's notes change.
 
 use std::f32::consts::TAU;
 
+use super::paint::Sight;
 use djsugar_studio::Sample;
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex32;
@@ -20,7 +21,7 @@ fn hann(n: usize) -> Vec<f32> {
 
 /// `x` taken apart into overlapping spectra, each handed to `work` in order with the frame at its middle (before
 /// the start for the first ones), and put together again.
-fn rework(x: &[f32], n: usize, mut work: impl FnMut(isize, &mut [Complex32])) -> Vec<f32> {
+pub fn rework(x: &[f32], n: usize, mut work: impl FnMut(isize, &mut [Complex32])) -> Vec<f32> {
     let hop = n / DEEP;
     let mut plan = RealFftPlanner::<f32>::new();
     let (fwd, inv) = (plan.plan_fft_forward(n), plan.plan_fft_inverse(n));
@@ -51,78 +52,6 @@ fn rework(x: &[f32], n: usize, mut work: impl FnMut(isize, &mut [Complex32])) ->
         start += hop as isize;
     }
     out
-}
-
-/// The outline of a spectrum's levels (`mags`) in decibels, over what a voice's own overtones draw in it: the
-/// loudest within `reach` bins of each, evened out over half as many.
-fn outline(mags: &[f32], reach: usize, out: &mut Vec<f32>) {
-    let n = mags.len();
-    let db: Vec<f32> = mags.iter().map(|m| 20.0 * m.max(1e-7).log10()).collect();
-    // The loudest of a window that slides along, each bin put in and taken out once.
-    let mut tops: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
-    let mut high = Vec::with_capacity(n);
-    for i in 0..n + reach {
-        if i < n {
-            while tops.back().is_some_and(|&k| db[k] <= db[i]) {
-                tops.pop_back();
-            }
-            tops.push_back(i);
-        }
-        if let Some(mid) = i.checked_sub(reach) {
-            while tops.front().is_some_and(|&k| k + reach < mid) {
-                tops.pop_front();
-            }
-            high.push(tops.front().map_or(-140.0, |&k| db[k]));
-        }
-    }
-    let mut sums = vec![0.0f64; n + 1];
-    for i in 0..n {
-        sums[i + 1] = sums[i] + f64::from(high[i]);
-    }
-    out.clear();
-    let even = reach / 2;
-    out.extend((0..n).map(|i| {
-        let (a, b) = (i.saturating_sub(even), (i + even + 1).min(n));
-        ((sums[b] - sums[a]) / (b - a) as f64) as f32
-    }));
-}
-
-/// The most a voice's outline is lifted or lowered, in decibels.
-const REACHES: f32 = 24.0;
-
-/// `moved`, a voice brought to other notes, with the mouth of `own` again: at each moment its spectrum is given the
-/// outline the sound had there before, so a voice sung higher does not turn small. `hz(frame)` is the higher of the
-/// note's pitch before and after, none where nothing was moved.
-pub fn same_voice(moved: &Sample, own: &Sample, hz: impl Fn(usize) -> Option<f32> + Sync) -> Sample {
-    let n = window(own.rate);
-    let bin = own.rate / n as f32;
-    sides(moved, |y, side| {
-        let x = if side == 0 { &own.left } else { &own.right };
-        let fwd = RealFftPlanner::<f32>::new().plan_fft_forward(n);
-        let (mut time, mut was, mut scratch) = (fwd.make_input_vec(), fwd.make_output_vec(), fwd.make_scratch_vec());
-        let shape = hann(n);
-        let (mut mags, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new());
-        rework(y, n, |mid, spec| {
-            let Some(hz) = usize::try_from(mid).ok().and_then(&hz) else { return };
-            let from = mid - (n / 2) as isize;
-            for (i, (t, w)) in time.iter_mut().zip(&shape).enumerate() {
-                let at = usize::try_from(from + i as isize).ok();
-                *t = at.and_then(|k| x.get(k)).copied().unwrap_or(0.0) * w;
-            }
-            let _ = fwd.process_with_scratch(&mut time, &mut was, &mut scratch);
-            // Just over half an overtone's distance, so one is always in it.
-            let reach = ((hz * 0.55 / bin).ceil() as usize).max(2);
-            mags.clear();
-            mags.extend(was.iter().map(|c| c.norm()));
-            outline(&mags, reach, &mut before);
-            mags.clear();
-            mags.extend(spec.iter().map(|c| c.norm()));
-            outline(&mags, reach, &mut after);
-            for ((c, b), a) in spec.iter_mut().zip(&before).zip(&after) {
-                *c *= 10f32.powf((b - a).clamp(-REACHES, REACHES) / 20.0);
-            }
-        })
-    })
 }
 
 /// Both sides worked at once, each on a thread of its own.
@@ -188,20 +117,110 @@ impl Print {
     }
 }
 
+/// Seconds of sound a noise that changes is taken to be the same over, and one look at how quiet it gets.
+const SAME: f32 = 1.2;
+const LOOK: f32 = 0.2;
+/// How far the quietest of a noise, smoothed, lies under its mean, as power.
+const UNDER: f32 = 1.9;
+
+/// A noise that changes as the sound goes on: how quiet each pitch gets, by the [`LOOK`].
+struct Along {
+    /// Windows to a look.
+    per: usize,
+    looks: Vec<Vec<f32>>,
+}
+
+impl Along {
+    fn of(x: &[f32], rate: f32) -> Along {
+        let n = window(rate);
+        let per = ((LOOK * rate / (n / DEEP) as f32) as usize).max(1);
+        let mut looks: Vec<Vec<f32>> = Vec::new();
+        let (mut smooth, mut count, mut heard) = (vec![0.0f32; n / 2 + 1], 0, 0);
+        let half = (n / 2) as isize;
+        rework(x, n, |at, spec| {
+            if count % per == 0 {
+                looks.push(vec![f32::MAX; n / 2 + 1]);
+            }
+            count += 1;
+            // Only windows wholly inside: part of one is quieter than the noise is.
+            if at < half || at + half > x.len() as isize {
+                return;
+            }
+            heard += 1;
+            let low = looks.last_mut();
+            for ((s, c), low) in smooth.iter_mut().zip(spec.iter()).zip(low.into_iter().flatten()) {
+                let p = c.norm_sqr();
+                *s = if heard == 1 { p } else { *s * 0.8 + p * 0.2 };
+                // It has to have settled to be believed.
+                if heard > 2 * DEEP {
+                    *low = low.min(*s);
+                }
+            }
+        });
+        // Each look takes the quietest of those about it.
+        let reach = ((SAME * 0.5 / LOOK) as usize).max(1);
+        let near = |k: usize| k.saturating_sub(reach)..(k + reach + 1).min(looks.len());
+        let least = |k: usize, bin: usize| {
+            let low = looks[near(k)].iter().map(|l| l[bin]).fold(f32::MAX, f32::min);
+            if low < f32::MAX { low * UNDER } else { 0.0 }
+        };
+        let looks = (0..looks.len()).map(|k| (0..=n / 2).map(|bin| least(k, bin)).collect()).collect();
+        Along { per, looks }
+    }
+
+    /// The noise at each pitch of window `w`.
+    fn at(&self, w: usize) -> &[f32] {
+        self.looks.get(w / self.per).or(self.looks.last()).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// What is taken for the noise.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hiss {
+    /// A print taken of it.
+    Learnt(Box<Print>),
+    /// What the sound's quietest moments are like.
+    Quietest,
+    /// The quietest each pitch has been lately, for a noise that comes and goes.
+    Changing,
+}
+
 /// How much of the last frame's answer the next one leans on: less lets the noise's leavings twinkle.
 const LEAN: f32 = 0.97;
 /// The noise is taken to be this much louder than its print, for the moments it is above its mean.
 const OVER: f32 = 1.6;
 
-/// `s` with the noise of `print` lowered by up to `db`.
-pub fn denoise(s: &Sample, print: &Print, db: f32) -> Sample {
+/// `s` with its noise lowered by up to `db`, all of it that is under `over` decibels more than it was found to be.
+pub fn denoise(s: &Sample, hiss: &Hiss, db: f32, over: f32) -> Sample {
     let n = window(s.rate);
     let floor = 10f32.powf(-db.abs() / 20.0);
+    let louder = OVER * 10f32.powf(over / 10.0);
+    let own;
+    let print = match hiss {
+        Hiss::Learnt(p) => Some(&**p),
+        // Too short to hear it change, it is taken as one.
+        Hiss::Changing if s.len() >= n * DEEP => None,
+        Hiss::Quietest | Hiss::Changing => {
+            own = Print::of(s, false);
+            Some(&own)
+        }
+    };
     sides(s, |x, side| {
-        let noise: Vec<f32> = (0..=n / 2).map(|k| (print.at(side, k, n, s.rate) * OVER).max(1e-12)).collect();
+        let along = print.is_none().then(|| Along::of(x, s.rate));
+        let mut noise: Vec<f32> = match print {
+            Some(p) => (0..=n / 2).map(|k| (p.at(side, k, n, s.rate) * louder).max(1e-12)).collect(),
+            None => vec![1e-12; n / 2 + 1],
+        };
         // How far each bin's sound stood over the noise in the frame before, as it was let through.
         let mut stood = vec![0.0f32; n / 2 + 1];
+        let mut count = 0;
         rework(x, n, |_, spec| {
+            if let Some(a) = &along {
+                // Eased from look to look, so no step is heard.
+                let ease = if count == 0 { 1.0 } else { 0.1 };
+                noise.iter_mut().zip(a.at(count)).for_each(|(v, to)| *v += ((to * louder).max(1e-12) - *v) * ease);
+            }
+            count += 1;
             for ((c, &v), before) in spec.iter_mut().zip(&noise).zip(&mut stood) {
                 let now = c.norm_sqr() / v;
                 let over = LEAN * *before + (1.0 - LEAN) * (now - 1.0).max(0.0);
@@ -213,33 +232,42 @@ pub fn denoise(s: &Sample, print: &Print, db: f32) -> Sample {
     })
 }
 
-/// `s` with the pitches `lo..hi` (in Hz) at `inside` gain and all others at `outside`.
-pub fn band(s: &Sample, (lo, hi): (f32, f32), inside: f32, outside: f32) -> Sample {
-    let n = window(s.rate);
-    let bin = s.rate / n as f32;
-    // Two bins of slope each side, so the edge does not ring.
-    let gains: Vec<f32> = (0..=n / 2)
-        .map(|k| {
-            let hz = k as f32 * bin;
-            let t = ((hz - lo) / (2.0 * bin) + 1.0).min((hi - hz) / (2.0 * bin) + 1.0).clamp(0.0, 1.0);
-            outside + (inside - outside) * t
+/// Seconds after a sound its room is heard by itself, and how long the room takes to fall by 60 dB at most.
+const LATE: f32 = 0.045;
+
+/// `s` with the ring of its room lowered by `share` (0 to 1), a room that dies away in `secs`: what is heard at each
+/// pitch a moment after a sound, no louder than that sound leaves behind, is taken to be the room's.
+pub fn deroom(s: &Sample, share: f32, secs: f32) -> Sample {
+    let n = window(s.rate) / 2;
+    let hop = n as f32 / DEEP as f32 / s.rate;
+    let late = ((LATE / hop).round() as usize).max(1);
+    let fall = 10f32.powf(-6.0 * hop / secs.max(0.05));
+    // What of a sound's power is still there when only the room is left.
+    let left = 10f32.powf(-6.0 * LATE / secs.max(0.05));
+    let floor = 0.06f32;
+    sides(s, |x, _| {
+        let mut past = std::collections::VecDeque::from(vec![vec![0.0f32; n / 2 + 1]; late]);
+        let mut room = vec![0.0f32; n / 2 + 1];
+        let mut gains = vec![1.0f32; n / 2 + 1];
+        rework(x, n, |_, spec| {
+            let mut now = past.pop_front().unwrap_or_default();
+            for (((r, was), c), g) in room.iter_mut().zip(&mut now).zip(spec.iter_mut()).zip(&mut gains) {
+                *r = (*r * fall).max(*was * left);
+                let p = c.norm_sqr();
+                *was = p;
+                let own = (1.0 - (share * 1.5 * *r / p.max(1e-12)).min(1.0)).sqrt().max(floor);
+                // Down at once but not in a jump, up as a new sound comes.
+                *g += (own - *g) * if own > *g { 0.8 } else { 0.5 };
+                *c *= *g;
+            }
+            past.push_back(now);
         })
-        .collect();
-    sides(s, |x, _| rework(x, n, |_, spec| spec.iter_mut().zip(&gains).for_each(|(c, g)| *c *= *g)))
+    })
 }
 
 /// The lowest and highest pitch the picture shows.
 pub const LOW: f32 = 30.0;
 pub const HIGH: f32 = 20_000.0;
-
-/// The pitch at height `u` of the picture, 0 its bottom and 1 its top; and the way back.
-pub fn pitch_at(u: f32) -> f32 {
-    LOW * (HIGH / LOW).powf(u)
-}
-
-pub fn height_of(hz: f32) -> f32 {
-    (hz.max(1.0) / LOW).ln() / (HIGH / LOW).ln()
-}
 
 /// A colour of the picture for a level 0 to 1: dark, blue, amber, white.
 fn heat(v: f32) -> [u8; 4] {
@@ -251,32 +279,30 @@ fn heat(v: f32) -> [u8; 4] {
     [mix(0), mix(1), mix(2), 255]
 }
 
-/// Decibels under full scale the picture's darkest stands for.
-const DARK: f32 = 96.0;
-
 /// A picture `w` by `h` of the spectrum of `read(from, len)`'s sound (both sides summed), its first column at frame
-/// `from` and each `per` frames on. High pitches on top.
+/// `from` and each `per` frames on. High pitches on top, as `sight` shows them.
 pub fn picture(
     read: impl Fn(i64, usize) -> Vec<f32>,
     rate: f32,
     (from, per): (f64, f64),
+    sight: &Sight,
     w: usize,
     h: usize,
 ) -> Vec<u8> {
-    let n = window(rate);
+    let n = looks(rate, sight);
     let fwd = RealFftPlanner::<f32>::new().plan_fft_forward(n);
     let (mut time, mut spec, mut scratch) = (fwd.make_input_vec(), fwd.make_output_vec(), fwd.make_scratch_vec());
     let shape = hann(n);
     // Each row's bins: between two when it is narrower than one, the loudest of them when wider.
-    let bin = |row: f32| pitch_at(1.0 - row / h as f32) * n as f32 / rate;
+    let bin = |row: f32| sight.at(1.0 - row / h as f32) * n as f32 / rate;
     let rows: Vec<(f32, f32)> = (0..h).map(|y| (bin(y as f32 + 1.0), bin(y as f32))).collect();
     let mut out = vec![0; w * h * 4];
-    let looks = ((per / n as f64).ceil() as usize).clamp(1, 3);
+    let times = ((per / n as f64).ceil() as usize).clamp(1, 3);
     let mut db = vec![0.0f32; n / 2 + 2];
     for x in 0..w {
         db.fill(0.0);
-        for k in 0..looks {
-            let mid = from + (x as f64 + (k as f64 + 0.5) / looks as f64) * per;
+        for k in 0..times {
+            let mid = from + (x as f64 + (k as f64 + 0.5) / times as f64) * per;
             let got = read(mid as i64 - n as i64 / 2, n);
             time.iter_mut().zip(&got).zip(&shape).for_each(|((t, v), w)| *t = v * w);
             let _ = fwd.process_with_scratch(&mut time, &mut spec, &mut scratch);
@@ -284,7 +310,7 @@ pub fn picture(
         }
         for d in &mut db {
             // A full-scale sine reads 0 dB through the window.
-            *d = 1.0 + 10.0 * (*d * 16.0 / (n * n) as f32).max(1e-12).log10() / DARK;
+            *d = 1.0 + 10.0 * (*d * 16.0 / (n * n) as f32).max(1e-12).log10() / sight.deep;
         }
         for (y, &(a, b)) in rows.iter().enumerate() {
             let last = (n / 2) as f32;
@@ -300,6 +326,23 @@ pub fn picture(
         }
     }
     out
+}
+
+/// A window's length for the picture.
+fn looks(rate: f32, sight: &Sight) -> usize {
+    ((window(rate) as f32 * f32::from(sight.long).exp2()) as usize).max(64)
+}
+
+/// How loud `read`'s sound is at a pitch about frame `at`, in decibels under a full-scale sine there.
+pub fn level(read: impl Fn(i64, usize) -> Vec<f32>, rate: f32, at: i64, hz: f32) -> f32 {
+    let n = window(rate);
+    let fwd = RealFftPlanner::<f32>::new().plan_fft_forward(n);
+    let mut spec = fwd.make_output_vec();
+    let mut time: Vec<f32> = read(at - n as i64 / 2, n).iter().zip(hann(n)).map(|(v, w)| v * w).collect();
+    let _ = fwd.process(&mut time, &mut spec);
+    let k = (hz * n as f32 / rate).round() as usize;
+    let near = spec.iter().take(k + 2).skip(k.saturating_sub(1)).map(Complex32::norm_sqr).fold(0.0, f32::max);
+    10.0 * (near * 16.0 / (n * n) as f32).max(1e-12).log10()
 }
 
 #[cfg(test)]
@@ -339,7 +382,8 @@ mod tests {
         let s = Sample::mono(RATE, x);
         for picked in [true, false] {
             let of = if picked { s.trimmed(0, 40_000) } else { s.clone() };
-            let out = denoise(&s, &Print::of(&of, picked), 30.0);
+            let hiss = if picked { Hiss::Learnt(Box::new(Print::of(&of, true))) } else { Hiss::Quietest };
+            let out = denoise(&s, &hiss, 30.0, 0.0);
             let (before, after) = (power(&s.left[4_000..40_000]), power(&out.left[4_000..40_000]));
             assert!(before - after > 18.0, "hiss {before} to {after} dB, picked {picked}");
             let (tone, kept) = (power(&tone(440.0, 48_000, 0.4)), power(&out.left[60_000..90_000]));
@@ -348,37 +392,52 @@ mod tests {
     }
 
     #[test]
-    fn a_band_is_erased_or_kept_alone() {
-        let n = 48_000;
-        let both: Vec<f32> = tone(300.0, n, 0.3).iter().zip(tone(3000.0, n, 0.3)).map(|(a, b)| a + b).collect();
-        let s = Sample::mono(RATE, both);
-        let mid = 8_000..40_000;
-        let without = band(&s, (2000.0, 4000.0), 0.0, 1.0);
-        let left: Vec<f32> =
-            without.left[mid.clone()].iter().zip(&tone(300.0, n, 0.3)[mid.clone()]).map(|(a, b)| a - b).collect();
-        assert!(power(&left) < -60.0, "only the low tone stays: {}", power(&left));
-        let only = band(&s, (2000.0, 4000.0), 1.0, 0.0);
-        assert!((power(&only.left[mid]) - power(&tone(3000.0, n, 0.3))).abs() < 0.1);
+    fn a_noise_that_grows_is_followed() {
+        let n = 240_000;
+        // Hiss that comes up by 20 dB half way, under a tone that comes and goes.
+        let hiss: Vec<f32> =
+            noise(n, 0.05).iter().enumerate().map(|(i, x)| if i < n / 2 { x * 0.1 } else { *x }).collect();
+        let on = |i: usize| (i / 24_000) % 2 == 1;
+        let x = hiss.iter().zip(tone(440.0, n, 0.4)).enumerate().map(|(i, (h, t))| if on(i) { h + t } else { *h });
+        let s = Sample::mono(RATE, x.collect());
+        let out = denoise(&s, &Hiss::Changing, 30.0, 0.0);
+        for at in [0..20_000, 50_000..70_000, 194_000..214_000] {
+            let (before, after) = (power(&s.left[at.clone()]), power(&out.left[at.clone()]));
+            assert!(before - after > 14.0, "{at:?}: {before} to {after} dB");
+        }
+        let (tone, kept) = (power(&tone(440.0, 48_000, 0.4)), power(&out.left[220_000..238_000]));
+        assert!((tone - kept).abs() < 1.0, "tone {tone} to {kept} dB");
+        let fixed = denoise(&s, &Hiss::Quietest, 30.0, 0.0);
+        let late = 194_000..214_000;
+        assert!(power(&fixed.left[late.clone()]) > power(&out.left[late]) + 6.0, "one print does not do for both");
     }
 
     #[test]
-    fn a_voice_moved_up_keeps_its_mouth() {
-        // Overtones of a voice loudest about 700 Hz, whatever note it sings.
-        let voice = |hz: f32, mouth: f32| -> Vec<f32> {
-            let loud = |f: f32| (-((f - mouth) / 250.0).powi(2)).exp() * 0.2 + 0.004;
-            (0..48_000)
-                .map(|i| (1..30).map(|h| (i as f32 * hz * h as f32 * TAU / RATE).sin() * loud(hz * h as f32)).sum())
-                .collect()
-        };
-        // Moved up a fifth as a tape would: the mouth went up with it.
-        let (own, moved) = (Sample::mono(RATE, voice(140.0, 700.0)), Sample::mono(RATE, voice(210.0, 1_050.0)));
-        let out = same_voice(&moved, &own, |_| Some(210.0));
-        let at = |s: &Sample, lo: f32, hi: f32| power(&band(s, (lo, hi), 1.0, 0.0).left[8_000..40_000]);
-        let lean = |s: &Sample| at(s, 500.0, 760.0) - at(s, 1_000.0, 1_300.0);
-        assert!(lean(&moved) < 0.0 && lean(&own) > 6.0, "{} {}", lean(&moved), lean(&own));
-        assert!(lean(&out) > 8.0 && lean(&out) > lean(&moved) + 15.0, "{} from {}", lean(&out), lean(&moved));
-        let left = same_voice(&moved, &own, |_| None);
-        assert!(left.left.iter().zip(&moved.left).all(|(a, b)| (a - b).abs() < 1e-4), "where nothing moved, nothing");
+    fn the_ring_of_a_room_is_lowered_and_the_sound_in_it_kept() {
+        // Short bursts, and what a room of half a second makes of them.
+        let mut dry = vec![0.0f32; 96_000];
+        for at in (4_800..90_000).step_by(24_000) {
+            for (i, v) in noise(2_400, 0.5).iter().enumerate() {
+                dry[at + i] += v;
+            }
+        }
+        let tail: Vec<f32> = noise(24_000, 1.0)
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * 0.02 * 10f32.powf(-3.0 * i as f32 / 24_000.0))
+            .collect();
+        let mut wet = dry.clone();
+        for (at, d) in dry.iter().enumerate().filter(|d| *d.1 != 0.0) {
+            wet[at..].iter_mut().zip(&tail).for_each(|(w, t)| *w += d * t);
+        }
+        let s = Sample::mono(RATE, wet);
+        let out = deroom(&s, 1.0, 0.5);
+        let ring = 4_800 + 2_400 + 4_800..4_800 + 2_400 + 14_400;
+        let (before, after) = (power(&s.left[ring.clone()]), power(&out.left[ring]));
+        assert!(before - after > 9.0, "the ring {before} to {after} dB");
+        let own = 28_800..31_000;
+        let (before, after) = (power(&s.left[own.clone()]), power(&out.left[own]));
+        assert!(before - after < 1.5, "the sound {before} to {after} dB");
     }
 
     #[test]
@@ -386,11 +445,13 @@ mod tests {
         let x = tone(1000.0, 48_000, 0.8);
         let (w, h) = (16, 100);
         let read = |at: i64, n: usize| (at..at + n as i64).map(|i| x.get(i as usize).copied().unwrap_or(0.0)).collect();
-        let px = picture(read, RATE, (0.0, 3000.0), w, h);
+        let sight = Sight::new(RATE);
+        let px = picture(read, RATE, (0.0, 3000.0), &sight, w, h);
         let bright = |y: usize| px[(y * w + 8) * 4..][..3].iter().map(|&v| u32::from(v)).sum::<u32>();
         let top = (0..h).max_by_key(|&y| bright(y)).unwrap();
-        let want = ((1.0 - height_of(1000.0)) * h as f32) as usize;
+        let want = ((1.0 - sight.shown(1000.0)) * h as f32) as usize;
         assert!(top.abs_diff(want) <= 2, "row {top}, wanted {want}");
-        assert!((pitch_at(height_of(440.0)) - 440.0).abs() < 0.1);
+        let told = level(read, RATE, 24_000, 1000.0);
+        assert!((told + 1.9).abs() < 1.6, "0.8 of full scale: {told} dB");
     }
 }

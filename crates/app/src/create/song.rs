@@ -203,6 +203,15 @@ impl Clip {
         self.fine = (a.1, l.1, o.1);
     }
 
+    /// Longer or shorter by its end, what it plays left where it is in time: an automation line is cut or held level.
+    pub fn resize(&mut self, len: u32) {
+        let (was, len) = (self.len_ticks(), len.max(1));
+        if let Kind::Automation { points, .. } = &mut self.kind {
+            *points = reframed(points, was, 0, len);
+        }
+        self.set_ticks(self.at_ticks(), len, self.offset_ticks());
+    }
+
     /// Which take plays, from 1, and how many there are.
     pub fn take_of(&self) -> Option<(usize, usize)> {
         let Kind::Audio(path) = &self.kind else { return None };
@@ -293,6 +302,15 @@ impl Default for Track {
     }
 }
 
+/// A part of the song on its way elsewhere: what it plays, its markers, and the tempo and metre it plays in.
+struct Section {
+    len: u32,
+    clips: Vec<Clip>,
+    marks: Vec<Marker>,
+    tempo: Vec<(u32, f32)>,
+    metre: Vec<(u32, (u8, u8))>,
+}
+
 impl Project {
     /// Every clip list there is: the open arrangement's, those put away and the launcher's.
     pub(super) fn all_clips(&mut self) -> impl Iterator<Item = &mut Vec<Clip>> {
@@ -311,7 +329,12 @@ impl Project {
         self.ties.retain_mut(|line| {
             let Some((key, rest)) = line.split_once('\t') else { return false };
             let Ok(id) = key.parse::<u32>() else { return true };
-            let Some(id) = at(ParamId::unpack(id)) else { return false };
+            // Whichever is open is no channel or strip of its own.
+            let id = ParamId::unpack(id);
+            if id.strip == super::links::OPEN {
+                return true;
+            }
+            let Some(id) = at(id) else { return false };
             *line = format!("{}\t{rest}", id.pack());
             true
         });
@@ -478,7 +501,7 @@ impl Project {
         self.markers.retain(|m| m.at < from || m.at >= to);
         let (bpm, sig) = (self.bpm_at(to as f32), self.sig_at(to));
         let (glides, changes) =
-            (self.tempo.iter().any(|q| q.0 > from), self.metre.iter().any(|m| m.0 >= from && m.0 <= to));
+            (self.tempo.iter().any(|q| q.0 >= from), self.metre.iter().any(|m| m.0 >= from && m.0 <= to));
         self.tempo.retain(|q| q.0 < from || q.0 > to);
         self.metre.retain(|m| m.0 < from || m.0 > to);
         let sooner = |x: &mut u32| *x -= if *x >= to { len } else { 0 };
@@ -499,27 +522,51 @@ impl Project {
         self.looped = self.looped.map(|(a, b)| (inside(a), inside(b))).filter(|(a, b)| b > a);
     }
 
-    /// What plays from `from` to `to`, cut out at both ends, and the markers there, from step 0.
-    fn stretch(&mut self, from: u32, to: u32) -> (Vec<Clip>, Vec<Marker>) {
+    /// What is from `from` to `to`, its clips cut at both ends, all from step 0.
+    fn section(&mut self, from: u32, to: u32) -> Section {
         self.cut_all(from);
         self.cut_all(to);
-        let clips = self.clips.iter().filter(|c| c.at >= from && c.at < to);
-        let clips = clips.map(|c| Clip { at: c.at - from, ..c.clone() }).collect();
-        let marks = self.markers.iter().filter(|m| m.at >= from && m.at < to);
-        (clips, marks.map(|m| Marker { at: m.at - from, ..m.clone() }).collect())
+        let inside = |x: u32| (from..to).contains(&x);
+        let clips = self.clips.iter().filter(|c| inside(c.at)).map(|c| Clip { at: c.at - from, ..c.clone() });
+        let marks = self.markers.iter().filter(|m| inside(m.at)).map(|m| Marker { at: m.at - from, ..m.clone() });
+        // As it is at the start, at each change and at the end, where a glide to what follows is cut.
+        let mut tempo = vec![(0, self.bpm_at(from as f32))];
+        tempo.extend(self.tempo.iter().filter(|q| q.0 > from && q.0 < to - 1).map(|q| (q.0 - from, q.1)));
+        tempo.push((to - 1 - from, self.bpm_at((to - 1) as f32)));
+        tempo.dedup_by_key(|q| q.0);
+        let mut metre = vec![(0, self.sig_at(from))];
+        metre.extend(self.metre.iter().filter(|m| m.0 > from && m.0 < to).map(|m| (m.0 - from, m.1)));
+        Section { len: to - from, clips: clips.collect(), marks: marks.collect(), tempo, metre }
     }
 
-    fn lay(&mut self, (clips, marks): (Vec<Clip>, Vec<Marker>), at: u32) {
-        self.clips.extend(clips.into_iter().map(|c| Clip { at: c.at + at, ..c }));
-        self.markers.extend(marks.into_iter().map(|m| Marker { at: m.at + at, ..m }));
+    /// Puts a section in the empty steps at `at` opened for it; what follows goes on as it was.
+    fn lay(&mut self, x: Section, at: u32) {
+        let end = at + x.len;
+        self.clips.extend(x.clips.into_iter().map(|c| Clip { at: c.at + at, ..c }));
+        self.markers.extend(x.marks.into_iter().map(|m| Marker { at: m.at + at, ..m }));
         self.markers.sort_by_key(|m| m.at);
         self.markers.dedup_by_key(|m| m.at);
+        let (next, near) = (self.bpm_at(end as f32), |a: f32, b: f32| (a - b).abs() < 1e-3);
+        if !x.tempo.iter().all(|q| near(q.1, next)) || !near(self.bpm_at(at as f32), next) {
+            let before = at.checked_sub(1).map(|t| (t, self.bpm_at(t as f32)));
+            self.tempo.retain(|q| q.0 + 1 < at || q.0 > end);
+            self.tempo.extend(before.into_iter().chain(x.tempo.iter().map(|q| (q.0 + at, q.1))).chain([(end, next)]));
+            self.tempo.sort_by_key(|q| q.0);
+        }
+        let next = self.sig_at(end);
+        if !x.metre.iter().all(|m| m.1 == next) || self.sig_at(at) != next {
+            self.metre.retain(|m| m.0 < at || m.0 > end);
+            self.metre.extend(x.metre.iter().map(|m| (m.0 + at, m.1)).chain([(end, next)]));
+            self.metre.sort_by_key(|m| m.0);
+            let mut now = self.sig;
+            self.metre.retain(|m| std::mem::replace(&mut now, m.1) != m.1);
+        }
     }
 
     /// The steps from `from` to `to` played again right after themselves, all later moved on.
     pub fn double_time(&mut self, from: u32, to: u32) {
         if to > from {
-            let what = self.stretch(from, to);
+            let what = self.section(from, to);
             self.insert_time(to, to - from);
             self.lay(what, to);
         }
@@ -531,7 +578,7 @@ impl Project {
         if to <= from || (from..=to).contains(&at) {
             return;
         }
-        let what = self.stretch(from, to);
+        let what = self.section(from, to);
         self.delete_time(from, to);
         let at = if at > to { at - (to - from) } else { at };
         self.insert_time(at, to - from);
@@ -553,6 +600,56 @@ mod tests {
 
     fn ride(points: Vec<Point>) -> Kind {
         Kind::Automation { param: ParamId::new(1, Slot::Strip, STRIP_GAIN), points }
+    }
+
+    #[test]
+    fn a_section_takes_its_tempo_and_metre_along() {
+        let marks = |v: &[u32]| v.iter().map(|&at| Marker { at, name: at.to_string() }).collect::<Vec<_>>();
+        let song = Project {
+            bpm: 120.0,
+            // Slow from 32 to 64 in three, with a glide up inside it from 48.
+            tempo: vec![(31, 120.0), (32, 80.0), (48, 80.0), (63, 90.0), (64, 120.0)],
+            metre: vec![(32, (3, 4)), (64, (4, 4))],
+            markers: marks(&[0, 32, 64, 96]),
+            clips: vec![Clip::new(0, 0, 128, Kind::Pattern(0))],
+            ..Project::default()
+        };
+        let feel = |p: &Project, at: u32| (p.bpm_at(at as f32).round(), p.sig_at(at));
+        let was: Vec<_> = (0..128).map(|t| feel(&song, t)).collect();
+        let check = |p: &Project, order: &[u32], what: &str| {
+            for (n, &from) in order.iter().enumerate() {
+                for t in 0..32 {
+                    let (now, want) = (feel(p, n as u32 * 32 + t), was[(from + t) as usize]);
+                    assert_eq!(now, want, "{what}: step {t} of the part from {from}: {:?} {:?}", p.tempo, p.metre);
+                }
+            }
+        };
+        let mut p = song.clone();
+        p.move_section((32, 64), 96);
+        check(&p, &[0, 64, 32, 96], "later");
+        p.move_section((64, 96), 32);
+        check(&p, &[0, 32, 64, 96], "back again");
+        p.move_section((32, 64), 0);
+        check(&p, &[32, 0, 64, 96], "to the start");
+        let mut p = song.clone();
+        p.double_time(32, 64);
+        check(&p, &[0, 32, 32, 64, 96], "twice");
+        // The song's last change of tempo, on the very start of what is moved or taken out: what follows keeps it.
+        let last = Project { tempo: vec![(31, 120.0), (32, 80.0)], metre: Vec::new(), ..song.clone() };
+        for (at, slow) in [(0, vec![(0, 32), (64, 128)]), (96, vec![(32, 128)])] {
+            let mut p = last.clone();
+            p.move_section((32, 64), at);
+            for t in 0..128 {
+                let want = if slow.iter().any(|r| (r.0..r.1).contains(&t)) { 80.0 } else { 120.0 };
+                assert_eq!(p.bpm_at(t as f32).round(), want, "moved to {at}, step {t}: {:?}", p.tempo);
+            }
+        }
+        let mut p = last;
+        p.delete_time(32, 64);
+        assert_eq!((p.bpm_at(20.0), p.bpm_at(40.0)), (120.0, 80.0), "{:?}", p.tempo);
+        let mut p = Project { tempo: Vec::new(), metre: Vec::new(), ..song.clone() };
+        p.move_section((32, 64), 96);
+        assert!(p.tempo.is_empty() && p.metre.is_empty(), "a steady song gets no points");
     }
 
     #[test]

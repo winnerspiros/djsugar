@@ -64,6 +64,8 @@ pub enum Pd {
     /// The sound picked in the browser, or the open channel's, cut across the pads of a new channel.
     Chop,
     ChopOpen,
+    /// The sound picked, cut across the pads of this kit that are free.
+    ChopHere,
     CutHere,
     Join,
     Fit,
@@ -83,6 +85,29 @@ pub enum Pd {
     File(u16),
     Preset(u16),
     Keys,
+}
+
+/// A part of a file a pad plays: the channel by its id in the engine, the pad and its layer, and the part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Part {
+    pub channel: u16,
+    pub pad: usize,
+    pub layer: usize,
+    pub part: (f32, f32),
+}
+
+/// A pad held in a roll: which was pressed, the channel and key it strikes, and how hard, from the height `y` it was
+/// touched at.
+#[derive(Clone, Copy, Debug)]
+struct Rolling {
+    pad: u8,
+    channel: usize,
+    key: u8,
+    from: f32,
+    vel: f32,
+    y: f32,
+    /// The engine's ticks between its strikes.
+    every: i64,
 }
 
 /// What the next pad tapped does with the chosen one: trades places with it, or takes a copy.
@@ -178,16 +203,15 @@ pub struct Panel {
     response: Rect,
     /// The pads play the chosen one's sixteen levels.
     levels: bool,
-    /// The engine's ticks between the strikes of a held pad, 0 for one strike; the pad held so, as its channel, key
-    /// and how hard it was struck.
+    /// The engine's ticks between the strikes of a held pad, 0 for one strike; and the pads held so.
     roll: u32,
-    rolling: Option<(usize, u8, f32)>,
+    rolling: Vec<Rolling>,
     /// The list open and the button it opened from, how far it is scrolled, and where it stands.
     menu: Option<(Menu, Rect)>,
     menu_scroll: f32,
     menu_box: Rect,
-    /// The next key played on a keyboard is the chosen pad's.
-    hearing: bool,
+    /// The channel and pad the next key played on a keyboard is for.
+    hearing: Option<(usize, usize)>,
     /// The part of the loop looked at closely, and the shares of it under two fingers.
     view: Option<(f32, f32)>,
     pinch: Option<(f32, f32)>,
@@ -207,7 +231,8 @@ pub struct Panel {
     /// Looks made, the newest last; None for a sound that would not open.
     looks: Vec<(Source, Option<Look>)>,
     looking: Option<(Source, Slot<Option<Look>>)>,
-    chopping: Option<(String, Slot<Chopped>)>,
+    /// The sound being cut: its name, the channel whose free pads it goes on by its id, and it once it is.
+    chopping: Option<(String, Option<u16>, Slot<Chopped>)>,
     /// The wave as last drawn and the shares of the sound at its sides.
     wave: Rect,
     seen: (f32, f32),
@@ -244,11 +269,11 @@ impl Default for Panel {
             response: none,
             levels: false,
             roll: 0,
-            rolling: None,
+            rolling: Vec::new(),
             menu: None,
             menu_scroll: 0.0,
             menu_box: none,
-            hearing: false,
+            hearing: None,
             view: None,
             pinch: None,
             seed: 0,
@@ -400,7 +425,7 @@ impl Create {
     }
 
     pub(super) fn pads_press(&mut self, s: &mut State, t: Pd) {
-        (self.pads.edge, self.pads.turned) = (None, false);
+        (self.pads.edge, self.pads.turned, self.pads.hearing) = (None, false, None);
         let i = self.pads.chosen;
         match t {
             Pd::Hit(n) => self.pad_hit(s, usize::from(n)),
@@ -420,8 +445,15 @@ impl Create {
                     self.sound_pad(s);
                 }
             }
-            Pd::Reverse => self.change_all(|p| p.reverse = !p.reverse),
-            Pd::Held => self.change_all(|p| p.held = !p.held),
+            // All the pads turned by it go the way the chosen one does.
+            Pd::Reverse => {
+                let on = !self.kit().and_then(|k| k.pads.get(i)).is_some_and(|p| p.reverse);
+                self.change_all(|p| p.reverse = on);
+            }
+            Pd::Held => {
+                let on = !self.kit().and_then(|k| k.pads.get(i)).is_some_and(|p| p.held);
+                self.change_all(|p| p.held = on);
+            }
             Pd::Mute => self.change(|p| p.mute = !p.mute),
             Pd::Solo => self.change(|p| p.solo = !p.solo),
             Pd::Menu(m) => self.pad_menu_open(s, m),
@@ -459,13 +491,17 @@ impl Create {
                 self.pads.layer = layer.saturating_sub(1);
             }
             Pd::Chop => match self.picked.clone() {
-                Some((name, path)) => self.chop(s, name, path),
+                Some((name, path)) => self.chop(s, name, path, None),
+                None => say(s, "Pick a song or a stem in Browse first".into()),
+            },
+            Pd::ChopHere => match self.picked.clone() {
+                Some((name, path)) => self.chop(s, name, path, Some(self.channel)),
                 None => say(s, "Pick a song or a stem in Browse first".into()),
             },
             Pd::ChopOpen => {
                 let open = self.project.channels.get(self.channel);
                 if let Some((name, Sound::Sample(path, _))) = open.map(|c| (c.name.clone(), c.sound.clone())) {
-                    self.chop(s, name, path);
+                    self.chop(s, name, path, None);
                 }
             }
             Pd::CutHere => {
@@ -480,8 +516,8 @@ impl Create {
             }
             Pd::Join => {
                 self.edit();
-                if self.kit_mut().is_some_and(|k| k.join(i)) {
-                    self.choose_pad(i - 1);
+                if let Some(before) = self.kit_mut().and_then(|k| k.join(i)) {
+                    self.choose_pad(before);
                 }
             }
             Pd::Fit => {
@@ -535,10 +571,11 @@ impl Create {
             Pd::Pick(_) => self.pads.menu_scroll = (self.pads.from - dy).max(0.0),
             Pd::Wave => self.move_edge(x),
             // Up is harder, down softer, while a pad is held in a roll.
-            Pd::Hit(_) => {
-                if let (Some((channel, key, vel)), Some(live)) = (self.pads.rolling, &self.live) {
-                    let vel = (vel - dy / TURN).clamp(0.05, 1.0);
-                    live.roll(channel, key, vel, i64::from(self.pads.roll));
+            Pd::Hit(n) => {
+                let Some(r) = self.pads.rolling.iter_mut().find(|r| r.pad == n) else { return };
+                r.vel = (r.from - (y - r.y) / TURN).clamp(0.05, 1.0);
+                if let Some(live) = &self.live {
+                    live.roll(r.channel, r.key, r.vel, r.every);
                 }
             }
             Pd::File(_) => self.pads.scroll[0] = (self.pads.from - dy).max(0.0),
@@ -566,9 +603,7 @@ impl Create {
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         match t {
             Pd::Hit(n) => {
-                if let (Some((channel, key, _)), Some(live)) = (self.pads.rolling.take(), &self.live) {
-                    live.roll(channel, key, 0.0, 0);
-                }
+                self.roll_ends(n);
                 let i = if self.pads.levels { self.pads.chosen } else { usize::from(n) };
                 if let (Some(live), Some(k)) = (&self.live, self.kit()) {
                     live.audition(self.channel, k.key_of(i), 0.0);
@@ -643,7 +678,13 @@ impl Create {
         if key == crate::state::Key::Escape && self.pads.menu.take().is_some() {
             return true;
         }
+        if key == crate::state::Key::Escape && self.pads.hearing.take().is_some() {
+            return true;
+        }
         let crate::state::Key::Char(c) = key else { return false };
+        if self.kit().is_none() {
+            return false;
+        }
         let Some(n) = ROWS.iter().position(|r| *r == c.to_ascii_lowercase()) else { return false };
         let (at, vel) =
             if self.pads.levels { (self.pads.chosen, level(n)) } else { (usize::from(self.pads.bank) * BANK + n, 0.8) };
@@ -659,6 +700,10 @@ impl Create {
         self.pads.chosen = i.min(PADS - 1);
         self.pads.bank = (self.pads.chosen / BANK) as u8;
         self.pads.layer = 0;
+        // A slice of another loop has that one open to work on.
+        if self.kit_mut().is_some_and(|k| k.open_loop(i)) {
+            self.pads.view = None;
+        }
     }
 
     /// Hears a key a keyboard plays on `channel`: its pad lights up, or takes the key when one was asked for.
@@ -666,7 +711,10 @@ impl Create {
         if channel != self.channel {
             return;
         }
-        if std::mem::take(&mut self.pads.hearing) {
+        if let Some(asked) = self.pads.hearing.take()
+            && asked == (self.channel, self.pads.chosen)
+            && self.section == super::SOUND
+        {
             return self.key_pad(Some(key));
         }
         let Some(i) = self.kit().and_then(|k| (0..k.pads.len()).find(|&i| k.key_of(i) == key)) else { return };
@@ -676,7 +724,6 @@ impl Create {
 
     /// The chosen pad on `key`, its notes along with it; none is its place's.
     fn key_pad(&mut self, key: Option<u8>) {
-        self.pads.hearing = false;
         self.edit();
         self.project.set_pad_key(self.channel, self.pads.chosen, key);
     }
@@ -703,26 +750,39 @@ impl Create {
             return self.choose_pad(i);
         }
         if self.pads.levels {
-            return self.hold_pad(s, self.pads.chosen, level(i % BANK));
+            return self.hold_pad(s, i, self.pads.chosen, level(i % BANK));
         }
         if self.pads.chosen != i {
             self.choose_pad(i);
         }
         let up =
             s.rect_of(Target::Create(Cr::Pads(Pd::Hit(i as u8)))).map_or(0.2, |r| (self.tap.1 - r.y) / r.h.max(1.0));
-        self.hold_pad(s, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
+        self.hold_pad(s, i, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
     }
 
-    /// Plays pad `i` under a finger: once, or again and again until it lifts.
-    fn hold_pad(&mut self, s: &mut State, i: usize, velocity: f32) {
+    /// Pad `n` let go: its roll ends, or goes on for another finger on the same key.
+    fn roll_ends(&mut self, n: u8) {
+        let Some(at) = self.pads.rolling.iter().position(|r| r.pad == n) else { return };
+        let r = self.pads.rolling.remove(at);
+        let other = self.pads.rolling.iter().rev().find(|o| (o.channel, o.key) == (r.channel, r.key));
+        let (vel, every) = other.map_or((0.0, 0), |o| (o.vel, o.every));
+        if let Some(live) = &self.live {
+            live.roll(r.channel, r.key, vel, every);
+        }
+    }
+
+    /// Plays pad `i` under a finger on pad `n`: once, or again and again until it lifts.
+    fn hold_pad(&mut self, s: &mut State, n: usize, i: usize, velocity: f32) {
         if self.pads.roll == 0 {
             return self.strike(s, i, velocity);
         }
         self.start(s);
         if let (Some(live), Some(k)) = (&self.live, self.kit()) {
             let key = k.key_of(i);
-            live.roll(self.channel, key, velocity, i64::from(self.pads.roll));
-            self.pads.rolling = Some((self.channel, key, velocity));
+            let (channel, y, every) = (self.channel, self.tap.1, i64::from(self.pads.roll));
+            live.roll(channel, key, velocity, every);
+            self.pads.rolling.retain(|r| usize::from(r.pad) != n);
+            self.pads.rolling.push(Rolling { pad: n as u8, channel, key, from: velocity, vel: velocity, y, every });
         }
     }
 
@@ -779,11 +839,11 @@ impl Create {
         self.add_layer(s, name, source);
     }
 
-    /// Puts the file `f` on the chosen pad, or cuts it across new ones where slices are shown; let go over a
+    /// Puts the file `f` on the chosen pad, or cuts it across the free ones where slices are shown; let go over a
     /// multi-sample, it is a channel of its own.
     pub(super) fn onto_chosen_pad(&mut self, s: &mut State, f: &Path) {
         if self.kit().is_some() && self.pads.page == SLICES {
-            self.chop(s, stem(f), f.to_owned());
+            self.chop(s, stem(f), f.to_owned(), Some(self.channel));
         } else if self.kit().is_some() {
             self.add_layer(s, &stem(f), Source::File(f.to_owned()));
         } else {
@@ -840,13 +900,15 @@ impl Create {
         chip(p, s, r, "To pads", self.pads.chopping.is_some(), Cr::Pads(Pd::ChopOpen)) + 6.0
     }
 
-    fn chop(&mut self, s: &mut State, name: String, path: PathBuf) {
+    /// Cuts the sound at `path` across the pads of a new channel, or the free ones of channel `onto`.
+    fn chop(&mut self, s: &mut State, name: String, path: PathBuf, onto: Option<usize>) {
         if self.pads.chopping.is_some() {
             return;
         }
+        let onto = onto.and_then(|c| self.project.engine_ids().0.get(c).copied());
         let sense = self.pads.sense;
         say(s, format!("Cutting {name} across the pads"));
-        self.pads.chopping = Some((name, aside("create-chop", move || pads::chop(&path, sense))));
+        self.pads.chopping = Some((name, onto, aside("create-chop", move || pads::chop(&path, sense))));
     }
 
     fn open_multi(&mut self, s: &mut State, path: PathBuf, n: u16) {
@@ -900,8 +962,8 @@ impl Create {
         {
             self.pads.keep_look(source, look);
         }
-        if let Some(got) = self.pads.chopping.as_ref().and_then(|c| answer(&c.1))
-            && let Some((name, _)) = self.pads.chopping.take()
+        if let Some(got) = self.pads.chopping.as_ref().and_then(|c| answer(&c.2))
+            && let Some((name, onto, _)) = self.pads.chopping.take()
         {
             match got {
                 Some((kit, look, sound)) => {
@@ -911,10 +973,34 @@ impl Create {
                     {
                         live.decoded().keep(path, sound);
                     }
-                    say(s, format!("{name} is cut into {} pads", kit.pads.len()));
                     self.pads.keep_look(look.source.clone(), Some(look));
-                    self.channel = self.project.add_channel(&name, Sound::Kit(kit));
-                    self.choose_pad(0);
+                    let c = onto.and_then(|id| self.project.engine_ids().0.iter().position(|x| *x == id));
+                    let n = kit.pads.len();
+                    match c.and_then(|c| self.project.channels.get_mut(c)).map(|c| &mut c.sound) {
+                        Some(Sound::Kit(here)) => match here.add_loop(kit) {
+                            Some((first, on)) => {
+                                // In a colour of its own among the pads.
+                                let colours = crate::create::COLOURS.len() - 1;
+                                let own = (here.more.len() * 3 + self.channel) % colours + 1;
+                                for i in 0..here.pads.len() {
+                                    if here.slice(i).is_some() {
+                                        here.pads[i].colour = own as u8;
+                                    }
+                                }
+                                let of =
+                                    if on < n { format!("{on} of its {n} slices fit") } else { format!("{n} slices") };
+                                say(s, format!("{name} is on the pads: {of}"));
+                                self.channel = c.unwrap_or(self.channel);
+                                self.choose_pad(first);
+                            }
+                            None => say(s, "No pad is free, or this loop is on them already".into()),
+                        },
+                        _ => {
+                            say(s, format!("{name} is cut into {n} pads"));
+                            self.channel = self.project.add_channel(&name, Sound::Kit(kit));
+                            self.choose_pad(0);
+                        }
+                    }
                     (self.section, self.pads.page, self.pads.view) = (super::SOUND, SLICES, None);
                 }
                 None => say(s, format!("{name} could not be read")),
@@ -1139,7 +1225,7 @@ impl Create {
             ("Reverse", pad.reverse, Pd::Reverse),
             (&choke, pad.choke > 0 || pad.cuts > 0, Pd::Menu(Menu::Choke)),
             (&strip, pad.strip.is_some(), Pd::Menu(Menu::Strip)),
-            (&key_name, pad.key.is_some() || self.pads.hearing, Pd::Menu(Menu::Key)),
+            (&key_name, pad.key.is_some() || self.pads.hearing.is_some(), Pd::Menu(Menu::Key)),
             (shape::SCOPES[usize::from(scope)], scope > 0, Pd::Scope),
             ("Edit", self.pads.moving.is_some(), Pd::Menu(Menu::Edit)),
         ];
@@ -1497,6 +1583,39 @@ mod tests {
         assert_eq!((vels(&s)[1], vels(&s)[2]), (0, 100));
         take(&mut s, Menu::Fill, 6);
         assert_eq!(vels(&s), [0; 4]);
+        // A step of the rack plays the first pad: it is shown here, and there is one of it once anything changes.
+        let (pattern, c) = (s.create.pattern, s.create.channel);
+        s.create.project.patterns[pattern].steps[c][3] = 90;
+        s.create.project.patterns[pattern].hit_mut(c, 3).shift = 14;
+        assert_eq!(s.create.pad_step_at(3, 36), Some(90));
+        // Moved a step on and back, it is as late as it was.
+        press(&mut s, Pd::Row(0));
+        take(&mut s, Menu::Fill, 4);
+        assert_eq!((s.create.pad_step_at(4, 36), s.create.pad_step_at(3, 36)), (Some(90), None));
+        assert_eq!(s.create.project.patterns[pattern].hit(c, 4).shift, 14);
+        take(&mut s, Menu::Fill, 3);
+        // Played late, it is still that step's, and a tap takes it away; a muted note there is struck again.
+        press(&mut s, Pd::Cell(0, 3));
+        assert_eq!((s.create.pad_step_at(2, 36), s.create.pad_step_at(3, 36)), (None, None));
+        s.create.project.patterns[pattern].notes[c]
+            .push(super::super::Note { mute: true, ..super::super::Note::new(3 * STEP, STEP, 36, 50) });
+        press(&mut s, Pd::Cell(0, 3));
+        assert_eq!(s.create.pad_step_at(3, 36), Some(100));
+        press(&mut s, Pd::Cell(0, 3));
+        // In a pattern made shorter, notes past its end are heard and so are on its next page.
+        let far = 20 * STEP;
+        s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(far, STEP, 36, 77));
+        assert_eq!((s.create.pad_step_at(15, 36), s.create.pad_step_at(20, 36)), (None, Some(77)));
+        s.create.pads.step_page = 1;
+        press(&mut s, Pd::Cell(0, 4));
+        assert_eq!(s.create.pad_step_at(20, 36), None);
+        s.create.pads.step_page = 0;
+        s.create.project.patterns[pattern].steps[c][3] = 90;
+        press(&mut s, Pd::Hit(2));
+        take(&mut s, Menu::Fill, 6);
+        assert_eq!(s.create.pad_step_at(3, 36), Some(90), "another pad was cleared");
+        take(&mut s, Menu::Fill, 7);
+        assert_eq!(s.create.pad_step_at(3, 36), None);
         take(&mut s, Menu::Fill, 1);
         let c = &s.create;
         assert_eq!(c.project.patterns[c.pattern].notes[c.channel].len(), 4, "every fourth of sixteen");
@@ -1571,11 +1690,29 @@ mod tests {
             .heard()
             .iter()
             .filter_map(|h| match h {
-                Heard::Note(c, n) if *c == s.create.channel => Some((n.at, n.pitch, n.vel)),
+                Heard::Rolled(c, n, _) if *c == s.create.channel => Some((n.at, n.pitch, n.vel)),
                 _ => None,
             })
             .collect();
         assert_eq!(notes, [0, 24, 48, 72].map(|at| (at, 38, 101)), "a sixteenth apart, on the grid");
+        // Two pads under two fingers: each lifts its own, whichever comes first, and goes louder by its own.
+        s.create.live = Some(live);
+        let hits = |s: &State| s.create.pads.rolling.iter().map(|r| r.key).collect::<Vec<_>>();
+        s.create_press(Cr::Pads(Pd::Hit(0)), (10.0, 300.0));
+        s.create_press(Cr::Pads(Pd::Hit(2)), (90.0, 200.0));
+        assert_eq!(hits(&s), [36, 38]);
+        let was = s.create.pads.rolling[0].vel;
+        s.create_drag(Cr::Pads(Pd::Hit(0)), 10.0, 340.0);
+        assert!((s.create.pads.rolling[0].vel - was + 0.2).abs() < 1e-3);
+        s.create_release(Cr::Pads(Pd::Hit(0)), (10.0, 260.0));
+        assert_eq!(hits(&s), [38]);
+        s.create_release(Cr::Pads(Pd::Hit(2)), (90.0, 200.0));
+        assert!(hits(&s).is_empty());
+        voice.render(&mut l, &mut r);
+        voice.render(&mut l, &mut r);
+        let _ = s.create.live.as_mut().unwrap().heard();
+        voice.render(&mut l, &mut r);
+        assert!(s.create.live.as_mut().unwrap().heard().is_empty(), "nothing goes on striking");
     }
 
     #[test]
@@ -1592,12 +1729,26 @@ mod tests {
         assert_eq!(s.create.pads.hits.last().map(|h| h.0), Some(2), "a pad hit on a keyboard lights up");
         take(&mut s, Menu::Key, 0);
         assert_eq!(kit(&s).key_of(3), 39);
+        // Asked for and then left for another pad, the next key played is only a key.
+        take(&mut s, Menu::Key, 1);
+        press(&mut s, Pd::Hit(5));
+        s.create.pads_heard(c, 72);
+        assert_eq!((kit(&s).key_of(3), kit(&s).key_of(5)), (39, 41));
+        press(&mut s, Pd::Hit(3));
         press(&mut s, Pd::Levels);
         press(&mut s, Pd::Hit(0));
         assert_eq!(s.create.pads.chosen, 3, "the levels all are the chosen pad");
         press(&mut s, Pd::Levels);
         assert!(s.create_key(crate::state::Key::Char('c'), Default::default()));
         assert_eq!(s.create.pads.hits.last().map(|h| h.0), Some(2), "C is the third pad");
+        // The bank's pads all go the way the chosen one does.
+        s.create.pads.scope = 1;
+        take(&mut s, Menu::Choke, 1);
+        assert!(kit(&s).pads.iter().filter(|p| !p.layers.is_empty()).all(|p| p.choke == 1));
+        // A multi-sample leaves the keys to what they do elsewhere.
+        super::super::tests::add_sound(&mut s, "Multi-sample");
+        assert!(s.create_key(crate::state::Key::Char('1'), Default::default()));
+        assert_eq!(s.create.section, 0);
     }
 
     #[test]
@@ -1715,6 +1866,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn recut(s: &mut State, how: impl FnOnce(&Look, (f32, f32), usize) -> Vec<(f32, f32)>) {
+        s.with_create(|c, s| c.recut(s, how));
+    }
+
+    #[test]
+    fn slices_are_brought_to_one_level() {
+        let mut s = state();
+        cut(&mut s);
+        recut(&mut s, |l, span, _| l.every(span, 0.5, 120.0));
+        // Every other one is the quiet tail of a hit.
+        assert_eq!(kit(&s).sliced(), 16);
+        if let Some(k) = s.create.kit_mut() {
+            k.pads[2].layers[0].gain = -6.0;
+        }
+        s.with_create(|c, s| c.level_slices(s));
+        let gain: Vec<f32> = kit(&s).pads.iter().map(|p| p.gain).collect();
+        assert!((gain[2] - gain[0] - 6.0).abs() < 1.0, "a layer turned down is made up for: {gain:?}");
+        assert!(gain.iter().step_by(2).enumerate().all(|(n, g)| n == 1 || g.abs() < 1.0), "{gain:?}");
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert!(kit(&s).pads.iter().all(|p| p.gain == 0.0));
+    }
+
+    #[test]
+    fn a_second_loop_and_a_drum_share_the_pads_with_the_first() {
+        let dir = std::env::temp_dir().join(format!("create-two-loops-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("second.wav");
+        let hit = |i: usize| (-((i % 11_025) as f32) / 900.0).exp() * ((i % 11_025) as f32 * 0.09).sin() * 0.8;
+        let flat: Vec<f32> = (0..88_200).flat_map(|i| [hit(i); 2]).collect();
+        std::fs::write(&path, crate::sounds::wav(2, 44_100, &flat)).unwrap();
+        let mut s = state();
+        cut(&mut s);
+        let channels = s.create.project.channels.len();
+        s.create.choose_pad(8);
+        take(&mut s, Menu::Add, 0);
+        // Let go on the slices page, the file is cut across the free pads.
+        s.create_dropped(&path);
+        for _ in 0..500 {
+            if !s.create.pads.cutting() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        }
+        assert_eq!((s.create.project.channels.len(), s.create.pads.chosen, kit(&s).sliced()), (channels, 16, 8));
+        assert_ne!(kit(&s).pads[16].colour, 0);
+        take(&mut s, Menu::Notes, 0);
+        // Back on a slice of the first, that one is open, and its notes join those of the second.
+        press(&mut s, Pd::Hit(1));
+        assert_eq!((kit(&s).cut.clone(), kit(&s).sliced()), (Some("/x/loop.wav".into()), 4));
+        take(&mut s, Menu::Notes, 0);
+        let c = &s.create;
+        let notes = &c.project.patterns[c.pattern].notes[c.channel];
+        assert_eq!((notes.len(), notes.iter().filter(|n| n.pitch >= 52).count()), (12, 8));
+        take(&mut s, Menu::Slice, 9);
+        assert_eq!((kit(&s).sliced(), kit(&s).pads[8].name.as_str()), (8, "Kick"), "the drum stays where it is");
+        take(&mut s, Menu::Slice, 12);
+        assert_eq!(kit(&s).sliced(), 8, "64 do not fit beside them");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_cut_follows_the_finger_and_a_tap_between_cuts_chooses() {
         let mut s = state();
@@ -1781,7 +1993,7 @@ mod tests {
         for page in 0..PAGES.len() as u8 {
             let mut s = state();
             cut(&mut s);
-            s.create.recut(|l, span, _| l.equal(span, PADS));
+            recut(&mut s, |l, span, _| l.equal(span, PADS));
             assert!(kit(&s).pads.len() > 60);
             let c = s.create.channel;
             let notes = (0..1000).map(|i| super::super::Note::new(i % 64 * 6, 6, 36 + (i % 64) as u8, 100)).collect();
