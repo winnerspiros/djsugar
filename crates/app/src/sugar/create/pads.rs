@@ -208,6 +208,8 @@ pub struct Panel {
     /// The engine's ticks between the strikes of a held pad, 0 for one strike; and the pads held so.
     roll: u32,
     rolling: Vec<Rolling>,
+    /// The pads down without a roll: which was pressed, and the track and key it struck.
+    down: Vec<(u8, u16, u8)>,
     /// The list open and the button it opened from, how far it is scrolled, and where it stands.
     menu: Option<(Menu, Rect)>,
     menu_scroll: f32,
@@ -239,6 +241,8 @@ pub struct Panel {
     wave: Rect,
     seen: (f32, f32),
     edge: Option<Edge>,
+    /// The kit as it was when that was taken hold of.
+    before: Option<Box<Kit>>,
     /// A dial's place as it was taken, and whether this touch has turned it.
     from: f32,
     turned: bool,
@@ -273,6 +277,7 @@ impl Default for Panel {
             levels: false,
             roll: 0,
             rolling: Vec::new(),
+            down: Vec::new(),
             menu: None,
             menu_scroll: 0.0,
             menu_box: none,
@@ -295,6 +300,7 @@ impl Default for Panel {
             wave: none,
             seen: (0.0, 1.0),
             edge: None,
+            before: None,
             from: 0.0,
             turned: false,
             files: None,
@@ -561,6 +567,8 @@ impl Create {
                 }
                 if !std::mem::replace(&mut self.pads.turned, true) {
                     self.edit();
+                    // Turned, it was no tap.
+                    self.pads.tapped = None;
                 }
                 self.turn_dial(d, v);
             }
@@ -604,9 +612,10 @@ impl Create {
         match t {
             Pd::Hit(n) => {
                 self.roll_ends(n);
-                let i = if self.pads.levels { self.pads.chosen } else { usize::from(n) };
-                if let (Some(live), Some(k)) = (&self.live, self.kit()) {
-                    live.audition(self.channel, k.key_of(i), 0.0);
+                // What it struck, though the levels were switched or another channel opened since.
+                let down: Vec<_> = self.pads.down.extract_if(.., |d| d.0 == n).collect();
+                if let Some(live) = &self.live {
+                    down.into_iter().for_each(|(_, track, key)| live.let_go(track, key));
                 }
             }
             Pd::Pick(n) if still && n != u16::MAX => self.pad_menu_let(s, usize::from(n)),
@@ -777,7 +786,10 @@ impl Create {
     /// Plays pad `i` under a finger on pad `n`: once, or again and again until it lifts.
     fn hold_pad(&mut self, s: &mut State, n: usize, i: usize, velocity: f32) {
         if self.pads.roll == 0 {
-            return self.strike(s, i, velocity);
+            self.strike(s, i, velocity);
+            let struck = self.live.as_ref().and_then(|l| l.track(self.channel)).zip(self.kit().map(|k| k.key_of(i)));
+            self.pads.down.extend(struck.map(|(track, key)| (n as u8, track, key)));
+            return;
         }
         self.start(s);
         if let (Some(live), Some(k)) = (&self.live, self.kit()) {
@@ -871,8 +883,13 @@ impl Create {
         let Some(k) = self.kit() else { return };
         let Some(part) = k.pads.get(i).and_then(|p| p.layers.get(self.pads.layer)).map(|l| l.part) else { return };
         let end = (place(part.1) - x).abs() < (place(part.0) - x).abs();
+        self.hold_edge(if end { Edge::End } else { Edge::Start });
+    }
+
+    fn hold_edge(&mut self, edge: Edge) {
         self.edit();
-        self.pads.edge = Some(if end { Edge::End } else { Edge::Start });
+        self.pads.before = self.kit().cloned().map(Box::new);
+        self.pads.edge = Some(edge);
     }
 
     fn move_edge(&mut self, x: f32) {
@@ -1523,6 +1540,7 @@ mod tests {
         let all: Vec<f32> = kit(&s).pads.iter().filter(|p| !p.layers.is_empty()).map(|p| p.release).collect();
         assert!(all.len() == 8 && all[0] > 100.0 && all.iter().all(|r| *r == all[0]), "{all:?}");
         press(&mut s, Pd::Dial(Dial::Release));
+        assert!(kit(&s).pads[2].release > 100.0, "taken hold of again after a turn");
         press(&mut s, Pd::Dial(Dial::Release));
         assert_eq!(kit(&s).pads[2].release, 60.0);
     }
@@ -1648,6 +1666,17 @@ mod tests {
         assert_eq!(hits(&s).0.len(), 8);
         s.create.project.patterns[pattern].notes[c].clear();
         s.create.project.patterns[pattern].resize(16);
+        // A channel that goes round eight steps is filled, moved and shown in those.
+        s.create.project.patterns[pattern].loops[c] = 8;
+        s.create.project.patterns[pattern].steps[c][7] = 80;
+        s.create.project.patterns[pattern].notes[c] = vec![note(7 * STEP), note(12 * STEP)];
+        take(&mut s, Menu::Fill, 4);
+        assert_eq!((s.create.pad_step_at(0, 36), s.create.pad_step_at(7, 36)), (Some(90), None));
+        assert_eq!(s.create.project.patterns[pattern].steps[c][0], 80);
+        take(&mut s, Menu::Fill, 1);
+        assert_eq!(hits(&s).0, [0, 4 * STEP]);
+        s.create.project.patterns[pattern].loops[c] = 0;
+        s.create.project.patterns[pattern].notes[c].clear();
         // In a pattern made shorter, notes past its end are heard and so are on its next page.
         let far = 20 * STEP;
         s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(far, STEP, 36, 77));
@@ -1707,7 +1736,7 @@ mod tests {
             let flat: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
             std::fs::write(dir.join(n), crate::sounds::wav(2, 44_100, &flat)).unwrap();
         }
-        s.create.pads.shelf.show(vec![dir.clone()]);
+        s.create.pads.shelf.show(&[], vec![dir.clone()]);
         super::super::tests::paint_at(&mut s, 890.0, 411.0);
         press(&mut s, Pd::Kit(8));
         for _ in 0..500 {
@@ -1720,11 +1749,47 @@ mod tests {
         let on: Vec<usize> = (0..BANK).filter(|&i| !kit(&s).pads[i].layers.is_empty()).collect();
         assert_eq!((on, kit(&s).pads[2].strip), (vec![0, 2, 6], Some(2)));
         assert_eq!(s.create.project.channels[s.create.channel].name, stem(&dir));
+        // One kept since comes before it in the list; the pads are still named for the kit they have.
+        s.create.pads.shelf.show(&["Mine"], vec![dir.clone()]);
+        press(&mut s, Pd::Kit(0));
+        assert_eq!(s.create.project.channels[s.create.channel].name, "808");
         let _ = std::fs::remove_dir_all(dir);
         press(&mut s, Pd::EmptyKit);
         assert!(kit(&s).pads.iter().all(|p| p.layers.is_empty()));
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert!(!kit(&s).pads[0].layers.is_empty());
+    }
+
+    #[test]
+    fn a_roll_begun_just_before_a_line_is_written_once_that_has_passed() {
+        use crate::create::live::{Heard, Live};
+        use crate::create::render::What;
+        let s = state();
+        let (mut live, mut voice) = Live::start(&s.create.project, What::Pattern(0), 44_100.0);
+        let lines = |live: &mut Live| -> Vec<u32> {
+            live.heard().iter().filter_map(|h| if let Heard::Rolled(.., at) = h { Some(*at) } else { None }).collect()
+        };
+        live.play();
+        // A sixteenth is 5,335 frames.
+        let (mut l, mut r) = (vec![0.0; 5_200], vec![0.0; 5_200]);
+        voice.render(&mut l, &mut r);
+        live.roll(s.create.channel, 38, 0.8, 240);
+        voice.render(&mut l[..32], &mut r[..32]);
+        live.roll(s.create.channel, 38, 0.0, 0);
+        voice.render(&mut l[..32], &mut r[..32]);
+        assert_eq!(lines(&mut live), Vec::<u32>::new(), "played again if it were written now");
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!((lines(&mut live), lines(&mut live)), (vec![24], vec![]));
+        // Stopped before then, it is written all the same.
+        live.roll(s.create.channel, 38, 0.8, 240);
+        voice.render(&mut l[..5_100], &mut r[..5_100]);
+        live.roll(s.create.channel, 38, 0.0, 0);
+        voice.render(&mut l[..32], &mut r[..32]);
+        let mut written = lines(&mut live);
+        live.stop();
+        voice.render(&mut l[..32], &mut r[..32]);
+        written.extend(lines(&mut live));
+        assert_eq!(written, [24]);
     }
 
     #[test]
@@ -1767,6 +1832,18 @@ mod tests {
         s.with_create(|c, s| c.refresh(s));
         voice.render(&mut l, &mut r);
         assert!(s.create.live.as_mut().unwrap().heard().is_empty());
+        let live = s.create.live.take().unwrap();
+        // One held without a roll is let go of by its own key, whatever is chosen by then.
+        s.create.pads.roll = 0;
+        s.create.live = Some(live);
+        press(&mut s, Pd::Hit(3));
+        s.create.pads.levels = true;
+        s.create_press(Cr::Pads(Pd::Hit(6)), (10.0, 300.0));
+        assert_eq!(s.create.pads.down.iter().map(|d| (d.0, d.2)).collect::<Vec<_>>(), [(6, 39)]);
+        s.create.pads.levels = false;
+        s.create_release(Cr::Pads(Pd::Hit(6)), (10.0, 300.0));
+        assert!(s.create.pads.down.is_empty());
+        s.create.pads.roll = 240;
         let live = s.create.live.take().unwrap();
         // Two pads under two fingers: each lifts its own, whichever comes first, and goes louder by its own.
         s.create.live = Some(live);
@@ -2046,6 +2123,21 @@ mod tests {
         super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
         let close = s.create.pads.seen;
         assert!(close.1 - close.0 < 0.8 && close.0 < kit(&s).slice(2).unwrap().0, "{close:?}");
+        // A cut the first finger pulled before the second came is where it was.
+        let (was, steps) = (kit(&s).clone(), s.create.history_len());
+        let (w, seen) = (s.create.pads.wave, s.create.pads.seen);
+        let on = w.x + (kit(&s).slice(2).unwrap().0 - seen.0) / (seen.1 - seen.0) * w.w;
+        s.create_press(t, (on + 6.0, w.y + 20.0));
+        s.create_drag(t, on + 30.0, w.y + 20.0);
+        assert_ne!(*kit(&s), was);
+        s.create.pads_pinch((on, 0.0), (on + 100.0, 0.0));
+        assert_eq!((kit(&s).clone(), s.create.history_len()), (was.clone(), steps));
+        // One it only touched takes nothing done before it away.
+        s.create_press(t, (on + 6.0, w.y + 20.0));
+        assert!(s.create.pads.edge.is_some());
+        s.create.pads_pinch((on, 0.0), (on + 100.0, 0.0));
+        assert!(s.create.pads.edge.is_none() && *kit(&s) == was);
+        (s.create.pads.pinch, s.create.pads.view) = (None, Some(close));
         // Two fingers go closer still, what is under them staying there; the wheel goes back out.
         let mid = w.x + w.w * 0.5;
         s.create.pads_pinch((mid - 50.0, 0.0), (mid + 50.0, 0.0));

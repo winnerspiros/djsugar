@@ -24,23 +24,29 @@ const TURN: f32 = 90.0;
 /// The keys the first four channels' beats go to: kick, snare, hat, clap.
 const BEAT_KEYS: [u8; 4] = [36, 38, 42, 39];
 
-/// The step of a pattern `len` steps long note `n` is nearest to; halfway it is the one before's, and one just before
-/// the end is the last step's.
-fn step_of(n: &Note, len: u32) -> u32 {
-    ((n.at + STEP / 2 - 1) / STEP).min(len.saturating_sub(1))
+/// The step of `len` heard ones note `n` is nearest to; halfway it is the one before's, and one just before the end is
+/// the last step's. None for one past them, which is not heard.
+fn step_of(n: &Note, len: u32) -> Option<u32> {
+    (n.at < len * STEP).then(|| ((n.at + STEP / 2 - 1) / STEP).min(len - 1))
 }
 
-/// How many steps of `pat` are heard: more than its own where a note of any channel runs on past them.
-fn heard(pat: &Pattern) -> u32 {
+/// How many steps of `pat` are heard on channel `c`: more than it has where a note of any channel runs on past them,
+/// and no more than the channel goes round.
+fn heard(pat: &Pattern, c: usize) -> u32 {
     let end = pat.notes.iter().flatten().map(|n| n.at + n.len).max().unwrap_or(0);
-    if end > pat.len * STEP { pat.ticks().div_ceil(STEP) } else { pat.len }
+    round(pat, c, if end > pat.len * STEP { pat.ticks().div_ceil(STEP) } else { pat.len })
 }
 
-/// How many steps of `pat` are filled and moved in: its own, or all that are heard where hits start past those. One
-/// that only rings on past the end adds none.
-fn long(pat: &Pattern) -> u32 {
+/// `len` steps of `pat`, or as many as channel `c` goes round where that is fewer.
+fn round(pat: &Pattern, c: usize, len: u32) -> u32 {
+    pat.loops.get(c).filter(|n| **n > 0).map_or(len, |n| len.min(*n))
+}
+
+/// How many steps of `pat` channel `c` is filled and moved in: its own, or all that are heard where hits start past
+/// those. One that only rings on past the end adds none.
+fn long(pat: &Pattern, c: usize) -> u32 {
     let past = pat.notes.iter().flatten().any(|n| n.at >= pat.len * STEP);
-    if past { heard(pat) } else { pat.len }
+    if past { heard(pat, c) } else { round(pat, c, pat.len) }
 }
 
 /// The step a finger is on: its pad and step, whether it paints or wipes, and the velocity it began from.
@@ -81,7 +87,7 @@ impl Create {
 
     /// The pages of sixteen steps the pattern has.
     pub(super) fn step_pages(&self) -> u32 {
-        self.project.patterns.get(self.pattern).map_or(1, |p| heard(p).div_ceil(BANK as u32).max(1))
+        self.project.patterns.get(self.pattern).map_or(1, |p| heard(p, self.channel).div_ceil(BANK as u32).max(1))
     }
 
     /// How hard each key is struck on the sixteen steps of `page`, 0 where it is not.
@@ -90,13 +96,15 @@ impl Create {
         let Some(pat) = self.project.patterns.get(self.pattern) else { return out };
         let from = page * BANK as u32;
         let first = self.project.channels.get(self.channel).map_or(0, |c| c.step_key());
-        let row = pat.steps.get(self.channel).and_then(|r| r.get(from as usize..)).unwrap_or_default();
+        let row = pat.steps.get(self.channel).map_or(&[][..], |r| &r[..r.len().min(heard(pat, self.channel) as usize)]);
+        let row = row.get(from as usize..).unwrap_or_default();
         out[usize::from(first & 127)].iter_mut().zip(row).for_each(|(v, step)| *v = *step);
-        let len = heard(pat);
+        let len = heard(pat, self.channel);
         // The first note of a step is the one that is changed there; it stands over a step of the rack.
         for n in pat.notes.get(self.channel).into_iter().flatten().rev().filter(|n| !n.mute) {
-            if let Some(v) =
-                step_of(n, len).checked_sub(from).and_then(|k| out[usize::from(n.pitch & 127)].get_mut(k as usize))
+            if let Some(v) = step_of(n, len)
+                .and_then(|at| at.checked_sub(from))
+                .and_then(|k| out[usize::from(n.pitch & 127)].get_mut(k as usize))
             {
                 *v = n.vel;
             }
@@ -119,30 +127,30 @@ impl Create {
         }
     }
 
-    /// The steps of the rack that play `key` moved one `later` or earlier, round the pattern's end, with all they were
-    /// given.
-    fn rack_turned(&mut self, key: u8, later: bool) {
+    /// The steps of the rack that play `key` moved one `later` or earlier, round the first `len` of them, with all they
+    /// were given.
+    fn rack_turned(&mut self, key: u8, later: bool, len: u32) {
         let c = self.channel;
         let Some(row) = self.rack_steps(key) else { return };
-        let len = row.len();
+        let len = row.len().min(len as usize);
         let by = if later { 1 } else { len.saturating_sub(1) };
-        row.rotate_right(by);
+        row[..len].rotate_right(by);
         let hits = &mut self.project.patterns[self.pattern].hits[c];
         if !hits.is_empty() {
-            hits.resize(len, Default::default());
-            hits.rotate_right(by);
+            hits.resize(hits.len().max(len), Default::default());
+            hits[..len].rotate_right(by);
         }
     }
 
     /// Pad `i`'s hit on step `at` of the pattern put there as hard as `vel`, or taken away at 0.
     fn pad_step_set(&mut self, i: usize, at: u32, vel: u8) {
         let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
-        let Some(len) = self.project.patterns.get(self.pattern).map(heard) else { return };
+        let Some(len) = self.project.patterns.get(self.pattern).map(|p| heard(p, self.channel)) else { return };
         // A step of the rack is changed where it is, with all else it was given there.
         let racked = self.rack_steps(key).and_then(|row| row.get_mut(at as usize)).filter(|v| **v > 0);
         let racked = racked.map(|v| *v = vel).is_some();
         let Some(notes) = self.notes() else { return };
-        let there = |n: &Note| n.pitch == key && step_of(n, len) == at;
+        let there = |n: &Note| n.pitch == key && step_of(n, len) == Some(at);
         if vel == 0 {
             notes.retain(|n| !there(n));
             return;
@@ -195,7 +203,7 @@ impl Create {
                     ((y - l.r.y) / l.r.h.max(1.0) * l.down as f32).clamp(0.0, l.down as f32 - 1.0) as u32
                 };
                 let step = k.page * BANK as u32 + row * l.across + col;
-                let Some(len) = self.project.patterns.get(self.pattern).map(heard) else { return };
+                let Some(len) = self.project.patterns.get(self.pattern).map(|p| heard(p, self.channel)) else { return };
                 let Some(key) = self.kit().map(|kit| kit.key_of(k.pad)) else { return };
                 // What was struck before it and what the finger is on now, wiped or painted like the first.
                 for at in [k.step, step].into_iter().filter(|at| !k.on || *at < len) {
@@ -220,7 +228,7 @@ impl Create {
         let i = self.pads.chosen;
         let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
         let Some(pat) = self.project.patterns.get(self.pattern) else { return };
-        let len = long(pat);
+        let len = long(pat, self.channel);
         self.edit();
         match n {
             3 | 4 => {
@@ -231,14 +239,14 @@ impl Create {
                     pat.resize(len);
                 }
                 if let Some(notes) = self.notes() {
-                    for n in notes.iter_mut().filter(|n| n.pitch == key) {
+                    for n in notes.iter_mut().filter(|n| n.pitch == key && n.at < all) {
                         let over = n.at + n.len > all;
                         n.at = (n.at + by) % all;
                         // One that comes to ring on past the end would make the pattern longer.
                         n.len = if over { n.len } else { n.len.min(all - n.at) };
                     }
                 }
-                return self.rack_turned(key, later);
+                return self.rack_turned(key, later, len);
             }
             7 => {
                 let first = self.project.channels[self.channel].step_key();
@@ -288,7 +296,7 @@ impl Create {
         if keys.iter().all(Option::is_none) {
             return say(s, "These pads have no kick, snare or hat: a ready kit has them all".into());
         }
-        let Some(len) = self.project.patterns.get(self.pattern).map(long) else { return };
+        let Some(len) = self.project.patterns.get(self.pattern).map(|p| long(p, self.channel)) else { return };
         self.edit();
         keys.iter().flatten().for_each(|k| self.wipe_key(*k));
         let Some(notes) = self.notes() else { return };
@@ -302,7 +310,7 @@ impl Create {
     /// The steps in `r`: a row for every pad with a sound where they fit, else the chosen pad's alone.
     pub(super) fn pad_steps_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let Some(pat) = self.project.patterns.get(self.pattern) else { return };
-        let (len, name) = (heard(pat), pat.name.clone());
+        let (len, name) = (heard(pat, self.channel), pat.name.clone());
         let pages = self.step_pages();
         self.pads.step_page = self.pads.step_page.min(pages - 1);
         let bar = format!("Bar {} of {pages}", self.pads.step_page + 1);

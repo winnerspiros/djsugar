@@ -96,9 +96,8 @@ impl Create {
         // Close cuts leave no room between them: there the middle of a slice still chooses it.
         let narrow = under.map_or(NEAR, |(_, part)| ((place(part.1) - place(part.0)) * 0.3).min(NEAR));
         if let Some((edge, _)) = near.filter(|c| c.1 < narrow) {
-            self.edit();
             self.choose_pad(if let Edge::Cut(n) = edge { n } else { last });
-            self.pads.edge = Some(edge);
+            self.hold_edge(edge);
         } else if let Some((n, _)) = under {
             self.choose_pad(n);
             self.sound_pad(s);
@@ -147,7 +146,11 @@ impl Create {
 
     /// Two fingers on the wave: what was under each stays under it.
     pub(in crate::sugar::create) fn pads_pinch(&mut self, a: (f32, f32), b: (f32, f32)) {
-        self.pads.edge = None;
+        // What the first finger pulled before the second came is as it was.
+        let before = self.pads.before.take();
+        if self.pads.edge.take().is_some() && self.kit() != before.as_deref() {
+            self.history.undo(&mut self.project);
+        }
         if self.pads.page != SLICES {
             return;
         }
@@ -202,8 +205,13 @@ impl Create {
         row.extend(notes.iter().map(of));
         if !others.contains(&first) {
             pat.steps[channel].fill(0);
+            pat.hits[channel].clear();
         }
         let end = pat.notes[channel].iter().map(|n| n.at + n.len).max().unwrap_or(0);
+        // A channel that goes round fewer steps would leave the rest out.
+        if pat.loops[channel] * STEP < end {
+            pat.loops[channel] = 0;
+        }
         // Room for the whole loop, in bars.
         let bars = end.saturating_sub(STEP / 2).div_ceil(STEP * 16).max(1);
         if bars * 16 > pat.len {
