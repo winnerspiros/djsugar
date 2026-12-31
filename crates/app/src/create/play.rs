@@ -42,8 +42,8 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
     // The steps in front, so a note on the same place is the one sorted after.
     let steps = pat.steps[from].iter().zip(0..).filter(|(v, k)| **v > 0 && k * STEP < round).map(|(&vel, k)| {
         let h = pat.hit(from, k as usize);
-        let n =
-            Note { pan: h.pan, fine: h.fine, modulation: h.modulation, chance: h.chance, ..Note::new(0, 1, key, vel) };
+        let (pan, fine, modulation, mod_y, chance) = (h.pan, h.fine, h.modulation, h.mod_y, h.chance);
+        let n = Note { pan, fine, modulation, mod_y, chance, ..Note::new(0, 1, key, vel) };
         let at = i64::from(k) * STEPS + i64::from(h.shift) * TICK;
         (raised(studio::Note { start: at, len: held, ..engine(&n) }, i32::from(h.pitch), pitched), false)
     });
@@ -115,6 +115,7 @@ fn engine(n: &Note) -> studio::Note {
         pan: f32::from(n.pan) / 64.0,
         bend: f32::from(n.fine) / 100.0,
         modulation: f32::from(n.modulation) / 127.0,
+        mod_y: f32::from(n.mod_y) / 127.0,
         release: f32::from(n.release) / 128.0,
         ..studio::Note::new(i64::from(n.at) * TICK, i64::from(n.len) * TICK, n.pitch, f32::from(n.vel) / 127.0)
     }

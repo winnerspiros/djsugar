@@ -228,6 +228,7 @@ impl Note {
             self.modulation,
             self.release,
             self.colour,
+            self.mod_y,
         ])
     }
 
@@ -244,6 +245,7 @@ impl Note {
             modulation: item(v, 9, 0, (0, 127)) as u8,
             release: item(v, 10, 64, (0, 127)) as u8,
             colour: item(v, 11, 0, (0, NOTE_COLOURS.len() as i64 - 1)) as u8,
+            mod_y: item(v, 12, 0, (0, 127)) as u8,
             ..Note::new(
                 item(v, 0, 0, (0, ticks)) as u32,
                 item(v, 1, 1, (1, ticks)) as u32,
@@ -256,11 +258,12 @@ impl Note {
 
 impl Pattern {
     fn to_json(&self) -> Value {
-        // Only the steps that have something besides velocity: [step, pan, fine, pitch, shift, modulation, chance].
+        // Only the steps that have something besides velocity: [step, pan, fine, pitch, shift, modulation, chance,
+        // mod_y].
         let hits = |row: &Vec<Hit>| {
             let odd = row.iter().enumerate().filter(|(_, h)| **h != Hit::default());
             Value::Array(
-                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance])).collect(),
+                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.mod_y])).collect(),
             )
         };
         json!({
@@ -294,6 +297,7 @@ impl Pattern {
                     shift: item(h, 4, 0, (-i64::from(STEP), i64::from(STEP))) as i8,
                     modulation: item(h, 5, 0, (0, 127)) as u8,
                     chance: item(h, 6, 100, (1, 100)) as u8,
+                    mod_y: item(h, 7, 0, (0, 127)) as u8,
                 };
             }
         }
@@ -687,11 +691,12 @@ mod tests {
             pan: -20,
             fine: 30,
             modulation: 90,
+            mod_y: 70,
             release: 10,
             colour: 4,
             ..pat.notes[4][0]
         };
-        *pat.hit_mut(1, 4) = Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, chance: 44 };
+        *pat.hit_mut(1, 4) = Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, mod_y: 6, chance: 44 };
         (pat.loops[2], pat.colour) = (12, 5);
         p.clips.push(Clip { offset: 3, colour: 2, ..Clip::new(1, 16, 16, Kind::Audio("/music/b.flac".into())) });
         let points = vec![Point { ease: Ease::Steps(3), ..Point::new(0.0, 0.2) }, Point::new(1.0, 0.9)];

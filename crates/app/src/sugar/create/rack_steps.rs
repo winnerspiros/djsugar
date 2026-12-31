@@ -249,6 +249,7 @@ pub fn to_steps(p: &mut Pattern, c: usize, key: u8, pitched: bool) {
             pitch: (i16::from(n.pitch) - i16::from(key)).clamp(-(REACH as i16), REACH as i16) as i8,
             shift,
             modulation: n.modulation,
+            mod_y: n.mod_y,
             chance: n.chance,
         };
     }
@@ -436,7 +437,7 @@ mod tests {
         song.set_sound(0, crate::create::Sound::Bass808);
         let key = song.channels[0].step_key();
         let mut p = song.patterns[0].clone();
-        *p.hit_mut(0, 6) = Hit { pan: 9, fine: -5, pitch: 3, shift: -6, modulation: 11, chance: 50 };
+        *p.hit_mut(0, 6) = Hit { pan: 9, fine: -5, pitch: 3, shift: -6, modulation: 11, mod_y: 12, chance: 50 };
         let before = p.clone();
         song.patterns[0] = p;
         song.steps_to_notes(0, 0);
