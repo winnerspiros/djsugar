@@ -2839,6 +2839,31 @@ mod tests {
     }
 
     #[test]
+    fn every_tools_panel_fits_every_screen_with_room_left_for_the_notes() {
+        for size in [PHONE, DESK, UPRIGHT] {
+            for tool in Tool::ALL {
+                let mut s = open(size, &[(0, 4, 60), (0, 4, 64), (0, 4, 67), (8, 2, 72)]);
+                s.create.roll_do(Pr::Tool(tool));
+                assert_eq!(s.create.roll.open.as_ref().map(|o| o.tool), Some(tool), "{tool:?} opens on notes");
+                paint_at(&mut s, size.0, size.1);
+                let g = s.create.roll.grid.r;
+                assert!(g.w >= 240.0 && g.h >= 48.0, "{size:?} {tool:?}: the notes are still seen: {g:?}");
+                let inside = |r: Rect| r.y + r.h <= size.1 + 0.5 && r.x + r.w <= size.0 + 0.5 && r.x >= -0.5;
+                for k in 0..tool.knobs().len() {
+                    let r = s.rect_of(Target::Create(Cr::Roll(Pr::Knob(k as u8)))).expect("each knob is drawn");
+                    // A knob with a dice beside it gives the dice its square.
+                    assert!(inside(r) && r.h >= 47.5 && r.w >= 80.0, "{size:?} {tool:?} knob {k}: {r:?}");
+                }
+                let presets = s.rect_of(Target::Create(Cr::Roll(Pr::Menu(Menu::Presets))));
+                assert_eq!(presets.is_some(), tool.keeps(), "{tool:?}: a tool that keeps settings has the button");
+                assert!(presets.is_none_or(|r| inside(r) && r.h >= 47.5), "{size:?} {tool:?}: {presets:?}");
+                let keep = s.rect_of(Target::Create(Cr::Roll(Pr::Done(true)))).expect("Keep is there");
+                assert!(inside(keep) && keep.h >= 47.5, "{size:?} {tool:?}: {keep:?}");
+            }
+        }
+    }
+
+    #[test]
     fn every_list_opens_on_every_screen_and_its_buttons_are_big_enough() {
         for (w, h) in [PHONE, DESK, UPRIGHT, (1200.0, 700.0)] {
             let menus = [
