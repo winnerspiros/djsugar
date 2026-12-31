@@ -1181,6 +1181,8 @@ impl Create {
                 shelves.push(g);
             }
         }
+        // One slot for a whole kind of sound is what is reached for first, on a phone above all.
+        shelves.sort_by_key(|g| *g != Group::Chain);
         for g in shelves {
             let kinds = EffectKind::ALL.iter().enumerate().filter(|x| x.1.group() == Some(g));
             let tiles: Vec<_> = kinds.map(|(k, x)| (x.name(), k as u8 + 1 == now, Fx::Kind(k as u8 + 1))).collect();
