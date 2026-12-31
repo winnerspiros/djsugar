@@ -752,6 +752,40 @@ fn copied_clips_find_their_pattern_again_and_stay_out_of_another_project() {
 }
 
 #[test]
+fn a_slice_turned_round_sounds_as_the_slice_backwards() {
+    let dir = std::env::temp_dir().join(format!("create-round-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Rise.wav");
+    // Four seconds, louder and louder: how loud it is tells where in the file it is.
+    let n = 4 * 44_100;
+    let flat: Vec<f32> = (0..n).flat_map(|i| [(i as f32 * 0.2).sin() * 0.8 * i as f32 / n as f32; 2]).collect();
+    std::fs::write(&path, crate::sounds::wav(2, 44_100, &flat)).unwrap();
+    let mut s = song(DESK);
+    s.create.project.bpm = 120.0;
+    s.create.project.clips = vec![Clip { offset: 8, ..Clip::new(1, 0, 8, Kind::Audio(path)) }];
+    s.create.choose(vec![0], Some(0));
+    paint_at(&mut s, DESK.0, DESK.1);
+    let from = std::time::Instant::now();
+    while s.create.list.waves.busy() && from.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.create.list.waves.collect();
+    }
+    // The loudness of each tenth of the slice, a second long.
+    let loud = |s: &State| -> Vec<f32> {
+        let out = crate::create::render::render(&s.create.project, What::Song, 44_100);
+        let tenth = |k: usize| out[k * 8_820..(k + 1) * 8_820].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        (0..10).map(tenth).collect()
+    };
+    let plain = loud(&s);
+    assert!(plain.windows(2).all(|w| w[1] > w[0]) && plain[0] > plain[9] * 0.4, "a second of the rise: {plain:?}");
+    clip(&mut s, Ct::Reverse);
+    let mut back = loud(&s);
+    back.reverse();
+    assert!(plain.iter().zip(&back).all(|(a, b)| (a - b).abs() < a * 0.05), "{plain:?} for {back:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_line_stays_in_time_as_its_clip_is_pulled_and_goes_with_it_when_stretched() {
     let mut s = song(DESK);
     let param = ParamId::new(1, Slot::Strip, STRIP_PAN);
