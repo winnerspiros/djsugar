@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 use super::Instrument;
 use crate::dsp::{Biquad, Noise, Shape, coef, db_to_gain, key_to_hz};
 use crate::param::{Desc, desc};
+use crate::sample::Sample;
 
 /// The kit's parts, in the order of their knobs.
 pub const PARTS: [&str; 8] = ["Kick", "Rim", "Snare", "Clap", "Closed hat", "Open hat", "Low tom", "High tom"];
@@ -20,6 +21,18 @@ macro_rules! part {
         ]
     };
 }
+
+/// The filter each part's noise goes through: shape, frequency and Q.
+const NOISE: [(Shape, f32, f32); 8] = [
+    (Shape::LowPass, 8000.0, 0.7),
+    (Shape::BandPass, 1700.0, 4.0),
+    (Shape::HighPass, 1500.0, 0.7),
+    (Shape::BandPass, 1200.0, 2.0),
+    (Shape::HighPass, 7000.0, 0.7),
+    (Shape::HighPass, 7000.0, 0.7),
+    (Shape::LowPass, 8000.0, 0.7),
+    (Shape::LowPass, 8000.0, 0.7),
+];
 
 const fn flat(parts: [[Desc; 3]; 8]) -> [Desc; 24] {
     let mut out = [parts[0][0]; 24];
@@ -51,7 +64,11 @@ struct Hit {
     phase: f32,
     amp: f32,
     noise_amp: f32,
+    /// How much of the tone's drop in pitch is left.
+    drop: f32,
     filter: Biquad,
+    /// Semitones this hit is bent by.
+    bend: f32,
 }
 
 #[derive(Debug)]
@@ -68,22 +85,40 @@ impl DrumMachine {
     }
 }
 
+/// One hit of `part` (of [`PARTS`]) as a sample, for pads with no file of their own.
+pub fn hit(part: usize, rate: f32) -> Sample {
+    let mut kit = DrumMachine::new(rate);
+    kit.note_on(KEYS[part.min(KEYS.len() - 1)], 1.0);
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    while !kit.idle() && left.len() < 4 * rate as usize {
+        let from = left.len();
+        left.resize(from + 512, 0.0);
+        right.resize(from + 512, 0.0);
+        kit.render(&mut left[from..], &mut right[from..]);
+    }
+    Sample::stereo(rate, left, right)
+}
+
 impl Instrument for DrumMachine {
     fn note_on(&mut self, key: u8, velocity: f32) {
         let Some(part) = KEYS.iter().position(|&k| k == key) else { return };
         if part == 4 {
             self.hits[5].on = false;
         }
-        let (shape, hz, q) = match part {
-            1 => (Shape::BandPass, 1700.0, 4.0),
-            2 => (Shape::HighPass, 1500.0, 0.7),
-            3 => (Shape::BandPass, 1200.0, 2.0),
-            4 | 5 => (Shape::HighPass, 7000.0, 0.7),
-            _ => (Shape::LowPass, 8000.0, 0.7),
-        };
+        let (shape, hz, q) = NOISE[part];
         let mut filter = Biquad::default();
         filter.set(shape, hz, q, 0.0, self.rate);
-        self.hits[part] = Hit { on: true, t: 0, velocity, phase: 0.0, amp: 1.0, noise_amp: 1.0, filter };
+        self.hits[part] =
+            Hit { on: true, t: 0, velocity, phase: 0.0, amp: 1.0, noise_amp: 1.0, drop: 1.0, filter, bend: 0.0 };
+    }
+
+    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
+        let Some(part) = KEYS.iter().position(|&k| k == key) else { return };
+        let h = &mut self.hits[part];
+        // Noise has no pitch of its own: its filter moves instead.
+        let (shape, hz, q) = NOISE[part];
+        h.filter.set(shape, (hz * (bend / 12.0).exp2()).min(self.rate * 0.45), q, 0.0, self.rate);
+        h.bend = bend;
     }
 
     fn note_off(&mut self, _key: u8) {}
@@ -92,6 +127,10 @@ impl Instrument for DrumMachine {
         for h in &mut self.hits {
             h.on = false;
         }
+    }
+
+    fn idle(&self) -> bool {
+        self.hits.iter().all(|h| !h.on)
     }
 
     fn set(&mut self, index: usize, value: f32) {
@@ -105,7 +144,7 @@ impl Instrument for DrumMachine {
         for (part, h) in self.hits.iter_mut().enumerate().filter(|h| h.1.on) {
             let [level, tune, decay] = [self.p[3 * part], self.p[3 * part + 1], self.p[3 * part + 2]];
             let g = db_to_gain(level) * h.velocity;
-            let tune = (tune / 12.0).exp2();
+            let tune = ((tune + h.bend) / 12.0).exp2();
             // Tone base and drop, tone decay, noise decay, tone share (ms and Hz).
             let (base, drop, tone_ms, noise_ms, tone_mix) = match part {
                 0 => (50.0, 100.0, 300.0, 4.0, 1.0),
@@ -121,7 +160,8 @@ impl Instrument for DrumMachine {
             let sweep = coef(35.0, rate);
             for (l, r) in left.iter_mut().zip(right.iter_mut()) {
                 let ms = h.t as f32 * 1000.0 / rate;
-                let hz = (base + drop * sweep.powf(h.t as f32)) * tune;
+                let hz = (base + drop * h.drop) * tune;
+                h.drop *= sweep;
                 h.phase = (h.phase + hz / rate).fract();
                 let tone = (TAU * h.phase).sin() * h.amp;
                 // The clap's three quick bursts before its tail.
@@ -204,6 +244,10 @@ impl Instrument for Bass808 {
         self.amp = 0.0;
     }
 
+    fn idle(&self) -> bool {
+        self.amp < 1e-5
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         if let Some(d) = BASS_PARAMS.get(index) {
             self.p[index] = value.clamp(d.min, d.max);
@@ -211,7 +255,7 @@ impl Instrument for Bass808 {
     }
 
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
-        if self.amp < 1e-5 {
+        if self.idle() {
             return;
         }
         let [tune, decay, drive, glide, punch, volume] = self.p;
@@ -228,6 +272,39 @@ impl Instrument for Bass808 {
             *r += y;
             self.amp *= fall;
             self.punch *= punch_fall;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bent_hit_is_higher_and_only_that_one() {
+        // Upward crossings of zero in the first tenth of a second.
+        let turns = |bend: f32| {
+            let mut kit = DrumMachine::new(48_000.0);
+            kit.note_on(KEYS[7], 1.0);
+            kit.expression(KEYS[7], bend, 0.0, 0.0);
+            let (mut l, mut r) = (vec![0.0; 4800], vec![0.0; 4800]);
+            kit.render(&mut l, &mut r);
+            kit.note_on(KEYS[7], 1.0);
+            assert_eq!(kit.hits[7].bend, 0.0, "the next hit is plain again");
+            l.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32
+        };
+        let (plain, up) = (turns(0.0), turns(12.0));
+        assert!((up / plain - 2.0).abs() < 0.25, "an octave up: {plain} turns, then {up}");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_part_is_a_hit_that_starts_at_once_and_ends() {
+        for (part, name) in PARTS.iter().enumerate() {
+            let s = hit(part, 48_000.0);
+            let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(s.len() < 4 * 48_000 && peak(&s.left[..2400]) > 0.1, "{name}: {} frames", s.len());
+            assert!(peak(&s.left[s.len() - 100..]) < 1e-3, "{name} rings out");
         }
     }
 }

@@ -3,8 +3,9 @@
 //! a note pressed while another is held sliding to its pitch.
 
 use std::f32::consts::TAU;
-use std::sync::OnceLock;
 
+use super::knobs::Shown;
+use super::wavetable::Table;
 use super::{Instrument, VOICES, pick_voice};
 use crate::dsp::{Adsr, Svf, coef, db_to_gain, key_to_hz, poly_blep};
 use crate::param::{Desc, desc};
@@ -28,65 +29,39 @@ pub const SYNTH_PARAMS: [Desc; 17] = [
     desc("Volume", -60.0, 6.0, -6.0),
     desc("Glide", 0.0, 2000.0, 0.0),
 ];
-const GLIDE: usize = 16;
+pub(super) const GLIDE: usize = 16;
 
-const TABLE: usize = 2048;
-const LEVELS: usize = 11;
-const SHAPES: usize = 4;
+/// How the knobs read.
+pub(super) const SHOWN: [Shown; 17] = [
+    Shown::Choice(&["Analog", "Wavetable", "FM"]),
+    Shown::Choice(&["Saw", "Square", "Triangle", "Sine"]),
+    Shown::Cents,
+    Shown::Percent,
+    Shown::Times,
+    Shown::Plain,
+    Shown::Milliseconds,
+    Shown::Hz,
+    Shown::Percent,
+    Shown::Octaves,
+    Shown::Milliseconds,
+    Shown::Milliseconds,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Milliseconds,
+    Shown::Decibels,
+    Shown::Milliseconds,
+];
 
-/// Sine, triangle, saw and square, each at [`LEVELS`] harmonic limits (1024, 512, .. 1).
-struct Tables(Vec<f32>);
+/// The triangle's frame in [`Table::basic`].
+const TRIANGLE: usize = 1;
 
-impl Tables {
-    fn get() -> &'static Tables {
-        static T: OnceLock<Tables> = OnceLock::new();
-        T.get_or_init(|| {
-            let sin: Vec<f32> = (0..TABLE).map(|i| (TAU * i as f32 / TABLE as f32).sin()).collect();
-            let mut out = vec![0.0; SHAPES * LEVELS * (TABLE + 1)];
-            for shape in 0..SHAPES {
-                for level in 0..LEVELS {
-                    let top = (TABLE / 2) >> level;
-                    let t = &mut out[(shape * LEVELS + level) * (TABLE + 1)..][..TABLE + 1];
-                    for n in 1..top.max(2) {
-                        let a = match shape {
-                            0 => f32::from(n == 1),
-                            1 if n % 2 == 1 => {
-                                (if n % 4 == 1 { 1.0 } else { -1.0 }) * 8.0
-                                    / (std::f32::consts::PI * std::f32::consts::PI * (n * n) as f32)
-                            }
-                            2 => 2.0 / (std::f32::consts::PI * n as f32),
-                            3 if n % 2 == 1 => 4.0 / (std::f32::consts::PI * n as f32),
-                            _ => 0.0,
-                        };
-                        if a != 0.0 {
-                            for (i, v) in t[..TABLE].iter_mut().enumerate() {
-                                *v += a * sin[(n * i) % TABLE];
-                            }
-                        }
-                    }
-                    t[TABLE] = t[0];
-                }
-            }
-            Tables(out)
-        })
-    }
-
-    /// `shape` (0..3, fractional morphs) at `phase` 0..1 for a tone of `harmonics` below the top.
-    #[inline]
-    fn read(&self, shape: f32, phase: f32, harmonics: f32) -> f32 {
-        let level = (((TABLE / 2) as f32 / harmonics.max(1.0)).log2().ceil().max(0.0) as usize).min(LEVELS - 1);
-        let s = shape.clamp(0.0, (SHAPES - 1) as f32);
-        let a = (s as usize).min(SHAPES - 2);
-        let f = s - a as f32;
-        let p = phase * TABLE as f32;
-        let i = p as usize % TABLE;
-        let fr = p - p.floor();
-        let at = |sh: usize| {
-            let t = &self.0[(sh * LEVELS + level) * (TABLE + 1)..];
-            t[i] + (t[i + 1] - t[i]) * fr
-        };
-        at(a) + (at(a + 1) - at(a)) * f
-    }
+/// A cycle's value at `phase` 0 to 1.
+#[inline]
+fn read(cycle: &[f32], phase: f32) -> f32 {
+    let len = cycle.len() - 1;
+    let p = phase * len as f32;
+    let i = (p as usize).min(len - 1);
+    cycle[i] + (cycle[i + 1] - cycle[i]) * (p - i as f32)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -116,20 +91,16 @@ pub struct Synth {
     p: [f32; 17],
     pub(super) voices: [Voice; VOICES],
     count: u64,
-    tables: &'static Tables,
-}
-
-impl std::fmt::Debug for Tables {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("wavetables")
-    }
+    /// What the FM envelope falls by each frame.
+    mod_fall: f32,
 }
 
 impl Synth {
     pub fn new(rate: f32) -> Self {
-        let tables = Tables::get();
-        let mut s =
-            Self { rate, p: SYNTH_PARAMS.map(|d| d.default), voices: [Voice::default(); VOICES], count: 0, tables };
+        // Made here, not on the first note.
+        Table::basic();
+        let p = SYNTH_PARAMS.map(|d| d.default);
+        let mut s = Self { rate, p, voices: [Voice::default(); VOICES], count: 0, mod_fall: coef(p[6], rate) };
         s.envelopes();
         s
     }
@@ -142,37 +113,42 @@ impl Synth {
         }
     }
 
-    fn oscillator(&self, v: &mut Voice, hz: f32) -> f32 {
+    /// The next sample at `hz` of the engine and wave picked, `level` being the wavetable level for it and `spread`
+    /// the second oscillator's pitch beside the first.
+    #[inline]
+    fn oscillator(&self, v: &mut Voice, hz: f32, level: usize, (engine, wave, spread): (u32, u32, f32)) -> f32 {
         let p = &self.p;
         let dt = hz / self.rate;
-        let harmonics = 0.5 / dt.max(1e-6);
-        match p[0].round() as u32 {
+        match engine {
             1 => {
-                let x = self.tables.read(p[3] * 3.0, v.phase[0], harmonics);
+                // Sine, triangle, saw and square, one easing into the next.
+                let (t, place) = (Table::basic(), p[3] * 3.0);
+                let a = (place as usize).min(t.frames() - 2);
+                let (one, two) = (read(t.cycle(a, level), v.phase[0]), read(t.cycle(a + 1, level), v.phase[0]));
+                let x = one + (two - one) * (place - a as f32);
                 v.phase[0] = (v.phase[0] + dt).fract();
                 x
             }
             2 => {
                 let m = (TAU * v.mod_phase).sin() * p[5] * v.mod_env;
                 v.mod_phase = (v.mod_phase + dt * p[4]).fract();
-                v.mod_env *= coef(p[6], self.rate);
+                v.mod_env *= self.mod_fall;
                 let x = (TAU * v.phase[0] + m).sin();
                 v.phase[0] = (v.phase[0] + dt).fract();
                 x
             }
             _ => {
                 let mut sum = 0.0;
-                let spread = (p[2] / 1200.0).exp2();
                 let osc = if p[2] > 0.0 { 2 } else { 1 };
                 for (o, ph) in v.phase.iter_mut().take(osc).enumerate() {
                     let d = if o == 0 { dt } else { dt * spread };
                     let t = *ph;
-                    sum += match p[1].round() as u32 {
+                    sum += match wave {
                         1 => {
                             let sq = if t < 0.5 { 1.0 } else { -1.0 };
                             sq + poly_blep(t, d) - poly_blep((t + 0.5).fract(), d)
                         }
-                        2 => self.tables.read(1.0, t, 0.5 / d),
+                        2 => read(Table::basic().cycle(TRIANGLE, level), t),
                         3 => (TAU * t).sin(),
                         _ => 2.0 * t - 1.0 - poly_blep(t, d),
                     };
@@ -212,6 +188,13 @@ impl Instrument for Synth {
         v.filt_env.gate(true);
     }
 
+    fn hurry(&mut self, key: u8, by: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.key == key && !v.amp.is_released()) {
+            v.amp.hurry(by);
+            v.filt_env.hurry(by);
+        }
+    }
+
     fn note_off(&mut self, key: u8) {
         for v in self.voices.iter_mut().filter(|v| v.key == key && !v.amp.is_released()) {
             v.amp.gate(false);
@@ -238,9 +221,16 @@ impl Instrument for Synth {
         }
     }
 
+    fn idle(&self) -> bool {
+        self.voices.iter().all(|v| v.amp.is_idle())
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         if let Some(d) = SYNTH_PARAMS.get(index) {
             self.p[index] = value.clamp(d.min, d.max);
+            if index == 6 {
+                self.mod_fall = coef(self.p[6], self.rate);
+            }
             if (10..=14).contains(&index) {
                 self.envelopes();
             }
@@ -251,9 +241,12 @@ impl Instrument for Synth {
         let gain = db_to_gain(self.p[15]);
         let (cut, res, depth) = (self.p[7], self.p[8], self.p[9]);
         let glide = coef(self.p[GLIDE].max(1.0), self.rate / 16.0);
+        let picked = (self.p[0].round() as u32, self.p[1].round() as u32, (self.p[2] / 1200.0).exp2());
         let mut voices = self.voices;
         for v in voices.iter_mut().filter(|v| !v.amp.is_idle()) {
             let mut hz = key_to_hz(v.pitch + v.bend);
+            let fits = |hz: f32| Table::level(0.5 * self.rate / hz);
+            let mut harmonics = fits(hz);
             let level = v.velocity + v.pressure * (1.0 - v.velocity);
             let (pl, pr) = ((1.0 - v.pan).min(1.0), (1.0 + v.pan).min(1.0));
             for (n, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
@@ -267,9 +260,10 @@ impl Instrument for Synth {
                             v.pitch = to;
                         }
                         hz = key_to_hz(v.pitch + v.bend);
+                        harmonics = fits(hz);
                     }
                 }
-                let x = self.oscillator(v, hz);
+                let x = self.oscillator(v, hz, harmonics, picked);
                 let y = v.filter.run(0, x).low * v.amp.tick() * level * gain;
                 *l += y * pl;
                 *r += y * pr;

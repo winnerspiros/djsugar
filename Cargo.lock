@@ -1353,6 +1353,7 @@ dependencies = [
 name = "djsugar-engine"
 version = "0.1.0"
 dependencies = [
+ "audio_thread_priority",
  "cpal",
  "djsugar-asr",
  "djsugar-control",
@@ -1451,6 +1452,7 @@ dependencies = [
  "block2 0.6.2",
  "clack-extensions",
  "clack-host",
+ "djsugar-studio",
  "libc",
  "libloading 0.9.1",
  "memmap2",
@@ -1515,6 +1517,7 @@ version = "0.1.0"
 dependencies = [
  "djsugar-plugin-host",
  "djsugar-stretch",
+ "realfft",
  "serde",
  "serde_json",
 ]

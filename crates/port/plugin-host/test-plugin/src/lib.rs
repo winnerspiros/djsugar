@@ -1,5 +1,5 @@
 //! A tiny CLAP effect for the plugin-host tests: a stereo gain with one parameter ("Gain", 0 to 2, default 1) and a reported latency of 64 frames, plus a second parameter ("Tempo out") that copies the host's tempo into the left channel's first sample, and
-//! the key of the block's first note-on into its second, so tests can check the transport and notes arrive. Its state (what a host saves and loads) is the gain, as 8 bytes. Its own presets, through CLAP preset discovery and preset load: "Loud" (gain 1.5) and
+//! the key of the block's first note-on into its second, so tests can check the transport and notes arrive. A mono sidechain, its second input, is added to both sides. Its state (what a host saves and loads) is the gain, as 8 bytes. Its own presets, through CLAP preset discovery and preset load: "Loud" (gain 1.5) and
 //! "Quiet" (0.25) inside the plugin, a preset for another plugin a host should leave out, and any `.gain` file (the gain as text) in the folder `DJSUGAR_TEST_PRESETS` names. It is a real `.clap` binary, loaded through the same path as third-party plugins.
 
 use std::ffi::{CStr, CString};
@@ -108,6 +108,8 @@ impl DefaultPluginFactory for TestGain {
 
 pub struct Processor<'a> {
     shared: &'a Shared,
+    /// The block's sidechain.
+    side: Vec<f32>,
 }
 
 impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for Processor<'a> {
@@ -115,9 +117,9 @@ impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for Processor<'a> {
         _host: HostAudioProcessorHandle<'a>,
         _main: &MainThread<'a>,
         shared: &'a Shared,
-        _config: PluginAudioConfiguration,
+        config: PluginAudioConfiguration,
     ) -> Result<Self, PluginError> {
-        Ok(Self { shared })
+        Ok(Self { shared, side: vec![0.0; config.max_frames_count as usize] })
     }
 
     fn process(&mut self, process: Process, mut audio: Audio, events: Events) -> Result<ProcessStatus, PluginError> {
@@ -126,6 +128,14 @@ impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for Processor<'a> {
         let tempo = process.transport.map(|t: &TransportEvent| t.tempo);
         let tempo_out = self.shared.get(TEMPO_OUT).unwrap_or(0.0) > 0.5;
         let note = events.input.iter().find_map(|e| e.as_event::<NoteOnEvent>().map(|n| n.key()));
+        let side = &mut self.side[..audio.frames_count() as usize];
+        side.fill(0.0);
+        if let Some(port) = audio.input_port(1)
+            && let Some(channels) = port.channels()?.into_f32()
+            && let Some(x) = channels.channel(0)
+        {
+            side.copy_from_slice(x);
+        }
         for mut port in &mut audio {
             let Some(pairs) = port.channels()?.into_f32() else {
                 continue;
@@ -150,6 +160,9 @@ impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for Processor<'a> {
                         buf
                     }
                 };
+                for (y, s) in out.iter_mut().zip(side.iter()) {
+                    *y += s;
+                }
                 if tempo_out && ch == 0 && out.len() > 1 {
                     out[0] = tempo.unwrap_or(-1.0) as f32;
                     out[1] = match note {
@@ -170,8 +183,8 @@ impl PluginAudioProcessorParams for Processor<'_> {
 }
 
 impl PluginAudioPortsImpl for MainThread<'_> {
-    fn count(&self, _is_input: bool) -> u32 {
-        1
+    fn count(&self, is_input: bool) -> u32 {
+        if is_input { 2 } else { 1 }
     }
 
     fn get(&self, index: u32, is_input: bool, writer: &mut AudioPortInfoWriter) {
@@ -182,6 +195,15 @@ impl PluginAudioPortsImpl for MainThread<'_> {
                 channel_count: 2,
                 flags: AudioPortFlags::IS_MAIN,
                 port_type: Some(AudioPortType::STEREO),
+                in_place_pair: None,
+            });
+        } else if is_input {
+            writer.set(&AudioPortInfo {
+                id: ClapId::new(1),
+                name: b"Sidechain",
+                channel_count: 1,
+                flags: AudioPortFlags::empty(),
+                port_type: Some(AudioPortType::MONO),
                 in_place_pair: None,
             });
         }

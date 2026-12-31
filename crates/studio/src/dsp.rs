@@ -14,6 +14,135 @@ pub fn key_to_hz(key: f32) -> f32 {
     440.0 * ((key - 69.0) / 12.0).exp2()
 }
 
+/// 2 to the `x`, within 3 parts in ten million; loops of it run on several numbers at once.
+#[inline]
+pub fn fast_exp2(x: f32) -> f32 {
+    // Adding 1.5 x 2^23 leaves the nearest whole number in the low bits.
+    const WHOLE: f32 = 12_582_912.0;
+    let x = x.clamp(-126.0, 126.0);
+    let t = x + WHOLE;
+    let f = x - (t - WHOLE);
+    let p = 0.001_333_355_8 + f * 0.000_154_035_3;
+    let p = 0.055_504_11 + f * (0.009_618_129 + f * p);
+    let p = 1.0 + f * (std::f32::consts::LN_2 + f * (0.240_226_5 + f * p));
+    p * f32::from_bits((t.to_bits() << 23).wrapping_add(0x3F80_0000))
+}
+
+/// The base-2 logarithm of a positive number, within a millionth.
+#[inline]
+pub fn fast_log2(x: f32) -> f32 {
+    // Split at the square root of a half, so the mantissa sits around 1.
+    let bits = x.max(f32::MIN_POSITIVE).to_bits() as i32;
+    let e = (bits - 0x3F35_04F3) >> 23;
+    let m = f32::from_bits((bits - (e << 23)) as u32);
+    let s = (m - 1.0) / (m + 1.0);
+    let q = s * s;
+    e as f32 + s * (2.885_39 + q * (0.961_796_7 + q * (0.577_078 + q * 0.412_198_6)))
+}
+
+/// The sine of a phase in turns (1 is the whole circle), within a millionth.
+#[inline]
+pub fn fast_sin(turns: f32) -> f32 {
+    const WHOLE: f32 = 12_582_912.0;
+    let x = turns - ((turns + WHOLE) - WHOLE);
+    let a = x.abs();
+    let w = a.min(0.5 - a) * TAU;
+    let q = w * w;
+    let p = 2.755_731_9e-6 - q * 2.505_210_8e-8;
+    let p = 1.0 - q * (1.0 / 6.0 - q * (1.0 / 120.0 - q * (1.0 / 5040.0 - q * p)));
+    (w * p).copysign(x)
+}
+
+/// The hyperbolic tangent, the usual soft clip, within a millionth.
+#[inline]
+pub fn fast_tanh(x: f32) -> f32 {
+    // Past 9 it is 1 to the last bit.
+    let e = fast_exp2(x.clamp(-9.0, 9.0) * (2.0 * std::f32::consts::LOG2_E));
+    (e - 1.0) / (e + 1.0)
+}
+
+/// A phase in turns that moved on by less than one, back in 0 to 1. `fract` calls into the system's library on
+/// processors without a rounding instruction.
+#[inline]
+pub fn wrapped(phase: f32) -> f32 {
+    phase - f32::from(phase >= 1.0)
+}
+
+/// [`db_to_gain`] for every sample of a level.
+#[inline]
+pub fn fast_db_to_gain(db: f32) -> f32 {
+    fast_exp2(db * (std::f32::consts::LOG2_10 / 20.0))
+}
+
+/// [`gain_to_db`] for every sample of a level.
+#[inline]
+pub fn fast_gain_to_db(g: f32) -> f32 {
+    fast_log2(g.max(1e-9)) * (20.0 * std::f32::consts::LOG10_2)
+}
+
+/// While it lives, this thread's arithmetic takes numbers too small to hear (denormals) as zero: many processors
+/// count with them slowly, so a fading tail could cost many times its usual share.
+#[derive(Debug)]
+pub struct NoDenormals(#[cfg_attr(miri, allow(dead_code))] u64, std::marker::PhantomData<*const ()>);
+
+#[allow(unsafe_code, reason = "reads and sets the calling thread's floating-point control register")]
+mod control {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    pub(super) const FLUSH: u64 = 0x8040;
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    pub(super) const FLUSH: u64 = 1 << 24;
+    #[cfg(any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    pub(super) const FLUSH: u64 = 0;
+
+    pub(super) fn get() -> u64 {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            let mut csr = 0u32;
+            // SAFETY: stores this thread's MXCSR in our own variable.
+            unsafe { std::arch::asm!("stmxcsr [{}]", in(reg) &mut csr, options(nostack)) };
+            u64::from(csr)
+        }
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            let fpcr: u64;
+            // SAFETY: only reads this thread's FPCR.
+            unsafe { std::arch::asm!("mrs {}, fpcr", out(reg) fpcr, options(nomem, nostack)) };
+            fpcr
+        }
+        #[cfg(any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+        0
+    }
+
+    pub(super) fn set(_v: u64) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            let csr = _v as u32;
+            // SAFETY: `_v` came from `get`, with at most the two flush bits added; no other state changes.
+            unsafe { std::arch::asm!("ldmxcsr [{}]", in(reg) &csr, options(nostack, readonly)) };
+        }
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        // SAFETY: as above, with the one flush bit.
+        unsafe {
+            std::arch::asm!("msr fpcr, {}", in(reg) _v, options(nomem, nostack));
+        }
+    }
+}
+
+impl NoDenormals {
+    #[must_use]
+    pub fn on() -> Self {
+        let was = control::get();
+        control::set(was | control::FLUSH);
+        Self(was, std::marker::PhantomData)
+    }
+}
+
+impl Drop for NoDenormals {
+    fn drop(&mut self) {
+        control::set(self.0);
+    }
+}
+
 /// A one-pole coefficient that settles to 63% in `ms`.
 pub fn coef(ms: f32, rate: f32) -> f32 {
     if ms <= 0.0 { 0.0 } else { (-1.0 / (ms * 0.001 * rate)).exp() }
@@ -87,6 +216,27 @@ impl Biquad {
         y
     }
 
+    /// Filters both sides in place.
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let ([b0, b1, b2], [a1, a2]) = (self.b, self.a);
+        let [[mut l1, mut l2], [mut r1, mut r2]] = self.z;
+        for (l, r) in left.iter_mut().zip(right) {
+            let (x, y) = (*l, *r);
+            *l = b0 * x + l1;
+            *r = b0 * y + r1;
+            l1 = b1 * x - a1 * *l + l2;
+            r1 = b1 * y - a1 * *r + r2;
+            l2 = b2 * x - a2 * *l;
+            r2 = b2 * y - a2 * *r;
+        }
+        self.z = [[l1, l2], [r1, r2]];
+    }
+
+    /// Set so that sound passes unchanged, as a bell or shelf at 0 dB: running it can be skipped.
+    pub fn passes(&self) -> bool {
+        (self.b[0] - 1.0).abs() < 1e-6 && self.b[1..] == self.a
+    }
+
     pub fn reset(&mut self) {
         self.z = [[0.0; 2]; 2];
     }
@@ -107,6 +257,8 @@ impl Biquad {
 pub struct Svf {
     g: f32,
     k: f32,
+    /// 1 / (1 + g (g + k)).
+    d: f32,
     s: [[f32; 2]; 2],
 }
 
@@ -121,19 +273,31 @@ pub struct SvfOut {
 impl Svf {
     /// `res` from 0 (gentle) to 1 (near self-oscillation).
     pub fn set(&mut self, freq: f32, res: f32, rate: f32) {
-        self.g = (PI * (freq / rate).clamp(1e-5, 0.49)).tan();
+        let half = 0.5 * (freq / rate).clamp(1e-5, 0.49);
+        self.g = fast_sin(half) / fast_sin(half + 0.25);
         self.k = 2.0 - 1.98 * res.clamp(0.0, 1.0);
+        self.d = (1.0 + self.g * (self.g + self.k)).recip();
     }
 
     #[inline]
     pub fn run(&mut self, ch: usize, x: f32) -> SvfOut {
         let [s1, s2] = &mut self.s[ch];
-        let h = (x - (self.g + self.k) * *s1 - *s2) / (1.0 + self.g * (self.g + self.k));
+        let h = (x - (self.g + self.k) * *s1 - *s2) * self.d;
         let b = self.g * h + *s1;
         let l = self.g * b + *s2;
         *s1 = self.g * h + b;
         *s2 = self.g * b + l;
         SvfOut { low: l, band: b, high: h }
+    }
+
+    /// Filters both sides in place, keeping what `take` picks or mixes of the three outputs.
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32], take: impl Fn(SvfOut) -> f32) {
+        let mut f = *self;
+        for (l, r) in left.iter_mut().zip(right) {
+            *l = take(f.run(0, *l));
+            *r = take(f.run(1, *r));
+        }
+        *self = f;
     }
 
     pub fn reset(&mut self) {
@@ -150,6 +314,9 @@ pub struct Adsr {
     decay: f32,
     sustain: f32,
     release: f32,
+    /// What the note let go falls by: the release, hurried or held back for this note alone.
+    fall: f32,
+    hurry: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -168,9 +335,19 @@ impl Adsr {
         self.decay = coef(d.max(0.1) / 4.6, rate);
         self.sustain = s.clamp(0.0, 1.0);
         self.release = coef(r.max(0.1) / 4.6, rate);
+        self.fall = self.release;
+    }
+
+    /// The next release goes `1 + by` times as fast.
+    pub fn hurry(&mut self, by: f32) {
+        self.hurry = by;
     }
 
     pub fn gate(&mut self, on: bool) {
+        if on {
+            self.hurry = 0.0;
+        }
+        self.fall = if self.hurry == 0.0 { self.release } else { self.release.powf(1.0 + self.hurry) };
         self.stage = match (on, self.stage) {
             (true, _) => Stage::Attack,
             (false, Stage::Idle) => Stage::Idle,
@@ -205,7 +382,7 @@ impl Adsr {
             }
             Stage::Decay => self.level = self.sustain + (self.level - self.sustain) * self.decay,
             Stage::Release => {
-                self.level *= self.release;
+                self.level *= self.fall;
                 if self.level < 1e-4 {
                     self.level = 0.0;
                     self.stage = Stage::Idle;
@@ -250,6 +427,13 @@ impl DelayLine {
         let b = (a + mask) & mask;
         let buf = &self.buf[ch];
         buf[a] + (buf[b] - buf[a]) * f
+    }
+
+    /// Both sides `delay` whole frames back (0 is the newest).
+    #[inline]
+    pub fn tap(&self, delay: usize) -> (f32, f32) {
+        let i = self.at.wrapping_sub(delay) & (self.len() - 1);
+        (self.buf[0][i], self.buf[1][i])
     }
 
     pub fn clear(&mut self) {
@@ -328,6 +512,55 @@ mod tests {
     }
 
     #[test]
+    fn the_fast_curves_follow_the_exact_ones() {
+        for i in -4000..4000 {
+            let x = i as f32 * 0.01;
+            assert!((fast_exp2(x) / x.exp2() - 1.0).abs() < 1e-6, "2^{x}");
+            assert!((fast_sin(x) - (f64::from(x) * std::f64::consts::TAU).sin() as f32).abs() < 2e-6, "sin {x}");
+            assert!((fast_tanh(x) - x.tanh()).abs() < 1e-6, "tanh {x}");
+            let y = x.exp2();
+            assert!((fast_log2(y) - y.log2()).abs() < 4e-6, "log2 {y}");
+            let db = x * 2.0;
+            assert!((fast_gain_to_db(fast_db_to_gain(db)) - db).abs() < 2e-5 * db.abs().max(1.0), "{db} dB");
+        }
+        assert!((fast_gain_to_db(0.0) + 180.0).abs() < 1e-3);
+        assert_eq!([0.25, 1.0, 1.25].map(wrapped), [0.25, 0.0, 0.25]);
+    }
+
+    #[test]
+    fn whole_blocks_filter_as_single_samples_do() {
+        let (mut n, mut m) = (Noise::default(), Noise(77));
+        let (l, r): (Vec<f32>, Vec<f32>) = (0..500).map(|_| (n.white(), m.white())).unzip();
+        let (mut a, mut c) = (Biquad::default(), Svf::default());
+        a.set(Shape::Peak, 900.0, 2.0, 5.0, 48_000.0);
+        c.set(3000.0, 0.6, 48_000.0);
+        let (mut b, mut d) = (a, c);
+        let (mut x, mut y) = (l.clone(), r.clone());
+        a.process(&mut x, &mut y);
+        c.process(&mut x, &mut y, |o| o.low - o.high);
+        for i in 0..l.len() {
+            let (p, q) = (b.run(0, l[i]), b.run(1, r[i]));
+            let (p, q) = (d.run(0, p), d.run(1, q));
+            assert_eq!((x[i], y[i]), (p.low - p.high, q.low - q.high), "frame {i}");
+        }
+        assert!(!b.passes());
+        b.set(Shape::Peak, 900.0, 2.0, 0.0, 48_000.0);
+        assert!(b.passes() && Biquad::default().passes());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "sets the CPU's flush-to-zero mode, which Miri does not model")]
+    fn denormals_count_as_zero_only_while_asked() {
+        let half = || std::hint::black_box(f32::MIN_POSITIVE) * std::hint::black_box(0.5f32);
+        assert!(half() > 0.0);
+        {
+            let _quiet = NoDenormals::on();
+            assert_eq!(half(), 0.0);
+        }
+        assert!(half() > 0.0);
+    }
+
+    #[test]
     fn svf_low_pass_passes_dc() {
         let mut f = Svf::default();
         f.set(500.0, 0.0, 48_000.0);
@@ -364,6 +597,7 @@ mod tests {
             d.write(0.0, 0.0);
         }
         assert_eq!(d.read(0, 9.0), 1.0);
+        assert_eq!(d.tap(9), (1.0, -1.0));
         assert_eq!(d.read(1, 9.0), -1.0);
         assert_eq!(d.read(0, 8.0), 0.0);
         assert!((d.read(0, 8.5) - 0.5).abs() < 1e-6);
