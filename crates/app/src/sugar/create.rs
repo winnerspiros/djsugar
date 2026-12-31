@@ -29,6 +29,7 @@ mod kit;
 mod midi;
 mod midi_panel;
 mod mixer;
+mod mixer_auto;
 mod pads;
 mod pianoroll;
 mod pianoroll_chords;

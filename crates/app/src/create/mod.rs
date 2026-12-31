@@ -3,6 +3,7 @@
 #![allow(dead_code, unused_imports, reason = "called by the rack, roll, playlist and mixer pages as they land")]
 
 pub mod arrange;
+pub mod balance;
 pub mod borrow;
 pub mod browse;
 pub mod bundle;
