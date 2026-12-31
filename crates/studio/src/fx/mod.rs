@@ -12,6 +12,7 @@ mod eq;
 mod filter;
 mod formant;
 mod formula;
+mod frames;
 mod grain;
 mod heat;
 mod hush;
