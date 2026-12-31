@@ -257,15 +257,21 @@ mod tests {
     #[test]
     fn every_knob_of_every_instrument_is_on_a_page_a_finger_can_turn() {
         let older = [Kind::Synth, Kind::Drums, Kind::Bass808, Kind::Trio, Kind::Bass, Kind::Deep { table: None }];
-        for kind in
-            older.into_iter().chain([Kind::Organ, Kind::Drum, Kind::Epiano, Kind::Piano, Kind::Struck, Kind::Boom, Kind::Fm])
-        {
+        for kind in older.into_iter().chain([
+            Kind::Organ,
+            Kind::Drum,
+            Kind::Epiano,
+            Kind::Piano,
+            Kind::Struck,
+            Kind::Boom,
+            Kind::Fm,
+        ]) {
             let spec = InstrumentSpec::new(kind.clone());
             let parts = spec.groups().len().max(1);
             for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {
                 let mut s = open(kind.clone());
                 let mut seen = vec![false; spec.descs().len()];
-                for (part, page) in (0..parts).flat_map(|a| (0..5).map(move |b| (a, b))) {
+                for (part, page) in (0..parts).flat_map(|a| (0..8).map(move |b| (a, b))) {
                     (s.create.fx.part, s.create.fx.page) = (part as u8, page);
                     paint_at(&mut s, w, h);
                     for x in &s.hits {

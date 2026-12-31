@@ -100,19 +100,6 @@ impl Create {
         suggest::voiced(&way, &self.home(), 3, 0, 60).pop()
     }
 
-    /// Sets the song's key to the one its notes are in; what to say of it.
-    pub(super) fn find_key(&mut self) -> String {
-        match suggest::key_of(&self.roll_all()) {
-            Some((root, scale)) => {
-                (self.project.root, self.project.scale) = (root, scale);
-                let mut name = String::new();
-                self.roll_key_name(&mut name);
-                format!("These notes are in {name}")
-            }
-            None => "Too few notes to tell the key: put some in first".into(),
-        }
-    }
-
     /// The other channels of the open pattern made to come round after `len` steps, when it has grown past that; so a
     /// bar of drums goes on under four bars of chords.
     pub(super) fn go_round(&mut self, len: u32) {
