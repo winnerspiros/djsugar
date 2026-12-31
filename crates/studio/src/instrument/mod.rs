@@ -262,6 +262,21 @@ impl InstrumentSpec {
         }
     }
 
+    /// Milliseconds a note slides over from the one it is played over, where the knobs have it do so.
+    pub fn glides(&self) -> Option<f32> {
+        let time = |i: usize| knobs::seconds(self.value(i)) * 1000.0;
+        match self.kind {
+            Kind::Synth => Some(self.value(synth::GLIDE)),
+            Kind::Bass808 => Some(self.value(3)),
+            Kind::Bass if self.value(bass::GLIDE - 1) < 0.5 => Some(time(bass::GLIDE)),
+            Kind::Boom if self.value(boom::OVER) < 1.5 => Some(time(boom::GLIDE)),
+            Kind::Deep { .. } if self.single() => Some(time(deep::at::GLIDE)),
+            Kind::Trio if self.single() => Some(time(trio::GLIDE)),
+            _ => None,
+        }
+        .filter(|ms| *ms > 0.0)
+    }
+
     /// Whether a note plays to its end whatever its key does, as the knobs stand.
     pub fn rings_on(&self) -> bool {
         match self.kind {
@@ -494,6 +509,9 @@ mod tests {
         assert_eq!(of(Kind::Synth).release(), Some(250.0));
         assert!((of(Kind::Boom).release().unwrap() - 80.0).abs() < 0.1);
         assert!(of(Kind::Struck).release().is_some() && of(Kind::Drum).release().is_none());
+        assert!((of(Kind::Boom).glides().unwrap() - 80.0).abs() < 0.1 && of(Kind::Bass).glides().is_some());
+        assert_eq!((of(Kind::Drum).glides(), of(Kind::Bass808).glides()), (None, Some(BASS_PARAMS[3].default)));
+        assert_eq!((BASS_PARAMS[3].name, bass::PARAMS[bass::GLIDE - 1].name), ("Glide", "Notes over each other"));
         let mut deep = of(Kind::Deep { table: None });
         let k = deep.descs().iter().position(|d| d.name == "Envelope 1 release").unwrap();
         assert_eq!(deep.release(), Some(knobs::seconds(deep.value(k)) * 1000.0));

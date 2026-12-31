@@ -14,13 +14,14 @@ use super::pads::{Slot, answer, aside};
 use super::sound::{Sp, own_dir, stamp, write_audio};
 use super::{Cr, Create, SOUND, chip, say};
 use crate::create::sound::Edit;
-use crate::create::{Channel, Sound, look};
+use crate::create::{Channel, PPQ, Sound, look};
 use crate::state::{State, Target};
 
 const RATE: f32 = 48_000.0;
-/// Seconds a note's key is held, and the most it may ring in all.
+/// Seconds a note's key is held where no longer one is written, the most it is, and the most it may ring after.
 const HELD: f32 = 4.0;
-const MOST: f32 = 10.0;
+const LONGEST: f32 = 20.0;
+const RING: f32 = 6.0;
 /// Under this it is over: seventy decibels down.
 const OVER: f32 = 3e-4;
 
@@ -51,7 +52,7 @@ fn note(spec: &InstrumentSpec, key: u8, held: f32, bpm: f32) -> Sample {
     let (mut l, mut r) = (Vec::new(), Vec::new());
     inst.note_on(key, 1.0);
     let mut down = true;
-    while !inst.idle() && l.len() < (MOST * RATE) as usize {
+    while !inst.idle() && l.len() < ((held + RING) * RATE) as usize {
         if down && l.len() >= (held * RATE) as usize {
             inst.note_off(key);
             down = false;
@@ -136,15 +137,10 @@ impl Create {
         let Some(drum) = self.drum_pitch() else { return };
         let channel = &self.project.channels[self.channel];
         let to = if drum.in_key() {
-            let of = self.panel.keyed.iter().position(|k| k.id == channel.id);
-            let was = of.map(|k| self.panel.keyed.swap_remove(k));
-            let was = was.filter(|k| k.sound == channel.sound && k.to == drum.now).map(|k| k.was);
-            // One that was in key all along goes to where its sound was made.
-            was.unwrap_or_else(|| {
-                let mut plain = channel.clone();
-                plain.knobs.clear();
-                plain.spec().map_or(drum.now, |s| s.value(drum.knob))
-            })
+            // Remembered still once it is back, so that an undo can be followed by going back again. One that was
+            // in key all along stays.
+            let own = |k: &&Keyed| k.id == channel.id && k.sound == channel.sound && k.to == drum.now;
+            self.panel.keyed.iter().find(own).map_or(drum.now, |k| k.was)
         } else {
             let to = nearest(drum.now, drum.root, drum.range);
             self.panel.keyed.retain(|k| k.id != channel.id);
@@ -209,7 +205,11 @@ impl Create {
         let held = match (rings, stepped) {
             (true, _) => 0.0,
             (_, true) => 15.0 / self.project.bpm.max(1.0),
-            _ => HELD,
+            _ => {
+                let notes = self.project.patterns.iter().filter_map(|p| p.notes.get(c)).flatten();
+                let ticks = notes.map(|n| n.len).max().unwrap_or(0) as f32;
+                (ticks / PPQ as f32 * 60.0 / self.project.bpm.max(1.0)).clamp(HELD, LONGEST)
+            }
         };
         let velocity = spec.descs().iter().position(|d| d.name == "Velocity");
         let velocity = velocity.map_or(1.0, |i| spec.value(i).clamp(0.0, 1.0));
@@ -240,6 +240,7 @@ impl Create {
         ];
         if one {
             knobs.push((knob::VOICES, 1.0));
+            knobs.extend(spec.glides().map(|ms| (knob::GLIDE, ms)));
         }
         let bpm = self.project.bpm;
         let file = aside("create-keep", move || written(&dir, &note(&spec, key, held, bpm)));
@@ -371,6 +372,11 @@ mod tests {
         s.create.channel = c;
         s.with_create(|c, s| c.press(s, Cr::Sound(Sp::InKey)));
         assert_eq!(pitch(&s), 40.37);
+        // Undone and asked again, it goes back to the hand's all the same.
+        s.with_create(|c, s| c.press(s, Cr::Undo));
+        assert_eq!(pitch(&s), 43.0);
+        s.with_create(|c, s| c.press(s, Cr::Sound(Sp::InKey)));
+        assert_eq!(pitch(&s), 40.37);
         // Tapped again, the preset it plays is heard as it has been shaped.
         let boom = PRESETS.iter().position(|p| p.name == "Boom kick").unwrap();
         s.create_press(Cr::Sound(Sp::Preset(boom as u16)), (0.0, 0.0));
@@ -422,6 +428,23 @@ mod tests {
             s.create.project.patterns[0].notes[c].push(crate::create::Note::new(0, 24, pitch, 100));
         }
         assert_eq!(s.create.kept_key(), (45, false), "amid its notes");
+        // A line of long notes is kept as long as the longest.
+        let long = std::env::temp_dir().join(format!("create-kept-long-{}", std::process::id()));
+        std::fs::create_dir_all(&long).unwrap();
+        s.create.project.set_sound(c, Sound::Studio(InstrumentSpec::new(Kind::Organ)));
+        s.create.project.bpm = 60.0;
+        s.create.project.patterns[0].notes[c][0].len = 8 * PPQ;
+        s.create.keep_note_in(long.clone());
+        wait(&mut s);
+        let Sound::Sample(path, _) = &s.create.project.channels.last().unwrap().sound else { panic!("a sample") };
+        let secs = sugar_decode::file(path).unwrap().frames.len() as f32 / 48_000.0;
+        assert!((8.0..9.0).contains(&secs), "{secs}");
+        let _ = std::fs::remove_dir_all(long);
+        s.create.channel = c;
+        s.create.project.bpm = 120.0;
+        s.create
+            .project
+            .set_sound(c, Sound::Preset(PRESETS.iter().position(|p| p.name == "Nylon guitar").unwrap() as u16));
         s.create.project.patterns[0].steps[c][0] = 100;
         assert_eq!(s.create.kept_key(), (60, false), "at the steps' key where it has both");
         clear(&mut s);
@@ -495,6 +518,8 @@ mod tests {
         assert!((sounds(path) - 36.0).abs() < 0.3, "{}", sounds(path));
         let one_shot = |s: &State| s.create.project.channels[s.create.channel].spec().unwrap().value(knob::ONE_SHOT);
         assert_eq!(one_shot(&s), 0.0, "it lets go with its key, as the 808 does");
+        let glide = s.create.project.channels[c].spec().unwrap().value(knob::GLIDE);
+        assert!((glide - 80.0).abs() < 0.1, "and slides as it does: {glide}");
         paint_at(&mut s, 890.0, 411.0);
         assert!(s.rect_of(Target::Create(Cr::Sound(Sp::Keep))).is_none(), "a sample is audio already");
         assert!(s.create.project.channels[c].pitched(), "it goes along with the song's pitch");
