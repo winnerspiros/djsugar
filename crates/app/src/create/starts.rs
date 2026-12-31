@@ -139,7 +139,7 @@ fn whole(p: &mut Project, style: &Style) {
 #[cfg(test)]
 mod tests {
     use super::super::render::{self, What};
-    use super::super::{TEMPLATES, template};
+    use super::super::{ABOUT, TEMPLATES, template};
     use super::*;
 
     #[test]
@@ -149,6 +149,7 @@ mod tests {
         for (n, called) in TEMPLATES.iter().enumerate() {
             let p = template(n);
             assert!(names.insert(p.name.clone()), "{called} is called {} as another is", p.name);
+            assert!(ABOUT[n].ends_with(&format!(" {} BPM", p.bpm)), "{called} is said to be {}", ABOUT[n]);
             let loudest = |what| render::render(&p, what, 8000).iter().fold(0f32, |m, s| m.max(s.abs()));
             assert_eq!(loudest(What::Pattern(0)) > 0.05, n > 0, "{called} on its own");
             assert_eq!(Project::from_json(&p.to_json()).as_ref(), Some(&p), "{called} is kept as it is");
