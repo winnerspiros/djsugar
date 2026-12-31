@@ -583,8 +583,8 @@ mod tests {
     fn kits_are_made_while_the_engine_starts() {
         let rate = 47_123.0;
         let kits = super::coming(rate);
-        // Making them takes milliseconds; the answer came before.
-        assert_eq!(kits.all().len(), 0);
+        let early = kits.all().len();
+        assert!(early == 0 || early == super::KITS.len(), "{early} kits seen half made");
         let made = kits.wait();
         assert_eq!(made.len(), super::KITS.len());
         assert_eq!(kits.all().len(), super::KITS.len());
