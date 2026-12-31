@@ -10,7 +10,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::kit::{self, S1, S2, S3, S4};
-use super::{Cr, Create, DIM, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
+use super::{Cr, Create, DIM, Named, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::render::{self, What};
 use crate::create::{Insert, insert_name};
 use crate::state::{State, Target};
@@ -375,7 +375,9 @@ impl Create {
         let top = if i == 0 { rgb(0x2a2a2e) } else { kit::INK3 };
         p.gradient(r.x, r.y, r.w, r.h, kit::R3, top, kit::INK2, 1.0, kit::LINE);
         p.rect(r.x + kit::R3, r.y, r.w - kit::R3 * 2.0, 3.0, 1.5, tint);
-        p.text_in(r.x + S3, r.y + 24.0, r.w - S3 * 2.0 - 16.0, NAME, &st.name);
+        let typed = self.naming.as_ref().filter(|n| n.0 == Named::Strip(i)).map(|n| format!("{}|", n.1));
+        p.text_in(r.x + S3, r.y + 24.0, r.w - S3 * 2.0 - 16.0, NAME, typed.as_ref().unwrap_or(&st.name));
+        hit(s, Rect::new(r.x, r.y - S2, r.w, 42.0), Target::Create(Cr::Rename(Named::Strip(i))));
         p.rect(r.x + r.w - S3 - 8.0, r.y + 15.0, 8.0, 8.0, 4.0, if st.mute { kit::TEXT3 } else { tint });
         let mut y = r.y + 34.0;
         let inner = Rect::new(r.x + S2, y, r.w - S4, 0.0);

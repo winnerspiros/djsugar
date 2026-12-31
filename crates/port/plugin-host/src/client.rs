@@ -231,8 +231,7 @@ fn scan_with(helper: &Path, args: &[std::ffi::OsString], timeout: Duration) -> R
 /// Runs a throwaway helper with `args` and gives the lines it wrote before
 /// `done`, killing it after `timeout`.
 fn lines(helper: &Path, args: &[std::ffi::OsString], timeout: Duration) -> Result<Vec<String>, ScanError> {
-    let start =
-        || Command::new(helper).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let start = || command(helper).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     // A helper just written can't start while another thread's fork still holds it
     // open for writing ("text file busy"); that clears within milliseconds.
     let mut tries = 0;
@@ -302,6 +301,20 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// A helper to start; on Windows without the console window it would open.
+fn command(helper: &Path) -> Command {
+    let cmd = Command::new(helper);
+    #[cfg(windows)]
+    let cmd = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = cmd;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    };
+    cmd
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Where the shared block for a new helper goes: memory-backed `/dev/shm`
@@ -333,7 +346,7 @@ pub fn spawn(opts: &Options) -> io::Result<(Connection, Helper)> {
         std::fs::write(&state_path, state)?;
     }
     let shm = Arc::new(Shm::create(&path, opts.max_frames, opts.sample_rate)?);
-    let child = Command::new(&opts.helper)
+    let child = command(&opts.helper)
         .arg("--shm")
         .arg(&path)
         .arg("--state")

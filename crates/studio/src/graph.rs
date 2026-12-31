@@ -20,7 +20,7 @@ use crate::fx::{KeyTap, PluginRef, Transport};
 use crate::instrument::{Instrument, Kind};
 use crate::meters::Meters;
 use crate::mixer::{Late, SUB, Stereo, StripNode, build_strip};
-use crate::param::{ParamId, Slot};
+use crate::param::{ParamId, STRIP_TRIM, Slot};
 use crate::pool::{Plan, Pool};
 use crate::project::{Output, Project, Strip, Track, TrackSource};
 use crate::render::Target;
@@ -34,6 +34,10 @@ pub const BLOCK: usize = 512;
 const STEPS: usize = BLOCK.div_ceil(SUB);
 /// Below this (-120 dB) a tail has rung out.
 const SILENT: f32 = 1e-6;
+/// How much of a jump in the sound is left after each frame: gone in about 3 ms.
+const FADE: f32 = 0.96;
+/// How many events back to look for notes that still sound at a place played from.
+const CHASED: usize = 4096;
 
 /// Where the song is as a block starts.
 #[derive(Clone, Copy, Debug)]
@@ -51,6 +55,47 @@ impl Clock {
         match self.wrapped {
             Some((a, b)) if now < a + late => b - (a + late - now) % (b - a).max(1),
             _ => now.saturating_sub(late),
+        }
+    }
+}
+
+/// Smooths over a place where the sound was cut: the step it would make there fades away over what follows.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Mend {
+    /// The last frame put out, and whether the next one does not follow from it.
+    last: [f32; 2],
+    cut: bool,
+    step: [f32; 2],
+}
+
+impl Mend {
+    /// Cut here: what comes next is led into from the last frame.
+    pub(crate) fn cut(&mut self) {
+        self.cut = true;
+    }
+
+    /// Whether silence would pass through unchanged.
+    fn still(&self) -> bool {
+        self.step == [0.0; 2] && (!self.cut || self.last == [0.0; 2])
+    }
+
+    pub(crate) fn run(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let cut = std::mem::take(&mut self.cut);
+        for (side, x) in [left, right].into_iter().enumerate() {
+            let (Some(&first), step) = (x.first(), &mut self.step[side]) else { return };
+            if cut {
+                *step = self.last[side] - first;
+            }
+            if *step != 0.0 {
+                for v in x.iter_mut() {
+                    *v += *step;
+                    *step *= FADE;
+                }
+                if step.abs() < 1e-5 {
+                    *step = 0.0;
+                }
+            }
+            self.last[side] = x[x.len() - 1];
         }
     }
 }
@@ -80,6 +125,8 @@ struct Source {
     out: Stereo,
     /// `out` is all zeros.
     quiet: bool,
+    /// The clips' own cuts: a stop, a jump, or an edit of the one that sounds.
+    mend: Mend,
 }
 
 /// Where on another strip an input or a sidechain listens.
@@ -289,8 +336,6 @@ impl Graph {
     pub fn build(p: &Project, bank: &Bank, setup: &crate::Setup) -> Self {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         setup.plugins.arrange(p, setup);
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        setup.plugins.arrange(p, setup);
         let rate = setup.sample_rate;
         let mut tempo = p.tempo.clone();
         tempo.prepare(f64::from(rate));
@@ -318,6 +363,7 @@ impl Graph {
                     lanes: Vec::new(),
                     out: Stereo::new(BLOCK),
                     quiet: true,
+                    mend: Mend::default(),
                 }
             })
             .collect();
@@ -451,6 +497,7 @@ impl Graph {
             let Some(n) = self.nodes.iter_mut().find(|n| n.strip.id == id.strip) else { continue };
             let before = match id.slot {
                 Slot::Insert(slot) => n.strip.key_latency(usize::from(slot).min(n.strip.inserts.len())),
+                _ if id.index == STRIP_TRIM => 0,
                 _ => n.strip.latency(),
             };
             n.lanes.push((n.late + before, lane));
@@ -535,6 +582,16 @@ impl Graph {
         self.all_off();
     }
 
+    /// Leads out of clips that a stop or a jump cuts short.
+    pub(crate) fn cut(&mut self) {
+        self.sources.iter_mut().for_each(|s| s.mend.cut());
+    }
+
+    /// Starts the notes that began before `pos` and still sound there, for playing from the middle of a song.
+    pub(crate) fn chase(&mut self, pos: u64) {
+        self.sources.iter_mut().for_each(|s| s.chase(pos));
+    }
+
     fn source_mut(&mut self, track: u16) -> Option<&mut Box<dyn Instrument>> {
         self.sources.iter_mut().find(|s| s.id == track)?.play.as_mut().map(|p| &mut p.0)
     }
@@ -575,15 +632,15 @@ impl Graph {
         }
     }
 
-    /// Goes on from `old`, the graph before an edit, both at the same place in the song: what is still there keeps
-    /// sounding. False when something that sounded is not.
-    pub(crate) fn adopt(&mut self, old: &mut Graph) -> bool {
+    /// Goes on from `old`, the graph before an edit, both at the same place in the song (`pos` here and `was` there):
+    /// what is still there keeps sounding. False when something that sounded is not.
+    pub(crate) fn adopt(&mut self, old: &mut Graph, pos: u64, was: u64) -> bool {
         let mut whole = self.latency() == old.latency();
         for (i, s) in self.sources.iter_mut().enumerate() {
             // Mostly at the same place still.
             let at = if old.sources.get(i).is_some_and(|o| o.id == s.id) { Some(i) } else { None };
             if let Some(o) = at.or_else(|| old.sources.iter().position(|o| o.id == s.id)) {
-                s.adopt(&mut old.sources[o]);
+                s.adopt(&mut old.sources[o], pos, was);
             }
         }
         whole &= old.sources.iter().all(|s| s.quiet);
@@ -633,6 +690,14 @@ impl Graph {
     /// The master's last block.
     pub(crate) fn out(&self) -> (&[f32], &[f32]) {
         self.heard(0).unwrap_or_default()
+    }
+
+    /// The first `n` frames of the master's last block, to finish in place.
+    pub(crate) fn out_mut(&mut self, n: usize) -> (&mut [f32], &mut [f32]) {
+        match self.nodes.last_mut() {
+            Some(m) => (&mut m.strip.buf.l[..n], &mut m.strip.buf.r[..n]),
+            None => Default::default(),
+        }
     }
 
     /// The nanoseconds of work in the last block, on all cores together.
@@ -766,6 +831,17 @@ fn peak(x: &[f32]) -> f32 {
     top.iter().fold(rest, |m, v| m.max(*v))
 }
 
+/// Plays the note `e` starts, with its own bend, modulation and pan.
+fn start(src: &mut dyn Instrument, e: &Event) {
+    src.note_on(e.key, e.velocity);
+    if e.bend != 0.0 || e.modulation != 0.0 {
+        src.expression(e.key, e.bend, 0.0, e.modulation);
+    }
+    if e.pan != 0.0 {
+        src.pan(e.key, e.pan);
+    }
+}
+
 impl Source {
     fn set(&mut self, index: u8, v: f32) {
         if let Some((i, _)) = &mut self.play {
@@ -780,7 +856,8 @@ impl Source {
     fn sounds(&self, clock: Clock, n: usize) -> bool {
         let end = clock.pos + n as u64;
         let from = clock.heard(0, self.late);
-        self.play.as_ref().is_some_and(|(i, _)| !i.idle())
+        !self.mend.still()
+            || self.play.as_ref().is_some_and(|(i, _)| !i.idle())
             || clock.playing
                 && (self.events.get(self.cursor).is_some_and(|e| e.at < end)
                     || self.spans.iter().take_while(|s| s.start < end).any(|s| s.end > from))
@@ -813,6 +890,7 @@ impl Source {
                 self.clips(clock.heard(from, self.late), from, to);
             }
         }
+        self.mend.run(&mut self.out.l[..n], &mut self.out.r[..n]);
         self.quiet = peak(&self.out.l[..n]).max(peak(&self.out.r[..n])) == 0.0;
         if self.quiet {
             self.out.clear(BLOCK);
@@ -830,14 +908,8 @@ impl Source {
                 from = at;
             }
             if e.velocity > 0.0 {
-                src.note_on(e.key, e.velocity);
+                start(src.as_mut(), e);
                 self.held |= 1 << (e.key & 127);
-                if e.bend != 0.0 || e.modulation != 0.0 {
-                    src.expression(e.key, e.bend, 0.0, e.modulation);
-                }
-                if e.pan != 0.0 {
-                    src.pan(e.key, e.pan);
-                }
             } else {
                 src.note_off(e.key);
                 self.held &= !(1 << (e.key & 127));
@@ -857,8 +929,36 @@ impl Source {
         }
     }
 
-    /// Takes the instrument over from `old` where an edit left it the same one: its voices sound on.
-    fn adopt(&mut self, old: &mut Source) {
+    fn chase(&mut self, pos: u64) {
+        let Some((src, _)) = &mut self.play else { return };
+        let mut seen = 0u128;
+        for e in self.events[..self.cursor].iter().rev().take(CHASED) {
+            let bit = 1 << (e.key & 127);
+            if seen & bit == 0 && e.velocity > 0.0 && e.at < pos {
+                start(src.as_mut(), e);
+                self.held |= bit;
+            }
+            seen |= bit;
+        }
+    }
+
+    /// Goes on from `old`, this track before an edit: its instrument sounds on where it is still the same one, and
+    /// so do its clips; `pos` here is `was` there.
+    fn adopt(&mut self, old: &mut Source, pos: u64, was: u64) {
+        let playing = |s: &Span, at: u64| s.start <= at && at < s.end;
+        self.mend = old.mend;
+        let (a, b) = (self.spans.iter().filter(|s| playing(s, pos)), old.spans.iter().filter(|s| playing(s, was)));
+        if !(pos == was && a.clone().count() == b.clone().count() && a.zip(b).all(|(a, b)| a.same(b))) {
+            self.mend.cut();
+        }
+        self.voices(old);
+    }
+
+    /// Takes the instrument over from `old` where it is the same one, with its voices.
+    fn voices(&mut self, old: &mut Source) {
+        if self.play.is_none() && old.play.is_none() {
+            old.quiet = true;
+        }
         let same = matches!((&self.play, &old.play), (Some((_, a)), Some((_, b))) if a == b);
         if !same {
             return;
@@ -1331,6 +1431,51 @@ mod tests {
         let step = line.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
         assert!(step < 0.02, "{step}");
         assert_eq!(after[2000], 0.0);
+    }
+
+    #[test]
+    fn an_edit_elsewhere_leaves_a_clip_alone_and_a_stop_leads_out_of_it() {
+        let mut p = Project::new("Clip");
+        let bank = bank();
+        let t = audio(&mut p, "Tone", 3, 0, 4 * PPQ);
+        let (s, mut e) = live(&p, &bank);
+        let mut out = play(&mut e, 5120);
+        let mut q = p.clone();
+        q.add_bus("New");
+        s.load(&q, &bank);
+        out.extend(play(&mut e, 5120));
+        let tone = bank.get(3).unwrap();
+        assert!(out.iter().zip(&tone.left).all(|(a, b)| (a - b).abs() < 1e-6), "as recorded, through the edit");
+        let step = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let smooth = step(&out) + 0.02;
+        q.track_mut(t).unwrap().clips[0].start = -PPQ / 7;
+        s.load(&q, &bank);
+        out.extend(play(&mut e, 5120));
+        s.locate(2 * PPQ + 100);
+        out.extend(play(&mut e, 5120));
+        s.stop();
+        out.extend(play(&mut e, 5120));
+        assert!(step(&out) < smooth, "moved, jumped out of and stopped without a click: {}", step(&out));
+        assert_eq!(out.last(), Some(&0.0));
+        assert!(quiet(&e, t));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn playing_from_the_middle_of_a_note_sounds_it() {
+        let mut p = Project::new("Chase");
+        let bank = bank();
+        let t = pad(&mut p);
+        let (s, mut e) = live(&p, &bank);
+        s.stop();
+        s.locate(3 * PPQ);
+        assert!(play(&mut e, 512).iter().all(|v| *v == 0.0), "not before it plays");
+        s.play();
+        play(&mut e, 4800);
+        assert_eq!(e.graph().sources[0].held, 1 << 60 | 1 << 67);
+        assert!(!quiet(&e, t));
+        play(&mut e, 5 * 24_000);
+        assert_eq!(e.graph().sources[0].held, 0, "and ends it where it ends");
     }
 
     #[test]

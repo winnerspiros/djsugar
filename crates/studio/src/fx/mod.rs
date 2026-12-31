@@ -9,11 +9,14 @@ mod filter;
 #[allow(dead_code)]
 mod kit;
 mod modulation;
+mod pitch;
 mod presets;
+mod rhythm;
 mod space;
 mod stereo;
 #[cfg(test)]
 mod testkit;
+mod vocoder;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,9 +27,12 @@ use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
 pub use modulation::*;
+pub use pitch::*;
 pub use presets::Preset;
+pub use rhythm::*;
 pub use space::*;
 pub use stereo::*;
+pub use vocoder::*;
 
 use crate::param::{Desc, desc};
 
@@ -91,6 +97,8 @@ pub enum Group {
     Reverb,
     Modulation,
     Stereo,
+    Pitch,
+    Beat,
 }
 
 impl Group {
@@ -104,6 +112,8 @@ impl Group {
             Group::Reverb => "Reverb",
             Group::Modulation => "Modulation",
             Group::Stereo => "Stereo",
+            Group::Pitch => "Pitch",
+            Group::Beat => "Beat",
         }
     }
 }
@@ -189,13 +199,29 @@ effects! {
     Tape "Tape" Drive TAPE_PARAMS Tape;
     Amp "Amp" Drive AMP_PARAMS Amp;
     Shaper "Shaper" Drive SHAPER_PARAMS Shaper;
+    Plate "Plate" Reverb PLATE_PARAMS Plate;
+    Shimmer "Shimmer" Reverb SHIMMER_PARAMS Shimmer;
+    Taps "Taps" Delay TAPS_PARAMS Taps;
+    Bands "Bands" Delay BANDS_PARAMS Bands;
+    Tremolo "Tremolo" Modulation TREMOLO_PARAMS Tremolo;
+    Rotary "Rotary" Modulation ROTARY_PARAMS Rotary;
+    StepGate "Steps" Beat STEP_GATE_PARAMS StepGate;
+    Beat "Beat" Beat BEAT_PARAMS Beat;
+    PitchShift "Pitch" Pitch PITCH_PARAMS PitchShift;
+    Tune "Tune" Pitch TUNE_PARAMS Tune;
+    FreqShift "Shift Hz" Pitch SHIFT_PARAMS FreqShift;
+    Tuner "Tuner" Pitch TUNER_PARAMS Tuner;
+    Vocoder "Vocoder" Filter VOCODER_PARAMS Vocoder;
+    Vowel "Vowel" Filter VOWEL_PARAMS Vowel;
+    Resonator "Strings" Filter RESONATOR_PARAMS Resonator;
+    Stereo "Stereo" Stereo STEREO_PARAMS Stereo;
 }
 
 impl EffectKind {
     /// Whether it listens to a sidechain, for the panel to offer one.
     pub fn keyed(&self) -> bool {
-        use EffectKind::{Compressor, Duck, Gate};
-        matches!(self, Compressor | Gate | Duck)
+        use EffectKind::{Compressor, Duck, Filter, Gate, Vocoder};
+        matches!(self, Compressor | Gate | Duck | Filter | Vocoder)
     }
 }
 
@@ -279,7 +305,8 @@ impl EffectSpec {
     pub fn choices(&self, i: usize) -> Option<&'static [&'static str]> {
         Some(match (&self.kind, i) {
             (EffectKind::Distortion, 1) => &["Soft", "Hard", "Fold", "Crush"],
-            (EffectKind::Filter, 0) => &["Low pass", "High pass", "Band pass"],
+            (EffectKind::Filter, 0) => &FILTER_MODES,
+            (EffectKind::Filter, 6) => &SLOPES,
             (EffectKind::ParamEq, HEARS) => &EQ_SIDES,
             (EffectKind::ParamEq, i) if i < HEARS - 1 && i % PARAM_EQ_BAND == 0 => &BAND_SHAPES,
             (EffectKind::Compressor, 8) => &FOLLOWS,
@@ -289,6 +316,22 @@ impl EffectSpec {
             (EffectKind::Bass, 4) | (EffectKind::Crush, 3 | 4) => &SWITCH,
             (EffectKind::Amp, 0) => &AMP_VOICES,
             (EffectKind::Amp, 6) => &SPEAKERS,
+            (EffectKind::Reverb | EffectKind::Plate, 7) => &SWITCH,
+            (EffectKind::Shimmer, 2) => &SHIMMER_STEPS,
+            (EffectKind::Chorus, 5) => &VOICES,
+            (EffectKind::Phaser, 6) => &STAGES,
+            (EffectKind::Tremolo, 3) => &kit::WAVES,
+            (EffectKind::Rotary, 0) => &SPEEDS,
+            (EffectKind::Beat, 0) => &BEAT_DOES,
+            (EffectKind::Tune, 0) => &NOTES,
+            (EffectKind::Tune, 1) => &TUNE_SCALES,
+            (EffectKind::FreqShift, 2) => &SHIFT_DOES,
+            (EffectKind::Tuner, 1) => &SWITCH,
+            (EffectKind::Vocoder, 0) => &CARRIERS,
+            (EffectKind::Vocoder, 2) | (EffectKind::Resonator, 1) => &CHORDS,
+            (EffectKind::Vocoder, 3) => &BANDS_OF,
+            (EffectKind::Stereo, 0) => &TAKES,
+            (EffectKind::Stereo, 1 | 2) => &SWITCH,
             _ => return None,
         })
     }
@@ -307,16 +350,23 @@ impl EffectSpec {
         match unit(&self.kind, d) {
             Unit::Share => format!("{:.0}%", v * 100.0),
             Unit::Db => format!("{v:+.1} dB"),
-            Unit::Hz if v >= 1000.0 => format!("{:.1} kHz", v / 1000.0),
-            Unit::Hz if v >= 20.0 => format!("{v:.0} Hz"),
+            Unit::Hz if v.abs() >= 1000.0 => format!("{:.1} kHz", v / 1000.0),
+            Unit::Hz if v.abs() >= 20.0 => format!("{v:.0} Hz"),
             Unit::Hz => format!("{v:.2} Hz"),
             Unit::Ms if v >= 1000.0 => format!("{:.2} s", v / 1000.0),
             Unit::Ms if v >= 10.0 => format!("{v:.0} ms"),
             Unit::Ms => format!("{v:.1} ms"),
+            Unit::Seconds => format!("{v:.1} s"),
             Unit::Beats if v == 0.0 => "Off".into(),
             Unit::Beats => format!("{v:.2} beats"),
             Unit::Ratio => format!("{v:.1}:1"),
             Unit::Octaves => format!("{v:+.1} oct"),
+            Unit::Semitones => format!("{v:+.1} st"),
+            Unit::Cents => format!("{v:+.0} ct"),
+            Unit::Key => {
+                let key = v.round() as i32;
+                format!("{}{}", NOTES[key.rem_euclid(12) as usize], key.div_euclid(12) - 1)
+            }
             Unit::Number => format!("{v:.1}"),
         }
     }
@@ -343,9 +393,13 @@ enum Unit {
     Db,
     Hz,
     Ms,
+    Seconds,
     Beats,
     Ratio,
     Octaves,
+    Semitones,
+    Cents,
+    Key,
     Number,
 }
 
@@ -353,14 +407,20 @@ enum Unit {
 fn unit(kind: &EffectKind, d: &Desc) -> Unit {
     match d.name.rsplit(' ').next().unwrap_or_default().to_ascii_lowercase().as_str() {
         "rate" => Unit::Hz,
-        "depth" if d.name == "LFO depth" => Unit::Octaves,
+        "depth" if d.name == "LFO depth" || d.name == "Follow depth" => Unit::Octaves,
         "depth" if *kind == EffectKind::Duck => Unit::Db,
         "depth" if *kind == EffectKind::Chorus => Unit::Ms,
         "ratio" => Unit::Ratio,
         "beats" => Unit::Beats,
+        "decay" => Unit::Seconds,
+        "semitones" | "formant" => Unit::Semitones,
+        "cents" => Unit::Cents,
+        "note" => Unit::Key,
         _ if d.min >= -1.0 && d.max <= 2.0 => Unit::Share,
         "attack" | "release" | "hold" | "time" | "pre-delay" | "delay" | "speed" => Unit::Ms,
-        "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" => Unit::Hz,
+        "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" | "shift" | "fine" | "is" => {
+            Unit::Hz
+        }
         "threshold" | "gain" | "makeup" | "knee" | "ceiling" | "drive" | "output" | "floor" | "range" => Unit::Db,
         _ => Unit::Number,
     }
@@ -418,7 +478,7 @@ mod tests {
                     assert!(d.min == 0.0 && d.max == (names.len() - 1) as f32, "{k:?} {}", d.name);
                     assert_eq!(spec.text(i, d.max), names[names.len() - 1]);
                 } else {
-                    let plain = d.name.ends_with('Q') || d.name == "Bits";
+                    let plain = d.name.ends_with('Q') || ["Bits", "Steps"].contains(&d.name);
                     assert!(plain || unit(k, d) != Unit::Number, "{k:?} {} has no unit", d.name);
                 }
             }

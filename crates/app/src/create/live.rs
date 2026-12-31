@@ -107,7 +107,7 @@ impl Live {
         let mut decoded = Decoded::default();
         let plan = Plan::default();
         let (b, span) = build(p, what, plan, &mut decoded);
-        let (studio, engine) = studio::connect(&b.project, &b.bank, studio::Setup::new(rate));
+        let (studio, engine) = studio::connect(&b.project, &b.bank, render::setup(rate));
         studio.send(Command::Looping(true));
         let (hear, heard) = sync_channel(256);
         let (move_to, moved) = sync_channel(256);
@@ -139,7 +139,8 @@ impl Live {
     pub fn sync(&mut self, p: &Project, what: What) -> bool {
         self.studio.collect();
         let plan = self.plan;
-        if self.built.as_ref().is_some_and(|(b, w, n)| b == p && *w == what && *n == plan) {
+        // A plugin that finished loading or stopped changes how late its strip is: the graph is made anew.
+        if !self.plugins_changed() && self.built.as_ref().is_some_and(|(b, w, n)| b == p && *w == what && *n == plan) {
             return false;
         }
         let (b, span) = build(p, what, plan, &mut self.decoded);
@@ -148,6 +149,16 @@ impl Live {
         self.built = Some((p.clone(), what, plan));
         self.placed(p, what);
         true
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn plugins_changed(&self) -> bool {
+        self.studio.plugins().changed()
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn plugins_changed(&self) -> bool {
+        false
     }
 
     /// Tells the voice how this build's ticks map to the song's beats.

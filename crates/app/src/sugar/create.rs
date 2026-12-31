@@ -20,6 +20,7 @@ use super::{fade, hit};
 mod kit;
 mod mixer;
 mod pads;
+mod rack_drop;
 mod sound;
 use crate::create::arrange;
 use crate::create::ideas;
@@ -234,6 +235,14 @@ pub enum Cr {
     Take,
     /// Each track's stem (true) or each pattern written out as Opus.
     ExportParts(bool),
+    /// A name touched, to type a new one over it.
+    Rename(Named),
+}
+
+/// What a new name is typed for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Named {
+    Strip(usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view.
@@ -405,6 +414,8 @@ pub struct Create {
     /// The browser's search, and whether keys type into it.
     pub(crate) find: String,
     pub(crate) finding: bool,
+    /// What is being renamed, and its name as typed so far.
+    naming: Option<(Named, String)>,
     /// The file panel is open, with its projects and MIDI files as last looked for.
     files: bool,
     recent: Vec<PathBuf>,
@@ -424,6 +435,8 @@ pub struct Create {
     desk: Box<mixer::Desk>,
     touch: Box<SongTouch>,
     bars: Box<Bars>,
+    /// A sound lifted out of the docked browser, on its way to the rack or the song.
+    carry: Option<Box<rack_drop::Carry>>,
 }
 
 /// How the bars ease, what a phone's bar holds, and where each view was last laid out.
@@ -514,6 +527,7 @@ impl Default for Create {
             lane: 0,
             find: String::new(),
             finding: false,
+            naming: None,
             files: false,
             recent: Vec::new(),
             midis: Vec::new(),
@@ -529,6 +543,7 @@ impl Default for Create {
             desk: Box::default(),
             bars: Box::default(),
             touch: Box::default(),
+            carry: None,
         }
     }
 }
@@ -591,6 +606,43 @@ impl Create {
     fn plan(&self, starting: bool) -> Plan {
         let lead = if starting && self.count_in && self.recording { self.project.bar_steps() } else { 0 };
         Plan { region: self.project.looped, from: self.cursor, click: self.click, lead }
+    }
+
+    /// The words typed now: a new name, else the browser's search.
+    pub(crate) fn typed(&self) -> &str {
+        self.naming.as_ref().map_or(&self.find, |n| &n.1)
+    }
+
+    pub(crate) fn typed_mut(&mut self) -> &mut String {
+        self.naming.as_mut().map_or(&mut self.find, |n| &mut n.1)
+    }
+
+    /// Typing ends: a new name is taken when `keep`, unless it is blank.
+    pub(crate) fn typed_end(&mut self, keep: bool) {
+        self.finding = false;
+        let Some((what, text)) = self.naming.take() else { return };
+        let name = text.trim();
+        if !keep || name.is_empty() {
+            return;
+        }
+        self.edit();
+        let slot = match what {
+            Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
+        };
+        if let Some(slot) = slot {
+            name.clone_into(slot);
+        }
+    }
+
+    /// Starts typing a new name over the old one.
+    fn rename(&mut self, s: &mut State, what: Named) {
+        let old = match what {
+            Named::Strip(i) => self.project.strips.get(i).map(|s| s.name.clone()),
+        };
+        let Some(old) = old else { return };
+        // The whole old name is chosen, so the first letter typed replaces it.
+        s.caret = crate::edit::Caret { anchor: 0, at: old.chars().count() };
+        self.naming = Some((what, old));
     }
 
     fn snap_ticks(&self) -> u32 {
@@ -1094,6 +1146,10 @@ impl Create {
         self.refresh(s);
         let tap = self.tap;
         (self.grab, self.touch.lane_edit) = (None, false);
+        // A touch anywhere takes the name typed so far.
+        if self.naming.is_some() {
+            self.typed_end(true);
+        }
         if self.learning
             && let Some(id) = self.learnable(t)
         {
@@ -1287,10 +1343,8 @@ impl Create {
                 self.sel.clear();
                 self.grab = Some(Grab::Level(self.scroll[0]));
             }
-            Cr::Mute(c) => {
-                self.edit();
-                self.project.channels[c].mute ^= true;
-            }
+            // Muted when the finger lifts: held, it is soloed instead.
+            Cr::Mute(_) => self.grab = Some(Grab::Level(self.scroll[0])),
             Cr::Route(c) => {
                 self.edit();
                 let n = self.project.strips.len();
@@ -1326,6 +1380,7 @@ impl Create {
             Cr::InsertClose => self.insert = None,
             Cr::Eq(_) => self.edit(),
             Cr::Master(n) => self.desk_press(s, n),
+            Cr::Rename(what) => self.rename(s, what),
             Cr::Send(i) => {
                 self.edit();
                 self.grab = Some(Grab::Level(self.project.strips[i].sends.first().map_or(0.5, |s| s.level)));
@@ -1440,10 +1495,8 @@ impl Create {
                     }
                 }
             }
-            Cr::Item(i) => {
-                self.item(i);
-                self.grab = Some(Grab::Level(self.scroll[3]));
-            }
+            // Taken when the finger lifts, so the list can be dragged along and a row dragged out of it.
+            Cr::Item(_) => self.grab = Some(Grab::Level(self.scroll[3])),
             Cr::AddChannel => {
                 if let Some((name, path)) = self.picked.clone() {
                     self.edit();
@@ -2014,6 +2067,11 @@ impl Create {
 
     /// A finger lifted: a tap on what was already chosen takes it away, a tap on a mixer control steps it.
     fn release(&mut self, s: &mut State, t: Cr, at: (f32, f32)) -> bool {
+        if let Some(c) = self.carry.take() {
+            self.grab = None;
+            self.put_down(s, *c, at);
+            return true;
+        }
         if self.touch.pinch.take().is_some() {
             self.grab = None;
             return true;
@@ -2066,7 +2124,12 @@ impl Create {
                     st.sends.push(SendTo { to, ..was.unwrap_or(SendTo { to, level: 0.5, pre: false }) });
                 }
             }
-            (Cr::Item(i), _) if self.browse == 1 => self.pick_entry(s, i),
+            (Cr::Mute(c), Some(_)) => {
+                self.edit();
+                self.project.channels[c].mute ^= true;
+            }
+            (Cr::Item(i), Some(_)) if self.browse == 1 => self.pick_entry(s, i),
+            (Cr::Item(i), Some(_)) => self.item(i),
             (Cr::Recent(i), _) => {
                 if let Some(path) = self.recent.get(i).cloned() {
                     self.open_file(s, path);
@@ -2192,6 +2255,7 @@ impl Create {
         if !wide {
             self.more_panel(p, s, r, body.y);
         }
+        self.carried(p, s);
     }
 
     /// A desktop's bars: the transport, the docked browser and the view switcher; returns the room under them.
@@ -3563,7 +3627,28 @@ impl State {
         {
             return;
         }
+        if let Cr::Item(i) = t
+            && self.with_create(|c, s| c.lift(s, i, (x, y)))
+        {
+            return;
+        }
         self.create.drag(t, x, y);
+    }
+
+    /// Whether holding `t`, or a right click on it, does something of its own.
+    pub(crate) fn create_holds(t: Cr) -> bool {
+        matches!(t, Cr::Mute(_))
+    }
+
+    /// `t` held at `at`, or right clicked: the finger lifting then does nothing more.
+    pub(crate) fn create_hold(&mut self, t: Cr, _at: (f32, f32)) {
+        self.with_create(|c, _| {
+            c.grab = None;
+            if let Cr::Mute(i) = t {
+                c.edit();
+                c.project.channels[i].solo ^= true;
+            }
+        });
     }
 
     /// A trackpad's pinch over the song zooms it about the pointer.
@@ -3598,7 +3683,7 @@ impl State {
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves, the bottom rows play notes in.
     /// Whether what is typed goes to the browser's search.
     pub(crate) fn create_typing(&self) -> bool {
-        self.view == View::Create && self.create.finding
+        self.view == View::Create && (self.create.finding || self.create.naming.is_some())
     }
 
     pub(crate) fn create_key(&mut self, key: Key, m: Mods) -> bool {
@@ -3910,6 +3995,32 @@ mod tests {
         assert_eq!(s.create.project.strips[1].inserts[0].knobs[usize::from(last)], 1.0);
         tap(&mut s, Cr::InsertClose);
         assert_eq!(s.create.insert, None);
+    }
+
+    #[test]
+    fn a_name_touched_is_typed_over_and_kept_by_enter_or_a_touch_elsewhere() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.section = MIXER;
+        let none = Mods::default();
+        paint_at(&mut s, 1200.0, 800.0);
+        tap(&mut s, Cr::Rename(Named::Strip(1)));
+        assert!(s.typing(), "keys go to the name");
+        for c in "Kit".chars() {
+            s.key(Key::Char(c), none);
+        }
+        s.key(Key::Enter, none);
+        assert_eq!(s.create.project.strips[1].name, "Kit", "the old name was chosen whole, so typing replaced it");
+        tap(&mut s, Cr::Rename(Named::Strip(1)));
+        s.key(Key::Char('s'), none);
+        s.key(Key::Escape, none);
+        assert_eq!((s.typing(), s.create.project.strips[1].name.as_str()), (false, "Kit"));
+        tap(&mut s, Cr::Rename(Named::Strip(2)));
+        s.key(Key::Char('B'), none);
+        paint_at(&mut s, 1200.0, 800.0);
+        tap(&mut s, Cr::StripMute(1));
+        assert_eq!(s.create.project.strips[2].name, "B", "a touch elsewhere takes it");
+        assert!(s.create.project.strips[1].mute);
     }
 
     #[test]
