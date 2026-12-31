@@ -712,7 +712,7 @@ impl Graph {
         let sources = self.sources.len();
         self.nodes.iter().enumerate().map(move |(i, n)| {
             let own = if i < sources { took(i) } else { 0 };
-            (n.strip.id, own + took(sources + i))
+            (n.strip.id, took(sources + i).saturating_add(own))
         })
     }
 
@@ -1238,6 +1238,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn what_is_late_meets_the_rest_in_time() {
         let mut p = Project::new("Late");
         let bank = bank();
@@ -1262,6 +1263,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_sidechain_waits_for_the_slot_it_keys() {
         let mut p = Project::new("Key");
         let bank = bank();
@@ -1281,6 +1283,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_fader_ride_stays_on_the_sound_it_was_drawn_over() {
         let mut p = Project::new("Ride");
         let bank = bank();
@@ -1299,6 +1302,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn strips_feed_any_other_and_a_loop_is_left_out() {
         let mut p = Project::new("Routes");
         let bank = bank();
@@ -1317,6 +1321,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_solo_keeps_what_feeds_it_and_what_it_feeds() {
         let mut p = Project::new("Solo");
         let bank = bank();
@@ -1435,6 +1440,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn an_edit_elsewhere_leaves_a_clip_alone_and_a_stop_leads_out_of_it() {
         let mut p = Project::new("Clip");
         let bank = bank();
@@ -1480,6 +1486,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn the_playhead_shows_what_is_heard() {
         let mut p = Project::new("Heard");
         let bank = bank();
@@ -1498,6 +1505,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_drawn_mute_is_seen_on_the_meter() {
         let mut p = Project::new("Mute");
         let bank = bank();
