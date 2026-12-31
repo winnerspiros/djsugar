@@ -13,7 +13,7 @@ use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
 use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 
-use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, TEMPO};
+use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, of_song};
 use super::pads::Sounds;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
@@ -287,7 +287,7 @@ pub struct Built {
 }
 
 /// The engine's knob for the project's knob `id`, and its value there at `place` (0 to 1): what to send while it is
-/// turned. None for one that takes a rebuild: a channel's pitch, the tempo, or a knob that is not there.
+/// turned. None for one that takes a rebuild: a channel's or the song's pitch, the tempo, or a knob that is not there.
 pub fn engine_knob(
     p: &Project,
     tracks: &[Option<u16>],
@@ -304,7 +304,7 @@ pub fn engine_knob(
 type Reads = Box<dyn Fn(f32) -> f32>;
 
 fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Option<(ParamId, Scale, Reads)> {
-    let knob = p.knob(id).filter(|_| id != TEMPO)?;
+    let knob = p.knob(id).filter(|_| !of_song(id))?;
     let n = usize::from(id.strip);
     let to = match (id.slot, id.index) {
         (Slot::Source, CHANNEL_PITCH) => return None,
@@ -578,6 +578,7 @@ pub fn keep(dir: &Path, name: &str, format: Format, rate: u32, frames: &[f32]) -
 mod tests {
     use super::super::{Note, Play, Point as At, SendTo, Track};
     use super::*;
+    use crate::create::TEMPO;
     use studio::instrument::presets::PRESETS;
 
     fn built(p: &Project) -> Built {

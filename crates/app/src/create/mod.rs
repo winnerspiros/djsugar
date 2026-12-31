@@ -40,7 +40,7 @@ use std::path::PathBuf;
 
 pub use file::{LoadError, file_name, next_version, projects_dir};
 pub use history::History;
-pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, TEMPO};
+pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, SONG_PITCH, TEMPO, of_song};
 pub use rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
 pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at};
 pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
@@ -106,6 +106,8 @@ pub struct Project {
     /// Words about the song: who it is by and for.
     pub about: String,
     pub bpm: f32,
+    /// Semitones every channel that plays a tune is moved by.
+    pub pitch: f32,
     /// How late the off steps play, 0 straight to 1; each channel takes its share.
     pub swing: f32,
     /// Beats to a bar, and the note a beat is.
@@ -166,6 +168,7 @@ impl Default for Project {
             name: "New beat".into(),
             about: String::new(),
             bpm: 124.0,
+            pitch: 0.0,
             swing: 0.0,
             sig: (4, 4),
             channels,

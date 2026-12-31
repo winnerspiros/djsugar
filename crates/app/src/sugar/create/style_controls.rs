@@ -107,11 +107,16 @@ pub fn tool_width(p: &Painter, mark: Option<Icon>, label: &str, tall: bool) -> f
 }
 
 /// A tool: its mark over its word when the room is tall and narrow, before it otherwise; only its word without one.
-pub fn tool(p: &mut Painter, s: &mut State, r: Rect, (mark, label): (Option<Icon>, &str), look: Look, t: Target) {
-    let Some(mark) = mark else { return button(p, s, r, label, look, t) };
+pub fn tool(p: &mut Painter, s: &mut State, r: Rect, face: (Option<Icon>, &str), look: Look, t: Target) {
+    tool_face(p, s, r, face, look, t);
+    hit(s, touch(r), t);
+}
+
+/// What a [`tool`] is drawn as, for one touched in some place of its own.
+pub fn tool_face(p: &mut Painter, s: &State, r: Rect, (mark, label): (Option<Icon>, &str), look: Look, t: Target) {
     let (d, ink) = face(p, s, r, look, t);
-    let tall = r.h >= 44.0 && r.w < tool_width(p, Some(mark), label, false);
-    if tall {
+    let Some(mark) = mark else { return centred(p, d, Style { colour: ink, ..LABEL }, label) };
+    if r.h >= 40.0 && r.w < tool_width(p, Some(mark), label, false) {
         icon(p, (d.x + d.w * 0.5, d.y + d.h * 0.5 - 7.0), 8.5, mark, ink);
         let word = if matches!(look, Look::Main(_)) { ink } else { mix(ink, TEXT2, 0.35) };
         centred(p, Rect::new(d.x, d.y + d.h * 0.5 + 5.0, d.w, 14.0), Style { colour: word, ..CAPTION }, label);
@@ -121,7 +126,6 @@ pub fn tool(p: &mut Painter, s: &mut State, r: Rect, (mark, label): (Option<Icon
         icon(p, (x + 8.0, d.y + d.h * 0.5), 8.0, mark, ink);
         p.text_in(x + 22.0, d.y + d.h * 0.5 + 4.0, d.w - 22.0, Style { colour: ink, ..LABEL }, label);
     }
-    hit(s, touch(r), t);
 }
 
 /// A segmented switch over `labels` in a well, the chosen one raised; `t(i)` is what a press on each is. The

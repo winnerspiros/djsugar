@@ -284,7 +284,7 @@ impl Create {
             ("Pattern to MIDI", false, t(Sh::MidiPattern)),
         ];
         let top = Rect::new(r.x + kit::S3, r.y + kit::S2, r.w - 2.0 * kit::S3, r.h);
-        let end = kit::choices(p, s, (top, r), &self.project.name.to_uppercase(), h, actions);
+        let end = kit::choices(p, s, (top, r), &self.project.name, h, actions);
         let r = Rect::new(r.x + kit::S2, end - kit::S2, r.w - 2.0 * kit::S2, r.y + r.h - end + kit::S2);
         self.open_page(p, s, r);
         if self.sheet.bundling.is_some() {
