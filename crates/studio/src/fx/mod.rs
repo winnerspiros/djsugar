@@ -21,6 +21,7 @@ mod hush;
 mod imager;
 mod kit;
 mod linear;
+mod looper;
 mod modulation;
 mod opto;
 mod pitch;
@@ -29,10 +30,12 @@ mod pump;
 mod rhythm;
 mod rider;
 mod rig;
+mod rise;
 mod smear;
 mod space;
 mod stereo;
 mod strip;
+mod sweep;
 mod tame;
 #[cfg(test)]
 mod testkit;
@@ -62,6 +65,7 @@ pub use heat::*;
 pub use hush::*;
 pub use imager::*;
 pub use linear::*;
+pub use looper::*;
 pub use modulation::*;
 pub use opto::*;
 pub use pitch::*;
@@ -70,10 +74,12 @@ pub use pump::*;
 pub use rhythm::*;
 pub use rider::*;
 pub use rig::*;
+pub use rise::*;
 pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use strip::*;
+pub use sweep::*;
 pub use tame::*;
 pub use tilt::*;
 pub use vinyl::*;
@@ -290,6 +296,9 @@ effects! {
     Carve "Carve" Dynamics CARVE_PARAMS Carve;
     Opto "Opto" Dynamics OPTO_PARAMS Opto;
     Harmony "Harmony" Pitch HARMONY_PARAMS Harmony;
+    Looper "Loop" Beat LOOP_PARAMS Looper;
+    Sweep "Sweep" Filter SWEEP_PARAMS Sweep;
+    Rise "Rise" Beat RISE_PARAMS Rise;
     Warp "Warp" Beat WARP_PARAMS Warp;
 }
 
@@ -432,6 +441,8 @@ impl EffectSpec {
             (EffectKind::Harmony, 0) => &NOTES,
             (EffectKind::Harmony, 1) => &TUNE_SCALES,
             (EffectKind::Harmony, 2 | 4) => &INTERVALS,
+            (EffectKind::Looper, 0) => &LOOP_DOES,
+            (EffectKind::Sweep, 2) => &SLOPES,
             _ => return None,
         })
     }

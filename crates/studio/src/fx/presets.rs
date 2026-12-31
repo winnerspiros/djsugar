@@ -81,6 +81,9 @@ impl EffectKind {
             EffectKind::Carve => super::carve::CARVE_PRESETS,
             EffectKind::Opto => super::opto::OPTO_PRESETS,
             EffectKind::Harmony => super::harmony::HARMONY_PRESETS,
+            EffectKind::Looper => super::looper::LOOP_PRESETS,
+            EffectKind::Sweep => super::sweep::SWEEP_PRESETS,
+            EffectKind::Rise => super::rise::RISE_PRESETS,
             EffectKind::Warp => super::warp::WARP_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }

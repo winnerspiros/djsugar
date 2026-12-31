@@ -15,6 +15,7 @@ use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound,
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 
+mod backdrop;
 mod names;
 
 /// The keyboard's width, the ruler's height, the overview's, and the seam's between notes and lane.
@@ -131,6 +132,7 @@ impl Create {
     fn roll_body(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let said = self.roll_chord_name();
         let looped = self.roll_looped();
+        let behind = self.roll_backdrop();
         let head = self.roll_head();
         let over = if r.h > 460.0 { OVER } else { 0.0 };
         let top = r.y + over + RULER;
@@ -154,6 +156,9 @@ impl Create {
         }
         rows(p, roll, &self.project, sound, r.x, open);
         lines(p, roll, &self.project, pat);
+        if let Some(peaks) = &behind {
+            backdrop::backdrop(p, roll, peaks, self.project.bpm);
+        }
         if roll.names {
             names::names(p, roll, &self.project, pat);
         }
@@ -380,6 +385,7 @@ impl Create {
                     one("Lock to scale", roll.lock, Pr::Lock),
                     one("Fit notes", false, Pr::Quick(Quick::ToScale)),
                     one("Find the key", false, Pr::FindKey),
+                    one("Notes move with the key", roll.rekey, Pr::Rekey),
                 ];
                 vec![
                     ("Key", names(&NAMES, self.project.root.into(), Pr::Root)),
@@ -481,6 +487,7 @@ impl Create {
                         one("Fit", false, Pr::Fit),
                         one("Ghost notes", roll.ghosts, Pr::Ghosts),
                         one("Chord names", roll.names, Pr::Names),
+                        one("A sound behind", roll.backdrop, Pr::Backdrop),
                         one("Follow", roll.follow, Pr::Follow),
                         one("Lane size", roll.lane_size > 0.0, Pr::LaneSize),
                     ],
