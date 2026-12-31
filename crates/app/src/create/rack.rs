@@ -892,8 +892,8 @@ impl Project {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Clip, Insert, Point};
     use super::super::strips::Ear;
+    use super::super::{Clip, Insert, Point};
     use super::*;
 
     fn ride(c: u16) -> Kind {

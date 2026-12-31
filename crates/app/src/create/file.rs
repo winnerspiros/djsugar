@@ -767,8 +767,8 @@ pub fn projects_dir() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Follow, Insert, SendTo};
     use super::super::pads;
+    use super::super::{Follow, Insert, SendTo};
     use super::*;
     use djsugar_studio::fx::PluginFormat;
     use djsugar_studio::instrument::Kind as Inst;

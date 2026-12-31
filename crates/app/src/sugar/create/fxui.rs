@@ -1451,8 +1451,20 @@ mod tests {
         let mut a = Insert::new(of("Delay"));
         (a.knobs[2], a.mix, a.off) = (0.25, 0.5, true);
         let all = vec![
-            Kept { of: "Delay".into(), name: "Dub".into(), fx: vec![a], plugins: vec![], rooms: vec!["/r/hall.wav".into()] },
-            Kept { of: CHAIN.into(), name: "Chain 1".into(), fx: vec![Insert::new(0), a], plugins: vec![], rooms: vec![] },
+            Kept {
+                of: "Delay".into(),
+                name: "Dub".into(),
+                fx: vec![a],
+                plugins: vec![],
+                rooms: vec!["/r/hall.wav".into()],
+            },
+            Kept {
+                of: CHAIN.into(),
+                name: "Chain 1".into(),
+                fx: vec![Insert::new(0), a],
+                plugins: vec![],
+                rooms: vec![],
+            },
         ];
         let back = kept_read(&kept_text(&all));
         assert_eq!(back.len(), 2);
