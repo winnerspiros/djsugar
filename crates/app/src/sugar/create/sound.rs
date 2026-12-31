@@ -1663,22 +1663,30 @@ mod tests {
             heard_note(&mut s, 66.18);
             let wave = (0..512).map(|i| (i as f32 * 0.7).sin().abs() * (1.0 - (i % 128) as f32 / 140.0));
             s.create.panel.look.as_mut().unwrap().1 = wave.collect();
-            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
-            for _ in 0..2 {
-                p.begin(scale);
-                super::super::super::paint(&mut p, &mut s, w as f32 / scale, h as f32 / scale);
-            }
-            let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
-            gpu.render(&mut p, 0);
-            gpu.read(|px| {
-                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
-                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
-                    for c in row[..px.width as usize * 4].chunks(4) {
-                        out.extend_from_slice(&[c[2], c[1], c[0]]);
-                    }
+            // The first row of tools, then the second with one of its switches on.
+            for which in ["", "-more"] {
+                if !which.is_empty() {
+                    s.create.panel.look.as_mut().unwrap().4.sounds = (0.1, 0.9);
+                    press(&mut s, Sp::More);
+                    press(&mut s, Sp::Mono);
                 }
-                std::fs::write(format!("{dir}/{tag}-sample.ppm"), out).unwrap();
-            });
+                let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
+                for _ in 0..2 {
+                    p.begin(scale);
+                    super::super::super::paint(&mut p, &mut s, w as f32 / scale, h as f32 / scale);
+                }
+                let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
+                gpu.render(&mut p, 0);
+                gpu.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for c in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[c[2], c[1], c[0]]);
+                        }
+                    }
+                    std::fs::write(format!("{dir}/{tag}-sample{which}.ppm"), out).unwrap();
+                });
+            }
         }
     }
 
