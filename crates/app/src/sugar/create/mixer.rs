@@ -536,6 +536,7 @@ impl Create {
                 if let Some(fx) = self.desk.copied {
                     self.edit();
                     self.project.strips[i].inserts = fx;
+                    self.project.settle_keys(i);
                 }
             }
             // The master stays first and is always there.
@@ -995,7 +996,7 @@ impl Create {
             self.feed(p, s, Rect::new(rx, ty, TOUCH, TOUCH), i);
         }
         ty += TOUCH + 2.0;
-        if ty + TOUCH <= bottom - 18.0 && rx >= room.x && rx + TOUCH <= room.x + room.w {
+        if i > 0 && ty + TOUCH <= bottom - 18.0 && rx >= room.x && rx + TOUCH <= room.x + room.w {
             self.arm_button(p, s, Rect::new(rx, ty, TOUCH, TOUCH), i);
         }
         if col.h < TOUCH {

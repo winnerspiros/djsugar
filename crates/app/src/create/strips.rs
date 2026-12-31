@@ -418,6 +418,21 @@ impl Project {
         }
     }
 
+    /// Lets go of what keys strip `i`'s slots where that is not here, or waits for this strip: effects brought from
+    /// another strip or another project name places that may be neither.
+    pub fn settle_keys(&mut self, i: usize) {
+        for k in 0..SLOTS {
+            let keeps = match self.strips[i].inserts[k].key {
+                Some(Ear::Channel(c)) => c < self.channels.len(),
+                Some(Ear::Strip(s)) => self.can_route(s, i),
+                None => true,
+            };
+            if !keeps {
+                self.strips[i].inserts[k].key = None;
+            }
+        }
+    }
+
     /// A place for `plugin` in the project's list, its own when it is there already with the same state.
     pub fn add_plugin(&mut self, plugin: PluginRef) -> u16 {
         let n = self.plugins.iter().position(|p| *p == plugin).unwrap_or_else(|| {
@@ -683,6 +698,21 @@ mod tests {
         assert_eq!(p.strips[3].inserts[0].key, Some(Ear::Strip(2)), "where the drums are now");
         p.remove_strip(2);
         assert_eq!(p.strips[2].inserts[0].key, None);
+    }
+
+    #[test]
+    fn effects_brought_to_a_strip_drop_keys_it_cannot_hear() {
+        let mut p = Project::default();
+        let keyed = |k| Insert { key: Some(k), ..Insert::new(6) };
+        p.strips[1].output = 2;
+        let brought = [Ear::Strip(9), Ear::Strip(2), Ear::Strip(1), Ear::Channel(40), Ear::Strip(3), Ear::Channel(0)];
+        for (slot, k) in p.strips[1].inserts.iter_mut().zip(brought) {
+            *slot = keyed(k);
+        }
+        p.settle_keys(1);
+        let left: Vec<_> = p.strips[1].inserts[..6].iter().map(|x| x.key).collect();
+        assert_eq!(left, [None, None, None, None, Some(Ear::Strip(3)), Some(Ear::Channel(0))]);
+        assert!(p.can_route(1, 2), "it still plays where it did");
     }
 
     #[test]

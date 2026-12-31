@@ -15,7 +15,7 @@ use super::mixer::arm::Arm;
 use super::{Cr, Create, Grid, SONG, hit, say};
 use crate::create::render::{self, TICK};
 use crate::create::sound::Edit;
-use crate::create::{Clip, Kind, Project, STEP, Sound};
+use crate::create::{Clip, Kind, NOWHERE, Project, STEP, Sound};
 use crate::state::{State, Target};
 use crate::sugar::fade;
 
@@ -458,12 +458,14 @@ impl Create {
         self.rec.close();
     }
 
-    /// Lets the input go and takes it up again where one is open, to be heard where it goes now.
-    pub(super) fn line_again(&mut self, s: &mut State) {
-        if self.rec.tape.is_some() && !self.rec.recording() {
-            self.line_down();
-            self.line_up(s);
+    /// Lets the input go and takes it up again where one is open, to be heard where it goes now; false when it would
+    /// not open, which has been told.
+    pub(super) fn line_again(&mut self, s: &mut State) -> bool {
+        if self.rec.tape.is_none() || self.rec.recording() {
+            return true;
         }
+        self.line_down();
+        self.line_up(s)
     }
 
     /// Whether a take onto the song wants the input: it does unless only strips' own sound is armed.
@@ -481,23 +483,27 @@ impl Create {
     fn aim_take(&mut self, i: usize, strip: usize) {
         let p = &mut self.project;
         let track = p.clips[i].track;
-        let shared = p.clips.iter().enumerate().any(|(k, c)| k != i && c.track == track);
-        if shared && p.track(track).strip != strip {
-            let empty = (0..).find(|t| p.clips.iter().all(|c| c.track != *t)).unwrap_or(track);
+        // The tracks are every arrangement's, not only the open one's.
+        let used = |t: usize| {
+            let others = p.arrangements.iter().flat_map(|a| &a.clips);
+            others.chain(p.clips.iter().enumerate().filter(|c| c.0 != i).map(|c| c.1)).any(|c| c.track == t)
+        };
+        if used(track) && p.track(track).strip != strip {
+            let empty = (0..).find(|&t| !used(t)).unwrap_or(track);
             p.clips[i].track = empty;
         }
         let track = p.clips[i].track;
         p.track_mut(track).strip = strip;
     }
 
-    /// What the armed strips put out, each on the song as a clip; how many.
-    fn lay_strips(&mut self, s: &mut State, t: &Taking) -> usize {
-        let Some(keeper) = self.rec.keeper.take() else { return 0 };
+    /// What the armed strips put out, each on the song as a clip: how many, and why one of them could not be kept.
+    fn lay_strips(&mut self, t: &Taking) -> (usize, Option<String>) {
+        let Some(keeper) = self.rec.keeper.take() else { return (0, None) };
         if let Some(live) = &self.live {
             live.capture(&[]);
         }
         let rate = self.booth.as_ref().map_or(48_000.0, |b| b.rate);
-        let mut done = 0;
+        let (mut done, mut failed) = (0, None);
         for k in keeper.finish() {
             let Some(strip) = self.live.as_ref().and_then(|l| l.strip_of(k.strip())) else { continue };
             let (Some(st), passes) = (self.project.strips.get(strip), k.passes()) else { continue };
@@ -510,7 +516,7 @@ impl Create {
             let files = match keep_takes(&made.takes, &format!("strip{strip}")) {
                 Ok(files) => files,
                 Err(e) => {
-                    say(s, e);
+                    failed = Some(e);
                     continue;
                 }
             };
@@ -519,11 +525,13 @@ impl Create {
             }
             let i = put(&mut self.project, None, files, made.origin, made.span);
             self.project.clips[i].name = name;
-            // It went through its strip already: it plays where that does.
+            // It went through its strip already: it plays where that does. One heard only through its sends was never in
+            // the mix by itself, so its take waits, muted.
+            self.project.clips[i].mute = way == NOWHERE;
             self.aim_take(i, if way < self.project.strips.len() { way } else { 0 });
             done += 1;
         }
-        done
+        (done, failed)
     }
 
     pub(super) fn rec_press(&mut self, s: &mut State, t: Rc) {
@@ -695,7 +703,8 @@ impl Create {
         let rate = self.booth.as_ref().map_or(48_000.0, |b| b.rate);
         let clock = Clock::new(p, from, lead, rate);
         self.rec.taking = Some(Taking { dest, clock, kept, round, beats: Vec::new(), ran: false });
-        if let Some(t) = &self.rec.tape {
+        let input = !song || self.wants_input();
+        if let Some(t) = self.rec.tape.as_ref().filter(|_| input) {
             t.keep();
         }
         if !song {
@@ -725,7 +734,7 @@ impl Create {
         if song && self.live.as_ref().is_some_and(|l| l.playing()) {
             self.play(s);
         }
-        let strips = self.lay_strips(s, &t);
+        let (strips, failed) = self.lay_strips(&t);
         if strips > 0 {
             self.section = SONG;
             let of = if strips == 1 { "The strip is" } else { "The strips are" };
@@ -735,7 +744,9 @@ impl Create {
             if let Some(desk) = &mut self.booth {
                 desk.note(None);
             }
-            if strips == 0 {
+            if let Some(why) = failed {
+                say(s, format!("A strip's take was not kept: {why}"));
+            } else if strips == 0 {
                 say(s, "The armed strips played nothing".into());
             }
             return;
@@ -787,7 +798,7 @@ impl Create {
         } else {
             "The take is on the song".into()
         };
-        say(s, told);
+        say(s, failed.map_or(told, |why| format!("A strip's take was not kept: {why}")));
     }
 
     /// A take that was not onto the song, given to the editor or to a channel of its own.
@@ -1172,6 +1183,43 @@ mod tests {
         let took: Vec<f32> = sugar_decode::file(path).unwrap().frames.iter().map(|f| f[0]).collect();
         let late = behind(&took[..90_000], &want.left[4_800..][..60_000], 6_000);
         assert_eq!(late, 4_800, "on its own frames");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_strips_take_leaves_other_arrangements_and_the_input_alone() {
+        let dir = std::env::temp_dir().join(format!("create-arm2-{}", std::process::id()));
+        crate::store::keep_in(Some(dir.clone()));
+        let mut p = project();
+        // Vocals on the second track of the first arrangement; the second one is open, with only the beat.
+        p.clips.push(Clip::new(1, 0, 16, Kind::Audio("/vocals.opus".into())));
+        p.track_mut(1).strip = 2;
+        p.add_arrangement();
+        p.clips = vec![Clip::new(0, 0, 32, Kind::Pattern(0))];
+        // The drums are heard through a send alone.
+        p.strips[1].output = NOWHERE;
+        p.strips[1].sends = vec![crate::create::SendTo { to: 3, level: 0.5, pre: false }];
+        let mut r = rig(p, 0);
+        r.s.with_create(|c, s| {
+            c.arm(s, 0, Some(Arm::Out));
+            c.arm(s, 1, Some(Arm::Out));
+        });
+        assert_eq!(r.s.create.armed_for(Arm::Out), [1], "the master is for Export");
+        r.press(Rc::Take);
+        for _ in 0..6 {
+            r.run(20);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        r.press(Rc::Take);
+        r.run(1);
+        let c = r.s.create.project.clips.last().unwrap().clone();
+        assert!(c.track > 1 && c.mute, "on a track no arrangement plays, waiting: {c:?}");
+        assert_eq!(r.s.create.project.track(1).strip, 2, "the vocals still go through their strip");
+        r.run(40);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let tape = r.s.create.rec.tape.as_ref().expect("the input stays open");
+        assert!(tape.seconds() == 0.0 && !tape.before().is_empty(), "it was not recorded, and can still be caught");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }

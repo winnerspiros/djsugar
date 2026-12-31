@@ -83,6 +83,7 @@ pub fn tempo_map(p: &Project, shift: i64) -> studio::TempoMap {
     let start = (-shift).max(0) as u32;
     let tick = |s: u32| (i64::from(s) + shift) * i64::from(STEP) * TICK;
     let mut m = studio::TempoMap::new(f64::from(p.bpm_at(start as f32)));
+    m.origin = -shift * i64::from(STEP) * TICK;
     let sig = p.sig_at(start);
     m.set_meter(0, sig.0.into(), sig.1.into());
     // Before the song, the count-in keeps its first tempo.

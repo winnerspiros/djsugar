@@ -40,12 +40,17 @@ impl Create {
         };
         let was = self.armed_for(Arm::In);
         for k in all {
+            // The master's own sound has the click in it and would go through its effects twice: Export and Render to
+            // edit give it whole.
+            if k == 0 && arm == Some(Arm::Out) {
+                continue;
+            }
             let Some(id) = self.project.strips.get(k).map(|x| x.id) else { continue };
             self.desk.armed.retain(|a| a.0 != id && !(arm == Some(Arm::In) && a.1 == Arm::In));
             self.desk.armed.extend(arm.map(|a| (id, a)));
         }
-        if was != self.armed_for(Arm::In) {
-            self.line_again(s);
+        if was != self.armed_for(Arm::In) && !self.line_again(s) {
+            return;
         }
         let name = &self.project.strips[i].name;
         match arm {
@@ -84,9 +89,8 @@ impl Create {
     pub(super) fn arm_row(&self, p: &mut Painter, s: &mut State, r: Rect, room: Rect, i: usize) -> f32 {
         let third = (r.w - S2) / 3.0;
         let now = self.arming(i);
-        for (n, (label, arm)) in
-            [("Not armed", None), ("Its sound", Some(Arm::Out)), ("Input", Some(Arm::In))].into_iter().enumerate()
-        {
+        let ways = [("Not armed", None), ("Its sound", Some(Arm::Out)), ("Input", Some(Arm::In))];
+        for (n, (label, arm)) in ways.into_iter().filter(|w| i > 0 || w.1 != Some(Arm::Out)).enumerate() {
             let b = Rect::new(r.x + n as f32 * (third + S1), r.y + 18.0, third, TOUCH);
             let tint = if arm.is_none() { kit::SUGAR } else { kit::REC };
             choice_in(p, s, b, room, label, now == arm, tint, Cr::Mix(Mx::ArmAs(arm)));

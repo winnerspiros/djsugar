@@ -85,24 +85,13 @@ impl Create {
             if st.group != Group::Open {
                 continue;
             }
-            let run = shown[n + 1..].iter().take_while(|&&i| self.inside(i, g)).count();
+            let run = shown[n + 1..].iter().take_while(|&&i| self.project.is_in(i, g)).count();
             let (x, w) = (x_of(n) - S1 * 0.5, (run + 1) as f32 * STRIP_W);
             let (a, b) = (x.max(r.x), (x + w).min(r.x + r.w));
             if run > 0 && b > a {
                 p.rect(a, r.y, b - a, r.h, kit::R3, look::mix(kit::INK1, tint_of(g, st), 0.16));
             }
         }
-    }
-
-    fn inside(&self, i: usize, g: usize) -> bool {
-        let mut at = i;
-        while let Some(up) = self.project.group_of(at).filter(|&u| u != at) {
-            if up == g {
-                return true;
-            }
-            at = up;
-        }
-        false
     }
 }
 

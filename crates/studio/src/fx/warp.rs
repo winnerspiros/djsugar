@@ -101,6 +101,8 @@ pub struct Warp {
     fade: f32,
     /// The part and the round it is in: another one, where the curve does not lead there, is a jump.
     place: i64,
+    /// The beat the next block starts at if the song runs on: another one is a jump too.
+    next: f64,
     wet: Glide,
 }
 
@@ -115,6 +117,7 @@ impl Warp {
             left: 0.0,
             fade: 0.0,
             place: 0,
+            next: 0.0,
             wet: Glide::default(),
         }
     }
@@ -144,6 +147,9 @@ impl Effect for Warp {
         let t = b.transport;
         let step = t.bpm / 60.0 / f64::from(self.rate);
         let reach = f64::from(reach) / step.max(1e-9);
+        if (t.beat - std::mem::replace(&mut self.next, t.beat + n as f64 * step)).abs() > 0.01 {
+            (self.left, self.fade) = (self.back, 1.0);
+        }
         let mut dry = [[0.0; MOST]; 2];
         dry[0][..n].copy_from_slice(b.left);
         dry[1][..n].copy_from_slice(b.right);
@@ -244,6 +250,24 @@ mod tests {
         assert!((heard(0.5, 58_000) - 48_000).abs() < 3, "stopped: {}", heard(0.5, 58_000));
         assert!((heard(1.0, 58_000) - 38_000).abs() < 3, "backwards: {}", heard(1.0, 58_000));
         assert!((heard(1.0, 80_000) - 56_000).abs() < 3, "then a beat behind");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn a_loop_inside_one_round_does_not_click() {
+        let mut fx = made(EffectKind::Warp, &[(8, 1.0)]);
+        let x = sine(100.0, 0.5, 96_000 * 3);
+        let mut out = Vec::new();
+        for (k, block) in x.as_chunks::<MOST>().0.iter().enumerate() {
+            let (mut l, mut r) = (block.to_vec(), block.to_vec());
+            // Four beats, then back to the first of them: the round is the same one.
+            let beat = (k * MOST) as f64 / 24_000.0 % 4.0;
+            let transport = crate::fx::Transport { bpm: 120.0, beat, playing: true };
+            fx.process(Block { left: &mut l, right: &mut r, key: None, transport });
+            out.extend(l);
+        }
+        let step = out.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(step < 0.05, "{step}");
     }
 
     #[test]

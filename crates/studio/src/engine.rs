@@ -12,6 +12,7 @@ use crate::capture::{Capture, Writer};
 use crate::graph::{BLOCK, Clock, Graph, Laid, Mend};
 use crate::loudness::Meter;
 use crate::meters::{Meters, STRIPS};
+use crate::mixer::Stereo;
 use crate::param::ParamId;
 use crate::pool::{Helpers, Pool, pool};
 use crate::project::Project;
@@ -143,6 +144,9 @@ pub struct Engine {
     trash: SyncSender<Spent>,
     captures: Tapped,
     input: Option<Outside>,
+    /// What came from outside for the buffer being made, and how much of it has been played.
+    came: Stereo,
+    come: (usize, usize),
     telemetry: Arc<Telemetry>,
     rate: f32,
     pos: u64,
@@ -162,6 +166,9 @@ pub struct Engine {
     /// For what an edit cuts off: a strip, an instrument or an effect that sounded and is gone.
     mend: Mend,
 }
+
+/// The most frames of an outside sound taken at once.
+const CAME: usize = 8192;
 
 /// A song that takes more of one core than the first of these is spread over several, and one that takes less than
 /// the second is kept on one again: a light one saves the battery, and waits for no other thread.
@@ -228,6 +235,8 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
         trash: trash_tx,
         captures: Tapped(Vec::new()),
         input: None,
+        came: Stereo::new(CAME),
+        come: (0, 0),
         telemetry: telemetry.clone(),
         rate: setup.sample_rate,
         pos: 0,
@@ -373,6 +382,7 @@ impl Engine {
                 self.spend(Spent::Tapped(old));
             }
             Command::Input(to) => {
+                self.come = (0, 0);
                 if let Some(old) = std::mem::replace(&mut self.input, to) {
                     self.spend(Spent::Input(old));
                 }
@@ -398,8 +408,14 @@ impl Engine {
             let Some((left, right, late)) = self.graph.put_out(w.to.strip()) else { continue };
             // Until its late effects let the first of it through, it is not of the song yet.
             let early = late.saturating_sub(self.since as usize).min(n);
-            if early < n {
-                w.put(clock.heard(early, late), &left[early..n], &right[early..n]);
+            let mut from = early;
+            while from < n {
+                // What still sounds from before a jump back ends at the loop's end, inside the block too.
+                let at = clock.heard(from, late);
+                let left_of = clock.wrapped.filter(|(a, _)| clock.pos + (from as u64) < a + late as u64);
+                let run = left_of.map_or(n - from, |(_, b)| (b.saturating_sub(at) as usize).clamp(1, n - from));
+                w.put(at, &left[from..from + run], &right[from..from + run]);
+                from += run;
             }
         }
     }
@@ -463,6 +479,15 @@ impl Engine {
             self.command(c);
         }
         let mut n = want.min(BLOCK);
+        if let Some(o) = &mut self.input {
+            // Taken a whole buffer at a time, however a loop's end cuts it up: what brings it goes by the buffer.
+            if self.come.0 == self.come.1 {
+                self.come = (0, want.min(CAME));
+                self.came.clear(self.come.1);
+                o.sound.add(&mut self.came.l[..self.come.1], &mut self.came.r[..self.come.1]);
+            }
+            n = n.min(self.come.1 - self.come.0);
+        }
         let span = if self.looping { self.graph.looped } else { None };
         if let Some((a, b)) = span.filter(|_| self.playing)
             && self.pos < b
@@ -471,8 +496,10 @@ impl Engine {
             n = n.min((b - self.pos) as usize);
         }
         let clock = Clock { pos: self.pos, playing: self.playing, wrapped: self.wrapped };
-        if let Some(o) = &mut self.input {
-            self.graph.outside(o.strip, n, |left, right| o.sound.add(left, right));
+        if let Some(o) = &self.input {
+            let at = self.come.0..self.come.0 + n;
+            self.graph.outside(o.strip, &self.came.l[at.clone()], &self.came.r[at]);
+            self.come.0 += n;
         }
         self.graph.run(clock, n, self.shared.then_some(&mut self.pool));
         self.keep(clock, n);
