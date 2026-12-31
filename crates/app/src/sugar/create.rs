@@ -18,6 +18,7 @@ use super::{fade, hit};
 
 mod kit;
 mod mixer;
+mod rack_drop;
 mod sound;
 use crate::create::arrange;
 use crate::create::ideas;
@@ -415,6 +416,8 @@ pub struct Create {
     desk: Box<mixer::Desk>,
     touch: Box<SongTouch>,
     bars: Box<Bars>,
+    /// A sound lifted out of the docked browser, on its way to the rack or the song.
+    carry: Option<Box<rack_drop::Carry>>,
 }
 
 /// How the bars ease, what a phone's bar holds, and where each view was last laid out.
@@ -519,6 +522,7 @@ impl Default for Create {
             desk: Box::default(),
             bars: Box::default(),
             touch: Box::default(),
+            carry: None,
         }
     }
 }
@@ -1264,10 +1268,8 @@ impl Create {
                 self.sel.clear();
                 self.grab = Some(Grab::Level(self.scroll[0]));
             }
-            Cr::Mute(c) => {
-                self.edit();
-                self.project.channels[c].mute ^= true;
-            }
+            // Muted when the finger lifts: held, it is soloed instead.
+            Cr::Mute(_) => self.grab = Some(Grab::Level(self.scroll[0])),
             Cr::Route(c) => {
                 self.edit();
                 let n = self.project.strips.len();
@@ -1423,10 +1425,8 @@ impl Create {
                     }
                 }
             }
-            Cr::Item(i) => {
-                self.item(i);
-                self.grab = Some(Grab::Level(self.scroll[3]));
-            }
+            // Taken when the finger lifts, so the list can be dragged along and a row dragged out of it.
+            Cr::Item(_) => self.grab = Some(Grab::Level(self.scroll[3])),
             Cr::AddChannel => {
                 if let Some((name, path)) = self.picked.clone() {
                     self.edit();
@@ -1988,6 +1988,11 @@ impl Create {
 
     /// A finger lifted: a tap on what was already chosen takes it away, a tap on a mixer control steps it.
     fn release(&mut self, s: &mut State, t: Cr, at: (f32, f32)) -> bool {
+        if let Some(c) = self.carry.take() {
+            self.grab = None;
+            self.put_down(s, *c, at);
+            return true;
+        }
         if self.touch.pinch.take().is_some() {
             self.grab = None;
             return true;
@@ -2033,7 +2038,12 @@ impl Create {
                 let next = st.send.map_or(i + 1, |(to, _)| to + 1);
                 st.send = (i > 0 && next < n).then_some((next, st.send.map_or(0.5, |s| s.1)));
             }
-            (Cr::Item(i), _) if self.browse == 1 => self.pick_entry(s, i),
+            (Cr::Mute(c), Some(_)) => {
+                self.edit();
+                self.project.channels[c].mute ^= true;
+            }
+            (Cr::Item(i), Some(_)) if self.browse == 1 => self.pick_entry(s, i),
+            (Cr::Item(i), Some(_)) => self.item(i),
             (Cr::Recent(i), _) => {
                 if let Some(path) = self.recent.get(i).cloned() {
                     self.open_file(s, path);
@@ -2155,6 +2165,7 @@ impl Create {
         if !wide {
             self.more_panel(p, s, r, body.y);
         }
+        self.carried(p, s);
     }
 
     /// A desktop's bars: the transport, the docked browser and the view switcher; returns the room under them.
@@ -3524,7 +3535,28 @@ impl State {
         {
             return;
         }
+        if let Cr::Item(i) = t
+            && self.with_create(|c, s| c.lift(s, i, (x, y)))
+        {
+            return;
+        }
         self.create.drag(t, x, y);
+    }
+
+    /// Whether holding `t`, or a right click on it, does something of its own.
+    pub(crate) fn create_holds(t: Cr) -> bool {
+        matches!(t, Cr::Mute(_))
+    }
+
+    /// `t` held at `at`, or right clicked: the finger lifting then does nothing more.
+    pub(crate) fn create_hold(&mut self, t: Cr, _at: (f32, f32)) {
+        self.with_create(|c, _| {
+            c.grab = None;
+            if let Cr::Mute(i) = t {
+                c.edit();
+                c.project.channels[i].solo ^= true;
+            }
+        });
     }
 
     /// A trackpad's pinch over the song zooms it about the pointer.

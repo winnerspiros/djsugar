@@ -10612,6 +10612,16 @@ impl State {
                 self.listen.row_swipe = None;
             }
         }
+        if let Some(g) = self
+            .drags
+            .iter_mut()
+            .find(|g| long(g) && matches!(g.target, Some(Target::Create(t)) if Self::create_holds(t)))
+            && let Some(Target::Create(t)) = g.target
+        {
+            g.moved = true;
+            let at = g.start;
+            self.create_hold(t, at);
+        }
         if self.picker.is_none()
             && let Some(g) =
                 self.drags.iter().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
