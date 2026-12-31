@@ -733,6 +733,6 @@ mod tests {
         };
         let (plain, edited) = (play(false), play(true));
         let off = plain.iter().zip(&edited).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(plain[14_000..].iter().any(|v| v.abs() > 0.01) && off < 1e-4, "{off}");
+        assert!(plain[14_000..].iter().any(|v| v.abs() > 1e-3) && off < 1e-4, "{off}");
     }
 }

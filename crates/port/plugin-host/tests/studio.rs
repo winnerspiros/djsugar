@@ -132,6 +132,8 @@ fn an_edit_keeps_the_plugin_running_wherever_it_moves() {
     studio.set_param(ParamId::new(t, Slot::Insert(1), 0), 0.0);
     assert!(close(play(&mut engine), 0.0));
     studio.plugins().state(at(t, 1)).unwrap();
+    studio.load(&p, &bank);
+    assert!(close(play(&mut engine), 0.0), "a project without the newest sound does not undo it");
     let EffectKind::Plugin(kept) = &mut p.track_mut(t).unwrap().strip.inserts[1].kind else { unreachable!() };
     kept.state = Some(state);
     studio.load(&p, &bank);
