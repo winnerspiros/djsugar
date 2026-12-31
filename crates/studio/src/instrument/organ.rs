@@ -164,8 +164,8 @@ pub struct Organ {
     at: usize,
     scan: f32,
     rotary: Rotary,
-    /// A note's modulation has the speaker turning fast.
-    fast: bool,
+    /// The key whose modulation has the speaker turning fast.
+    fast: Option<usize>,
     /// It was asked to since the last frame heard: other notes of the same chord do not take that back.
     asked: bool,
     /// Frames since anything sounded.
@@ -201,7 +201,7 @@ impl Organ {
             at: 0,
             scan: 0.0,
             rotary,
-            fast: false,
+            fast: None,
             asked: false,
             quiet: 0,
         };
@@ -216,7 +216,7 @@ impl Organ {
     }
 
     fn speaker(&mut self) {
-        let speed = if self.fast { SPEAKERS.len() as f32 - 1.0 } else { self.p[ROTARY] };
+        let speed = if self.fast.is_some() { SPEAKERS.len() as f32 - 1.0 } else { self.p[ROTARY] };
         self.rotary.set(0, (speed - 1.0).max(0.0));
         self.rotary.set(2, self.p[DEPTH]);
     }
@@ -298,8 +298,8 @@ impl Instrument for Organ {
             self.perc[w] += gain * self.taper[w];
         }
         // The next note without modulation lets the speaker slow down again.
-        if self.fast && !self.asked {
-            self.fast = false;
+        if self.fast.is_some() && !self.asked {
+            self.fast = None;
             self.speaker();
         }
         self.tick = (self.tick + 0.5 * gain).min(1.0);
@@ -332,10 +332,14 @@ impl Instrument for Organ {
             self.bend = bend;
             self.retune = true;
         }
-        let fast = slide > FASTER || self.asked;
-        self.asked = fast && (self.asked || !self.fast);
-        if fast != self.fast {
-            self.fast = fast;
+        // Only the key that asked for it takes it back: the others' own slides say nothing of it.
+        let key = usize::from(key.min(127));
+        if slide > FASTER {
+            self.asked |= self.fast.is_none();
+            self.fast = Some(key);
+            self.speaker();
+        } else if self.fast == Some(key) {
+            self.fast = None;
             self.speaker();
         }
     }
@@ -632,12 +636,14 @@ mod tests {
         let mut o = organ(&[(ROTARY, 2.0)]);
         o.note_on(60, 1.0);
         o.expression(60, 0.0, 0.0, 0.5);
-        assert!(!o.fast, "a pad's slide at rest asks for nothing");
+        assert!(o.fast.is_none(), "a pad's slide at rest asks for nothing");
         o.expression(60, 0.0, 0.0, 1.0);
         o.note_on(64, 1.0);
-        assert!(o.fast, "a plain note of the same chord does not take it back");
+        assert!(o.fast.is_some(), "a plain note of the same chord does not take it back");
         render(&mut o, 64);
+        o.expression(64, 0.0, 0.7, 0.0);
+        assert!(o.fast.is_some(), "nor does another held key pressed on");
         o.note_on(67, 1.0);
-        assert!(!o.fast);
+        assert!(o.fast.is_none());
     }
 }

@@ -518,14 +518,14 @@ impl Instrument for Struck {
                 v.lasts = (self.frames - v.born).clamp(1, u64::from(u32::MAX)) as u32;
                 continue;
             }
-            v.held = false;
+            (v.held, v.lasts) = (false, 0);
             v.scrape = v.scrape.max(lift);
         }
     }
 
     fn all_off(&mut self) {
         // What a strum has not reached yet is not struck any more.
-        self.voices.iter_mut().for_each(|v| (v.held, v.on) = (false, v.on && v.wait == 0));
+        self.voices.iter_mut().for_each(|v| (v.held, v.lasts, v.on) = (false, 0, v.on && v.wait == 0));
     }
 
     fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
@@ -875,6 +875,14 @@ mod tests {
         render(&mut s, 2400);
         assert_eq!(held(&s), [57]);
         render(&mut s, 2400);
+        assert!(held(&s).is_empty());
+        // Stopped while one of those is held, it is let go for good.
+        [45, 52, 57].into_iter().for_each(|k| s.note_on(k, 0.8));
+        render(&mut s, 2400);
+        [45, 52, 57].into_iter().for_each(|k| s.note_off(k));
+        render(&mut s, 2400);
+        s.all_off();
+        render(&mut s, 64);
         assert!(held(&s).is_empty());
         let mut s = struck(&[(STRUM, 80.0)]);
         [45, 52, 57].into_iter().for_each(|k| s.note_on(k, 0.8));

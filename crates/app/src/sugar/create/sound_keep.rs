@@ -29,6 +29,8 @@ pub(super) struct Keeping {
     id: u16,
     name: String,
     pitch: f32,
+    /// It rings to its end whatever its key does.
+    rings: bool,
     key: u8,
     file: Slot<Result<PathBuf, String>>,
 }
@@ -166,7 +168,7 @@ impl Create {
 
     fn keep_note_in(&mut self, dir: PathBuf) {
         let channel = &self.project.channels[self.channel];
-        let Some(spec) = channel.spec().filter(|_| self.panel.keeping.is_none()) else { return };
+        let Some(mut spec) = channel.spec().filter(|_| self.panel.keeping.is_none()) else { return };
         let (id, name, key) = (channel.id, channel.name.clone(), self.audition_key());
         let track = match spec.kind {
             Kind::Drum => spec.value(drum::TRACK),
@@ -175,15 +177,25 @@ impl Create {
         };
         let pitch = self.moved(channel, track);
         let whole = (channel.pitch + self.project.pitch).round() as i8;
-        // At a key it plays as it stands: the notes under it are then where they were.
+        let rings = match spec.kind {
+            Kind::Drum => spec.value(drum::KEY_UP) < 0.5,
+            Kind::Boom => spec.value(boom::KEY_UP) < 0.5,
+            _ => false,
+        };
+        // At a key that plays as it stands, as high as a step on the channel sounds: the notes under it are then
+        // where they were.
         let key = if spec.kind == Kind::Boom {
             let sounds = key.saturating_add_signed(whole);
-            boom::unfolded(|i| spec.value(i), sounds).saturating_add_signed(-whole)
+            let key = boom::unfolded(|i| spec.value(i), sounds).saturating_add_signed(-whole);
+            // Without the channel's pitch that key may be over what it stays under.
+            spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
+            spec.params[boom::UNDER] = 127.0;
+            key
         } else {
             key
         };
         let file = aside("create-keep", move || written(&dir, &note(&spec, key)));
-        self.panel.keeping = Some(Keeping { id, name, pitch, key, file });
+        self.panel.keeping = Some(Keeping { id, name, pitch, rings, key, file });
     }
 
     /// Puts the note kept as audio on a new channel once it is written, in tune on every key. That one is opened if
@@ -194,12 +206,13 @@ impl Create {
             return;
         }
         let Some(done) = self.panel.keeping.as_ref().and_then(|k| answer(&k.file)) else { return };
-        let Some(Keeping { id, name, pitch, key, .. }) = self.panel.keeping.take() else { return };
+        let Some(Keeping { id, name, pitch, rings, key, .. }) = self.panel.keeping.take() else { return };
         match done {
             Ok(path) => {
                 self.edit();
                 let c = self.project.add_channel(&format!("{name} audio"), Sound::Sample(path, Edit::default()));
                 self.project.channels[c].turn(knob::ROOT, f32::from(key));
+                self.project.channels[c].turn(knob::ONE_SHOT, f32::from(rings));
                 self.project.channels[c].pitch = pitch;
                 say(s, format!("{name} is audio now, on a channel of its own"));
                 if self.section == SOUND && self.project.channels[self.channel].id == id {
@@ -334,11 +347,15 @@ mod tests {
         assert_eq!(ch.pitch, -3.0, "played as the channel it came from is");
         let Sound::Sample(path, _) = &ch.sound else { panic!("a sample") };
         assert_eq!(ch.step_key(), 36, "its own key");
-        let back = sugar_decode::file(path).unwrap();
-        let mono: Vec<f32> = back.frames.iter().map(|f| f[0]).collect();
-        let heard = Sample::mono(back.rate as f32, mono);
-        let key = djsugar_studio::pitch::note(&heard, heard.len() / 6, heard.len() / 2).expect("a note");
-        assert!((key - 36.0).abs() < 0.3, "{key}");
+        let sounds = |path: &Path| {
+            let back = sugar_decode::file(path).unwrap();
+            let mono: Vec<f32> = back.frames.iter().map(|f| f[0]).collect();
+            let heard = Sample::mono(back.rate as f32, mono);
+            djsugar_studio::pitch::note(&heard, heard.len() / 6, heard.len() / 2).expect("a note")
+        };
+        assert!((sounds(path) - 36.0).abs() < 0.3, "{}", sounds(path));
+        let one_shot = |s: &State| s.create.project.channels[s.create.channel].spec().unwrap().value(knob::ONE_SHOT);
+        assert_eq!(one_shot(&s), 0.0, "it lets go with its key, as the 808 does");
         paint_at(&mut s, 890.0, 411.0);
         assert!(s.rect_of(Target::Create(Cr::Sound(Sp::Keep))).is_none(), "a sample is audio already");
         assert!(s.create.project.channels[c].pitched(), "it goes along with the song's pitch");
@@ -354,8 +371,17 @@ mod tests {
         s.create.project.channels[c].pitch = -3.0;
         s.create.keep_note_in(dir.clone());
         wait(&mut s);
-        assert_eq!(s.create.project.channels[s.create.channel].step_key(), 48);
-        let was = was + 3;
+        let ch = &s.create.project.channels[s.create.channel];
+        let Sound::Sample(path, _) = &ch.sound else { panic!("a sample") };
+        assert_eq!(ch.step_key(), 48);
+        assert!((sounds(path) - 48.0).abs() < 0.3, "{}", sounds(path));
+        // A kick rings to its end however short its note.
+        let kick = Sound::Preset(PRESETS.iter().position(|p| p.name == "Boom kick").unwrap() as u16);
+        s.create.channel = s.create.project.add_channel("Kick", kick);
+        s.create.keep_note_in(dir.clone());
+        wait(&mut s);
+        assert_eq!((one_shot(&s), s.create.project.channels[s.create.channel].step_key()), (1.0, 60));
+        let was = was + 5;
         // Whoever has gone on to another channel stays there, and another project gets nothing of this one's.
         s.create.channel = from;
         s.create.keep_note_in(dir.clone());
