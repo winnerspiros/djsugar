@@ -6,6 +6,10 @@ license.workspace = true
 version.workspace = true
 publish = false
 
+[dependencies]
+# What the ear lets pass.
+sugar-vorbis = { path = "../vorbis" }
+
 [dev-dependencies]
 symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 

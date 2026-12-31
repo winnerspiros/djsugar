@@ -485,26 +485,6 @@ pub(super) fn light_of(strip: usize, k: u8) -> ParamId {
     knob(strip, usize::from(k), INSERT_ON)
 }
 
-/// What the mixer's control `m` does, in a line, and its key.
-pub(super) fn hint(m: Mx) -> (&'static str, &'static str) {
-    match m {
-        Mx::Pick(_) => ("Opens the strip; drag it to another place, or hold it and drag", "Alt Left, Right"),
-        Mx::Slot(_) | Mx::Row(..) => {
-            ("Opens the effect; drag it to any strip, with Ctrl a copy; right click for more", "")
-        }
-        Mx::SlotOn(_) | Mx::Lamp(..) => ("Switches the effect on or off; hold to have the song do it", ""),
-        Mx::Fill | Mx::Plus(_) => ("Adds an effect after the last", "Enter"),
-        Mx::Add => ("One more insert after the last", ""),
-        Mx::All => ("Fills the mixer up to 125 inserts and the master", ""),
-        Mx::Tidy => ("Takes away the inserts nothing uses", ""),
-        Mx::Overview => ("Every strip: drag along it to go there, tap to choose one", "Page Up, Down"),
-        Mx::Routes => ("Every channel and strip against every strip", "R"),
-        Mx::Link => ("Faders of the strips you tap move together", ""),
-        Mx::Compare => ("Keeps this mix, then swaps it with the one you make", ""),
-        _ => ("", ""),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::tests::paint_at;

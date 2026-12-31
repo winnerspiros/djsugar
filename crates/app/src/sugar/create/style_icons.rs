@@ -66,6 +66,10 @@ pub enum Icon {
     Link,
     Power,
     Spectrum,
+    /// A view given all the room; a window of its own; one lifted out over the others.
+    Full,
+    Window,
+    Lifted,
     Tempo,
     Star,
     Stems,
@@ -83,6 +87,14 @@ pub enum Icon {
     Pluck,
     Bell,
     Note,
+    FadeOut,
+    Peak,
+    Middle,
+    Swap,
+    Shrink,
+    Prev,
+    Start,
+    End,
     Duck,
 }
 
@@ -256,6 +268,18 @@ fn parts(mark: Icon) -> &'static [Part] {
         Icon::Filter => &[Path(&[(-10, -9), (10, -9), (3, 0), (3, 8), (-3, 10), (-3, 0), (-10, -9)])],
         Icon::Link => &[Box(-11, -5, 12, 10, 5), Box(-1, -5, 12, 10, 5)],
         Icon::Power => &[Arc(0, 1, 9, 3, 18), Line(0, -10, 0, -1)],
+        Icon::Full => &[
+            Path(&[(3, -9), (9, -9), (9, -3)]),
+            Path(&[(-3, 9), (-9, 9), (-9, 3)]),
+            Line(9, -9, 2, -2),
+            Line(-9, 9, -2, 2),
+        ],
+        Icon::Window => &[
+            Path(&[(0, -8), (-9, -8), (-9, 9), (8, 9), (8, 0)]),
+            Path(&[(3, -10), (10, -10), (10, -3)]),
+            Line(10, -10, 1, -1),
+        ],
+        Icon::Lifted => &[Path(&[(-3, 4), (-10, 4), (-10, -9), (4, -9), (4, -5)]), Box(-3, -4, 13, 13, 2)],
         Icon::Spectrum => &[
             Line(-10, 10, -10, 0),
             Line(-6, 10, -6, -8),
@@ -311,6 +335,30 @@ fn parts(mark: Icon) -> &'static [Part] {
         }
         Icon::Duck => &[Path(&[(-11, -6), (-6, -6), (-4, 7), (2, 0), (7, -5), (11, -6)]), Line(-11, 10, 11, 10)],
         Icon::Note => &[Dot(-5, 7, 4), Dot(6, 5, 4), Line(-2, 7, -2, -8), Line(9, 5, 9, -10), Line(-2, -8, 9, -10)],
+        Icon::FadeOut => &[Path(&[(-10, -8), (-3, -5), (3, 6), (10, 8)]), Line(-10, 8, 10, 8)],
+        Icon::Peak => &[Line(-10, -9, 10, -9), Line(-6, 10, -6, -1), Line(0, 10, 0, -5), Line(6, 10, 6, 3)],
+        Icon::Middle => &[
+            Line(-11, 0, 11, 0),
+            Line(0, -11, 0, -4),
+            Path(&[(-4, -8), (0, -4), (4, -8)]),
+            Line(0, 11, 0, 4),
+            Path(&[(-4, 8), (0, 4), (4, 8)]),
+        ],
+        Icon::Swap => &[
+            Line(-9, -5, 9, -5),
+            Path(&[(5, -9), (9, -5), (5, -1)]),
+            Line(9, 5, -9, 5),
+            Path(&[(-5, 1), (-9, 5), (-5, 9)]),
+        ],
+        Icon::Shrink => &[
+            Line(-11, 0, -3, 0),
+            Path(&[(-7, -5), (-3, 0), (-7, 5)]),
+            Line(11, 0, 3, 0),
+            Path(&[(7, -5), (3, 0), (7, 5)]),
+        ],
+        Icon::Prev => &[Box(1, -6, 9, 12, 2), Line(-4, 0, -11, 0), Path(&[(-7, -4), (-11, 0), (-7, 4)])],
+        Icon::Start => &[Line(-10, -8, -10, 8), Line(-5, 0, 10, 0), Path(&[(-1, -5), (-6, 0), (-1, 5)])],
+        Icon::End => &[Line(10, -8, 10, 8), Line(5, 0, -10, 0), Path(&[(1, -5), (6, 0), (1, 5)])],
     }
 }
 

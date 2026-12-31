@@ -1,16 +1,15 @@
-//! The mixer column's Follow page: when the strip plays against the others, and its knobs that follow how loud a
+//! The mixer column's Follow page: its knobs that follow how loud a
 //! channel or a strip is, or a formula. A knob's menu makes one.
 
 use djsugar_studio::automation::Scale;
 use djsugar_studio::fx::{EffectKind, Formula};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
-use djsugar_studio::project::MOST_DELAY;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::fxui::db_text;
 use super::kit::{self, S1, S2, S3};
-use super::mixer::{Mx, NAME, SENDS, VALUE, cut, tint_of, toggle_in, touch};
+use super::mixer::{Mx, NAME, VALUE, cut, tint_of, touch};
 use super::{Cr, Create, Grab, Named, SMALL, TOUCH, fade, say};
 use crate::create::{Ear, Follow, look};
 use crate::state::{State, Target};
@@ -18,10 +17,6 @@ use crate::state::{State, Target};
 /// What a press on the page touched. Followers go by their place on the chosen strip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fo {
-    /// The strip's time against the others, dragged.
-    Time,
-    /// Whether everything waits for the effects that hold sound back.
-    Wait,
     /// A follower's settings opened or shut, and one of them dragged.
     Open(u8),
     Set(u8, Part),
@@ -116,9 +111,8 @@ pub(super) struct Page {
     picking: bool,
 }
 
-/// How far a finger goes to drag a bar all the way, and the strip's time by a point.
+/// How far a finger goes to drag a bar all the way.
 const ACROSS: f32 = 240.0;
-const MS: f32 = 0.25;
 
 impl Create {
     /// Knob `id` of a strip follows a sound from now on, first the project's first channel: a fader gives way to it,
@@ -143,19 +137,11 @@ impl Create {
         match t {
             Fo::Open(n) => *page = Page { open: (page.open != Some(n)).then_some(n), picking: false },
             Fo::From(n) => *page = Page { open: Some(n), picking: !page.picking },
-            Fo::Time => {
-                self.grab = Some(Grab::Level(self.project.strips[i].delay));
-                self.edit();
-            }
             Fo::Set(n, part) => {
                 if let Some(f) = self.project.strips[i].followers.get(usize::from(n)) {
                     self.grab = Some(Grab::Level(part.place(f)));
                     self.edit();
                 }
-            }
-            Fo::Wait => {
-                self.edit();
-                self.project.compensate ^= true;
             }
             Fo::Hear(n, from) => {
                 page.picking = false;
@@ -178,18 +164,10 @@ impl Create {
 
     pub(super) fn follow_drag(&mut self, i: usize, t: Fo, from: f32, dx: f32) {
         let by = dx * self.fine();
-        match t {
-            Fo::Time => {
-                self.project.strips[i].delay = ((from + by * MS) * 10.0).round() / 10.0;
-                let v = &mut self.project.strips[i].delay;
-                *v = v.clamp(-MOST_DELAY, MOST_DELAY);
-            }
-            Fo::Set(n, part) => {
-                if let Some(f) = self.project.strips[i].followers.get_mut(usize::from(n)) {
-                    *part.of(f) = part.value((from + by / ACROSS).clamp(0.0, 1.0));
-                }
-            }
-            _ => {}
+        if let Fo::Set(n, part) = t
+            && let Some(f) = self.project.strips[i].followers.get_mut(usize::from(n))
+        {
+            *part.of(f) = part.value((from + by / ACROSS).clamp(0.0, 1.0));
         }
     }
 
@@ -233,20 +211,6 @@ impl Create {
     pub(super) fn follow_page(&mut self, p: &mut Painter, s: &mut State, r: Rect, room: Rect, i: usize) -> f32 {
         let mut y = r.y;
         let tint = tint_of(i, &self.project.strips[i]);
-        let ms = self.project.strips[i].delay;
-        let said = match ms {
-            0.0 => "with the rest".into(),
-            _ => format!("{:.1} ms {}", ms.abs(), if ms > 0.0 { "later" } else { "earlier" }),
-        };
-        let at = 0.5 + ms / (2.0 * MOST_DELAY);
-        bar(p, s, Rect::new(r.x, y, r.w, TOUCH), room, ("Plays", &said), (0.5, at), tint, Fo::Time);
-        y += TOUCH + S1;
-        if i == 0 {
-            let b = Rect::new(r.x, y, r.w, TOUCH);
-            let on = self.project.compensate;
-            toggle_in(p, s, b, room, "Wait for late effects", on, SENDS, Cr::Mix(Mx::Follow(Fo::Wait)));
-            y += TOUCH + S1;
-        }
         let line = |p: &mut Painter, y: &mut f32, text: &str, st: Style| {
             *y += 16.0;
             if *y > room.y && *y < room.y + room.h {
@@ -434,8 +398,6 @@ mod tests {
             assert!(of(&s).release > f.release + 50.0, "{}", of(&s).release);
             act(&mut s, Fo::Set(0, Part::High), -400.0, size);
             assert_eq!(of(&s).high, 0.0);
-            act(&mut s, Fo::Time, -40.0, size);
-            assert_eq!(s.create.project.strips[2].delay, -10.0);
             act(&mut s, Fo::Remove(0), 0.0, size);
             assert!(s.create.project.strips[2].followers.is_empty());
         }
@@ -465,10 +427,6 @@ mod tests {
         assert_eq!(s.create.project.strips[2].followers[0].abc[0], 1.0);
         write(&mut s, "");
         assert!(s.create.project.strips[2].followers[0].formula.is_empty(), "back to the loudness alone");
-        // The master's page has the switch for the whole mixer.
-        s.create.desk.strip = 0;
-        act(&mut s, Fo::Wait, 0.0, (890.0, 411.0));
-        assert!(!s.create.project.compensate);
     }
 
     #[test]

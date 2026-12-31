@@ -305,7 +305,7 @@ impl Create {
                 if let Some(id) = list.touched {
                     v.push(row(format!("Automate {}", self.knob_name(id)), false, Sg::Automate));
                 }
-                v.push(row("Find an action  (Ctrl+K)", false, Sg::More(playlist_more::Mo::Find)));
+                v.push(row("Find an action  (Alt+K)", false, Sg::More(playlist_more::Mo::Find)));
                 v
             }
             Menu::Shape => {

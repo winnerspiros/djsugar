@@ -682,14 +682,7 @@ impl Project {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        let mut part = path.as_os_str().to_owned();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        std::fs::write(&part, serde_json::to_vec(&self.to_json())?)?;
-        std::fs::rename(&part, path)
+        write_whole(path, &self.to_json())
     }
 
     pub fn load(path: &Path) -> Result<Project, LoadError> {
@@ -736,31 +729,60 @@ impl Project {
     }
 }
 
+/// Writes `v` to `path`: beside it first, so what was there stays whole until all of it is down.
+pub fn write_whole(path: &Path, v: &Value) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    std::fs::write(&part, serde_json::to_vec(v)?)?;
+    std::fs::rename(&part, path)
+}
+
 /// `name` as a file can be called.
 pub fn file_name(name: &str) -> String {
     let safe: String = name.chars().map(|c| if c.is_alphanumeric() || " -()".contains(c) { c } else { '_' }).collect();
     if safe.trim().is_empty() { "Untitled".into() } else { safe.trim().to_owned() }
 }
 
-/// The versions of one project kept as they were saved over.
-const BACKUPS: usize = 10;
-
 /// Keeps the file at `path` in a Backups folder beside it before it is written over or taken away, `now` in seconds;
-/// the oldest of its backups past [`BACKUPS`] go.
-pub fn back_up(path: &Path, now: u64) -> std::io::Result<PathBuf> {
+/// the oldest of its backups past `most` go.
+pub fn back_up(path: &Path, now: u64, most: usize) -> std::io::Result<PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    back_up_as(path, &stem, now, most)
+}
+
+/// [`back_up`] among the versions of the song called `stem`.
+pub fn back_up_as(path: &Path, stem: &str, now: u64, most: usize) -> std::io::Result<PathBuf> {
     let dir = path.with_file_name("Backups");
     std::fs::create_dir_all(&dir)?;
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let to = dir.join(format!("{stem}~{now}.json"));
     std::fs::copy(path, &to)?;
+    prune(&dir, stem, most)?;
+    Ok(to)
+}
+
+/// Keeps `p`, which has no file of its own, among the versions of the song by its name in `dir`'s Backups.
+pub fn keep_version(dir: &Path, p: &Project, now: u64, most: usize) -> std::io::Result<PathBuf> {
+    let (dir, stem) = (dir.join("Backups"), file_name(&p.name));
+    let to = dir.join(format!("{stem}~{now}.json"));
+    p.save(&to)?;
+    prune(&dir, &stem, most)?;
+    Ok(to)
+}
+
+/// Takes away the oldest versions of the song called `stem` in `dir` past `most`.
+fn prune(dir: &Path, stem: &str, most: usize) -> std::io::Result<()> {
     let ours = |p: &PathBuf| p.file_stem().and_then(|s| s.to_str()?.rsplit_once('~')).is_some_and(|s| s.0 == stem);
-    let mut kept: Vec<PathBuf> = std::fs::read_dir(&dir)?.flatten().map(|e| e.path()).filter(ours).collect();
+    let mut kept: Vec<PathBuf> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(ours).collect();
     // The times are of one length, so by name is by age.
     kept.sort();
-    for old in kept.iter().rev().skip(BACKUPS) {
+    for old in kept.iter().rev().skip(most) {
         std::fs::remove_file(old)?;
     }
-    Ok(to)
+    Ok(())
 }
 
 /// The next free version of `path` beside it: "Song.json" to "Song v2.json", "Song v2.json" to "Song v3.json".
@@ -1002,12 +1024,12 @@ mod tests {
         let song = dir.join("Song.json");
         for n in 0..12 {
             std::fs::write(&song, n.to_string()).unwrap();
-            back_up(&song, 1_000_000_000 + n).unwrap();
+            back_up(&song, 1_000_000_000 + n, 10).unwrap();
         }
         let mut kept: Vec<PathBuf> =
             std::fs::read_dir(dir.join("Backups")).unwrap().map(|e| e.unwrap().path()).collect();
         kept.sort();
-        assert_eq!((kept.len(), std::fs::read_to_string(&kept[0]).unwrap()), (BACKUPS, "2".to_owned()), "the last ten");
+        assert_eq!((kept.len(), std::fs::read_to_string(&kept[0]).unwrap()), (10, "2".to_owned()), "the last ten");
         std::fs::remove_file(&song).unwrap();
         assert_eq!(next_version(&song), dir.join("Song v2.json"));
         p.save(&dir.join("Song v3.json")).unwrap();

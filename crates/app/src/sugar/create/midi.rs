@@ -1285,23 +1285,23 @@ mod tests {
         s.create.history.redo(&mut s.create.project);
         assert!((s.create.project.strips[2].volume - (0.8 - 1.0 / 127.0)).abs() < 1e-3);
         s.create.links().jump = true;
-        send(&mut s, "X-TOUCH COMPACT", [0xb0, 3, 0]);
+        send(&mut s, "X-touch compact", [0xb0, 3, 0]);
         assert_eq!(volume(&s, 2), 0.0);
-        s.create.midi.devices.set("X-TOUCH COMPACT", |d| d.knobs = false);
-        send(&mut s, "X-TOUCH COMPACT", [0xb0, 3, 127]);
+        s.create.midi.devices.set("X-touch compact", |d| d.knobs = false);
+        send(&mut s, "X-touch compact", [0xb0, 3, 127]);
         assert_eq!(volume(&s, 2), 0.0, "told to do nothing");
         // A bend its own map has a use for is no sign of a surface.
         let maps = s.create.midi.maps.replace(Arc::new(gear::read("name Box\nport compact\nbend ch 1 master").0));
-        s.create.midi.devices.set("X-TOUCH COMPACT", |d| d.knobs = true);
-        send(&mut s, "X-TOUCH COMPACT", [0xe0, 0, 0]);
-        assert!(s.create.midi.plain.contains("X-TOUCH COMPACT") && s.create.project.strips[0].volume == 0.0);
+        s.create.midi.devices.set("X-touch compact", |d| d.knobs = true);
+        send(&mut s, "X-touch compact", [0xe0, 0, 0]);
+        assert!(s.create.midi.plain.contains("X-touch compact") && s.create.project.strips[0].volume == 0.0);
         s.create.midi.maps = maps;
         // Put in its surface's mode, it is one again.
-        s.create.midi.devices.set("X-TOUCH COMPACT", |d| d.knobs = true);
-        assert!(s.create.midi.plain.contains("X-TOUCH COMPACT"));
-        send(&mut s, "X-TOUCH COMPACT", [0x90, 0x11, 0x7f]);
-        assert!(s.create.midi.plain.contains("X-TOUCH COMPACT"), "a button is no sign of it");
-        send(&mut s, "X-TOUCH COMPACT", [0xe3, 0, 64]);
+        s.create.midi.devices.set("X-touch compact", |d| d.knobs = true);
+        assert!(s.create.midi.plain.contains("X-touch compact"));
+        send(&mut s, "X-touch compact", [0x90, 0x11, 0x7f]);
+        assert!(s.create.midi.plain.contains("X-touch compact"), "a button is no sign of it");
+        send(&mut s, "X-touch compact", [0xe3, 0, 64]);
         assert!(s.create.midi.plain.is_empty() && volume(&s, 3) > 0.4);
     }
 

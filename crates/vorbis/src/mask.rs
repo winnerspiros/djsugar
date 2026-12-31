@@ -1,4 +1,5 @@
-//! What the ear lets pass: how loud the quantizer's noise may be along the spectrum of a block.
+//! What the ear lets pass: how loud the quantizer's noise may be along the spectrum of a block. The MP3 encoder
+//! asks here too.
 
 use crate::floor::bark;
 
@@ -27,9 +28,9 @@ struct Band {
     quiet: f32,
 }
 
-/// The bands between a floor's posts.
+/// How a spectrum's bands hide noise in themselves and in one another.
 #[derive(Debug)]
-pub(crate) struct Mask {
+pub struct Mask {
     bands: Vec<Band>,
     /// By band heard, then by band masking: the share of its power that masks.
     spread: Vec<Vec<f32>>,
@@ -49,8 +50,9 @@ fn under_noise(band: f32) -> f32 {
 }
 
 impl Mask {
-    /// Bands between `posts`, from left to right, for sound at `rate`.
-    pub(crate) fn new(posts: &[usize], rate: u32) -> Mask {
+    /// Bands between each two of `posts`, up to 64 of them, for the lines of a transform of sound at `rate`: scaled so
+    /// that a tone's line is about as high as the tone.
+    pub fn new(posts: &[usize], rate: u32) -> Mask {
         let lines = posts[posts.len() - 1] as f32;
         let hz = |line: f32| line * rate as f32 / 2.0 / lines;
         let bands: Vec<Band> = posts
@@ -80,8 +82,8 @@ impl Mask {
         Mask { bands, spread }
     }
 
-    /// The quantizer's step in dB at each post of a block of `lines`, all noise `finer` dB under what just passes.
-    pub(crate) fn steps(&self, lines: &[f32], finer: f32, out: &mut Vec<f32>) {
+    /// For each band, in dB of full scale, the noise a line may have unheard and the band's loudest line.
+    pub fn noise(&self, lines: &[f32]) -> impl Iterator<Item = (f32, f32)> {
         // Each band's power, already lowered to the noise it hides, and its loudest line.
         let mut hides = [0.0f32; 64];
         let mut loudest = [0.0f32; 64];
@@ -101,18 +103,22 @@ impl Mask {
             hides[i] = mean * 10f32.powf(-0.1 * under);
             loudest[i] = 10.0 * top.log10();
         }
-        let n = self.bands.len();
-        let level: Vec<f32> = (0..n)
-            .map(|i| {
-                let p: f32 = self.spread[i].iter().zip(&hides).map(|(s, h)| s * h).sum();
-                let db = (10.0 * p.log10()).max(self.bands[i].quiet) - finer;
-                // Noise spread evenly over a step has a twelfth of its square.
-                (db + 10.8).max(loudest[i] - REACH)
-            })
-            .collect();
+        self.bands.iter().zip(&self.spread).enumerate().map(move |(i, (band, spread))| {
+            let p: f32 = spread.iter().zip(&hides).map(|(s, h)| s * h).sum();
+            ((10.0 * p.log10()).max(band.quiet), loudest[i])
+        })
+    }
+
+    /// The quantizer's step in dB at each post of a block of `lines`, all noise `finer` dB under what just passes.
+    pub(crate) fn steps(&self, lines: &[f32], finer: f32, out: &mut Vec<f32>) {
+        // Noise spread evenly over a step has a twelfth of its square. A post stands between two bands.
+        let mut before = None;
         out.clear();
-        out.push(level[0]);
-        out.extend(level.windows(2).map(|w| (w[0] + w[1]) / 2.0));
-        out.push(level[n - 1]);
+        for (noise, loudest) in self.noise(lines) {
+            let step = (noise - finer + 10.8).max(loudest - REACH);
+            out.push(before.map_or(step, |b| (b + step) / 2.0));
+            before = Some(step);
+        }
+        out.extend(before);
     }
 }

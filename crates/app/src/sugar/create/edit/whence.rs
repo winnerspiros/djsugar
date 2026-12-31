@@ -26,6 +26,28 @@ pub struct Moved {
     pub back: bool,
 }
 
+impl Moved {
+    /// Where the place `m` of the old span is now, as near as it can be.
+    pub fn to(&self, m: usize) -> usize {
+        let m = m.clamp(self.was.start, self.was.end) - self.was.start;
+        let share = m as f64 / self.was.len().max(1) as f64;
+        let at = (if self.back { 1.0 - share } else { share } * self.now.len() as f64).round() as usize;
+        self.now.start + at.min(self.now.len())
+    }
+
+    /// The same, counted from so many frames before both.
+    pub fn later(self, was: usize, now: usize) -> Moved {
+        let on = |r: Range<usize>, by: usize| r.start + by..r.end + by;
+        Moved { was: on(self.was, was), now: on(self.now, now), back: self.back }
+    }
+}
+
+impl From<(Range<usize>, Range<usize>)> for Moved {
+    fn from((was, now): (Range<usize>, Range<usize>)) -> Moved {
+        Moved { was, now, back: false }
+    }
+}
+
 /// A part a pad plays, and what it is of the sound as it was opened.
 pub type Followed = (Part, Range<f64>);
 
