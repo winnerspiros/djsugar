@@ -97,8 +97,9 @@ impl Mend {
 /// What an instrument is, to tell whether an edit left it the same one.
 #[derive(Debug, PartialEq)]
 enum Same {
-    /// Its kind, and the samples it plays by address: a kept instrument holds them, so no other can be there.
-    BuiltIn(Kind, Vec<usize>),
+    /// Its kind, the samples it plays by address (a kept instrument holds them, so no other can be there), and
+    /// how many of it a shape is around, 0 for none.
+    BuiltIn(Kind, Vec<usize>, usize),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Plugin(crate::fx::PluginRef),
 }
@@ -110,6 +111,8 @@ struct Source {
     play: Option<(Box<dyn Instrument>, Same)>,
     /// The instrument's knobs as they stand.
     values: Vec<f32>,
+    /// Its shape's, while it has one.
+    shape: Vec<f32>,
     late: usize,
     events: Arc<[Event]>,
     cursor: usize,
@@ -264,7 +267,10 @@ fn instrument(t: &Track, bank: &Bank, setup: &crate::Setup) -> Option<(Box<dyn I
     match &t.source {
         TrackSource::Instrument(spec) => {
             let samples = spec.kind.samples().into_iter().filter_map(|s| bank.get(s)).map(|s| Arc::as_ptr(s).addr());
-            Some((spec.build(bank, setup.sample_rate), Same::BuiltIn(spec.kind.clone(), samples.collect())))
+            Some((
+                spec.build(bank, setup.sample_rate),
+                Same::BuiltIn(spec.kind.clone(), samples.collect(), crate::instrument::shape::made(&spec.shape)),
+            ))
         }
         TrackSource::Audio => None,
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -397,15 +403,19 @@ impl Graph {
             .iter()
             .map(|t| {
                 let play = instrument(t, bank, setup);
-                let values = match &t.source {
-                    TrackSource::Instrument(spec) => (0..spec.descs().len()).map(|i| spec.value(i)).collect(),
-                    _ => Vec::new(),
+                let (values, shape) = match &t.source {
+                    TrackSource::Instrument(spec) => (
+                        (0..spec.descs().len()).map(|i| spec.value(i)).collect(),
+                        (0..).map_while(|i| spec.shaped(i)).collect(),
+                    ),
+                    _ => (Vec::new(), Vec::new()),
                 };
                 Source {
                     id: t.id,
                     late: play.as_ref().filter(|_| p.compensate).map_or(0, |(i, _)| i.latency()),
                     play,
                     values,
+                    shape,
                     events: laid.events(t, &p.patterns, &tempo),
                     cursor: 0,
                     held: 0,
@@ -545,7 +555,7 @@ impl Graph {
     fn automate(&mut self, lanes: Vec<Compiled>) {
         for lane in lanes {
             let id = lane.param;
-            if id.slot == Slot::Source {
+            if matches!(id.slot, Slot::Source | Slot::Shape) {
                 if let Some(s) = self.sources.iter_mut().find(|s| s.id == id.strip) {
                     s.lanes.push(lane);
                 }
@@ -688,9 +698,9 @@ impl Graph {
 
     pub fn set_param(&mut self, id: ParamId, v: f32) {
         match id.slot {
-            Slot::Source => {
+            Slot::Source | Slot::Shape => {
                 if let Some(s) = self.sources.iter_mut().find(|s| s.id == id.strip) {
-                    s.set(id.index, v);
+                    s.set(id, v);
                 }
             }
             _ => {
@@ -878,7 +888,7 @@ fn turn(strip: &mut StripNode, id: ParamId, v: f32) {
     match id.slot {
         Slot::Strip => strip.set(id.index, v),
         Slot::Insert(n) => strip.set_insert(usize::from(n), id.index, v),
-        Slot::Source => {}
+        Slot::Source | Slot::Shape => {}
     }
 }
 
@@ -899,12 +909,19 @@ fn start(src: &mut dyn Instrument, e: &Event) {
 }
 
 impl Source {
-    fn set(&mut self, index: u8, v: f32) {
-        if let Some((i, _)) = &mut self.play {
-            i.set(usize::from(index), v);
-            if let Some(kept) = self.values.get_mut(usize::from(index)) {
-                *kept = v;
-            }
+    /// Turns a knob of its instrument, or of the shape around that.
+    fn set(&mut self, id: ParamId, v: f32) {
+        let Some((i, _)) = &mut self.play else { return };
+        let k = usize::from(id.index);
+        let kept = if id.slot == Slot::Shape {
+            i.shape(k, v);
+            self.shape.get_mut(k)
+        } else {
+            i.set(k, v);
+            self.values.get_mut(k)
+        };
+        if let Some(kept) = kept {
+            *kept = v;
         }
     }
 
@@ -934,7 +951,7 @@ impl Source {
                 let tick = tempo.tick_at(clock.heard(from, 0) as f64);
                 for i in 0..self.lanes.len() {
                     if let Some(v) = self.lanes[i].step(tick) {
-                        self.set(self.lanes[i].param.index, v);
+                        self.set(self.lanes[i].param, v);
                     }
                 }
             }
@@ -1034,7 +1051,12 @@ impl Source {
         }
         for i in 0..self.values.len() {
             if self.values[i] != old.values[i] {
-                self.set(i as u8, self.values[i]);
+                self.set(ParamId::new(self.id, Slot::Source, i as u8), self.values[i]);
+            }
+        }
+        for i in 0..self.shape.len() {
+            if self.shape[i] != old.shape[i] {
+                self.set(ParamId::new(self.id, Slot::Shape, i as u8), self.shape[i]);
             }
         }
         // Notes the edit took away or moved are let go; for the others the next event of their key ends them.
