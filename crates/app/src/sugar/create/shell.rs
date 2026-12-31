@@ -27,6 +27,8 @@ pub enum Sh {
     Scope,
     /// "What is this" on or off: a touch then tells what a control does, and does nothing.
     Ask,
+    /// The computer's letters play the open channel, or are commands again.
+    Letters,
 }
 
 /// The shell's own state, one field of [`Create`].
@@ -54,6 +56,7 @@ impl Create {
             Sh::Tap => self.tap_tempo(crate::clock::now()),
             Sh::Scope => self.shell.scope = (self.shell.scope + 1) % 3,
             Sh::Ask => self.shell.asking ^= true,
+            Sh::Letters => self.letters_turn(),
         }
     }
 
@@ -133,9 +136,15 @@ impl Create {
         let (d, ink) = kit::face(p, s, asks, look, ask);
         kit::centred(p, d, Style { colour: ink, ..kit::CAPTION }, "What is this");
         hit(s, Rect::new(asks.x, r.y, asks.w, r.h), ask);
+        let play = Target::Create(Cr::Shell(Sh::Letters));
+        let plays = Rect::new(asks.x + asks.w + 2.0, asks.y, 86.0, asks.h);
+        let look = if self.letters.on { Look::On(SUGAR) } else { Look::Quiet };
+        let (d, ink) = kit::face(p, s, plays, look, play);
+        kit::centred(p, d, Style { colour: ink, ..kit::CAPTION }, "Letters play");
+        hit(s, Rect::new(plays.x, r.y, plays.w, r.h), play);
         let mut line = std::mem::take(&mut self.bars.line);
         line.clear();
-        let mut x = asks.x + asks.w + S3;
+        let mut x = plays.x + plays.w + S3;
         if let Some(Target::Create(t)) = s.over_now() {
             // A knob's name and value as they are now, then what the control does and its key.
             self.told(t, &mut line);

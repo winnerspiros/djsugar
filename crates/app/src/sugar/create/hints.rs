@@ -45,7 +45,9 @@ pub(super) fn hint(t: Cr) -> Hint {
         Cr::Sig => ("Beats to a bar", ""),
         Cr::Undo => ("Takes the last change back", "Ctrl Z"),
         Cr::Redo => ("Puts it in again", "Ctrl Y"),
-        Cr::Save => ("Keeps the song; the version before it goes to Backups", "Ctrl S"),
+        Cr::Save => {
+            ("Keeps the song, dotted while it has edits not kept; the version before it goes to Backups", "Ctrl S")
+        }
         Cr::Files => ("Templates, recent songs, every change so far, backups and MIDI files", "Ctrl O"),
         Cr::Export => ("Writes the song out as a sound file", "Ctrl R"),
         Cr::Section(RACK) => ("The channels and their steps", "F6"),
@@ -116,6 +118,9 @@ fn shell(t: Sh) -> Hint {
     match t {
         Sh::Tap => ("Tap in time to set the tempo", "Ctrl Shift T"),
         Sh::Scope => ("The master's sound: its wave, its spectrum, its width", ""),
+        Sh::Letters => {
+            ("Letters play the open channel, Z from C and Q an octave up, louder with Shift", "Ctrl Shift P")
+        }
         Sh::Ask => ("Touch anything to be told what it does", "Shift F1"),
     }
 }

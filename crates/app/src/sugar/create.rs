@@ -29,6 +29,7 @@ mod fxui_synth;
 mod hints;
 mod keys;
 mod kit;
+mod letters;
 mod midi;
 mod midi_panel;
 mod mixer;
@@ -343,6 +344,7 @@ pub struct Create {
     capture: ideas::Capture,
     desk: Box<mixer::Desk>,
     shell: Box<shell::Shell>,
+    letters: Box<letters::Letters>,
     windows: Box<windows::Desk>,
     keys: Box<keys::Keys>,
     /// A command found by its name, done on the next frame.
@@ -445,6 +447,7 @@ impl Default for Create {
             capture: ideas::Capture::default(),
             desk: Box::default(),
             shell: Box::default(),
+            letters: Box::default(),
             windows: Box::default(),
             keys: Box::default(),
             keys_due: None,
@@ -1512,7 +1515,12 @@ impl Create {
         let mut line = String::with_capacity(12);
         let _ = write!(line, "{}.{}.{}", (at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1, (at % 4.0) as u32 + 1);
         kit::digits(p, r.x + kit::S3, r.y + 25.0, Style { colour: ink, ..kit::NUMBER }, &line);
-        p.text_in(r.x + kit::S3, r.y + 40.0, r.w - kit::S4, kit::CAPTION, &self.project.name);
+        // The name of a song with edits its file lacks has a dot after it.
+        let x = r.x + kit::S3;
+        let w = p.text_in(x, r.y + 40.0, r.w - kit::S4 - kit::S2, kit::CAPTION, &self.project.name);
+        if self.unsaved() {
+            p.rect(x + w + 5.0, r.y + 34.0, 5.0, 5.0, 2.5, SUGAR);
+        }
     }
 
     /// A row of tool buttons along the top of `r`, onto more rows when narrow; on a phone they stand in the bar's

@@ -470,8 +470,8 @@ const TWICE: Duration = Duration::from_millis(400);
 /// A tapped note is heard at least this long.
 const RING: Duration = Duration::from_millis(220);
 /// Lowest C, then the keys over it, on the computer's two rows of letters.
-const LOW_KEYS: &str = "zsxdcvgbhnjm";
-const HIGH_KEYS: &str = "q2w3er5t6y7ui9o0p";
+pub(super) const LOW_KEYS: &str = "zsxdcvgbhnjm";
+pub(super) const HIGH_KEYS: &str = "q2w3er5t6y7ui9o0p";
 
 /// Where a lane rests: pan and pitch stand from their middle, the rest from the bottom.
 pub fn rest(lane: usize) -> f32 {

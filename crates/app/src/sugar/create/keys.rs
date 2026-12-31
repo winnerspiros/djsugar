@@ -108,6 +108,9 @@ static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
         press(All, "Count in", "ctrl+p", Cr::CountIn),
         key(All, "Pattern or song", "l"),
         key(All, "Tap the tempo", "ctrl+shift+t"),
+        press(All, "Letters play the channel", "ctrl+shift+p", Cr::Shell(shell::Sh::Letters)),
+        act(All, "Letters an octave down", "ctrl+shift+pagedown", |c, s| c.letters_octave(s, -1)),
+        act(All, "Letters an octave up", "ctrl+shift+pageup", |c, s| c.letters_octave(s, 1)),
         press(All, "Learn a control", "ctrl+shift+k", Cr::Learn),
         key(All, "Undo", "ctrl+z"),
         key(All, "Redo", "ctrl+y"),
@@ -376,6 +379,9 @@ impl Create {
         let chord = Chord::of(key, m);
         let letter = matches!(key, Key::Char(_)) && !m.ctrl && !m.alt && !m.meta;
         if letter && self.plays_letters() && self.shell_key(s, key, m) {
+            return true;
+        }
+        if letter && self.letters_down(s, key, m) {
             return true;
         }
         let here = self.place();
@@ -703,7 +709,7 @@ impl Create {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{paint_at, tap};
     use super::*;
 
@@ -714,6 +720,12 @@ mod tests {
         s.view = View::Create;
         paint_at(&mut s, DESK.0, DESK.1);
         s
+    }
+
+    /// Does the command called `name`, as its keys would.
+    pub fn at_command(s: &mut State, name: &str) {
+        let n = COMMANDS.iter().position(|c| c.name == name).unwrap_or_else(|| panic!("{name}"));
+        s.with_create(|c, s| c.run(s, n));
     }
 
     fn at(name: &str) -> u16 {
@@ -866,6 +878,11 @@ mod tests {
                 (s.create.keys.find, s.create.keys.asking) = (find.into(), ask);
                 super::super::tests::shot(&mut s, size, &format!("{dir}/keys-{tag}-{name}.ppm"));
             }
+            // The letters playing, the song with edits not kept.
+            let mut s = desk();
+            s.fingered = tag == "phone";
+            (s.create.letters.on, s.create.dirty) = (true, true);
+            super::super::tests::shot(&mut s, size, &format!("{dir}/keys-{tag}-letters.ppm"));
         }
     }
 }
