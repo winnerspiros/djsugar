@@ -1,6 +1,6 @@
-//! The song's key found from its notes. A key is the major or minor scale that holds the most of what sounds.
-//! Of the two that share their notes (C major and A minor) it is the one whose first note, fifth and third
-//! sound longest, and which the song starts and ends on.
+//! The song's key found from its notes: the major or minor scale that holds the most of what sounds, or a mode of it
+//! that clearly holds more. Of two that share their notes (C major and A minor) it is the one whose first note,
+//! fifth and third sound longest, and which the song starts and ends on.
 
 use std::cmp::Reverse;
 
@@ -12,6 +12,9 @@ const MODES: [(usize, usize); 2] = [(1, 4), (2, 3)];
 /// What the notes at home weigh beside the notes in the scale, and a start or an end on the first note.
 const HOME: f32 = 0.5;
 const ENDS: f32 = 0.08;
+/// Another scale from the same first note has to hold this much more of the notes to be the one, so a passing note
+/// does not make it so.
+const MODE: f32 = 0.04;
 
 /// The key of `notes`: its first note (0 is C) and its scale of [`SCALES`]. None for fewer than three
 /// different notes, which could be of many keys.
@@ -41,11 +44,16 @@ pub fn find(notes: impl Iterator<Item = Note>) -> Option<(u8, usize)> {
     };
     let keys = (0..12).flat_map(|root| MODES.map(|m| (root, m)));
     // Of keys that score alike the first stands: major before minor, C before the rest.
-    let best = keys.fold(None, |best: Option<(f32, usize, usize)>, (root, m)| {
+    let best = keys.fold(None, |best: Option<(f32, usize, (usize, usize))>, (root, m)| {
         let s = score(root, m);
-        if best.is_none_or(|b| s > b.0 + 1e-6) { Some((s, root, m.0)) } else { best }
+        if best.is_none_or(|b| s > b.0 + 1e-6) { Some((s, root, m)) } else { best }
     });
-    best.map(|(_, root, scale)| (root as u8, scale))
+    best.map(|(_, root, (scale, third))| {
+        let held = |s: usize| SCALES[s].1.iter().map(|&k| at(root, k.into())).sum::<f32>();
+        let kin = (0..SCALES.len()).filter(|&s| SCALES[s].1.len() == 7 && SCALES[s].1.contains(&(third as u8)));
+        let scale = kin.fold((held(scale) + MODE, scale), |b, s| if held(s) > b.0 { (held(s), s) } else { b }).1;
+        (root as u8, scale)
+    })
 }
 
 /// Where `pitch` goes when the song's key (first note and scale of [`SCALES`]) changes `from` one `to` another:
@@ -85,13 +93,17 @@ impl Create {
         }
     }
 
-    /// Sets the song's key from the notes of every pattern, those of drums and kits left out, and says what it
-    /// found.
+    /// Sets the song's key from the chosen notes, or, where those do not tell it, from the notes of every pattern,
+    /// those of drums and kits left out, and says what it found.
     pub(super) fn roll_find_key(&mut self) {
         let channels = &self.project.channels;
         let keys = |c: usize| channels.get(c).is_some_and(|ch| ch.pitched());
         let pitched = self.project.patterns.iter().flat_map(|p| p.notes.iter().enumerate()).filter(|(c, _)| keys(*c));
-        let Some((root, scale)) = find(pitched.flat_map(|(_, notes)| notes.iter().copied())) else {
+        let here = self.project.patterns.get(self.pattern).and_then(|p| p.notes.get(self.channel));
+        let chosen =
+            here.filter(|_| keys(self.channel)).into_iter().flat_map(|n| self.roll.sel.iter().map(|&i| n.get(i)));
+        let all = || find(pitched.flat_map(|(_, notes)| notes.iter().copied()));
+        let Some((root, scale)) = find(chosen.flatten().copied()).or_else(all) else {
             self.roll.told = Some("There are too few notes to tell the key".into());
             return;
         };
@@ -121,6 +133,15 @@ mod tests {
         assert_eq!(key(&tune(&[69, 71, 72, 74, 76, 77, 79, 81])), Some((9, "Minor")), "the same notes from A");
         assert_eq!(key(&tune(&[62, 66, 69, 67, 71, 74, 69, 73, 76, 62])), Some((2, "Major")), "D, G and A chords");
         assert_eq!(key(&tune(&[64, 67, 71, 69, 72, 76, 71, 74, 78, 64])), Some((4, "Minor")), "Em, Am, Bm");
+    }
+
+    #[test]
+    fn a_mode_is_told_by_the_note_that_makes_it_and_not_by_one_in_passing() {
+        assert_eq!(key(&tune(&[62, 64, 65, 67, 69, 71, 72, 74])), Some((2, "Dorian")));
+        assert_eq!(key(&tune(&[57, 59, 60, 62, 64, 65, 68, 69])), Some((9, "Harmonic minor")));
+        let mut notes = tune(&[69, 71, 72, 74, 76, 77, 79, 81]);
+        notes.push(Note::new(PPQ, PPQ / 4, 80, 60));
+        assert_eq!(key(&notes), Some((9, "Minor")), "a short note between two is none of the scale");
     }
 
     #[test]

@@ -25,6 +25,9 @@ const TWICE: usize = 2;
 const LEAST: [f32; 3] = [0.42, 0.5, 0.375];
 /// The share a kick needs on a step the snare plays too, which has some low of its own.
 const UNDER_SNARE: f32 = 0.54;
+/// A hat where a kick lands is one from this share of the usual hat between the kicks: under it, it is the click of
+/// the kick.
+const UNDER_KICK: f32 = 0.55;
 /// Its loudest hit under this share of the song's strongest in its band, a drum is hardly there and not played.
 const THERE: [f32; 3] = [0.25, 0.4, 0.25];
 /// Two bars alike by this much are one bar played twice.
@@ -417,6 +420,13 @@ fn strokes(all: &[&[Cell]], rate: f64, bpm: f64) -> [Vec<Stroke>; 4] {
         long = bar;
     }
     let kick = mean.iter().fold(0.0f32, |m, c| m.max(c[KICK]));
+    let kicked = |c: &[f32; 3]| c[KICK] >= LEAST[KICK] * kick;
+    // What the hats between the kicks usually are.
+    let hat = mean.iter().fold(0.0f32, |m, c| m.max(c[HAT]));
+    let mut between: Vec<f32> = mean.iter().filter(|c| !kicked(c)).map(|c| c[HAT]).collect();
+    between.retain(|&h| h >= LEAST[HAT] * hat);
+    between.sort_unstable_by(f32::total_cmp);
+    let click = between.get(between.len() / 2).map_or(0.0, |usual| usual * UNDER_KICK);
     // A snare has some low of its own, so a kick under one has to be more than that.
     let rattle = mean.iter().fold(0.0f32, |m, c| m.max(c[SNARE]));
     let snared = |c: &[f32; 3]| rattle > THERE[SNARE] && c[SNARE] > 0.5 * rattle;
@@ -430,13 +440,13 @@ fn strokes(all: &[&[Cell]], rate: f64, bpm: f64) -> [Vec<Stroke>; 4] {
         let stroke = |k: usize| {
             let share = (mean[k][d] / top.max(1e-9)).min(1.0);
             // The beater's click is heard among the hats.
-            let click = d == HAT && mean[k][KICK] >= LEAST[KICK] * kick;
+            let struck = d == HAT && kicked(&mean[k]);
             let least = match d {
                 KICK if snared(&mean[k]) => UNDER_SNARE,
-                _ if click => 0.37,
+                _ if struck => 0.37,
                 _ => LEAST[d],
             };
-            if !there || share < least {
+            if !there || share < least || struck && mean[k][HAT] < click {
                 return Stroke::default();
             }
             let late = sum[k].1[d] / sum[k].0[d].max(1e-9);

@@ -16,29 +16,31 @@ pub enum Lane {
     #[default]
     Velocity,
     Pan,
+    Release,
     Pitch,
     Fine,
-    Shift,
     Mod,
+    ModY,
+    Shift,
     Chance,
-    Release,
 }
 
 impl Lane {
-    pub const ALL: [(&str, Lane); 8] = [
+    pub const ALL: [(&str, Lane); 9] = [
         ("Velocity", Lane::Velocity),
         ("Pan", Lane::Pan),
+        ("Release", Lane::Release),
         ("Pitch", Lane::Pitch),
         ("Fine", Lane::Fine),
+        ("Mod X", Lane::Mod),
+        ("Mod Y", Lane::ModY),
         ("Shift", Lane::Shift),
-        ("Mod", Lane::Mod),
         ("Chance", Lane::Chance),
-        ("Release", Lane::Release),
     ];
 
     /// Whether its bars stand from the middle, where nothing is changed.
     pub fn centred(self) -> bool {
-        matches!(self, Lane::Pan | Lane::Pitch | Lane::Fine | Lane::Shift | Lane::Release)
+        matches!(self, Lane::Pan | Lane::Release | Lane::Pitch | Lane::Fine | Lane::Shift)
     }
 
     /// A step's value, 0 to 1 up the lane.
@@ -50,8 +52,9 @@ impl Lane {
             Lane::Fine => (f32::from(h.fine) + 100.0) / 200.0,
             Lane::Shift => (f32::from(h.shift) + LATE) / (2.0 * LATE),
             Lane::Mod => f32::from(h.modulation) / 127.0,
-            Lane::Chance => f32::from(h.chance) / 100.0,
+            Lane::ModY => f32::from(h.mod_y) / 127.0,
             Lane::Release => f32::from(h.release) / 128.0,
+            Lane::Chance => f32::from(h.chance) / 100.0,
         };
         u.clamp(0.0, 1.0)
     }
@@ -66,14 +69,32 @@ impl Lane {
             Lane::Fine => h.fine = (u * 200.0 - 100.0).round() as i8,
             Lane::Shift => h.shift = ((u * 2.0 - 1.0) * LATE).round() as i8,
             Lane::Mod => h.modulation = (u * 127.0).round() as u8,
-            Lane::Chance => h.chance = (u * 100.0).round().max(1.0) as u8,
+            Lane::ModY => h.mod_y = (u * 127.0).round() as u8,
             Lane::Release => h.release = (u * 128.0).round().min(127.0) as u8,
+            Lane::Chance => h.chance = (u * 100.0).round().max(1.0) as u8,
         }
     }
 
     /// The value a step starts with.
     pub fn plain(self) -> f32 {
         self.get(PLAIN, &Hit::default())
+    }
+
+    /// A step's value in as few letters as say it.
+    pub fn short(self, vel: u8, h: &Hit) -> String {
+        let share = |v: f32| match v.round() {
+            0.0 => "0%".into(),
+            v => format!("{v:+}%"),
+        };
+        match self {
+            Lane::Pan if h.pan == 0 => "C".into(),
+            Lane::Pitch if h.pitch == 0 => "0".into(),
+            Lane::Fine if h.fine == 0 => "0".into(),
+            Lane::Fine => format!("{:+}", h.fine),
+            Lane::Release => share(f32::from(h.release) / 64.0 * 100.0 - 100.0),
+            Lane::Shift => share(f32::from(h.shift) / STEP as f32 * 100.0),
+            lane => lane.text(vel, h),
+        }
     }
 
     /// A step's value in words.
@@ -93,8 +114,13 @@ impl Lane {
                 v => format!("{v:.0}% late"),
             },
             Lane::Mod => format!("{}", h.modulation),
+            Lane::ModY => format!("{}", h.mod_y),
+            Lane::Release => match (f32::from(h.release) / 64.0 * 100.0).round() - 100.0 {
+                0.0 => "As the sound has it".into(),
+                v if v < 0.0 => format!("{:.0}% slower", -v),
+                v => format!("{v:.0}% faster"),
+            },
             Lane::Chance => format!("{}%", h.chance),
-            Lane::Release => format!("{}", h.release),
         }
     }
 }
@@ -265,16 +291,20 @@ pub fn to_steps(p: &mut Pattern, c: usize, key: u8, pitched: bool) {
 pub fn draw(p: &mut Pattern, c: usize, l: Lane, a: (f32, f32), z: (f32, f32)) {
     let (a, z) = if a.0 <= z.0 { (a, z) } else { (z, a) };
     for k in a.0.max(0.0) as usize..=z.0.max(0.0) as usize {
-        let Some(&v) = p.steps[c].get(k).filter(|&&v| v > 0) else { continue };
+        if p.steps[c].get(k).is_none_or(|&v| v == 0) {
+            continue;
+        }
         let u = match z.0 - a.0 {
             w if w > 1.0 => a.1 + (z.1 - a.1) * ((k as f32 + 0.5 - a.0) / w).clamp(0.0, 1.0),
             _ => z.1,
         };
-        put_lane(p, (c, k), l, v, u);
+        put_lane(p, (c, k), l, u);
     }
 }
 
-fn put_lane(p: &mut Pattern, (c, k): (usize, usize), l: Lane, mut v: u8, u: f32) {
+/// Step `k` of channel `c`, one that is on, at `u` of lane `l`.
+pub fn put_lane(p: &mut Pattern, (c, k): (usize, usize), l: Lane, u: f32) {
+    let mut v = p.steps[c][k];
     if l == Lane::Velocity {
         l.set(&mut v, &mut Hit::default(), u);
         p.steps[c][k] = v;
@@ -306,8 +336,7 @@ pub fn sweep(p: &mut Pattern, c: usize, l: Lane, w: Sweep) {
             Sweep::Ramp => from + (to - from) * (k - a) as f32 / (z - a).max(1) as f32,
             Sweep::Vary(seed) => at(p, k) + (throw(seed, k) - 0.5) * 0.3,
         };
-        let v = p.steps[c][k];
-        put_lane(p, (c, k), l, v, u);
+        put_lane(p, (c, k), l, u);
     }
 }
 
@@ -355,8 +384,9 @@ mod tests {
                 assert!(v > 0, "a step never goes off by its lane");
             }
             assert!(!l.text(PLAIN, &Hit::default()).is_empty());
+            assert!(!l.short(PLAIN, &Hit::default()).contains('+'), "{name}: nothing is not more");
         }
-        assert_eq!((Lane::Pan.plain(), Lane::Pitch.plain(), Lane::Chance.plain()), (0.5, 0.5, 1.0));
+        assert_eq!([Lane::Pan, Lane::Release, Lane::Pitch, Lane::Chance].map(Lane::plain), [0.5, 0.5, 0.5, 1.0]);
     }
 
     #[test]

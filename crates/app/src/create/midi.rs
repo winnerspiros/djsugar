@@ -844,8 +844,9 @@ mod tests {
         let slide = Note { carry: true, ..Note::new(48, 24, 62, 90) };
         p.patterns[0].notes[4] = vec![Note::new(0, 96, 50, 90), slide, Note::new(96, 24, 50, 90)];
         let b = write(&p, What::Pattern(0));
-        let back: Vec<_> = read(&b).unwrap().parts[0].notes.iter().map(|n| (n.pitch, n.slide)).collect();
-        assert_eq!(back, [(50, false), (62, true), (50, false)], "read again, the wheel's turn is a note glided to");
+        let back = &read(&b).unwrap().parts[0].notes;
+        let slid = back.iter().find(|n| n.carry).expect("the slide is read back as one");
+        assert_eq!((back.len(), slid.pitch, slid.at + slid.len), (3, 62, 72));
         let (notes, turns) = notes_of(&p, &render::clips(&p, What::Pattern(0)), 4);
         assert_eq!((notes.len(), turns[0].0 > 48, turns.last()), (2, true, Some(&(96, 0.0))));
         assert_eq!(turns[turns.len() - 2], (72, 12.0), "there as the slide ends");

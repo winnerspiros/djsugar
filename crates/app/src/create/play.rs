@@ -5,9 +5,9 @@ use djsugar_studio as studio;
 use studio::figure::{self, Arp, Figure};
 use studio::tempo::swing;
 
-use super::rack::{Channel, Note, Pattern, Play, Sound};
+use super::rack::{Channel, Hit, Note, Pattern, Play, Sound};
 use super::render::TICK;
-use super::{COLOURS, Project, STEP};
+use super::{NOTE_COLOURS, Project, STEP};
 
 /// The engine's ticks in a step.
 const STEPS: i64 = STEP as i64 * TICK;
@@ -53,8 +53,8 @@ fn given(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> ([Vec
     // The steps in front, so a note on the same place is the one sorted after.
     let steps = pat.steps[from].iter().zip(0..).filter(|(v, k)| **v > 0 && k * STEP < round).map(|(&vel, k)| {
         let h = pat.hit(from, k as usize);
-        let (pan, fine, modulation, mod_y, chance) = (h.pan, h.fine, h.modulation, h.mod_y, h.chance);
-        let n = Note { pan, fine, modulation, mod_y, chance, release: h.release, ..Note::new(0, 1, key, vel) };
+        let Hit { pan, fine, modulation, mod_y, chance, release, .. } = h;
+        let n = Note { pan, fine, modulation, mod_y, chance, release, ..Note::new(0, 1, key, vel) };
         let at = i64::from(k) * STEPS + i64::from(h.shift) * TICK;
         (raised(studio::Note { start: at, len: held, ..engine(&n) }, i32::from(h.pitch), pitched), false)
     });
@@ -192,7 +192,7 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
 
 /// The group echo `k` of a note in `group` is carried in: apart from every colour's own.
 fn echoed(group: u8, k: u8) -> u8 {
-    group.saturating_add(k.saturating_mul(COLOURS.len() as u8))
+    group.saturating_add(k.saturating_mul(NOTE_COLOURS.len() as u8))
 }
 
 /// A written note in the engine's units.
@@ -504,7 +504,7 @@ mod tests {
             let (notes, _) = notes(p, &p.patterns[0], 4, 4, None);
             notes.iter().map(|n| (n.start / TICK, n.len / TICK, n.key, n.carry, n.group)).collect()
         };
-        let own = COLOURS.len() as u8;
+        let own = NOTE_COLOURS.len() as u8;
         assert_eq!(
             got(&p),
             [(0, 48, 62, false, 0), (48, 48, 74, false, own), (24, 24, 69, true, 0), (72, 24, 81, true, own)],

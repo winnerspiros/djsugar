@@ -245,13 +245,19 @@ fn song(t: playlist::Sg) -> Option<(Icon, u8)> {
 
 fn rack(t: Rk) -> Option<(Icon, u8)> {
     Some(match t {
+        Rk::Sheet(super::rack::Page::Show) => (Icon::Filter, 1),
         Rk::Sheet(_) => (Icon::Tools, 0),
+        Rk::Many | Rk::Everyone => (Icon::Select, 1),
+        Rk::Mute => (Icon::Mute, 1),
+        Rk::Solo => (Icon::Solo, 1),
+        Rk::InARow | Rk::NameStrip => (Icon::Route, 1),
         Rk::Graph => (Icon::Steps, 0),
         Rk::Tracker => (Icon::Song, 0),
-        Rk::Filter => (Icon::Filter, 1),
         Rk::Invert => (Icon::Ghost, 1),
         Rk::Mono => (Icon::Note, 1),
         Rk::Random => (Icon::Dice, 1),
+        Rk::Length | Rk::Half | Rk::Fit => (Icon::Length, 1),
+        Rk::Twice => (Icon::Clone, 1),
         Rk::Cut => (Icon::Split, 1),
         Rk::Copy | Rk::Clone => (Icon::Clone, 1),
         Rk::Paste => (Icon::Paste, 1),
@@ -260,7 +266,7 @@ fn rack(t: Rk) -> Option<(Icon, u8)> {
         Rk::Replace => (Icon::Sound, 1),
         Rk::PatternRemove | Rk::Unused | Rk::Wipe => (Icon::Delete, 1),
         Rk::PatternSplit => (Icon::Split, 1),
-        Rk::NewStrip | Rk::PatternEmpty => (Icon::Plus, 1),
+        Rk::NewStrip | Rk::EachStrip | Rk::PatternEmpty => (Icon::Plus, 1),
         _ => return None,
     })
 }

@@ -135,9 +135,8 @@ impl Create {
             ("Step", roll.steps.on, c(Pr::Step(St::On))),
         ]);
         if wide {
-            // Its MUTE stands among the modes.
+            // Mute stands among the modes; to delete and duplicate are in the list, and on the keys.
             row.push(("Notes", false, c(Pr::Menu(Menu::Notes))));
-            row.extend(&edits[..2]);
         } else {
             row.push((ch, false, c(Pr::Menu(Menu::Channel))));
         }
@@ -151,9 +150,12 @@ impl Create {
         let over = if r.h > 460.0 { OVER } else { 0.0 };
         let top = r.y + over + RULER;
         let room = r.y + r.h - top - SEAM;
-        // Room for the palette over the colours.
-        let least = if self.roll.lane == COLOUR_LANE { TOUCH * 1.75 } else { 56.0 };
-        let least = if self.roll.second.is_some() { TOUCH * 2.0 + S1 } else { least };
+        // Room for a palette a finger high over the colours, in each of two lanes when there are two.
+        let need = |l: usize| if l == COLOUR_LANE { TOUCH * 1.75 } else { 56.0 };
+        let least = match self.roll.second {
+            Some(l) => need(l).max(need(self.roll.lane)) * 2.0 + S1,
+            None => need(self.roll.lane),
+        };
         let lane = if self.roll.lane_size < 0.05 { 0.0 } else { (room * self.roll.lane_size).max(least) };
         let g = Rect::new(r.x + KEYS, top, r.w - KEYS, (room - lane).max(TOUCH));
         let v = Rect::new(g.x, g.y + g.h + SEAM, g.w, lane);
@@ -180,8 +182,8 @@ impl Create {
             names::names(p, roll, &self.project, pat);
         }
         ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
-        notes(p, roll, open, look::hue(ch));
         steps::draw(p, roll);
+        notes(p, roll, open, look::hue(ch));
         held(p, roll);
         self.cuts(p);
         let roll = &mut self.roll;
@@ -477,9 +479,9 @@ impl Create {
                     one("Notes move with the key", roll.rekey, Pr::Rekey),
                 ];
                 vec![
+                    ("Notes", on.to_vec()),
                     ("Key", names(&NAMES, self.project.root.into(), Pr::Root)),
                     ("Scale", names(&scales, self.project.scale, Pr::Scale)),
-                    ("Notes", on.to_vec()),
                 ]
             }
             Menu::Chord => {
@@ -502,7 +504,8 @@ impl Create {
             }
             Menu::Tools => {
                 let more = MORE.iter().map(|m| (m.0, Quick::More(m.1)));
-                let quicks = QUICK.iter().copied().chain(more).map(|q| one(q.0, false, Pr::Quick(q.1))).collect();
+                let on = |q| q == Quick::Carry && roll.carry || q == Quick::Slide && roll.slide;
+                let quicks = QUICK.iter().copied().chain(more).map(|q| one(q.0, on(q.1), Pr::Quick(q.1))).collect();
                 let tools = Tool::ALL.iter().filter(|t| !t.suggests());
                 let tools = tools.map(|&l| one(l.name(), false, Pr::Tool(l))).collect();
                 let feels: Vec<&str> = ideas::FEELS.iter().map(|f| f.0).collect();

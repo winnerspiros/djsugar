@@ -90,6 +90,16 @@ impl Steps {
             _ => t,
         }
     }
+
+    /// Whether `hand` holds a key.
+    pub fn holds(&self, hand: Hand) -> bool {
+        self.down.iter().chain(&self.played).any(|h| h.0 == hand)
+    }
+
+    /// Whether any hand holds `key`.
+    pub fn sounds(&self, key: u8) -> bool {
+        self.down.iter().chain(&self.played).any(|h| h.2 == key)
+    }
 }
 
 impl Create {
@@ -111,9 +121,8 @@ impl Create {
     /// now. False when they go nowhere.
     pub(super) fn key_down(&mut self, hand: Hand, keys: &[u8]) -> bool {
         let (channel, vel) = (self.channel, self.roll.last.vel);
-        let held = |v: &[(Hand, usize, u8)]| v.iter().any(|h| h.0 == hand);
         // A letter held repeats itself.
-        if held(&self.roll.steps.down) || held(&self.roll.steps.played) {
+        if self.roll.steps.holds(hand) {
             return true;
         }
         if self.plays_in() {
@@ -185,8 +194,10 @@ impl Create {
 
     /// Every key counts as let go: the song starts, or another view opens.
     pub(super) fn steps_drop(&mut self) {
-        let steps = &mut self.roll.steps;
-        for (_, channel, key) in steps.played.drain(..) {
+        if !self.roll.steps.down.is_empty() || !self.roll.steps.played.is_empty() {
+            self.roll.still();
+        }
+        for (_, channel, key) in self.roll.steps.played.drain(..) {
             if let Some(live) = &self.live {
                 live.stroke(channel, key, 0);
             }
@@ -296,7 +307,7 @@ pub fn bar(p: &mut Painter, s: &mut State, steps: &Steps, r: Rect) {
     let does = [("Rest", false, St::Rest), ("Tie", false, St::Tie), ("Back", false, St::Back), ("Done", false, St::On)];
     let row = |p: &mut Painter, s: &mut State, at: Rect, items: &[(&str, bool, St)]| {
         // Each as wide as its word asks, what is left shared out where the row is full.
-        let want = |p: &Painter, l: &str| (p.text_width(kit::LABEL, l) + S3).max(36.0);
+        let want = |p: &Painter, l: &str| (p.text_width(kit::LABEL, l) + S3).max(TOUCH);
         let all: f32 = items.iter().map(|i| want(p, i.0) + 2.0).sum();
         let squeeze = (at.w / all).min(1.0);
         let mut x = at.x;
@@ -326,7 +337,7 @@ pub fn bar(p: &mut Painter, s: &mut State, steps: &Steps, r: Rect) {
     }
 }
 
-/// Where the next step goes, lit over the rows, red while its keys are held.
+/// Where the next step goes, lit under the notes, red while its keys are held.
 pub fn draw(p: &mut Painter, roll: &Roll) {
     let steps = &roll.steps;
     if !steps.on {
@@ -337,6 +348,6 @@ pub fn draw(p: &mut Painter, roll: &Roll) {
     let (g, r) = (roll.grid, roll.grid.r);
     let (a, b) = (g.x_of(at as f32).max(r.x), g.x_of((at + len) as f32).min(r.x + r.w));
     if b > a {
-        p.rect(a, r.y, b - a, r.h, 0.0, fade(ink, 0x20));
+        p.rect(a, r.y, b - a, r.h, 0.0, fade(ink, 0x0c));
     }
 }

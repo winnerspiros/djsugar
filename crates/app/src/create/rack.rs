@@ -502,8 +502,8 @@ impl Note {
         let Note { at, len, pitch, vel, slide, carry, mute, chance, pan, fine, modulation, mod_y, release, colour } =
             *self;
         let ways = u8::from(slide) | u8::from(carry) << 1 | u8::from(mute) << 2;
-        let small = [pitch, vel, ways, chance, pan as u8, fine as u8, modulation, release];
-        let small = small.into_iter().chain([colour, mod_y]).fold(0, |w, b| w << 8 | u128::from(b));
+        let small = [pitch, vel, ways, chance, pan as u8, fine as u8, modulation, mod_y, release, colour];
+        let small = small.into_iter().fold(0, |w, b| w << 8 | u128::from(b));
         (u64::from(at) << 32 | u64::from(len), small)
     }
 

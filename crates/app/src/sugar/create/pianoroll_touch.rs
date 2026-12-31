@@ -105,25 +105,16 @@ impl Create {
         }
         let reach = PULL * STEP as f32 / self.roll.grid.px;
         let bar = (self.project.bar_steps() * STEP).max(1) as f32;
-        let mut best = ((tick / bar).round() * bar, reach);
-        best.1 = (best.0 - tick).abs().min(reach);
-        let mut found = (best.0 - tick).abs() <= reach;
-        let mut look = |n: &Note| {
-            for e in [n.at, n.at + n.len] {
-                let far = (e as f32 - tick).abs();
-                if far < best.1 || (far <= best.1 && !found) {
-                    (best, found) = ((e as f32, far), true);
-                }
-            }
-        };
+        let ends = |n: &Note| [n.at, n.at + n.len];
         // The notes as the touch found them: those it moves do not hold themselves.
         let own = if not.is_empty() { self.roll_notes() } else { &self.roll.taken };
-        own.iter().enumerate().filter(|(i, _)| not.binary_search(i).is_err()).for_each(|(_, n)| look(n));
+        let own = own.iter().enumerate().filter(|(i, _)| not.binary_search(i).is_err()).flat_map(|(_, n)| ends(n));
         let pat = self.project.patterns.get(self.pattern).filter(|_| self.roll.ghosts);
-        for (_, notes) in pat.iter().flat_map(|p| p.notes.iter().enumerate()).filter(|(c, _)| *c != self.channel) {
-            notes.iter().for_each(&mut look);
-        }
-        found.then_some(best.0.max(0.0) as u32)
+        let others = pat.into_iter().flat_map(|p| p.notes.iter().enumerate()).filter(|(c, _)| *c != self.channel);
+        let line = ((tick.max(0.0) / bar).round() * bar) as u32;
+        let edges = own.chain(others.flat_map(|(_, notes)| notes.iter().flat_map(ends))).chain([line]);
+        let near = edges.map(|e| (e, (e as f32 - tick).abs())).min_by(|a, b| a.1.total_cmp(&b.1));
+        near.filter(|n| n.1 <= reach).map(|n| n.0)
     }
 
     /// How far a drag of `part` by `by` ticks goes when an edge near takes hold of it: whichever end of the note

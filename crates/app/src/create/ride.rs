@@ -8,9 +8,6 @@ use super::{Channel, Clip, Kind, Note, Project, STEP, song};
 
 /// A wheel turned all the way bends this many semitones until a file says otherwise.
 const RANGE: f32 = 2.0;
-/// A bend held this many ticks is a pitch of its own, and one this far (in semitones) from the note before.
-const HELD: u32 = 6;
-const APART: f32 = 0.5;
 /// How often automation is read to be written as controllers, in ticks.
 const EVERY: u32 = 3;
 /// How far, in places of a knob, a line drawn through controllers may be off them.
@@ -135,44 +132,15 @@ impl Wheels {
     }
 
     /// `notes` with the wheels as they were while each sounded: the pitch it starts at, the most modulation it has,
-    /// and a note slid to for every other pitch it is bent to and held at.
-    pub fn onto(&self, notes: Vec<Note>) -> Vec<Note> {
-        if self.bends.is_empty() && self.mods.is_empty() {
-            return notes;
-        }
-        let mut out = Vec::with_capacity(notes.len());
-        // Sliding is for one note at a time: a channel that slides plays no chords, so chords only take the bend they
-        // start with.
-        let mut last = 0;
-        let chords = notes.iter().any(|n| {
-            let over = last > n.at + HELD;
-            last = last.max(n.at + n.len);
-            over
-        });
-        for n in notes {
+    /// and slides to every other pitch they are bent to and held at.
+    pub fn onto(&self, mut notes: Vec<Note>) -> Vec<Note> {
+        for n in &mut notes {
             let end = n.at + n.len;
-            let inside = |at: u32| at > n.at && at < end;
             let mods = self.mods.iter().skip(self.mods.partition_point(|m| m.0 <= n.at)).take_while(|m| m.0 < end);
-            let modulation = mods.map(|m| m.1).chain(now(&self.mods, n.at)).max().unwrap_or(0);
-            let mut pitch = now(&self.bends, n.at).unwrap_or(0.0);
-            let mut parts = vec![(n.at, pitch)];
-            let first = self.bends.partition_point(|b| b.0 <= n.at);
-            for (i, b) in self.bends.iter().enumerate().skip(first).take_while(|(_, b)| inside(b.0)) {
-                let holds = self.bends.get(i + 1).map_or(end, |x| x.0).min(end) - b.0;
-                if !chords && holds >= HELD && (b.1 - pitch).abs() >= APART {
-                    pitch = b.1;
-                    parts.push((b.0, pitch));
-                }
-            }
-            for (k, &(at, bend)) in parts.iter().enumerate() {
-                let to = parts.get(k + 1).map_or(end, |p| p.0);
-                let whole = bend.round();
-                let pitch = (f32::from(n.pitch) + whole).clamp(0.0, 127.0) as u8;
-                let fine = ((bend - whole) * 100.0).round() as i8;
-                out.push(Note { at, len: to - at, pitch, fine, modulation, slide: n.slide || k > 0, ..n });
-            }
+            n.modulation = mods.map(|m| m.1).chain(now(&self.mods, n.at)).max().unwrap_or(n.modulation);
         }
-        out
+        super::wheel::slide(&self.bends, &mut notes);
+        notes
     }
 }
 
@@ -306,14 +274,15 @@ mod tests {
         }
         w.control(10, MODULATION, 90);
         let n = w.onto(vec![Note::new(0, 96, 60, 100)]);
-        let got: Vec<_> = n.iter().map(|n| (n.at, n.len, n.pitch, n.fine, n.slide, n.modulation)).collect();
-        assert_eq!(got, [(0, 54, 60, -25, false, 90), (54, 42, 62, 0, true, 90)]);
-        // Under a chord nothing slides, or the chord would be lost.
+        let got: Vec<_> = n.iter().map(|n| (n.at, n.len, n.pitch, n.fine, n.carry, n.modulation)).collect();
+        assert_eq!(got, [(0, 96, 60, -25, false, 90), (48, 6, 62, 0, true, 90)]);
+        // A chord stays one and is taken along by its lowest note.
         let mut w = Wheels::default();
         let [l, h] = wheel(2.0, 2);
         w.wheel(48, l, h);
         let chord = vec![Note::new(0, 96, 60, 100), Note::new(0, 96, 64, 100)];
-        assert_eq!(w.onto(chord.clone()), chord);
+        let slide = Note { carry: true, ..Note::new(48, 1, 62, 100) };
+        assert_eq!(w.onto(chord.clone()), [chord[0], chord[1], slide]);
         // Vibrato is no string of notes, and another parameter's data no range.
         let mut w = Wheels::default();
         for (cc, v) in [(101, 0), (100, 0), (99, 1), (98, 8), (6, 40)] {

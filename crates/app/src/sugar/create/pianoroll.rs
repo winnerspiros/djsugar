@@ -802,6 +802,11 @@ impl Roll {
         self.push() != (0.0, 0.0)
     }
 
+    /// Every key heard is let go at the next frame.
+    pub(super) fn still(&mut self) {
+        self.want.clear();
+    }
+
     /// The keys sounding, a bit each.
     pub fn ringing(&self) -> u128 {
         self.want.iter().fold(0, |m, k| m | 1 << (k & 127))
@@ -937,7 +942,22 @@ impl Create {
             root: self.project.root,
             scale: self.project.scale,
             lane: self.roll.lane,
+            others: self.others_start(),
         }
+    }
+
+    /// Where the notes and steps of the pattern's other channels start, in order.
+    fn others_start(&self) -> Vec<u32> {
+        let Some(p) = self.project.patterns.get(self.pattern) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (c, ch) in self.project.channels.iter().enumerate().filter(|&(c, _)| c != self.channel) {
+            let steps = p.step_notes(c, ch.step_key(), ch.pitched());
+            let notes = p.notes.get(c).into_iter().flatten().copied();
+            out.extend(steps.chain(notes).filter(|n| !n.carry && !n.mute).map(|n| n.at));
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Keeps the notes for undo, once a touch; what an open tool did is a step of its own before it.
@@ -2593,11 +2613,15 @@ impl Create {
 
     /// A letter let go: the note it held ends.
     pub(super) fn roll_key_up(&mut self, c: char) {
-        let low = LOW_KEYS.find(c).map(|k| 60 + k as u8);
-        let Some(key) = low.or_else(|| HIGH_KEYS.find(c).map(|k| 72 + k as u8)) else { return };
+        if LOW_KEYS.find(c).or_else(|| HIGH_KEYS.find(c)).is_none() {
+            return;
+        }
+        let ours = self.roll.steps.on || self.roll.steps.holds(Hand::Typed(c));
         self.key_up(Hand::Typed(c));
-        let keys = self.stamped(key);
-        self.roll.want.retain(|k| !keys.contains(k));
+        if ours {
+            let Roll { want, steps, .. } = &mut *self.roll;
+            want.retain(|&k| steps.sounds(k));
+        }
     }
 
     /// Moves the chosen notes, or all, by `by` ticks, as far as the first can go.
@@ -3399,6 +3423,12 @@ pub(super) mod tests {
         assert_eq!((notes(&s).len(), s.create.roll.marker), (3, STEP));
         s.create_key(Key::Backspace, plain);
         assert_eq!((notes(&s).len(), s.create.roll.marker), (0, 0));
+        // Taken back while it is held, it falls silent as it is let go.
+        s.create_key(Key::Char('z'), plain);
+        assert_eq!(s.create.roll.want, [60]);
+        s.create_key(Key::Backspace, plain);
+        s.create_key_up(Key::Char('z'));
+        assert_eq!((notes(&s).len(), s.create.roll.want.len()), (0, 0));
         // A chord is one step to undo.
         s.create.step_down(Typed('a'), ch, 60, 90);
         s.create.step_down(Typed('b'), ch, 64, 90);
@@ -3428,6 +3458,18 @@ pub(super) mod tests {
         assert_eq!((notes(&s).len(), s.create.roll.marker), (1, 0), "what is in another pattern stays");
         step(&mut s, St::On);
         assert!(!s.create.roll.steps.on);
+    }
+
+    #[test]
+    fn quantize_hears_the_steps_and_notes_of_the_other_channels() {
+        let mut s = open(DESK, &[(0, 1, 60), (4, 1, 62)]);
+        let (ch, at) = (s.create.channel, s.create.pattern);
+        let other = (0..s.create.project.channels.len()).find(|&c| c != ch).expect("a second channel");
+        let p = &mut s.create.project.patterns[at];
+        p.steps.iter_mut().for_each(|v| v.fill(0));
+        p.steps[other][4] = 100;
+        p.notes[other] = vec![Note::new(7, STEP, 60, 90), Note { mute: true, ..Note::new(9, STEP, 60, 90) }];
+        assert_eq!(s.create.roll_ctx().others, [7, 4 * STEP]);
     }
 
     #[test]
@@ -4049,6 +4091,18 @@ pub(super) mod tests {
                     n.colour = [0, 1, 5, 6, 10, 3, 14][i % 7];
                 }
             });
+            shoot("slides", &|c| {
+                let slide = |at: u32, len, key| Note { carry: true, ..Note::new(at * STEP, len * STEP, key, 100) };
+                let v = &mut c.project.patterns[0].notes[4];
+                v.extend([slide(4, 2, 65), slide(10, 4, 80), slide(11, 1, 58)]);
+                c.roll.carry = true;
+            });
+            shoot("step", &|c| {
+                c.step_do(St::On);
+                c.step_do(St::Dot);
+                c.roll.marker = 6 * STEP;
+            });
+            shoot("quantize", &|c| c.open_tool(Tool::Quantize));
         }
     }
 

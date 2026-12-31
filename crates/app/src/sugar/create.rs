@@ -72,7 +72,9 @@ mod playlist_tests;
 mod playlist_wave;
 mod rack;
 mod rack_arp;
+mod rack_card;
 mod rack_drop;
+mod rack_pick;
 mod rack_steps;
 mod rack_tracker;
 mod record;
@@ -257,7 +259,7 @@ pub enum Named {
     Value(ParamId),
     Channel(usize),
     Pattern(usize),
-    /// A group channel `n` goes in.
+    /// A group channel `n` goes in, with those chosen beside it; and the `n`th group there is, named anew.
     Group(usize),
     /// A pad of the open channel's kit.
     Pad(usize),
@@ -276,6 +278,7 @@ pub enum Named {
     Mix(usize),
     /// The kept song, or template, of a row in the file panel.
     File(files::List, usize),
+    Crowd(u8),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -691,7 +694,8 @@ impl Create {
             Named::Song(t) => return self.song_typed(t, name),
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
             Named::Pattern(i) => self.project.patterns.get_mut(i).map(|p| &mut p.name),
-            Named::Group(i) => self.project.channels.get_mut(i).map(|c| &mut c.group),
+            Named::Group(i) => return self.group_typed(i, name),
+            Named::Crowd(n) => return self.crowd_typed(n, name),
             Named::Pad(i) => match self.project.channels.get_mut(self.channel).map(|c| &mut c.sound) {
                 Some(Sound::Kit(kit)) => kit.pads.get_mut(i).map(|p| &mut p.name),
                 _ => None,
@@ -738,6 +742,7 @@ impl Create {
             Named::Tag(_) => Some(String::new()),
             Named::Mix(i) => self.project.mixes.get(i).map(|m| m.name.clone()),
             Named::File(list, i) => self.file_called(list, i),
+            Named::Crowd(n) => rack_pick::groups(&self.project).into_iter().nth(usize::from(n)),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
@@ -1095,18 +1100,15 @@ impl Create {
                 self.edit();
                 self.pattern = self.project.clone_pattern(self.pattern);
             }
-            Cr::Channel(c) => {
-                self.channel = c;
-                self.grab = Some(Grab::Level(self.scroll[0]));
-            }
+            Cr::Channel(c) => self.channel_press(s, c),
             // Muted when the finger lifts: held, it is soloed instead.
             Cr::Mute(_) => self.grab = Some(Grab::Level(self.scroll[0])),
-            Cr::Route(c) => {
-                self.channel = c;
-                self.rack_open(rack::Page::Channel);
-            }
+            Cr::Route(c) => self.route_press(c),
             Cr::Fader(i) => self.fader_press(i),
-            Cr::Turn(id) => self.turn_press(id),
+            Cr::Turn(id) => {
+                self.turn_press(id);
+                self.pick_turn(id);
+            }
             Cr::Mix(m) => self.mix_press(s, m),
             Cr::Fx(t) => self.fx_press(s, t),
             Cr::Rename(what) => self.rename(s, what),
@@ -1115,11 +1117,7 @@ impl Create {
                 self.project.strips[i].mute ^= true;
             }
             Cr::Step(c, k) => self.step_press(c, usize::from(k)),
-            Cr::RemoveChannel => {
-                self.edit();
-                self.project.remove_channel(self.channel);
-                self.clamp();
-            }
+            Cr::RemoveChannel => self.remove_channels(),
             Cr::Beat => self.beat(),
             Cr::Fill(k) => self.rack_fill(usize::from(k)),
             // The song's own: `song_press` took them.
@@ -1196,7 +1194,10 @@ impl Create {
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
             (Cr::Rec(record::Rc::Lane(record::lanes::Ln::Sweep(_))), _) => self.lanes_drag(x),
             (Cr::Fader(_), Some(Grab::Level(_))) => self.fader_drag(dy),
-            (Cr::Turn(id), Some(Grab::Level(v))) => self.turn_drag(id, v, (dx, dy)),
+            (Cr::Turn(id), Some(Grab::Level(v))) => {
+                self.turn_drag(id, v, (dx, dy));
+                self.pick_turned(id);
+            }
             (Cr::Mix(m), _) => self.mix_drag(m, x, y),
             (Cr::Fx(t), _) => self.fx_drag(t, x, y),
             (Cr::Item(_), Some(Grab::Level(from))) => self.scroll[3] = (from - dy).max(0.0),
@@ -2076,7 +2077,11 @@ impl State {
             _ => None,
         };
         match over {
-            Some(Cr::Turn(id)) => self.create.turn_wheel(id, dy, m.shift),
+            Some(Cr::Turn(id)) => {
+                self.create.pick_turn(id);
+                self.create.turn_wheel(id, dy, m.shift);
+                self.create.pick_turned(id);
+            }
             Some(Cr::Fader(i)) if m.ctrl => {
                 self.create.turn_wheel(ParamId::new(i as u16, Slot::Strip, STRIP_GAIN), dy, m.shift);
             }
@@ -2090,7 +2095,10 @@ impl State {
     /// A double tap on a knob or fader of Create puts it back where it starts.
     pub(crate) fn create_reset(&mut self, t: Cr) {
         match t {
-            Cr::Turn(id) => self.create.turn_back(id),
+            Cr::Turn(id) => {
+                self.create.turn_back(id);
+                self.create.pick_back(id);
+            }
             Cr::Fader(i) => self.create.turn_back(ParamId::new(i as u16, Slot::Strip, STRIP_GAIN)),
             _ => {}
         }
@@ -2522,6 +2530,9 @@ mod tests {
                 ("rack-arp", RACK, Some(Page::Arp)),
                 ("rack-arp-steps", RACK, Some(Page::Arp)),
                 ("rack-channel", RACK, Some(Page::Channel)),
+                ("rack-many", RACK, Some(Page::Channel)),
+                ("rack-show", RACK, Some(Page::Show)),
+                ("rack-card", RACK, None),
                 ("piano", PIANO, None),
             ] {
                 let mut s = State::new(None, |_| None, None, 48_000);
@@ -2604,6 +2615,16 @@ mod tests {
             play.run.steps[3].does = djsugar_studio::figure::Does::Tie;
             play.run.steps[8] = djsugar_studio::figure::Step { hits: 3, level: 70, ..play.run.steps[8] };
             c.rack.show_from(if name == "rack-arp" { 0.0 } else { 520.0 });
+        }
+        match name {
+            "rack-card" => c.card_open(2, 6),
+            "rack-many" => {
+                c.rack.picks.many = true;
+                for k in [0, 1] {
+                    c.pick_tap(k);
+                }
+            }
+            _ => {}
         }
     }
 

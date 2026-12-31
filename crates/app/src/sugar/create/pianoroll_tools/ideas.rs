@@ -169,7 +169,7 @@ mod tests {
     use super::*;
 
     const BAR: u32 = PPQ * 4;
-    const C: Ctx = Ctx { snap: STEP, bar: BAR, len: BAR, root: 0, scale: 1, lane: 0 };
+    const C: Ctx = Ctx { snap: STEP, bar: BAR, len: BAR, root: 0, scale: 1, lane: 0, others: Vec::new() };
 
     fn chord(at: u32, keys: &[u8]) -> Vec<Note> {
         keys.iter().map(|&k| Note::new(at, BAR, k, 100)).collect()
