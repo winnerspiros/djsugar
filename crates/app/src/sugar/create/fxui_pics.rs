@@ -123,7 +123,7 @@ fn tones(n: usize) -> Vec<f32> {
 
 /// How `kind` is probed; none for one drawn from the live sound.
 fn probe(kind: &EffectKind, spec: &EffectSpec, bpm: f32) -> Option<Shown> {
-    use EffectKind::{Air, Amp, Backwards, Bass, Heat, Smear, Tape, Vinyl};
+    use EffectKind::{Air, Amp, Backwards, Bass, Heat, Smear, Tape, Throw, Vinyl};
     // Smear leaves every frequency as loud as it was: what it does shows in time, as an echo's does.
     let group = if *kind == Smear { Group::Delay } else { kind.group()? };
     Some(match group {
@@ -157,7 +157,12 @@ fn probe(kind: &EffectKind, spec: &EffectSpec, bpm: f32) -> Option<Shown> {
                 *v = (1.0 - i as f32 / long as f32) * if i % 2 == 0 { 1.0 } else { -0.4 };
             }
             let mut r = l.clone();
-            through(spec, bpm, &mut l, &mut r);
+            // Throw echoes only what is thrown: its picture is of the tick thrown all the way.
+            let mut spec = spec.clone();
+            if let (Throw, Some(throw)) = (kind, spec.params.first_mut()) {
+                *throw = 1.0;
+            }
+            through(&spec, bpm, &mut l, &mut r);
             // As long as it sounds on, by halves of six seconds.
             let last = l.iter().zip(&r).rposition(|(a, b)| a.abs().max(b.abs()) > 2e-3).unwrap_or(0);
             let mut n = l.len();
@@ -1044,6 +1049,16 @@ mod tests {
         // At 120 BPM half a beat is a quarter second: it dies away, and its second beat ends with it grown back.
         assert!(at(0.02) > 0.4 && at(0.2) < 0.15, "dying away: {} {}", at(0.02), at(0.2));
         assert!(at(0.5) < 1e-3 && at(0.8) < 0.15 && at(0.97) > 0.4, "{} {} {}", at(0.5), at(0.8), at(0.97));
+    }
+
+    #[test]
+    fn a_throw_is_shown_thrown_with_its_echoes_where_they_fall() {
+        let Shown::Tail(v, secs) = asked(EffectKind::Throw, &[]) else { panic!("a tail") };
+        // From side to side: the louder of the two.
+        let at = |t: f32| v[(t / secs * v.len() as f32) as usize].into_iter().fold(0.0, f32::max);
+        // Three quarters of a beat at 120 BPM: the first echo 375 ms in, the second quieter at 750.
+        assert!(secs > 1.0 && at(0.2) < 1e-3, "{secs} {}", at(0.2));
+        assert!(at(0.378) > 0.05 && at(0.753) > 0.02 && at(0.753) < at(0.378), "{} {}", at(0.378), at(0.753));
     }
 
     #[test]
