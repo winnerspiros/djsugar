@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::instrument::sampler::knob;
+use djsugar_studio::instrument::shape;
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
@@ -91,13 +92,36 @@ pub enum Arp {
     Off,
     Up,
     Down,
+    /// Up and back, the ends once each.
     UpDown,
+    DownUp,
+    /// Up and back, the ends twice each.
+    Bounce,
+    /// The lowest, the highest, the second lowest and so on; and that backwards.
+    Inward,
+    Outward,
+    /// The lowest between each of the others.
+    Pedal,
+    /// All of them at every step, an octave after another.
+    Together,
     /// Shuffled, the same each time it plays.
     Random,
 }
 
 impl Arp {
-    pub const ALL: [Arp; 5] = [Arp::Off, Arp::Up, Arp::Down, Arp::UpDown, Arp::Random];
+    pub const ALL: [Arp; 11] = [
+        Arp::Off,
+        Arp::Up,
+        Arp::Down,
+        Arp::UpDown,
+        Arp::DownUp,
+        Arp::Bounce,
+        Arp::Inward,
+        Arp::Outward,
+        Arp::Pedal,
+        Arp::Together,
+        Arp::Random,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -105,7 +129,67 @@ impl Arp {
             Arp::Up => "Up",
             Arp::Down => "Down",
             Arp::UpDown => "Up-down",
+            Arp::DownUp => "Down-up",
+            Arp::Bounce => "Bounce",
+            Arp::Inward => "Outside in",
+            Arp::Outward => "Inside out",
+            Arp::Pedal => "Low between",
+            Arp::Together => "Together",
             Arp::Random => "Random",
+        }
+    }
+
+    /// The places of `n` notes, lowest first, in the order it goes round them. One at random, or all together, is
+    /// picked as it plays.
+    pub fn order(self, n: usize) -> Vec<usize> {
+        let up = 0..n;
+        let inner = 1..n.max(2) - 1;
+        match self {
+            Arp::Down => up.rev().collect(),
+            Arp::UpDown => up.chain(inner.rev()).collect(),
+            Arp::DownUp => up.rev().chain(inner).collect(),
+            Arp::Bounce => up.clone().chain(up.rev()).collect(),
+            Arp::Inward => up.map(|k| if k % 2 == 0 { k / 2 } else { n - 1 - k / 2 }).collect(),
+            Arp::Outward => up.rev().map(|k| if k % 2 == 0 { k / 2 } else { n - 1 - k / 2 }).collect(),
+            Arp::Pedal if n > 1 => (1..n).flat_map(|k| [0, k]).collect(),
+            _ => up.collect(),
+        }
+    }
+}
+
+/// Which of the channels layered under one play each of its notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layering {
+    #[default]
+    All,
+    /// One after another.
+    Turns,
+    /// Any one of them, the same each time a pattern plays.
+    Random,
+    /// The first for soft notes to the last for hard ones, two at a time faded into each other.
+    Touch,
+}
+
+impl Layering {
+    pub const ALL: [Layering; 4] = [Layering::All, Layering::Turns, Layering::Random, Layering::Touch];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Layering::All => "All at once",
+            Layering::Turns => "In turn",
+            Layering::Random => "Random",
+            Layering::Touch => "By touch",
+        }
+    }
+
+    /// How much of a note struck at `velocity` layer `i` of `of` plays: the `turn`th, or thrown at `luck`.
+    pub fn share(self, (i, of): (usize, usize), velocity: f32, turn: u64, luck: u64) -> f32 {
+        let one = |n: u64| if n % of.max(1) as u64 == i as u64 { 1.0 } else { 0.0 };
+        match self {
+            Layering::All => 1.0,
+            Layering::Turns => one(turn),
+            Layering::Random => one(luck),
+            Layering::Touch => (1.0 - (velocity * (of.max(1) - 1) as f32 - i as f32).abs()).max(0.0).sqrt(),
         }
     }
 }
@@ -135,6 +219,18 @@ pub struct Play {
     pub shift: i32,
     /// The chord each key plays, of [`Play::CHORDS`]; 0 for the key alone.
     pub chord: u8,
+    /// The key that sounds as the middle one does.
+    pub root: u8,
+    /// The lowest and the highest key it answers to.
+    pub keys: (u8, u8),
+    /// How long an arpeggio's note is held, in percent of its step, and the steps each is struck on in a row.
+    pub arp_gate: u8,
+    pub arp_repeat: u8,
+    /// Each of an arpeggio's notes glides into the next.
+    pub arp_slide: bool,
+    /// How the channels layered under it share its notes, and whether its own sound plays beside them.
+    pub layering: Layering,
+    pub own: bool,
 }
 
 impl Play {
@@ -197,6 +293,13 @@ impl Default for Play {
             swing: 1.0,
             shift: 0,
             chord: 0,
+            root: 60,
+            keys: (0, 127),
+            arp_gate: 100,
+            arp_repeat: 1,
+            arp_slide: false,
+            layering: Layering::All,
+            own: true,
         }
     }
 }
@@ -223,6 +326,8 @@ pub struct Channel {
     pub group: String,
     /// The instrument's knobs once one is turned, in their own units; empty leaves them as the sound has them.
     pub knobs: Vec<f32>,
+    /// The knobs of [`shape::KNOBS`], envelopes and all, once one is turned; empty plays the instrument plain.
+    pub shape: Vec<f32>,
     /// Semitones up, with cents after the point.
     pub pitch: f32,
     /// Other channels its notes also play.
@@ -247,6 +352,7 @@ impl Channel {
             colour: 0,
             group: String::new(),
             knobs: Vec::new(),
+            shape: Vec::new(),
             pitch: 0.0,
             layers: Vec::new(),
             outputs: Vec::new(),
@@ -280,7 +386,20 @@ impl Channel {
             let own = |i: usize| self.knobs.get(i).copied().unwrap_or_else(|| spec.value(i));
             spec.params = (0..spec.descs().len()).map(own).collect();
         }
+        spec.shape.clone_from(&self.shape);
         Some(spec)
+    }
+
+    /// Where knob `i` of its shape stands.
+    pub fn shaped(&self, i: usize) -> f32 {
+        self.shape.get(i).copied().or(shape::PARAMS.get(i).map(|d| d.default)).unwrap_or_default()
+    }
+
+    /// Turns knob `i` of its shape to `v`; an instrument played plain is shaped from then on.
+    pub fn turn_shape(&mut self, i: usize, v: f32) {
+        let Some(d) = shape::PARAMS.get(i) else { return };
+        self.shape = (0..shape::PARAMS.len()).map(|k| self.shaped(k)).collect();
+        self.shape[i] = v.clamp(d.min, d.max);
     }
 
     /// The knobs of its instrument.
@@ -295,6 +414,11 @@ impl Channel {
         let mut all: Vec<f32> = (0..spec.descs().len()).map(|k| spec.value(k)).collect();
         all[i] = v.clamp(d.min, d.max);
         self.knobs = all;
+    }
+
+    /// Whether its own sound plays its notes: unless they are only for the channels layered under it.
+    pub fn sounds(&self) -> bool {
+        self.play.own || self.layers.is_empty()
     }
 
     /// Whether its keys are pitches. A drum's, a kit's and a cut sample's each play a sound of their own, so what
@@ -568,6 +692,32 @@ impl Project {
         c + 1
     }
 
+    /// A channel put in front of `c` that takes over its steps and notes and plays them on it, for others to be
+    /// layered on too; its place.
+    pub fn layer_channel(&mut self, c: usize) -> usize {
+        let Some(under) = self.channels.get(c) else { return c };
+        let sound = Sound::Studio(InstrumentSpec::new(Inst::Synth));
+        let over = Channel {
+            colour: under.colour,
+            group: under.group.clone(),
+            strip: under.strip,
+            play: Play { own: false, ..Play::default() },
+            ..Channel::new(&format!("{} layers", under.name), sound)
+        };
+        self.channels.insert(c, over);
+        for p in &mut self.patterns {
+            p.rows(|r| r.copy_row(c, c + 1));
+            p.steps[c + 1].fill(0);
+            p.notes[c + 1].clear();
+            p.hits[c + 1].clear();
+            p.loops[c + 1] = 0;
+        }
+        self.give_ids();
+        self.replace_channels(|k| Some(k + usize::from(k >= c)));
+        self.channels[c].layers = vec![c + 1];
+        c
+    }
+
     /// Takes channel `c` away with all it plays; the last one stays.
     pub fn remove_channel(&mut self, c: usize) {
         if c >= self.channels.len() || self.channels.len() == 1 {
@@ -607,7 +757,7 @@ impl Project {
             });
         }
         self.aim_automation(|id| match id.slot {
-            Slot::Source => at(usize::from(id.strip)).map(|k| ParamId { strip: k as u16, ..id }),
+            Slot::Source | Slot::Shape => at(usize::from(id.strip)).map(|k| ParamId { strip: k as u16, ..id }),
             _ => Some(id),
         });
     }

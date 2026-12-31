@@ -137,6 +137,48 @@ pub fn key(p: &mut Painter, x: f32, y: f32, w: f32, h: f32, pitch: u8, lit: bool
     }
 }
 
+/// The keys a [`keyboard`] shows; its ends stand for all beyond them.
+const KEYS: std::ops::RangeInclusive<u8> = 12..=120;
+
+/// A keyboard lying along `r`, C0 to C9, a key in the ink `lit` gives it.
+pub fn keyboard(p: &mut Painter, r: Rect, lit: impl Fn(u8) -> Option<u32>) {
+    let w = r.w / KEYS.count() as f32;
+    p.rect(r.x, r.y, r.w, r.h, R1, WHITE_KEY);
+    for (k, x) in KEYS.zip(0..).map(|(k, n)| (k, r.x + n as f32 * w)) {
+        let ink = lit(k);
+        if black(k) {
+            p.rect(x + w * 0.5 - 0.4, r.y, 0.8, r.h, 0.0, KEY_SEAM);
+            p.rect(x, r.y, w, r.h * 0.6, 0.0, ink.unwrap_or(BLACK_KEY));
+        } else if let Some(ink) = ink {
+            p.rect(x, r.y, w, r.h, 0.0, ink);
+        }
+        // Two white keys side by side have a seam of their own.
+        if matches!(k % 12, 0 | 5) && x > r.x {
+            p.rect(x - 0.4, r.y, 0.8, r.h, 0.0, KEY_SEAM);
+        }
+        if k % 12 == 0 && x + 16.0 < r.x + r.w {
+            let label = name(k);
+            p.text(x + 1.0, r.y + r.h - 3.0, Style::new(9.0, Weight::Bold, BLACK_KEY), &label);
+        }
+    }
+}
+
+/// The key of a [`keyboard`] in `r` under `x`; past either end, the lowest and highest there are.
+pub fn key_at(r: Rect, x: f32) -> u8 {
+    let n = ((x - r.x) / r.w.max(1.0) * KEYS.count() as f32).floor() as i32;
+    match i32::from(*KEYS.start()) + n {
+        k if k <= i32::from(*KEYS.start()) => 0,
+        k if k >= i32::from(*KEYS.end()) => 127,
+        k => k as u8,
+    }
+}
+
+/// Where the middle of `key` of a [`keyboard`] in `r` is; one past an end is at it.
+pub fn key_x(r: Rect, key: u8) -> f32 {
+    let n = f32::from(key) - f32::from(*KEYS.start()) + 0.5;
+    r.x + r.w * (n / KEYS.count() as f32).clamp(0.0, 1.0)
+}
+
 /// How a note stands: how loud, how often it sounds, chosen, silent.
 #[derive(Clone, Copy)]
 pub struct Tone {

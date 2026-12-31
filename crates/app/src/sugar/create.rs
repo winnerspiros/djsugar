@@ -49,6 +49,7 @@ mod playlist_tests;
 mod playlist_wave;
 mod rack;
 mod rack_drop;
+mod rack_shape;
 mod rack_steps;
 mod rack_tracker;
 mod record;
@@ -2162,6 +2163,8 @@ mod tests {
                 ("rack-pattern", RACK, Some(Page::Pattern)),
                 ("rack-steps", RACK, Some(Page::Steps)),
                 ("rack-play", RACK, Some(Page::Play)),
+                ("rack-shape", RACK, Some(Page::Shape)),
+                ("rack-filter", RACK, Some(Page::Shape)),
                 ("rack-channel", RACK, Some(Page::Channel)),
                 ("piano", PIANO, None),
             ] {
@@ -2214,6 +2217,10 @@ mod tests {
         c.project.channels[2].group = "Tops".into();
         c.project.channels[n].colour = 5;
         c.channel = if name == "rack-tracker" { 4 } else { 2 };
+        if sheet == Some(rack::Page::Shape) {
+            c.channel = 4;
+            c.rack_press_for_shots(name);
+        }
         c.rack.for_shots(name, sheet);
     }
 

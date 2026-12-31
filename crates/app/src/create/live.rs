@@ -18,6 +18,7 @@ use super::gear::Map;
 use super::keys::{Aim, Hands, Loop, Play, Rules, Stroke, Take};
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, Decoded, TICK, What};
+use super::strike::{Held, Reaches, Strike, Turns};
 use super::synths::Synths;
 use super::{Channel, Note, Project, Sound};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -118,6 +119,9 @@ pub struct Live {
     tick: f64,
     listen: super::listen::Listen,
     place: Arc<Place>,
+    /// The keys the screen holds down.
+    held: Mutex<Held>,
+    turns: Turns,
     /// The hardware synths the song plays, once a channel is one, and what tells them of keys played live.
     synths: Option<Synths>,
     gear: Gear,
@@ -164,8 +168,16 @@ pub struct Moved {
 /// The channels that play hardware synths: each one's port and MIDI channel, and the synths' handle.
 type Gear = Arc<Mutex<Option<(Synths, HashMap<u16, (Arc<str>, u8)>)>>>;
 
-/// Plays a key on `a`'s channel out of its port, if it is a hardware synth.
-fn out(gear: &Gear, a: Aim, vel: u8) {
+/// Plays `s`, or lets go of it at 0, on the engine and out of its port, if it is a hardware synth's.
+fn sound(notes: &studio::Notes, gear: &Gear, s: &Strike, velocity: f32) {
+    notes.note(s.track, s.key, velocity);
+    if velocity > 0.0 && s.bend != 0.0 {
+        notes.expression(s.track, s.key, s.bend, 0.0, 0.0);
+    }
+    out(gear, s, (velocity * 127.0).ceil() as u8);
+}
+
+fn out(gear: &Gear, a: &Strike, vel: u8) {
     if let Ok(g) = gear.lock()
         && let Some((synths, to)) = &*g
         && let Some((port, ch)) = to.get(&a.channel)
@@ -191,6 +203,7 @@ struct Player {
     port: Box<str>,
     hands: Hands,
     sounding: [[Option<Aim>; 128]; 2],
+    held: Held,
     /// What its other controls do.
     map: Option<Map>,
 }
@@ -241,6 +254,8 @@ impl Live {
             tick: 0.0,
             listen,
             place,
+            held: Mutex::default(),
+            turns: Turns::default(),
             synths: None,
             gear: Gear::default(),
             rate,
@@ -249,6 +264,7 @@ impl Live {
             windows: Windows::default(),
         };
         live.placed(p, what);
+        live.rules.reach(p, &live.tracks);
         live.score(p, &b);
         (live, Box::new(played))
     }
@@ -268,6 +284,7 @@ impl Live {
         self.score(p, &b);
         (self.tracks, self.strips, self.span) = (b.tracks, b.strips, span);
         self.built = Some((p.clone(), what, plan));
+        self.rules.reach(p, &self.tracks);
         self.placed(p, what);
         true
     }
@@ -489,17 +506,26 @@ impl Live {
         &self.listen
     }
 
-    /// Plays `key` on `channel`'s track at `velocity`, or lets it go at 0: to hear a sound as it is picked.
+    /// Plays `key` on `channel`, and all layered under it, at `velocity`, or lets it go at 0: to hear a sound as it
+    /// is picked.
     pub fn audition(&self, channel: usize, key: u8, velocity: f32) {
-        if let Some(track) = self.tracks.get(channel).copied().flatten() {
-            self.studio.notes().note(track, key, velocity);
-            out(&self.gear, Aim { channel: channel as u16, track, key }, (velocity * 127.0) as u8);
+        let (Ok(mut held), Some((p, ..))) = (self.held.lock(), &self.built) else { return };
+        let (on, notes) = ((channel as u16, key), self.studio.notes());
+        held.up(on, |s| sound(&notes, &self.gear, s, 0.0));
+        if velocity > 0.0 {
+            held.down(on, self.strikes(p, channel, key, velocity), |s| sound(&notes, &self.gear, s, s.velocity));
         }
+    }
+
+    fn strikes(&self, p: &Project, channel: usize, key: u8, velocity: f32) -> Vec<Strike> {
+        Reaches::of(p, channel, &self.tracks).strikes(key, velocity, self.turns.next())
     }
 
     /// Plays `key` on `channel` as a keyboard would: recorded too, while recording, as a step long.
     pub fn tap(&self, channel: usize, key: u8, velocity: f32) {
-        self.audition(channel, key, velocity);
+        let Some((p, ..)) = &self.built else { return };
+        let notes = self.studio.notes();
+        self.strikes(p, channel, key, velocity).iter().for_each(|s| sound(&notes, &self.gear, s, s.velocity));
         let Ok(channel) = u16::try_from(channel) else { return };
         let (tick, vel) = (self.studio.telemetry().tick(), (velocity * 127.0).clamp(1.0, 127.0) as u8);
         for (vel, tick) in [(vel, tick), (0, tick + (studio::PPQ / 4) as f64)] {
@@ -533,35 +559,36 @@ impl Live {
                     port: port.into(),
                     hands: Hands::default(),
                     sounding: [[None; 128]; 2],
+                    held: Held::default(),
                     map: super::gear::find(maps.iter(), port).cloned(),
                 });
                 players.len() - 1
             });
-            let Player { hands, sounding, map, .. } = &mut players[n];
+            let Player { hands, sounding, held, map, .. } = &mut players[n];
             if rules.is_quiet(m) || map.as_ref().is_some_and(|x| x.message(m).is_some()) {
                 return;
             }
-            let sounding = &mut sounding[usize::from(m[0] & 0xf == 9)];
+            let pads = usize::from(m[0] & 0xf == 9);
+            let (sounding, side) = (&mut sounding[pads], pads as u16);
             hands.message(m, |p| match p {
                 Play::On { key, vel } => {
                     let Some(a) = rules.of(m[0], key) else { return };
                     let vel = super::keys::curve(rules.curve.load(Ordering::Relaxed), vel);
                     sounding[usize::from(key)] = Some(a);
-                    notes.note(a.track, a.key, f32::from(vel) / 127.0);
-                    out(&gear, a, vel);
+                    let strikes = rules.strikes(a, f32::from(vel) / 127.0);
+                    held.down((side, key), strikes, |s| sound(&notes, &gear, s, s.velocity));
                     let tick = notes.telemetry().tick();
                     let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel, tick });
                 }
                 Play::Off { key } => {
                     let Some(a) = sounding[usize::from(key)].take() else { return };
-                    notes.note(a.track, a.key, 0.0);
-                    out(&gear, a, 0);
+                    held.up((side, key), |s| sound(&notes, &gear, s, 0.0));
                     let tick = notes.telemetry().tick();
                     let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick });
                 }
                 Play::Move { key, bend, pressure, slide } => {
-                    if let Some(a) = sounding[usize::from(key)] {
-                        notes.expression(a.track, a.key, bend, pressure, slide);
+                    for s in held.sounding((side, key)) {
+                        notes.expression(s.track, s.key, bend + s.bend, pressure, slide);
                     }
                 }
             });
@@ -726,6 +753,8 @@ fn turned(a: &Project, b: &Project) -> Vec<ParamId> {
         {
             u.iter().zip(&v).enumerate().for_each(|(i, (p, q))| put(p != q, CHANNEL_KNOB + i as u8));
         }
+        let moved = x.shape.iter().zip(&y.shape).zip(0..).filter(|((p, q), _)| p != q);
+        out.extend(moved.map(|(_, i)| ParamId::new(n as u16, Slot::Shape, i)));
     }
     out
 }
@@ -743,6 +772,10 @@ fn copy_knobs(to: &mut Project, from: &Project) {
     for (x, y) in to.channels.iter_mut().zip(&from.channels) {
         (x.volume, x.pan) = (y.volume, y.pan);
         x.knobs.clone_from(&y.knobs);
+        // A shape put around an instrument or taken off it makes it anew.
+        if x.shape.is_empty() == y.shape.is_empty() {
+            x.shape.clone_from(&y.shape);
+        }
     }
 }
 

@@ -2,8 +2,8 @@
 
 use super::style::Icon;
 use super::{
-    Cr, browser::Br, edit::Ed, fxui::Fx, mixer::Mx, pads::Pd, pianoroll, playlist, playlist_auto, rack::Rk, record::Rc,
-    shell::Sh, sound::Sp,
+    Cr, browser::Br, edit::Ed, fxui::Fx, mixer::Mx, pads::Pd, pianoroll, playlist, playlist_auto, rack::Rk, rack_shape,
+    record::Rc, shell::Sh, sound::Sp,
 };
 
 /// The mark `t` is known by, and the group of a tool row it stands with: what is chosen or placed, what is done to
@@ -199,9 +199,11 @@ fn rack(t: Rk) -> Option<(Icon, u8)> {
         Rk::ToNotes => (Icon::Piano, 2),
         Rk::ToSteps => (Icon::Rack, 2),
         Rk::Replace => (Icon::Sound, 1),
+        Rk::Shape(rack_shape::Sh::Copy) => (Icon::Clone, 1),
+        Rk::Shape(rack_shape::Sh::Paste) => (Icon::Paste, 1),
         Rk::PatternRemove | Rk::Unused | Rk::Wipe => (Icon::Delete, 1),
         Rk::PatternSplit => (Icon::Split, 1),
-        Rk::NewStrip | Rk::PatternEmpty => (Icon::Plus, 1),
+        Rk::NewStrip | Rk::PatternEmpty | Rk::NewLayer => (Icon::Plus, 1),
         _ => return None,
     })
 }

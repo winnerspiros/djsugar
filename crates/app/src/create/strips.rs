@@ -9,7 +9,7 @@ use djsugar_studio::param::{ParamId, STRIP_FX, STRIP_SEND, Slot};
 use djsugar_studio::project::MOST_DELAY;
 use serde_json::{Value, json};
 
-use super::knobs::of_song;
+use super::knobs::{of_channel, of_song};
 use super::rack::carried;
 use super::{COLOURS, Project, render};
 
@@ -172,7 +172,7 @@ impl Follow {
         let at = |k: &str| v.get(k).and_then(Value::as_u64).map(|n| n as usize);
         let from = at("channel").map(Ear::Channel).or(at("strip").map(Ear::Strip))?;
         let id = ParamId::unpack(at("knob")? as u32);
-        if id.slot == Slot::Source {
+        if of_channel(id) {
             return None;
         }
         let new = Follow::new(from, id.slot, id.index, 0.0, 1.0);

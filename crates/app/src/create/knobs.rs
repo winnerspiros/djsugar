@@ -3,6 +3,7 @@
 //! channel's own knobs and its instrument's as that channel's source, and the song's tempo.
 
 use djsugar_studio::automation::Scale;
+use djsugar_studio::instrument::shape;
 use djsugar_studio::param::{
     Desc, INSERT_MIX, INSERT_ON, ParamId, STRIP_FLIP, STRIP_FX, STRIP_GAIN, STRIP_MUTE, STRIP_PAN, STRIP_SEND,
     STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot, desc,
@@ -23,6 +24,11 @@ pub const SONG_PITCH: ParamId = ParamId { strip: u16::MAX, slot: Slot::Strip, in
 /// Whether knob `id` is the whole song's, on no strip or channel.
 pub fn of_song(id: ParamId) -> bool {
     id.strip == u16::MAX
+}
+
+/// Whether knob `id` is on a channel: its own, its instrument's or its shape's.
+pub fn of_channel(id: ParamId) -> bool {
+    matches!(id.slot, Slot::Source | Slot::Shape)
 }
 
 const LEVEL: Desc = desc("Volume", 0.0, 1.0, 0.8);
@@ -104,6 +110,10 @@ impl Project {
                 }
             });
         }
+        if id.slot == Slot::Shape {
+            self.channels.get(usize::from(id.strip))?.spec()?;
+            return shape::PARAMS.get(usize::from(id.index)).copied().map(Knob::new);
+        }
         let s = self.strips.get(usize::from(id.strip))?;
         if let Slot::Insert(k) = id.slot {
             let ins = s.inserts.get(usize::from(k)).filter(|i| !i.is_empty())?;
@@ -145,6 +155,7 @@ impl Project {
             (Slot::Source, CHANNEL_PAN) => self.channels[n].pan,
             (Slot::Source, CHANNEL_PITCH) => self.channels[n].pitch,
             (Slot::Source, k) => self.channels[n].spec()?.value(usize::from(k - CHANNEL_KNOB)),
+            (Slot::Shape, k) => self.channels[n].shaped(usize::from(k)),
             (Slot::Insert(k), index) => {
                 let ins = &self.strips[n].inserts[usize::from(k)];
                 match index {
@@ -185,6 +196,7 @@ impl Project {
             (Slot::Source, CHANNEL_PAN) => self.channels[n].pan = v,
             (Slot::Source, CHANNEL_PITCH) => self.channels[n].pitch = v,
             (Slot::Source, k) => self.channels[n].turn(usize::from(k - CHANNEL_KNOB), v),
+            (Slot::Shape, k) => self.channels[n].turn_shape(usize::from(k), v),
             (Slot::Insert(k), index) => {
                 let ins = &mut self.strips[n].inserts[usize::from(k)];
                 match index {
@@ -234,7 +246,7 @@ impl Project {
         let n = usize::from(id.strip);
         Some(match id.slot {
             _ if of_song(id) => knob.into(),
-            Slot::Source => format!("{} {knob}", self.channels[n].name),
+            Slot::Source | Slot::Shape => format!("{} {knob}", self.channels[n].name),
             Slot::Insert(k) => {
                 let ins = &self.strips[n].inserts[usize::from(k)];
                 format!("{} {} {knob}", self.strips[n].name, render::effect(self, ins).kind.name())
@@ -256,7 +268,7 @@ mod tests {
     /// Every knob of a project with a bit of everything.
     fn all(p: &Project) -> Vec<ParamId> {
         let n = p.strips.len().max(p.channels.len()) as u16;
-        let slots = [Slot::Strip, Slot::Source, Slot::Insert(0), Slot::Insert(9)];
+        let slots = [Slot::Strip, Slot::Source, Slot::Shape, Slot::Insert(0), Slot::Insert(9)];
         let ids =
             (0..n).flat_map(|s| slots.into_iter().flat_map(move |t| (0..=255).map(move |i| ParamId::new(s, t, i))));
         ids.chain([TEMPO, SONG_PITCH]).filter(|&id| p.knob(id).is_some()).collect()

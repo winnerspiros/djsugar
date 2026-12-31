@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use djsugar_controllers::learn::{Binding, Learn, Mode, Source};
 use djsugar_studio::param::{ParamId, Slot};
 
+use super::knobs::of_channel;
+
 /// The strip or channel number that means the one open, whichever that is.
 pub const OPEN: u16 = u16::MAX;
 
@@ -37,7 +39,7 @@ impl Tie {
         if id.strip != OPEN {
             return id;
         }
-        ParamId { strip: if id.slot == Slot::Source { channel } else { strip } as u16, ..id }
+        ParamId { strip: if of_channel(id) { channel } else { strip } as u16, ..id }
     }
 }
 
