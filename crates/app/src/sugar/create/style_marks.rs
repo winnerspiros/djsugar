@@ -300,6 +300,7 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
         Ed::Curve => (Icon::Slide, 5),
         Ed::Draw(_) => (Icon::Pencil, 6),
         Ed::Try(_) => (Icon::Volume, 2),
+        Ed::First => (Icon::Play, 1),
         Ed::Learn => (Icon::Mic, 1),
         Ed::Like => (Icon::Star, 5),
         Ed::Beats | Ed::Hits | Ed::Grid => (Icon::Steps, 2),

@@ -47,19 +47,21 @@ pub const HIGH: f32 = TOUCH + kit::S1;
 pub fn places(p: &Painter, w: f32, items: &[Item<'_>]) -> (Vec<Rect>, f32) {
     let (mut x, mut y) = (kit::S2, 0.0);
     let mut group = None;
-    let all = items.iter().map(|i| {
-        let mark = i.mark();
-        let own = match i.up {
-            Some(_) => (p.text_width(kit::LABEL, &i.label) + 20.0).max(TOUCH) + 2.0 * TOUCH,
-            None => kit::tool_width(p, mark.map(|m| m.0), &i.label, true),
-        };
-        // A value stands with the button before it; between groups there is room for a line.
-        let of = mark.map_or(group, |m| Some(m.1));
+    let wide = |i: &Item<'_>| match i.up {
+        Some(_) => (p.text_width(kit::LABEL, &i.label) + 20.0).max(TOUCH) + 2.0 * TOUCH,
+        None => kit::tool_width(p, i.mark().map(|m| m.0), &i.label, true),
+    };
+    let all = items.iter().enumerate().map(|(n, i)| {
+        let own = wide(i);
+        // A value stands with the button before it, on its row too; between groups there is room for a line.
+        let of = i.mark().map_or(group, |m| Some(m.1));
         if group.is_some() && of != group && x > kit::S2 {
             x += APART;
         }
         group = of;
-        if x + own > w - kit::S2 && x > kit::S2 {
+        let value = items.get(n + 1).filter(|v| v.up.is_some() && i.up.is_none()).map_or(0.0, |v| kit::S1 + wide(v));
+        let both = if own + value <= w - 2.0 * kit::S2 { own + value } else { own };
+        if x + both > w - kit::S2 && x > kit::S2 {
             (x, y) = (kit::S2, y + TOUCH + kit::S1);
         }
         let b = Rect::new(x, y, own, TOUCH);

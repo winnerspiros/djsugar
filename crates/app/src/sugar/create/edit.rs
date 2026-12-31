@@ -78,6 +78,8 @@ pub enum Ed {
     Do(Act),
     /// Worked and played, but not kept.
     Try(Act),
+    /// Whether every button only plays its work.
+    First,
     Step(Par, i8),
     /// A value pulled up and down, or tapped twice for its start.
     Turn(Par),
@@ -313,6 +315,17 @@ enum Grab {
     },
 }
 
+/// Two fingers on the waveform as they met: the frame under their middle, frames to a point, how tall it was drawn
+/// and the gap between them, which is up and down when they lie over one another.
+#[derive(Clone, Copy, Debug)]
+struct Pinch {
+    at: f64,
+    per: f64,
+    tall: f32,
+    gap: f32,
+    upright: bool,
+}
+
 /// The spectrum's picture: which, of what (the document's step, the view and size), and its pixels until drawn.
 struct Picture {
     key: u64,
@@ -368,7 +381,13 @@ pub struct Session {
     grab: Option<Grab>,
     was: Option<Range<usize>>,
     tapped: Option<(Instant, f32)>,
-    pinch: Option<(f64, f64, f32)>,
+    pinch: Option<Pinch>,
+    /// How many times taller than it is the waveform is drawn.
+    tall: f32,
+    /// Seconds of a beat of the song.
+    beat: f64,
+    /// Work is only heard, and not put on.
+    first: bool,
     list: bool,
     wave: Rect,
     over: Rect,
@@ -517,6 +536,9 @@ impl Session {
             was: None,
             tapped: None,
             pinch: None,
+            tall: 1.0,
+            beat: 0.0,
+            first: false,
             list: false,
             wave: Rect::new(0.0, 0.0, 0.0, 0.0),
             over: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -579,6 +601,11 @@ impl Session {
 
     fn x_of(&self, frame: usize) -> f32 {
         self.wave.x + ((frame as f64 - self.from) / self.per) as f32
+    }
+
+    /// Draws the waveform `to` times taller than it is, for what is quiet to be seen.
+    fn taller(&mut self, to: f32) {
+        self.tall = to.clamp(1.0, 64.0);
     }
 
     fn zoom(&mut self, x: f32, by: f64) {
@@ -981,6 +1008,7 @@ impl Create {
                 | Ed::Scrub
                 | Ed::Step(..)
                 | Ed::Turn(_)
+                | Ed::First
         );
         if e.job.is_some() && !looks {
             return say(s, "Still working on the last one".into());
@@ -1018,8 +1046,12 @@ impl Create {
             }
             Ed::Zoom => match e.sel.clone() {
                 Some(r) => e.zoom_to(&r),
-                None => e.view(0.0, 0.0),
+                None => {
+                    e.tall = 1.0;
+                    e.view(0.0, 0.0);
+                }
             },
+            Ed::First => e.first ^= true,
             Ed::All => {
                 e.sel = Some(0..e.doc().len()).filter(|r| !r.is_empty());
                 e.band = None;
@@ -1076,7 +1108,12 @@ impl Create {
                 if e.doc().is_empty() {
                     return;
                 }
+                let first = e.first && !matches!(t, Ed::Try(_) | Ed::Do(Act::Drawn));
                 match self.ed_op(a) {
+                    Ok(op) if first => {
+                        self.ed_work(op, Want::Try);
+                        say(s, "Only heard: tap Hear first again, and work is put on".into());
+                    }
                     Ok(op) => self.ed_work(op, if matches!(t, Ed::Try(_)) { Want::Try } else { Want::Apply }),
                     Err(why) => say(s, why),
                 }
@@ -1636,24 +1673,32 @@ impl Create {
         }
     }
 
-    /// Two fingers on the waveform zoom it by the gap between them and move it with their middle.
+    /// Two fingers on the waveform zoom it by the gap between them and move it with their middle; one over the
+    /// other, they draw it taller.
     pub(super) fn ed_pinch(&mut self, a: (f32, f32), b: (f32, f32)) {
         let Some(e) = self.editor.open.as_deref_mut() else { return };
-        let (gap, mid) = ((a.0 - b.0).abs().max(20.0), (a.0 + b.0) * 0.5);
-        let (at, per, was) = match e.pinch {
+        let (beside, over, mid) = ((a.0 - b.0).abs(), (a.1 - b.1).abs(), (a.0 + b.0) * 0.5);
+        let gap = |upright: bool| if upright { over } else { beside }.max(20.0);
+        let p = match e.pinch {
             Some(p) => p,
             None => {
-                // What the first finger began to pick is taken back.
-                if let Some(Grab::Pick(..) | Grab::Edge(_) | Grab::Fade { .. }) = e.grab.take() {
-                    e.sel = e.was.take();
+                // What the first finger began to pick or put down is taken back.
+                match e.grab.take() {
+                    Some(Grab::Pick(..) | Grab::Edge(_) | Grab::Fade { .. }) => e.sel = e.was.take(),
+                    Some(Grab::Point(i, true)) => drop(e.points().remove(i)),
+                    _ => {}
                 }
-                let p = (e.from + f64::from(mid - e.wave.x) * e.per, e.per, gap);
-                e.pinch = Some(p);
-                p
+                let (at, upright) = (e.from + f64::from(mid - e.wave.x) * e.per, over > beside);
+                *e.pinch.insert(Pinch { at, per: e.per, tall: e.tall, gap: gap(upright), upright })
             }
         };
-        e.view(e.from, per * f64::from(was / gap));
-        e.view(at - f64::from(mid - e.wave.x) * e.per, e.per);
+        let by = gap(p.upright) / p.gap;
+        if p.upright {
+            e.taller(p.tall * by);
+        } else {
+            e.view(e.from, p.per / f64::from(by));
+        }
+        e.view(p.at - f64::from(mid - e.wave.x) * e.per, e.per);
     }
 
     pub(super) fn ed_zoom(&mut self, x: f32, y: f32, by: f32) -> bool {
@@ -1713,6 +1758,13 @@ impl Create {
             Key::Char('z') if !m.ctrl => Ed::Zoom,
             Key::Char(c @ '1'..='7') if !m.ctrl => Ed::Tab(c as u8 - b'1'),
             Key::Char('g') if m.ctrl => Ed::Again,
+            Key::Char('h') if !m.ctrl => Ed::First,
+            Key::Up | Key::Down => {
+                if let Some(e) = self.editor.open.as_deref_mut() {
+                    e.taller(e.tall * if key == Key::Up { 1.5 } else { 1.0 / 1.5 });
+                }
+                return true;
+            }
             Key::Escape | Key::Home | Key::End | Key::Left | Key::Right => {
                 let Some(e) = self.editor.open.as_deref_mut() else { return false };
                 e.list = false;
@@ -1730,6 +1782,7 @@ impl Create {
             let name = self.editor.opening.as_ref().map_or("", |o| o.1.as_str());
             return kit::centred(p, r, kit::BODY, &format!("Opening {name}..."));
         };
+        e.beat = self.project.seconds_per_step() * 4.0;
         let playing = self.booth.as_ref().and_then(|b| b.playing());
         let taking = self.rec.recording().then(|| format!("Stop {:.1}s", self.rec.seconds()));
         let snap = match e.snap {
@@ -1888,6 +1941,11 @@ mod tests {
     #[test]
     fn work_runs_away_from_the_screen_and_an_unkept_sound_asks_before_it_goes() {
         let (mut s, dir) = opened("work", vec![0.25; RATE]);
+        press(&mut s, Ed::First);
+        press(&mut s, Ed::Do(Act::Reverse));
+        settle(&mut s);
+        assert_eq!(ed(&mut s).hist.labels().len(), 1, "heard first, it is not put on");
+        press(&mut s, Ed::First);
         press(&mut s, Ed::Do(Act::Normalize));
         assert!(ed(&mut s).job.is_some());
         press(&mut s, Ed::Do(Act::Reverse));
@@ -2209,11 +2267,24 @@ mod tests {
         s.create.ed_pinch((mid - 50.0, 0.0), (mid + 50.0, 0.0));
         s.create.ed_pinch((mid - 200.0, 0.0), (mid + 200.0, 0.0));
         let e = ed(&mut s);
-        assert!((whole / e.per - 4.0).abs() < 0.01 && e.sel.is_none());
+        assert!((whole / e.per - 4.0).abs() < 0.01 && e.sel.is_none() && e.tall == 1.0);
         assert!(e.frame_at(mid).abs_diff(RATE * 5) < 200, "{}", e.frame_at(mid));
         assert!(s.create.ed_wheel(mid, r.y + 9.0, 1.0, true) && ed(&mut s).per < whole / 4.0);
         let from = ed(&mut s).from;
         assert!(s.create.ed_wheel(mid, r.y + 9.0, -50.0, false) && ed(&mut s).from > from);
+        s.create_release(Cr::Edit(Ed::Wave), (mid, r.y + 9.0));
+        // One over the other, they draw it taller, and a point only just put down goes again.
+        press(&mut s, Ed::Draw(false));
+        s.create_press(Cr::Edit(Ed::Wave), (mid, r.y + 40.0));
+        assert_eq!(ed(&mut s).drawn.volume.len(), 1);
+        let per = ed(&mut s).per;
+        s.create.ed_pinch((mid, r.y), (mid + 9.0, r.y + 40.0));
+        s.create.ed_pinch((mid, r.y), (mid + 9.0, r.y + 120.0));
+        let e = ed(&mut s);
+        assert!((e.tall - 3.0).abs() < 0.01 && e.per == per && e.drawn.is_empty());
+        (e.sel, e.grab) = (None, None);
+        press(&mut s, Ed::Zoom);
+        assert_eq!(ed(&mut s).tall, 1.0, "Fit puts it back");
         done(dir);
     }
 

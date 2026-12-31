@@ -15,7 +15,9 @@ pub fn hint(t: Ed) -> (&'static str, &'static str) {
         Ed::Zoom => ("What is picked across the whole width, or all of the sound", "Z"),
         Ed::All => ("Picks all of it", "Ctrl A"),
         Ed::History => ("Every step so far; tap one to go back to it", "Ctrl Z"),
-        Ed::Wave => ("Drag to pick, twice for the part between marks; Shift pulls the nearer end", ""),
+        Ed::Wave => {
+            ("Drag to pick, twice for the part between marks; Shift pulls the nearer end; two fingers zoom", "")
+        }
         Ed::Scrub => ("Drag to hear the sound under your finger, as a tape by hand", ""),
         Ed::Overview => ("Drag to move along the sound", ""),
         Ed::Cut => ("Takes out what is picked, to be pasted", "Ctrl X"),
@@ -52,6 +54,7 @@ pub fn hint(t: Ed) -> (&'static str, &'static str) {
             Pick::Rest => ("Picks from here to the end", ""),
             Pick::Before => ("Picks from the start to here", ""),
         },
+        Ed::First => ("Buttons only play their work until this is off: try the values, then put it on", "H"),
         Ed::Try(_) => ("Hears it first; nothing is changed", ""),
         Ed::Do(a) => work(a),
         _ => ("", ""),
@@ -95,4 +98,6 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Tab", "Next part"),
     ("M", "Mark"),
     ("S, Z", "Spectrum, zoom"),
+    ("H", "Hear first"),
+    ("Up, Down", "Taller, lower wave"),
 ];

@@ -96,6 +96,7 @@ impl Session {
             ],
             1 => vec![
                 button(["Both sides", "Left only", "Right only"][side], lit(side > 0), ed(Ed::Side)),
+                button("Hear first", lit(self.first), ed(Ed::First)),
                 act("Gain", Act::Gain),
                 step(format!("{} dB", num(v(Par::Gain), true)), Par::Gain),
                 act("Normalize", Act::Normalize),
@@ -495,9 +496,10 @@ impl Session {
             if !through {
                 p.rect(r.x, mid - 0.5, r.w, 1.0, 0.0, kit::LINE_SOFT);
             }
+            let high = |v: f32| (v * self.tall).clamp(-1.0, 1.0) * tall;
             let ends = |c: &Peak| {
                 let (lo, hi) = if two { (c[side], c[side + 1]) } else { (c[0].min(c[2]), c[1].max(c[3])) };
-                (mid - hi.clamp(-1.0, 1.0) * tall, mid - lo.clamp(-1.0, 1.0) * tall)
+                (mid - high(hi), mid - high(lo))
             };
             let picked = |x: f32| self.sel.as_ref().is_none_or(|q| x >= self.x_of(q.start) && x <= self.x_of(q.end));
             if self.per < 0.5 {
@@ -507,7 +509,7 @@ impl Session {
                 let near = self.doc().read(first..to + 1);
                 let own = if side == 0 { &near.left } else { &near.right };
                 for (i, v) in own.iter().enumerate() {
-                    let at = (self.x_of(first + i), mid - v.clamp(-1.0, 1.0) * tall);
+                    let at = (self.x_of(first + i), mid - high(*v));
                     if at.0 < r.x || at.0 > r.x + r.w {
                         continue;
                     }
@@ -622,6 +624,12 @@ impl Session {
             line.push_str("   ");
             line.push_str(&t);
         };
+        if let Some(q) = self.sel.as_ref().filter(|_| self.beat > 0.0) {
+            let beats = d.secs(q.len()) / self.beat;
+            let n = format!("{beats:.2}");
+            let n = n.trim_end_matches('0').trim_end_matches('.');
+            and(format!("{n} {}", if n == "1" { "beat" } else { "beats" }).into());
+        }
         and(format!("peak {:.1} dB", ops::level(self.peak.1)).into());
         let (loud, lean) = self.loud.1;
         if loud.is_finite() {
@@ -642,6 +650,9 @@ impl Session {
             }
         }
         and(format!("{:.1} kHz", d.rate / 1000.0).into());
+        if self.tall > 1.0 {
+            and(format!("{:.1} times taller", self.tall).into());
+        }
         if let Some(j) = &self.job {
             and(format!("{} {:.0} s...", j.label, crate::clock::elapsed(j.since).as_secs_f32()).into());
         } else if self.dirty() {

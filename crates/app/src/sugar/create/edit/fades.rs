@@ -101,7 +101,8 @@ impl Session {
     /// Lets the handle go, and fades what it was pulled over.
     pub(super) fn drop_fade(&mut self) {
         if let Some((out, span)) = self.pulled() {
-            self.work_on(Op::Fade(self.fade(out)), span, Want::Apply);
+            let want = if self.first { Want::Try } else { Want::Apply };
+            self.work_on(Op::Fade(self.fade(out)), span, want);
         }
     }
 
@@ -134,6 +135,10 @@ impl Session {
                 _ => x,
             };
             let on = held == Some(k);
+            // Pulled, a handle may pass the other.
+            if held.is_some() && !on {
+                continue;
+            }
             p.outlined(x - 13.0, y - 13.0, 26.0, 26.0, 13.0, if on { kit::SUGAR } else { kit::INK4 }, 1.0, kit::TEXT3);
             let mark = if k == 0 { kit::Icon::Fade } else { kit::Icon::FadeOut };
             kit::icon(p, (x, y), 7.0, mark, if on { kit::INK0 } else { kit::TEXT });
