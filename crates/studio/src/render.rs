@@ -40,7 +40,7 @@ pub fn renders(
 }
 
 /// The longest one span rings on before the next of [`takes`], in seconds.
-const RING: f32 = 3.0;
+const RING: f32 = 4.0;
 
 /// Renders several spans of the song one after another as [`renders`] does each, with its plugins started once. `got`
 /// is handed the targets of each span as it is done, and `step` hears the share done of the span at hand. False when
@@ -66,11 +66,14 @@ pub fn takes(
         if n > 0 {
             // What still rings of the span before is let die away first.
             studio.send(Command::Stop);
-            let (mut left, mut loud) = ((RING * rate) as usize, true);
-            while left > 0 && loud {
-                left -= engine.step(left).min(left);
-                let quiet = |x: &[f32]| x.iter().all(|v| v.abs() < 1e-4);
-                loud = !engine.graph().tapped().all(|(sound, _)| quiet(&sound.l) && quiet(&sound.r));
+            // Echoes leave gaps: only a whole second of quiet is the end of them.
+            let (mut left, mut still) = ((RING * rate) as usize, 0);
+            while left > 0 && still < rate as usize {
+                let n = engine.step(left);
+                let quiet = |x: &[f32]| x[..n].iter().all(|v| v.abs() < 1e-4);
+                let all = engine.graph().tapped().all(|(sound, _)| quiet(&sound.l) && quiet(&sound.r));
+                still = if all { still + n } else { 0 };
+                left -= n.min(left);
             }
         }
         let a = tempo.sample_at(from as f64);
