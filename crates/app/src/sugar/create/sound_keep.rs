@@ -21,7 +21,7 @@ const RATE: f32 = 48_000.0;
 /// Seconds a note's key is held where no longer one is written, the most it is, and the most it may ring after.
 const HELD: f32 = 4.0;
 const LONGEST: f32 = 20.0;
-const RING: f32 = 6.0;
+const RING: f32 = 20.0;
 /// Under this it is over: seventy decibels down.
 const OVER: f32 = 3e-4;
 

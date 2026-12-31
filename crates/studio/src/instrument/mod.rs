@@ -262,16 +262,17 @@ impl InstrumentSpec {
         }
     }
 
-    /// Milliseconds a note slides over from the one it is played over, where the knobs have it do so.
+    /// Milliseconds a note slides over from the one it is played over, where the knobs have it do so and go on
+    /// sounding: one that swells or strikes again starts anew.
     pub fn glides(&self) -> Option<f32> {
         let time = |i: usize| knobs::seconds(self.value(i)) * 1000.0;
         match self.kind {
             Kind::Synth => Some(self.value(synth::GLIDE)),
             Kind::Bass808 => Some(self.value(3)),
             Kind::Bass if self.value(bass::GLIDE - 1) < 0.5 => Some(time(bass::GLIDE)),
-            Kind::Boom if self.value(boom::OVER) < 1.5 => Some(time(boom::GLIDE)),
-            Kind::Deep { .. } if self.single() => Some(time(deep::at::GLIDE)),
-            Kind::Trio if self.single() => Some(time(trio::GLIDE)),
+            Kind::Boom if self.value(boom::OVER) < 0.5 => Some(time(boom::GLIDE)),
+            Kind::Deep { .. } if self.value(deep::at::MODE) >= 1.5 => Some(time(deep::at::GLIDE)),
+            Kind::Trio if self.value(trio::MODE) >= 1.5 => Some(time(trio::GLIDE)),
             _ => None,
         }
         .filter(|ms| *ms > 0.0)
