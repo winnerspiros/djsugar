@@ -5,6 +5,9 @@ use crate::text::{ATLAS, Fonts, Weight};
 
 /// The kind of a deck's moving waveform: see [`Painter::wave`].
 const WAVE: f32 = -6.0;
+/// The kinds of a triangle, and of a plain box turned about its middle: see [`Painter::tri`] and [`Painter::line`].
+const WEDGE: f32 = -3.0;
+const TURNED: f32 = 0.25;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -48,6 +51,20 @@ pub(crate) enum Class {
 }
 
 impl Quad {
+    /// Where it is drawn, padded and turned as quad.wgsl does: left, top, right and bottom.
+    pub(crate) fn bounds(&self) -> [f32; 4] {
+        let pad = 1.0 + self.soft;
+        let [x, y, w, h] = self.rect;
+        let (mut hx, mut hy) = (w * 0.5 + pad, h * 0.5 + pad);
+        if self.radial == TURNED {
+            let part = |s: u32| f32::from((self.stroke >> s) as u16 as i16).abs() / 32767.0;
+            let (c, s) = (part(0), part(16));
+            (hx, hy) = (hx * c + hy * s, hx * s + hy * c);
+        }
+        let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+        [cx - hx, cy - hy, cx + hx, cy + hy]
+    }
+
     fn class(&self) -> Class {
         if self.radial == WAVE || (0.0..=1.0).contains(&self.radial) {
             Class::Plain
@@ -409,8 +426,8 @@ impl Painter {
         for q in &mut self.quads[from..] {
             (q.rect[0], q.rect[1]) = (q.rect[0] + dx, q.rect[1] + dy);
             q.fill = dim(q.fill);
-            // Light's two words hold places, not colours.
-            if q.radial > -6.5 {
+            // Light's, a triangle's and a turned line's words hold places, not colours.
+            if q.radial > -6.5 && q.radial != WEDGE && q.radial != TURNED {
                 (q.stroke, q.fill2) = (dim(q.stroke), dim(q.fill2));
             }
         }
@@ -882,13 +899,22 @@ impl Painter {
         self.last().arc = turns(start) | ((sweep.min(1.0) * 65535.0).round() as u32) << 16;
     }
 
-    /// Straight line of width `w` between two points, drawn as a rotated-free thin quad series.
+    /// Straight line of width `w` between two points, its ends rounded: one box, turned about its middle by the
+    /// shader, so a long slanting line costs only the pixels it covers.
     pub fn line(&mut self, (x0, y0): (f32, f32), (x1, y1): (f32, f32), w: f32, colour: u32) {
         let (dx, dy) = (x1 - x0, y1 - y0);
-        let n = (dx.abs().max(dy.abs()) / (w * 0.75).max(0.5)).ceil().max(1.0) as usize;
-        for i in 0..=n {
-            let t = i as f32 / n as f32;
-            self.rect(x0 + dx * t - w * 0.5, y0 + dy * t - w * 0.5, w, w, w * 0.5, colour);
+        let long = dx.hypot(dy);
+        let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        // Upright, it is a plain box as it is.
+        if dx.abs() < 1e-3 {
+            return self.rect(cx - w * 0.5, cy - long * 0.5 - w * 0.5, w, long + w, w * 0.5, colour);
+        }
+        self.rect(cx - long * 0.5 - w * 0.5, cy - w * 0.5, long + w, w, w * 0.5, colour);
+        if dy.abs() >= 1e-3 {
+            let q = self.last();
+            let part = |v: f32| (v * 32767.0).round() as i16 as u16;
+            q.stroke = u32::from(part(dx / long)) | u32::from(part(dy / long)) << 16;
+            q.radial = TURNED;
         }
     }
 
@@ -929,7 +955,7 @@ impl Painter {
         });
         self.rect(x0, y0, w, h, round, colour);
         let q = self.last();
-        (q.stroke, q.fill2, q.arc, q.radial) = (packed[0], packed[1], packed[2], -3.0);
+        (q.stroke, q.fill2, q.arc, q.radial) = (packed[0], packed[1], packed[2], WEDGE);
     }
 
     /// A stretch of soft light from `a` to `b`, `w` from its axis at each end and lying at `t` of its beam's
@@ -1260,6 +1286,27 @@ mod tests {
         );
         assert_eq!(runs(&quads, 2..4).collect::<Vec<_>>(), [(plain, 2..3), (shapes, 3..4)]);
         assert_eq!(runs(&quads, 3..3).count(), 0);
+    }
+
+    #[test]
+    fn a_slanting_line_is_one_turned_shape_that_fading_leaves_straight() {
+        let mut p = Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.begin(2.0);
+        p.line((10.0, 10.0), (40.0, 50.0), 2.0, rgb(0xffffff));
+        p.tri([(0.0, 0.0), (9.0, 0.0), (0.0, 9.0)], 0.0, rgb(0xffffff));
+        p.line((5.0, 5.0), (5.0, 25.0), 2.0, rgb(0xffffff));
+        let was = p.quads().to_vec();
+        assert_eq!(was.len(), 3);
+        // Fifty points long and its round ends past both, at two pixels a point.
+        assert_eq!(was[0].rect, [50.0 - 52.0, 60.0 - 2.0, 104.0, 4.0]);
+        let [x0, y0, x1, y1] = was[0].bounds();
+        assert!(x0 < 19.0 && y0 < 19.0 && x1 > 81.0 && y1 > 101.0 && x1 - x0 < 72.0, "{:?}", was[0].bounds());
+        assert_eq!(was[2].rect, [8.0, 8.0, 4.0, 44.0]);
+        p.fade_since((0, 0), (0.0, 0.0), 0.5);
+        for (a, b) in was.iter().zip(p.quads()).take(2) {
+            assert_eq!((a.stroke, a.fill2, a.arc), (b.stroke, b.fill2, b.arc), "its places hold");
+            assert_eq!(b.fill >> 24, 0x7f);
+        }
     }
 
     #[test]

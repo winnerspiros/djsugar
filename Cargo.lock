@@ -1301,6 +1301,8 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "png",
  "raw-window-handle",
+ "realfft",
+ "rtrb",
  "serde_json",
  "sha2",
  "skrifa",
@@ -1353,6 +1355,7 @@ dependencies = [
 name = "djsugar-engine"
 version = "0.1.0"
 dependencies = [
+ "audio_thread_priority",
  "cpal",
  "djsugar-asr",
  "djsugar-control",

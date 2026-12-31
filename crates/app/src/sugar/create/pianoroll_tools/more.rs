@@ -14,40 +14,40 @@ const _: () = assert!(HUES.len() == COLOURS.len());
 /// PROPERTIES: where a note starts (bar, step in it, ticks past that), how long it is (steps and ticks), its key
 /// and every level it has.
 pub const PROPS: &[Knob] = &[
-    int("BAR", 1, 128, 1),
-    int("STEP", 1, 64, 1),
-    Knob { name: "TICK", lo: 0, hi: STEP as i32 - 1, start: 0, say: Say::Ticks },
-    int("STEPS LONG", 0, 64, 1),
-    Knob { name: "AND LONGER", lo: 0, hi: STEP as i32 - 1, start: 0, say: Say::Ticks },
-    Knob { name: "KEY", lo: 0, hi: 127, start: 60, say: Say::Key },
-    int("VELOCITY", 1, 127, 100),
-    int("PAN", -64, 63, 0),
-    int("MOD", 0, 127, 0),
-    int("FINE PITCH", -100, 100, 0),
-    pc("CHANCE", 1, 100, 100),
-    int("RELEASE", 0, 127, 64),
-    list("COLOUR", HUES, 0),
-    list("SLIDE", OFF_ON, 0),
+    int("Bar", 1, 128, 1),
+    int("Step", 1, 64, 1),
+    Knob { name: "Tick", lo: 0, hi: STEP as i32 - 1, start: 0, say: Say::Ticks },
+    int("Steps long", 0, 64, 1),
+    Knob { name: "And longer", lo: 0, hi: STEP as i32 - 1, start: 0, say: Say::Ticks },
+    Knob { name: "Key", lo: 0, hi: 127, start: 60, say: Say::Key },
+    int("Velocity", 1, 127, 100),
+    int("Pan", -64, 63, 0),
+    int("Mod", 0, 127, 0),
+    int("Fine pitch", -100, 100, 0),
+    pc("Chance", 1, 100, 100),
+    int("Release", 0, 127, 64),
+    list("Colour", HUES, 0),
+    list("Slide", OFF_ON, 0),
 ];
 
 pub const ECHO: &[Knob] = &[
-    int("TIMES", 1, 8, 3),
-    list("STEP", RATES, 7),
-    pc("FADE", 0, 90, 35),
-    int("KEYS UP", -12, 12, 0),
-    pc("LENGTH", 10, 100, 100),
-    pc("SIDE TO SIDE", 0, 100, 0),
-    list("ROUND THE END", OFF_ON, 0),
+    int("Times", 1, 8, 3),
+    list("Step", RATES, 7),
+    pc("Fade", 0, 90, 35),
+    int("Keys up", -12, 12, 0),
+    pc("Length", 10, 100, 100),
+    pc("Side to side", 0, 100, 0),
+    list("Round the end", OFF_ON, 0),
 ];
 
 pub const EUCLID: &[Knob] = &[
-    int("HITS", 1, 32, 5),
-    int("STEPS", 2, 32, 16),
-    int("TURN", 0, 31, 0),
-    list("STEP", RATES, 0),
-    int("ROUNDS", 1, 8, 1),
-    pc("LENGTH", 5, 100, 100),
-    pc("ACCENT", 0, 100, 0),
+    int("Hits", 1, 32, 5),
+    int("Steps", 2, 32, 16),
+    int("Turn", 0, 31, 0),
+    list("Step", RATES, 0),
+    int("Rounds", 1, 8, 1),
+    pc("Length", 5, 100, 100),
+    pc("Accent", 0, 100, 0),
 ];
 
 /// Where PROPERTIES' knobs stand for note `n`.
@@ -207,16 +207,16 @@ pub enum More {
 
 /// Those that change notes, and those that choose among them.
 pub const MORE: [(&str, More); 7] = [
-    ("INVERT UP", More::InvertUp),
-    ("INVERT DOWN", More::InvertDown),
-    ("IN KEY +1", More::KeyUp),
-    ("IN KEY -1", More::KeyDown),
-    ("OCTAVE OVER", More::OctaveOver),
-    ("OCTAVE UNDER", More::OctaveUnder),
-    ("TIDY", More::Tidy),
+    ("Invert up", More::InvertUp),
+    ("Invert down", More::InvertDown),
+    ("In key +1", More::KeyUp),
+    ("In key -1", More::KeyDown),
+    ("Octave over", More::OctaveOver),
+    ("Octave under", More::OctaveUnder),
+    ("Tidy", More::Tidy),
 ];
 pub const CHOOSE: [(&str, More); 3] =
-    [("TOP NOTES", More::Tops), ("BASS NOTES", More::Bass), ("EVERY OTHER", More::EveryOther)];
+    [("Top notes", More::Tops), ("Bass notes", More::Bass), ("Every other", More::EveryOther)];
 
 impl More {
     /// Whether it only chooses notes, and changes none.
@@ -374,14 +374,14 @@ mod tests {
         assert_eq!(own, [2, 4, 5, 2, 7, 64, 90, -20, 0, 15, 100, 30, 4, 1], "the earlier note's");
         let run = |set: &[(&str, i32)]| Tool::Props.run(&notes, &[], &knobs(Tool::Props, set, own), &C).0;
         assert_eq!(run(&[]), [a, b], "nothing turned, nothing changed");
-        let moved = run(&[("BAR", 1), ("TICK", 0), ("KEY", 60)]);
+        let moved = run(&[("Bar", 1), ("Tick", 0), ("Key", 60)]);
         assert_eq!(at(&moved), [(STEP * 3, STEP * 2 + 7, 60), (STEP * 3 + 19, STEP, 63)], "moved as one");
-        let set = run(&[("STEPS LONG", 4), ("AND LONGER", 0), ("VELOCITY", 127), ("PAN", 63), ("MOD", 127)]);
+        let set = run(&[("Steps long", 4), ("And longer", 0), ("Velocity", 127), ("Pan", 63), ("Mod", 127)]);
         assert!(set.iter().all(|n| (n.len, n.vel, n.pan, n.modulation) == (STEP * 4, 127, 63, 127)));
         assert_eq!((set[1].chance, set[1].colour, set[0].fine), (50, 0, 15), "the rest are their own");
-        let set = run(&[("FINE PITCH", -100), ("CHANCE", 1), ("RELEASE", 127), ("COLOUR", 8), ("SLIDE", 0)]);
+        let set = run(&[("Fine pitch", -100), ("Chance", 1), ("Release", 127), ("Colour", 8), ("Slide", 0)]);
         assert!(set.iter().all(|n| (n.fine, n.chance, n.release, n.colour, n.slide) == (-100, 1, 127, 8, false)));
-        let one = Tool::Props.run(&notes, &[0], &knobs(Tool::Props, &[("KEY", 127)], props_of(&b, &C)), &C);
+        let one = Tool::Props.run(&notes, &[0], &knobs(Tool::Props, &[("Key", 127)], props_of(&b, &C)), &C);
         assert_eq!((one.0[0], one.0[1].pitch, one.1), (a, 127, vec![1]), "only the chosen note");
         assert!(props_start(&[], &[], &C).is_none());
     }
@@ -394,13 +394,13 @@ mod tests {
         let v = run(&[]);
         assert_eq!(at(&v), [(0, 48, 60), (48, 48, 60), (96, 48, 60), (144, 48, 60)]);
         assert_eq!(v.iter().map(|n| n.vel).collect::<Vec<_>>(), [100, 65, 42, 27]);
-        let v = run(&[("TIMES", 2), ("KEYS UP", 7), ("LENGTH", 50), ("SIDE TO SIDE", 100), ("STEP", 10)]);
+        let v = run(&[("Times", 2), ("Keys up", 7), ("Length", 50), ("Side to side", 100), ("Step", 10)]);
         assert_eq!(at(&v), [(0, 48, 60), (192, 24, 67), (384, 24, 74)]);
         assert_eq!(v.iter().map(|n| n.pan).collect::<Vec<_>>(), [0, 63, -63]);
-        let v = run(&[("TIMES", 2), ("STEP", 10), ("ROUND THE END", 1)]);
+        let v = run(&[("Times", 2), ("Step", 10), ("Round the end", 1)]);
         assert_eq!(at(&v), [(0, 48, 60), (0, 48, 60), (192, 48, 60)], "the second comes round");
-        assert_eq!(run(&[("KEYS UP", 12), ("TIMES", 8)]).len(), 6, "none past the top key");
-        assert_eq!(run(&[("FADE", 90), ("TIMES", 8)]).len(), 3, "none too quiet to hear");
+        assert_eq!(run(&[("Keys up", 12), ("Times", 8)]).len(), 6, "none past the top key");
+        assert_eq!(run(&[("Fade", 90), ("Times", 8)]).len(), 3, "none too quiet to hear");
     }
 
     #[test]
@@ -415,13 +415,13 @@ mod tests {
             s.sort_unstable();
             s
         };
-        let v = run(&[("HITS", 3), ("STEPS", 8)]);
+        let v = run(&[("Hits", 3), ("Steps", 8)]);
         assert_eq!(steps(&v), [0, 3, 6]);
         assert!(v.len() == 6 && v.iter().all(|n| n.len == STEP && n.pitch != 72), "the chord, in place of the notes");
-        assert_eq!(steps(&run(&[("HITS", 3), ("STEPS", 8), ("TURN", 1)])), [1, 4, 7]);
-        assert_eq!(steps(&run(&[("HITS", 5), ("STEPS", 8)])), [0, 2, 4, 5, 7]);
-        assert_eq!(steps(&run(&[("HITS", 32), ("STEPS", 4), ("ROUNDS", 2)])), [0, 1, 2, 3, 4, 5, 6, 7]);
-        let v = run(&[("HITS", 2), ("STEPS", 4), ("ACCENT", 100), ("LENGTH", 50), ("STEP", 9)]);
+        assert_eq!(steps(&run(&[("Hits", 3), ("Steps", 8), ("Turn", 1)])), [1, 4, 7]);
+        assert_eq!(steps(&run(&[("Hits", 5), ("Steps", 8)])), [0, 2, 4, 5, 7]);
+        assert_eq!(steps(&run(&[("Hits", 32), ("Steps", 4), ("Rounds", 2)])), [0, 1, 2, 3, 4, 5, 6, 7]);
+        let v = run(&[("Hits", 2), ("Steps", 4), ("Accent", 100), ("Length", 50), ("Step", 9)]);
         let got: Vec<_> = v.iter().filter(|n| n.pitch == 60).map(|n| (n.at, n.len, n.vel)).collect();
         assert_eq!(got, [(96, 48, 100), (96 + 192, 48, 40)]);
     }

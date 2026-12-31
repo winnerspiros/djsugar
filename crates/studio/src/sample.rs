@@ -256,6 +256,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn resampling_keeps_the_duration() {
         let s = Sample::mono(44_100.0, vec![0.5; 44_100]);
         let r = s.at_rate(48_000.0);
@@ -264,6 +265,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_shared_sample_changes_rate_once() {
         let s = Arc::new(Sample::mono(44_100.0, vec![0.5; 441]));
         let (a, b) = (at_rate(&s, 48_000.0), at_rate(&s, 48_000.0));

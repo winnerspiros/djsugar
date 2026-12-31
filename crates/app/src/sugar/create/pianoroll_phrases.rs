@@ -100,8 +100,8 @@ pub fn keep_midi(name: &str, notes: &[Note], bpm: f32) -> Result<PathBuf, String
 /// The notes of the phrase at `path`: of a MIDI file every track's, from the first one's start.
 pub fn read(path: &Path) -> Option<Vec<Note>> {
     if is_midi(path) {
-        let (tracks, _) = midi::read(&std::fs::read(path).ok()?)?;
-        let mut notes: Vec<Note> = tracks.into_iter().flat_map(|t| t.1).take(MOST).collect();
+        let file = midi::read(&std::fs::read(path).ok()?)?;
+        let mut notes: Vec<Note> = file.parts.into_iter().flat_map(|p| p.notes).take(MOST).collect();
         let from = notes.iter().map(|n| n.at).min()?;
         notes.iter_mut().for_each(|n| n.at -= from);
         notes.sort_by_key(|n| (n.at, n.pitch));
@@ -147,7 +147,8 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         // The far note is on the MIDI channel of its colour, 20000 ticks on: three bytes of time.
         assert!(bytes.windows(6).any(|w| w == [0x81, 0x9c, 0x08, 0x93, 72, 127]), "{bytes:?}");
-        assert_eq!(midi::read(&bytes).and_then(|r| r.1), Some(140.0));
+        let bpm = midi::read(&bytes).and_then(|f| f.tempo.first().map(|t| t.1)).expect("its tempo");
+        assert!((bpm - 140.0).abs() < 0.01, "{bpm}");
         let back = read(&path).expect("read back");
         let plain: Vec<_> = back.iter().map(|n| (n.at, n.len, n.pitch, n.vel)).collect();
         assert_eq!(plain, [(0, 24, 60, 90), (20_000, 300, 72, 127)], "from its first note, the muted one left out");

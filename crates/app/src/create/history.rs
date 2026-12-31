@@ -47,7 +47,9 @@ fn rest_of(p: &Project) -> Project {
         about: p.about.clone(),
         markers: p.markers.clone(),
         tracks: p.tracks.clone(),
+        mixes: p.mixes.clone(),
         plugins: p.plugins.clone(),
+        impulses: p.impulses.clone(),
         tempo: p.tempo.clone(),
         metre: p.metre.clone(),
         channels: Vec::new(),
@@ -127,11 +129,15 @@ impl Kept {
         let what = [
             (a.bpm != b.bpm || a.tempo != b.tempo, "Tempo"),
             (a.sig != b.sig || a.metre != b.metre, "Time signature"),
+            (a.pitch != b.pitch, "Song pitch"),
             (a.swing != b.swing, "Swing"),
+            (a.compensate != b.compensate, "Delay compensation"),
+            (a.plugins != b.plugins, "Plugin sound"),
             (a.markers != b.markers, "Markers"),
             (a.looped != b.looped, "Loop"),
             (a.tracks != b.tracks, "Tracks"),
             (a.root != b.root || a.scale != b.scale, "Scale"),
+            (a.mixes != b.mixes, "Kept mixes"),
             (a.name != b.name, "Project name"),
         ];
         what.iter().find(|w| w.0).map_or("Edit", |w| w.1).into()
@@ -214,6 +220,8 @@ fn strip_change(a: &Strip, b: &Strip) -> String {
         (a.sends != b.sends || a.output != b.output, "routing"),
         (a.width != b.width || a.flip != b.flip || a.swap != b.swap, "stereo"),
         (a.trim != b.trim, "trim"),
+        (a.delay != b.delay, "delay"),
+        (a.followers != b.followers, "followers"),
     ];
     format!("{} {}", b.name, what.iter().find(|w| w.0).map_or("look", |w| w.1))
 }

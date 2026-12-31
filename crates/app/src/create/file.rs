@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound};
 use super::song::{CURVES, Clip, Kind, Point, Track};
-use super::strips::{NOWHERE, Strip};
-use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, sound};
+use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
+use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound};
 
 /// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
 pub const VERSION: u64 = 2;
@@ -97,6 +97,9 @@ impl Sound {
             Sound::Bass808 => json!({"808": true}),
             Sound::Sample(p, e) if e.is_plain() => json!({"sample": p.to_string_lossy()}),
             Sound::Sample(p, e) => json!({"sample": p.to_string_lossy(), "edit": e.to_json()}),
+            Sound::Kit(k) => json!({"kit": k}),
+            Sound::Multi(p, n) => json!({"multi": p.to_string_lossy(), "of": n}),
+            Sound::Table(p) => json!({"table": p.to_string_lossy()}),
             Sound::Preset(n) => json!({"preset": PRESETS[usize::from(*n).min(PRESETS.len() - 1)].name}),
             Sound::Studio(spec) => json!({"studio": spec}),
             Sound::Plugin(p) => json!({"plugin": p}),
@@ -109,6 +112,12 @@ impl Sound {
     fn from_json(v: &Value) -> Self {
         if let Some(p) = v.get("sample").and_then(Value::as_str) {
             Sound::Sample(p.into(), v.get("edit").map(sound::Edit::from_json).unwrap_or_default())
+        } else if let Some(k) = v.get("kit") {
+            Sound::Kit(serde_json::from_value(k.clone()).unwrap_or_default())
+        } else if let Some(p) = v.get("multi").and_then(Value::as_str) {
+            Sound::Multi(p.into(), v.int("of") as u16)
+        } else if let Some(p) = v.get("table").and_then(Value::as_str) {
+            Sound::Table(p.into())
         } else if let Some(name) = v.get("preset").and_then(Value::as_str) {
             Sound::Preset(PRESETS.iter().position(|p| p.name == name).unwrap_or(0) as u16)
         } else if let Some(spec) =
@@ -145,12 +154,12 @@ impl Play {
         json!({
             "arp": self.arp.name(), "arp_step": self.arp_step, "octaves": self.octaves, "echoes": self.echoes,
             "echo_step": self.echo_step, "echo_fall": self.echo_fall, "echo_pitch": self.echo_pitch, "gate": self.gate,
-            "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift,
+            "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift, "chord": self.chord_name(),
         })
     }
 
     fn from_json(v: &Value) -> Self {
-        let (d, arp) = (Play::default(), v.text("arp"));
+        let (d, arp, chord) = (Play::default(), v.text("arp"), v.text("chord"));
         let int = |k: &str, or: i64, a: i64, b: i64| v.get(k).and_then(Value::as_i64).unwrap_or(or).clamp(a, b);
         Play {
             arp: Arp::ALL.into_iter().find(|a| a.name() == arp).unwrap_or_default(),
@@ -165,6 +174,7 @@ impl Play {
             mono: v.on("mono"),
             swing: v.num("swing", 1.0).clamp(0.0, 1.0),
             shift: int("shift", 0, -i64::from(STEP), i64::from(STEP)) as i32,
+            chord: Play::CHORDS.iter().position(|c| c.0 == chord).unwrap_or(0) as u8,
         }
     }
 }
@@ -174,7 +184,7 @@ impl Channel {
         let mut v = json!({
             "id": self.id, "name": self.name, "sound": self.sound.to_json(), "volume": self.volume, "pan": self.pan,
             "mute": self.mute, "solo": self.solo, "strip": self.strip, "colour": self.colour, "group": self.group,
-            "knobs": self.knobs, "pitch": self.pitch, "layers": self.layers,
+            "knobs": self.knobs, "pitch": self.pitch, "layers": self.layers, "outputs": self.outputs,
         });
         if self.play != Play::default() {
             v["play"] = self.play.to_json();
@@ -196,6 +206,7 @@ impl Channel {
             knobs,
             pitch: v.num("pitch", 0.0).clamp(-24.0, 24.0),
             layers: v.list("layers").iter().filter_map(Value::as_u64).map(|l| l as usize).collect(),
+            outputs: v.list("outputs").iter().filter_map(Value::as_u64).map(|l| l as usize).collect(),
             play: v.get("play").map(Play::from_json).unwrap_or_default(),
             ..Channel::new(&v.text("name"), Sound::from_json(v.get("sound").unwrap_or(&Value::Null)))
         }
@@ -319,6 +330,9 @@ impl Clip {
             "track": self.track, "at": self.at, "len": self.len, "kind": kind, "offset": self.offset,
             "colour": self.colour, "mute": self.mute, "group": self.group,
         });
+        if !self.name.is_empty() {
+            v["name"] = json!(self.name);
+        }
         if self.fine != (0, 0, 0) {
             v["fine"] = json!([self.fine.0, self.fine.1, self.fine.2]);
         }
@@ -326,6 +340,7 @@ impl Clip {
             v["fades"] = json!([self.fades.0, self.fades.1, self.curve]);
             v["reverse"] = json!(self.reverse);
             v["fit"] = json!(self.fit);
+            v["tempo"] = json!(self.tempo);
             v["gain"] = json!(self.gain);
             v["pan"] = json!(self.clip_pan);
             v["pitch"] = json!(self.pitch);
@@ -367,6 +382,9 @@ impl Clip {
         c.curve = fade(2).min(CURVES.len() as u32 - 1) as u8;
         c.reverse = v.on("reverse");
         c.fit = v.on("fit");
+        c.tempo = v.num("tempo", 0.0);
+        c.tempo = if c.tempo > 0.0 { c.tempo.clamp(20.0, 400.0) } else { 0.0 };
+        c.name = v.text("name");
         c.gain = v.num("gain", 1.0).clamp(0.0, 4.0);
         c.clip_pan = v.num("pan", 0.0).clamp(-1.0, 1.0);
         c.pitch = v.num("pitch", 0.0).clamp(-24.0, 24.0);
@@ -389,14 +407,18 @@ impl Project {
             false => arrangement(&a.name, &a.clips, &a.markers, a.looped),
         });
         json!({
-            "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "sig": self.sig,
-            "swing": self.swing, "root": self.root, "scale": self.scale,
+            "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "pitch": self.pitch, "sig": self.sig,
+            "swing": self.swing, "root": self.root, "scale": self.scale, "compensate": self.compensate,
             "channels": list(&self.channels, Channel::to_json), "patterns": list(&self.patterns, Pattern::to_json),
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
             "tempo": self.tempo, "metre": list(&self.metre, |m| json!([m.0, m.1.0, m.1.1])),
-            "strips": list(&self.strips, Strip::to_json), "plugins": self.plugins,
+            "strips": list(&self.strips, Strip::to_json), "plugins": self.plugins, "mixes": list(&self.mixes, Mix::to_json),
+            "impulses": list(&self.impulses, |p| json!(p.to_string_lossy())),
             "tracks": list(&self.tracks, |t| {
-                json!({"name": t.name, "colour": t.colour, "mute": t.mute, "solo": t.solo, "strip": t.strip})
+                json!({
+                    "name": t.name, "colour": t.colour, "mute": t.mute, "solo": t.solo, "strip": t.strip,
+                    "size": t.size, "fixed": t.fixed, "content": t.content, "under": t.under, "folded": t.folded,
+                })
             }),
         })
     }
@@ -436,6 +458,11 @@ impl Project {
             mute: t.on("mute"),
             solo: t.on("solo"),
             strip: t.int("strip") as usize,
+            size: t.num("size", 100.0).clamp(50.0, 250.0) as u8,
+            fixed: t.on("fixed"),
+            content: t.on("content"),
+            under: t.on("under"),
+            folded: t.on("folded"),
         };
         let point = |q: &Value| Some((whole(q.get(0)?)?, q.get(1)?.as_f64()?.clamp(20.0, 300.0) as f32));
         let mut tempo: Vec<(u32, f32)> = v.list("tempo").iter().filter_map(point).collect();
@@ -450,6 +477,7 @@ impl Project {
             name: v.text("name"),
             about: v.text("about"),
             bpm: v.num("bpm", 124.0).clamp(20.0, 300.0),
+            pitch: v.num("pitch", 0.0).clamp(-12.0, 12.0),
             sig: v.get("sig").map_or((4, 4), |s| sig(s, 0)),
             swing: v.num("swing", 0.0).clamp(0.0, 1.0),
             channels,
@@ -463,8 +491,11 @@ impl Project {
             strips,
             tracks: v.list("tracks").iter().map(track).collect(),
             plugins: v.list("plugins").iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect(),
+            mixes: v.list("mixes").iter().take(MIXES).map(Mix::from_json).collect(),
+            impulses: v.list("impulses").iter().filter_map(Value::as_str).map(PathBuf::from).collect(),
             root: (v.int("root") % 12) as u8,
             scale: (v.int("scale") as usize).min(SCALES.len() - 1),
+            compensate: v.get("compensate").and_then(Value::as_bool).unwrap_or(true),
             tempo,
             metre,
         };
@@ -479,15 +510,22 @@ impl Project {
         for (i, c) in self.channels.iter_mut().enumerate() {
             c.strip = c.strip.min(strips - 1);
             c.layers.retain(|&l| l < channels && l != i);
+            let own = c.strip;
+            c.outputs.iter_mut().filter(|o| **o >= strips).for_each(|o| *o = own);
         }
         for s in &mut self.strips {
             s.sends.retain(|x| x.to < strips);
+            s.followers.retain(|f| match f.from {
+                Ear::Channel(c) => c < channels,
+                Ear::Strip(s) => s < strips,
+            });
             if s.output != NOWHERE && s.output >= strips {
                 s.output = 0;
             }
             for ins in &mut s.inserts {
                 ins.key = ins.key.filter(|&k| k < channels);
                 ins.plugin = ins.plugin.filter(|&p| usize::from(p) < self.plugins.len());
+                ins.impulse = ins.impulse.filter(|&p| usize::from(p) < self.impulses.len());
             }
         }
         for t in &mut self.tracks {
@@ -520,7 +558,7 @@ impl Project {
         }
     }
 
-    /// Every file the project plays, each once: samples, audio clips and their takes.
+    /// Every file the project plays, each once: samples, audio clips and their takes, and recorded spaces.
     pub fn files(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = Vec::new();
         let mut all = self.clone();
@@ -535,8 +573,10 @@ impl Project {
     /// Shows `f` every place that names a file, to be read or changed.
     fn each_file(&mut self, f: &mut dyn FnMut(&mut PathBuf)) {
         for c in &mut self.channels {
-            if let Sound::Sample(p, _) = &mut c.sound {
-                f(p);
+            match &mut c.sound {
+                Sound::Sample(p, _) | Sound::Multi(p, _) | Sound::Table(p) if !p.as_os_str().is_empty() => f(p),
+                Sound::Kit(k) => k.files().for_each(&mut *f),
+                _ => {}
             }
         }
         for c in self.all_clips().flatten() {
@@ -545,6 +585,7 @@ impl Project {
             }
             c.takes.iter_mut().for_each(&mut *f);
         }
+        self.impulses.iter_mut().for_each(f);
     }
 }
 
@@ -591,7 +632,7 @@ pub fn projects_dir() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Insert, SendTo};
+    use super::super::{Follow, Insert, SendTo};
     use super::*;
     use djsugar_studio::fx::PluginFormat;
     use djsugar_studio::instrument::Kind as Inst;
@@ -603,6 +644,9 @@ mod tests {
         let cut = sound::Edit { fade_out: 40, slicing: sound::Slicing::Hits, fit_key: true, ..sound::Edit::default() };
         p.add_channel("Kit", Sound::Sample("/music/a.wav".into(), cut));
         p.add_channel("Pad", Sound::Preset(17));
+        p.add_channel("Drum pads", Sound::Kit(pads::Kit::drums()));
+        p.add_channel("Piano", Sound::Multi("/music/piano.sf2".into(), 3));
+        p.add_channel("Voice synth", Sound::Table("/music/voice.wav".into()));
         p.add_channel("Own", Sound::Studio(InstrumentSpec { params: vec![1.5], ..InstrumentSpec::new(Inst::Bass808) }));
         let midi = MidiOut { port: "Minitaur".into(), channel: 3, program: Some(7), bank: Some(130) };
         p.add_channel("Hard", Sound::Midi(midi));
@@ -615,6 +659,7 @@ mod tests {
         };
         p.add_channel("Out", Sound::Plugin(plugin.clone()));
         p.channels[1].solo = true;
+        p.channels.last_mut().unwrap().outputs = vec![2, 3];
         p.channels[0].sound = Sound::Bass808;
         let ch = &mut p.channels[4];
         ch.turn(3, 1.0);
@@ -632,6 +677,7 @@ mod tests {
             mono: true,
             swing: 0.25,
             shift: -5,
+            chord: 11,
         };
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {
@@ -656,6 +702,8 @@ mod tests {
             curve: 3,
             reverse: true,
             fit: true,
+            tempo: 93.5,
+            name: "Hook".into(),
             gain: 0.5,
             clip_pan: -0.5,
             pitch: 2.5,
@@ -669,16 +717,42 @@ mod tests {
         p.add_arrangement();
         p.clips.push(Clip::new(0, 8, 16, Kind::Pattern(0)));
         p.open_arrangement(0);
-        *p.track_mut(1) = Track { name: "Vox".into(), colour: 1, mute: true, solo: true, strip: 3 };
+        *p.track_mut(1) = Track {
+            name: "Vox".into(),
+            colour: 1,
+            mute: true,
+            solo: true,
+            strip: 3,
+            size: 150,
+            fixed: true,
+            content: true,
+            under: true,
+            folded: true,
+        };
         p.strips[1].inserts[0] = Insert { off: true, mix: 0.5, delta: true, key: Some(0), ..Insert::new(3) };
         p.strips[1].inserts[0].knobs[2] = 0.25;
         p.strips[1].inserts[4].plugin = Some(p.add_plugin(plugin));
+        p.strips[1].inserts[5].impulse = Some(p.add_impulse("/rooms/hall.wav".into()));
+        p.strips[1].inserts[5].kind = 4;
         p.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: true }];
         (p.strips[1].output, p.strips[3].output) = (2, NOWHERE);
+        let follow = Follow::new(Ear::Channel(0), Slot::Insert(0), 1, 0.9, 0.1);
+        let back = Follow {
+            quiet: -30.0,
+            loud: -3.0,
+            attack: 5.0,
+            release: 90.0,
+            from: Ear::Strip(3),
+            formula: "level * a".into(),
+            abc: [0.1, 0.2, 0.3],
+            ..follow.clone()
+        };
+        (p.strips[2].followers, p.strips[2].delay, p.compensate) = (vec![follow, back], -12.5, false);
         (p.strips[2].solo, p.strips[2].width, p.strips[2].trim) = (true, 1.5, -3.0);
         (p.sig, p.swing, p.about) = ((3, 4), 0.3, "For Ana".into());
         p.tempo = vec![(16, 128.0), (64, 140.0)];
         p.metre = vec![(32, (7, 8))];
+        p.keep_mix("As it is");
         p
     }
 

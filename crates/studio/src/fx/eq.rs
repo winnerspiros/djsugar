@@ -2,9 +2,9 @@
 
 use std::f64::consts::PI;
 
-use super::kit::Glide;
+use super::kit::{Glide, follow};
 use super::{Block, Effect, MOST, store};
-use crate::dsp::{Biquad, Shape, db_to_gain};
+use crate::dsp::{Biquad, Shape, Svf, coef, db_to_gain, fast_db_to_gain, fast_gain_to_db};
 use crate::param::{Desc, desc};
 
 pub const EQ_PARAMS: [Desc; 11] = [
@@ -86,7 +86,7 @@ impl Effect for Eq {
 /// The bands of a [`ParamEq`], and each one's knobs: shape, frequency, gain, Q.
 pub const PARAM_EQ_BANDS: usize = 7;
 pub const PARAM_EQ_BAND: usize = 4;
-const OUTPUT: usize = PARAM_EQ_BANDS * PARAM_EQ_BAND;
+pub(super) const OUTPUT: usize = PARAM_EQ_BANDS * PARAM_EQ_BAND;
 pub(super) const HEARS: usize = OUTPUT + 1;
 
 /// What a [`ParamEq`] band's Shape knob steps through; a cut's number is its slope in dB an octave.
@@ -252,10 +252,34 @@ fn band(p: &[f32], rate: f32) -> ([Coefs; STAGES], usize) {
 
 /// The gain in dB `c` gives a sine at `w` radians a frame.
 fn response(c: &Coefs, w: f64) -> f64 {
-    let ((s1, c1), (s2, c2)) = (w.sin_cos(), (2.0 * w).sin_cos());
+    10.0 * power_at(c, w.sin_cos(), (2.0 * w).sin_cos()).max(1e-12).log10()
+}
+
+/// Every filter the parametric EQ's knobs make, for [`super::linear`] to read the curve of.
+#[derive(Debug, Default)]
+pub(super) struct Tuned([([Coefs; STAGES], usize); PARAM_EQ_BANDS]);
+
+impl Tuned {
+    pub(super) fn new(p: &[f32; 30], rate: f32) -> Self {
+        Self(std::array::from_fn(|b| band(&p[b * PARAM_EQ_BAND..][..PARAM_EQ_BAND], rate)))
+    }
+
+    /// The gain a sine at `w` radians a frame gets.
+    pub(super) fn level(&self, w: f64) -> f32 {
+        let ((s1, c1), (s2, c2)) = (w.sin_cos(), (2.0 * w).sin_cos());
+        let mut power = 1.0;
+        for c in self.0.iter().flat_map(|(stages, n)| &stages[..*n]) {
+            power *= power_at(c, (s1, c1), (s2, c2));
+        }
+        power.sqrt() as f32
+    }
+}
+
+/// The power gain `c` gives a sine, by the sine and cosine of its step and of twice it.
+fn power_at(c: &Coefs, (s1, c1): (f64, f64), (s2, c2): (f64, f64)) -> f64 {
     let n = (c[0] + c[1] * c1 + c[2] * c2).powi(2) + (c[1] * s1 + c[2] * s2).powi(2);
     let d = (1.0 + c[3] * c1 + c[4] * c2).powi(2) + (c[3] * s1 + c[4] * s2).powi(2);
-    10.0 * (n / d.max(1e-30)).max(1e-12).log10()
+    n / d.max(1e-30)
 }
 
 /// The gain in dB the parametric EQ with knobs `p` (of [`PARAM_EQ_PARAMS`]) gives at each of `freqs`, for its
@@ -413,6 +437,233 @@ impl Effect for ParamEq {
     }
 }
 
+/// Runs `filters` over both sides, in double precision.
+fn filtered<'a>(l: &mut [f32], r: &mut [f32], filters: impl Iterator<Item = &'a mut Stage>) {
+    let mut wide = [[0.0f64; 2]; MOST];
+    let wide = &mut wide[..l.len()];
+    for (w, (l, r)) in wide.iter_mut().zip(l.iter().zip(r.iter())) {
+        *w = [f64::from(*l), f64::from(*r)];
+    }
+    filters.for_each(|f| f.run(wide));
+    for (w, (l, r)) in wide.iter().zip(l.iter_mut().zip(r)) {
+        (*l, *r) = (w[0] as f32, w[1] as f32);
+    }
+}
+
+pub const GRAPHIC_PARAMS: [Desc; 11] = [
+    desc("31 Hz", -15.0, 15.0, 0.0),
+    desc("63 Hz", -15.0, 15.0, 0.0),
+    desc("125 Hz", -15.0, 15.0, 0.0),
+    desc("250 Hz", -15.0, 15.0, 0.0),
+    desc("500 Hz", -15.0, 15.0, 0.0),
+    desc("1 kHz", -15.0, 15.0, 0.0),
+    desc("2 kHz", -15.0, 15.0, 0.0),
+    desc("4 kHz", -15.0, 15.0, 0.0),
+    desc("8 kHz", -15.0, 15.0, 0.0),
+    desc("16 kHz", -15.0, 15.0, 0.0),
+    desc("Output", -15.0, 15.0, 0.0),
+];
+
+/// The middles of a [`Graphic`]'s bands, an octave apart.
+pub const GRAPHIC_BANDS: [f32; 10] = [31.25, 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16_000.0];
+
+fn slider(i: usize, gain: f32, rate: f32) -> Coefs {
+    let w = 2.0 * PI * f64::from(GRAPHIC_BANDS[i] / rate).min(0.49);
+    if gain.abs() < 0.01 { FLAT } else { matched("Bell", w, 1.2, 10f64.powf(f64::from(gain) / 20.0)) }
+}
+
+/// The gain in dB the graphic EQ with knobs `p` (of [`GRAPHIC_PARAMS`]) gives at each of `freqs`.
+pub fn graphic_curve(p: &[f32], freqs: &[f32], out: &mut [f32]) {
+    const RATE: f32 = 48_000.0;
+    out.fill(p.get(GRAPHIC_BANDS.len()).copied().unwrap_or(0.0));
+    for (i, &gain) in p.iter().enumerate().take(GRAPHIC_BANDS.len()) {
+        let c = slider(i, gain, RATE);
+        for (o, f) in out.iter_mut().zip(freqs) {
+            *o += response(&c, 2.0 * PI * f64::from(f / RATE).min(0.4999)) as f32;
+        }
+    }
+}
+
+/// Ten sliders an octave apart.
+#[derive(Debug)]
+pub struct Graphic {
+    rate: f32,
+    p: [f32; 11],
+    stages: [Stage; 10],
+    out: Glide,
+}
+
+impl Graphic {
+    pub fn new(rate: f32) -> Self {
+        Self { rate, p: GRAPHIC_PARAMS.map(|d| d.default), stages: [Stage::IDLE; 10], out: Glide::default() }
+    }
+}
+
+impl Effect for Graphic {
+    fn set(&mut self, i: usize, v: f32) {
+        if store(&mut self.p, &GRAPHIC_PARAMS, i, v) && i < self.stages.len() {
+            self.stages[i].to = slider(i, self.p[i], self.rate);
+        }
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        let n = b.left.len();
+        filtered(b.left, b.right, self.stages.iter_mut().filter(|s| s.now != FLAT || s.to != FLAT));
+        for s in self.stages.iter_mut().filter(|s| s.now == FLAT) {
+            s.z = [[0.0; 2]; 2];
+        }
+        let gain = self.out.to(db_to_gain(self.p[10]), n);
+        for (i, (l, r)) in b.left.iter_mut().zip(b.right).enumerate() {
+            *l *= gain.at(i);
+            *r *= gain.at(i);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stages.iter_mut().for_each(|s| s.z = [[0.0; 2]; 2]);
+    }
+}
+
+/// The bands of a [`LiveEq`] and each one's knobs: frequency, gain, Q, threshold.
+pub const LIVE_BANDS: usize = 4;
+
+pub const LIVE_PARAMS: [Desc; 4 * LIVE_BANDS + 3] = [
+    desc("1 Freq", 20.0, 20_000.0, 120.0),
+    desc("1 Gain", -24.0, 24.0, 0.0),
+    desc("1 Q", 0.5, 10.0, 1.0),
+    desc("1 Threshold", -70.0, 0.0, -30.0),
+    desc("2 Freq", 20.0, 20_000.0, 350.0),
+    desc("2 Gain", -24.0, 24.0, 0.0),
+    desc("2 Q", 0.5, 10.0, 1.0),
+    desc("2 Threshold", -70.0, 0.0, -30.0),
+    desc("3 Freq", 20.0, 20_000.0, 3000.0),
+    desc("3 Gain", -24.0, 24.0, 0.0),
+    desc("3 Q", 0.5, 10.0, 1.0),
+    desc("3 Threshold", -70.0, 0.0, -35.0),
+    desc("4 Freq", 20.0, 20_000.0, 8000.0),
+    desc("4 Gain", -24.0, 24.0, 0.0),
+    desc("4 Q", 0.5, 10.0, 1.0),
+    desc("4 Threshold", -70.0, 0.0, -40.0),
+    desc("Attack", 0.5, 200.0, 8.0),
+    desc("Release", 10.0, 2000.0, 120.0),
+    desc("Mix", 0.0, 1.0, 1.0),
+];
+
+/// The decibels over its threshold at which a band has its whole gain.
+const WHOLE: f32 = 12.0;
+
+/// The gain in dB each of `freqs` gets when every band of the live EQ with knobs `p` (of [`LIVE_PARAMS`]) is `open`
+/// (0 not at all, 1 wholly).
+pub fn live_curve(p: &[f32], open: [f32; LIVE_BANDS], freqs: &[f32], out: &mut [f32]) {
+    out.fill(0.0);
+    for (band, open) in p.as_chunks::<4>().0.iter().zip(open) {
+        let more = db_to_gain(band[1] * open) - 1.0;
+        for (o, f) in out.iter_mut().zip(freqs) {
+            // One plus a band pass: x over (1 - x2 + ix) with x the bandwidth's share of the way off the middle.
+            let (off, x) = (1.0 - (f / band[0]).powi(2), f / band[0] / band[2]);
+            let power = |x: f32| off * off + x * x;
+            *o += 10.0 * (power(x * (1.0 + more)) / power(x).max(1e-20)).max(1e-12).log10();
+        }
+    }
+}
+
+/// An EQ that listens: each band goes to its gain only as its part of the sound, or of the sidechain, gets loud, so
+/// a harsh note is tamed and the rest left alone.
+#[derive(Debug)]
+pub struct LiveEq {
+    rate: f32,
+    p: [f32; 4 * LIVE_BANDS + 3],
+    bands: [Svf; LIVE_BANDS],
+    keys: [Svf; LIVE_BANDS],
+    env: [f32; LIVE_BANDS],
+    wet: Glide,
+    reduction: f32,
+}
+
+impl LiveEq {
+    pub fn new(rate: f32) -> Self {
+        Self {
+            rate,
+            p: LIVE_PARAMS.map(|d| d.default),
+            bands: [Svf::default(); LIVE_BANDS],
+            keys: [Svf::default(); LIVE_BANDS],
+            env: [0.0; LIVE_BANDS],
+            wet: Glide::default(),
+            reduction: 0.0,
+        }
+    }
+}
+
+impl Effect for LiveEq {
+    fn set(&mut self, i: usize, v: f32) {
+        store(&mut self.p, &LIVE_PARAMS, i, v);
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        let n = b.left.len();
+        let [attack, release, wet] = std::array::from_fn(|i| self.p[4 * LIVE_BANDS + i]);
+        let (up, down) = (coef(attack, self.rate), coef(release, self.rate));
+        let wet = self.wet.to(wet, n);
+        self.reduction = 0.0;
+        for k in 0..LIVE_BANDS {
+            let [freq, gain, q, threshold] = std::array::from_fn(|i| self.p[4 * k + i]);
+            if gain == 0.0 {
+                self.env[k] = 0.0;
+                continue;
+            }
+            // A band as wide as its Q says: the filter's damping is 2 - 1.98 times its resonance.
+            let damp = 1.0 / q;
+            let resonance = (2.0 - damp) / 1.98;
+            let part = |f: &mut Svf, l: &[f32], r: &[f32]| {
+                let (mut x, mut y) = ([0.0; MOST], [0.0; MOST]);
+                x[..n].copy_from_slice(l);
+                y[..n].copy_from_slice(r);
+                f.set(freq, resonance, self.rate);
+                f.process(&mut x[..n], &mut y[..n], |o| o.band * damp);
+                (x, y)
+            };
+            let (l, r) = part(&mut self.bands[k], b.left, b.right);
+            let mut level = [0.0; MOST];
+            let level = &mut level[..n];
+            let loud = |x: &[f32], y: &[f32], level: &mut [f32]| {
+                level.iter_mut().zip(x.iter().zip(y)).for_each(|(o, (x, y))| *o = x.abs().max(y.abs()));
+            };
+            if let Some((kl, kr)) = b.key {
+                let (x, y) = part(&mut self.keys[k], kl, kr);
+                loud(&x, &y, level);
+            } else {
+                loud(&l, &r, level);
+            }
+            for v in level.iter_mut() {
+                self.env[k] = follow(self.env[k], *v, up, down);
+                *v = self.env[k];
+            }
+            for v in level.iter_mut() {
+                *v = gain * ((fast_gain_to_db(*v) - threshold) * (1.0 / WHOLE)).clamp(0.0, 1.0);
+            }
+            self.reduction = level.iter().copied().fold(self.reduction, f32::min);
+            for (i, v) in level.iter().enumerate() {
+                let more = (fast_db_to_gain(*v) - 1.0) * wet.at(i);
+                b.left[i] += l[i] * more;
+                b.right[i] += r[i] * more;
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.bands.iter_mut().chain(&mut self.keys).for_each(Svf::reset);
+        (self.env, self.reduction) = ([0.0; LIVE_BANDS], 0.0);
+    }
+
+    fn tail(&self) -> usize {
+        9600
+    }
+
+    fn reduction(&self) -> f32 {
+        self.reduction
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,6 +684,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_eq_at_zero_gain_passes_the_band_unchanged() {
         let mut e = Eq::new(RATE);
         let (mut l, mut r) = (sine(1000.0, 0.5, 48_000), sine(1000.0, 0.5, 48_000));
@@ -486,6 +738,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_steepest_cuts_and_the_side_filter_leave_the_rest_alone() {
         // 48 dB an octave: an octave under is almost gone, two over untouched.
         let mut cut = made(EffectKind::ParamEq, &[(0, 6.0), (1, 200.0)]);
@@ -496,6 +749,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_swept_band_makes_no_clicks_and_a_flat_one_costs_nothing() {
         let mut eq = ParamEq::new(RATE);
         eq.set(4, 1.0);
@@ -516,5 +770,44 @@ mod tests {
         eq.set(6, 0.0);
         let _ = through(&mut eq, &sine(200.0, 0.1, 4 * MOST));
         assert_eq!(eq.runs, [0; PARAM_EQ_BANDS]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn the_sliders_sound_as_they_are_drawn() {
+        let mut p = [0.0; 11];
+        (p[2], p[6], p[10]) = (9.0, -12.0, 1.0);
+        let mut fx = Graphic::new(RATE);
+        p.iter().enumerate().for_each(|(i, v)| fx.set(i, *v));
+        let freqs = [125.0, 500.0, 2000.0, 8000.0];
+        let mut drawn = [0.0; 4];
+        graphic_curve(&p, &freqs, &mut drawn);
+        assert!((drawn[0] - 10.0).abs() < 0.5 && (drawn[2] + 11.0).abs() < 0.5, "{drawn:?}");
+        for (hz, want) in freqs.into_iter().zip(drawn) {
+            let got = gain_at(&mut fx, hz);
+            assert!((got - want).abs() < 0.1, "{hz}: {got} drawn {want}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn the_live_eq_acts_on_what_is_loud_and_only_there() {
+        let knobs = [(8, 3000.0), (9, -12.0), (11, -30.0)];
+        let level = |hz: f32, amp: f32, key: Option<&[f32]>| {
+            let mut fx = made(EffectKind::LiveEq, &knobs);
+            let (mut l, mut r) = (sine(hz, amp, 24_000), sine(hz, amp, 24_000));
+            run(fx.as_mut(), &mut l, &mut r, key.map(|k| (k, k)));
+            20.0 * (level_at(&l[12_000..], hz) / amp).log10()
+        };
+        assert!((level(3000.0, 0.5, None) + 12.0).abs() < 0.3, "loud: {}", level(3000.0, 0.5, None));
+        assert!(level(3000.0, 0.01, None).abs() < 0.1, "quiet is left alone");
+        assert!(level(200.0, 0.5, None).abs() < 0.3, "so is the rest");
+        let key = sine(3000.0, 0.5, 24_000);
+        assert!((level(3000.0, 0.01, Some(&key)) + 12.0).abs() < 0.3, "the sidechain can tell it");
+        let mut p = LIVE_PARAMS.map(|d| d.default);
+        knobs.iter().for_each(|&(i, v)| p[i] = v);
+        let mut drawn = [0.0; 2];
+        live_curve(&p, [1.0; 4], &[3000.0, 4200.0], &mut drawn);
+        assert!((drawn[0] + 12.0).abs() < 0.01 && (level(4200.0, 0.9, None) - drawn[1]).abs() < 0.4, "{drawn:?}");
     }
 }

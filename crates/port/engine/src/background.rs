@@ -100,6 +100,21 @@ pub fn raise_priority() {
     }
 }
 
+/// Puts the calling thread beside the audio thread, for one the audio thread hands work to and waits for: Create's
+/// helpers. On a desktop the audio thread runs in real time, where a helper at the usual priority would be put
+/// aside for other programs with the buffer half made. Refused, it stays as it was.
+pub fn raise_helper() {
+    #[cfg(target_os = "linux")]
+    let _ = audio_thread_priority::promote_current_thread_to_real_time(512, 48_000);
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: only changes the calling thread's scheduling.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+    #[cfg(any(target_os = "android", windows))]
+    raise_priority();
+}
+
 /// The cores [`raise_priority`] keeps the audio thread to, and those [`lower_priority`] keeps background work to,
 /// as bit sets (0 for none known). Read once off the audio thread by [`find_audio_cores`], since reading allocates.
 #[cfg(target_os = "android")]

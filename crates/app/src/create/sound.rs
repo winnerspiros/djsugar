@@ -14,16 +14,19 @@ pub enum Slicing {
     Beats,
     /// A slice per hit: a drum, a note, a syllable.
     Hits,
+    /// A slice from each marker in its file to the next, as the audio editor put them.
+    Marks,
 }
 
 impl Slicing {
-    pub const ALL: [Slicing; 3] = [Slicing::Whole, Slicing::Beats, Slicing::Hits];
+    pub const ALL: [Slicing; 4] = [Slicing::Whole, Slicing::Beats, Slicing::Hits, Slicing::Marks];
 
     pub fn name(self) -> &'static str {
         match self {
-            Slicing::Whole => "WHOLE",
-            Slicing::Beats => "BEATS",
-            Slicing::Hits => "HITS",
+            Slicing::Whole => "Whole",
+            Slicing::Beats => "Beats",
+            Slicing::Hits => "Hits",
+            Slicing::Marks => "Marks",
         }
     }
 }
@@ -126,11 +129,27 @@ impl Edit {
         // A beat lasts as the song plays it once fitted, else as heard (or the song's).
         let beat_bpm = if self.fit_tempo { bpm } else { heard.bpm.unwrap_or(bpm) };
         let slices = match self.slicing {
-            Slicing::Whole => Vec::new(),
+            Slicing::Whole | Slicing::Marks => Vec::new(),
             Slicing::Beats => out.beat_slices(f64::from(out.rate) * 60.0 / beat_bpm.max(20.0), 1.0),
             Slicing::Hits => out.onset_slices(0.6),
         };
         (out, slices)
+    }
+
+    /// The slices `marks` part the sample into, `was` frames long before this edit and `now` after it.
+    pub fn marked(&self, marks: &[usize], was: usize, now: usize) -> Vec<(usize, usize)> {
+        let (a, b) =
+            (f64::from(self.start.min(self.end)) * was as f64, f64::from(self.start.max(self.end)) * was as f64);
+        let mut at: Vec<usize> = marks
+            .iter()
+            .map(|m| (*m as f64 - a) / (b - a).max(1.0))
+            .filter(|u| (0.0..1.0).contains(u))
+            .map(|u| ((if self.reverse { 1.0 - u } else { u }) * now as f64) as usize)
+            .chain([0, now])
+            .collect();
+        at.sort_unstable();
+        at.dedup();
+        at.windows(2).map(|w| (w[0], w[1])).collect()
     }
 
     /// The same edit, for a cache key.
@@ -199,6 +218,16 @@ mod tests {
         let e = Edit { fit_tempo: true, ..Edit::default() };
         let (out, _) = e.apply(&s, Heard { bpm: Some(120.0), key: None }, 60.0, 0, false);
         assert!((out.len() as f32 / 16_000.0 - 1.0).abs() < 0.01, "{}", out.len());
+    }
+
+    #[test]
+    fn slices_by_marks_follow_the_trim_the_stretch_and_the_reverse() {
+        let e = Edit { start: 0.25, slicing: Slicing::Marks, ..Edit::default() };
+        assert_eq!(e.marked(&[100, 500, 700], 1000, 1500), [(0, 500), (500, 900), (900, 1500)]);
+        let back = Edit { reverse: true, ..Edit::default() };
+        assert_eq!(back.marked(&[250], 1000, 1000), [(0, 750), (750, 1000)]);
+        assert_eq!(back.marked(&[], 1000, 1000), [(0, 1000)]);
+        assert_eq!(Edit::from_json(&e.to_json()), e);
     }
 
     #[test]

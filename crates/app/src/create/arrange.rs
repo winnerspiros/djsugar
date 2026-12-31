@@ -2,6 +2,9 @@
 //! should come next after what is there. Each section takes the pattern that suits it best, keeps some of its
 //! parts and drops the rest.
 
+use djsugar_studio::instrument::Kind as Inst;
+use djsugar_studio::instrument::presets::{Family, PRESETS};
+
 use super::{Clip, Kind, Marker, Pattern, Project, Sound};
 
 /// The parts a section can keep.
@@ -24,12 +27,20 @@ pub const SECTIONS: [(&str, u32, u8); 6] = [
 /// The song a loop grows into, as places in [`SECTIONS`].
 const SONG: [usize; 8] = [0, 1, 2, 3, 4, 2, 3, 5];
 
+fn family(preset: u16) -> Option<Family> {
+    PRESETS.get(usize::from(preset)).map(|p| p.family)
+}
+
 /// What part channel `c` plays: the kick, other drums, the low end, or the rest.
 fn part(p: &Project, c: usize) -> u8 {
     match &p.channels[c].sound {
         Sound::Drum(0) => KICK,
-        Sound::Drum(_) => PERC,
+        Sound::Drum(_) | Sound::Kit(_) => PERC,
         Sound::Bass808 => BASS,
+        Sound::Studio(s) if s.kind == Inst::Bass => BASS,
+        Sound::Studio(s) if matches!(s.kind, Inst::Drums | Inst::Drum) => PERC,
+        Sound::Preset(n) if family(*n) == Some(Family::Bass) => BASS,
+        Sound::Preset(n) if matches!(family(*n), Some(Family::Kit | Family::Drum)) => PERC,
         _ if p.channels[c].name.to_lowercase().contains("bass") => BASS,
         _ => LEAD,
     }
