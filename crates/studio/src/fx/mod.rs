@@ -20,6 +20,7 @@ mod modulation;
 mod pitch;
 mod presets;
 mod rhythm;
+mod rig;
 mod smear;
 mod space;
 mod stereo;
@@ -50,6 +51,7 @@ pub use modulation::*;
 pub use pitch::*;
 pub use presets::Preset;
 pub use rhythm::*;
+pub use rig::*;
 pub use smear::*;
 pub use space::*;
 pub use stereo::*;
@@ -257,6 +259,7 @@ effects! {
     Strip "Strip" Dynamics STRIP_PARAMS Strip;
     Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
     Blur "Blur" Reverb BLUR_PARAMS Blur;
+    Rig "Rig" Drive RIG_PARAMS Rig;
 }
 
 impl EffectKind {
@@ -390,6 +393,8 @@ impl EffectSpec {
             (EffectKind::Strip, 15) => &STRIP_ORDERS,
             (EffectKind::Vinyl, 3) => &MAINS,
             (EffectKind::Blur, 3) => &SWITCH,
+            (EffectKind::Rig, 2) => &AMP_VOICES,
+            (EffectKind::Rig, 8) => &SPEAKERS,
             _ => return None,
         })
     }
