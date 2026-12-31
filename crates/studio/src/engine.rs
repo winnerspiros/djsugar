@@ -33,7 +33,8 @@ pub enum Command {
         velocity: f32,
     },
     /// A note struck again and again while it is held, on the song's lines `every` ticks apart, or as fast by itself
-    /// while the song stands still. Sent again it takes the new velocity; 0 lets it go.
+    /// while the song stands still. Sent again it takes the new velocity; 0 lets it go. With no `every`
+    /// it is struck no more and rings on, held.
     Repeat {
         track: u16,
         key: u8,
@@ -151,8 +152,8 @@ const TAP: f32 = 0.03;
 /// A line closer than this part of the way after a strike off the lines is passed by: the two would be a stumble.
 const STUMBLE: f64 = 0.35;
 
-/// The most notes repeated at once: a finger each.
-const REPEATS: usize = 10;
+/// The most notes repeated at once: every pad of a kit, held by a pedal. One more is struck once.
+const REPEATS: usize = 64;
 
 /// The audio thread's half.
 #[derive(Debug)]
@@ -387,7 +388,12 @@ impl Engine {
     fn repeat(&mut self, track: u16, key: u8, velocity: f32, every: Tick) {
         let ours = |r: &Option<Repeated>| r.is_some_and(|r| (r.track, r.key) == (track, key));
         let there = self.repeats.iter().position(ours);
-        if velocity <= 0.0 {
+        if every <= 0 && velocity > 0.0 {
+            let Some(r) = there.and_then(|i| self.repeats[i].take()) else { return };
+            if r.new {
+                self.graph.note(track, key, velocity);
+            }
+        } else if velocity <= 0.0 {
             let Some(r) = there.and_then(|i| self.repeats[i].as_mut()) else { return };
             if r.new {
                 r.tap = true;
@@ -403,6 +409,8 @@ impl Engine {
             }
         } else if let Some(free) = self.repeats.iter_mut().find(|r| r.is_none()) {
             *free = Some(Repeated { track, key, velocity, every, left: 0, since: 0.0, new: true, tap: false });
+        } else {
+            self.graph.note(track, key, velocity);
         }
     }
 
@@ -887,6 +895,14 @@ mod tests {
         s.notes().repeat(track, 60, 1.0, PPQ);
         assert_eq!(onsets(&render(&mut e, 27_000, 256)), [0, 25_200]);
         assert_eq!(s.struck().map(|x| x.line).collect::<Vec<_>>(), [0.0, 960.0]);
+        // Every pad held by a pedal is struck, and one that is to ring on is struck no more.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        (0..70).for_each(|k| assert!(s.notes().repeat(track, k, 1.0, PPQ / 4)));
+        render(&mut e, 256, 256);
+        assert_eq!(s.struck().count(), REPEATS);
+        (0..70).for_each(|k| assert!(s.notes().repeat(track, k, 1.0, 0)));
+        render(&mut e, 13_000, 256);
+        assert_eq!(s.struck().count(), 0);
         // Stopped, it goes by its own time, without a hitch in the sound's thread.
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.notes().repeat(track, 60, 1.0, PPQ / 4);

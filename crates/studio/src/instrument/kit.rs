@@ -353,9 +353,13 @@ impl Kit {
         &mut self.pads[i]
     }
 
+    /// Pads `a` and `b` in each other's place, each played by the key of the place it is in now.
     pub fn swap(&mut self, a: usize, b: usize) {
         self.pad_mut(a.max(b));
-        self.pads.swap(a.min(PADS - 1), b.min(PADS - 1));
+        let (a, b) = (a.min(PADS - 1), b.min(PADS - 1));
+        self.pads.swap(a, b);
+        let was = self.pads[a].key;
+        self.pads[a].key = std::mem::replace(&mut self.pads[b].key, was);
     }
 
     /// The first pad with nothing on it.
@@ -532,7 +536,10 @@ mod tests {
         let mut k = Kit::drums();
         k.pad_mut(20).add(file("/x/clap.wav"));
         k.pads[20].tone = -0.5;
+        k.pads[20].key = Some(90);
+        let keys = (k.key_of(0), k.key_of(20));
         k.swap(0, 20);
+        assert_eq!((k.key_of(0), k.key_of(20)), keys, "the places keep their keys, and so do the notes");
         let text = serde_json::to_string(&k).unwrap();
         assert_eq!(serde_json::from_str::<Kit>(&text).unwrap(), k);
         assert_eq!(serde_json::from_str::<Kit>("{}").unwrap(), Kit::default());

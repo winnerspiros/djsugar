@@ -92,12 +92,20 @@ const DRIFT: f64 = 0.125;
 const TEMPO_EASE: f64 = 0.2;
 const TEMPO_STEP: f64 = 0.1;
 
-/// A key held on a track, on the screen or a keyboard: how hard and how often it is struck again, if it is.
-#[derive(Clone, Copy, Debug)]
+/// Who holds a key: a finger on the screen, a key of the computer's, or a keyboard by its port.
+#[derive(Clone, Debug, PartialEq)]
+pub enum By {
+    Finger,
+    Letter,
+    Port(Box<str>),
+}
+
+/// A key held on a track: how hard and how often it is struck again, if it is.
+#[derive(Clone, Debug)]
 struct Hold {
     track: u16,
     key: u8,
-    screen: bool,
+    by: By,
     roll: Option<(f32, i64)>,
 }
 
@@ -107,45 +115,40 @@ impl Hold {
     }
 }
 
-/// Every key held, once for the screen and once for each keyboard's: a note ends as the last lets go of it.
+/// Every key held, once for the screen, once for the computer's keys and once for each of a keyboard's: a note ends
+/// as the last lets go of it.
 #[derive(Debug, Default)]
 struct Holds(Mutex<Vec<Hold>>);
 
 impl Holds {
     fn take(&self, h: Hold) {
         let Ok(mut all) = self.0.lock() else { return };
-        all.retain(|o| !(h.screen && o.screen && o.on(h.track, h.key)));
+        if !matches!(h.by, By::Port(_)) {
+            all.retain(|o| o.by != h.by || !o.on(h.track, h.key));
+        }
         all.push(h);
     }
 
-    fn forget(&self, track: u16, key: u8) {
-        self.without(track, key, false);
-    }
-
-    /// One hold less on `key`; the last of those left on it.
-    fn without(&self, track: u16, key: u8, screen: bool) -> Option<Hold> {
+    /// One hold of `by` less on `key`; the last of those left on it.
+    fn without(&self, track: u16, key: u8, by: &By) -> Option<Hold> {
         let mut all = self.0.lock().ok()?;
-        if let Some(i) = all.iter().position(|h| h.screen == screen && h.on(track, key)) {
+        if let Some(i) = all.iter().position(|h| h.by == *by && h.on(track, key)) {
             all.remove(i);
         }
-        all.iter().rev().find(|h| h.on(track, key)).copied()
+        all.iter().rev().find(|h| h.on(track, key)).cloned()
     }
 
-    /// Lets go of `key`: true when no one else holds it, so that it ended. Else it goes on as they hold it.
-    fn leave(&self, notes: &studio::Notes, track: u16, key: u8, screen: bool) -> bool {
-        let other = self.without(track, key, screen);
-        let (vel, every) = other.and_then(|o| o.roll).unwrap_or_default();
-        notes.repeat(track, key, vel, every);
-        if other.is_none() {
+    /// `by` lets go of `key`: true when no one else holds it, so that it ended. Else it goes on as they hold it.
+    fn leave(&self, notes: &studio::Notes, track: u16, key: u8, by: &By) -> bool {
+        let Some(other) = self.without(track, key, by) else {
+            notes.repeat(track, key, 0.0, 0);
             notes.note(track, key, 0.0);
-        }
-        other.is_none()
-    }
-
-    fn drop_all(&self, which: impl Fn(&Hold) -> bool) {
-        if let Ok(mut all) = self.0.lock() {
-            all.retain(|h| !which(h));
-        }
+            return true;
+        };
+        // Held without a roll, it rings on.
+        let (vel, every) = other.roll.unwrap_or((1.0, 0));
+        notes.repeat(track, key, vel, every);
+        false
     }
 }
 
@@ -528,7 +531,9 @@ impl Live {
 
     /// Every note let go of, whatever holds it.
     pub fn panic(&self) {
-        self.holds.drop_all(|_| true);
+        if let Ok(mut all) = self.holds.0.lock() {
+            all.clear();
+        }
         self.studio.send(Command::Panic);
     }
 
@@ -561,17 +566,35 @@ impl Live {
         }
     }
 
-    /// `key` on `channel`, struck already, held on the screen until [`Live::let_go`] of the track given.
-    pub fn hold(&self, channel: usize, key: u8) -> Option<u16> {
+    /// `key` on `channel`, struck already, held until [`Live::let_go`] of the track given.
+    pub fn hold(&self, channel: usize, key: u8, by: By) -> Option<u16> {
         let track = self.tracks.get(channel).copied().flatten()?;
-        self.holds.take(Hold { track, key, screen: true, roll: None });
+        self.holds.take(Hold { track, key, by, roll: None });
         Some(track)
     }
 
-    /// The screen lets go of `key` on a track, whatever has become of the channel it was struck on. It goes on where a
-    /// keyboard holds it too.
-    pub fn let_go(&self, track: u16, key: u8) {
-        self.holds.leave(&self.studio.notes(), track, key, true);
+    /// `by` lets go of `key` on a track, whatever has become of the channel it was struck on. It goes on where another
+    /// holds it too.
+    pub fn let_go(&self, track: u16, key: u8, by: &By) {
+        self.holds.leave(&self.studio.notes(), track, key, by);
+    }
+
+    #[cfg(test)]
+    pub fn holders(&self) -> Vec<By> {
+        self.holds.0.lock().unwrap().iter().map(|h| h.by.clone()).collect()
+    }
+
+    /// Whether keys of keyboards are down.
+    pub fn gear_holds(&self) -> bool {
+        self.holds.0.lock().is_ok_and(|all| all.iter().any(|h| matches!(h.by, By::Port(_))))
+    }
+
+    /// Lets go of what keyboards on the ports `gone` picks hold: they are not there to do it.
+    pub fn unplugged(&self, gone: impl Fn(&str) -> bool) {
+        let Ok(all) = self.holds.0.lock().map(|all| all.clone()) else { return };
+        for h in all.iter().filter(|h| matches!(&h.by, By::Port(p) if gone(p))) {
+            self.let_go(h.track, h.key, &h.by);
+        }
     }
 
     /// Plays `key` on `channel` as a keyboard would: recorded too, while recording, as a step long.
@@ -595,9 +618,9 @@ impl Live {
     /// [`Live::roll`] on a track it gave.
     pub fn roll_on(&self, track: u16, key: u8, velocity: f32, every: i64) {
         if velocity <= 0.0 {
-            return self.let_go(track, key);
+            return self.let_go(track, key, &By::Finger);
         }
-        self.holds.take(Hold { track, key, screen: true, roll: Some((velocity, every)) });
+        self.holds.take(Hold { track, key, by: By::Finger, roll: Some((velocity, every)) });
         self.studio.notes().repeat(track, key, velocity, every);
     }
 
@@ -618,9 +641,9 @@ impl Live {
         let (notes, rules, hear) = (self.studio.notes(), self.rules.clone(), self.hear.clone());
         let (moved, waiting, gear) = (self.move_to.clone(), self.waiting.clone(), self.gear.clone());
         let players: Mutex<Vec<Player>> = Mutex::default();
-        // What was held on keyboards taken in before is not let go of here.
+        // What keyboards held till now is not let go of here.
+        self.unplugged(|_| true);
         let holds = self.holds.clone();
-        holds.drop_all(|h| !h.screen);
         Arc::new(move |port: &str, m: [u8; 3]| {
             let _ = moved.try_send((port.into(), m));
             waiting.store(true, Ordering::Relaxed);
@@ -639,15 +662,16 @@ impl Live {
                 return;
             }
             let sounding = &mut sounding[usize::from(m[0] & 0xf == 9)];
+            let by = By::Port(port.into());
             hands.message(m, |p| match p {
                 Play::On { key, vel } => {
                     let Some(a) = rules.of(m[0], key) else { return };
                     let vel = super::keys::curve(rules.curve.load(Ordering::Relaxed), vel);
                     if let Some(was) = sounding[usize::from(key)].replace(a) {
-                        holds.forget(was.track, was.key);
+                        holds.without(was.track, was.key, &by);
                     }
                     let roll = rules.rolled(a.channel).map(|every| (f32::from(vel) / 127.0, every));
-                    holds.take(Hold { track: a.track, key: a.key, screen: false, roll });
+                    holds.take(Hold { track: a.track, key: a.key, by: by.clone(), roll });
                     // A repeated key is told of by the engine, strike by strike.
                     if let Some((vel, every)) = roll {
                         notes.repeat(a.track, a.key, vel, every);
@@ -660,7 +684,7 @@ impl Live {
                 }
                 Play::Off { key } => {
                     let Some(a) = sounding[usize::from(key)].take() else { return };
-                    if holds.leave(&notes, a.track, a.key, false) {
+                    if holds.leave(&notes, a.track, a.key, &by) {
                         out(&gear, a, 0);
                     }
                     let tick = notes.telemetry().tick();
@@ -1172,5 +1196,13 @@ mod tests {
             strikes(&mut live);
             assert_eq!(strikes(&mut live), 0);
         }
+        // Pulled out while a pad on it rolls, it is let go of; one left in goes on.
+        sink("Pads", [0x99, 38, 90]);
+        assert!(strikes(&mut live) > 1 && live.gear_holds());
+        live.unplugged(|p| p == "Keys");
+        assert!(strikes(&mut live) > 1);
+        live.unplugged(|p| p == "Pads");
+        strikes(&mut live);
+        assert!(strikes(&mut live) == 0 && !live.gear_holds());
     }
 }

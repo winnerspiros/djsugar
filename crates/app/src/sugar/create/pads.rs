@@ -26,6 +26,7 @@ use super::rack_drop::Browsed;
 use super::style_icons::Icon;
 use super::{Cr, Create, DIM, LABEL, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say, stem};
 use crate::create::Channel;
+use crate::create::live::By;
 use crate::create::look;
 use crate::create::pads::{self, BANK, Kit, LAYERS, Loaded, Look, Order, PADS, Pad, Source};
 use crate::state::{State, Target};
@@ -228,7 +229,7 @@ pub struct Panel {
     /// The dial touched last, and when.
     tapped: Option<(Dial, Instant)>,
     /// A key of the computer's keyboard's pad, let go of a moment after.
-    ringing: Vec<(usize, u8, Instant)>,
+    ringing: Vec<(u16, u8, Instant)>,
     hits: Vec<(usize, Instant)>,
     /// Looks made, the newest last; None for a sound that would not open.
     looks: Vec<(Source, Option<Look>)>,
@@ -612,7 +613,7 @@ impl Create {
                 // Another finger on the same key keeps it.
                 let kept = |d: &(u8, u16, u8)| self.pads.down.iter().any(|o| (o.1, o.2) == (d.1, d.2));
                 if let Some(live) = &self.live {
-                    down.iter().filter(|d| !kept(d)).for_each(|d| live.let_go(d.1, d.2));
+                    down.iter().filter(|d| !kept(d)).for_each(|d| live.let_go(d.1, d.2, &By::Finger));
                 }
             }
             Pd::Pick(n) if still && n != u16::MAX => self.pad_menu_let(s, usize::from(n)),
@@ -696,11 +697,11 @@ impl Create {
         let (at, vel) =
             if self.pads.levels { (self.pads.chosen, level(n)) } else { (usize::from(self.pads.bank) * BANK + n, 0.8) };
         self.strike(s, at, vel);
-        if let Some(k) = self.kit() {
-            let key = k.key_of(at);
-            let c = self.channel;
-            self.pads.ringing.retain(|r| (r.0, r.1) != (c, key));
-            self.pads.ringing.push((c, key, crate::clock::now()));
+        if let (Some(live), Some(key)) = (&self.live, self.kit().map(|k| k.key_of(at)))
+            && let Some(track) = live.hold(self.channel, key, By::Letter)
+        {
+            self.pads.ringing.retain(|r| (r.0, r.1) != (track, key));
+            self.pads.ringing.push((track, key, crate::clock::now()));
         }
         true
     }
@@ -791,7 +792,7 @@ impl Create {
         if self.pads.roll == 0 {
             self.strike(s, i, velocity);
             if let (Some(live), Some(key)) = (&self.live, self.kit().map(|k| k.key_of(i))) {
-                self.pads.down.extend(live.hold(self.channel, key).map(|track| (n as u8, track, key)));
+                self.pads.down.extend(live.hold(self.channel, key, By::Finger).map(|track| (n as u8, track, key)));
             }
             return;
         }
@@ -968,10 +969,10 @@ impl Create {
             live.rules().roll(self.channel, if self.kit().is_some() { self.pads.roll } else { 0 });
         }
         let live = &self.live;
-        self.pads.ringing.retain(|(channel, key, at)| {
+        self.pads.ringing.retain(|(track, key, at)| {
             let on = crate::clock::elapsed(*at) < FLASH;
             if let Some(live) = live.as_ref().filter(|_| !on) {
-                live.audition(*channel, *key, 0.0);
+                live.let_go(*track, *key, &By::Letter);
             }
             on
         });
@@ -1892,8 +1893,20 @@ mod tests {
         press(&mut s, Pd::Levels);
         assert!(s.create_key(crate::state::Key::Char('c'), Default::default()));
         assert_eq!(s.create.pads.hits.last().map(|h| h.0), Some(2), "C is the third pad");
+        let (live, _voice) =
+            crate::create::live::Live::start(&s.create.project, crate::create::render::What::Pattern(0), 44_100.0);
+        s.create.live = Some(live);
+        s.create_key(crate::state::Key::Char('c'), Default::default());
         s.create_key(crate::state::Key::Char('c'), Default::default());
         assert_eq!(s.create.pads.ringing.len(), 1, "struck again, it is let go of once");
+        // A finger on it holds it on past that.
+        s.create_press(Cr::Pads(Pd::Hit(2)), (10.0, 300.0));
+        s.create.pads.ringing[0].2 -= FLASH;
+        s.with_create(|c, s| c.pads_tick(s));
+        assert!(s.create.pads.ringing.is_empty());
+        assert_eq!(s.create.live.as_ref().unwrap().holders(), [By::Finger]);
+        s.create_release(Cr::Pads(Pd::Hit(2)), (10.0, 300.0));
+        assert_eq!(s.create.live.take().unwrap().holders(), []);
         // The bank's pads all go the way the chosen one does.
         s.create.pads.scope = 1;
         take(&mut s, Menu::Choke, 1);

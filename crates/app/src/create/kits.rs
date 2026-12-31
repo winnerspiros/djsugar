@@ -253,7 +253,11 @@ impl Project {
         // that one too, and what is layered under the channel hears them there.
         let first = kit.pads.iter().position(|p| !p.layers.is_empty()) == Some(i);
         let next = (i + 1..kit.pads.len()).find(|&k| twin(k));
-        let kick = key == Kit::key(0) || place(&kit.pads[i].name) == Some(0);
+        let kicks = || {
+            let named = |k: &usize| !kit.pads[*k].layers.is_empty() && place(&kit.pads[*k].name) == Some(0);
+            (0..kit.pads.len()).filter(named)
+        };
+        let kick = kicks().find(|&k| kit.key_of(k) == Kit::key(0)).or_else(|| kicks().next()) == Some(i);
         let n = self.part_pad(c, i, first, !shared)?;
         // What ducks to a kit ducks to its kick.
         if kick && !shared {
@@ -460,7 +464,12 @@ mod tests {
         q.clips.push(Clip::new(0, 0, 16, fade));
         assert!(q.pad_chokes(c, 6) && !q.pad_chokes(c, 0));
         q.pad_to_channel(c, 6).unwrap();
-        assert_eq!(q.strips[1].inserts[0].key, Some(c));
+        if let Sound::Kit(k) = &mut q.channels[c].sound {
+            *k.pad_mut(16) = Pad { key: None, ..k.pads[0].clone() };
+        }
+        let mut other = q.clone();
+        other.pad_to_channel(c, 16).unwrap();
+        assert_eq!(other.strips[1].inserts[0].key, Some(c), "a second kick is not what it ducks to");
         let k = q.pad_to_channel(c, 0).unwrap();
         assert_eq!(q.strips[1].inserts[0].key, Some(k));
         let of = |x: &Clip| if let Kind::Automation { param, .. } = &x.kind { Some(param.strip) } else { None };
