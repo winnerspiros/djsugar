@@ -62,9 +62,9 @@ pub(super) fn drawn(kind: &Kind) -> bool {
 /// The key drawn: the one a note is played at to be heard for the picture.
 pub(super) const KEY: u8 = 48;
 
-/// How far the designed drum has fallen `t` seconds in, 1 to 0: straight, as it is drawn on decibels.
+/// What is left `t` seconds in of what is a thousandth as loud after `over`: half of it a tenth of the way.
 fn faded(t: f32, over: f32) -> f32 {
-    (1.0 - t / over).max(0.0)
+    0.001f32.powf(t / over)
 }
 
 /// The pitch over the note, how loud it is, and for a drum its noise, `t` seconds in.
@@ -77,8 +77,8 @@ fn curves(spec: &InstrumentSpec) -> impl Fn(f32) -> (f32, f32, f32) + use<> {
     let rings = (spec.kind == Kind::Struck).then(|| struck::rings(knob, f32::from(KEY)));
     move |t| match (&boomed, rings) {
         (Some(c), _) => (c.pitch(t), c.level(t), 0.0),
-        (_, Some(rings)) => (0.0, 0.001f32.powf(t / rings), 0.0),
-        _ => (drop * 0.001f32.powf(t / drop_time), body * faded(t, decay), noise * faded(t, hiss)),
+        (_, Some(rings)) => (0.0, faded(t, rings), 0.0),
+        _ => (drop * faded(t, drop_time), body * faded(t, decay), noise * faded(t, hiss)),
     }
 }
 
@@ -119,13 +119,14 @@ fn grips(spec: &InstrumentSpec) -> Vec<Grip> {
         ];
     }
     let (decay, hiss) = (seconds(knob(drum::DECAY)) + 0.003, seconds(knob(drum::NOISE_DECAY)) + 0.003);
-    let quarter = (across(hiss * 0.25), curve(hiss * 0.25).2);
+    let half = |over: f32| (across(over * 0.1), over * 0.1);
+    let ((x, t), (nx, nt)) = (half(decay), half(hiss));
     vec![
         grip(false, pitch(0.0), None, Some(drum::DROP)),
-        grip(false, pitch(seconds(knob(drum::DROP_TIME)) * 0.5), Some(drum::DROP_TIME), None),
+        grip(false, pitch(seconds(knob(drum::DROP_TIME)) * 0.3), Some(drum::DROP_TIME), None),
         grip(true, (0.0, curve(0.0).1), None, Some(drum::BODY)),
-        grip(true, (across(decay), 0.0), Some(drum::DECAY), None),
-        grip(true, quarter, Some(drum::NOISE_DECAY), Some(drum::NOISE)),
+        grip(true, (x, curve(t).1), Some(drum::DECAY), None),
+        grip(true, (nx, curve(nt).2), Some(drum::NOISE_DECAY), Some(drum::NOISE)),
     ]
 }
 

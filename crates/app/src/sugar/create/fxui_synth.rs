@@ -145,6 +145,13 @@ impl Create {
                     None => chip(p, s, b, "As it came", false, Cr::Fx(Fx::Plain)),
                 };
             }
+            // More of them than fit: how far down the list is, in the gap beside it.
+            if most > 0.0 {
+                let (all, at) = (side.h + most, self.fx.scrolled_by());
+                let x = side.x + side.w + 4.0;
+                p.rect(x, side.y, 3.0, side.h, 1.5, kit::INK0);
+                p.rect(x, side.y + side.h * at / all, 3.0, side.h * side.h / all, 1.5, kit::TEXT3);
+            }
             body = Rect::new(body.x + PARTS + S3, body.y, body.w - PARTS - S3, body.h);
         }
         let (_, first, count) = parts[part];

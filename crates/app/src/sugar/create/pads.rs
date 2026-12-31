@@ -135,7 +135,7 @@ pub(super) fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Se
     slot
 }
 
-fn answer<T>(slot: &Slot<T>) -> Option<T> {
+pub(super) fn answer<T>(slot: &Slot<T>) -> Option<T> {
     slot.lock().ok()?.take()
 }
 
