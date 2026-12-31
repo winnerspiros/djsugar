@@ -839,6 +839,10 @@ impl Source {
                     src.pan(e.key, e.pan);
                 }
             } else {
+                if e.release != 0.5 {
+                    // A quarter of the instrument's own release at the fastest, four times it at the slowest.
+                    src.hurry(e.key, 4.0f32.powf(e.release * 2.0 - 1.0) - 1.0);
+                }
                 src.note_off(e.key);
                 self.held &= !(1 << (e.key & 127));
             }

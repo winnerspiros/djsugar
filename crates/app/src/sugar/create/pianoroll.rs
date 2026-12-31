@@ -2376,6 +2376,24 @@ mod tests {
     }
 
     #[test]
+    fn the_release_lane_is_heard() {
+        let mut p = Project::default();
+        p.patterns[0].steps.iter_mut().for_each(|s| s.fill(0));
+        p.channels[4].sound = Sound::Synth { wave: 1, attack: 2, release: 400, glide: 0 };
+        let mut tail = |u: f32| {
+            let mut n = Note::new(0, STEP * 4, 60, 100);
+            set_level(&mut n, 5, u);
+            p.patterns[0].notes[4] = vec![n];
+            // From a little after the beat it is let go on.
+            let from = (60.0 / p.bpm * 44_100.0 * 1.1) as usize * 2;
+            let out = crate::create::render::render(&p, What::Pattern(0), 44_100);
+            out[from..from + 20_000].iter().map(|x| x * x).sum::<f32>()
+        };
+        let (slow, plain, fast) = (tail(0.0), tail(0.5), tail(1.0));
+        assert!(slow > plain * 1.3 && fast < plain * 0.3, "{slow} {plain} {fast}");
+    }
+
+    #[test]
     fn the_page_turns_with_the_playhead_until_scrolled_away() {
         let mut s = open(PHONE, &[(0, 1, 60), (60, 4, 60)]);
         let (live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);

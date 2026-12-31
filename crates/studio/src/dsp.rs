@@ -299,6 +299,9 @@ pub struct Adsr {
     decay: f32,
     sustain: f32,
     release: f32,
+    /// What the note let go falls by: the release, hurried or held back for this note alone.
+    fall: f32,
+    hurry: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -317,9 +320,19 @@ impl Adsr {
         self.decay = coef(d.max(0.1) / 4.6, rate);
         self.sustain = s.clamp(0.0, 1.0);
         self.release = coef(r.max(0.1) / 4.6, rate);
+        self.fall = self.release;
+    }
+
+    /// The next release goes `1 + by` times as fast.
+    pub fn hurry(&mut self, by: f32) {
+        self.hurry = by;
     }
 
     pub fn gate(&mut self, on: bool) {
+        if on {
+            self.hurry = 0.0;
+        }
+        self.fall = if self.hurry == 0.0 { self.release } else { self.release.powf(1.0 + self.hurry) };
         self.stage = match (on, self.stage) {
             (true, _) => Stage::Attack,
             (false, Stage::Idle) => Stage::Idle,
@@ -354,7 +367,7 @@ impl Adsr {
             }
             Stage::Decay => self.level = self.sustain + (self.level - self.sustain) * self.decay,
             Stage::Release => {
-                self.level *= self.release;
+                self.level *= self.fall;
                 if self.level < 1e-4 {
                     self.level = 0.0;
                     self.stage = Stage::Idle;
