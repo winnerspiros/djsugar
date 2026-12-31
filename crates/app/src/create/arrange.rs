@@ -37,6 +37,8 @@ fn part(p: &Project, c: usize) -> u8 {
         Sound::Drum(0) => KICK,
         Sound::Drum(_) | Sound::Kit(_) => PERC,
         Sound::Bass808 => BASS,
+        // A boom that rings on after its key is a kick, one that goes with it an 808.
+        Sound::Studio(s) if s.kind == Inst::Boom && p.channels[c].spec().is_some_and(|s| s.rings_on()) => KICK,
         Sound::Studio(s) if matches!(s.kind, Inst::Bass | Inst::Boom) => BASS,
         Sound::Studio(s) if matches!(s.kind, Inst::Drums | Inst::Drum) => PERC,
         Sound::Preset(n) if family(*n) == Some(Family::Bass) => BASS,

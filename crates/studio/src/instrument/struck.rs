@@ -512,7 +512,9 @@ impl Instrument for Struck {
     fn note_off(&mut self, key: u8) {
         // The finger lifted is heard too, less than the one put down.
         let lift = self.p[PICK] * 0.35;
-        for v in self.voices.iter_mut().filter(|v| v.on && v.key == key && v.held) {
+        // One held on for its length has had its key up already.
+        let down = |v: &&mut Voice| v.on && v.key == key && v.held && !(v.begun && v.lasts > 0);
+        for v in self.voices.iter_mut().filter(down) {
             // A chord shorter than its strum: every string is struck, and held for as long as its key was.
             if !v.begun {
                 // One let go before is another chord's: this key was not its.

@@ -1167,6 +1167,19 @@ mod tests {
     }
 
     #[test]
+    fn a_strip_heard_alone_plays_what_comes_through_others_too() {
+        let mut p = Project::default();
+        let own = p.add_strip("Hat");
+        (p.channels[2].strip, p.strips[own].output, p.strips[1].solo) = (own, 1, true);
+        for (alone, heard) in [(2, true), (4, false)] {
+            p.channels.iter_mut().enumerate().for_each(|(c, ch)| ch.mute = c != alone);
+            p.patterns[0].steps[alone][0] = 100;
+            let s = bounce(&p, 0, (0, 16), RATE);
+            assert_eq!(s.left.iter().any(|v| v.abs() > 0.01), heard, "channel {alone}");
+        }
+    }
+
+    #[test]
     fn a_cut_clip_plays_on_from_the_cut_and_solo_reaches_the_engine() {
         let mut p = Project::default();
         p.clips[0] = Clip { offset: 8, len: 8, ..p.clips[0].clone() };

@@ -122,12 +122,16 @@ pub struct Part {
     ducks: bool,
     /// How many effects there is still a slot for; none where the strip's are switched off.
     slots: usize,
-    /// The gain from its sound to the master's entry, by its faders and trims, and that of its own alone.
+    /// The gain from its sound to the master's entry, by its faders and trims.
     gain: f32,
-    stood: f32,
+    /// How its own faders stood.
+    stood: Faders,
+    /// How many dB its strip's fader can still go up, where more before the effects would drive them harder.
+    driven: Option<f32>,
 }
 
 const AUTOMATED: &str = "Its level is automated";
+const FOLLOWS: &str = "Its level follows another sound";
 
 /// How far the listening is, in thousandths, and whether to stop it.
 #[derive(Debug, Default)]
@@ -182,6 +186,8 @@ const LEAST: f32 = 0.3;
 const MOST: (f32, f32) = (-24.0, 18.0);
 /// What the mix's peaks are kept under before the master, in dB.
 const HEADROOM: f32 = -6.0;
+/// How far the whole mix goes down for one fader, in dB.
+const LOWER: f32 = 12.0;
 /// At least this much sound is heard of a song shorter than it, and of a longer one no more than so many stretches.
 const SHORT_SECS: f64 = 8.0;
 const STRETCHES: usize = 12;
@@ -291,24 +297,51 @@ const KITS: [&str; 5] = ["drums", "kit", "beat", "beats", "breakbeat"];
 
 /// Where each of `parts` is in `p` now: a track may have moved. None when one is gone or plays something else.
 pub fn found(parts: &[Part], p: &Project) -> Option<Vec<From>> {
-    let mut at: Vec<Option<From>> = parts.iter().map(|x| x.is_at(p, x.from).then_some(x.from)).collect();
     let last = p.clips.iter().map(|c| c.track + 1).max().unwrap_or(0);
-    for (i, x) in parts.iter().enumerate() {
-        if at[i].is_none() && matches!(x.from, From::Track(_)) {
-            // A track is one part's, though another plays the same file.
-            at[i] = (0..last).map(From::Track).find(|t| !at.contains(&Some(*t)) && x.is_at(p, *t));
+    let clips: Vec<_> = (0..last).map(|t| clip_of(p, t)).collect();
+    // A track is one part's, though another plays the same file: by its very clip, and then by the
+    // file alone, each time where it was before anywhere else.
+    let mut at: Vec<Option<From>> = vec![None; parts.len()];
+    for (whole, here) in [(true, true), (true, false), (false, true), (false, false)] {
+        for (i, x) in parts.iter().enumerate() {
+            let is = |t: &From| match (t, &x.plays) {
+                (From::Track(t), Some(Plays::Clip(file, from))) => {
+                    clips.get(*t).and_then(Option::as_ref).is_some_and(|c| c.0 == *file && (!whole || c.1 == *from))
+                }
+                (From::Channel(id), _) => x.is_channel(p, *id),
+                _ => false,
+            };
+            if at[i].is_none() {
+                let tracks = (0..last).filter(|_| !here && matches!(x.from, From::Track(_))).map(From::Track);
+                at[i] = std::iter::once(x.from).chain(tracks).find(|t| !at.contains(&Some(*t)) && is(t));
+            }
         }
     }
     at.into_iter().collect()
 }
 
-/// The gain of a part's own faders and trim, without those of the strips it goes on through.
-fn own_gain(p: &Project, from: From) -> f32 {
-    let volume = match from {
-        From::Channel(id) => channel(p, id).map_or(1.0, |c| rides_to(p, knob_of(p, id), p.channels[c].volume)),
-        From::Track(_) => 1.0,
-    };
-    volume * own_strip(p, from).map_or(1.0, |s| strip_volume(p, s) * power(p.strips[s].trim).sqrt())
+/// The gain of a part's own faders: its channel's, and its strip's with its trim where that is its alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Faders {
+    channel: f32,
+    strip: Option<f32>,
+}
+
+impl Faders {
+    fn of(p: &Project, from: From) -> Self {
+        let channel = match from {
+            From::Channel(id) => channel(p, id).map_or(1.0, |c| rides_to(p, knob_of(p, id), p.channels[c].volume)),
+            From::Track(_) => 1.0,
+        };
+        let strip = own_strip(p, from).map(|s| strip_volume(p, s) * power(p.strips[s].trim).sqrt());
+        Faders { channel, strip }
+    }
+
+    /// Decibels from these to `now`: of the faders there are both times, a strip shared since says nothing.
+    fn moved(self, now: Self) -> f32 {
+        let by = |a: f32, b: f32| if a > 1e-3 && b > 1e-3 { 2.0 * (db(b) - db(a)) } else { 0.0 };
+        by(self.channel, now.channel) + self.strip.zip(now.strip).map_or(0.0, |(a, b)| by(a, b))
+    }
 }
 
 /// What `name` says the part does: a whole kit, one drum or a bass, then the rest.
@@ -418,15 +451,29 @@ fn past_its_fader(p: &Project, s: usize) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 enum Plays {
     Sound(Voice),
-    File(PathBuf),
+    /// The first audio clip's file, and where it starts in the song and in the file.
+    Clip(PathBuf, (u32, u32)),
 }
 
-/// The sound file of track `t`'s first audio clip.
-fn file_of(p: &Project, t: usize) -> Option<&PathBuf> {
-    p.clips.iter().filter(|c| c.track == t).find_map(|c| match &c.kind {
-        Kind::Audio(path) => Some(path),
+/// Track `t`'s first audio clip in the song: its file, and where it starts in the song and in the file.
+fn clip_of(p: &Project, t: usize) -> Option<(PathBuf, (u32, u32))> {
+    let audio = p.clips.iter().filter(|c| c.track == t).filter_map(|c| match &c.kind {
+        Kind::Audio(path) => Some((path, (c.at_ticks(), c.offset_ticks()))),
         _ => None,
-    })
+    });
+    audio.min_by_key(|x| x.1).map(|(path, at)| (path.clone(), at))
+}
+
+/// Whether two channels' sounds are one, however its knobs stand.
+fn one_voice(a: &Voice, b: &Voice) -> bool {
+    match (a, b) {
+        (Voice::Plugin(a), Voice::Plugin(b)) => a.file == b.file && a.id == b.id,
+        (Voice::Sample(a, _), Voice::Sample(b, _)) => a == b,
+        (Voice::Studio(a), Voice::Studio(b)) => a.kind == b.kind,
+        (Voice::Synth { wave: a, .. }, Voice::Synth { wave: b, .. }) => a == b,
+        (Voice::Kit(_), Voice::Kit(_)) => true,
+        (a, b) => a == b,
+    }
 }
 
 fn automated(p: &Project, id: ParamId) -> bool {
@@ -449,7 +496,8 @@ impl Part {
             shaped: false,
             ducks: false,
             gain: reach(p, strip_of(p, from)),
-            stood: own_gain(p, from),
+            stood: Faders::of(p, from),
+            driven: None,
             slots: own.map_or(SLOTS, |s| match p.strips[s].fx_off {
                 true => 0,
                 false => p.strips[s].inserts.iter().filter(|x| x.is_empty()).count(),
@@ -459,7 +507,7 @@ impl Part {
             // A fader that follows how loud something plays is turned by that.
             let follows = |index| p.strips[s].followers.iter().any(|f| f.slot == Slot::Strip && f.index == index);
             if follows(STRIP_GAIN) {
-                part.held = Some("Its level follows another sound");
+                part.held = Some(FOLLOWS);
             } else if past_its_fader(p, s) {
                 part.held = Some("Heard before its fader");
             }
@@ -469,6 +517,12 @@ impl Part {
             for ins in on {
                 let kind = super::effect_kind(ins.kind);
                 part.shaped |= kind.and_then(EffectKind::group) == Some(Group::Eq);
+                // Louder before one of these is another sound, not only a louder one.
+                if ins.plugin.is_some()
+                    || matches!(kind.and_then(EffectKind::group), Some(Group::Dynamics | Group::Drive))
+                {
+                    part.driven = Some(-2.0 * db(strip_volume(p, s)));
+                }
                 part.ducks |= ins.key.is_some() || matches!(kind, Some(EffectKind::Duck | EffectKind::Pump));
             }
         }
@@ -491,8 +545,9 @@ impl Part {
                 part.steered |= automated(p, ParamId::new(c as u16, Slot::Source, CHANNEL_PAN));
             }
             From::Track(t) => {
-                part.plays = file_of(p, t).cloned().map(Plays::File);
-                let file = file_of(p, t).and_then(|f| Some(f.file_stem()?.to_string_lossy().into_owned()));
+                let clip = clip_of(p, t);
+                let file = clip.as_ref().and_then(|(f, _)| Some(f.file_stem()?.to_string_lossy().into_owned()));
+                part.plays = clip.map(|(file, at)| Plays::Clip(file, at));
                 let name = p.track(t).name;
                 part.name = if name.is_empty() { file.unwrap_or_else(|| format!("Track {}", t + 1)) } else { name };
                 part.placed |= p.clips.iter().any(|c| c.track == t && c.clip_pan != 0.0);
@@ -501,17 +556,10 @@ impl Part {
         part
     }
 
-    /// Whether it is in `p` at `at`.
-    fn is_at(&self, p: &Project, at: From) -> bool {
-        match (at, &self.plays) {
-            (From::Channel(id), Some(Plays::Sound(was))) => channel(p, id).is_some_and(|c| {
-                // A plugin's own state changes as it plays.
-                match (&p.channels[c].sound, was) {
-                    (Voice::Plugin(a), Voice::Plugin(b)) => a.file == b.file && a.id == b.id,
-                    (is, was) => is == was,
-                }
-            }),
-            (From::Track(t), Some(Plays::File(was))) => file_of(p, t) == Some(was),
+    /// Whether channel `id` of `p` is it.
+    fn is_channel(&self, p: &Project, id: u16) -> bool {
+        match (&self.plays, channel(p, id)) {
+            (Some(Plays::Sound(was)), Some(c)) => one_voice(&p.channels[c].sound, was),
             _ => false,
         }
     }
@@ -657,6 +705,11 @@ pub fn plan(parts: &[Part], jobs: Jobs) -> Vec<Move> {
     moves
 }
 
+/// Its place in [`Role::ALL`]: the first matter most.
+fn rank(x: &Part) -> usize {
+    Role::ALL.iter().position(|r| *r == x.role).unwrap_or(0)
+}
+
 /// Sets each part as loud as what it does asks for, the whole as loud as it was unless its peaks would pass
 /// [`HEADROOM`].
 fn level(parts: &[Part], moves: &mut [Move], ear: &Bands) {
@@ -705,7 +758,14 @@ fn level(parts: &[Part], moves: &mut [Move], ear: &Bands) {
         moves.iter_mut().for_each(|m| m.level = 0.0);
         return;
     }
-    let by = before - whole(&want, &shaped);
+    // The rest go about a part whose level is not ours to move, the one that matters most; without one, the whole stays
+    // as loud as it was.
+    let fixed = (0..parts.len()).filter(|&i| matches!(parts[i].held, Some(AUTOMATED | FOLLOWS)) && plays(i));
+    let anchor = fixed.min_by_key(|&i| rank(&parts[i]));
+    let by = match anchor {
+        Some(i) => heard::loudness(&shaped[i]) - parts[i].role.level(),
+        None => before - whole(&want, &shaped),
+    };
     free.iter().for_each(|&i| want[i] += by);
     // Peaks of different sounds seldom meet: they add up as their power does.
     let looks = parts.iter().map(|x| x.sound.peaks.len()).max().unwrap_or(0);
@@ -715,9 +775,11 @@ fn level(parts: &[Part], moves: &mut [Move], ear: &Bands) {
             parts.iter().zip(&want).map(of).sum::<f32>()
         })
         .fold(0.0, f32::max);
-    let over = (db(peak) - HEADROOM).max(0.0);
+    // All go down together for the peaks, and for a fader that would have to go past its top.
+    let past = free.iter().filter_map(|&i| Some(want[i] - parts[i].driven?)).fold(0.0, f32::max);
+    let over = if anchor.is_some() { 0.0 } else { (db(peak) - HEADROOM).max(past.min(LOWER)).max(0.0) };
     for &i in &free {
-        let to = (want[i] - over).clamp(MOST.0, MOST.1);
+        let to = (want[i] - over).clamp(MOST.0, MOST.1).min(parts[i].driven.unwrap_or(MOST.1));
         moves[i].level = if to.abs() < LEAST { 0.0 } else { to };
     }
 }
@@ -787,7 +849,7 @@ fn room(parts: &[Part], moves: &mut [Move]) {
         }
     }
     for i in 0..parts.len() {
-        let rank = |k: usize| Role::ALL.iter().position(|r| *r == parts[k].role).unwrap_or(0);
+        let rank = |k: usize| rank(&parts[k]);
         let over: Vec<usize> = (0..parts.len()).filter(|&j| rank(j) < rank(i)).collect();
         if parts[i].role == Role::Bass && !parts[i].ducks && parts[i].slots > usize::from(moves[i].low_cut.is_some()) {
             let kick = over.iter().copied().find(|&j| {
@@ -890,14 +952,11 @@ fn turned(volume: f32, trim: f32, level: f32) -> (f32, f32) {
 pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
     let Some(at) = found(parts, p) else { return };
     // Each one's strip and gain before any is moved: one leaving a strip leaves it to the other.
-    let stands: Vec<_> = at.iter().map(|&from| (from, own_strip(p, from), own_gain(p, from))).collect();
+    let stands: Vec<_> = at.iter().map(|&from| (from, own_strip(p, from), Faders::of(p, from))).collect();
     let moved = parts.iter().zip(moves).zip(stands).filter(|((_, m), _)| !m.is_nothing());
     for ((x, m), (from, own, now)) in moved {
         // From where its fader was when it was heard, wherever it has been put since.
-        let level = match m.level {
-            by if by != 0.0 && now > 1e-3 && x.stood > 1e-3 => by + 2.0 * (db(x.stood) - db(now)),
-            by => by,
-        };
+        let level = if m.level == 0.0 { 0.0 } else { m.level - x.stood.moved(now) };
         let c = match from {
             From::Channel(id) => channel(p, id),
             From::Track(_) => None,
@@ -911,8 +970,6 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
             let s = p.add_strip(&x.name);
             let colour = c.map_or(0, |c| p.channels[c].colour);
             (p.strips[s].volume, p.strips[s].output, p.strips[s].colour) = (1.0, into, colour);
-            // Heard alone with the strip it was on.
-            p.strips[s].solo = into > 0 && p.strips[into].solo;
             match from {
                 From::Track(t) => p.track_mut(t).strip = s,
                 From::Channel(_) => c.into_iter().for_each(|c| p.channels[c].strip = s),
@@ -1154,6 +1211,28 @@ mod tests {
     }
 
     #[test]
+    fn the_rest_go_about_a_voice_that_is_ridden_and_no_compressor_is_driven() {
+        let mut voice = steady(Role::Voice, -20.0, (1000.0, 2500.0));
+        voice.held = Some(AUTOMATED);
+        let pad = steady(Role::Pad, -36.0, (200.0, 4000.0));
+        let levels = Jobs { levels: true, pan: false, room: false };
+        let parts = [voice, pad];
+        let moves = plan(&parts, levels);
+        let ear = heard::ear(render::RATE as f32);
+        let loud = |i: usize| {
+            let x: Vec<f32> =
+                parts[i].sound.looks.iter().map(|b| b.iter().zip(&ear).map(|(p, e)| p * e).sum()).collect();
+            heard::loudness(&x) + moves[i].level
+        };
+        assert!(moves[0].level == 0.0 && (loud(1) - loud(0) + 10.0).abs() < 0.1, "{} and {}", loud(0), loud(1));
+        // A lead into a compressor goes up no further than its fader: the others come down to it.
+        let mut lead = steady(Role::Lead, -40.0, (1000.0, 2500.0));
+        lead.driven = Some(2.0);
+        let moves = plan(&[lead, steady(Role::Chords, -20.0, (300.0, 900.0))], levels);
+        assert!(moves[0].level <= 2.0 && moves[1].level < -10.0, "{moves:?}");
+    }
+
+    #[test]
     fn a_part_of_one_verse_is_held_all_the_same() {
         let mut bass = steady(Role::Pad, -20.0, (40.0, 100.0)).sound;
         bass.looks.resize(43 * 12, [1e-12; BANDS.len()]);
@@ -1200,6 +1279,7 @@ mod tests {
         assert_eq!((p.strips[p.track(3).strip].name.as_str(), p.track(2).strip), ("vocals", 0));
         // Its fader moved meanwhile, a part still ends where the mix wants it.
         let bass = p.strips[2].volume;
+        let bass_was = Project::default().strips[2].volume;
         let mut q = Project::default();
         q.strips[2].volume = 0.2;
         apply(&mut q, &parts[1..], &[Move { level: -6.0, ..Move::default() }]);
@@ -1207,6 +1287,15 @@ mod tests {
         let mut other = p.clone();
         other.channels[4].sound = Voice::Drum(5);
         assert!(found(&parts, &other).is_none(), "one plays something else");
+        // A strip another came onto since is no fader moved.
+        let mut q = Project::default();
+        q.channels[3].strip = 2;
+        apply(&mut q, &parts[1..], &[Move { level: -6.0206, ..Move::default() }]);
+        assert!(
+            (q.channels[4].volume - 0.35).abs() < 1e-3 && q.strips[2].volume == bass_was,
+            "{}",
+            q.channels[4].volume
+        );
         // Of two on one strip, the first leaving it for an effect leaves the other's level right.
         let mut q = Project::default();
         q.channels.iter_mut().skip(2).for_each(|c| c.strip = 3);
@@ -1223,6 +1312,12 @@ mod tests {
         assert_eq!(found(&parts, &p), Some(vec![From::Track(5), From::Track(1)]));
         p.clips.remove(0);
         assert_eq!(found(&parts, &p), None);
+        // A track put in over the two: each is told by where its clip starts.
+        let later = Clip::new(1, 32, 16, Kind::Audio("/s/loop.wav".into()));
+        p.clips = vec![two(0), later];
+        let parts = [Part::new(&p, From::Track(0)), Part::new(&p, From::Track(1))];
+        p.clips.iter_mut().for_each(|c| c.track += 1);
+        assert_eq!(found(&parts, &p), Some(vec![From::Track(1), From::Track(2)]));
     }
 
     #[test]
