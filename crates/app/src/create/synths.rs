@@ -158,7 +158,7 @@ fn news<'a>(old: &'a Score, new: &'a Score) -> impl Iterator<Item = (&'a str, [u
 }
 
 enum Say {
-    Score(Score),
+    Score(Box<Score>),
     Now(Arc<str>, [u8; 3]),
     /// A key of a channel, let go at velocity 0; whether its arpeggio may hold it on.
     Key(u16, u8, u8, bool),
@@ -338,7 +338,7 @@ impl Synths {
     }
 
     pub fn load(&self, s: Score) {
-        let _ = self.0.send(Say::Score(s));
+        let _ = self.0.send(Say::Score(Box::new(s)));
     }
 
     /// Turns a synth's knob now, and for good.
@@ -528,7 +528,7 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
             }
             Ok(Say::Score(s)) => {
                 // The same synths go on with the edited song from where it is; notes held are let go of.
-                let was = std::mem::replace(&mut score, s);
+                let was = std::mem::replace(&mut score, *s);
                 hand.release(|p, b| ports.send(&was.ports[usize::from(p)], b));
                 fingers.follow(&score, &was.ports, |p, b| ports.send(p, b));
                 news(&was, &score).for_each(|(p, b)| ports.send(p, b));

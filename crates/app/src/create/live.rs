@@ -1108,7 +1108,6 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let span = i64::from(steps * super::STEP) * TICK;
     let start = i64::from(lead * super::STEP) * TICK;
     b.project.looped = Some((start, start + span));
-    b.project.origin = shift * i64::from(super::STEP) * TICK;
     (b, span)
 }
 

@@ -86,6 +86,8 @@ pub fn tempo_map(p: &Project, shift: i64) -> studio::TempoMap {
     let start = (-shift).max(0) as u32;
     let tick = |s: u32| (i64::from(s) + shift) * i64::from(STEP) * TICK;
     let mut m = studio::TempoMap::new(f64::from(p.bpm_at(start as f32)));
+    m.origin = -shift * i64::from(STEP) * TICK;
+    m.bar = i64::from(p.bar_start(start) * STEP) * TICK;
     let sig = p.sig_at(start);
     m.set_meter(0, sig.0.into(), sig.1.into());
     // Before the song, the count-in keeps its first tempo.
@@ -938,6 +940,18 @@ mod tests {
         assert!(frames.abs_diff(bar + (TAIL * RATE as f32) as usize) < 4, "{frames} frames");
         let peak = out[..8000].iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.01, "the kick on the one is heard: {peak}");
+    }
+
+    #[test]
+    fn a_song_played_from_inside_a_bar_knows_its_own_beat_and_bar() {
+        let p = Project::default();
+        // From the 26th step, two into its third beat, with no count-in and with a bar of one.
+        for (shift, start) in [(-26i64, 26i64), (16 - 26, 10)] {
+            let m = tempo_map(&p, shift);
+            let step = i64::from(STEP) * TICK;
+            assert_eq!((m.origin, m.bar), (start * step, start / 16 * 16 * step), "{shift}");
+        }
+        assert_eq!((tempo_map(&p, 16).origin, tempo_map(&p, 16).bar), (-16 * i64::from(STEP) * TICK, 0));
     }
 
     #[test]

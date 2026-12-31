@@ -51,7 +51,12 @@ impl Project {
 
     /// The strips in group `g`, those of groups inside it too.
     pub fn members(&self, g: usize) -> Vec<usize> {
-        (1..self.strips.len()).filter(|&i| self.groups_of(i).contains(&g)).collect()
+        (1..self.strips.len()).filter(|&i| self.is_in(i, g)).collect()
+    }
+
+    /// Whether strip `i` is in group `g`, or in a group that is.
+    pub fn is_in(&self, i: usize, g: usize) -> bool {
+        self.groups_of(i).contains(&g)
     }
 
     /// Whether strip `i` is out of sight in a folded group.
@@ -98,11 +103,12 @@ impl Project {
         }
         let way = self.strips[g].output;
         self.strips.iter_mut().filter(|s| s.output == g).for_each(|s| s.output = way);
-        for i in 0..self.channels.len() {
-            if self.channels[i].strip == g {
-                self.channels[i].strip = if way == NOWHERE { 0 } else { way };
-            }
+        // A channel and a track of sound always play somewhere.
+        let on = if way == NOWHERE { 0 } else { way };
+        for c in &mut self.channels {
+            c.outputs.iter_mut().chain([&mut c.strip]).filter(|to| **to == g).for_each(|to| *to = on);
         }
+        self.tracks.iter_mut().filter(|t| t.strip == g).for_each(|t| t.strip = on);
         self.remove_strip(g);
     }
 
@@ -155,12 +161,25 @@ mod tests {
         assert_eq!(p.members(all).len(), 4);
         p.strips[all].group = Group::Folded;
         assert!(p.members(all).iter().all(|&i| p.is_folded_away(i)) && !p.is_folded_away(all));
+        p.track_mut(2).strip = all;
+        p.channels[0].outputs = vec![all];
+        p.strips[all].output = 1;
         p.ungroup(all);
+        assert_eq!((p.track(2).strip, p.channels[0].outputs[0]), (1, 1), "sound and a plugin's outputs go along");
+        p.strips.iter_mut().filter(|s| s.output == 1).for_each(|s| s.output = 0);
         assert_eq!(
             (way(&p, "Low"), way(&p, "Keys"), way(&p, "Bass")),
             ("Master".into(), "Master".into(), "Low".into())
         );
         assert!(p.group_strips(&[0], "None").is_none(), "the master is in no group");
+    }
+
+    #[test]
+    fn groups_that_lead_round_in_a_broken_file_are_walked_to_an_end() {
+        let mut p = five();
+        (p.strips[2].output, p.strips[3].output) = (3, 2);
+        (1..4).for_each(|i| p.strips[i].group = Group::Open);
+        assert!(p.is_in(2, 3) && !p.is_in(2, 1) && p.members(1).is_empty());
     }
 
     #[test]

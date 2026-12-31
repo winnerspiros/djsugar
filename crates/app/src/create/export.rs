@@ -310,8 +310,9 @@ fn reaches(p: &Project, s: usize, of: impl Fn(usize) -> bool) -> bool {
 /// play on unheard, so what they key in a part alone moves as it does in the whole mix.
 fn only_keying(q: &mut Project, x: &Piece) -> Vec<usize> {
     let n = q.strips.len();
-    let own: Vec<usize> =
-        (x.channels.iter().map(|&c| q.channels[c].strip)).chain(x.tracks.iter().map(|&t| q.track(t).strip)).collect();
+    let sounding = x.channels.iter().map(|&c| &q.channels[c]);
+    let mut own: Vec<usize> = sounding.flat_map(|c| c.outputs.iter().copied().chain([c.strip])).collect();
+    own.extend(x.tracks.iter().map(|&t| q.track(t).strip));
     let mut unheard = Vec::new();
     for k in (1..n).filter(|&k| q.strips.iter().any(|s| s.hears(Ear::Strip(k)))) {
         let mut up = vec![k];
@@ -329,6 +330,21 @@ fn only_keying(q: &mut Project, x: &Piece) -> Vec<usize> {
         let s = &mut q.strips[i];
         s.sends.retain(|x| unheard.contains(&x.to));
         s.output = if unheard.contains(&s.output) { s.output } else { NOWHERE };
+    }
+    // A plugin that plays into one of these through one of its outputs and elsewhere through others: those go nowhere.
+    let split = |c: &super::Channel| {
+        let ways = || c.outputs.iter().chain([&c.strip]);
+        ways().any(|to| unheard.contains(to)) && !ways().all(|to| unheard.contains(to))
+    };
+    if (0..q.channels.len()).any(|c| !x.channels.contains(&c) && split(&q.channels[c])) {
+        let away = q.add_strip("");
+        q.strips[away].output = NOWHERE;
+        let others = q.channels.iter_mut().enumerate().filter(|(c, ch)| !x.channels.contains(c) && split(ch));
+        for (_, ch) in others {
+            let ways = ch.outputs.iter_mut().chain([&mut ch.strip]);
+            ways.filter(|to| !unheard.contains(to)).for_each(|to| *to = away);
+        }
+        unheard.push(away);
     }
     unheard
 }
@@ -962,6 +978,21 @@ mod tests {
         p.channels[4].mute = false;
         (p.strips[2].solo, p.strips[0].solo) = (false, true);
         assert_eq!(heard_on(&p, c), [1, 3], "the master alone is everything");
+    }
+
+    #[test]
+    fn a_plugins_own_output_that_keys_another_strip_stays_in_its_stem() {
+        let mut p = Project::default();
+        p.channels[0].outputs = vec![3];
+        p.strips[2].inserts[0] = super::super::Insert { key: Some(Ear::Strip(3)), ..super::super::Insert::new(6) };
+        let piece = |c: usize| Piece { name: String::new(), channels: vec![c], tracks: Vec::new(), strip: None };
+        let mut q = p.clone();
+        assert!(only_keying(&mut q, &piece(0)).is_empty() && q.strips[3].output == 0, "the kick's stem has all of it");
+        let mut q = p.clone();
+        let unheard = only_keying(&mut q, &piece(4));
+        let away = q.strips.len() - 1;
+        assert_eq!((unheard, q.strips[3].output, q.strips[away].output), (vec![3, away], NOWHERE, NOWHERE));
+        assert_eq!((q.channels[0].strip, &q.channels[0].outputs[..], q.channels[1].strip), (away, &[3][..], 1));
     }
 
     #[test]

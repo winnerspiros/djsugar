@@ -690,7 +690,9 @@ impl Create {
                 self.draw_columns(None, self.tap);
             }
             Fx::KeepChain => {
-                let fx = self.project.strips[self.desk.strip].inserts.to_vec();
+                let mut fx = self.project.strips[self.desk.strip].inserts.to_vec();
+                // A strip of this project's means nothing to the next.
+                fx.iter_mut().for_each(|x| x.key = x.key.filter(|k| k.strip().is_none()));
                 self.keep(s, CHAIN, fx);
             }
             Fx::Chains => self.show(Over::Chains),
@@ -701,6 +703,7 @@ impl Create {
                 for (slot, x) in st.inserts.iter_mut().zip(fx.into_iter().chain(std::iter::repeat(Insert::new(0)))) {
                     *slot = x;
                 }
+                self.project.settle_keys(self.desk.strip);
                 self.fx.over = Over::None;
             }
             Fx::Menu(d) => self.menu_press(s, d),
@@ -724,6 +727,7 @@ impl Create {
                 if let Some(ins) = self.open_fx() {
                     *ins = other;
                 }
+                self.project.settle_keys(at.0);
             }
             None => say(s, "Kept: turn the knobs, then A/B swaps the two".into()),
         }

@@ -540,6 +540,7 @@ impl Create {
                 if let Some(fx) = self.desk.copied {
                     self.edit();
                     self.project.strips[i].inserts = fx;
+                    self.project.settle_keys(i);
                 }
             }
             // The master stays first and is always there.
