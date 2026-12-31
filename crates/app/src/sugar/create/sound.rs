@@ -61,6 +61,15 @@ pub enum Sp {
     ToNotes,
     /// The notes heard in the sample as a multi-sample on a new channel, each on its own key.
     ToKeys,
+    /// The sample editor's second row of tools, or back to the first.
+    More,
+    /// The trim put about the part that sounds.
+    TrimSilence,
+    Mono,
+    SwapSides,
+    Invert,
+    /// The wave's resting level brought to nought.
+    Level,
     /// The library song picked, split into stems that become channels.
     Stems,
 }
@@ -80,6 +89,8 @@ struct Cuts {
     tune: Vec<Sung>,
     /// The tune's notes from their attacks, each with the key heard in it.
     notes: Vec<ear::Found>,
+    /// The part of it that sounds, as shares of the whole.
+    sounds: (f32, f32),
 }
 
 type Split = Result<Vec<(String, PathBuf)>, String>;
@@ -107,6 +118,8 @@ pub struct Panel {
     wave: Rect,
     /// The trim edge a drag on the waveform holds: start or end.
     holding_end: bool,
+    /// The sample editor shows its second row of tools.
+    more: bool,
 }
 
 impl std::fmt::Debug for Panel {
@@ -280,6 +293,15 @@ impl Create {
                 self.edit();
             }
             Sp::Stems => self.split_picked(s),
+            Sp::More => self.panel.more = !self.panel.more,
+            Sp::TrimSilence => {
+                let Some(sounds) = self.silence() else { return };
+                self.edit();
+                if let Some(e) = self.sample_edit() {
+                    (e.start, e.end) = sounds;
+                }
+                self.audition();
+            }
             Sp::Tune => self.tune_by_ear(s),
             Sp::ToNotes => self.tune_to_notes(s),
             Sp::ToKeys => match own_dir("maps") {
@@ -314,6 +336,10 @@ impl Create {
                     }
                     Sp::Gain(by) => e.gain = (e.gain + f32::from(by) * GAIN_STEP).clamp(-24.0, 24.0),
                     Sp::Reset => *e = Edit::default(),
+                    Sp::Mono => e.mono = !e.mono,
+                    Sp::SwapSides => e.swap = !e.swap,
+                    Sp::Invert => e.invert = !e.invert,
+                    Sp::Level => e.level = !e.level,
                     Sp::ToPattern => {
                         self.slices_to_pattern();
                         return;
@@ -408,6 +434,16 @@ impl Create {
         };
         let (file, _, _, heard, cuts) = self.panel.look.as_ref()?;
         (file == path).then_some((*e, heard, cuts))
+    }
+
+    /// The part of the open sample that sounds, when its trim is not about it already and there is silence
+    /// enough at an end to be worth cutting.
+    fn silence(&self) -> Option<(f32, f32)> {
+        let (e, _, cuts) = self.looked()?;
+        let (from, to) = cuts.sounds;
+        let worth = to > from && (from > 0.005 || to < 0.995);
+        let there = (e.start - from).abs() < 1e-4 && (e.end - to).abs() < 1e-4;
+        (worth && !there).then_some((from, to))
     }
 
     /// Semitones the open sample's edit moves it: its pitch steps and its fit to the song's key.
@@ -633,7 +669,8 @@ impl Create {
             let onsets = Onsets::find(&s);
             let notes = ear::found(&s, &tune, &onsets.at(0.6));
             let hits = onsets.slices(0.6).len();
-            let cuts = Cuts { hits, marks, frames: s.len(), rate: s.rate, tune, notes };
+            let sounds = crate::create::sound::sounding(&s);
+            let cuts = Cuts { hits, marks, frames: s.len(), rate: s.rate, tune, notes, sounds };
             let heard = hear(&s);
             if let Ok(mut o) = out.lock() {
                 *o = Some((path, peaks, secs, heard, cuts));
@@ -866,7 +903,7 @@ impl Create {
         let tune = self.sample_note().map(|k| (format!("Tune {}", ear::name(k)), self.in_tune(), Sp::Tune));
         let sung = self.looked().is_some_and(|l| l.2.tune.len() > 1);
         let apart = self.looked().is_some_and(|l| ear::keys(&l.2.notes) > 1);
-        let toggles = [
+        let first = [
             Some(("Reverse".to_owned(), e.reverse, Sp::Reverse)),
             Some(("Normalize".to_owned(), e.normalize, Sp::Normalize)),
             Some(("Fit tempo".to_owned(), e.fit_tempo, Sp::FitTempo)),
@@ -877,8 +914,20 @@ impl Create {
             sung.then(|| ("To notes".to_owned(), false, Sp::ToNotes)),
             apart.then(|| ("To keys".to_owned(), false, Sp::ToKeys)),
             Some(("To synth".to_owned(), false, Sp::Table)),
+            // Lit when a tool of the second row is on, so it is not forgotten there.
+            Some(("More".to_owned(), e.mono || e.swap || e.invert || e.level, Sp::More)),
             Some(("Reset".to_owned(), false, Sp::Reset)),
         ];
+        // The second row: what is done to a take once, and a sampler's small switches.
+        let second = [
+            self.silence().map(|_| ("Trim silence".to_owned(), false, Sp::TrimSilence)),
+            Some(("Mono".to_owned(), e.mono, Sp::Mono)),
+            Some(("Swap sides".to_owned(), e.swap, Sp::SwapSides)),
+            Some(("Invert".to_owned(), e.invert, Sp::Invert)),
+            Some(("Remove DC".to_owned(), e.level, Sp::Level)),
+            Some(("Back".to_owned(), false, Sp::More)),
+        ];
+        let toggles = if self.panel.more { &second[..] } else { &first[..] };
         let mut x = r.x + 8.0;
         for (label, on, t) in toggles.iter().flatten() {
             let (label, on, t) = (label.as_str(), *on, *t);
@@ -1306,6 +1355,41 @@ mod tests {
         assert_eq!(s.create.slice_count(), 2);
         press(&mut s, Sp::Slicing);
         assert_eq!(edit_of(&s, c).slicing, Slicing::Whole, "and round again");
+    }
+
+    #[test]
+    fn the_second_row_trims_silence_and_has_the_small_switches() {
+        let mut s = state();
+        let c = sample(&mut s);
+        looked(&mut s, Cuts { sounds: (0.25, 0.75), ..Cuts::default() });
+        let drawn = |s: &mut State, t: Sp| {
+            super::super::tests::paint_at(s, 890.0, 411.0);
+            s.rect_of(Target::Create(Cr::Sound(t)))
+        };
+        assert!(drawn(&mut s, Sp::Mono).is_none() && drawn(&mut s, Sp::Reverse).is_some());
+        press(&mut s, Sp::More);
+        for t in [Sp::TrimSilence, Sp::Mono, Sp::SwapSides, Sp::Invert, Sp::Level, Sp::More] {
+            let r = drawn(&mut s, t).unwrap_or_else(|| panic!("{t:?}"));
+            assert!(r.h >= 36.0 && r.w >= TOUCH && r.x + r.w <= 890.5, "{t:?}: {r:?}");
+        }
+        assert!(drawn(&mut s, Sp::Reverse).is_none(), "one row at a time");
+        press(&mut s, Sp::TrimSilence);
+        let e = edit_of(&s, c);
+        assert_eq!((e.start, e.end), (0.25, 0.75));
+        assert!(drawn(&mut s, Sp::TrimSilence).is_none(), "nothing left to trim");
+        for t in [Sp::Mono, Sp::SwapSides, Sp::Invert, Sp::Level, Sp::Invert] {
+            press(&mut s, t);
+        }
+        let e = edit_of(&s, c);
+        assert_eq!((e.mono, e.swap, e.invert, e.level), (true, true, false, true));
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert!(edit_of(&s, c).invert, "each a step of undo");
+        press(&mut s, Sp::More);
+        assert!(drawn(&mut s, Sp::Reverse).is_some() && drawn(&mut s, Sp::Mono).is_none(), "and back");
+        // A sound with no silence about it has nothing to trim.
+        looked(&mut s, Cuts { sounds: (0.0, 1.0), ..Cuts::default() });
+        press(&mut s, Sp::More);
+        assert!(drawn(&mut s, Sp::TrimSilence).is_none() && drawn(&mut s, Sp::Mono).is_some());
     }
 
     #[test]

@@ -53,6 +53,12 @@ pub struct Edit {
     /// Moved to the song's key, from the key heard in it.
     pub fit_key: bool,
     pub slicing: Slicing,
+    /// Both sides made one; left and right changed over; the wave turned upside down; its resting level
+    /// brought to nought.
+    pub mono: bool,
+    pub swap: bool,
+    pub invert: bool,
+    pub level: bool,
 }
 
 impl Default for Edit {
@@ -69,6 +75,10 @@ impl Default for Edit {
             fit_tempo: false,
             fit_key: false,
             slicing: Slicing::Whole,
+            mono: false,
+            swap: false,
+            invert: false,
+            level: false,
         }
     }
 }
@@ -133,9 +143,44 @@ fn note_slices(s: &Sample) -> Vec<(usize, usize)> {
     if cut.is_empty() { vec![(0, s.len())] } else { cut }
 }
 
+/// The part of `s` that sounds, as shares of the whole: from just before it first comes within 48 dB of its
+/// loudest to a little after it last is within 60 dB. The whole of a silent sound.
+pub fn sounding(s: &Sample) -> (f32, f32) {
+    let loud = |i: usize| s.left[i].abs().max(s.right[i].abs());
+    let peak = (0..s.len()).map(loud).fold(0.0f32, f32::max);
+    let first = (0..s.len()).find(|&i| loud(i) > 0.004 * peak);
+    let (Some(first), Some(last)) = (first, (0..s.len()).rfind(|&i| loud(i) > 0.001 * peak)) else { return (0.0, 1.0) };
+    let ms = |m: f32| (m * s.rate / 1000.0) as usize;
+    let n = s.len() as f32;
+    (first.saturating_sub(ms(2.0)) as f32 / n, (last + 1 + ms(10.0)).min(s.len()) as f32 / n)
+}
+
 impl Edit {
     pub fn is_plain(&self) -> bool {
         *self == Edit::default()
+    }
+
+    /// The small changes to a sound's two sides, in the order a desk has them: its resting level taken out, both
+    /// made one, changed over, turned upside down.
+    fn sides(&self, s: &mut Sample) {
+        if self.level {
+            for side in [&mut s.left, &mut s.right] {
+                let rest = (side.iter().map(|x| f64::from(*x)).sum::<f64>() / side.len().max(1) as f64) as f32;
+                side.iter_mut().for_each(|x| *x -= rest);
+            }
+        }
+        if self.mono {
+            for (l, r) in s.left.iter_mut().zip(&mut s.right) {
+                *l = (*l + *r) * 0.5;
+                *r = *l;
+            }
+        }
+        if self.swap {
+            std::mem::swap(&mut s.left, &mut s.right);
+        }
+        if self.invert {
+            s.left.iter_mut().chain(&mut s.right).for_each(|x| *x = -*x);
+        }
     }
 
     /// The sample as edited for a song at `bpm` in `root` (`minor`), with its slices.
@@ -147,6 +192,7 @@ impl Edit {
         if self.reverse {
             out = out.reversed();
         }
+        self.sides(&mut out);
         let shift = f32::from(self.semis) + if self.fit_key { fit_shift(heard, root, minor) } else { 0.0 };
         let ratio = match heard.bpm {
             Some(from) if self.fit_tempo => from / bpm.max(20.0),
@@ -196,6 +242,7 @@ impl Edit {
             "reverse": self.reverse, "normalize": self.normalize, "gain": self.gain, "semis": self.semis,
             "fit_tempo": self.fit_tempo, "fit_key": self.fit_key,
             "slicing": Slicing::ALL.iter().position(|s| *s == self.slicing).unwrap_or(0),
+            "mono": self.mono, "swap": self.swap, "invert": self.invert, "level": self.level,
         })
     }
 
@@ -216,6 +263,10 @@ impl Edit {
             fit_tempo: b("fit_tempo"),
             fit_key: b("fit_key"),
             slicing: Slicing::ALL[(u("slicing") as usize).min(Slicing::ALL.len() - 1)],
+            mono: b("mono"),
+            swap: b("swap"),
+            invert: b("invert"),
+            level: b("level"),
         }
     }
 }
@@ -315,6 +366,39 @@ mod tests {
         let hush = Sample::mono(rate, vec![0.0; 4800]);
         assert_eq!(e.apply(&hush, Heard::default(), 120.0, 0, false).1, [(0, 4800)], "no tune: the whole");
         assert_eq!(Edit::from_json(&e.to_json()), e);
+    }
+
+    #[test]
+    fn the_sides_are_levelled_made_one_changed_over_and_turned_over() {
+        let s = Sample::stereo(1000.0, vec![0.6, 0.2, 0.6, 0.2], vec![-0.1, -0.1, 0.1, 0.1]);
+        let made = |e: Edit| e.apply(&s, Heard::default(), 120.0, 0, false).0;
+        let near = |got: &[f32], want: [f32; 4]| got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6);
+        let level = made(Edit { level: true, ..Edit::default() });
+        assert!(near(&level.left, [0.2, -0.2, 0.2, -0.2]) && near(&level.right, [-0.1, -0.1, 0.1, 0.1]));
+        let mono = made(Edit { mono: true, ..Edit::default() });
+        assert!(near(&mono.left, [0.25, 0.05, 0.35, 0.15]) && mono.left == mono.right);
+        let swap = made(Edit { swap: true, invert: true, ..Edit::default() });
+        assert!(near(&swap.left, [0.1, 0.1, -0.1, -0.1]) && near(&swap.right, [-0.6, -0.2, -0.6, -0.2]));
+        let all = Edit { level: true, mono: true, swap: true, invert: true, ..Edit::default() };
+        assert!(near(&made(all).right, [-0.05, 0.15, -0.15, 0.05]), "levelled first, then made one");
+        assert_eq!(Edit::from_json(&all.to_json()), all);
+        assert!(!all.is_plain() && !Edit::from_json(&json!({})).mono, "an older file has none of them");
+    }
+
+    #[test]
+    fn the_part_that_sounds_is_found_with_a_little_room() {
+        let rate = 48_000.0;
+        // A second of hiss far below the sound, half a second of sound that dies away, a second of nothing.
+        let mut sound: Vec<f32> = (0..48_000).map(|i| if i % 2 == 0 { 0.0002 } else { -0.0002 }).collect();
+        sound.extend((0..24_000).map(|i| 0.5 * (i as f32 * 0.05).sin() * (-(i as f32) / 4000.0).exp()));
+        sound.extend(vec![0.0; 48_000]);
+        let (from, to) = sounding(&Sample::mono(rate, sound));
+        let (from, to) = (from * 120_000.0, to * 120_000.0);
+        assert!((47_800.0..=48_010.0).contains(&from), "just before the sound: {from}");
+        assert!((60_000.0..=73_000.0).contains(&to), "where it has died away, not where it is loud: {to}");
+        assert_eq!(sounding(&Sample::mono(rate, vec![0.0; 100])), (0.0, 1.0));
+        assert_eq!(sounding(&Sample::mono(rate, Vec::new())), (0.0, 1.0));
+        assert_eq!(sounding(&Sample::mono(rate, vec![0.5; 100])), (0.0, 1.0), "all of it sounds");
     }
 
     #[test]
