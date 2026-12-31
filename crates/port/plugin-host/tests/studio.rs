@@ -8,7 +8,7 @@ use djsugar_studio::fx::{EffectKind, EffectSpec, PluginFormat, PluginRef};
 use djsugar_studio::plugin::{Phase, Place};
 use djsugar_studio::project::{Project, TrackSource};
 use djsugar_studio::{
-    Bank, Clip, ClipBody, Command, Engine, Note, PPQ, ParamId, Sample, Setup, Slot, Studio, Target, connect, render,
+    Bank, Clip, Command, Engine, Note, PPQ, ParamId, Sample, Setup, Slot, Studio, Target, connect, render,
 };
 
 const RATE: f32 = 48_000.0;
@@ -58,8 +58,7 @@ fn song(level: f32) -> (Project, Bank, u16) {
     bank.insert(1, Sample::mono(RATE, vec![level; 96_000]));
     let mut p = Project::new("Plugins");
     let t = p.add_track("Level", TrackSource::Audio);
-    let body = ClipBody::Audio { sample: 1, offset: 0, gain_db: 0.0 };
-    p.track_mut(t).unwrap().clips.push(Clip { start: 0, len: 4 * PPQ, body });
+    p.track_mut(t).unwrap().clips.push(Clip::audio(0, 4 * PPQ, 1));
     (p, bank, t)
 }
 
@@ -191,8 +190,7 @@ fn an_instrument_plugin_gets_its_notes_and_the_tempo() {
     p.tempo.set(0, 128.0);
     let t = p.add_track("Plugin", TrackSource::Plugin(gain(&[TEMPO_OUT])));
     let pat = p.add_pattern("Notes", PPQ, vec![Note::new(0, PPQ / 2, 64, 1.0)]);
-    let body = ClipBody::Pattern { id: pat, offset: 0 };
-    p.track_mut(t).unwrap().clips.push(Clip { start: PPQ, len: 4 * PPQ, body });
+    p.track_mut(t).unwrap().clips.push(Clip::pattern(PPQ, 4 * PPQ, pat));
     let bank = Bank::default();
     let (studio, mut engine) = connect(&p, &bank, setup());
     let place = Place { strip: t, slot: Slot::Source };

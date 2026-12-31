@@ -692,9 +692,11 @@ mod tests {
         spec.inserts.extend([EffectKind::Distortion, EffectKind::Reverb].map(EffectSpec::new));
         let mut s = strip(&Strip { fx_off: true, ..spec.clone() });
         let out = run(&mut s, 4, saw);
-        assert!((0..out.len()).all(|i| close(out[i], saw(i))));
+        let held = s.latency();
+        assert!((held..out.len()).all(|i| close(out[i], saw(i - held))));
         s.set(STRIP_FX, 1.0);
-        assert!(run(&mut s, 4, saw).iter().enumerate().any(|(i, o)| !close(*o, saw(i))));
+        let out = run(&mut s, 4, saw);
+        assert!((held..out.len()).any(|i| !close(out[i], saw(i - held))));
     }
 
     #[test]
