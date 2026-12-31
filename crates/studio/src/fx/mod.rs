@@ -8,6 +8,7 @@ mod dehum;
 mod delay;
 mod double;
 mod drive;
+mod drums;
 mod dynamics;
 mod eq;
 mod filter;
@@ -21,6 +22,7 @@ mod hush;
 mod imager;
 mod kit;
 mod linear;
+mod looper;
 mod modulation;
 mod opto;
 mod pitch;
@@ -29,16 +31,19 @@ mod pump;
 mod rhythm;
 mod rider;
 mod rig;
+mod rise;
 mod smear;
 mod space;
 mod stereo;
 mod strip;
+mod sweep;
 mod tame;
 #[cfg(test)]
 mod testkit;
 mod tilt;
 mod vinyl;
 mod vocoder;
+mod voice;
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +54,7 @@ pub use dehum::*;
 pub use delay::*;
 pub use double::*;
 pub use drive::*;
+pub use drums::*;
 pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
@@ -61,6 +67,7 @@ pub use heat::*;
 pub use hush::*;
 pub use imager::*;
 pub use linear::*;
+pub use looper::*;
 pub use modulation::*;
 pub use opto::*;
 pub use pitch::*;
@@ -69,14 +76,17 @@ pub use pump::*;
 pub use rhythm::*;
 pub use rider::*;
 pub use rig::*;
+pub use rise::*;
 pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use strip::*;
+pub use sweep::*;
 pub use tame::*;
 pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
+pub use voice::*;
 
 use crate::param::{Desc, desc};
 use crate::sample::Sample;
@@ -288,6 +298,11 @@ effects! {
     Carve "Carve" Dynamics CARVE_PARAMS Carve;
     Opto "Opto" Dynamics OPTO_PARAMS Opto;
     Harmony "Harmony" Pitch HARMONY_PARAMS Harmony;
+    Looper "Loop" Beat LOOP_PARAMS Looper;
+    Sweep "Sweep" Filter SWEEP_PARAMS Sweep;
+    Rise "Rise" Beat RISE_PARAMS Rise;
+    Voice "Voice" Dynamics VOICE_PARAMS Voice;
+    Drums "Drums" Dynamics DRUMS_PARAMS Drums;
 }
 
 impl EffectKind {
@@ -428,6 +443,8 @@ impl EffectSpec {
             (EffectKind::Harmony, 0) => &NOTES,
             (EffectKind::Harmony, 1) => &TUNE_SCALES,
             (EffectKind::Harmony, 2 | 4) => &INTERVALS,
+            (EffectKind::Looper, 0) => &LOOP_DOES,
+            (EffectKind::Sweep, 2) => &SLOPES,
             _ => return None,
         })
     }

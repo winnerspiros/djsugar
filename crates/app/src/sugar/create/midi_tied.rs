@@ -84,8 +84,8 @@ impl Create {
             Td::Flip => std::mem::swap(&mut b.low, &mut b.high),
             Td::Any(true) => b.port.clear(),
             // The device it is on now is the one last heard from.
-            Td::Any(false) => b.port = heard.unwrap_or_default(),
-            Td::Pick(_) | Td::Again | Td::Several(_) | Td::Here(_) => {}
+            Td::Any(false) if b.port.is_empty() => b.port = heard.unwrap_or_default(),
+            Td::Any(false) | Td::Pick(_) | Td::Again | Td::Several(_) | Td::Here(_) => {}
         });
         self.keep_links();
     }
@@ -292,6 +292,9 @@ mod tests {
         s.create.links().cancel();
         tap(&mut s, Md::Tie(Td::Any(false)));
         assert_eq!(tie(&mut s).port, "Other", "the one last moved");
+        s.create.midi.panel.hear("Third", [0x90, 1, 1]);
+        tap(&mut s, Md::Tie(Td::Any(false)));
+        assert_eq!(tie(&mut s).port, "Other", "pressed again it stays");
         for (w, h) in [(915.0, 412.0), (412.0, 915.0), (360.0, 800.0)] {
             let mut seen = Vec::new();
             for k in 0..30 {

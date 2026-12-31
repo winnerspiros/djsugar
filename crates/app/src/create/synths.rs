@@ -61,6 +61,17 @@ pub struct Way {
     pub figure: Figure,
 }
 
+impl Score {
+    /// Has a synth's knob stand where it was turned to since this was made.
+    fn put(&mut self, port: &str, bytes: [u8; 3]) {
+        let Some(p) = self.ports.iter().position(|x| x == port).map(|p| p as u16) else { return };
+        match self.set.iter_mut().find(|(q, b)| *q == p && b[..2] == bytes[..2]) {
+            Some((_, b)) => *b = bytes,
+            None => self.set.push((p, bytes)),
+        }
+    }
+}
+
 /// Bank and program changes that set a synth up, and its knobs that were turned.
 fn set_up(port: u16, m: &MidiOut) -> Vec<(u16, [u8; 3])> {
     let ch = m.channel & 0xf;
@@ -152,6 +163,8 @@ enum Say {
     /// A key of a channel, let go at velocity 0; whether its arpeggio may hold it on.
     Key(u16, u8, u8, bool),
     Panic,
+    /// A knob turned by hand: it is where the song comes back to from then on.
+    Knob(Arc<str>, [u8; 3]),
 }
 
 /// Where the engine is between its buffers.
@@ -313,7 +326,7 @@ impl Synths {
         let (tx, rx) = channel();
         let sent = move || {
             let one = |say| match say {
-                Say::Now(p, b) => Some((p.to_string(), b)),
+                Say::Now(p, b) | Say::Knob(p, b) => Some((p.to_string(), b)),
                 Say::Key(c, key, vel, _) => {
                     Some((format!("channel {c}"), [if vel > 0 { 0x90 } else { 0x80 }, key, vel]))
                 }
@@ -326,6 +339,11 @@ impl Synths {
 
     pub fn load(&self, s: Score) {
         let _ = self.0.send(Say::Score(s));
+    }
+
+    /// Turns a synth's knob now, and for good.
+    pub fn knob(&self, port: &Arc<str>, bytes: [u8; 3]) {
+        let _ = self.0.send(Say::Knob(port.clone(), bytes));
     }
 
     /// Sends a message now, as it is.
@@ -504,6 +522,10 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
             Ok(Say::Now(port, bytes)) => ports.send(&port, bytes),
             Ok(Say::Key(channel, key, vel, held)) => fingers.key(channel, key, vel, held),
             Ok(Say::Panic) => fingers.stop(|p, b| ports.send(&score.ports[usize::from(p)], b)),
+            Ok(Say::Knob(port, bytes)) => {
+                score.put(&port, bytes);
+                ports.send(&port, bytes);
+            }
             Ok(Say::Score(s)) => {
                 // The same synths go on with the edited song from where it is; notes held are let go of.
                 let was = std::mem::replace(&mut score, s);
@@ -653,6 +675,13 @@ mod tests {
         got.clear();
         h.seek(&late, 0, |_, b| got.push(b));
         assert_eq!(got, [[0xb0, 74, 90]]);
+        // Turned again by hand with nothing made anew, it is that it comes back to.
+        let mut turned = late.clone();
+        turned.put("Synth", [0xb0, 74, 33]);
+        turned.put("Gone", [0xb0, 74, 1]);
+        got.clear();
+        h.seek(&turned, 0, |_, b| got.push(b));
+        assert_eq!(got, [[0xb0, 74, 33]]);
         // Let go of alone, its knobs stay; an edited song has them where it is by now.
         got.clear();
         h.release(|_, b| got.push(b));

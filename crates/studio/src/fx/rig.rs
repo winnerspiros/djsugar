@@ -101,7 +101,7 @@ const ECHOES: [(usize, f32, f32); 2] = [(5, 0.0, 0.5), (2, 0.2, 0.6)];
 
 /// Plays a block through a pedal that is in use. One at nothing plays one more block, for its level to get there,
 /// and is then cleared: no old echo when it returns.
-fn pedal(run: &mut impl FnMut(&mut dyn Effect), rests: &mut bool, fx: &mut dyn Effect, amount: f32) {
+pub(super) fn pedal(run: &mut impl FnMut(&mut dyn Effect), rests: &mut bool, fx: &mut dyn Effect, amount: f32) {
     if amount > 0.0 {
         *rests = false;
         run(fx);

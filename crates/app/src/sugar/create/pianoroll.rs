@@ -18,6 +18,7 @@ use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Soun
 use crate::state::{Key, Mods, State, Target};
 
 mod key;
+mod marks;
 mod record;
 mod send;
 mod span;
@@ -151,6 +152,8 @@ pub enum Pr {
     Ghosts,
     /// The pattern's chords written along the ruler.
     Names,
+    /// The browser's picked sound drawn behind the notes.
+    Backdrop,
     Follow,
     Aloud,
     Typing,
@@ -173,6 +176,9 @@ pub enum Pr {
     Invert,
     /// Time put in, or taken out, where the chosen notes are, or a bar of it at the marker.
     Space(bool),
+    /// A marker put at the cursor, or taken from it; and marker `n` of the pattern tapped.
+    MarkHere,
+    Mark(u16),
     /// A setting of the open tool's knobs taken, ready-made ones first, or taken away while FORGET is on; and
     /// its knobs as they stand kept as one.
     Preset(u8),
@@ -182,6 +188,8 @@ pub enum Pr {
     Copying,
     /// The song's key told from its notes.
     FindKey,
+    /// Notes go with the key when it is changed.
+    Rekey,
 }
 
 /// The part of a note touched.
@@ -378,6 +386,8 @@ pub struct Roll {
     /// frames.
     pub names: bool,
     pub chord_keys: Vec<u128>,
+    /// The browser's picked sound is drawn behind the notes.
+    pub backdrop: bool,
     pub follow: bool,
     /// Notes are heard as they are put down and moved.
     pub aloud: bool,
@@ -419,6 +429,8 @@ pub struct Roll {
     pub presets: Vec<(String, [i32; KNOBS])>,
     /// Notes sent to another channel leave a copy here.
     pub copying: bool,
+    /// Every pitched channel's notes go with the song's key when it is changed.
+    pub rekey: bool,
     /// Asked to write a sound down, and the writing under way.
     asked: bool,
     listening: Option<Writing>,
@@ -475,6 +487,7 @@ impl Default for Roll {
             ghosts: true,
             names: true,
             chord_keys: Vec::new(),
+            backdrop: false,
             follow: true,
             aloud: true,
             typing: false,
@@ -504,6 +517,7 @@ impl Default for Roll {
             told: None,
             presets: Vec::new(),
             copying: false,
+            rekey: false,
             asked: false,
             listening: None,
             deaf: false,
@@ -598,7 +612,7 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 51] = [
+const TYPED: [(With, char, Pr); 52] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
     (With::None, 'd', Pr::Mode(Mode::Erase)),
@@ -612,6 +626,7 @@ const TYPED: [(With, char, Pr); 51] = [
     (With::None, 'k', Pr::Lock),
     (With::None, 'g', Pr::Ghosts),
     (With::None, 'l', Pr::LoopSpan),
+    (With::None, 'm', Pr::MarkHere),
     (With::Shift, 'q', Pr::Quick(Quick::Starts)),
     (With::Shift, 'd', Pr::Quick(Quick::Short)),
     (With::Ctrl, 'a', Pr::All),
@@ -1204,6 +1219,7 @@ impl Create {
                 self.roll.hold = Some(Hold::Keys);
             }
             Pr::Ruler => self.roll.hold = Some(Hold::Range { from: self.roll.grid.tick_at(at.0), moved: false }),
+            Pr::Mark(i) => self.roll_mark_tap(s, usize::from(i)),
             Pr::Overview => {
                 self.roll.hold = Some(Hold::Overview(self.roll_span()));
                 self.roll_moved(at);
@@ -1270,10 +1286,13 @@ impl Create {
                 | Pr::Fold(_)
                 | Pr::Ghosts
                 | Pr::Names
+                | Pr::Backdrop
                 | Pr::Follow
                 | Pr::Replace
+                | Pr::MarkHere
                 | Pr::LoopSpan
                 | Pr::Copying
+                | Pr::Rekey
                 | Pr::Preset(_)
                 | Pr::KeepKnobs
                 | Pr::Aloud
@@ -1297,12 +1316,16 @@ impl Create {
             }
             Pr::Root(n) => {
                 self.roll_edit();
-                self.project.root = n % 12;
+                let was = (std::mem::replace(&mut self.project.root, n % 12) % 12, self.project.scale);
+                self.roll_rekey(was);
             }
             Pr::Scale(n) => {
                 self.roll_edit();
-                self.project.scale = usize::from(n).min(SCALES.len() - 1);
+                let to = usize::from(n).min(SCALES.len() - 1);
+                let was = (self.project.root % 12, std::mem::replace(&mut self.project.scale, to));
+                self.roll_rekey(was);
             }
+            Pr::Rekey => self.roll.rekey ^= true,
             Pr::Lock => self.roll.lock ^= true,
             Pr::Chord(n) => self.roll.chord = usize::from(n).min(CHORDS.len() - 1),
             Pr::Voicing(n) => self.roll.voicing = usize::from(n),
@@ -1445,6 +1468,12 @@ impl Create {
             Pr::Fold(n) => (self.roll.fold, self.roll.centre) = (n.into(), true),
             Pr::Ghosts => self.roll.ghosts ^= true,
             Pr::Names => self.roll.names ^= true,
+            Pr::Backdrop => {
+                self.roll.backdrop ^= true;
+                if self.roll.backdrop && self.picked.is_none() {
+                    self.roll.told = Some("Pick a sound in the browser: it is drawn behind the notes".into());
+                }
+            }
             Pr::Follow => self.roll.follow ^= true,
             Pr::Aloud => {
                 self.roll.aloud ^= true;
@@ -1504,6 +1533,7 @@ impl Create {
                 self.roll.told = Some(kept.map_or_else(|e| e, |name| format!("Kept as {name}")));
                 self.roll.presets = tools::presets::kept(tool);
             }
+            Pr::MarkHere => self.roll_mark(),
             Pr::Space(insert) => {
                 let (snap, notes) = (ctx.snap.max(1), self.roll_notes());
                 let sel = || self.roll.sel.iter().filter_map(|&i| notes.get(i));
@@ -1529,6 +1559,7 @@ impl Create {
             | Pr::Menu(_)
             | Pr::Away
             | Pr::List
+            | Pr::Mark(_)
             | Pr::Knob(_) => {}
         }
         self.roll_clamp();
@@ -2285,6 +2316,8 @@ impl Create {
                     self.roll_rotate(by);
                 } else if m.shift || m.alt {
                     self.roll_nudge(by);
+                } else if m.ctrl {
+                    self.roll_to_mark(key == Key::Right);
                 } else {
                     self.roll.marker = (i64::from(self.roll.marker) + by).max(0) as u32;
                 }
@@ -2869,6 +2902,113 @@ mod tests {
         s.create.roll_do(Pr::SendTo(4));
         s.create.roll_do(Pr::SendTo(99));
         assert_eq!(there(&s).len(), 5, "to itself or to no channel nothing goes");
+    }
+
+    #[test]
+    fn notes_move_with_the_key_when_asked() {
+        let mut s = open(DESK, &[(0, 4, 60), (4, 4, 64), (8, 4, 67)]);
+        (s.create.project.root, s.create.project.scale) = (0, 1);
+        let drum = s.create.project.channels.iter().position(|c| !c.pitched()).expect("a drum");
+        s.create.project.patterns[0].notes[drum] = vec![Note::new(0, STEP, 60, 100)];
+        swipe(&mut s, Pr::Root(2), &[(0.0, 0.0)]);
+        assert_eq!(notes(&s), [(0, 4, 60), (4, 4, 64), (8, 4, 67)], "off, a new key moves nothing");
+        undo(&mut s);
+        swipe(&mut s, Pr::Menu(Menu::Key), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.rect_of(Target::Create(Cr::Roll(Pr::Rekey))).is_some(), "the list has it");
+        swipe(&mut s, Pr::Rekey, &[(300.0, 300.0)]);
+        swipe(&mut s, Pr::Root(2), &[(300.0, 300.0)]);
+        assert_eq!(notes(&s), [(0, 4, 62), (4, 4, 66), (8, 4, 69)], "up to D");
+        assert_eq!(s.create.project.patterns[0].notes[drum][0].pitch, 60, "a drum's key is its sound");
+        swipe(&mut s, Pr::Scale(2), &[(300.0, 300.0)]);
+        assert_eq!(notes(&s), [(0, 4, 62), (4, 4, 65), (8, 4, 69)], "minor: the third comes down");
+        undo(&mut s);
+        undo(&mut s);
+        assert_eq!(
+            (notes(&s)[1], s.create.project.root, s.create.project.scale),
+            ((4, 4, 64), 0, 1),
+            "undo, key and notes"
+        );
+    }
+
+    #[test]
+    fn a_picked_sound_is_drawn_behind_the_notes() {
+        let dir = std::env::temp_dir().join(format!("dj-roll-backdrop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Loop.wav");
+        std::fs::write(&path, crate::sounds::wav(1, 8_000, &vec![0.5; 2 * 8_000])).unwrap();
+        let mut s = open(DESK, &[(0, 4, 60)]);
+        assert!(s.create.roll_backdrop().is_none(), "off, nothing is read");
+        swipe(&mut s, Pr::Menu(Menu::View), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.rect_of(Target::Create(Cr::Roll(Pr::Backdrop))).is_some(), "the list has it");
+        swipe(&mut s, Pr::Backdrop, &[(300.0, 300.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.toast.as_ref().is_some_and(|t| t.0.contains("browser")), "nothing picked, it says what to do");
+        s.create.picked = Some(("Loop".into(), path));
+        let from = Instant::now();
+        while s.create.roll_backdrop().is_none() && from.elapsed().as_secs() < 20 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let peaks = s.create.roll_backdrop().expect("the sound is read");
+        let secs = peaks.frames() as f32 / peaks.rate();
+        assert!((secs - 2.0).abs() < 0.05 && peaks.span(0, peaks.frames())[1] > 0.4, "{secs} s");
+        let mut p = paint_at(&mut s, DESK.0, DESK.1);
+        let mut shapes = |s: &mut State| {
+            p.begin(1.0);
+            crate::sugar::paint(&mut p, s, DESK.0, DESK.1);
+            p.quads().len()
+        };
+        let with = shapes(&mut s);
+        s.create.roll_do(Pr::Backdrop);
+        assert!(shapes(&mut s) + 40 < with, "its columns are drawn, and gone when it is off");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn markers_name_places_along_a_pattern_and_the_cursor_goes_to_them() {
+        let mut s = open(DESK, &[(0, 4, 60), (40, 4, 64)]);
+        let marks = |s: &State| -> Vec<(u32, String)> {
+            s.create.project.patterns[0].marks.iter().map(|m| (m.at, m.name.clone())).collect()
+        };
+        s.create.roll.marker = 16 * STEP;
+        s.create_key(Key::Char('m'), Mods::default());
+        s.create.roll.marker = 4 * STEP + 3;
+        swipe(&mut s, Pr::Menu(Menu::Tools), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.rect_of(Target::Create(Cr::Roll(Pr::MarkHere))).is_some(), "the list has it");
+        swipe(&mut s, Pr::MarkHere, &[(300.0, 300.0)]);
+        swipe(&mut s, Pr::Away, &[(5.0, 5.0)]);
+        assert_eq!(marks(&s), [(4, "Verse".to_string()), (16, "Intro".to_string())], "in order, each a new part");
+        s.create.roll.marker = 0;
+        s.create_key(Key::Right, ctrl());
+        s.create_key(Key::Right, ctrl());
+        s.create_key(Key::Right, ctrl());
+        assert_eq!(s.create.roll.marker, 16 * STEP, "to the next, and no further than the last");
+        s.create_key(Key::Left, ctrl());
+        assert_eq!(s.create.roll.marker, 4 * STEP);
+        paint_at(&mut s, DESK.0, DESK.1);
+        let flag = s.rect_of(Target::Create(Cr::Roll(Pr::Mark(1)))).expect("a marker in view has its flag");
+        assert!(flag.w >= 43.5 && flag.h >= 30.0 && flag.y < s.create.roll.grid.r.y, "{flag:?}");
+        let ruler = s.create.roll.grid.r.y - 16.0;
+        let under = s.hits.iter().rev().find(|h| h.rect.hit(flag.x + 4.0, ruler)).map(|h| h.target);
+        assert_eq!(under, Some(Target::Create(Cr::Roll(Pr::Ruler))), "the ruler over it is free");
+        swipe(&mut s, Pr::Mark(1), &[(flag.x + 4.0, flag.y + 4.0)]);
+        assert_eq!(s.create.roll.marker, 16 * STEP, "a tap takes the cursor there");
+        swipe(&mut s, Pr::Mark(1), &[(flag.x + 4.0, flag.y + 4.0)]);
+        assert!(s.create.naming.is_some(), "a second tap names it");
+        s.create.typed_mut().clear();
+        s.create.typed_mut().push_str("Hook");
+        paint_at(&mut s, DESK.0, DESK.1);
+        s.create.typed_end(true);
+        assert_eq!(marks(&s)[1], (16, "Hook".to_string()));
+        // Kept in the file, and taken away by the same button that put it.
+        let back = Project::from_json(&s.create.project.to_json()).expect("it reads back");
+        assert_eq!(back.patterns[0].marks, s.create.project.patterns[0].marks);
+        s.create_key(Key::Char('m'), Mods::default());
+        assert_eq!(marks(&s), [(4, "Verse".to_string())]);
+        undo(&mut s);
+        assert_eq!(marks(&s).len(), 2, "one step of undo");
     }
 
     #[test]
@@ -3479,6 +3619,21 @@ mod tests {
             shoot("melody", &|c| c.open_tool(Tool::Melody));
             shoot("tune", &|c| c.roll_do(Pr::WholeTune));
             shoot("notes", &|c| c.roll.menu = Some(Menu::Notes));
+            shoot("loop", &|c| {
+                c.roll.sel = vec![7, 8, 9];
+                c.roll_do(Pr::LoopSpan);
+            });
+            shoot("marks", &|c| {
+                c.roll.marker = 8 * STEP;
+                c.roll_do(Pr::MarkHere);
+                c.roll.marker = 0;
+                c.roll_do(Pr::MarkHere);
+            });
+            shoot("presets", &|c| {
+                c.open_tool(Tool::Arp);
+                c.roll.presets = vec![("My arpeggio 1".into(), Tool::Arp.start())];
+                c.roll.menu = Some(Menu::Presets);
+            });
         }
     }
 
