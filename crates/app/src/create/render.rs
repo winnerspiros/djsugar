@@ -481,6 +481,8 @@ pub struct Built {
     /// By channel; None for a sample that would not decode.
     pub tracks: Vec<Option<u16>>,
     pub strips: Vec<u16>,
+    /// How long a step of each channel sounds, where that is as long as its sample.
+    pub rings: Vec<Option<i64>>,
 }
 
 /// The engine's knob for the project's knob `id`, and its value there at `place` (0 to 1): what to send while it is
@@ -598,6 +600,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     let whole: Vec<u32> = p.patterns.iter().map(|q| q.ticks() / STEP).collect();
     let alone = |strip: usize| p.strips.get(strip).is_some_and(|s| s.solo);
     let mut tracks = vec![None; p.channels.len()];
+    let mut rings = vec![None; p.channels.len()];
     for (ci, ch) in p.channels.iter().enumerate() {
         let file = match &ch.sound {
             Sound::Sample(path, edit) => sample(&mut sp, &mut bank, decoded, path, edit),
@@ -617,6 +620,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             let frames = slices.first().map_or(s.len(), |x| x.1 - x.0);
             Some((frames as f64 / f64::from(s.rate) * bpm / 60.0 * studio::PPQ as f64).ceil() as i64)
         });
+        rings[ci] = ring;
         // Its own notes and those of the channels it is layered under.
         let from =
             (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
@@ -739,7 +743,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         }
     }
     decoded.settle();
-    Built { project: sp, bank, tracks, strips }
+    Built { project: sp, bank, tracks, strips, rings }
 }
 
 /// The studio at `rate`, with the helper its plugins run in. A render's threads stay behind the decks' sound.

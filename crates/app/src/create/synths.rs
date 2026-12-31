@@ -44,6 +44,8 @@ pub struct Score {
     pub rate: f64,
     /// Where the music starts and comes round to.
     pub from: u64,
+    /// Where it comes round, if it does.
+    pub to: Option<u64>,
     /// The channels keys are played live on.
     pub live: Vec<Way>,
     pub tempo: Option<TempoMap>,
@@ -111,6 +113,7 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
     // Notes are let go of before others start, and the knobs turned in between.
     let turn = |l: &Line| [0x80, 0xb0, 0x90].iter().position(|k| *k == l.bytes[0] & 0xf0);
     s.lines.sort_by_key(|l| (l.at, turn(l)));
+    s.to = b.project.looped.map(|l| tempo.sample_at(l.1 as f64).round() as u64);
     s.tempo = Some(tempo);
     s
 }
@@ -379,24 +382,66 @@ impl Fingers {
     }
 
     fn key(&mut self, channel: u16, key: u8, vel: u8, held: bool) {
+        // From here on, not from when something last played.
+        if !self.busy() {
+            (self.at, self.frame) = (None, None);
+        }
         if let Some((_, p)) = self.on.iter_mut().find(|(w, _)| w.channel == channel) {
             p.key(key, f32::from(vel) / 127.0, held);
         }
     }
 
-    /// Plays what is due up to `now`; `frame` is where the song is while it plays.
-    fn play(&mut self, now: Instant, frame: Option<u64>, rate: f64, mut out: impl FnMut(u16, [u8; 3])) {
+    /// Plays what is due up to `now`; `frame` is where the song is while it plays, and `round` the start of the loop
+    /// and its end.
+    fn play(
+        &mut self,
+        now: Instant,
+        frame: Option<u64>,
+        round: (u64, Option<u64>),
+        rate: f64,
+        mut out: impl FnMut(u16, [u8; 3]),
+    ) {
         let least = (TICK.as_secs_f64() * rate) as u64;
+        let near = least * 50;
         let since = self.at.map_or(0.0, |t| now.duration_since(t).as_secs_f64() * rate) as u64;
-        // On from the frame before, or from here where the song jumped or nothing played lately.
-        let (from, frames) = match (self.frame, frame) {
-            (Some(a), Some(b)) if b >= a && b - a < least * 50 => (Some(a), b - a),
-            (_, Some(b)) => (Some(b.saturating_sub(least)), least),
-            _ => (None, since.min(least * 50)),
+        let (start, end) = (round.0, round.1.unwrap_or(u64::MAX));
+        // Until the first of the song has reached the speakers it stands at nought: keys go on by themselves.
+        let Some(b) = frame.filter(|b| *b > 0 || self.frame.is_some()) else {
+            (self.at, self.frame) = (Some(now), None);
+            return self.run(None, since.clamp(1, near), &mut out);
         };
-        (self.at, self.frame) = (Some(now), frame);
+        self.at = Some(now);
+        let from = match self.frame {
+            // On from the look before, and no further than the loop goes: what follows is its start. A place eased
+            // back a little waits until it is past where it was.
+            Some(a) if a.abs_diff(b) < near => {
+                let b = if a <= end { b.min(end) } else { b };
+                if b > a {
+                    self.run(Some(a), b - a, &mut out);
+                    self.frame = Some(b);
+                }
+                return;
+            }
+            // Round the loop: what was left of it, then its start.
+            Some(a) if b < a && a <= end && end - a < near && b >= start && b - start < near => {
+                self.run(Some(a), end - a, &mut out);
+                start
+            }
+            // The first look at the song takes in its first frame.
+            None if b < near => 0,
+            _ => b.saturating_sub(least),
+        };
+        self.run(Some(from), b - from, &mut out);
+        self.frame = Some(b);
+    }
+
+    /// Every channel's keys over `frames` frames, from one of the song or by themselves.
+    fn run(&mut self, from: Option<u64>, frames: u64, out: &mut impl FnMut(u16, [u8; 3])) {
+        if frames == 0 {
+            return;
+        }
         for (w, p) in &mut self.on {
-            p.run(from, frames.max(1) as usize, |key, v| {
+            p.run(from, frames as usize, |key, v| {
                 let bytes = match v > 0.0 {
                     true => [0x90 | w.on, key, ((v * 127.0).round() as u8).clamp(1, 127)],
                     false => [0x80 | w.on, key, 64],
@@ -450,7 +495,7 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
             if std::mem::take(&mut ear).now.is_some() {
                 hand.seek(&score, 0, &mut out);
             }
-            fingers.play(now, None, score.rate, &mut out);
+            fingers.play(now, None, (0, None), score.rate, &mut out);
             continue;
         }
         if score.lines.is_empty() && !fingers.busy() {
@@ -466,7 +511,7 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
             }
         };
         hand.play(&score, to, &mut out);
-        fingers.play(now, Some(to), score.rate, &mut out);
+        fingers.play(now, Some(to), (score.from, score.to), score.rate, &mut out);
     }
 }
 
@@ -588,11 +633,11 @@ mod tests {
         let (mut f, mut got) = (Fingers::default(), Vec::new());
         f.follow(&s, &[], |_, _| panic!("nothing sounds yet"));
         f.key(4, 60, 127, true);
-        f.play(t, None, s.rate, |_, b| got.push(b));
+        f.play(t, None, (0, None), s.rate, |_, b| got.push(b));
         assert_eq!(got, [[0x92, 60, 127], [0x92, 64, 127], [0x92, 67, 127]]);
         f.key(4, 60, 0, true);
         got.clear();
-        f.play(t + ms(1), None, s.rate, |_, b| got.push(b));
+        f.play(t + ms(1), None, (0, None), s.rate, |_, b| got.push(b));
         assert_eq!(got.iter().map(|b| (b[0], b[1])).collect::<Vec<_>>(), [(0x82, 60), (0x82, 64), (0x82, 67)]);
         // A sixteenth lasts 125 ms at 120 BPM: with the song, the notes fall on its steps.
         super::super::figures::ARPS[0].put(&mut p.channels[4].play);
@@ -603,17 +648,102 @@ mod tests {
         let mut on = Vec::new();
         for k in 0..400u64 {
             let at = t + ms(1000 + k);
-            f.play(at, Some(1000 + k * 48), s.rate, |_, b| on.extend((b[0] == 0x92).then_some((k, b[1]))));
+            f.play(at, Some(1000 + k * 48), (0, None), s.rate, |_, b| on.extend((b[0] == 0x92).then_some((k, b[1]))));
         }
         let steps: Vec<u64> = on.iter().map(|n| (n.0 * 48 + 1000) / 48).collect();
         assert_eq!(on.iter().map(|n| n.1).collect::<Vec<_>>(), [60, 64, 67, 72], "{on:?}");
         assert!(steps[1..].iter().zip([125, 250, 375]).all(|(a, b)| a.abs_diff(b) <= 2), "{steps:?}");
+        // The song's first frame stands until it is heard, and a place eased back plays nothing twice.
+        f.stop(|_, _| {});
+        f.key(4, 60, 100, true);
+        let mut struck = 0;
+        for k in 0..50u64 {
+            f.play(t + ms(2000 + k), Some(0), (0, None), s.rate, |_, b| struck += usize::from(b[0] == 0x92));
+        }
+        assert_eq!(struck, 1);
+        for (k, frame) in [(0, 5990u64), (1, 6040), (2, 6010), (3, 6060), (4, 6110)] {
+            f.play(t + ms(2100 + k), Some(frame), (0, None), s.rate, |_, b| struck += usize::from(b[0] == 0x92));
+        }
+        assert_eq!(struck, 2, "the step at 6000 once");
+        // However far on the first look at the song finds it, its first step is not missed.
+        f.stop(|_, _| {});
+        f.key(4, 60, 100, true);
+        f.play(t + ms(3000), Some(0), (0, None), s.rate, |_, _| {});
+        let mut at = Vec::new();
+        for (k, frame) in [(2, 96u64), (3, 144)] {
+            f.play(t + ms(3000 + k), Some(frame), (0, None), s.rate, |_, b| at.extend((b[0] == 0x92).then_some(frame)));
+        }
+        assert_eq!(at, [96]);
         // On another MIDI channel, what sounds on the old one is let go of there.
         p.set_sound(4, m(5));
         let mut left = Vec::new();
-        f.play(t + ms(1410), Some(24_000), s.rate, |_, _| {});
+        f.play(t + ms(1410), Some(24_000), (0, None), s.rate, |_, _| {});
         f.follow(&made(&p), &s.ports, |port, b| left.push((port.to_owned(), b[0])));
         assert!(left.iter().all(|l| *l == ("Synth".to_owned(), 0x82)) && !left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn a_held_arpeggio_goes_round_the_loop_a_step_at_a_time_whatever_the_buffers() {
+        let rate = 48_000.0;
+        let mut tempo = TempoMap::new(120.0);
+        tempo.prepare(rate);
+        let mut play = super::super::Play::default();
+        (play.arp, play.run.gate) = (super::super::Arp::Up, 50);
+        let way = Way { channel: 0, port: 0, on: 0, figure: play.figure((0, 0), 0.0, true) };
+        // A bar round and round, 6,000 frames to a step, with and without a count-in of a beat before it.
+        for (buffer, late, lead) in [
+            (128u64, 0.0, 0u64),
+            (480, 0.0, 0),
+            (480, 960.0, 0),
+            (1024, 2048.0, 0),
+            (1024, 0.0, 24_000),
+            (480, 9600.0, 0),
+        ] {
+            let s = Score {
+                ports: vec!["A".into()],
+                live: vec![way],
+                tempo: Some(tempo.clone()),
+                rate,
+                ..Score::default()
+            };
+            let (from, to) = (lead, lead + 96_000);
+            let (mut ear, mut f, t, mut on) = (Ear::default(), Fingers::default(), Instant::now(), Vec::new());
+            f.follow(&s, &[], |_, _| {});
+            f.key(0, 60, 100, true);
+            // Looks a little over a millisecond apart, the engine's place told of a buffer at a time.
+            let passes = 12;
+            for k in 1..(passes * 96_000 + lead) / 53 {
+                let mut read = k * 53 / buffer * buffer;
+                if read >= to {
+                    read = from + (read - from) % (to - from);
+                }
+                let now = t + Duration::from_secs_f64(k as f64 * 53.0 / rate);
+                let (Go::On(at) | Go::Anew(_, at)) = ear.hear(read, now, rate, late, from);
+                f.play(now, Some(at), (from, Some(to)), rate, |_, b| on.extend((b[0] == 0x90).then_some(k * 53)));
+            }
+            // After it has settled, each strike is a step after the last.
+            let gaps: Vec<u64> = on.windows(2).map(|w| w[1] - w[0]).skip(4).collect();
+            let off = gaps.iter().filter(|g| g.abs_diff(6000) > 3000).count();
+            let name = format!("buffers of {buffer}, {late} late, {lead} counted in");
+            assert!(gaps.len() as u64 >= passes * 16 - 12 && off == 0, "{name}: {off} of {} off", gaps.len());
+        }
+        // A key pressed 30 ms before the count-in ends waits for the beat, and strikes it once.
+        let s = Score { ports: vec!["A".into()], live: vec![way], tempo: Some(tempo), rate, ..Score::default() };
+        let (mut f, t, mut on) = (Fingers::default(), Instant::now(), Vec::new());
+        f.follow(&s, &[], |_, _| {});
+        for k in 0..500u64 {
+            if k == 470 {
+                f.key(0, 60, 100, true);
+            }
+            let now = t + Duration::from_millis(k);
+            f.play(now, Some(k * 48), (24_000, Some(120_000)), rate, |_, b| on.extend((b[0] == 0x90).then_some(k)));
+        }
+        assert!(on.is_empty(), "{on:?}");
+        for k in 500..510u64 {
+            let now = t + Duration::from_millis(k);
+            f.play(now, Some(k * 48), (24_000, Some(120_000)), rate, |_, b| on.extend((b[0] == 0x90).then_some(k)));
+        }
+        assert_eq!(on, [501]);
     }
 
     #[test]

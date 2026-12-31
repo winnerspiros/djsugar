@@ -842,9 +842,10 @@ impl Project {
     }
 
     /// What channel `c`'s chord and arpeggio play, written as its notes in every pattern in place of its steps and
-    /// notes; how many. The channel's own chord and arpeggio are left for the caller to take off.
-    pub fn figure_to_notes(&mut self, c: usize) -> usize {
-        let made: Vec<Vec<Note>> = self.patterns.iter().map(|q| super::play::worked_out(self, q, c)).collect();
+    /// notes; how many. A step sounds for `ring` where that is as long as its sample. The channel's own chord and
+    /// arpeggio are left for the caller to take off.
+    pub fn figure_to_notes(&mut self, c: usize, ring: Option<i64>) -> usize {
+        let made: Vec<Vec<Note>> = self.patterns.iter().map(|q| super::play::worked_out(self, q, c, ring)).collect();
         let count = made.iter().map(Vec::len).sum();
         for (q, notes) in self.patterns.iter_mut().zip(made) {
             q.steps[c].fill(0);

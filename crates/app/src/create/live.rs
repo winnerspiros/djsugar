@@ -102,6 +102,7 @@ pub struct Live {
     plan: Plan,
     tracks: Vec<Option<u16>>,
     strips: Vec<u16>,
+    rings: Vec<Option<i64>>,
     decoded: Decoded,
     /// The loop's length in the engine's ticks.
     span: i64,
@@ -252,6 +253,7 @@ impl Live {
             plan,
             tracks,
             strips,
+            rings: b.rings.clone(),
             decoded,
             span,
             rules: Arc::default(),
@@ -299,7 +301,7 @@ impl Live {
         let (b, span) = build(p, what, plan, &mut self.decoded);
         self.studio.load(&b.project, &b.bank);
         self.score(p, &b);
-        (self.tracks, self.strips, self.span) = (b.tracks, b.strips, span);
+        (self.tracks, self.strips, self.rings, self.span) = (b.tracks, b.strips, b.rings, span);
         self.built = Some((p.clone(), what, plan));
         self.placed(p, what);
         true
@@ -573,6 +575,11 @@ impl Live {
         if let Some(track) = self.tracks.get(channel).copied().flatten() {
             self.studio.notes().repeat(track, key, velocity, every);
         }
+    }
+
+    /// How long a step of `channel` sounds, in the engine's ticks, where that is as long as its sample.
+    pub fn ring(&self, channel: usize) -> Option<i64> {
+        self.rings.get(channel).copied().flatten()
     }
 
     /// The sounds decoded so far, to add to.

@@ -177,7 +177,7 @@ impl Play {
         let int = |k: &str, or: i64, a: i64, b: i64| v.get(k).and_then(Value::as_i64).unwrap_or(or).clamp(a, b);
         Play {
             arp: Arp::ALL.into_iter().find(|a| a.name() == arp).unwrap_or_default(),
-            arp_step: int("arp_step", d.arp_step.into(), 1, i64::from(PPQ) * 4) as u32,
+            arp_step: int("arp_step", d.arp_step.into(), i64::from(PPQ) / 16, i64::from(PPQ) * 4) as u32,
             octaves: int("octaves", 1, 1, 4) as u8,
             echoes: int("echoes", 0, 0, 16) as u8,
             echo_step: int("echo_step", d.echo_step.into(), 1, i64::from(PPQ) * 4) as u32,
