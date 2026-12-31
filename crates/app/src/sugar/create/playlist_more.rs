@@ -72,6 +72,8 @@ pub enum Mo {
     Sound,
     /// The chosen audio clips as loud as their sound goes before it clips.
     Level,
+    /// The chosen clips deleted, and what comes after them on their tracks moved up to where they were.
+    Close,
 }
 
 impl Create {
@@ -97,6 +99,7 @@ impl Create {
                 return self.swap(s, &v, &Kind::Audio(path));
             }
             Mo::Level => return self.level(s, &v),
+            Mo::Close => return self.close_up(s, &v),
         };
         self.choose(found, self.clip);
         say(s, clips_of(self.chosen_clips().len()) + " chosen");
@@ -301,6 +304,33 @@ impl Create {
         say(s, if gains.len() == 1 { format!("Gain {db:+.1} dB") } else { clips_of(gains.len()) + " at full level" });
     }
 
+    /// Deletes clips `v` and moves what comes later on each of their tracks earlier by the room they leave: no gap
+    /// stays, and nothing is moved onto a clip that reached under one of them.
+    fn close_up(&mut self, s: &mut State, v: &[usize]) {
+        self.edit();
+        let clips = &mut self.project.clips;
+        let span = |c: &Clip| (c.at_ticks(), c.end_ticks());
+        let gone: Vec<(usize, (u32, u32))> = v.iter().map(|&i| (clips[i].track, span(&clips[i]))).collect();
+        let mut at = 0;
+        clips.retain(|_| {
+            at += 1;
+            !v.contains(&(at - 1))
+        });
+        let mut tracks: Vec<usize> = gone.iter().map(|g| g.0).collect();
+        tracks.sort_unstable();
+        tracks.dedup();
+        for t in tracks {
+            let kept: Vec<(u32, u32)> = clips.iter().filter(|c| c.track == t).map(span).collect();
+            let room = apart(gone.iter().filter(|g| g.0 == t).map(|g| g.1).collect(), &kept);
+            for c in clips.iter_mut().filter(|c| c.track == t) {
+                let by: u32 = room.iter().filter(|r| r.1 <= c.at_ticks()).map(|r| r.1 - r.0).sum();
+                c.set_ticks(c.at_ticks() - by, c.len_ticks(), c.offset_ticks());
+            }
+        }
+        self.choose(Vec::new(), None);
+        say(s, clips_of(v.len()) + " deleted, the gap closed");
+    }
+
     /// The rows a clip's own list gets from here.
     pub(super) fn more_clip_rows(&self) -> Vec<Row> {
         let p = &self.project;
@@ -370,6 +400,7 @@ impl Create {
                         false,
                         Sg::More(Mo::Fill),
                     ),
+                    row("Delete and close the gap  (Shift+Del)", false, Sg::More(Mo::Close)),
                 ]
             }
             Page::Patterns => {
@@ -440,6 +471,27 @@ fn hit_cuts(c: &Clip, hits: &[usize], frames: usize, per: f64) -> Vec<u32> {
     let mut out: Vec<u32> = hits.iter().filter_map(heard).collect();
     out.sort_unstable();
     out.dedup_by(|later, kept| *later - *kept < LEAST);
+    out
+}
+
+/// The stretches of `spans` that none of `kept` lies over, joined where they meet, in order.
+fn apart(mut spans: Vec<(u32, u32)>, kept: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    spans.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (mut from, to) in spans {
+        from = from.max(out.last().map_or(0, |l| l.1));
+        let mut over: Vec<(u32, u32)> = kept.iter().copied().filter(|k| k.0 < to && k.1 > from).collect();
+        over.sort_unstable();
+        for (a, z) in over.into_iter().chain([(to, to)]) {
+            if a > from {
+                match out.last_mut().filter(|l| l.1 == from) {
+                    Some(l) => l.1 = a,
+                    None => out.push((from, a)),
+                }
+            }
+            from = from.max(z);
+        }
+    }
     out
 }
 
@@ -518,6 +570,38 @@ mod tests {
         assert_eq!(places(&s).iter().filter(|c| c.0 == 0).count(), 5, "half notes over ten beats");
         s.create.list.snap = super::super::playlist::SNAPS_OF_SONG.len() - 1;
         assert!(!s.create.more_rows(Page::Chop).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Chop(Grid::Snap)))));
+    }
+
+    #[test]
+    fn deleted_clips_leave_no_gap_and_nothing_lands_on_a_clip_that_lay_under_them() {
+        assert_eq!(apart(vec![(10, 20), (20, 30), (50, 60)], &[]), [(10, 30), (50, 60)]);
+        assert_eq!(apart(vec![(10, 30), (15, 40)], &[(0, 12), (20, 25), (38, 90)]), [(12, 20), (25, 38)]);
+        assert_eq!(apart(vec![(10, 20)], &[(5, 25)]), []);
+        let mut s = song(vec![
+            pattern(0, 0, 16),
+            pattern(0, 16, 16),
+            pattern(0, 32, 16),
+            pattern(0, 64, 8),
+            pattern(1, 0, 16),
+            pattern(1, 8, 16),
+            pattern(1, 48, 16),
+            pattern(2, 40, 16),
+        ]);
+        // Track 0 loses bars 2 and 3; track 1 a clip that another reaches half under.
+        s.create.choose(vec![1, 2, 4], Some(1));
+        pick(&mut s, Menu::More(Page::Place), Mo::Close);
+        let steps = |s: &State| places(s).iter().map(|c| (c.0, c.1 / STEP, c.2 / STEP)).collect::<Vec<_>>();
+        assert_eq!(
+            steps(&s),
+            [(0, 0, 16), (0, 32, 8), (1, 0, 16), (1, 40, 16), (2, 40, 16)],
+            "two bars closed on the first track; half a bar on the second, where a clip lay under the one deleted"
+        );
+        assert!(s.create.chosen_clips().is_empty());
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(s.create.project.clips.len(), 8, "one step back");
+        s.create.choose(vec![0], Some(0));
+        assert!(s.create_key(Key::Delete, SHIFT));
+        assert_eq!(steps(&s)[..3], [(0, 0, 16), (0, 16, 16), (0, 48, 8)]);
     }
 
     #[test]

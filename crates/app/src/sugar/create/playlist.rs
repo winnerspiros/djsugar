@@ -1300,6 +1300,7 @@ impl Create {
                 self.go(s, end);
                 return true;
             }
+            Key::Delete | Key::Backspace if m.shift && self.clip.is_some() => Sg::More(Mo::Close),
             Key::Char(c) if m.ctrl => match c.to_ascii_lowercase() {
                 'a' => Sg::Clip(Ct::All),
                 'c' => Sg::Clip(Ct::Copy),
