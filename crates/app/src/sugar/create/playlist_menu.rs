@@ -361,6 +361,21 @@ impl Create {
                     plain("Open in the editor", Cr::Edit(edit::Ed::Clip)),
                     row("Backwards", c.reverse, Sg::Clip(Ct::Reverse)),
                     row("Fit to the tempo", c.fit, Sg::Clip(Ct::Fit)),
+                ]);
+                // Heard at twice or half of what it is, a tap sets it right.
+                if c.fit && c.tempo > 0.0 {
+                    out.push(row(
+                        format!("It is {:.0} BPM, not {:.0}", c.tempo * 0.5, c.tempo),
+                        false,
+                        Sg::Clip(Ct::Halve),
+                    ));
+                    out.push(row(
+                        format!("It is {:.0} BPM, not {:.0}", c.tempo * 2.0, c.tempo),
+                        false,
+                        Sg::Clip(Ct::Twice),
+                    ));
+                }
+                out.extend([
                     row("Split into its stems", false, Sg::Clip(Ct::Stems)),
                     more("Fades", Menu::Fade),
                     row("Knobs back to plain", false, Sg::Clip(Ct::Plain)),

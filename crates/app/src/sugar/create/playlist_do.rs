@@ -169,6 +169,8 @@ impl Create {
             }
             Ct::Bounce => return self.bounce(s),
             Ct::Stems => return self.split_stems(s),
+            Ct::Halve => return self.right_tempo(s, 0.5),
+            Ct::Twice => return self.right_tempo(s, 2.0),
             _ if v.is_empty() => return,
             Ct::Open => {
                 if let Some(Kind::Pattern(n)) = self.clip.map(|i| &self.project.clips[i].kind) {
