@@ -124,8 +124,8 @@ pub struct Panel {
     looking: Option<Arc<Mutex<Option<Look>>>>,
     split: Option<(String, Arc<Mutex<Option<Split>>>)>,
     pub(super) keeping: Option<super::sound_keep::Keeping>,
-    /// The drum last put in key: its channel's id, where that left its pitch, and where it was.
-    pub(super) keyed: Option<(u16, f32, f32)>,
+    /// The drum last put in key.
+    pub(super) keyed: Option<super::sound_keep::Keyed>,
     wave: Rect,
     /// The trim edge a drag on the waveform holds: start or end.
     holding_end: bool,
@@ -445,7 +445,8 @@ impl Create {
         if named {
             ch.name = p.name.to_owned();
         }
-        ch.sound = Sound::Preset(n as u16);
+        // Knobs turned on the sound before were its own.
+        self.project.set_sound(self.channel, Sound::Preset(n as u16));
         // Among the favourites, a preset of another family leaves them shown.
         if self.panel.family < STARRED {
             self.panel.family = family_index(p.family);
@@ -640,6 +641,7 @@ impl Create {
             }
         }
         self.look_tick();
+        self.heard_note.collect();
         self.keep_tick(s);
         let Some((title, slot)) = &self.panel.split else { return };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
@@ -753,7 +755,11 @@ impl Create {
     fn presets(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let current = preset_of(&self.project.channels[self.channel].sound);
         let (mut x, mut y) = (r.x + 8.0, r.y);
-        for (i, name) in [(EVERY, "All")].into_iter().chain((0..).zip(Family::ALL.map(Family::name))) {
+        // A phone has room for the tags or for the presets and their families.
+        let small = r.h < SMALL_PAGE;
+        let tagging = small && self.panel.shelf.open;
+        let families = if tagging { 0 } else { Family::ALL.len() + 1 };
+        for (i, name) in [(EVERY, "All")].into_iter().chain((0..).zip(Family::ALL.map(Family::name))).take(families) {
             let w = (p.text_width(LABEL, name) + 24.0).max(TOUCH + 8.0);
             if x + w > r.x + r.w - 8.0 {
                 (x, y) = (r.x + 8.0, y + 42.0);
@@ -762,15 +768,13 @@ impl Create {
         }
         // The search, the tags, the favourites and the steps from preset to preset.
         let w = 48.0;
-        y += 42.0;
+        y += if tagging { 0.0 } else { 42.0 };
         let starred = self.panel.family == STARRED;
         let favourites = Rect::new(r.x + r.w - 3.0 * w - 20.0, y, w, 36.0);
         chip(p, s, favourites, "", starred, Cr::Sound(Sp::Starred));
         star(p, (favourites.x + w * 0.5, y + 18.0), 8.0, starred);
         chip(p, s, Rect::new(r.x + r.w - 2.0 * w - 14.0, y, w, 36.0), "<", false, Cr::Sound(Sp::Step(-1)));
         chip(p, s, Rect::new(r.x + r.w - w - 8.0, y, w, 36.0), ">", false, Cr::Sound(Sp::Step(1)));
-        // A phone has room for the tags or for the presets.
-        let small = r.h < SMALL_PAGE;
         self.shelf_bar(p, s, Rect::new(r.x + 8.0, y, favourites.x - r.x - 14.0, 36.0), small);
         y += 44.0;
         if self.panel.shelf.open {

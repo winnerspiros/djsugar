@@ -270,6 +270,8 @@ pub struct Graph {
     /// A sound from outside for the next block, and the strip that hears it.
     outside: Stereo,
     heard_by: Option<u16>,
+    /// See [`Project::origin`].
+    pub(crate) origin: crate::tempo::Tick,
     taps: Vec<(From, usize)>,
 }
 
@@ -543,6 +545,7 @@ impl Graph {
             looped: None,
             outside: Stereo::new(BLOCK),
             heard_by: None,
+            origin: p.origin,
             taps: Vec::new(),
             tempo,
         };

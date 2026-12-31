@@ -45,8 +45,10 @@ pub struct Hands {
     ch: [Hand; 16],
     /// Each note on a channel of its own, as an MPE instrument plays.
     mpe: bool,
+    /// It said itself that it is one.
+    told: bool,
     /// Its channels are players apart, whatever they send at once.
-    pub apart: bool,
+    apart: bool,
 }
 
 fn bits(mut set: u128) -> impl Iterator<Item = u8> {
@@ -60,6 +62,19 @@ fn bits(mut set: u128) -> impl Iterator<Item = u8> {
 }
 
 impl Hands {
+    pub fn apart(&self) -> bool {
+        self.apart
+    }
+
+    /// Reads its channels as players apart from now on, or as one instrument's: no key or pedal of before counts, but
+    /// how far its wheels bend and where they are, which it says only once, do.
+    pub fn read_apart(&mut self, apart: bool) {
+        for h in &mut self.ch {
+            (h.down, h.kept, h.pedal) = (0, 0, false);
+        }
+        (self.apart, self.mpe) = (apart, self.told && !apart);
+    }
+
     /// The channels a message on `c` speaks for: all of them for an MPE instrument's first and last.
     fn spoken(&self, c: usize) -> std::ops::Range<usize> {
         if self.mpe && (c == 0 || c == 15) { 0..16 } else { c..c + 1 }
@@ -144,7 +159,7 @@ impl Hands {
                 6 => match self.ch[c].rpn {
                     (0, 0) => self.ch[c].range = Some(f32::from(b)),
                     // The MPE zones set: how many channels its notes take.
-                    (0, 6) if c == 0 || c == 15 => self.mpe = b > 0 && !self.apart,
+                    (0, 6) if c == 0 || c == 15 => (self.told, self.mpe) = (b > 0, b > 0 && !self.apart),
                     _ => {}
                 },
                 120 | 123 => {
@@ -374,6 +389,16 @@ pub fn on_grid(n: Note, grid: u32, span: u32) -> Note {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_another_way_a_keyboard_keeps_how_far_its_wheel_bends() {
+        let mut h = Hands::default();
+        all(&mut h, &[[0xb0, 101, 0], [0xb0, 100, 0], [0xb0, 6, 12], [0xb0, 64, 127], [0x90, 60, 90], [0x80, 60, 0]]);
+        h.read_apart(true);
+        assert!(h.apart() && all(&mut h, &[[0xb0, 64, 0]]).is_empty(), "nothing is held any more");
+        let got = all(&mut h, &[[0x90, 62, 90], [0xe0, 0, 0]]);
+        assert_eq!(got.last(), Some(&Play::Move { key: 62, bend: -12.0, pressure: 0.0, slide: 0.0 }));
+    }
 
     fn all(h: &mut Hands, m: &[[u8; 3]]) -> Vec<Play> {
         let mut out = Vec::new();

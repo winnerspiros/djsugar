@@ -108,7 +108,7 @@ impl Create {
         self.press(s, act);
     }
 
-    fn rows_of(&self, s: &State, menu: Menu) -> Vec<Row> {
+    pub(super) fn rows_of(&self, s: &State, menu: Menu) -> Vec<Row> {
         let p = &self.project;
         let list: &List = &self.list;
         match menu {
@@ -265,6 +265,7 @@ impl Create {
             }
             Menu::Look => {
                 let mut v = vec![
+                    row("Find an action  (Ctrl+K)", false, Sg::More(playlist_more::Mo::Find)),
                     row("Whole song  (Z)", false, Sg::Look(Lk::Fit)),
                     row("Chosen clips", false, Sg::Look(Lk::Chosen)),
                     row("Closer", false, Sg::Look(Lk::In)),
@@ -299,6 +300,7 @@ impl Create {
                 let mut v = vec![
                     plain("Whole song from the pattern", Cr::AutoArrange),
                     plain("Next section", Cr::NextSection),
+                    more("Chords", Menu::More(playlist_more::Page::Chords)),
                     plain("Export, whole or each track or pattern", Cr::Export),
                 ];
                 if let Some(id) = list.touched {
@@ -382,7 +384,10 @@ impl Create {
                 out.push(more(format!("Rides {}", self.knob_name(*param)), Menu::Knobs(true)));
                 out.push(more("Shapes", Menu::Shape));
             }
-            Kind::Audio(_) => {
+            Kind::Audio(path) => {
+                if self.list.waves.lost(path) {
+                    out.push(row("Find its file", false, Sg::Clip(Ct::Find)));
+                }
                 out.push(plain("Open in the editor", Cr::Edit(edit::Ed::Clip)));
                 own.extend([
                     row("Backwards", c.reverse, Sg::Clip(Ct::Reverse)),
@@ -427,6 +432,9 @@ impl Create {
             row("Split at the cursor", false, Sg::Clip(Ct::SplitHere)),
             more("Colour", Menu::Colour),
         ]);
+        if self.box_cuts().is_some() {
+            out.insert(0, row("Cut along the box", false, Sg::Clip(Ct::SplitBox)));
+        }
         out.append(&mut own);
         if many {
             out.push(row("Group", c.group > 0, Sg::Clip(Ct::Group)));
