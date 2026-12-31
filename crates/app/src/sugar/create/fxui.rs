@@ -1288,6 +1288,30 @@ mod tests {
     }
 
     #[test]
+    fn a_warps_two_curves_and_a_replays_steps_are_drawn_by_finger() {
+        let t = Cr::Fx(Fx::Draw);
+        let mut s = open("Warp");
+        let r = s.rect_of(Target::Create(t)).expect("its curves are drawn over");
+        let before = slot(&s).knobs;
+        // Down the level's curve from end to end, wandering into the other's half.
+        s.create_press(t, (r.x + 9.0, r.y + 9.0));
+        s.create_drag(t, r.x + r.w - 9.0, r.y + r.h);
+        s.create_release(t, (r.x + r.w - 9.0, r.y + r.h));
+        let k = slot(&s).knobs;
+        assert!(k[0] > 0.95 && k[8] == 0.0 && k[..9].windows(2).all(|w| w[1] <= w[0]), "{:?}", &k[..9]);
+        assert_eq!(k[9..18], before[9..18], "the other curve stays");
+        s.create_press(t, (r.x + 9.0, r.y + r.h * 0.6));
+        s.create_release(t, (r.x + 9.0, r.y + r.h * 0.6));
+        assert!(slot(&s).knobs[9] > 0.5 && slot(&s).knobs[10] == before[10], "a tap sets one point");
+        let mut s = open("Replay");
+        let r = s.rect_of(Target::Create(t)).expect("its steps are drawn over");
+        let at = (r.x + r.w * 2.5 / 16.0, r.y + r.h * (1.0 - 5.2 / 16.0));
+        s.create_press(t, at);
+        s.create_release(t, at);
+        assert_eq!(slot(&s).knobs[2], 5.0 / 16.0, "a whole five steps back");
+    }
+
+    #[test]
     fn a_gate_is_drawn_step_by_step_even_by_a_fast_finger() {
         let mut s = open("Steps");
         let t = Cr::Fx(Fx::Draw);

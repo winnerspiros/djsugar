@@ -33,6 +33,7 @@ mod testkit;
 mod tilt;
 mod vinyl;
 mod vocoder;
+mod warp;
 
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +67,7 @@ pub use strip::*;
 pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
+pub use warp::*;
 
 use crate::param::{Desc, desc};
 use crate::sample::Sample;
@@ -272,6 +274,7 @@ effects! {
     Rider "Rider" Dynamics RIDER_PARAMS Rider;
     Tilt "Tilt" Eq TILT_PARAMS Tilt;
     Formant "Formant" Pitch FORMANT_PARAMS Formant;
+    Warp "Warp" Beat WARP_PARAMS Warp;
 }
 
 impl EffectKind {
@@ -397,6 +400,7 @@ impl EffectSpec {
             (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) | (EffectKind::Chorus, 6) => &SWITCH,
             (EffectKind::Loud, 1) => &LOUD_STYLES,
             (EffectKind::Replay, 18) => &REPLAY_PLAYS,
+            (EffectKind::Warp, 20 | 21) => &WARP_SHAPES,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
             (EffectKind::Grain, 9) => &SWITCH,
             (EffectKind::Imager, 5) => &SOLOS,
