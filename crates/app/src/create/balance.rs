@@ -1138,6 +1138,28 @@ fn turned(volume: f32, trim: f32, level: f32) -> (f32, f32) {
     if to <= 1.0 { (to, trim) } else { (1.0, (trim + db(to * to)).min(24.0)) }
 }
 
+/// Tells `each` strip that a part of power `loud` reaches from strip `s`, how loud it is there and whether its fader
+/// moves that. `own` is that strip's volume where its fader is the part's: what is sent on before it stays.
+fn reached(p: &Project, s: usize, (loud, own): (f32, Option<f32>), each: &mut dyn FnMut(usize, f32, bool)) {
+    let mut next = vec![(s, loud, true, own, 0)];
+    while let Some((s, loud, moves, own, deep)) = next.pop() {
+        let Some(st) = p.strips.get(s).filter(|_| s > 0 && deep < p.strips.len()) else { continue };
+        // As it comes in, and past the fader; a part's own is in how loud it is already.
+        let (dry, wet) = match own {
+            Some(volume) => (loud / (volume * volume).max(1e-6), loud),
+            None => (loud, loud * st.volume * st.volume),
+        };
+        each(s, wet, moves);
+        if st.output != NOWHERE {
+            next.push((st.output, wet, moves, None, deep + 1));
+        }
+        for x in &st.sends {
+            let (from, moves) = if x.pre { (dry, moves && own.is_none()) } else { (wet, moves) };
+            next.push((x.to, from * x.level * x.level, moves, None, deep + 1));
+        }
+    }
+}
+
 /// Does `moves` to the mixer. A part whose strip is its own has that strip's fader moved; one of several on a strip
 /// its channel's volume and pan. What plays straight into the master, or needs an effect to itself, gets a strip of
 /// its own on the way to where it went.
@@ -1149,16 +1171,20 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
     let mut into: Vec<(f32, f32)> = vec![(0.0, 0.0); p.strips.len()];
     for ((x, m), now) in parts.iter().zip(moves).zip(stands) {
         let whole: f32 = x.sound.mean().iter().sum();
-        let on = |s: &usize| Some(p.strips[*s].output).filter(|o| (1..p.strips.len()).contains(o));
-        let way: Vec<usize> = std::iter::successors(Some(strip_of(p, now.from)), on).take(p.strips.len()).collect();
         // From where its fader was when it was heard, wherever it has been put since.
         let by = x.stood.moved(now.stood);
         let level = if (m.set || m.level != 0.0) && by.abs() > LEAST { m.level - by } else { m.level };
-        for &s in &way {
-            if let Some(x) = into.get_mut(s) {
-                *x = (x.0 + whole, x.1 + whole * power(level));
-            }
-        }
+        reached(
+            p,
+            strip_of(p, now.from),
+            (whole, now.stood.strip.map(|_| x.stood.volume)),
+            &mut |s, power_in, moves| {
+                if let Some(to) = into.get_mut(s) {
+                    let at = |by: f32| if moves { power_in * power(by) } else { power_in };
+                    *to = (to.0 + at(by), to.1 + at(by + level));
+                }
+            },
+        );
         if m.is_nothing() && level == 0.0 {
             continue;
         }
@@ -1593,12 +1619,23 @@ mod tests {
         // So for a strip that several share, by what they come to together.
         let mut q = Project::default();
         (pad.from, pad.quiet) = (super::super::Ear::Strip(1), -30.0);
-        q.strips[3].followers.push(pad);
+        q.strips[3].followers.push(pad.clone());
         let mut drums = [0, 1].map(|c| Part::new(&q, From::Channel(q.engine_ids().0[c])));
         drums.iter_mut().for_each(|x| x.sound = bass[0].sound.clone());
         apply(&mut q, &drums, &[Move { level: -10.0, ..Move::default() }, Move::default()]);
         let by = db((1.0 + 0.1) / 2.0);
         assert!((q.strips[3].followers[0].quiet + 30.0 - by).abs() < 0.01, "{:?}", q.strips[3].followers[0]);
+        // A fader moved since counts from where it is, and a strip reached by a send only hears that; one sent to
+        // before the fader hears no change.
+        for (pre, down, want) in [(false, 1.0, -40.0), (false, 0.1, -20.0), (true, 1.0, -30.0)] {
+            let mut q = Project::default();
+            q.strips[2].sends = vec![super::super::SendTo { to: 1, level: 0.5, pre }];
+            q.strips[3].followers.push(pad.clone());
+            q.strips[2].volume *= down;
+            apply(&mut q, &bass, &[Move { level: -10.0, ..Move::default() }]);
+            let f = &q.strips[3].followers[0];
+            assert!((f.quiet - want).abs() < 0.05, "{pre} {down}: {f:?}");
+        }
         // Pulled all the way down and up again, its fader's room is what it is by then.
         let mut q = Project::default();
         q.strips[2].inserts[0] = insert(&EffectKind::Compressor, &[]);
