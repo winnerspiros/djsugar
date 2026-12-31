@@ -184,6 +184,7 @@ fn a_tap_on_the_chosen_clip_and_a_hold_open_its_list() {
     for _ in 0..2 {
         s.create_press(Cr::Lane, at);
         s.create_release(Cr::Lane, at);
+        crate::clock::pass(LONG_PRESS * 2);
     }
     paint_at(&mut s, PHONE.0, PHONE.1);
     assert_eq!(s.create.list.menu, Some(Menu::Clip));
@@ -236,6 +237,91 @@ fn a_finger_held_on_the_song_opens_lists_and_draws_boxes() {
     s.pointer_move(1, b.0, b.1);
     s.pointer_up(1, b.1);
     assert_eq!((places(&s).len(), s.create.chosen_clips()), (1, vec![0]));
+}
+
+#[test]
+fn a_finger_moves_the_song_and_taps_place_choose_and_then_move_clips() {
+    let mut s = song(PHONE);
+    s.create.project.clips.push(Clip::new(0, 400, 16, Kind::Pattern(0)));
+    paint_at(&mut s, PHONE.0, PHONE.1);
+    let swipe = |s: &mut State, a: (f32, f32), b: (f32, f32)| {
+        s.pointer_down(1, a.0, a.1);
+        for k in 1..=4 {
+            let f = k as f32 / 4.0;
+            s.pointer_move(1, a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+            paint_at(s, PHONE.0, PHONE.1);
+        }
+        s.pointer_up(1, b.1);
+    };
+    let back = |s: &mut State| {
+        s.create.list.pan = Default::default();
+        s.create.song_x = 0.0;
+        paint_at(s, PHONE.0, PHONE.1);
+    };
+    // Over an empty row and over a clip not chosen the song goes with the finger, and glides on once let go.
+    let (was, px) = (places(&s), s.create.song_px);
+    let (a, b) = (on(&s, 60.0, 1.0, 0.5), on(&s, 40.0, 1.0, 0.5));
+    swipe(&mut s, a, b);
+    let let_go = s.create.song_x;
+    assert!((let_go - 20.0).abs() < 1.0 && places(&s) == was, "{let_go} at {px}");
+    assert!(s.create_moving(), "it glides");
+    for _ in 0..200 {
+        paint_at(&mut s, PHONE.0, PHONE.1);
+    }
+    assert!(s.create.song_x > let_go + 1.0 && !s.create_moving(), "on, and to a stop: {}", s.create.song_x);
+    back(&mut s);
+    let (a, b) = (on(&s, 12.0, 0.0, 0.6), on(&s, 8.0, 0.0, 0.6));
+    swipe(&mut s, a, b);
+    assert_eq!(places(&s), was, "a clip is not carried off by a finger passing");
+    back(&mut s);
+    // A tap chooses it; then the finger moves it, and by an edge as wide as a finger finds.
+    let at = on(&s, 4.0, 0.0, 0.6);
+    s.pointer_down(1, at.0, at.1);
+    s.pointer_up(1, at.1);
+    assert_eq!(s.create.clip, Some(0));
+    paint_at(&mut s, PHONE.0, PHONE.1);
+    let (a, b) = (on(&s, 6.0, 0.0, 0.7), on(&s, 22.0, 1.0, 0.7));
+    swipe(&mut s, a, b);
+    assert_eq!(places(&s)[0], (1, 16, 16));
+    let end = on(&s, 32.0, 1.0, 0.7);
+    swipe(&mut s, (end.0 - 18.0, end.1), (end.0 - 18.0 + 16.0 * px, end.1));
+    assert_eq!(places(&s)[0], (1, 16, 32));
+    let at = on(&s, 66.0, 2.0, 0.5);
+    s.pointer_down(1, at.0, at.1);
+    s.pointer_up(1, at.1);
+    assert_eq!(places(&s)[2], (2, 64, 16), "a tap on an empty row puts one down");
+}
+
+#[test]
+fn alt_moves_freely_and_a_clip_tapped_twice_opens() {
+    let mut s = song(DESK);
+    s.wheel_mods = Mods { alt: true, ..Mods::default() };
+    let (a, b) = (on(&s, 4.0, 0.0, 0.7), on(&s, 9.5, 0.0, 0.7));
+    drag(&mut s, Cr::Lane, a, b);
+    assert!((s.create.project.clips[0].at_ticks() as i32 - 132).abs() <= 1, "between the lines");
+    s.wheel_mods = Mods::default();
+    s.create_key(Key::Char('z'), CTRL);
+    let px = s.create.song_px;
+    s.create_key(Key::PageUp, Mods::default());
+    assert!(s.create.song_px > px);
+    s.create_key(Key::PageDown, Mods::default());
+    paint_at(&mut s, DESK.0, DESK.1);
+    // Tapped, then again a while after: its list. Twice at once: what it plays.
+    s.create.choose(Vec::new(), None);
+    let at = on(&s, 4.0, 0.0, 0.7);
+    let tap = |s: &mut State| {
+        s.create_press(Cr::Lane, at);
+        s.create_release(Cr::Lane, at);
+    };
+    tap(&mut s);
+    crate::clock::pass(LONG_PRESS * 2);
+    tap(&mut s);
+    assert_eq!((s.create.list.menu, s.create.section), (Some(Menu::Clip), SONG));
+    s.create.shut_menu();
+    crate::clock::pass(LONG_PRESS * 2);
+    tap(&mut s);
+    tap(&mut s);
+    assert_eq!((s.create.list.menu, s.create.section), (None, RACK), "a pattern of steps opens in the rack");
 }
 
 #[test]
@@ -845,6 +931,69 @@ fn two_fingers_the_wheel_and_the_overview_zoom_and_move_the_song() {
 }
 
 #[test]
+fn a_drag_says_what_it_comes_to() {
+    let mut s = song(DESK);
+    s.create.project.tempo = vec![(32, 128.0)];
+    let say = |s: &mut State, t: Cr, a: (f32, f32), b: (f32, f32)| {
+        s.create_press(t, a);
+        s.create_drag(t, b.0, b.1);
+        paint_at(s, DESK.0, DESK.1);
+        let said = s.create.hold_words();
+        s.create_release(t, b);
+        said.unwrap_or_default()
+    };
+    let (a, b) = (on(&s, 4.0, 0.0, 0.7), on(&s, 24.0, 0.0, 0.7));
+    assert_eq!(say(&mut s, Cr::Lane, a, b), "Bar 2.2");
+    let (a, b) = (on(&s, 35.7, 0.0, 0.7), on(&s, 51.7, 0.0, 0.7));
+    assert_eq!(say(&mut s, Cr::Lane, a, b), "2 bars");
+    let (a, b) = (on(&s, 51.7, 0.0, 0.7), on(&s, 44.7, 0.0, 0.7));
+    assert_eq!(say(&mut s, Cr::Lane, a, b), "6 beats", "to the beat nearest");
+    let y = s.create.ruler.y + 26.0;
+    let (a, b) = ((on(&s, 65.0, 0.0, 0.0).0, y), (on(&s, 90.0, 0.0, 0.0).0, y));
+    assert_eq!(say(&mut s, Cr::Ruler, a, b), "Bar 5, 2 bars");
+    let lane = s.create.touch.tempo_lane;
+    let at = on(&s, 32.0, 0.0, 0.0).0;
+    let said = say(&mut s, Cr::TempoLane, (at, lane.y + 14.0), (at, lane.y + 14.0 - 6.0));
+    assert!(said.ends_with(" BPM, bar 3") && !said.starts_with("128"), "{said}");
+    // A point says its value in the knob's own unit, and is caught by the grid.
+    let id = ParamId::new(1, Slot::Strip, STRIP_PAN);
+    s.with_create(|c, s| c.automate(s, id));
+    paint_at(&mut s, DESK.0, DESK.1);
+    let i = s.create.clip.unwrap();
+    if let Kind::Automation { points, .. } = &mut s.create.project.clips[i].kind {
+        points.insert(1, crate::create::Point::new(0.5, 0.5));
+    }
+    let c = s.create.project.clips[i].clone();
+    let row = c.track as f32;
+    let mid = {
+        let (y, h) = s.create.track_box(c.track);
+        let b = playlist_draw::inside(Rect::new(0.0, y + 2.0, 1.0, h - 5.0));
+        (b.y + b.h * 0.5, b.h)
+    };
+    let half = c.len as f32 * 0.5;
+    let from = (on(&s, c.at as f32 + half, row, 0.0).0, mid.0);
+    let to = (on(&s, c.at as f32 + half + 8.4, row, 0.0).0, mid.0 - mid.1 * 0.25);
+    assert_eq!(say(&mut s, Cr::Lane, from, to), "50%");
+    let Kind::Automation { points, .. } = &s.create.project.clips[i].kind else { panic!() };
+    assert_eq!(points[1].at, (half + 8.0) / c.len as f32, "on the beat it came near");
+}
+
+#[test]
+fn a_held_clip_scrolls_down_the_tracks_at_the_foot() {
+    let mut s = song(PHONE);
+    let (a, g) = (on(&s, 4.0, 0.0, 0.7), s.create.lanes.r);
+    s.create.project.clips.push(Clip::new(30, 0, 16, Kind::Pattern(0)));
+    s.create_press(Cr::Lane, a);
+    s.create_drag(Cr::Lane, a.0, g.y + g.h - 3.0);
+    let was = places(&s)[0].0;
+    for _ in 0..60 {
+        paint_at(&mut s, PHONE.0, PHONE.1);
+    }
+    assert!(places(&s)[0].0 > was + 2, "track {} from {was}", places(&s)[0].0);
+    s.create_release(Cr::Lane, (a.0, g.y + g.h - 3.0));
+}
+
+#[test]
 fn a_held_clip_scrolls_the_song_at_its_side() {
     let mut s = song(PHONE);
     let (a, g) = (on(&s, 4.0, 0.0, 0.7), s.create.lanes.r);
@@ -912,6 +1061,42 @@ fn a_big_song_scrolls_fast_at_every_zoom() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// What an edit costs while the studio plays: a big song built for the engine and handed to it.
+#[test]
+fn an_edit_of_a_big_song_reaches_the_studio_within_a_frame() {
+    if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+        return;
+    }
+    let mut p = crate::create::Project::default();
+    for _ in 0..12 {
+        p.add_channel("Lead", Sound::Synth { wave: 0, attack: 4, release: 80, glide: 0 });
+    }
+    for k in 0..24 {
+        let n = if k == 0 { 0 } else { p.add_pattern() };
+        for c in 0..p.channels.len() {
+            p.patterns[n].notes[c] = (0..32).map(|i| Note::new(i * STEP, STEP, 40 + (i % 36) as u8, 100)).collect();
+        }
+    }
+    p.clips =
+        (0..600u32).map(|i| Clip::new((i % 12) as usize, i / 12 * 16, 16, Kind::Pattern(i as usize % 24))).collect();
+    let (mut live, mut voice) = Live::start(&p, What::Song, 48_000.0);
+    live.play();
+    listen(&mut *voice, 512);
+    let ms = (0..8)
+        .map(|k| {
+            p.clips[5].at = 16 * k;
+            let t = djsugar_engine::thread_cpu_ns();
+            let wall = std::time::Instant::now();
+            live.sync(&p, What::Song);
+            let cpu = djsugar_engine::thread_cpu_ns().zip(t).map(|(b, a)| (b - a) as f64 / 1e6);
+            listen(&mut *voice, 512);
+            cpu.unwrap_or(wall.elapsed().as_secs_f64() * 1e3)
+        })
+        .fold(f64::INFINITY, f64::min);
+    eprintln!("an edit of 600 clips, 24 patterns, 17 channels: {ms:.2} ms");
+    assert!(ms < if cfg!(debug_assertions) { 60.0 } else { 8.0 }, "{ms:.1} ms");
+}
+
 /// The SONG view as pictures on a landscape phone and a desktop, written where CREATE_SHOTS names.
 #[test]
 #[ignore = "writes pictures"]
@@ -929,6 +1114,8 @@ fn song_shots() {
     for (name, w, h, scale) in [
         ("song_phone", 2316u32, 1080u32, 2.6f32),
         ("song_phone_menu", 2316, 1080, 2.6),
+        ("song_phone_shapes", 2316, 1080, 2.6),
+        ("song_phone_drag", 2316, 1080, 2.6),
         ("song_desktop", 1920, 1080, 1.0),
         ("song_desktop_menu", 1920, 1080, 1.0),
         ("song_desktop_line", 1920, 1080, 1.0),
@@ -1009,6 +1196,16 @@ fn song_shots() {
         while s.create.list.waves.busy() && from.elapsed().as_secs() < 20 {
             std::thread::sleep(std::time::Duration::from_millis(5));
             s.create.list.waves.collect();
+        }
+        if name == "song_phone_shapes" {
+            s.create.clip = Some(line);
+            s.create.open_menu(Menu::Shape, (300.0, 100.0));
+            s.create.list.menu_since = None;
+        }
+        if name == "song_phone_drag" {
+            let (a, b) = (on(&s, 20.0, 0.0, 0.6), on(&s, 60.0, 2.0, 0.6));
+            s.create_press(Cr::Lane, a);
+            s.create_drag(Cr::Lane, b.0, b.1);
         }
         if name.ends_with("_menu") {
             s.create.open_menu(Menu::Clip, (400.0, 150.0));

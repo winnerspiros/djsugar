@@ -1,11 +1,12 @@
 //! The beat of the song picked in the browser, listened for off the screen's thread and laid out as a pattern.
 
+use super::browser::Pick;
 use super::pads::{Slot, aside};
 use super::*;
 use crate::create::borrow::{self, Beat};
 
-/// A song being listened to: its name, and its beat once heard or why it cannot be.
-pub(super) type Hearing = (String, Slot<Result<Option<Beat>, String>>);
+/// A song being listened to: its name, and its beats once heard or why it cannot be.
+pub(super) type Hearing = (String, Slot<Result<Vec<Beat>, String>>);
 
 /// Longer than this, in seconds, it is a song rather than a loop.
 const SONG_SECS: f64 = 45.0;
@@ -17,7 +18,13 @@ impl Create {
         if self.browser.beat.is_some() {
             return;
         }
-        let Some((name, path)) = self.picked.clone() else { return say(s, "Pick a song first".into()) };
+        // Asked for in the rack with no song picked, the library is where to pick one.
+        let song = matches!(self.browser.chosen, Some(Pick::Song(_) | Pick::File(_) | Pick::Pad(_)));
+        let Some((name, path)) = self.picked.clone().filter(|_| song || self.section == BROWSE) else {
+            self.section = BROWSE;
+            self.browse_tab(s, browser::SONGS);
+            return say(s, "Pick a song, then Take its beat".into());
+        };
         say(s, format!("Listening for the beat of {name}..."));
         let (stem, title) = (self.browse == browser::STEMS, name.clone());
         let work = move || {
@@ -29,34 +36,41 @@ impl Create {
         self.browser.beat = Some((name, aside("create-beat", work)));
     }
 
-    /// Takes a beat once heard: a pattern of its own, opened in the rack. A project with nothing in it yet takes the
-    /// song's tempo too.
+    /// Takes the beats once heard: a pattern of each, the song's main one opened in the rack. A project with nothing in
+    /// it yet takes the song's tempo too.
     pub(super) fn beat_tick(&mut self, s: &mut State) {
         let Some((_, slot)) = &self.browser.beat else { return };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         let Some((name, _)) = self.browser.beat.take() else { return };
-        let got = match got {
+        let beats = match got {
             Ok(b) => b,
             Err(e) => return say(s, e),
         };
-        let Some(beat) = got else { return say(s, format!("No beat stands out in {name}")) };
+        let Some(first) = beats.first() else { return say(s, format!("No beat stands out in {name}")) };
         self.edit();
         let p = &mut self.project;
         let audio = p.clips.iter().any(|c| matches!(c.kind, Kind::Audio(_)));
         let blank =
             !audio && p.tempo.is_empty() && (0..p.channels.len()).all(|c| p.patterns.iter().all(|x| x.is_empty(c)));
         if blank {
-            p.bpm = beat.bpm;
+            p.bpm = first.bpm;
         }
-        self.pattern = beat.put(p, &format!("Beat of {name}"));
+        self.pattern = first.put(p, &format!("Beat of {name}"));
+        for (n, other) in beats.iter().enumerate().skip(1) {
+            other.put(p, &format!("Beat of {name}, {}", n + 1));
+        }
         let song = p.bpm;
         (self.section, self.song) = (RACK, false);
-        let own = if (beat.bpm - song).abs() > 1.0 {
-            format!(", played there at {:.0} BPM", beat.bpm)
+        let own = if (first.bpm - song).abs() > 1.0 {
+            format!(", played there at {:.0} BPM", first.bpm)
         } else {
             String::new()
         };
-        say(s, format!("The beat of {name} is a pattern{own}"));
+        let what = match beats.len() {
+            1 => format!("The beat of {name} is a pattern"),
+            n => format!("The {n} beats of {name} are patterns, its main one open"),
+        };
+        say(s, format!("{what}{own}"));
     }
 }
 
@@ -75,6 +89,9 @@ mod tests {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.create.project = crate::create::template(0);
         s.create.project.patterns.iter_mut().for_each(|p| p.steps.iter_mut().for_each(|r| r.fill(0)));
+        // From the rack with nothing picked, the library opens to pick from.
+        s.with_create(|c, s| c.take_beat(s));
+        assert!(s.create.browser.beat.is_none() && s.create.section == BROWSE);
         s.create.picked = Some(("Four".into(), path.clone()));
         s.with_create(|c, s| c.take_beat(s));
         for _ in 0..600 {

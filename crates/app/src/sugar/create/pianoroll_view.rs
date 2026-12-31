@@ -110,6 +110,7 @@ impl Create {
         }
         row.extend([
             (SNAPS[roll.snap].0, false, c(Pr::Menu(Menu::Snap))),
+            ("Ideas", false, c(Pr::Menu(Menu::Ideas))),
             ("Tools", false, c(Pr::Menu(Menu::Tools))),
             (chord, roll.chord > 0, c(Pr::Menu(Menu::Chord))),
             (key.as_str(), roll.lock, c(Pr::Menu(Menu::Key))),
@@ -226,7 +227,12 @@ impl Create {
             hit(s, b, t(Pr::Menu(Menu::Presets)));
         }
         for (k, knob) in knobs.iter().enumerate() {
-            let at = cell(k + first);
+            let mut at = cell(k + first);
+            if tool.idea_knob() == Some(k) {
+                at.w -= TOUCH + S1;
+                let b = Rect::new(at.x + at.w + S1, at.y, TOUCH, TOUCH);
+                kit::icon_button(p, s, b, kit::Icon::Dice, Look::Plain, t(Pr::Another));
+            }
             let v = self.roll.knobs[tool as usize][k];
             let place = |v: i32| (v - knob.lo) as f32 / (knob.hi - knob.lo).max(1) as f32;
             let bar = Rect::new(at.x, at.y + 3.0, at.w, at.h - 6.0);
@@ -402,7 +408,8 @@ impl Create {
             Menu::Tools => {
                 let more = MORE.iter().map(|m| (m.0, Quick::More(m.1)));
                 let quicks = QUICK.iter().copied().chain(more).map(|q| one(q.0, false, Pr::Quick(q.1))).collect();
-                let tools = Tool::ALL.iter().map(|&l| one(l.name(), false, Pr::Tool(l))).collect();
+                let tools = Tool::ALL.iter().filter(|t| !t.suggests());
+                let tools = tools.map(|&l| one(l.name(), false, Pr::Tool(l))).collect();
                 let feels: Vec<&str> = ideas::FEELS.iter().map(|f| f.0).collect();
                 let catch = vec![
                     one("Catch last phrase", !self.capture.is_empty(), Pr::Catch),
@@ -418,6 +425,18 @@ impl Create {
                         "Time",
                         vec![one("Insert space", false, Pr::Space(true)), one("Delete space", false, Pr::Space(false))],
                     ),
+                ]
+            }
+            Menu::Ideas => {
+                let tools = Tool::ALL.iter().filter(|t| t.suggests());
+                let next = self.roll_next_names().into_iter().zip(0u8..);
+                vec![
+                    (
+                        "Suggest, to fit what the song plays",
+                        tools.map(|&t| one(t.name(), false, Pr::Tool(t))).collect(),
+                    ),
+                    ("Goes well next, at the marker", next.map(|(name, k)| (name, false, Pr::Next(k))).collect()),
+                    ("The whole pattern", vec![one("Chords, bass and melody", false, Pr::WholeTune)]),
                 ]
             }
             Menu::Phrases => {

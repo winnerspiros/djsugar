@@ -6,6 +6,7 @@ pub mod automation;
 pub mod capture;
 pub mod dsp;
 pub mod engine;
+pub mod figure;
 pub mod fx;
 pub mod graph;
 pub mod instrument;
