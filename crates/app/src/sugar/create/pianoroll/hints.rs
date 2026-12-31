@@ -68,7 +68,7 @@ pub fn hint(t: Pr) -> (&'static str, &'static str) {
         Pr::Space(true) => ("Opens a gap as long as the chosen notes, or a bar at the cursor", ""),
         Pr::Space(false) => ("Takes the chosen notes out and closes the gap", ""),
         Pr::MarkHere => ("Puts a marker at the cursor, or takes away the one there", "M"),
-        Pr::Mark(_) => ("Tap to go to this marker; tap again to name it", ""),
+        Pr::Mark(_) => ("Tap to go to this marker; tap again to name it", "Ctrl Left, Right"),
         Pr::Preset(_) => ("Sets the tool's knobs like this", ""),
         Pr::KeepKnobs => ("Keeps the knobs as they stand, to set them again later", ""),
         Pr::SendTo(_) => ("Sends the chosen notes to this channel", ""),
