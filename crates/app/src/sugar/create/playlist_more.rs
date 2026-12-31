@@ -73,6 +73,14 @@ const SENSE: f32 = 0.6;
 /// The shortest piece a cut on a hit leaves, in ticks.
 const LEAST: u32 = STEP / 4;
 
+/// A silence this long, in seconds, is cut out of a clip; shorter ones are the breath between its sounds.
+const QUIET: f64 = 0.3;
+/// The seconds kept before a sound for its attack, and after it for its tail to die away.
+const BEFORE: f64 = 0.02;
+const AFTER: f64 = 0.1;
+/// The seconds of a sound looked at at a time for silence.
+const LOOK: f64 = 0.01;
+
 /// The most clips one press makes: more than that was not meant, and would only slow the song.
 const MOST: usize = 2048;
 /// As loud as a clip's gain goes.
@@ -93,6 +101,8 @@ pub enum Mo {
     Stutter(Grid),
     /// The chosen clips that play on from one another made one again.
     Join,
+    /// The chosen audio clips cut to where there is something to hear: their silences gone.
+    Strip,
     /// The chosen clips' starts put on the snap, their ends as well when true.
     Snap(bool),
     /// The chosen clips moved so the first of them starts at the cursor.
@@ -129,19 +139,20 @@ impl Create {
             _ if v.is_empty() => return,
             Mo::Chop(g) => return self.chop_clips(s, &v, g, false),
             Mo::Stutter(g) => return self.chop_clips(s, &v, g, true),
-            Mo::Join => return self.join(s, &v),
-            Mo::Snap(ends) => return self.on_snap(s, &v, ends),
-            Mo::Here => return self.at_cursor(s, &v),
-            Mo::Row(order) => return self.in_a_row(s, &v, order),
-            Mo::Fill => return self.fill(s, &v),
-            Mo::Play(n) => return self.swap(s, &v, &Kind::Pattern(usize::from(n))),
+            Mo::Join => return self.join_clips(s, &v),
+            Mo::Strip => return self.cut_silences(s, &v),
+            Mo::Snap(ends) => return self.clips_on_snap(s, &v, ends),
+            Mo::Here => return self.clips_at_cursor(s, &v),
+            Mo::Row(order) => return self.clips_in_a_row(s, &v, order),
+            Mo::Fill => return self.fill_with_clips(s, &v),
+            Mo::Play(n) => return self.swap_source(s, &v, &Kind::Pattern(usize::from(n))),
             Mo::Sound => {
                 let Some((_, path)) = self.picked.clone() else { return };
-                return self.swap(s, &v, &Kind::Audio(path));
+                return self.swap_source(s, &v, &Kind::Audio(path));
             }
-            Mo::Level => return self.level(s, &v),
+            Mo::Level => return self.level_clips(s, &v),
             Mo::Marks => return self.mark_sections(s),
-            Mo::Close => return self.close_up(s, &v),
+            Mo::Close => return self.close_gap(s, &v),
         };
         self.choose(found, self.clip);
         say(s, clips_of(self.chosen_clips().len()) + " chosen");
@@ -300,7 +311,7 @@ impl Create {
 
     /// Makes one clip of each run among clips `v` that plays on from piece to piece, as a chop left them or as a
     /// pattern laid end to end comes round.
-    fn join(&mut self, s: &mut State, v: &[usize]) {
+    fn join_clips(&mut self, s: &mut State, v: &[usize]) {
         let p = &self.project;
         let mut order = v.to_vec();
         order.sort_by_key(|&i| (p.clips[i].track, p.clips[i].at_ticks()));
@@ -335,6 +346,52 @@ impl Create {
         });
         self.choose(chosen, lead);
         say(s, format!("{} joined into {left}", clips_of(v.len())));
+    }
+
+    /// Cuts the silences out of the audio clips among `v`: each becomes the stretches of it with something to hear,
+    /// read from the waveform kept for drawing it. A stem or a take falls into its phrases.
+    fn cut_silences(&mut self, s: &mut State, v: &[usize]) {
+        let (mut parts, mut unread) = (Vec::new(), false);
+        for &i in v {
+            let c = &self.project.clips[i];
+            let Kind::Audio(path) = &c.kind else { continue };
+            let (Some(w), bpm) = self.list.waves.get(path, c.fit) else {
+                unread = true;
+                continue;
+            };
+            let per = playlist_wave::frames_per_step(&self.project, c, &w, bpm);
+            let heard = sounding(c, &w, per);
+            if heard != [(c.at_ticks(), c.end_ticks())] {
+                parts.push((i, heard));
+            }
+        }
+        let pieces = parts.iter().map(|p| p.1.len()).sum::<usize>();
+        if parts.is_empty() || pieces > MOST {
+            let none = if unread { "Its sound is still being read: try again" } else { "No silence in it to cut out" };
+            return say(s, if pieces > MOST { format!("That is {pieces} pieces: too many") } else { none.into() });
+        }
+        self.edit();
+        let before = self.project.clips.len();
+        let mut gone = Vec::new();
+        for (i, heard) in &parts {
+            let whole = self.project.clips[*i].clone();
+            let mut kept = heard.iter().map(|&(from, to)| part(&whole, from, to));
+            match kept.next() {
+                Some(first) => self.project.clips[*i] = first,
+                None => gone.push(*i),
+            }
+            self.project.clips.extend(kept);
+        }
+        let mut all: Vec<usize> = parts.iter().map(|p| p.0).filter(|i| !gone.contains(i)).collect();
+        all.extend(before..self.project.clips.len());
+        // A clip with nothing to hear at all goes whole; those after it move up a place.
+        gone.sort_unstable();
+        for &i in gone.iter().rev() {
+            self.project.clips.remove(i);
+            all.iter_mut().filter(|k| **k > i).for_each(|k| *k -= 1);
+        }
+        self.choose(all, None);
+        say(s, format!("{pieces} pieces with something to hear"));
     }
 
     /// Has the sounds of the audio clips among `v` listened to for their hits, off this thread.
@@ -392,7 +449,7 @@ impl Create {
     }
 
     /// Moves the starts of clips `v` to the nearest line of the snap; with `ends`, their ends too.
-    fn on_snap(&mut self, s: &mut State, v: &[usize], ends: bool) {
+    fn clips_on_snap(&mut self, s: &mut State, v: &[usize], ends: bool) {
         let snap = self.move_snap().max(1);
         let near = |t: u32| (t + snap / 2) / snap * snap;
         let placed = |c: &Clip| {
@@ -416,7 +473,7 @@ impl Create {
 
     /// Moves clips `v` together so the earliest starts at the cursor: a long way is one tap, not a drag across
     /// the song.
-    fn at_cursor(&mut self, s: &mut State, v: &[usize]) {
+    fn clips_at_cursor(&mut self, s: &mut State, v: &[usize]) {
         let clips = &self.project.clips;
         let (from, to) = (v.iter().map(|&i| clips[i].at_ticks()).min().unwrap_or(0), self.cursor * STEP);
         if from == to {
@@ -434,7 +491,7 @@ impl Create {
 
     /// Lays clips `v` end to end on each of their tracks, from where the first of them starts: as they come, the
     /// last first, or shuffled. The slices of a break become another break; pieces left apart close up.
-    fn in_a_row(&mut self, s: &mut State, v: &[usize], order: Order) {
+    fn clips_in_a_row(&mut self, s: &mut State, v: &[usize], order: Order) {
         let clips = &self.project.clips;
         let mut tracks: Vec<usize> = v.iter().map(|&i| clips[i].track).collect();
         tracks.sort_unstable();
@@ -478,7 +535,7 @@ impl Create {
     }
 
     /// Clips `v` again right after themselves, as often as it takes to reach the end; the last round is cut there.
-    fn fill(&mut self, s: &mut State, v: &[usize]) {
+    fn fill_with_clips(&mut self, s: &mut State, v: &[usize]) {
         let clips = &self.project.clips;
         let from = v.iter().map(|&i| clips[i].at_ticks()).min().unwrap_or(0);
         let to = v.iter().map(|&i| clips[i].end_ticks()).max().unwrap_or(0);
@@ -517,7 +574,7 @@ impl Create {
     }
 
     /// Clips `v` of `to`'s kind play it instead, each for as long as it did.
-    fn swap(&mut self, s: &mut State, v: &[usize], to: &Kind) {
+    fn swap_source(&mut self, s: &mut State, v: &[usize], to: &Kind) {
         let other = |c: &Clip| match (&c.kind, to) {
             (Kind::Pattern(a), Kind::Pattern(b)) => a != b && *b < self.project.patterns.len(),
             (Kind::Audio(a), Kind::Audio(b)) => a != b,
@@ -541,7 +598,7 @@ impl Create {
     }
 
     /// Gives the audio clips among `v` the gain that takes their sound's loudest sample to full level.
-    fn level(&mut self, s: &mut State, v: &[usize]) {
+    fn level_clips(&mut self, s: &mut State, v: &[usize]) {
         let (mut gains, mut unread) = (Vec::new(), false);
         for &i in v {
             let Kind::Audio(path) = &self.project.clips[i].kind else { continue };
@@ -568,7 +625,7 @@ impl Create {
 
     /// Deletes clips `v` and moves what comes later on each of their tracks earlier by the room they leave: no gap
     /// stays, and nothing is moved onto a clip that reached under one of them.
-    fn close_up(&mut self, s: &mut State, v: &[usize]) {
+    fn close_gap(&mut self, s: &mut State, v: &[usize]) {
         self.edit();
         let clips = &mut self.project.clips;
         let span = |c: &Clip| (c.at_ticks(), c.end_ticks());
@@ -657,6 +714,9 @@ impl Create {
                     _ => true,
                 });
                 let mut v: Vec<Row> = lines.map(|&(l, g)| row(l, false, Sg::More(Mo::Chop(g)))).collect();
+                if audio {
+                    v.push(row("Cut out its silences", false, Sg::More(Mo::Strip)));
+                }
                 if self.list.sel.len() > 1 {
                     v.push(row("Join what plays on", false, Sg::More(Mo::Join)));
                 }
@@ -903,6 +963,42 @@ fn apart(mut spans: Vec<(u32, u32)>, kept: &[(u32, u32)]) -> Vec<(u32, u32)> {
     out
 }
 
+/// The stretches of clip `c` with something to hear, as ticks of the song: silences of [`QUIET`] seconds or more
+/// are left out, a little kept before each sound and after it. `w` is its sound, played `per` frames a step.
+fn sounding(c: &Clip, w: &Peaks, per: f64) -> Vec<(u32, u32)> {
+    let rate = f64::from(w.rate()).max(1.0);
+    let look = (rate * LOOK).max(1.0);
+    let first = f64::from(c.offset_ticks()) / f64::from(STEP) * per;
+    let count = (f64::from(c.len_ticks()) / f64::from(STEP) * per / look).ceil() as usize;
+    let loud = |k: usize| {
+        let (a, b) = ((first + k as f64 * look) as usize, (first + (k + 1) as f64 * look) as usize);
+        // Backwards the end of the file is heard first.
+        let (a, b) = if c.reverse { (w.frames().saturating_sub(b), w.frames().saturating_sub(a)) } else { (a, b) };
+        b > a && w.span(a, b) != [0.0, 0.0]
+    };
+    let looks = |secs: f64| (secs / LOOK).round() as usize;
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for k in (0..count).filter(|&k| loud(k)) {
+        match runs.last_mut() {
+            // The room kept round two sounds may meet as well: then they are one.
+            Some(run) if k < run.1 + looks(QUIET).max(looks(BEFORE) + looks(AFTER)) => run.1 = k + 1,
+            _ => runs.push((k, k + 1)),
+        }
+    }
+    let tick = |k: usize| c.at_ticks() + (k as f64 * look / per.max(1e-9) * f64::from(STEP)).round() as u32;
+    let stretch = |&(from, to): &(usize, usize)| {
+        let (from, to) = (tick(from.saturating_sub(looks(BEFORE))), tick((to + looks(AFTER)).min(count)));
+        (from, to.min(c.end_ticks()))
+    };
+    runs.iter().map(stretch).filter(|r| r.1 > r.0).collect()
+}
+
+/// The stretch of clip `c` from tick `from` to `to` of the song, playing what the clip does there.
+fn part(c: &Clip, from: u32, to: u32) -> Clip {
+    let ends = c.halves(to.saturating_sub(c.at_ticks())).map_or_else(|| c.clone(), |h| h.0);
+    ends.halves(from.saturating_sub(c.at_ticks())).map_or(ends, |h| h.1)
+}
+
 /// The ticks of the song inside clip `c` where a section of its song starts, each with the section, the song read
 /// as `form` and heard as `w`, the clip playing `per` frames of it a step.
 fn section_cuts(c: &Clip, form: &Structure, w: &Peaks, per: f64) -> Vec<(u32, Label)> {
@@ -1139,6 +1235,55 @@ mod tests {
             s.create_key(Key::Char('z'), CTRL);
         }
         assert_eq!(on(&s, 0), [(4, 2), (10, 6), (20, 3), (40, 8)], "ten steps back: as it began");
+    }
+
+    #[test]
+    fn the_silences_are_cut_out_of_a_sound_and_what_is_heard_stays_where_it_was() {
+        let dir = std::env::temp_dir().join(format!("create-strip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, hush) = (dir.join("take.wav"), dir.join("hush.wav"));
+        // A phrase for a second, two of silence, two phrases a breath apart to the fifth second, then nothing.
+        let sung = |t: f32| (0.0..1.0).contains(&t) || (3.0..3.5).contains(&t) || (3.6..5.0).contains(&t);
+        let voice = |i: usize| {
+            let t = i as f32 / 44_100.0;
+            if sung(t) { (t * 220.0 * std::f32::consts::TAU).sin() * 0.5 } else { 0.0 }
+        };
+        let flat: Vec<f32> = (0..44_100 * 8).flat_map(|i| [voice(i); 2]).collect();
+        std::fs::write(&path, crate::sounds::wav(2, 44_100, &flat)).unwrap();
+        std::fs::write(&hush, crate::sounds::wav(2, 44_100, &vec![0.0; 44_100 * 2])).unwrap();
+        let take = Clip::new(0, 16, 64, Kind::Audio(path));
+        let mut s = song(vec![take.clone(), pattern(1, 0, 16), Clip::new(2, 0, 8, Kind::Audio(hush))]);
+        // A step is an eighth of a second.
+        s.create.project.bpm = 120.0;
+        let from = std::time::Instant::now();
+        while s.create.list.waves.busy() && from.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            paint_at(&mut s, DESK.0, DESK.1);
+        }
+        s.create.choose(vec![0, 1, 2], Some(0));
+        pick(&mut s, Menu::More(Page::Chop), Mo::Strip);
+        let heard: Vec<Clip> = s.create.project.clips.iter().filter(|c| c.track == 0).cloned().collect();
+        let secs = |t: u32| (f64::from(t) / f64::from(STEP) - 16.0) * 0.125;
+        let spans: Vec<(f64, f64)> = heard.iter().map(|c| (secs(c.at_ticks()), secs(c.end_ticks()))).collect();
+        let near = |a: f64, b: f64| (a - b).abs() < 0.02;
+        assert_eq!(spans.len(), 2, "the breath of a tenth of a second is no silence: {spans:?}");
+        assert!(near(spans[0].0, 0.0) && near(spans[0].1, 1.1), "the first phrase and its tail: {spans:?}");
+        assert!(near(spans[1].0, 2.98) && near(spans[1].1, 5.1), "the other two, from just before: {spans:?}");
+        for c in &heard {
+            assert_eq!(c.offset_ticks(), c.at_ticks() - take.at_ticks(), "each plays what the clip played there");
+        }
+        assert_eq!(
+            s.create.project.clips.len(),
+            3,
+            "the pattern is left whole; the clip of nothing but silence is gone"
+        );
+        assert_eq!(s.create.chosen_clips().len(), 2);
+        // Nothing more to cut out keeps no step: one undo brings it all back.
+        pick(&mut s, Menu::More(Page::Chop), Mo::Strip);
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(s.create.project.clips[0], take);
+        assert_eq!(s.create.project.clips.len(), 3);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
