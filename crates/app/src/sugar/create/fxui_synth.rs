@@ -186,12 +186,10 @@ impl Create {
         let Some((_, note)) = heard.done.as_ref().filter(|d| d.0.kind == spec.kind) else { return };
         let half = (r.h - S2 * 3.0) * 0.5;
         let (top, low) = (Rect::new(r.x + S2, r.y + S2, r.w - S2 * 2.0, half), r.y + S2 * 2.0 + half);
-        let w = top.w / note.loud.len() as f32;
-        for (n, &v) in note.loud.iter().enumerate() {
-            // On decibels, so what rings on still shows.
-            let h = ((20.0 * v.max(1e-6).log10() + 48.0) / 48.0).clamp(0.0, 1.0) * top.h;
-            p.rect(top.x + n as f32 * w, top.y + top.h - h, (w - 0.6).max(1.0), h, 0.0, fade(tint, 0xb0));
-        }
+        // Its loudness on decibels, so what rings on still shows.
+        let of = |k: usize| note.loud.get(k.min(note.loud.len().saturating_sub(1))).copied().unwrap_or(0.0);
+        let up = |k: usize| top.y + top.h * (1.0 - ((20.0 * of(k).max(1e-6).log10() + 48.0) / 48.0).clamp(0.0, 1.0));
+        trace(p, top, note.loud.len().max(2) - 1, up, tint, top.y + top.h, fade(tint, 0x14));
         let off = top.x + top.w * HELD / (HELD + RING);
         p.rect(off, top.y, 1.0, top.h, 0.0, kit::TEXT3);
         p.text(off + S1, top.y + 9.0, Style { colour: kit::TEXT2, ..TINY }, "Key up");

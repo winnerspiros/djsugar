@@ -78,7 +78,13 @@ impl Create {
         let lane = TEMPO_ROW;
         let low = if self.clip_knobs_shown() && self.clip.is_some() { KNOBS_ROW } else { 0.0 };
         // Track names down the left, as wide as the screen can spare.
-        let names_w = if room { 136.0 } else { 92.0 };
+        let names_w = if room {
+            136.0
+        } else if r.w >= 1000.0 {
+            116.0
+        } else {
+            92.0
+        };
         let above = top + over + head + lane;
         let g = Rect::new(r.x + names_w, r.y + above, r.w - names_w, (r.h - above - low).max(self.list.row));
         self.bars.areas[2] = Rect::new(r.x, g.y, r.w, g.h);
@@ -363,7 +369,10 @@ impl Create {
                 p.tri(arrow, 0.5, TEXT);
             }
         }
-        look::light(p, r.x + r.w - 16.0, mid, if named { ink } else { kit::TEXT3 }, !track.mute, track.solo);
+        // A track with nothing on it yet has no light to show.
+        if named || track.mute || track.solo {
+            look::light(p, r.x + r.w - 16.0, mid, ink, !track.mute, track.solo);
+        }
         hit(s, r, Target::Create(Cr::Song(Sg::Header(t as u16))));
         let light = Rect::new(r.x + r.w - 34.0, r.y, 34.0, r.h);
         hit(s, light, Target::Create(Cr::Song(Sg::Light(t as u16))));

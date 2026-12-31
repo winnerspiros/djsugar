@@ -276,6 +276,8 @@ pub struct Panel {
     hold: Option<Hold>,
     /// The steps as last drawn: where step 0 stands and how wide each is, and those on the screen.
     x0: f32,
+    /// How tall a row was last drawn.
+    row: f32,
     cell: f32,
     seen: (usize, usize),
     bars: Rect,
@@ -303,6 +305,7 @@ impl Default for Panel {
             replacing: false,
             hold: None,
             x0: 0.0,
+            row: ROW,
             cell: TOUCH,
             seen: (0, 0),
             bars: none,
@@ -823,9 +826,10 @@ impl Create {
 
     /// Scrolls so that the row `at` places down shows whole.
     fn follow(&mut self, at: usize) {
-        let room = (self.bars.areas[0].h - RULE).max(ROW);
-        let y = at as f32 * ROW;
-        self.scroll[0] = self.scroll[0].clamp((y + ROW - room).max(0.0), y.max((y + ROW - room).max(0.0)));
+        let tall = self.rack.row;
+        let room = (self.bars.areas[0].h - RULE).max(tall);
+        let y = at as f32 * tall;
+        self.scroll[0] = self.scroll[0].clamp((y + tall - room).max(0.0), y.max((y + tall - room).max(0.0)));
     }
 
     /// A wheel over the sheet scrolls it.
@@ -1017,11 +1021,15 @@ impl Create {
             }
         }
         let list = Rect::new(r.x, r.y + RULE, r.w, r.h - RULE);
-        let over = (shown.len() as f32 * ROW + ROW + kit::S2 - list.h).max(0.0);
+        // On a big screen the rows take the height there is, up to a comfortable pad, in whole points.
+        let most = if wide { 68.0 } else { ROW };
+        let tall = ((list.h - ROW - kit::S2) / shown.len().max(1) as f32).clamp(ROW, most).floor();
+        self.rack.row = tall;
+        let over = (shown.len() as f32 * tall + ROW + kit::S2 - list.h).max(0.0);
         self.scroll[0] = self.scroll[0].min(over);
         for (row, &c) in shown.iter().enumerate() {
-            let y = list.y + row as f32 * ROW - self.scroll[0];
-            if y < list.y - 0.5 || y + ROW > list.y + list.h + 0.5 {
+            let y = list.y + row as f32 * tall - self.scroll[0];
+            if y < list.y - 0.5 || y + tall > list.y + list.h + 0.5 {
                 continue;
             }
             let tint = self.tint(c);
@@ -1031,17 +1039,17 @@ impl Create {
                     r.x,
                     y + 1.0,
                     left + cell * seen.len() as f32,
-                    ROW - 2.0,
+                    tall - 2.0,
                     kit::R2,
                     look::mix(kit::INK1, tint, 0.1),
                 );
             }
-            self.row_head(p, s, Rect::new(r.x, y, left, ROW), (c, name_w, wide), &mut line);
+            self.row_head(p, s, Rect::new(r.x, y, left, tall), (c, name_w, wide), &mut line);
             self.row_steps(p, s, (x0, y, cell), c, seen.clone(), playing);
         }
         self.rack.line = line;
         let pat = &self.project.patterns[self.pattern];
-        let rows = shown.len() as f32 * ROW;
+        let rows = shown.len() as f32 * tall;
         if steps::empty(pat) && !shown.is_empty() {
             let w = (r.w - left - 24.0).min(220.0);
             let b = Rect::new(r.x + left + 4.0, list.y + (list.h.min(rows) - TOUCH).max(0.0) * 0.5, w, TOUCH);
@@ -1081,7 +1089,7 @@ impl Create {
     ) {
         let ch = &self.project.channels[c];
         let (on, tint) = (c == self.channel, self.tint(c));
-        let nb = Rect::new(r.x + 2.0, r.y + 4.0, name_w, ROW - 8.0);
+        let nb = Rect::new(r.x + 2.0, r.y + 4.0, name_w, r.h - 8.0);
         let t = Target::Create(Cr::Channel(c));
         let fill = look::mix(kit::INK2, tint, if on { 0.24 } else { 0.0 } + 0.12 * kit::lift(s, t));
         let edge = if on { look::mix(kit::INK2, tint, 0.6) } else { kit::LINE_SOFT };
@@ -1098,20 +1106,20 @@ impl Create {
         let st = Style { colour: if ch.mute { kit::TEXT3 } else { TEXT }, weight, ..BODY };
         p.text_in(x, nb.y + nb.h * 0.5 + 4.5, nb.x + nb.w - x - 4.0, st, &name);
         hit(s, nb, t);
-        let mb = Rect::new(nb.x + nb.w, r.y, TOUCH, ROW);
+        let mb = Rect::new(nb.x + nb.w, r.y, TOUCH, r.h);
         look::light(p, mb.x + mb.w * 0.5, mb.y + mb.h * 0.5, tint, !ch.mute, ch.solo);
         hit(s, mb, Target::Create(Cr::Mute(c)));
         if !wide {
             return;
         }
-        let pan = Rect::new(mb.x + mb.w, r.y, TOUCH, ROW);
+        let pan = Rect::new(mb.x + mb.w, r.y, TOUCH, r.h);
         let at = (pan.x + pan.w * 0.5, pan.y + pan.h * 0.5 - 4.0);
         look::small_dial(p, at, 14.0, (0.5, (ch.pan + 1.0) * 0.5), tint, "Pan");
         hit(s, pan, knob_of(c, CHANNEL_PAN));
-        self.volume_knob(p, s, Rect::new(pan.x + TOUCH, r.y, TOUCH, ROW), c);
+        self.volume_knob(p, s, Rect::new(pan.x + TOUCH, r.y, TOUCH, r.h), c);
         line.clear();
         let _ = write!(line, "Mix {}", ch.strip);
-        let route = Rect::new(pan.x + 2.0 * TOUCH, r.y + 6.0, TOUCH + 6.0, ROW - 12.0);
+        let route = Rect::new(pan.x + 2.0 * TOUCH, r.y + 6.0, TOUCH + 6.0, r.h - 12.0);
         kit::button(p, s, route, line, kit::Look::Quiet, Target::Create(Cr::Route(c)));
     }
 
@@ -1125,11 +1133,11 @@ impl Create {
         seen: std::ops::Range<usize>,
         playing: Option<usize>,
     ) {
-        let pat = &self.project.patterns[self.pattern];
+        let (pat, tall) = (&self.project.patterns[self.pattern], self.rack.row);
         let tint = self.tint(c);
         let row = &pat.steps[c];
         if !pat.notes[c].is_empty() && row.iter().all(|&v| v == 0) {
-            let b = Rect::new(x0 + seen.start as f32 * cell, y, seen.len() as f32 * cell, ROW);
+            let b = Rect::new(x0 + seen.start as f32 * cell, y, seen.len() as f32 * cell, tall);
             self.row_notes(p, s, b, (cell, seen.start), c);
             return;
         }
@@ -1139,7 +1147,7 @@ impl Create {
         for k in seen {
             let own = k % span;
             let cx = x0 + k as f32 * cell;
-            let b = Rect::new(cx + 2.0, y + 4.0, cell - 4.0, ROW - 8.0);
+            let b = Rect::new(cx + 2.0, y + 4.0, cell - 4.0, tall - 8.0);
             let v = row[own];
             // The step playing is lit where the pattern is, a short loop's own step under it too.
             let lit = playing == Some(k) || (own == k && now == Some(own));
@@ -1148,9 +1156,9 @@ impl Create {
                 p.disc(b.x + b.w - 7.0, b.y + 7.0, 2.5, look::HEAD, look::HEAD);
             }
             if k == span {
-                p.rect(cx - 1.0, y + 2.0, 2.0, ROW - 4.0, 1.0, look::HEAD);
+                p.rect(cx - 1.0, y + 2.0, 2.0, tall - 4.0, 1.0, look::HEAD);
             }
-            hit(s, Rect::new(cx, y, cell, ROW), Target::Create(Cr::Step(c, k as u16)));
+            hit(s, Rect::new(cx, y, cell, tall), Target::Create(Cr::Step(c, k as u16)));
         }
     }
 
