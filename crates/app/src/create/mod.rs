@@ -264,6 +264,33 @@ impl Project {
         n
     }
 
+    /// Arrangement `n` again after the last, opened.
+    pub fn clone_arrangement(&mut self, n: usize) -> usize {
+        self.open_arrangement(n);
+        let name = self.arrangements.get(self.arrangement).map_or("", |a| a.name.as_str());
+        let copy = Arrangement {
+            name: format!("{name} copy"),
+            clips: self.clips.clone(),
+            markers: self.markers.clone(),
+            looped: self.looped,
+        };
+        self.arrangements.push(copy);
+        self.open_arrangement(self.arrangements.len() - 1);
+        self.arrangement
+    }
+
+    /// Takes arrangement `n` away, another opened when it was; the last one stays.
+    pub fn remove_arrangement(&mut self, n: usize) {
+        if n >= self.arrangements.len() || self.arrangements.len() == 1 {
+            return;
+        }
+        if n == self.arrangement {
+            self.open_arrangement(if n == 0 { 1 } else { n - 1 });
+        }
+        self.arrangements.remove(n);
+        self.arrangement -= usize::from(self.arrangement > n);
+    }
+
     /// A marker put at `at`, named by its order; one already there is taken away instead.
     pub fn toggle_marker(&mut self, at: u32) {
         if let Some(i) = self.markers.iter().position(|m| m.at == at) {
@@ -377,6 +404,22 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrangements_are_cloned_and_removed_with_the_open_one_kept_whole() {
+        let mut p = Project::default();
+        p.toggle_marker(16);
+        assert_eq!(p.clone_arrangement(0), 1);
+        assert_eq!((p.clips.len(), p.markers.len(), p.arrangements[1].name.as_str()), (1, 1, "Arrangement 1 copy"));
+        p.clips.clear();
+        p.remove_arrangement(0);
+        assert_eq!((p.arrangement, p.clips.len(), p.arrangements.len()), (0, 0, 1));
+        p.remove_arrangement(0);
+        assert_eq!(p.arrangements.len(), 1);
+        p.clone_arrangement(0);
+        p.remove_arrangement(1);
+        assert_eq!((p.arrangement, p.arrangements[0].name.as_str()), (0, "Arrangement 1 copy"));
+    }
 
     #[test]
     fn scales_light_their_own_notes() {
