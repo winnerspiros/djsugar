@@ -623,6 +623,18 @@ impl Graph {
         self.all_off();
     }
 
+    /// Jumps from the loop's end `b` back to its start `a`, leading out of clips it cuts through; one that ends or
+    /// starts with the loop is left as it is.
+    pub(crate) fn wrap(&mut self, (a, b): (u64, u64)) {
+        self.seek(a);
+        let through = |s: &Span, at: u64| s.start < at && at < s.end;
+        for s in &mut self.sources {
+            if s.spans.iter().any(|x| through(x, a) || through(x, b)) {
+                s.mend.cut();
+            }
+        }
+    }
+
     /// Leads out of clips that a stop or a jump cuts short.
     pub(crate) fn cut(&mut self) {
         self.sources.iter_mut().for_each(|s| s.mend.cut());
@@ -1518,6 +1530,30 @@ mod tests {
         assert!(step(&out) < smooth, "moved, jumped out of and stopped without a click: {}", step(&out));
         assert_eq!(out.last(), Some(&0.0));
         assert!(quiet(&e, t));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_loop_through_a_clip_does_not_click_and_a_shorter_loop_takes_the_playhead_in() {
+        let mut p = Project::new("Loop");
+        let bank = bank();
+        audio(&mut p, "Tone", 3, 0, 4 * PPQ);
+        p.looped = Some((PPQ / 7, PPQ));
+        let (s, mut e) = live(&p, &bank);
+        s.send(Command::Looping(true));
+        s.locate(PPQ / 7);
+        let out = play(&mut e, 60_000);
+        let step = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(step(&out[256..]) < 0.035, "{}", step(&out[256..]));
+        let end = e.graph().looped.unwrap().1;
+        while e.position() < end - 2000 {
+            play(&mut e, 256);
+        }
+        p.looped = Some((PPQ / 7, PPQ / 2));
+        s.load(&p, &bank);
+        play(&mut e, 256);
+        let (a, b) = e.graph().looped.unwrap();
+        assert!((a..b).contains(&e.position()), "{} in {a}..{b}", e.position());
     }
 
     #[test]

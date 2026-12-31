@@ -309,6 +309,13 @@ impl Engine {
                 let was = self.pos;
                 let tick = self.graph.tempo.tick_at(was as f64);
                 self.pos = g.tempo.sample_at(tick).round().max(0.0) as u64;
+                // A loop that now ends before the playhead takes it along.
+                let inside = |l: Option<(u64, u64)>, at: u64| l.is_some_and(|(a, b)| a <= at && at < b);
+                if let (true, Some((a, b))) = (self.looping && inside(self.graph.looped, was), g.looped)
+                    && self.pos >= b
+                {
+                    self.pos = a + (self.pos - a) % (b - a).max(1);
+                }
                 g.seek(self.pos);
                 self.wrapped = self.wrapped.and(g.looped);
                 if !g.adopt(&mut self.graph, self.pos, was) {
@@ -400,7 +407,7 @@ impl Engine {
             {
                 self.pos = a;
                 self.wrapped = span;
-                self.graph.seek(a);
+                self.graph.wrap((a, b));
             }
             if self.wrapped.is_some_and(|(a, _)| self.pos >= a + self.graph.latency() as u64) {
                 self.wrapped = None;
