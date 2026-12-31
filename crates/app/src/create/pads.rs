@@ -327,13 +327,14 @@ impl Look {
     /// The parts between `cuts`, in order; none shorter than two milliseconds.
     fn between(&self, span: (f32, f32), cuts: impl Iterator<Item = f32>, end: f32) -> Vec<(f32, f32)> {
         let least = (0.002 / self.seconds.max(1e-6)) as f32;
+        let end = end.min(span.1);
         let mut at = vec![span.0];
         for c in cuts {
-            if c > at[at.len() - 1] + least {
+            if c > at[at.len() - 1] + least && c < end - least {
                 at.push(c);
             }
         }
-        at.push(end.min(span.1));
+        at.push(end);
         at.windows(2).map(|w| (w[0], w[1])).collect()
     }
 
@@ -539,6 +540,9 @@ mod tests {
         assert!(bars.len() == 2 && near(bars[1], (0.5, 0.75)), "{bars:?}");
         assert_eq!(look.every((0.0, 1.0), 0.0625, 120.0).len(), PADS, "as many as there are pads");
         assert_eq!(look.at_marks((0.0, 1.0)), [(0.0, 1.0)], "no markers, no cuts");
+        // A last line whose hit lies past the end is no cut: no slice ends before it starts.
+        let odd = look.every((0.0, 0.4999), 1.95, 120.0);
+        assert!(odd.iter().all(|p| p.1 > p.0) && odd.last().unwrap().1 <= 0.5, "{odd:?}");
         assert!((look.middle((0.0, 0.12)) - 0.0625).abs() < 0.002, "{}", look.middle((0.0, 0.12)));
         assert!((look.middle((0.01, 0.05)) - 0.03).abs() < 0.002, "no hit inside: its middle");
         assert_eq!(look.hit_near(0.13, 0.01).map(|h| (h * 16.0).round()), Some(2.0));

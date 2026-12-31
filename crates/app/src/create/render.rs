@@ -418,7 +418,6 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         tracks[ci] = Some(id);
         let mut t = track(id, &ch.name, source);
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
-        t.strip.solo = ch.solo || alone(ch.strip);
         t.strip.output = into(ch.strip);
         let voice = play::Voice::new(p, ci, ring);
         let to = |&o: &usize| strips.get(o).copied().unwrap_or(0);
@@ -426,6 +425,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             Sound::Kit(kit) => kit.strips().iter().map(to).collect(),
             _ => ch.outputs.iter().map(to).collect(),
         };
+        // Its strip heard alone, what goes to others stays out; heard alone itself, all of it is in.
+        t.strip.solo = ch.solo || (t.outputs.is_empty() && alone(ch.strip));
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
@@ -769,6 +770,16 @@ mod tests {
         assert!((peak(&p, 3) / loud - 0.5).abs() < 0.02, "{} of {loud}", peak(&p, 3));
         p.channels[c].mute = true;
         assert!(peak(&p, 3) < loud * 0.02);
+        // Its channel's strip alone leaves the snare out, its own or the channel alone lets it through.
+        p.channels[c].mute = false;
+        p.channels[c].volume *= 2.0;
+        p.channels[c].strip = 1;
+        p.strips[1].solo = true;
+        assert!(peak(&p, 0) < loud * 0.02, "{}", peak(&p, 0));
+        (p.strips[1].solo, p.strips[3].solo) = (false, true);
+        assert!(peak(&p, 0) > loud * 0.5);
+        (p.strips[3].solo, p.channels[c].solo) = (false, true);
+        assert!(peak(&p, 0) > loud * 0.5);
     }
 
     #[test]

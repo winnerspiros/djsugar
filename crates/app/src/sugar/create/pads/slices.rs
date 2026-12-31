@@ -78,18 +78,19 @@ impl Create {
         let place = |share: f32| w.x + (share - seen.0) / (seen.1 - seen.0).max(1e-6) * w.w;
         let share = seen.0 + (x - w.x) / w.w.max(1.0) * (seen.1 - seen.0);
         let Some(k) = self.kit() else { return };
-        let parts: Vec<(f32, f32)> = (0..k.pads.len()).filter_map(|n| k.slice(n)).collect();
-        let ends = parts.last().map(|l| (Edge::Tail, (place(l.1) - x).abs()));
-        let starts = parts.iter().enumerate().map(|(n, part)| (Edge::Cut(n), (place(part.0) - x).abs()));
+        let parts: Vec<(usize, (f32, f32))> = (0..k.pads.len()).filter_map(|n| Some((n, k.slice(n)?))).collect();
+        let last = parts.last().map_or(0, |l| l.0);
+        let ends = parts.last().map(|(_, l)| (Edge::Tail, (place(l.1) - x).abs()));
+        let starts = parts.iter().map(|(n, part)| (Edge::Cut(*n), (place(part.0) - x).abs()));
         let near = starts.chain(ends).filter(|c| c.1 < NEAR).min_by(|a, b| a.1.total_cmp(&b.1));
-        let under = parts.iter().position(|part| (part.0..part.1).contains(&share));
+        let under = parts.iter().find(|(_, part)| (part.0..part.1).contains(&share)).copied();
         // Close cuts leave no room between them: there the middle of a slice still chooses it.
-        let narrow = under.map_or(NEAR, |n| ((place(parts[n].1) - place(parts[n].0)) * 0.3).min(NEAR));
+        let narrow = under.map_or(NEAR, |(_, part)| ((place(part.1) - place(part.0)) * 0.3).min(NEAR));
         if let Some((edge, _)) = near.filter(|c| c.1 < narrow) {
             self.edit();
-            self.choose_pad(if let Edge::Cut(n) = edge { n } else { parts.len() - 1 });
+            self.choose_pad(if let Edge::Cut(n) = edge { n } else { last });
             self.pads.edge = Some(edge);
-        } else if let Some(n) = under {
+        } else if let Some((n, _)) = under {
             self.choose_pad(n);
             self.sound_pad(s);
         }

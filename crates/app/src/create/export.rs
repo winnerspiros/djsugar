@@ -13,7 +13,7 @@ use djsugar_studio as studio;
 use serde_json::{Value, json};
 
 use super::render::{self, Decoded, TICK, What};
-use super::{Clip, Kind, NAMES, PPQ, Project, SCALES, STEP};
+use super::{Clip, Kind, NAMES, PPQ, Project, SCALES, STEP, Sound};
 pub use crate::prepare::mix::export::{CLUB_LUFS, Job, SHARE_LUFS};
 use crate::prepare::mix::export::{Dither, Exists, file_name, place};
 
@@ -215,12 +215,7 @@ impl Options {
 
     /// The files' parts for `what`: each a name and the project with only that part sounding.
     fn pieces(&self, p: &Project, what: What) -> Vec<Piece> {
-        let heard = |c: usize| {
-            let ch = &p.channels[c];
-            let soloed = p.channels.iter().any(|x| x.solo) || p.strips.iter().any(|x| x.solo);
-            let solo = ch.solo || p.strips.get(ch.strip).is_some_and(|s| s.solo);
-            !ch.mute && (!soloed || solo) && plays(p, what, c)
-        };
+        let heard = |c: usize| !p.channels[c].mute && !heard_on(p, c).is_empty() && plays(p, what, c);
         let audio: Vec<usize> = {
             let on = |c: &Clip| matches!(c.kind, Kind::Audio(_)).then_some(c.track);
             let mut t: Vec<usize> = render::clips(p, what).iter().filter_map(on).collect();
@@ -231,23 +226,24 @@ impl Options {
         let channels = (0..p.channels.len()).filter(|&c| heard(c));
         match self.parts {
             Parts::Mix | Parts::Patterns => {
-                vec![Piece { name: String::new(), channels: Vec::new(), tracks: Vec::new() }]
+                vec![Piece::default()]
             }
             Parts::Channels => channels
-                .map(|c| Piece { name: p.channels[c].name.clone(), channels: vec![c], tracks: Vec::new() })
+                .map(|c| Piece { name: p.channels[c].name.clone(), channels: vec![c], ..Piece::default() })
                 .chain(audio.iter().map(|&t| Piece {
                     name: format!("Track {}", t + 1),
-                    channels: Vec::new(),
                     tracks: vec![t],
+                    ..Piece::default()
                 }))
                 .collect(),
             Parts::Strips => {
                 let mut by: Vec<Piece> = p
                     .strips
                     .iter()
-                    .map(|s| Piece { name: s.name.clone(), channels: Vec::new(), tracks: Vec::new() })
+                    .enumerate()
+                    .map(|(i, s)| Piece { name: s.name.clone(), strip: Some(i), ..Piece::default() })
                     .collect();
-                channels.for_each(|c| by[p.channels[c].strip.min(p.strips.len() - 1)].channels.push(c));
+                channels.for_each(|c| heard_on(p, c).into_iter().for_each(|s| by[s].channels.push(c)));
                 by[0].tracks = audio;
                 by.retain(|x| !x.channels.is_empty() || !x.tracks.is_empty());
                 by
@@ -257,10 +253,31 @@ impl Options {
 }
 
 /// Part of the mix: the channels and the playlist's audio tracks in it. With neither it is the whole mix.
+#[derive(Default)]
 struct Piece {
     name: String,
     channels: Vec<usize>,
     tracks: Vec<usize>,
+    /// The strip it is what goes through, when it is one's.
+    strip: Option<usize>,
+}
+
+/// The strips channel `c` is heard on: its own, or those its pads go to, as far as what is soloed lets them through.
+fn heard_on(p: &Project, c: usize) -> Vec<usize> {
+    let ch = &p.channels[c];
+    let last = p.strips.len() - 1;
+    let mut on = match &ch.sound {
+        Sound::Kit(kit) => {
+            let sounding = kit.pads.iter().filter(|q| !q.layers.is_empty() && !q.mute);
+            sounding.map(|q| q.strip.unwrap_or(ch.strip).min(last)).collect()
+        }
+        _ => vec![ch.strip.min(last)],
+    };
+    on.sort_unstable();
+    on.dedup();
+    let soloed = p.channels.iter().any(|x| x.solo) || p.strips.iter().any(|x| x.solo);
+    on.retain(|&s| !soloed || ch.solo || p.strips[s].solo);
+    on
 }
 
 /// Whether pattern `i` has anything in it.
@@ -363,6 +380,13 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
             for (c, ch) in q.channels.iter_mut().enumerate() {
                 ch.solo = false;
                 if x.channels.contains(&c) {
+                    // Of a kit, the pads that go another way, or are not heard, are left out.
+                    let own = ch.strip;
+                    if let Sound::Kit(kit) = &mut ch.sound {
+                        let on = heard_on(p, c);
+                        let ours = |s: usize| x.strip.map_or(on.contains(&s), |only| only == s);
+                        kit.pads.iter_mut().for_each(|q| q.mute |= !ours(q.strip.unwrap_or(own)));
+                    }
                     continue;
                 }
                 // Turned down where another channel plays its notes or a compressor hears it, else gone.
@@ -813,6 +837,13 @@ mod tests {
         let d = dir("stems");
         let mut p = Project::default();
         p.patterns[0].notes[4] = vec![super::super::Note::new(0, 96, 36, 100)];
+        // A kit on the drums' strip with its snare on another: each strip's file has the pads that go through it.
+        let mut kit = super::super::kits::ready(1).unwrap();
+        kit.pads[2].strip = Some(3);
+        let c = p.add_channel("Kit", Sound::Kit(kit));
+        p.channels[c].strip = 1;
+        p.patterns[0].notes[c] = [36, 38].map(|k| super::super::Note::new(u32::from(k) * 6, 24, k, 100)).to_vec();
+        assert_eq!(heard_on(&p, c), [1, 3]);
         let wav = |parts, sub: &str| {
             let o = Options {
                 parts,
@@ -823,7 +854,7 @@ mod tests {
         };
         let mix = sugar_decode::file(&wav(Parts::Mix, "mix")[0]).unwrap().frames;
         let (channels, strips) = (wav(Parts::Channels, "c"), wav(Parts::Strips, "s"));
-        assert_eq!((channels.len(), strips.len()), (4, 2), "{channels:?} {strips:?}");
+        assert_eq!((channels.len(), strips.len()), (5, 3), "{channels:?} {strips:?}");
         for files in [channels, strips] {
             let mut sum = vec![0.0f32; mix.len()];
             for f in &files {
@@ -834,6 +865,8 @@ mod tests {
             let off = sum.iter().zip(&mix).skip(4800).map(|(a, b)| (a - b[0]).abs()).fold(0.0, f32::max);
             assert!(off < 2e-3, "{} files differ from the mix by {off}", files.len());
         }
+        p.strips[3].solo = true;
+        assert_eq!(heard_on(&p, c), [3], "with its strip alone heard, so is the snare");
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -189,7 +189,16 @@ impl Project {
 
     /// Pad `i` of channel `c` taken out to a channel of its own with its notes; that channel.
     pub fn pad_to_channel(&mut self, c: usize, i: usize) -> Option<usize> {
-        let n = self.part_pad(c, i, false)?;
+        let Sound::Kit(kit) = &self.channels.get(c)?.sound else { return None };
+        // The channel's steps play its first pad, and go along with that.
+        let first = kit.pads.iter().position(|p| !p.layers.is_empty()) == Some(i);
+        let n = self.part_pad(c, i, first)?;
+        if first {
+            for p in &mut self.patterns {
+                p.steps[c].fill(0);
+                p.hits[c].clear();
+            }
+        }
         let Sound::Kit(kit) = &mut self.channels[c].sound else { return None };
         let key = kit.key_of(i);
         kit.pads[i] = Pad::default();
@@ -306,6 +315,10 @@ mod tests {
         assert_eq!((p.channels[n].name.as_str(), p.patterns[0].notes[n].len()), ("Snare", 2));
         assert_eq!(p.patterns[0].notes[c].iter().map(|n| n.pitch).collect::<Vec<_>>(), [36]);
         assert!(p.pad_to_channel(c, 2).is_none(), "it is empty now");
+        assert_eq!((p.patterns[0].steps[n][4], p.patterns[0].steps[c][4]), (0, 77), "the kick's steps stay with it");
+        let mut q = p.clone();
+        let k = q.pad_to_channel(c, 0).unwrap();
+        assert_eq!((q.patterns[0].steps[k][4], q.patterns[0].steps[c][4]), (77, 0), "or go where it goes");
         // A pad put on another key keeps its notes.
         p.set_pad_key(c, 0, Some(60));
         assert_eq!((p.patterns[0].notes[c][0].pitch, p.channels[c].step_key()), (60, 60));

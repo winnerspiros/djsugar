@@ -140,7 +140,7 @@ impl Create {
             }
             Menu::Key => {
                 let own = format!("Its place: {}", look::name(Kit::key(i)));
-                let first = [(own, pad.key.is_none(), None), ("Play it".to_owned(), self.pads.hearing, None)];
+                let first = [(own, pad.key.is_none(), None), ("Play it".to_owned(), self.pads.hearing.is_some(), None)];
                 first.into_iter().chain(KEYS.map(|n| (look::name(n), pad.key == Some(n), None))).collect()
             }
             Menu::Colour => {
@@ -209,11 +209,17 @@ impl Create {
                 5 => self.all_to_channels(s),
                 _ => self.slices_to_files(s),
             },
-            Menu::Choke => self.change_all(|p| match (n as u8).checked_sub(GROUPS + 1) {
-                None if n == 0 => (p.choke, p.cuts) = (0, 0),
-                None => p.choke = if p.choke == n as u8 { 0 } else { n as u8 },
-                Some(k) => p.cuts = if p.cuts == k + 1 { 0 } else { k + 1 },
-            }),
+            Menu::Choke => {
+                let (choke, cuts) =
+                    self.kit().and_then(|k| k.pads.get(self.pads.chosen)).map_or((0, 0), |p| (p.choke, p.cuts));
+                let n = n as u8;
+                // The chosen pad's own group again takes it out, and the rest with it.
+                self.change_all(|p| match n.checked_sub(GROUPS) {
+                    _ if n == 0 => (p.choke, p.cuts) = (0, 0),
+                    None | Some(0) => p.choke = if choke == n { 0 } else { n },
+                    Some(k) => p.cuts = if cuts == k { 0 } else { k },
+                });
+            }
             Menu::Hits => {
                 self.pads.sense = (n + 1) as f32 / 10.0;
                 self.recut(|l, span, sense| l.at_hits(span, sense));
@@ -223,7 +229,7 @@ impl Create {
                 self.change_all(|p| p.strip = to);
             }
             Menu::Key if n == 1 => {
-                self.pads.hearing = true;
+                self.pads.hearing = Some((self.channel, self.pads.chosen));
                 self.start(s);
                 say(s, "Now play the key or the pad of your keyboard for it".into());
             }

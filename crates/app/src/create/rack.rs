@@ -736,7 +736,15 @@ impl Project {
         let n = self.patterns.len();
         self.patterns.push(p);
         for (c, ch) in from.channels.iter().enumerate().filter(|(c, _)| !theirs.is_empty(*c)) {
-            let same = |o: &Channel| o.name == ch.name && o.sound == ch.sound;
+            // The strips a kit's pads went to there do not come along, so they make it no other.
+            let bare = |c: &Channel| {
+                let mut c = c.clone();
+                c.pad_strips(|_| None);
+                c.sound
+            };
+            let kits =
+                |o: &Channel| matches!((&o.sound, &ch.sound), (Sound::Kit(_), Sound::Kit(_))) && bare(o) == bare(ch);
+            let same = |o: &Channel| o.name == ch.name && (o.sound == ch.sound || kits(o));
             let to = self.channels.iter().position(same).unwrap_or_else(|| {
                 let to = self.add_channel(&ch.name, ch.sound.clone());
                 // Its own way of playing comes along; what it was routed to and layered on does not.
@@ -866,5 +874,13 @@ mod tests {
         let n = a.take_pattern(&b, 0).unwrap();
         assert_eq!((a.channels.len(), a.channels[5].name.as_str()), (6, "Pad"));
         assert_eq!((a.patterns[n].steps[0][0], a.patterns[n].notes[5].len()), (100, 1));
+        // A kit with a pad on a strip there is one channel here, however many patterns play it.
+        let mut kit = Kit::drums();
+        kit.pads[2].strip = Some(3);
+        let k = b.add_channel("Kit", Sound::Kit(kit));
+        b.patterns[0].notes[k].push(Note::new(0, 24, 38, 90));
+        a.take_pattern(&b, 0).unwrap();
+        a.take_pattern(&b, 0).unwrap();
+        assert_eq!(a.channels.len(), 7);
     }
 }

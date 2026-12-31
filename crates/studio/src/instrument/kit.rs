@@ -370,7 +370,10 @@ impl Kit {
 
     /// The part of its file the loop is.
     pub fn span(&self) -> Option<(f32, f32)> {
-        Some((self.slice(0)?.0, self.slice(self.pads.len() - 1)?.1))
+        // The pads at its ends may have been emptied.
+        let mut parts = (0..self.pads.len()).filter_map(|i| self.slice(i));
+        let first = parts.next()?;
+        Some((first.0, parts.next_back().unwrap_or(first).1))
     }
 
     /// Cuts the same loop anew into `parts`; a slice that starts where one did keeps that one's settings.
@@ -408,6 +411,7 @@ impl Kit {
         let mut after = self.pads[i].clone();
         self.pads[i].layers[0].part.1 = at;
         after.layers[0].part.0 = at;
+        after.key = None;
         self.pads.insert(i + 1, after);
         self.number();
         Some(i + 1)
@@ -437,8 +441,9 @@ impl Kit {
 
     /// Moves the end of the last slice, kept after its start.
     pub fn move_end(&mut self, at: f32) {
-        if let Some(l) = self.pads.last_mut().and_then(|p| p.layers.first_mut()).filter(|_| self.cut.is_some()) {
-            l.part.1 = at.clamp(l.part.0 + 1e-3, 1.0);
+        let last = self.pads.iter_mut().rev().find_map(|p| p.layers.first_mut());
+        if let Some(l) = last.filter(|_| self.cut.is_some()) {
+            l.part.1 = at.min(1.0).max((l.part.0 + 1e-3).min(1.0));
         }
     }
 
@@ -585,6 +590,17 @@ mod tests {
         assert_eq!(parts(&k)[0], (0.0, 0.3));
         assert!(parts(&k)[1].1 > 0.3 && parts(&k)[1].1 == parts(&k)[2].0, "a cut stays after the one before");
         assert!(k.join(1) && !k.join(0));
+        let mut own = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.5), (0.5, 1.0)], None);
+        own.pads[0].key = Some(90);
+        assert_eq!((own.cut_at(0.25), own.key_of(0), own.key_of(1)), (Some(1), 90, 37), "a key is one pad's");
+        // The end goes no further than the file's, however close to it the last slice starts.
+        let mut near = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.9995), (0.9995, 1.0)], None);
+        near.move_end(0.2);
+        assert_eq!(near.slice(1), Some((0.9995, 1.0)));
+        // With its first and last pads emptied, the loop is what is left between them.
+        let mut some = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.25), (0.25, 0.5), (0.5, 1.0)], None);
+        (some.pads[0], some.pads[2]) = (Pad::default(), Pad::default());
+        assert_eq!(some.span(), Some((0.25, 0.5)));
         assert_eq!((k.pads.len(), parts(&k)[0].0, parts(&k)[1].1), (2, 0.0, 1.0));
         // Two seconds at 120 are four beats.
         let k = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.25), (0.25, 1.0)], Some(120.0));
