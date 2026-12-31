@@ -1632,6 +1632,164 @@ mod tests {
         assert!(changed > 150, "only {changed} of the touches did anything");
     }
 
+    /// A dozen things done one after another to each of 120 songs made by chance (touches, keys, this file's actions
+    /// and the song's own): the song stays whole after each, and undo, pressed until nothing is left, brings back
+    /// the song it began as.
+    #[test]
+    fn a_session_of_anything_is_undone_step_by_step_to_the_song_it_began_with() {
+        use super::super::playlist::{Mk, TOOLS_OF_SONG};
+        const CTRL_SHIFT: Mods = Mods { ctrl: true, shift: true, alt: false, meta: false };
+        let mut s = song(Vec::new());
+        s.create.project.add_pattern();
+        s.create.project.add_pattern();
+        s.create.list.matching = false;
+        let mut dice = Dice(0xabad_1dea_0f00_d001);
+        let mut roll = |n: u64| (dice.next() >> 11) % n.max(1);
+        let keys = [
+            (Key::Char('a'), CTRL),
+            (Key::Char('c'), CTRL),
+            (Key::Char('x'), CTRL),
+            (Key::Char('v'), CTRL),
+            (Key::Char('b'), CTRL),
+            (Key::Char('g'), CTRL),
+            (Key::Char('g'), CTRL_SHIFT),
+            (Key::Char('u'), CTRL),
+            (Key::Char('e'), CTRL),
+            (Key::Char('z'), CTRL),
+            (Key::Char('y'), CTRL),
+            (Key::Char('m'), SHIFT),
+            (Key::Char('c'), SHIFT),
+            (Key::Char('i'), SHIFT),
+            (Key::Char('q'), NONE),
+            (Key::Char('q'), SHIFT),
+            (Key::Delete, NONE),
+            (Key::Delete, SHIFT),
+            (Key::Left, SHIFT),
+            (Key::Right, SHIFT),
+            (Key::Up, SHIFT),
+            (Key::Down, SHIFT),
+            (Key::Left, NONE),
+            (Key::Right, NONE),
+            (Key::Home, NONE),
+            (Key::End, NONE),
+            (Key::Escape, NONE),
+        ];
+        let grids = [Grid::Bar, Grid::Beat, Grid::Half, Grid::Step, Grid::Snap, Grid::Marks, Grid::Region];
+        for session in 0..120 {
+            let kind = |k: u64, n: u64| match k {
+                0 | 1 => Kind::Pattern(n as usize % 3),
+                2 => Kind::Audio(if n % 2 == 0 { "nowhere/a.wav" } else { "nowhere/b.wav" }.into()),
+                _ => Kind::Automation {
+                    param: ParamId::new(n as u16 % 2, Slot::Strip, STRIP_GAIN),
+                    points: (0..n % 4).map(|q| crate::create::Point::new(q as f32 / 4.0, 0.5)).collect(),
+                },
+            };
+            let clips: Vec<Clip> = (0..roll(10))
+                .map(|_| {
+                    let mut c =
+                        Clip::new(roll(5) as usize, roll(40) as u32, 1 + roll(24) as u32, kind(roll(4), roll(8)));
+                    (c.group, c.mute, c.fades) = (roll(3) as u32, roll(5) == 0, (roll(3) as u32, roll(3) as u32));
+                    c
+                })
+                .collect();
+            let p = &mut s.create.project;
+            p.clips = clips;
+            p.tracks.clear();
+            p.track_mut(roll(4) as usize).fixed = roll(4) == 0;
+            p.looped = (roll(2) == 0).then(|| (roll(20) as u32, 20 + roll(30) as u32));
+            p.markers = (0..roll(4)).map(|k| Marker { at: 8 + 16 * k as u32, name: "Part".into() }).collect();
+            s.create.history = crate::create::History::default();
+            s.create.shut_menu();
+            (s.create.naming, s.create.launch, s.create.section) = (None, false, SONG);
+            (s.create.song_x, s.create.song_px, s.create.cursor) = (0.0, 10.0, roll(60) as u32);
+            s.create.choose(Vec::new(), None);
+            s.create.list.copied.clear();
+            let (w, h) = if roll(2) == 0 { (915.0, 412.0) } else { DESK };
+            paint_at(&mut s, w, h);
+            let began = s.create.project.clone();
+            let mut done = Vec::new();
+            for _ in 0..12 {
+                let n = roll(6) as u16;
+                let op = match roll(10) {
+                    0..=2 => {
+                        s.create.list.tool = TOOLS_OF_SONG[roll(7) as usize].1;
+                        let g = s.create.lanes.r;
+                        let mut at =
+                            (g.x - 80.0 + roll(g.w as u64 + 80) as f32, g.y - 70.0 + roll(g.h as u64 + 70) as f32);
+                        s.pointer_down(1, at.0, at.1);
+                        for _ in 0..roll(3) {
+                            at = (at.0 + roll(300) as f32 - 150.0, at.1 + roll(120) as f32 - 60.0);
+                            s.pointer_move(1, at.0, at.1);
+                        }
+                        s.pointer_up(1, at.1);
+                        format!("a touch with {:?} to {at:?}", s.create.list.tool)
+                    }
+                    3..=5 => {
+                        let (key, mods) = keys[roll(keys.len() as u64) as usize];
+                        s.create_key(key, mods);
+                        format!("{key:?} {mods:?}")
+                    }
+                    6 | 7 => {
+                        let m = match roll(12) {
+                            0 => Mo::Chop(grids[roll(grids.len() as u64) as usize]),
+                            1 => Mo::Stutter(grids[roll(4) as usize]),
+                            2 => Mo::Join,
+                            3 => Mo::Snap(roll(2) == 0),
+                            4 => Mo::Here,
+                            5 => Mo::Whole,
+                            6 => Mo::Row([Order::Kept, Order::Back, Order::Mixed][roll(3) as usize]),
+                            7 => Mo::Fill,
+                            8 => Mo::Play(roll(3) as u16),
+                            9 => Mo::Close,
+                            10 => Mo::Others,
+                            _ => Mo::Source(roll(5) as u16),
+                        };
+                        s.with_create(|c, s| c.more_do(s, m));
+                        format!("{m:?}")
+                    }
+                    _ => {
+                        let g = match roll(16) {
+                            0 => Sg::Clip(Ct::Paste),
+                            1 => Sg::Clip(Ct::Double),
+                            2 => Sg::Clip(Ct::Split),
+                            3 => Sg::Clip(Ct::SplitHere),
+                            4 => Sg::Clip(Ct::Merge),
+                            5 => Sg::Clip(Ct::Parts),
+                            6 => Sg::Clip(Ct::Unique),
+                            7 => Sg::Track(n, Tr::Insert),
+                            8 => Sg::Track(n, Tr::Clone),
+                            9 => Sg::Track(n, Tr::Remove),
+                            10 => Sg::Track(n, [Tr::Up, Tr::Down, Tr::Lock, Tr::Mute][roll(4) as usize]),
+                            11 => Sg::Marker(n % 4, [Mk::Double, Mk::Earlier, Mk::Later, Mk::Cut][roll(4) as usize]),
+                            12 => Sg::Time(Tm::Insert),
+                            13 => Sg::Time(Tm::Delete),
+                            14 => Sg::Time(Tm::Double),
+                            _ => Sg::Time(Tm::Choose),
+                        };
+                        s.with_create(|c, s| c.song_do(s, g));
+                        format!("{g:?}")
+                    }
+                };
+                done.push(op);
+                paint_at(&mut s, w, h);
+                let clips = &s.create.project.clips;
+                let what = format!("session {session}, after {done:?}");
+                assert!(clips.iter().all(|c| c.len_ticks() >= 1), "{what}: a clip of no length");
+                assert!(
+                    s.create.chosen_clips().iter().all(|&i| i < clips.len()),
+                    "{what}: a clip chosen that is not there"
+                );
+            }
+            for _ in 0..40 {
+                s.create_key(Key::Char('z'), CTRL);
+            }
+            assert!(
+                s.create.project == began,
+                "session {session}: undo to the end is not where it began, after {done:?}"
+            );
+        }
+    }
+
     #[test]
     fn deleted_clips_leave_no_gap_and_nothing_lands_on_a_clip_that_lay_under_them() {
         assert_eq!(apart(vec![(10, 20), (20, 30), (50, 60)], &[]), [(10, 30), (50, 60)]);
