@@ -27,6 +27,7 @@ mod fxui_plug;
 mod fxui_synth;
 mod kit;
 mod midi;
+mod midi_device;
 mod midi_panel;
 mod mixer;
 mod mixer_follow;
@@ -511,6 +512,9 @@ impl Create {
             || self.list.waves.busy()
             || self.list.bounce.is_some()
             || self.list.stems.is_some()
+            || self.list.pan.moving()
+            || self.live.as_ref().is_some_and(Live::loading)
+            || self.list.ahead.as_ref().is_some_and(render::Decoded::busy)
             || self.list.hits.is_some()
             || self.panel.busy()
             || self.shell_moves()
@@ -703,7 +707,8 @@ impl Create {
     /// The studio in the main mix with keyboards playing it, made the first time.
     fn start(&mut self, s: &mut State) -> bool {
         if self.live.is_none() {
-            let (live, voice) = Live::start(&self.project, self.what(), s.out_rate as f32);
+            let ahead = self.sounds_ahead();
+            let (live, voice) = Live::start_with(&self.project, self.what(), s.out_rate as f32, ahead);
             let (desk, voice) = record::booth::open(voice, live.telemetry().clone(), s.out_rate as f32);
             if !s.set_voice(Some(voice)) {
                 say(s, "The sound is not running".into());
@@ -1769,7 +1774,8 @@ impl State {
     pub(crate) fn create_moving(&self) -> bool {
         let busy = |at: Option<std::time::Instant>, d| at.is_some_and(|t| crate::clock::elapsed(t) < d);
         let c = &self.create;
-        busy(c.bars.swap.map(|s| s.1), kit::SLIDE)
+        c.list.pan.moving()
+            || busy(c.bars.swap.map(|s| s.1), kit::SLIDE)
             || busy(c.bars.more_at, kit::OPEN)
             || busy(c.bars.files_at, kit::OPEN)
             || (c.section == PIANO && c.roll.gliding())

@@ -363,13 +363,18 @@ impl Create {
 
     /// The value of `id` as it is typed: decibels for a level, percent for a share or a pan, else the knob's own.
     pub(super) fn knob_value(&self, id: ParamId) -> Option<String> {
+        self.knob_at(id, self.project.learned(id)?).map(|x| x.0)
+    }
+
+    /// The value of `id` at `place`, 0 to 1 over its travel, as it is typed, and its unit where it has one.
+    pub(super) fn knob_at(&self, id: ParamId, place: f32) -> Option<(String, &'static str)> {
         let knob = self.project.knob(id)?;
-        let v = knob.value(self.project.learned(id)?);
+        let v = knob.value(place);
         Some(match (knob.scale, share(&knob.desc)) {
-            (Scale::Level, _) => db_text(v),
-            (_, true) => format!("{:.0}", v * 100.0),
-            _ if v.abs() >= 100.0 => format!("{v:.0}"),
-            _ => format!("{v:.2}"),
+            (Scale::Level, _) => (db_text(v), " dB"),
+            (_, true) => (format!("{:.0}", v * 100.0), "%"),
+            _ if v.abs() >= 100.0 => (format!("{v:.0}"), ""),
+            _ => (format!("{v:.2}"), ""),
         })
     }
 

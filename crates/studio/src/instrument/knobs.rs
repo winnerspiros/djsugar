@@ -28,7 +28,11 @@ pub enum Shown {
     Decibels,
     Cents,
     Semitones,
+    /// Semitones with cents after the point.
+    Fine,
     Octaves,
+    /// A key by its name, C4 the middle one.
+    Key,
     /// 0 to 1 for a whole turn, in degrees.
     Turn,
     Times,
@@ -124,7 +128,13 @@ impl Shown {
             Shown::Decibels => format!("{v:+.1} dB"),
             Shown::Cents => format!("{v:+.0} cents"),
             Shown::Semitones => format!("{v:+.0} semitones"),
+            Shown::Fine => format!("{v:+.2} semitones"),
             Shown::Octaves => format!("{v:+.1} octaves"),
+            Shown::Key => {
+                let k = v.round().clamp(0.0, 127.0) as usize;
+                let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+                format!("{}{}", names[k % 12], k as i32 / 12 - 1)
+            }
             Shown::Turn => format!("{:.0} degrees", v * 360.0),
             Shown::Times => format!("x{}", figures(v)),
         }
@@ -145,6 +155,7 @@ mod tests {
         assert_eq!(Shown::Pan.text(-0.25), "25 left");
         assert_eq!(Shown::Choice(&["A", "B"]).text(1.0), "B");
         assert_eq!(Shown::Decibels.text(-60.0), "Off");
+        assert_eq!((Shown::Key.text(60.0), Shown::Key.text(61.0)), ("C4".into(), "C#4".into()));
         assert_eq!(groups([("a", 3), ("b", 2)])[1], Group { name: "b", first: 3, count: 2 });
     }
 }

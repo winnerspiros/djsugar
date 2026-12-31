@@ -1,7 +1,6 @@
-//! The pictures of the effect panels. An equalizer shows its curve over the strip's live spectrum, its bands dragged
-//! on it; a compressor or limiter its transfer curve with the level riding on it; the other dynamics the level going
-//! by and what is taken off it; a stereo tool the live field. Every other effect is asked itself: it is run off the
-//! screen's thread on a test sound with the knobs as they stand, and what came out is drawn.
+//! The pictures of the effect panels: an equalizer's curve over the live spectrum, a compressor's transfer curve with
+//! the level riding on it, what the other dynamics take off, a stereo tool's live field. Any other effect is run off
+//! the screen's thread on a test sound with the knobs as they stand, and what came out is drawn.
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex};

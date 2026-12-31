@@ -180,8 +180,10 @@ impl Play {
         if !fixed.is_empty() {
             return fixed.iter().map(|s| i32::from(*s)).collect();
         }
-        // Every other step of the scale from the key's own, or from the one below a key outside it.
+        // Every other step of the scale from the key's own, or from the one below a key outside it. A scale of
+        // every key has no chords of its own: the major one stands in.
         let steps = super::SCALES[scale.min(super::SCALES.len() - 1)].1;
+        let steps = if steps.len() > 8 { super::SCALES[1].1 } else { steps };
         let over = (key + 12 - root % 12) % 12;
         let first = steps.iter().rposition(|s| *s <= over).unwrap_or(0);
         let tones = if shape + 1 == Self::CHORDS.len() { 4 } else { 3 };

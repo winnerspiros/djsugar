@@ -3,6 +3,7 @@
 //! Every knob has a [`ParamId`] that packs into a `u32`, for MIDI learn and automation alike.
 
 pub mod automation;
+pub mod capture;
 pub mod dsp;
 pub mod engine;
 pub mod fx;

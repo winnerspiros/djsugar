@@ -11,7 +11,6 @@ use sugar_ui::{Painter, Style};
 
 use super::midi::Recording;
 use super::{BODY, Cr, Create, SMALL, SUGAR, hit, kit, say};
-use crate::create::gear;
 use crate::create::keys::CURVES;
 use crate::create::links::{Tie, mode_name, source_name};
 use crate::create::sync::Sync;
@@ -47,6 +46,14 @@ pub enum Md {
     FollowIn(usize),
     TimeCode,
     KeepsOn,
+    /// A device's own page opened and shut, the MIDI channel it is heard on, how its keys are struck, whether its
+    /// knobs work, and its stretches of keys.
+    Open(usize),
+    Shut,
+    Only(i8),
+    Touch(Option<u8>),
+    Knobs(bool),
+    Zone(super::midi_device::Zn),
 }
 
 /// How long a light stays on after a message.
@@ -63,6 +70,7 @@ pub struct Panel {
     outs: Vec<String>,
     ins: Vec<String>,
     synths: Vec<String>,
+    pub(super) device: super::midi_device::Page,
 }
 
 impl Panel {
@@ -133,6 +141,25 @@ impl Create {
                     _ => MappingChoice::Instrument,
                 };
                 desk.pick(&port, next);
+            }
+            Md::Open(i) => {
+                let port = self.midi.panel.devices.get(i).map(|d| d.0.clone());
+                self.show_device(port);
+            }
+            Md::Shut => self.show_device(None),
+            Md::Zone(z) => self.zone_press(z),
+            Md::Only(_) | Md::Touch(_) | Md::Knobs(_) => {
+                let Some(port) = self.midi.panel.device.port.clone() else { return };
+                self.midi.devices.set(&port, |d| match t {
+                    // Every channel, then each of the sixteen.
+                    Md::Only(by) => {
+                        let at = d.only.map_or(0, |c| i16::from(c) + 1) + i16::from(by);
+                        d.only = u8::try_from(at.rem_euclid(17) - 1).ok();
+                    }
+                    Md::Touch(curve) => d.curve = curve,
+                    Md::Knobs(on) => d.knobs = on,
+                    _ => {}
+                });
             }
             Md::Again => {
                 if let Some(d) = &s.desk {
@@ -219,6 +246,9 @@ impl Create {
         let t = |x: Md| Target::Create(Cr::Midi(x));
         let h = if r.w >= super::WIDE { 40.0 } else { kit::TOUCH };
         self.midi.panel.devices = s.desk.as_ref().map(crate::controllers::Desk::ports).unwrap_or_default();
+        if let Some(port) = self.midi.panel.device.port.clone() {
+            return self.device_page(p, s, r, &port);
+        }
         let two = r.w >= 620.0;
         let w = if two { (r.w - 3.0 * kit::S3) / 2.0 } else { r.w - 2.0 * kit::S3 };
         self.sheet.ground(s, r);
@@ -241,13 +271,14 @@ impl Create {
                 continue;
             }
             let picked = s.desk.as_ref().map_or(MappingChoice::Auto, |d| d.picked(port));
-            let known = gear::find(maps.iter(), port).map(|m| m.name.as_str());
+            let known = self.midi.devices.map(port, &maps).map(|m| m.name.as_str());
             let is = match (profile(port), runs.as_str()) {
                 _ if picked == MappingChoice::Off => "Off".to_owned(),
                 (_, "Keyboard") => match (profile(port), known) {
                     (Some(Profile::Mackie), _) => "Mackie Control: faders, knobs, transport".into(),
                     (Some(Profile::Hui), _) => "HUI: faders, transport".into(),
                     (Some(Profile::Grid(_)), _) => "Pads: clips, steps, keys, drums, levels".into(),
+                    _ if !self.project.zones_of(port).is_empty() => self.plays_what(port),
                     (_, Some(m)) => format!("Plays here, its controls as {m}"),
                     _ => "Plays here".into(),
                 },
@@ -277,6 +308,7 @@ impl Create {
             };
             let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
             kit::small(p, s, Rect::new(b.x + b.w - bw, b.y, bw, b.h), label, look, t(Md::Use(i)));
+            hit(s, Rect::new(b.x, b.y, b.w - bw, b.h), t(Md::Open(i)));
         }
         let find = [("Look again", false, t(Md::Again)), ("All notes off", false, t(Md::Panic))];
         left.y = kit::choices(p, s, (left, r), "", h, find);
@@ -519,7 +551,7 @@ mod tests {
             ("Drum box", 1.0, Some("Drum box"))
         );
         s.create.links().arm(&Tie::Do("play".into()));
-        s.create.links().message(&[0xb0, 40, 127], |_| None);
+        s.create.links().message("", &[0xb0, 40, 127], |_| None);
         s.create.sheet.tab = TIED;
         tap(&mut s, Md::Forget(0));
         assert!(s.create.links().all().is_empty());

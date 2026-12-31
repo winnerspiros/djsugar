@@ -333,10 +333,10 @@ mod tests {
             s.view = View::Create;
             s.create.midis = ["Chords in A", "Bassline"].map(|n| format!("/Downloads/{n}.mid").into()).to_vec();
             s.create.links().arm(&crate::create::links::Tie::Do("play".into()));
-            s.create.links().message(&[0xb0, 41, 127], |_| None);
+            s.create.links().message("", &[0xb0, 41, 127], |_| None);
             let volume = djsugar_studio::param::ParamId::new(0, djsugar_studio::param::Slot::Strip, 0);
             s.create.links().arm(&crate::create::links::Tie::Knob(volume));
-            s.create.links().message(&[0xb0, 74, 1], |_| None);
+            s.create.links().message("", &[0xb0, 74, 1], |_| None);
             s.with_create(|c, s| c.midi_press(s, super::super::midi_panel::Md::AddSynth));
             for (name, tab) in
                 [("project", PROJECT), ("export", EXPORT), ("gear", DEVICES), ("tied", TIED), ("sync", SYNC)]
@@ -344,6 +344,18 @@ mod tests {
                 (s.create.files, s.create.sheet.tab, s.create.section) = (true, tab, RACK);
                 picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-{name}.ppm"));
             }
+            s.create.sheet.tab = DEVICES;
+            s.with_create(|c, s| {
+                use super::super::midi_device::Zn;
+                use super::super::midi_panel::Md;
+                c.show_device(Some("Keystation 61 MK3".into()));
+                for z in [Zn::Add(false), Zn::Add(false), Zn::To(0, -1), Zn::Shift(0, -12)] {
+                    c.midi_press(s, Md::Zone(z));
+                }
+                c.key_shown("Keystation 61 MK3", [0x90, 64, 90]);
+            });
+            picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-device.ppm"));
+            s.create.show_device(None);
             s.create.files = false;
             for (name, tab) in [("sounds", browser::SOUNDS), ("files", browser::FILES)] {
                 (s.create.section, s.create.browse) = (BROWSE, tab);

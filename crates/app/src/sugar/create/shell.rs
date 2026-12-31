@@ -45,7 +45,7 @@ pub enum Sh {
 pub struct Shell {
     taps: Vec<Instant>,
     /// The view beside the one worked in, whether the one worked in is the lower, and the upper's share of the room.
-    other: Option<u8>,
+    pub(super) other: Option<u8>,
     below: bool,
     share: f32,
     held: f32,
@@ -520,6 +520,12 @@ const KEYS: [Column; 5] = [
             ("Shift arrows", "Move the clips"),
             ("Left, Right", "Cursor by a bar"),
             ("Home, End", "Start, end"),
+            ("Z", "The whole song"),
+            ("Page Up, Down", "Zoom"),
+            ("Alt drag", "Move without the snap"),
+            ("Shift drag", "Copy"),
+            ("Ctrl B", "Again after itself"),
+            ("Ctrl E", "Cut at the cursor"),
             ("Escape", "Let go"),
             ("Delete", "Delete"),
         ],
