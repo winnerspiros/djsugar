@@ -200,6 +200,7 @@ impl Create {
     /// Puts `p` in place of the project open; the edit before it can still be gone back to.
     pub(super) fn put_project(&mut self, p: Project, path: Option<PathBuf>) {
         self.edit();
+        self.song_left();
         self.project = p;
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.clamp();

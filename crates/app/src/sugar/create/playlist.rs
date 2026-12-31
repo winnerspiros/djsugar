@@ -410,6 +410,8 @@ pub struct List {
     /// The chosen clips as they were when taken.
     pub(super) taken: Vec<Clip>,
     pub(super) copied: Vec<Clip>,
+    /// The patterns those play, by the place each had: found again by them when it has moved since.
+    pub(super) copied_of: HashMap<usize, crate::create::Pattern>,
     pub(super) hold: Option<Hold>,
     /// Where the finger holding was last, and when the song last scrolled for it.
     pub(super) at: (f32, f32),
@@ -448,7 +450,7 @@ pub struct List {
     tapped: Option<(Kn, std::time::Instant)>,
     /// The playhead was on the screen at the last frame, so the view goes with it.
     pub(super) follows: bool,
-    pub(super) bounce: Option<(Job, Vec<usize>, Clip)>,
+    pub(super) bounce: Option<(Job, Vec<Clip>, Clip)>,
     /// Audio is fitted to the tempo and key as it lands; files put down and not yet listened to, with their length
     /// in seconds; a song being split into its stems.
     pub(super) matching: bool,
@@ -479,6 +481,7 @@ impl Default for List {
             boxed: None,
             taken: Vec::new(),
             copied: Vec::new(),
+            copied_of: HashMap::new(),
             hold: None,
             at: (0.0, 0.0),
             glided: None,
