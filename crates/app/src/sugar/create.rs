@@ -17,6 +17,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::{fade, hit};
 
 mod kit;
+mod midi;
 mod mixer;
 mod sound;
 use crate::create::arrange;
@@ -24,7 +25,6 @@ use crate::create::ideas;
 use crate::create::live::Live;
 use crate::create::live::Plan;
 use crate::create::look;
-use crate::create::midi;
 use crate::create::render::{self, What};
 use crate::create::sound::Edit;
 use crate::create::surface::{Act, Shown, Surfaces};
@@ -413,6 +413,7 @@ pub struct Create {
     idea: [usize; 4],
     capture: ideas::Capture,
     desk: Box<mixer::Desk>,
+    midi: Box<midi::Desk>,
     touch: Box<SongTouch>,
     bars: Box<Bars>,
 }
@@ -517,6 +518,7 @@ impl Default for Create {
             idea: [0; 4],
             capture: ideas::Capture::default(),
             desk: Box::default(),
+            midi: Box::default(),
             bars: Box::default(),
             touch: Box::default(),
         }
@@ -549,7 +551,11 @@ fn sounds() -> &'static [(String, Sound)] {
 impl Create {
     /// Whether it changes while nothing is touched: a render under way or the playhead running.
     pub fn moving(&self) -> bool {
-        self.job.is_some() || self.panel.busy() || self.desk.busy() || self.live.as_ref().is_some_and(Live::playing)
+        self.job.is_some()
+            || self.midi_waiting()
+            || self.panel.busy()
+            || self.desk.busy()
+            || self.live.as_ref().is_some_and(Live::playing)
     }
 
     fn edit(&mut self) {
@@ -746,7 +752,7 @@ impl Create {
     /// Turns learned knobs from what keyboards sent; a control bound while armed is kept in the store.
     fn take_moves(&mut self) {
         let Some(moved) = self.live.as_ref().map(Live::moved) else { return };
-        for m in moved {
+        for (_, m) in moved {
             let was = self.learned().armed().is_some();
             let set = self.learned().message(&m);
             if was && self.learned().armed().is_none() {
@@ -859,34 +865,6 @@ impl Create {
         }
     }
 
-    /// Puts keys played on a MIDI keyboard into the pattern while recording: on the snap where the loop was, or
-    /// stepped in one after another when stopped.
-    fn take_keys(&mut self) {
-        let Some(heard) = self.live.as_ref().map(Live::heard) else { return };
-        let now = std::time::Instant::now();
-        for &(key, vel, _) in &heard {
-            self.capture.hear(now, key, vel);
-        }
-        if !self.recording || heard.is_empty() {
-            return;
-        }
-        self.edit();
-        let snap = self.snap_ticks().max(1);
-        for (key, vel, at) in heard {
-            let at = match at {
-                Some(t) if !self.song => {
-                    (t + snap / 2) / snap * snap % self.project.patterns[self.pattern].ticks().max(1)
-                }
-                Some(_) => continue,
-                None => {
-                    self.rec_at += snap;
-                    self.rec_at - snap
-                }
-            };
-            self.project.record(self.pattern, self.channel, key, vel, at);
-        }
-    }
-
     /// Plays or stops the studio in the main mix, beside whatever the decks play.
     fn play(&mut self, s: &mut State) {
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
@@ -946,8 +924,8 @@ impl Create {
             let held = if live.playing() { live.planned() } else { plan };
             live.plan(Plan { click, ..held });
             live.sync(&self.project, what);
-            live.aim(self.channel);
         }
+        self.aim_keys();
         self.sound_tick(s);
         self.desk_tick(s);
         self.autosave();
@@ -1386,7 +1364,7 @@ impl Create {
                     self.clip = Some(self.project.clips.len() - 1);
                 }
             }
-            Cr::MidiOut => self.midi_out(s),
+            Cr::MidiOut => self.midi_out(s, if self.song { What::Song } else { What::Pattern(self.pattern) }),
             Cr::Tool(k) => self.tool(usize::from(k)),
             Cr::Progression | Cr::Melody | Cr::Feel | Cr::Capture => self.idea(t),
             Cr::Beat => self.beat(),
@@ -1460,33 +1438,6 @@ impl Create {
         let tail = c.cut_front(cut);
         self.project.clips[i].len = cut;
         self.project.clips.push(tail);
-    }
-
-    /// Writes the song as a MIDI file beside the exports.
-    fn midi_out(&mut self, s: &mut State) {
-        let dir = crate::prepare::mix::export::default_dir();
-        let path = dir.join(format!("{}.mid", self.project.name));
-        let put = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, midi::write(&self.project)));
-        match put {
-            Ok(()) => say(s, format!("Wrote {}", path.display())),
-            Err(e) => say(s, format!("Could not write the MIDI file: {e}")),
-        }
-    }
-
-    /// Reads a MIDI file into a new pattern, opened in the piano roll.
-    fn midi_in(&mut self, s: &mut State, path: &std::path::Path) {
-        let before = self.project.clone();
-        match std::fs::read(path).ok().and_then(|b| midi::import(&mut self.project, &b)) {
-            Some(pat) => {
-                self.history.keep(&before);
-                self.dirty = true;
-                self.pattern = pat;
-                self.files = false;
-                self.section = PIANO;
-                say(s, format!("Read {} into {}", path.display(), self.project.patterns[pat].name));
-            }
-            None => say(s, format!("{} is not a MIDI file", path.display())),
-        }
     }
 
     /// Runs the note tool `k` of [`TOOLS`] on the open channel's notes.

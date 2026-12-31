@@ -450,7 +450,7 @@ pub fn write_opus(path: &Path, rate: u32, kbits: u32, frames: &[f32]) -> Result<
 }
 
 /// A file name in `dir` from `name` that is not taken yet.
-fn free(dir: &Path, name: &str, ext: &str) -> PathBuf {
+pub fn free(dir: &Path, name: &str, ext: &str) -> PathBuf {
     let base = crate::sounds::free(dir, name).with_extension("");
     let mut path = base.with_extension(ext);
     let mut n = 2;

@@ -148,7 +148,7 @@ impl Job {
         self.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
-    fn finish(&self, r: Result<Vec<PathBuf>, String>) {
+    pub(crate) fn finish(&self, r: Result<Vec<PathBuf>, String>) {
         *self.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
         self.finished.notify_all();
     }
@@ -399,13 +399,13 @@ fn two_passes(
 }
 
 /// Triangular dither of one step of the file's bits, the same for the same seed.
-struct Dither {
+pub(crate) struct Dither {
     step: f32,
     seed: u32,
 }
 
 impl Dither {
-    fn new(bits: u16, seed: u64) -> Self {
+    pub(crate) fn new(bits: u16, seed: u64) -> Self {
         let step = if bits == 0 { 0.0 } else { 1.0 / ((1u32 << (bits - 1)) - 1) as f32 };
         Dither { step, seed: (seed as u32) | 1 }
     }
@@ -417,7 +417,7 @@ impl Dither {
         self.seed as f32 / u32::MAX as f32
     }
 
-    fn apply(&mut self, s: &mut [f32]) {
+    pub(crate) fn apply(&mut self, s: &mut [f32]) {
         if self.step == 0.0 {
             return;
         }
