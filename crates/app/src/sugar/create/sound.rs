@@ -165,6 +165,7 @@ impl Create {
         let key = match &self.project.channels[self.channel].sound {
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].audition_key(),
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
+            Sound::Kit(_) => self.pads.key(),
             _ => 60,
         };
         self.sound_key(key);
@@ -434,6 +435,7 @@ impl Create {
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
             x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "EDIT", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
         }
+        x = self.to_pads_chip(p, s, Rect::new(x, y, 84.0, 36.0));
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }

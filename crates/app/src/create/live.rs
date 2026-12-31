@@ -316,6 +316,17 @@ impl Live {
         }
     }
 
+    /// Plays `key` on `channel` as a keyboard would: recorded too, while recording.
+    pub fn tap(&self, channel: usize, key: u8, velocity: f32) {
+        self.audition(channel, key, velocity);
+        let _ = self.hear.try_send((key, (velocity * 127.0) as u8, self.studio.telemetry().tick()));
+    }
+
+    /// The sounds decoded so far, to add to.
+    pub fn decoded(&mut self) -> &mut Decoded {
+        &mut self.decoded
+    }
+
     /// What the studio's engine tells of itself.
     pub fn telemetry(&self) -> &Arc<studio::Telemetry> {
         self.studio.telemetry()

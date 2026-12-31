@@ -5,7 +5,9 @@ mod bass;
 pub mod deep;
 mod drums;
 mod front;
+pub mod kit;
 pub mod knobs;
+pub mod multi;
 pub mod presets;
 pub mod region;
 pub mod sampler;
@@ -156,6 +158,7 @@ impl InstrumentSpec {
             Kind::Trio => &trio::GROUPS,
             Kind::Bass => &bass::GROUPS,
             Kind::Struck => &struck::GROUPS,
+            Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
     }

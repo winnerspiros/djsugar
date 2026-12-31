@@ -1,12 +1,12 @@
 //! Sounds dropped into Create: a row dragged out of the docked browser, or files let go on the window, onto a
-//! channel (whose sound it becomes), the rack (a new channel) or the song (a clip).
+//! channel (whose sound it becomes), the rack (a new channel), a pad (a layer of it) or the song (a clip).
 
 use std::path::{Path, PathBuf};
 
 use sugar_layout::Rect;
 use sugar_ui::Painter;
 
-use super::{BODY, Cr, Create, Grab, RACK, SMALL, SONG, SUGAR, fade, kit, say, sounds, stem};
+use super::{BODY, Cr, Create, Grab, RACK, SMALL, SONG, SOUND, SUGAR, fade, kit, say, sounds, stem};
 use crate::create::Sound;
 use crate::create::sound::Edit;
 use crate::state::{State, Target, View};
@@ -34,6 +34,8 @@ enum Land {
     /// A channel of its own.
     New,
     Song,
+    /// On a pad of the open kit.
+    Pad(usize, Rect),
 }
 
 /// How far past the browser's edge a row is dragged before it lifts out.
@@ -60,7 +62,8 @@ impl Create {
             return true;
         }
         let dock = self.bars.areas[3];
-        let out = matches!(self.section, RACK | SONG) && at.0 > dock.x + dock.w + LIFT;
+        let open = matches!(self.section, RACK | SONG) || (self.section == SOUND && self.pads_open());
+        let out = open && at.0 > dock.x + dock.w + LIFT;
         if !out || !matches!(self.grab, Some(Grab::Level(_))) {
             return false;
         }
@@ -69,8 +72,8 @@ impl Create {
         true
     }
 
-    /// Where a sound let go at `at` lands.
-    fn land(&self, s: &State, (x, y): (f32, f32)) -> Option<Land> {
+    /// Where `c` let go at `at` lands.
+    fn land(&self, s: &State, c: &Carry, (x, y): (f32, f32)) -> Option<Land> {
         match self.section {
             RACK if self.bars.areas[0].hit(x, y) => {
                 let over = s.hits.iter().rev().find_map(|h| match h.target {
@@ -80,13 +83,22 @@ impl Create {
                 Some(over.map_or(Land::New, |(c, r)| Land::On(c, r)))
             }
             SONG if self.bars.areas[2].hit(x, y) => Some(Land::Song),
+            SOUND => {
+                Self::pad_source(&c.what)?;
+                self.pad_under(s, (x, y)).map(|(i, r)| Land::Pad(i, r))
+            }
             _ => None,
         }
     }
 
     /// The carried sound let go at `at`.
     pub(super) fn put_down(&mut self, s: &mut State, c: Carry, at: (f32, f32)) {
-        match self.land(s, at) {
+        match self.land(s, &c, at) {
+            Some(Land::Pad(i, _)) => {
+                if let Some(source) = Self::pad_source(&c.what) {
+                    self.onto_pad(s, i, &c.name, source);
+                }
+            }
             Some(Land::On(i, _)) => {
                 self.edit();
                 let sound = self.channel_sound(c.what);
@@ -136,11 +148,12 @@ impl Create {
             self.carry = None;
         }
         let Some(c) = &self.carry else { return };
-        let land = self.land(s, c.at);
+        let land = self.land(s, c, c.at);
         p.layer();
         let (text, lit) = match land {
             Some(Land::On(i, r)) => (format!("Replace {}", self.project.channels[i].name), Some(inner(r))),
             Some(Land::New) => ("New channel".into(), Some(inner(self.bars.areas[0]))),
+            Some(Land::Pad(i, r)) => (format!("Onto pad {}", i + 1), Some(inner(r))),
             Some(Land::Song) => ("Onto the song".into(), Some(inner(self.bars.areas[2]))),
             None => ("Let go to put it back".into(), None),
         };
@@ -168,7 +181,7 @@ fn is_midi(f: &Path) -> bool {
 
 impl State {
     /// A file let go on the window while Create is shown: a MIDI file read into a pattern, a sound put on the
-    /// song at the cursor when that is open, else made a channel. False for any other file or page.
+    /// song at the cursor when that is open, on the chosen pad when pads are, else made a channel. False for any other file or page.
     pub(crate) fn create_dropped(&mut self, f: &Path) -> bool {
         let (midi, audio) = (is_midi(f), crate::library::is_audio(f));
         if self.view != View::Create || !(midi || audio) {
@@ -179,6 +192,8 @@ impl State {
                 c.midi_in(s, f);
             } else if c.section == SONG {
                 c.audio_at_cursor(s, &stem(f), f.to_owned());
+            } else if c.section == SOUND && c.pads_open() {
+                c.onto_chosen_pad(s, f);
             } else {
                 c.new_channel(&stem(f), Browsed::File(f.to_owned()));
                 c.section = RACK;
@@ -231,6 +246,26 @@ mod tests {
         carry(&mut s, from, (from.0 + 4.0, from.1 + 60.0));
         assert_eq!(s.create.project.channels.len(), n + 1, "within the browser a drag only scrolls");
         assert!(s.create.carry.is_none());
+    }
+
+    #[test]
+    fn a_browser_row_dragged_onto_a_pad_is_a_layer_of_it() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        let kit = sounds().iter().position(|x| x.0 == "Drum pads").unwrap();
+        s.create.item(kit);
+        paint_at(&mut s, 1600.0, 1000.0);
+        let n = s.create.project.channels.len();
+        let (from, to) = (at(&s, Cr::Item(2)), at(&s, Cr::Pads(super::super::pads::Pd::Hit(4))));
+        carry(&mut s, from, to);
+        let Sound::Kit(k) = &s.create.project.channels[s.create.channel].sound else { panic!("pads") };
+        assert_eq!((&*k.pads[4].name, k.pads[4].layers.len(), s.create.project.channels.len()), ("Clap", 1, n));
+        let f = std::env::temp_dir().join(format!("create-pad-{}.wav", std::process::id()));
+        std::fs::write(&f, crate::sounds::wav(2, 44_100, &[0.1; 4000])).unwrap();
+        assert!(s.create_dropped(&f));
+        let Sound::Kit(k) = &s.create.project.channels[s.create.channel].sound else { panic!("pads") };
+        assert_eq!(k.pads[4].layers.len(), 2, "a file goes onto the chosen pad");
+        let _ = std::fs::remove_file(f);
     }
 
     #[test]

@@ -25,6 +25,7 @@ mod fxui_plug;
 mod fxui_synth;
 mod kit;
 mod mixer;
+mod pads;
 mod pianoroll;
 mod pianoroll_chords;
 mod pianoroll_listen;
@@ -176,6 +177,8 @@ pub enum Cr {
     Rack(rack::Rk),
     /// In the SOUND section: the open channel's preset or sample edit.
     Sound(sound::Sp),
+    /// The pads, slices and multi-samples of the SOUND section.
+    Pads(pads::Pd),
     /// An empty pattern's invite: the starter beat put in its steps.
     Starter,
     /// The next style's beat.
@@ -320,6 +323,7 @@ pub struct Create {
     dirty: bool,
     ruler: Rect,
     panel: sound::Panel,
+    pads: Box<pads::Panel>,
     editor: edit::Editor,
     rec: record::Recorder,
     /// The next beat its button gives; keys heard lately.
@@ -419,6 +423,7 @@ impl Default for Create {
             dirty: false,
             ruler: Rect::new(0.0, 0.0, 0.0, 0.0),
             panel: sound::Panel::default(),
+            pads: Box::default(),
             editor: edit::Editor::default(),
             rec: record::Recorder::default(),
             beat: 0,
@@ -455,11 +460,27 @@ fn sounds() -> &'static [(String, Sound)] {
             v.push((name.to_owned(), Sound::Synth { wave, attack, release, glide: 80 }));
         }
         v.push(("808".to_owned(), Sound::Bass808));
+        v.push(("Drum pads".to_owned(), Sound::Kit(crate::create::pads::Kit::drums())));
+        v.push(("Multi-sample".to_owned(), Sound::Multi(PathBuf::new(), 0)));
         let presets = djsugar_studio::instrument::presets::PRESETS.iter().enumerate();
         v.extend(presets.map(|(i, p)| (p.name.to_owned(), Sound::Preset(i as u16))));
         v
     });
     &SOUNDS
+}
+
+/// Where files for Create are looked for: its projects, the exports, the library's folders and the downloads.
+fn own_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> =
+        crate::create::projects_dir().into_iter().chain([crate::prepare::mix::export::default_dir()]).collect();
+    dirs.extend(crate::library::roots());
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join("Downloads"));
+    }
+    if cfg!(target_os = "android") {
+        dirs.push("/storage/emulated/0/Download".into());
+    }
+    dirs
 }
 
 impl Create {
@@ -470,6 +491,7 @@ impl Create {
             || self.list.bounce.is_some()
             || self.list.stems.is_some()
             || self.panel.busy()
+            || self.pads.busy()
             || self.desk.busy()
             || self.rec.busy()
             || self.editor.busy()
@@ -873,6 +895,7 @@ impl Create {
         self.sound_tick(s);
         self.roll_tick();
         self.roll_heard(s);
+        self.pads_tick(s);
         self.ed_tick(s);
         self.rec_tick(s);
         self.desk_tick(s);
@@ -892,17 +915,8 @@ impl Create {
 
     /// MIDI files in the projects, the exports, the music folders and downloads, newest first.
     fn find_midis(&mut self) {
-        let mut dirs: Vec<PathBuf> =
-            crate::create::projects_dir().into_iter().chain([crate::prepare::mix::export::default_dir()]).collect();
-        dirs.extend(crate::library::roots());
-        if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join("Downloads"));
-        }
-        if cfg!(target_os = "android") {
-            dirs.push("/storage/emulated/0/Download".into());
-        }
         let (mut found, mut looked) = (Vec::new(), 0);
-        let mut todo: Vec<(PathBuf, usize)> = dirs.into_iter().map(|d| (d, 0)).collect();
+        let mut todo: Vec<(PathBuf, usize)> = own_dirs().into_iter().map(|d| (d, 0)).collect();
         while let Some((dir, depth)) = todo.pop() {
             for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                 looked += 1;
@@ -956,6 +970,7 @@ impl Create {
             Cr::Roll(t) => self.roll_press(s, t),
             Cr::Sound(t) => self.sound_press(s, t),
             Cr::Rack(t) => self.rack_press(s, t),
+            Cr::Pads(t) => self.pads_press(s, t),
             Cr::Edit(t) => self.ed_press(s, t),
             Cr::Rec(t) => self.rec_press(s, t),
             Cr::Play => self.play(s),
@@ -1188,6 +1203,9 @@ impl Create {
             0 => {
                 if let Some((name, sound)) = sounds().get(i) {
                     self.new_channel(name, rack_drop::Browsed::Sound(sound.clone()));
+                    if self.pads_open() {
+                        self.section = SOUND;
+                    }
                 }
             }
             1 => {}
@@ -1241,6 +1259,7 @@ impl Create {
         match (t, self.grab) {
             (Cr::Roll(_), _) => self.roll_drag(x, y),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
+            (Cr::Pads(t), _) => self.pads_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
             (Cr::Fader(_), Some(Grab::Level(_))) => self.fader_drag(dy),
@@ -1262,6 +1281,9 @@ impl Create {
             self.grab = None;
             self.put_down(s, *c, at);
             return true;
+        }
+        if let Cr::Pads(t) = t {
+            return self.pads_release(s, t, at);
         }
         if let Cr::Edit(t) = t {
             self.ed_release(t, at);
@@ -1340,7 +1362,7 @@ impl Create {
             self.file_wheel((x, y), dy);
             return true;
         }
-        let own = self.ed_wheel(x, y, dy, m.ctrl) || self.sound_wheel(x, y, dy);
+        let own = self.ed_wheel(x, y, dy, m.ctrl) || self.pads_wheel(x, y, dy) || self.sound_wheel(x, y, dy);
         if own || self.section == MIXER && self.mix_wheel(x, y, dy) || self.rack_wheel(x, y, dy) {
             return true;
         }
@@ -1384,6 +1406,7 @@ impl Create {
                 SONG => self.song(p, s, body),
                 MIXER => self.mixer(p, s, body),
                 SOUND if self.editing() => self.ed_paint(p, s, body),
+                SOUND if self.pads_open() && !self.knobs_shown() => self.pads_section(p, s, body),
                 SOUND => self.sound_section(p, s, body),
                 _ => self.browser(p, s, body),
             }
@@ -1699,6 +1722,7 @@ impl Create {
             }
             y += 42.0;
         }
+        y += self.pads_from_browser(p, s, Rect::new(r.x + 8.0, y, r.w - 16.0, 36.0));
         // Each row's place in the whole list, which taps pick by, where its name is read from, and if chosen.
         let words = self.find.to_lowercase();
         let found = |n: &str| words.split_whitespace().all(|w| n.to_lowercase().contains(w));
@@ -1757,6 +1781,7 @@ impl Create {
                 0 => match sounds().get(k) {
                     Some((_, Sound::Synth { wave, .. })) => WAVES[usize::from(*wave).min(WAVES.len() - 1)],
                     Some((_, Sound::Bass808)) => "808",
+                    Some((_, Sound::Multi(..))) => "KEYS",
                     Some((_, Sound::Preset(n))) => {
                         djsugar_studio::instrument::presets::PRESETS[usize::from(*n)].family.name()
                     }
