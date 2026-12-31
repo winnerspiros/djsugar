@@ -284,6 +284,12 @@ mod tests {
             paint_at(&mut s, size.0, size.1);
             let b = s.rect_of(Target::Create(Cr::Roll(Pr::Other))).expect("its own button");
             assert!(b.h >= 47.9);
+            // The palette keeps its height in half the room.
+            s.create.roll_do(Pr::LaneKind(COLOUR_LANE as u8));
+            s.create.roll.lane_size = 0.2;
+            paint_at(&mut s, size.0, size.1);
+            let chip = s.rect_of(Target::Create(Cr::Roll(Pr::Colour(3)))).expect("the palette shows");
+            assert!(chip.h >= 47.9 && s.create.roll.grid.r.h >= 100.0, "{chip:?} {:?}", s.create.roll.grid.r);
         }
     }
 

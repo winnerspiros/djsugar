@@ -142,9 +142,12 @@ impl Create {
         let over = if r.h > 460.0 { OVER } else { 0.0 };
         let top = r.y + over + RULER;
         let room = r.y + r.h - top - SEAM;
-        // Room for the palette over the colours.
-        let least = if self.roll.lane == COLOUR_LANE { TOUCH * 1.75 } else { 56.0 };
-        let least = if self.roll.second.is_some() { TOUCH * 2.0 + S1 } else { least };
+        // Room for a palette a finger high over the colours, in each of two lanes when there are two.
+        let need = |l: usize| if l == COLOUR_LANE { TOUCH * 1.75 } else { 56.0 };
+        let least = match self.roll.second {
+            Some(l) => need(l).max(need(self.roll.lane)) * 2.0 + S1,
+            None => need(self.roll.lane),
+        };
         let lane = if self.roll.lane_size < 0.05 { 0.0 } else { (room * self.roll.lane_size).max(least) };
         let g = Rect::new(r.x + KEYS, top, r.w - KEYS, (room - lane).max(TOUCH));
         let v = Rect::new(g.x, g.y + g.h + SEAM, g.w, lane);
