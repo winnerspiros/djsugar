@@ -3,6 +3,7 @@
 
 use crate::Setup;
 use crate::engine::{Command, connect};
+use crate::instrument::Kind;
 use crate::project::{Clip, Frozen, Project, SampleRef, TrackSource};
 use crate::sample::{Bank, Sample};
 use crate::tempo::Tick;
@@ -64,7 +65,12 @@ pub fn takes(
     tempo.prepare(f64::from(rate));
     let strips = p.tracks.iter().map(|t| &t.strip).chain(p.buses.iter().map(|b| &b.strip)).chain([&p.master]);
     let wet = strips.flat_map(|s| &s.inserts).any(|e| !e.bypass)
-        || p.tracks.iter().any(|t| matches!(t.source, TrackSource::Plugin(_)));
+        || p.tracks.iter().any(|t| match &t.source {
+            TrackSource::Plugin(_) => true,
+            // It has an echo of its own.
+            TrackSource::Instrument(i) => matches!(i.kind, Kind::Deep { .. }),
+            TrackSource::Audio => false,
+        });
     for (n, &(from, to)) in spans.iter().enumerate() {
         if n > 0 {
             // What still rings of the span before is let die away first.
@@ -152,7 +158,7 @@ pub fn unfreeze(p: &mut Project, track: u16) -> bool {
 mod tests {
     use super::*;
     use crate::fx::{EffectKind, EffectSpec};
-    use crate::instrument::{InstrumentSpec, Kind};
+    use crate::instrument::InstrumentSpec;
     use crate::project::Note;
     use crate::{PPQ, Setup};
 
