@@ -1,6 +1,6 @@
 //! What a track makes of the keys it is given: a chord of each, its tones laid out, strummed and weighed, and an
 //! arpeggio that takes the keys held one at a time through a pattern of steps. Written notes and keys played live go
-//! through the same rules: [`Figure::chords`] and [`Figure::run`] for the one, [`Keys`] for the other.
+//! through the same rules: [`Figure::chords`] and [`Figure::run`] for the one, `Keys` for the other.
 
 mod keys;
 

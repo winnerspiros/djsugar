@@ -490,7 +490,7 @@ impl Create {
         let with = [
             ("Time code too", y.timecode, t(Md::TimeCode)),
             ("Keeps on while stopped", y.keeps_on, t(Md::KeepsOn)),
-            ("Play and stop recorders (MMC)", y.mmc, t(Md::Mmc)),
+            ("Play and stop recorders (Mmc)", y.mmc, t(Md::Mmc)),
             ("Look again", false, t(Md::Again)),
         ];
         left.y = kit::choices(p, s, (left, r), "", h, with);

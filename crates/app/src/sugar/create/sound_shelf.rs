@@ -316,7 +316,7 @@ mod tests {
             assert!(s.rect_of(Target::Create(at(Tag::Short))).is_none(), "nothing slow and warm is short");
             tap(&mut s, size, Cr::Sound(Sp::Tags));
             tap(&mut s, size, Cr::Rename(Named::Presets));
-            s.type_text("SYNTH pad");
+            s.type_text("Synth pad");
             let got = names(&mut s);
             assert!(!got.is_empty() && got.len() < PRESETS.len() / 10, "narrowed as it is typed: {got:?}");
             s.key(Key::Enter, Mods::default());
@@ -345,7 +345,7 @@ mod tests {
         let size = (890.0, 411.0);
         let mut s = state();
         let place = |name: &str| PRESETS.iter().position(|p| p.name == name).unwrap();
-        for (name, typed) in [("Warm pad", "Sunday set"), ("Kick 808", "sunday SET")] {
+        for (name, typed) in [("Warm pad", "Sunday set"), ("Kick 808", "sunday Set")] {
             s.create.project.channels[s.create.channel].sound = Sound::Preset(place(name) as u16);
             s.create.panel.shelf.open = true;
             tap(&mut s, size, Cr::Rename(Named::Tag(place(name))));
