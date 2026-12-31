@@ -117,7 +117,7 @@ pub enum Ear {
 }
 
 /// A knob of a strip, or of one of its effects, that follows how loud something plays.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Follow {
     pub from: Ear,
     /// The knob, as a [`ParamId`] of this strip names it.
@@ -132,15 +132,31 @@ pub struct Follow {
     /// Milliseconds on the way there and back.
     pub attack: f32,
     pub release: f32,
+    /// Instead of the loudness alone: where between `low` (0) and `high` (1) the knob stands, as a
+    /// [`djsugar_studio::fx::Formula`] with three knobs of its own.
+    pub formula: String,
+    pub abc: [f32; 3],
 }
 
 impl Follow {
     /// Knob `index` of `slot` going from `low` to `high` as `from` plays: there at once, back over an eighth.
     pub fn new(from: Ear, slot: Slot, index: u8, low: f32, high: f32) -> Self {
-        Follow { from, slot, index, low, high, quiet: -40.0, loud: -6.0, attack: 2.0, release: 150.0 }
+        Follow {
+            from,
+            slot,
+            index,
+            low,
+            high,
+            quiet: -40.0,
+            loud: -6.0,
+            attack: 2.0,
+            release: 150.0,
+            formula: String::new(),
+            abc: [0.5; 3],
+        }
     }
 
-    fn to_json(self) -> Value {
+    fn to_json(&self) -> Value {
         let (kind, n) = match self.from {
             Ear::Channel(c) => ("channel", c),
             Ear::Strip(s) => ("strip", s),
@@ -148,6 +164,7 @@ impl Follow {
         json!({
             kind: n, "knob": ParamId::new(0, self.slot, self.index).pack(), "low": self.low, "high": self.high,
             "quiet": self.quiet, "loud": self.loud, "attack": self.attack, "release": self.release,
+            "formula": self.formula, "abc": self.abc,
         })
     }
 
@@ -168,6 +185,11 @@ impl Follow {
             loud: num("loud", new.loud, (-80.0, 6.0)),
             attack: num("attack", new.attack, (0.0, 5000.0)),
             release: num("release", new.release, (0.0, 5000.0)),
+            formula: v.get("formula").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            abc: std::array::from_fn(|i| {
+                let v = v.get("abc").and_then(|a| a.get(i)).and_then(Value::as_f64);
+                v.map_or(new.abc[i], |x| x as f32).clamp(0.0, 1.0)
+            }),
             ..new
         })
     }
@@ -236,7 +258,7 @@ impl Strip {
             "fx_off": self.fx_off, "inserts": self.inserts[..last].iter().copied().map(Insert::to_json).collect::<Vec<_>>(),
             "sends": self.sends.iter().map(|x| json!([x.to, x.level, x.pre])).collect::<Vec<_>>(),
             "output": (self.output != NOWHERE).then_some(self.output), "delay": self.delay,
-            "followers": self.followers.iter().copied().map(Follow::to_json).collect::<Vec<_>>(),
+            "followers": self.followers.iter().map(Follow::to_json).collect::<Vec<_>>(),
         })
     }
 

@@ -735,7 +735,16 @@ mod tests {
         p.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: true }];
         (p.strips[1].output, p.strips[3].output) = (2, NOWHERE);
         let follow = Follow::new(Ear::Channel(0), Slot::Insert(0), 1, 0.9, 0.1);
-        let back = Follow { quiet: -30.0, loud: -3.0, attack: 5.0, release: 90.0, from: Ear::Strip(3), ..follow };
+        let back = Follow {
+            quiet: -30.0,
+            loud: -3.0,
+            attack: 5.0,
+            release: 90.0,
+            from: Ear::Strip(3),
+            formula: "level * a".into(),
+            abc: [0.1, 0.2, 0.3],
+            ..follow.clone()
+        };
         (p.strips[2].followers, p.strips[2].delay, p.compensate) = (vec![follow, back], -12.5, false);
         (p.strips[2].solo, p.strips[2].width, p.strips[2].trim) = (true, 1.5, -3.0);
         (p.sig, p.swing, p.about) = ((3, 4), 0.3, "For Ana".into());

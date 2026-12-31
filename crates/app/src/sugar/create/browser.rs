@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use djsugar_studio::Sample;
+use djsugar_studio::instrument::presets::{Family, PRESETS};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 

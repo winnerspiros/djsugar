@@ -486,6 +486,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
                 loud_db: f.loud,
                 attack_ms: f.attack,
                 release_ms: f.release,
+                formula: f.formula.clone(),
+                abc: f.abc,
                 ..studio::project::Follower::new(from, to.slot, to.index, (low, high))
             })
         };
