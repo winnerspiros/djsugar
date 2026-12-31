@@ -149,7 +149,10 @@ pub fn names(path: &Path) -> Vec<(usize, String)> {
                 && let Some(p) = points.iter().find(|p| p.0 == n)
             {
                 let text = text.split(|b| *b == 0).next().unwrap_or_default();
-                let name: String = String::from_utf8_lossy(text).trim().chars().take(NAME).collect();
+                // Older Windows programs write one byte a letter; what is not UTF-8 is read as that.
+                let text = std::str::from_utf8(text)
+                    .map_or_else(|_| text.iter().map(|b| char::from(*b)).collect(), str::to_owned);
+                let name: String = text.trim().chars().take(NAME).collect();
                 out.extend((!name.is_empty()).then_some((p.1, name)));
             }
             rest = rest.get(end + end % 2..).unwrap_or_default();
@@ -186,6 +189,14 @@ mod tests {
             File::open(&path).unwrap().read_exact(&mut head).unwrap();
             assert_eq!(u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]])), size - 8);
         }
+        // A name as an older Windows program writes it.
+        write_file(&path, AudioFormat::Wav(24), 48_000, &[0.25; 200]).unwrap();
+        write(&path, &[5], &[(5, "Refrao".to_owned())], None).unwrap();
+        let mut b = std::fs::read(&path).unwrap();
+        let at = b.windows(6).position(|w| w == b"Refrao").unwrap();
+        b[at + 4] = 0xe3;
+        std::fs::write(&path, b).unwrap();
+        assert_eq!(names(&path), [(5, "Refrão".to_owned())]);
         std::fs::write(&path, b"RIFFnot a wave").unwrap();
         assert!(read(&path).is_empty() && names(&path).is_empty());
         let _ = std::fs::remove_file(&path);

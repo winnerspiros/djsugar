@@ -51,8 +51,13 @@ pub struct Tuning {
 impl Tuning {
     pub(super) fn hear(s: &Sample) -> Tuning {
         let hop = ((s.rate / LOOKS) as usize).max(1);
-        let line = pitch::contour(s, hop);
-        let notes: Vec<Held> = pitch::tune(s)
+        // Both listen to all of it, so they do it at once.
+        let (line, notes) = std::thread::scope(|t| {
+            let line = t.spawn(|| pitch::contour(s, hop));
+            let notes = pitch::tune(s);
+            (line.join().unwrap_or_default(), notes)
+        });
+        let notes: Vec<Held> = notes
             .into_iter()
             .filter_map(|n| {
                 // The middle of what was heard in it: a slide into it or a slip off its end does not count.

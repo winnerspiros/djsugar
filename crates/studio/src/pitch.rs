@@ -242,8 +242,11 @@ pub fn note(s: &Sample, from: usize, to: usize) -> Option<f32> {
 pub fn contour(s: &Sample, hop: usize) -> Vec<Option<f32>> {
     let sound = mono(s, 0, s.len());
     // A short window keeps up with a wavering voice; what is too low to be heard in one is heard in a long one.
-    let quick = followed(s.rate, &sound, hop, (s.rate * QUICK) as usize);
-    let long = followed(s.rate, &sound, hop, sound.len());
+    let (quick, long) = std::thread::scope(|t| {
+        let quick = t.spawn(|| followed(s.rate, &sound, hop, (s.rate * QUICK) as usize));
+        let long = followed(s.rate, &sound, hop, sound.len());
+        (quick.join().unwrap_or_else(|_| vec![None; long.len()]), long)
+    });
     quick
         .into_iter()
         .zip(long)

@@ -7,8 +7,8 @@ use crate::sample::Sample;
 
 /// Output frames worked at a time: short enough that a pin's place is met to a millisecond or two.
 const PART: usize = 64;
-/// The most a part is stretched or squeezed.
-const MOST: f64 = 8.0;
+/// The most a part is stretched or squeezed: a stroke's ring can be asked for far more than the whole is.
+const MOST: f64 = 1_000.0;
 /// Seconds between two looks of the stretcher where only pitch moves; four are heard over each other. Shorter than
 /// for time, so a note's own pitch does not reach into the next.
 const LOOK: f32 = 0.015;
@@ -164,17 +164,23 @@ impl Sample {
         feed(-lead, lead, &mut input);
         st.seek(&input, 1.0);
         let mut fed = lead;
-        let mut out = vec![0.0; 2 * (keep + late).next_multiple_of(PART)];
-        for (k, part) in out.chunks_mut(2 * PART).enumerate() {
+        let mut out = Sample::stereo(self.rate, Vec::with_capacity(keep + PART), Vec::with_capacity(keep + PART));
+        let mut part = [0.0; 2 * PART];
+        for k in 0..(keep + late).div_ceil(PART) {
             let heard = way.back((k * PART) as f64);
             let to = way.back(((k + 1) * PART) as f64).round() as i64 + lead;
             feed(fed, to.max(fed), &mut input);
             fed = to.max(fed);
             st.set_transpose_factor_semitones(by((heard.max(0.0) as usize).min(n - 1)).clamp(-36.0, 36.0), None);
-            st.process(&input, part);
+            st.process(&input, &mut part);
+            for f in part.as_chunks::<2>().0.iter().skip(late.saturating_sub(k * PART)) {
+                out.left.push(f[0]);
+                out.right.push(f[1]);
+            }
         }
-        let side = |c: usize| (0..keep).map(|i| out[2 * (late + i) + c]).collect();
-        Sample { rate: self.rate, left: side(0), right: side(1) }
+        out.left.truncate(keep);
+        out.right.truncate(keep);
+        out
     }
 }
 
@@ -248,6 +254,11 @@ mod tests {
             assert!(jump < 0.03, "{ratio}: {jump}");
         }
         assert_eq!(s.struck(&[], &hits), s, "left in place, it is the same");
+        // Far longer than its strokes are, each still rings until the next.
+        let out = s.struck(&[(0, 0), (78_000, 780_000)], &hits);
+        assert_eq!(out.len(), 780_000);
+        assert!(out.left[60_000 + 20_000..60_000 + 60_000].iter().any(|v| v.abs() > 0.1));
+        assert_eq!(s.struck(&[(0, 0), (78_000, 7_000)], &hits).len(), 7_000);
         assert_eq!(s.struck(&[(0, 0), (78_000, 40_000)], &[]).len(), 40_000);
     }
 

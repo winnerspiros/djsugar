@@ -73,9 +73,10 @@ fn tone(rate: f32) -> Sample {
 impl Create {
     /// Looks for what sound cards there are, off this thread: a driver can take its time to answer.
     pub(super) fn find_cards(&mut self) {
-        if cfg!(test) || self.cards.looking.is_some() {
+        if cfg!(test) {
             return;
         }
+        // Asked again while still looking, as when the driver changes, the last answer is the one waited for.
         self.rec.look();
         let found: Found = Arc::default();
         let to = found.clone();
@@ -132,7 +133,6 @@ impl Create {
     }
 
     pub(super) fn audio_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        self.cards_tick();
         let t = |x: Au| Target::Create(Cr::Audio(x));
         let h = if r.w >= super::WIDE { 40.0 } else { kit::TOUCH };
         let two = r.w >= 620.0;

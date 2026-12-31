@@ -576,8 +576,9 @@ fn write(path: &Path, d: &Doc, r: Range<usize>) -> Result<(), String> {
         }
     }
     w.finish().map_err(err)?;
-    // A mark on the very start parts nothing.
-    own.marks.retain(|m| *m > 0);
+    // A mark on the very start parts nothing, and is kept only for its name.
+    let named = own.name_at(0).is_some();
+    own.marks.retain(|m| *m > 0 || named);
     cue::write(path, &own.marks, &own.names, own.looped.as_ref()).map_err(err)
 }
 
@@ -667,6 +668,7 @@ impl Session {
     fn settle(&mut self) {
         let n = self.doc().len();
         (self.warp, self.tuning) = (None, None);
+        self.drop_moving();
         self.cursor = self.cursor.min(n);
         self.sel = self.sel.take().map(|r| r.start.min(n)..r.end.min(n)).filter(|r| r.len() > 1);
         for points in [&mut self.drawn.volume, &mut self.drawn.pan] {
@@ -824,7 +826,11 @@ impl Session {
         if want == Want::Apply && !op.whole() {
             self.last = Some(op.clone());
         }
-        let parts = if self.each && !op.whole() && op != Op::Round { d.regions(&span) } else { Vec::new() };
+        let parts = if self.each && !op.whole() && !matches!(op, Op::Round | Op::Heal(_)) {
+            d.regions(&span)
+        } else {
+            Vec::new()
+        };
         let (own, side) = (span.clone(), self.side);
         let slot = away("create-edit", move || {
             let done = if parts.len() > 1 {
@@ -1004,6 +1010,8 @@ impl Session {
     }
 }
 
+/// The tab where the sound is warped and tuned.
+const TIME: usize = 2;
 /// Points of the screen to a frame at the closest.
 const MOST: f64 = 0.05;
 /// The spectrum's pictures' names among the app's.
@@ -1114,6 +1122,7 @@ impl Create {
         }
         let tap = self.tap;
         let Some(e) = self.editor.open.as_deref_mut() else { return };
+        e.drop_moving();
         if t != Ed::Done {
             e.leaving = None;
         }
@@ -1688,6 +1697,7 @@ impl Create {
         let smooth = !self.editor.rough;
         let Some(got) = e.job.as_ref().and_then(|j| taken(&j.slot)) else { return };
         let Some(job) = e.job.take() else { return };
+        e.drop_moving();
         match (got, job.want) {
             (Err(why), _) => say(s, why),
             (Ok(Got::Files(files)), Want::Save(to)) => self.ed_saved(s, to, &job.span, files),
@@ -1699,7 +1709,10 @@ impl Create {
                 if t.is_empty() {
                     return say(s, "No notes were heard: it is for one voice at a time".into());
                 }
-                e.start_tuning(t);
+                // Another tab was opened meanwhile: its tools are what is on hand.
+                if e.tab == TIME {
+                    e.start_tuning(t);
+                }
             }
             (Ok(Got::Gaps(gaps)), _) => match e.closed(&gaps, smooth) {
                 Some(secs) => {
@@ -2662,6 +2675,13 @@ mod tests {
         time("DC offset that wanders", &mut || drop(Op::Centre.run(&leant, 0, 0)));
         time("find gaps", &mut || drop(level::gaps(&s, 0.01, 0.5)));
         time("find hits", &mut || drop(Onsets::find(&s).at(0.6)));
+        let n = s.len();
+        for op in [Op::Dry(0.7), Op::Esses, Op::Pops, Op::Warp(vec![(n / 2, n * 6 / 10)], Keep::default())] {
+            time(op.name(), &mut || drop(op.run(&s, 0, 0)));
+        }
+        let mut heard = None;
+        time("hear the notes", &mut || heard = Some(tune::Tuning::hear(&s)));
+        drop(heard);
         time("picture 900 by 300", &mut || {
             let read =
                 |at: i64, n: usize| (0..n).map(|i| s.left[((at.max(0) as usize) + i).min(s.len() - 1)]).collect();

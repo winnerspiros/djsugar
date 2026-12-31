@@ -371,6 +371,13 @@ impl Strip {
                         self.close(k, at, PLAIN);
                     }
                 }
+                // All sound off, controllers home, all notes off.
+                120 | 121 | 123 => {
+                    self.pedal = false;
+                    while let Some(k) = self.open.iter().position(|o| o.3 || a != 121) {
+                        self.close(k, at, PLAIN);
+                    }
+                }
                 7 if self.unplayed() => self.part.volume = Some((f32::from(b) / 127.0).powi(2)),
                 10 if self.unplayed() => self.part.pan = Some(((f32::from(b) - 64.0) / 63.0).max(-1.0)),
                 _ => {}
@@ -458,8 +465,7 @@ fn read_track(body: &[u8], ours: &impl Fn(u64) -> u32, leads: bool, file: &mut F
                     }
                     (0x59, &[sharps, minor]) if leads && file.key.is_none() => {
                         let sharps = (sharps as i8).clamp(-7, 7);
-                        // C major is what programs write that know no key.
-                        file.key = ((sharps, minor) != (0, 0)).then(|| key_of(sharps, minor == 1));
+                        file.key = Some(key_of(sharps, minor == 1));
                     }
                     (0x06, _) if leads => file.markers.push((at, text(data))),
                     (0x2f, _) => return None,
@@ -713,7 +719,8 @@ pub fn song(bytes: &[u8], name: &str) -> Option<Project> {
     if let Some(q) = file.tempo.first() {
         p.bpm = bpm(q.1);
     }
-    if let Some((root, scale)) = file.key {
+    // C major is what programs write that know no key.
+    if let Some((root, scale)) = file.key.filter(|k| *k != (0, MAJOR)) {
         (p.root, p.scale) = (root, scale);
     }
     // The lane ramps between its points: a jump is held by a point a step before it.
@@ -888,7 +895,7 @@ mod tests {
             for scale in [MAJOR, MINOR] {
                 let p = Project { root, scale, ..Project::default() };
                 let q = song(&write(&p, What::Song), "x").unwrap();
-                // C major is not told from no key at all.
+                // C major is not told from no key at all, whatever comes after it.
                 let want = if (root, scale) == (0, MAJOR) { (plain.root, plain.scale) } else { (root, scale) };
                 assert_eq!((q.root, q.scale), want);
             }

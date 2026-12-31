@@ -96,8 +96,12 @@ impl Wheels {
                     set(&mut self.bends, at, self.turned * self.range);
                 }
             }
-            // The wheels go home; the levels stay, as the standard asks.
+            // The wheels go home and expression up; volume and pan stay, as the standard asks.
             121 => {
+                self.aimed = (127, 127);
+                if self.level.1 != 127 {
+                    self.control(at, EXPRESSION, 127);
+                }
                 self.turned = 0.0;
                 set(&mut self.bends, at, 0.0);
                 set(&mut self.mods, at, 0);
@@ -137,6 +141,14 @@ impl Wheels {
             return notes;
         }
         let mut out = Vec::with_capacity(notes.len());
+        // Sliding is for one note at a time: a channel that slides plays no chords, so chords only take the bend they
+        // start with.
+        let mut last = 0;
+        let chords = notes.iter().any(|n| {
+            let over = last > n.at + HELD;
+            last = last.max(n.at + n.len);
+            over
+        });
         for n in notes {
             let end = n.at + n.len;
             let inside = |at: u32| at > n.at && at < end;
@@ -147,7 +159,7 @@ impl Wheels {
             let first = self.bends.partition_point(|b| b.0 <= n.at);
             for (i, b) in self.bends.iter().enumerate().skip(first).take_while(|(_, b)| inside(b.0)) {
                 let holds = self.bends.get(i + 1).map_or(end, |x| x.0).min(end) - b.0;
-                if holds >= HELD && (b.1 - pitch).abs() >= APART {
+                if !chords && holds >= HELD && (b.1 - pitch).abs() >= APART {
                     pitch = b.1;
                     parts.push((b.0, pitch));
                 }
@@ -296,6 +308,12 @@ mod tests {
         let n = w.onto(vec![Note::new(0, 96, 60, 100)]);
         let got: Vec<_> = n.iter().map(|n| (n.at, n.len, n.pitch, n.fine, n.slide, n.modulation)).collect();
         assert_eq!(got, [(0, 54, 60, -25, false, 90), (54, 42, 62, 0, true, 90)]);
+        // Under a chord nothing slides, or the chord would be lost.
+        let mut w = Wheels::default();
+        let [l, h] = wheel(2.0, 2);
+        w.wheel(48, l, h);
+        let chord = vec![Note::new(0, 96, 60, 100), Note::new(0, 96, 64, 100)];
+        assert_eq!(w.onto(chord.clone()), chord);
         // Vibrato is no string of notes, and another parameter's data no range.
         let mut w = Wheels::default();
         for (cc, v) in [(101, 0), (100, 0), (99, 1), (98, 8), (6, 40)] {

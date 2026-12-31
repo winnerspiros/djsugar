@@ -30,7 +30,8 @@ pub(super) fn called(d: &Doc, r: &Range<usize>, k: usize, sound: &str) -> String
 impl Session {
     /// The mark whose flag is under a finger at (x, y), the nearest of them.
     pub(super) fn flag_at(&self, (x, y): (f32, f32)) -> Option<usize> {
-        if y < self.wave.y - RULER * 0.35 || y > self.wave.y + FLAG {
+        let another = self.warp.is_some() || self.tuning.is_some();
+        if another || y < self.wave.y - RULER * 0.35 || y > self.wave.y + FLAG {
             return None;
         }
         // A flag flies to the right of its mark.
@@ -58,6 +59,14 @@ impl Session {
             Some(d) if d != *self.hist.now() => self.push("Move mark", d),
             Some(_) => {}
             None => self.pick_region(i + 1),
+        }
+    }
+
+    /// A mark held by its flag goes back where it was: the sound under it changes, or another finger came down.
+    pub(super) fn drop_moving(&mut self) {
+        self.moving = None;
+        if let Some(Grab::Flag(..)) = self.grab {
+            self.grab = None;
         }
     }
 
@@ -294,7 +303,26 @@ mod tests {
         let want = 200 + (80.0 * e.per) as usize;
         assert!(e.doc().marks[0].abs_diff(want) < 6 && e.doc().marks[1] == 600, "{:?}", e.doc().marks);
         assert_eq!(e.hist.labels().collect::<Vec<_>>(), ["Opened", "Move mark"]);
+        // Another finger coming down, or an undo, lets the mark go where it was; the editor shows what it holds.
         let x = ed(&mut s).x_of(600) + 2.0;
+        for undo in [false, true] {
+            s.create_press(scrub, (x, y));
+            s.create_drag(scrub, x - 60.0, y);
+            assert!(ed(&mut s).moving.is_some());
+            if undo {
+                s.create_press(Cr::Undo, (0.0, 0.0));
+                s.create_press(Cr::Redo, (0.0, 0.0));
+            } else {
+                s.create_press(Cr::Edit(Ed::Wave), (x, y + 90.0));
+            }
+            s.create_release(scrub, (x - 60.0, y));
+            let e = ed(&mut s);
+            assert!(e.moving.is_none() && e.grab.is_none() && e.doc().marks[1] == 600, "{undo}");
+        }
+        // Warped, a mark is not moved by its flag, which would throw the warping away.
+        ed(&mut s).warp = Some(vec![250, 650]);
+        assert_eq!(ed(&mut s).flag_at((x, y)), None);
+        ed(&mut s).warp = None;
         s.create_press(scrub, (x, y));
         s.create_release(scrub, (x, y));
         assert_eq!(ed(&mut s).sel, Some(600..1_000));
