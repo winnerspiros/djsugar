@@ -965,10 +965,12 @@ impl Create {
             Page::Sound => {
                 let Some(lead) = lead else { return Vec::new() };
                 let Kind::Audio(path) = &lead.kind else { return Vec::new() };
+                // The tempo it is taken to have is said where the song can take it.
+                let own = if lead.tempo > 0.0 { format!(": {:.0} BPM", lead.tempo) } else { String::new() };
                 let mut out = vec![
                     row("Full level", false, Sg::More(Mo::Level)),
                     row("A line from its loudness", false, Sg::More(Mo::Follow)),
-                    row("The song takes its tempo and key", false, Sg::More(Mo::Lead)),
+                    row(format!("The song takes its tempo and key{own}"), false, Sg::More(Mo::Lead)),
                 ];
                 if self.list.waves.peek(path).is_some() {
                     out.push(more("Its length in bars", Menu::More(Page::Bars)));
