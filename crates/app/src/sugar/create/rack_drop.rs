@@ -49,11 +49,20 @@ impl Create {
     pub(super) fn lift(&mut self, s: &State, i: usize, at: (f32, f32)) -> bool {
         if let Some(c) = &mut self.carry {
             c.at = at;
+            self.work_at(at);
             return true;
         }
         let dock = self.bars.areas[3];
+        // Out of the browser over another view, the sound is meant for that one.
+        let past = at.0 < dock.x - LIFT
+            || at.0 > dock.x + dock.w + LIFT
+            || at.1 < dock.y - LIFT
+            || at.1 > dock.y + dock.h + LIFT;
+        if past && matches!(self.grab, Some(Grab::Level(_))) {
+            self.work_at(at);
+        }
         let open = matches!(self.section, RACK | SONG) || (self.section == SOUND && self.pads_open());
-        let out = open && at.0 > dock.x + dock.w + LIFT;
+        let out = open && past;
         if !out || !matches!(self.grab, Some(Grab::Level(_))) {
             return false;
         }

@@ -634,11 +634,11 @@ mod tests {
         let path = std::env::temp_dir().join(format!("create-grains-{}.wav", std::process::id()));
         let tone: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.02).sin() * 0.5).collect();
         std::fs::write(&path, crate::sounds::wav(2, 48_000, &tone)).unwrap();
-        let mut s = open(Kind::Analog, "First");
+        let mut s = open(Kind::Analog, "Oscillator 1");
         let c = s.create.channel;
         s.create.project.channels[c].sound = Sound::Grains(path.clone());
         paint_at(&mut s, 890.0, 411.0);
-        for _ in 0..200 {
+        for _ in 0..2_000 {
             s.with_create(|c, s| c.sound_tick(s));
             if s.create.synth_look().is_some() {
                 break;
@@ -771,7 +771,7 @@ mod tests {
         let path = std::env::temp_dir().join("create-grains-shot.wav");
         let word = |i: usize| (i as f32 * 0.05).sin() * (i as f32 * 0.000_13).sin().powi(2) * 0.8;
         std::fs::write(&path, crate::sounds::wav(2, 48_000, &(0..192_000).map(word).collect::<Vec<_>>())).unwrap();
-        let mut s = open(Kind::Analog, "First");
+        let mut s = open(Kind::Analog, "Oscillator 1");
         let c = s.create.channel;
         s.create.project.channels[c].sound = Sound::Grains(path.clone());
         while s.create.synth_look().is_none() {

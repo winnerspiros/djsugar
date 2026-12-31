@@ -220,6 +220,8 @@ pub struct Rules {
     rolls: AtomicU64,
     /// Notes and controllers tied to something else, by device (empty for any), status and number.
     tied: Mutex<Vec<(String, [u8; 2])>>,
+    /// A control waits to be learned: pads that play keys are only heard as pads.
+    pub learning: AtomicBool,
     /// The devices that are not read or do not play as the rest.
     seats: Mutex<Arc<Vec<Seat>>>,
 }
@@ -234,6 +236,7 @@ impl Default for Rules {
             rolls: AtomicU64::new(0),
             tied: Mutex::default(),
             seats: Mutex::default(),
+            learning: AtomicBool::new(false),
         }
     }
 }

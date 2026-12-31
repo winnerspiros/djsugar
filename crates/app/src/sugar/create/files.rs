@@ -2,22 +2,23 @@
 //! from another song.
 
 use std::path::{Path, PathBuf};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::browser_files::Sh;
+use super::files_kept::{Do, Left};
 use super::kit::{self, BODY, CAPTION, S1, S2, S3, SMALL, SUGAR, TEXT3, TOUCH};
-use super::{Cr, Create, Grab, RACK, ROW, say, stem};
-use crate::create::{Project, TEMPLATES, bundle, file, file_name, import, next_version, projects_dir, template};
+use super::{Cr, Create, Grab, Named, RACK, ROW, say, stem};
+use crate::create::keeper::{Choices, Saver};
+use crate::create::{ABOUT, Project, TEMPLATES, bundle, file, file_name, import, next_version, projects_dir, template};
 use crate::state::{State, Target};
 use crate::sugar::hit;
 
-/// Edits are kept in the autosave this long after the last one written.
-const AUTOSAVE: Duration = Duration::from_secs(30);
-const AUTOSAVE_NAME: &str = "Autosave.json";
+pub(super) const AUTOSAVE_NAME: &str = "Autosave.json";
+/// Plugins are asked for their sound no more often than this: some take long to tell it.
+const ASK_PLUGINS: Duration = Duration::from_secs(30);
 /// The lists there are: a place for each [`List`].
 const LISTS: usize = 7;
 /// Room for a list's caption.
@@ -26,8 +27,19 @@ const HEAD: f32 = 28.0;
 /// What a press in the panel touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fl {
-    /// Row `.1` of list `.0`.
+    /// Row `.1` of list `.0`, and the button at its end: a menu of what can be done with its file.
     Row(List, usize),
+    More(List, usize),
+    Do(Do),
+    Shut,
+    /// A new song, from the template picked for it.
+    New,
+    /// How often edits are autosaved, how many versions are kept, and whether the last song is opened again.
+    Every(u16),
+    Versions(u16),
+    Reopen(bool),
+    /// The song left unsaved: opened, or left where it is.
+    Recover(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,39 +60,59 @@ pub struct Shelf {
     /// How far each [`List`] is scrolled, and where it was last drawn.
     scroll: [f32; LISTS],
     areas: [Rect; LISTS],
-    recent: Vec<Kept>,
+    pub(super) recent: Vec<Kept>,
     /// The player's own templates.
-    own: Vec<Kept>,
-    backups: Vec<Kept>,
+    pub(super) own: Vec<Kept>,
+    pub(super) backups: Vec<Kept>,
     /// The song patterns are taken from.
     other: Option<(PathBuf, Project)>,
     /// Every edit by name, how many stand, and the history they were read from.
     steps: (Vec<String>, usize, u64),
-    /// The autosave being written, and when the last one was.
-    saving: Option<JoinHandle<bool>>,
-    saved: Option<Instant>,
+    /// The player's choices, read as Create is first shown.
+    pub(super) choices: Choices,
+    looked: bool,
+    /// What writes the autosave, whether the song holds edits its file does not, and when plugins were last asked.
+    pub(super) saver: Option<Saver>,
+    pub(super) unsaved: bool,
+    asked: Option<Instant>,
+    /// The song the last run left unsaved, until it is opened or left.
+    pub(super) left: Option<Left>,
+    /// The row whose menu is open.
+    pub(super) menu: Option<(List, usize)>,
+    /// Something to say at the next tick.
+    pub(super) said: Option<String>,
 }
 
 /// A file with its name and age as a row shows them.
 #[derive(Debug)]
-struct Kept {
-    path: PathBuf,
-    name: String,
+pub(super) struct Kept {
+    pub path: PathBuf,
+    pub name: String,
     age: String,
+    /// Kept at the top of its list.
+    pub pin: bool,
 }
 
-fn seconds(t: SystemTime) -> u64 {
+pub(super) fn seconds(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The projects in `dir`, newest first.
-fn kept_in(dir: &Path) -> Vec<Kept> {
+/// The projects in `dir`, newest first, with those of `opened` from anywhere at the time they were last open.
+fn kept_in(dir: &Path, opened: &[(PathBuf, u64)]) -> Vec<Kept> {
     let now = seconds(SystemTime::now());
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let mut all: Vec<(u64, PathBuf)> = files
         .filter(|e| e.path().extension().is_some_and(|x| x == "json" || x == "zip"))
+        .filter(|e| e.file_name() != AUTOSAVE_NAME)
         .map(|e| (e.metadata().and_then(|m| m.modified()).map_or(0, seconds), e.path()))
         .collect();
+    for (path, at) in opened {
+        match all.iter_mut().find(|k| k.1 == *path) {
+            Some(k) => k.0 = k.0.max(*at),
+            None if path.is_file() => all.push((*at, path.clone())),
+            None => {}
+        }
+    }
     all.sort_by_key(|k| std::cmp::Reverse(k.0));
     let row = |(at, path): (u64, PathBuf)| {
         // A backup is named for its song and the time it was put there, which its file's own date is not.
@@ -89,7 +121,7 @@ fn kept_in(dir: &Path) -> Vec<Kept> {
             Some(b) => b,
             None => (name, at),
         };
-        Kept { path, name, age: crate::update::pick::ago(now, at) }
+        Kept { path, name, age: crate::update::pick::ago(now, at), pin: false }
     };
     all.into_iter().map(row).collect()
 }
@@ -98,9 +130,12 @@ impl Create {
     /// Looks for what the panel lists, as it opens or one of its files changes.
     pub(super) fn find_files(&mut self) {
         let Some(dir) = projects_dir() else { return };
-        self.shelf.recent = kept_in(&dir);
-        self.shelf.own = kept_in(&dir.join("templates"));
-        self.shelf.backups = kept_in(&dir.join("Backups"));
+        let choices = &self.shelf.choices;
+        self.shelf.recent = kept_in(&dir, &choices.recent);
+        self.shelf.recent.iter_mut().for_each(|k| k.pin = choices.pins.contains(&k.path));
+        self.shelf.recent.sort_by_key(|k| !k.pin);
+        self.shelf.own = kept_in(&dir.join("templates"), &[]);
+        self.shelf.backups = kept_in(&dir.join("Backups"), &[]);
         // Most lately saved over first, whatever the files' dates.
         self.shelf.backups.sort_by(|a, b| {
             let at = |k: &Kept| stem(&k.path).rsplit_once('~').and_then(|s| s.1.parse::<u64>().ok());
@@ -111,25 +146,45 @@ impl Create {
     pub(super) fn open_files(&mut self) {
         self.find_files();
         self.shelf.scroll = [0.0; LISTS];
-        self.shelf.other = None;
+        (self.shelf.other, self.shelf.menu) = (None, None);
         // The latest edits are at the end of their list.
         self.shelf.scroll[List::Steps as usize] = f32::MAX;
     }
 
-    pub(super) fn file_press(&mut self, f: Fl) {
+    pub(super) fn file_press(&mut self, s: &mut State, f: Fl) {
         match f {
             // Taken when the finger lifts, so the lists can be dragged along.
             Fl::Row(list, _) => self.grab = Some(Grab::Level(self.shelf.scroll[list as usize])),
+            Fl::More(list, i) => self.shelf.menu = Some((list, i)),
+            Fl::Do(what) => self.file_do(s, what),
+            Fl::Shut => self.shelf.menu = None,
+            Fl::New => self.new_song(s),
+            Fl::Recover(open) => self.recover(s, open),
+            Fl::Every(n) => {
+                self.shelf.choices.every = n;
+                // Edits made while it was off are written too.
+                self.dirty |= self.shelf.unsaved;
+                self.shelf.choices.save();
+            }
+            Fl::Versions(n) => {
+                self.shelf.choices.versions = n;
+                self.shelf.choices.save();
+            }
+            Fl::Reopen(on) => {
+                self.shelf.choices.reopen = on;
+                self.shelf.choices.save();
+            }
         }
     }
 
     pub(super) fn file_drag(&mut self, f: Fl, from: f32, dy: f32) {
-        let Fl::Row(list, _) = f;
-        self.shelf.scroll[list as usize] = (from - dy).max(0.0);
+        if let Fl::Row(list, _) = f {
+            self.shelf.scroll[list as usize] = (from - dy).max(0.0);
+        }
     }
 
     pub(super) fn file_tap(&mut self, s: &mut State, f: Fl) {
-        let Fl::Row(list, i) = f;
+        let Fl::Row(list, i) = f else { return };
         let path = |of: &[Kept]| of.get(i).map(|k| k.path.clone());
         match list {
             List::New => {
@@ -158,6 +213,7 @@ impl Create {
             }
             List::Steps => {
                 if self.history.jump(i, &mut self.project) {
+                    self.panel.keeping = None;
                     self.dirty = true;
                 }
             }
@@ -197,11 +253,21 @@ impl Create {
         }
     }
 
-    /// Puts `p` in place of the project open; the edit before it can still be gone back to.
+    /// Puts `p` in place of the project open; the edit before it can still be gone back to, and edits never saved are
+    /// kept among the backups.
     pub(super) fn put_project(&mut self, p: Project, path: Option<PathBuf>) {
         self.automix_end();
+        if self.unsaved()
+            && let Some(dir) = projects_dir()
+        {
+            let (now, most) = (seconds(SystemTime::now()), usize::from(self.shelf.choices.versions));
+            if let Err(e) = file::keep_version(&dir, &self.whole(), now, most) {
+                crate::log::note(&format!("Create could not keep the song it put away: {e}"));
+            }
+        }
         self.edit();
         self.song_left();
+        self.history.another();
         self.project = p;
         // A note on its way to being audio was the other project's.
         self.panel.keeping = None;
@@ -210,7 +276,22 @@ impl Create {
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.look_for_sounds(false);
         self.midi.paused = None;
+        self.saved();
         self.clamp();
+    }
+
+    /// Nothing is left to save: the autosave is not needed.
+    fn saved(&mut self) {
+        (self.dirty, self.shelf.unsaved) = (false, false);
+        if let Some(saver) = &self.shelf.saver {
+            saver.done();
+        }
+    }
+
+    /// Remembers `path` as open now.
+    fn opened(&mut self, path: &Path) {
+        self.shelf.choices.opened(path, seconds(SystemTime::now()));
+        self.shelf.choices.save();
     }
 
     /// Opens a kept project; one kept with its sounds is unpacked first.
@@ -219,19 +300,20 @@ impl Create {
         let mut lost = Vec::new();
         let got = match projects_dir().filter(|_| zip) {
             Some(dir) => bundle::open(&path, &dir.join("unpacked")).map(|(p, file)| (p, Some(file))),
-            // The autosave opens as itself, to be saved under its own name.
             None if import::reads(&path) => import::open(&path).map(|r| {
                 lost = r.lost;
                 (r.project, None)
             }),
-            None => Project::load(&path).map_err(|e| e.to_string()).map(|p| {
-                let own = path.file_name() != Some(AUTOSAVE_NAME.as_ref());
-                (p, own.then(|| path.clone()))
-            }),
+            None => Project::load(&path).map_err(|e| e.to_string()).map(|p| (p, Some(path.clone()))),
         };
         match got {
             Ok((p, file)) => {
+                let from = file.clone().unwrap_or_else(|| path.clone());
                 self.put_project(p, file);
+                // A backup is not a song of its own.
+                if !stem(&from).contains('~') {
+                    self.opened(&from);
+                }
                 for l in &lost {
                     crate::log::note(&format!("{}: {l}", path.display()));
                 }
@@ -245,11 +327,6 @@ impl Create {
             }
             Err(e) => say(s, format!("Could not open {}: {e}", stem(&path))),
         }
-    }
-
-    /// The kept project in row `i` of the recent ones.
-    pub(super) fn recent(&self, i: usize) -> Option<PathBuf> {
-        self.shelf.recent.get(i).map(|k| k.path.clone())
     }
 
     /// Where the song is saved: its own file, or one by its name.
@@ -273,13 +350,15 @@ impl Create {
     fn save_to(&mut self, s: &mut State, path: PathBuf) {
         // What is saved over is kept; without it the save still goes on.
         if path.exists()
-            && let Err(e) = file::back_up(&path, seconds(SystemTime::now()))
+            && let Err(e) = file::back_up(&path, seconds(SystemTime::now()), usize::from(self.shelf.choices.versions))
         {
             crate::log::note(&format!("Create could not back up {}: {e}", path.display()));
         }
         match self.whole().save(&path) {
             Ok(()) => {
                 say(s, format!("Saved {}", stem(&path)));
+                self.opened(&path);
+                self.saved();
                 self.path = Some(path);
                 self.find_files();
             }
@@ -287,48 +366,81 @@ impl Create {
         }
     }
 
-    /// Writes the edits since the last autosave out beside the projects, at most every [`AUTOSAVE`] and off this
-    /// thread.
-    pub(super) fn files_tick(&mut self) {
-        if let Some(job) = self.shelf.saving.take_if(|j| j.is_finished())
-            && !job.join().unwrap_or(false)
-        {
-            self.dirty = true;
+    /// Reads what the last run left the first time, and hands edits to what writes the autosave.
+    pub(super) fn files_tick(&mut self, s: &mut State) {
+        if !std::mem::replace(&mut self.shelf.looked, true) {
+            self.first_look(s);
         }
-        let due = self.shelf.saved.is_none_or(|t| crate::clock::elapsed(t) >= AUTOSAVE);
-        if !self.dirty || !due || self.shelf.saving.is_some() {
-            return;
+        if let Some(said) = self.shelf.said.take() {
+            say(s, said);
         }
-        let Some(dir) = projects_dir() else { return };
-        self.dirty = false;
-        self.shelf.saved = Some(crate::clock::now());
-        let p = self.whole();
-        self.shelf.saving = Some(std::thread::spawn(move || p.save(&dir.join(AUTOSAVE_NAME)).is_ok()));
+        if let Some(e) = self.shelf.saver.as_ref().and_then(Saver::failed) {
+            say(s, format!("Autosave could not write: {e}"));
+        }
+        // A knob still held is not yet where it will be.
+        if self.dirty && s.fingers_on(|_| true).is_empty() {
+            self.autosave();
+        }
+    }
+
+    /// Hands the song as it is to the autosave.
+    pub(super) fn autosave(&mut self) {
+        (self.dirty, self.shelf.unsaved) = (false, true);
+        let choices = &self.shelf.choices;
+        let Some(dir) = projects_dir().filter(|_| choices.every > 0) else { return };
+        if self.shelf.saver.is_none() {
+            match Saver::new(dir.join(AUTOSAVE_NAME)) {
+                Ok(s) => self.shelf.saver = Some(s),
+                Err(e) => return self.shelf.said = Some(format!("Autosave does not run: {e}")),
+            }
+        }
+        let ask = self.shelf.asked.is_none_or(|t| crate::clock::elapsed(t) >= ASK_PLUGINS);
+        let song = if ask {
+            self.shelf.asked = Some(crate::clock::now());
+            self.whole()
+        } else {
+            self.project.clone()
+        };
+        if let Some(saver) = &self.shelf.saver {
+            let every = Duration::from_secs(choices.every.into());
+            saver.put(song, self.path.clone(), every, usize::from(choices.versions));
+        }
     }
 
     /// New ones to start, those kept and MIDI files to read in, side by side; at a row's end, another way to take it.
     pub(super) fn open_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let [a, b, c] = columns(r);
+        let naming = self.naming_file();
+        let open = self.path.as_deref();
         let sh = &mut self.shelf;
-        let own = sh.own.iter().map(|k| Row::new(&k.name, "Yours"));
-        let rows: Vec<Row> = TEMPLATES.iter().map(|n| Row::new(n, "")).chain(own).collect();
+        let start = |n: &str, or: &'static str| if sh.choices.start == n { "New songs start from it" } else { or };
+        let ours = TEMPLATES.iter().zip(ABOUT).map(|(n, about)| Row::new(n, start(n, about)));
+        let own = sh.own.iter().map(|k| Row::new(&k.name, start(&k.name, "Yours")));
+        let mut rows: Vec<Row> = ours.chain(own).collect();
+        menus(&mut rows, List::New, &naming);
         list(p, s, a, ("New from", ""), &rows, List::New, (&mut sh.scroll, &mut sh.areas));
-        let song = |(i, k): (usize, &'_ Kept)| {
-            let zip = k.path.extension().is_some_and(|x| x == "zip");
-            (!zip).then_some(("Add", Sh::Add(i)))
-        };
-        let rows: Vec<Row> =
-            sh.recent.iter().enumerate().map(|k| Row { other: song(k), ..Row::new(&k.1.name, &k.1.age) }).collect();
-        let words = ("Kept projects", "Nothing kept yet: Save keeps a project");
+        let mut rows: Vec<Row> = sh.recent.iter().map(|k| row_of(k, open)).collect();
+        menus(&mut rows, List::Recent, &naming);
+        let words = ("Recent songs", "Nothing kept yet: Save keeps a song");
         list(p, s, b, words, &rows, List::Recent, (&mut sh.scroll, &mut sh.areas));
         let folders: Vec<(String, String)> =
             self.midis.iter().map(|p| (stem(p), p.parent().map(stem).unwrap_or_default())).collect();
         let row = |(i, (n, f)): (usize, &'_ (String, String))| (i, n.clone(), f.clone());
         let named: Vec<(usize, String, String)> = folders.iter().enumerate().map(row).collect();
-        let rows: Vec<Row> =
-            named.iter().map(|(i, n, f)| Row { other: Some(("As song", Sh::AsSong(*i))), ..Row::new(n, f) }).collect();
+        let rows: Vec<Row> = named
+            .iter()
+            .map(|(i, n, f)| Row { other: Some(("As song", Cr::Sheet(Sh::AsSong(*i)))), ..Row::new(n, f) })
+            .collect();
         let at = (&mut self.shelf.scroll, &mut self.shelf.areas);
         list(p, s, c, ("MIDI files", "No .mid files found"), &rows, List::Midi, at);
+    }
+
+    /// The row whose file is being renamed, with the name typed so far.
+    fn naming_file(&self) -> Option<(List, usize, String)> {
+        match &self.naming {
+            Some((Named::File(list, i), typed)) => Some((*list, *i, format!("{typed}|"))),
+            _ => None,
+        }
     }
 
     /// The lists drawn anew, none where it was.
@@ -344,20 +456,26 @@ impl Create {
             sh.steps = (names, stands, self.history.stamp);
         }
         let (names, stands, _) = &sh.steps;
+        let ages: Vec<String> =
+            (0..names.len()).map(|i| crate::update::pick::ago(self.history.since(i).as_secs(), 0)).collect();
         let mut rows = vec![Row { lit: *stands == 0, ..Row::new("As it was opened", "") }];
         rows.extend(names.iter().enumerate().map(|(i, n)| Row {
             lit: i + 1 == *stands,
             faint: i >= *stands,
-            ..Row::new(n, "")
+            ..Row::new(n, &ages[i])
         }));
         list(p, s, r, ("Every edit, newest last", ""), &rows, List::Steps, (&mut sh.scroll, &mut sh.areas));
     }
 
     /// The versions saved over; one opens as an unsaved song, so saving it never writes over a backup.
     pub(super) fn backups_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let top = self.keeping(p, s, Rect::new(r.x + S1, r.y + S1, r.w - S2, r.h));
+        let r = Rect::new(r.x, top, r.w, r.y + r.h - top);
         let sh = &mut self.shelf;
-        let rows: Vec<Row> = sh.backups.iter().map(|k| Row::new(&k.name, &k.age)).collect();
-        let words = ("Saved over, newest first", "Each save keeps the one before it here");
+        let mut rows: Vec<Row> = sh.backups.iter().map(|k| Row::new(&k.name, &k.age)).collect();
+        menus(&mut rows, List::Backups, &None);
+        let words =
+            ("Earlier versions, newest first", "Each save keeps the one before it here, and so does deleting a song");
         list(p, s, r, words, &rows, List::Backups, (&mut sh.scroll, &mut sh.areas));
     }
 
@@ -419,13 +537,29 @@ struct Row<'a> {
     under: &'a str,
     lit: bool,
     faint: bool,
-    /// Another way to take it, on a button at its end.
-    other: Option<(&'a str, Sh)>,
+    /// Kept at the top of its list.
+    pin: bool,
+    /// Another way to take it, on a button at its end: a menu when it has no word.
+    other: Option<(&'a str, Cr)>,
+}
+
+/// Gives each of `list`'s rows its menu, and the one being renamed its name as typed so far.
+fn menus<'a>(rows: &mut [Row<'a>], list: List, naming: &'a Option<(List, usize, String)>) {
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.other = Some(("", Cr::File(Fl::More(list, i))));
+        if let Some((_, _, typed)) = naming.as_ref().filter(|n| (n.0, n.1) == (list, i)) {
+            row.name = typed;
+        }
+    }
+}
+
+fn row_of<'a>(k: &'a Kept, open: Option<&Path>) -> Row<'a> {
+    Row { lit: open == Some(&*k.path), pin: k.pin, ..Row::new(&k.name, &k.age) }
 }
 
 impl<'a> Row<'a> {
     fn new(name: &'a str, under: &'a str) -> Self {
-        Row { name, under, lit: false, faint: false, other: None }
+        Row { name, under, lit: false, faint: false, pin: false, other: None }
     }
 }
 
@@ -461,6 +595,7 @@ fn list(
         let t = Target::Create(Cr::File(Fl::Row(of, i)));
         let (mark, hue) = match of {
             List::New => (kit::Icon::Wand, SUGAR),
+            List::Recent if row.pin => (kit::Icon::Star, kit::AUTO),
             List::Recent | List::Songs => (kit::Icon::Files, kit::AUTO),
             List::Midi => (kit::Icon::Learn, kit::NOTE),
             List::Steps => (kit::Icon::Undo, if row.faint { TEXT3 } else { kit::TEXT2 }),
@@ -468,11 +603,12 @@ fn list(
             List::Patterns => (kit::Icon::Pattern, kit::NOTE),
         };
         kit::row(p, s, Rect::new(r.x, top, r.w, low - top), row.lit, t);
-        let whole = low - top >= ROW - 4.5;
-        if whole && of != List::Steps {
-            kit::badge(p, Rect::new(r.x + S2, ry + 9.0, 30.0, 30.0), mark, hue);
-        } else if whole {
-            kit::icon(p, (r.x + 23.0, ry + ROW * 0.5), 6.5, mark, hue);
+        let mid = ry + ROW * 0.5;
+        let shows = |half: f32| mid - half >= r.y && mid + half <= end;
+        if of != List::Steps && shows(15.0) {
+            kit::badge(p, Rect::new(r.x + S2, mid - 15.0, 30.0, 30.0), mark, hue);
+        } else if of == List::Steps && shows(7.0) {
+            kit::icon(p, (r.x + 23.0, mid), 6.5, mark, hue);
         }
         let ink = if row.faint { TEXT3 } else { BODY.colour };
         let x = r.x + 48.0;
@@ -483,8 +619,13 @@ fn list(
             let b = Rect::new(r.x + r.w - bw, ry, bw, ROW);
             w -= bw;
             if kit::within(r, b) {
-                p.rect(b.x, b.y + S3, 1.0, b.h - 2.0 * S3, 0.0, kit::LINE);
-                kit::small(p, s, b, label, kit::Look::Quiet, Target::Create(Cr::Sheet(then)));
+                let t = Target::Create(then);
+                if label.is_empty() {
+                    kit::small_tool(p, s, b, (Some(kit::Icon::More), ""), kit::Look::Quiet, t);
+                } else {
+                    p.rect(b.x, b.y + S3, 1.0, b.h - 2.0 * S3, 0.0, kit::LINE);
+                    kit::small(p, s, b, label, kit::Look::Quiet, t);
+                }
             }
         }
         let mut words = |base: f32, st: Style, text: &str| {
@@ -498,14 +639,22 @@ fn list(
 }
 
 #[cfg(test)]
-mod tests {
+impl Shelf {
+    /// Scrolls every list as far as it goes.
+    pub(super) fn scroll_to_end(&mut self) {
+        self.scroll = [f32::MAX; LISTS];
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
     use super::super::browser_files::{BACKUPS, PARTS, PROJECT, UNDO};
     use super::super::tests::paint_at;
     use super::*;
     use crate::state::{Key, Mods, View};
 
     /// A state on Create whose files are kept in a folder of the test's own, with that folder.
-    fn state(name: &str) -> (State, PathBuf) {
+    pub fn state(name: &str) -> (State, PathBuf) {
         let dir = std::env::temp_dir().join(format!("create-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -516,7 +665,7 @@ mod tests {
     }
 
     /// Turns the sheet to one of its pages.
-    fn turn(s: &mut State, tab: u8) {
+    pub fn turn(s: &mut State, tab: u8) {
         s.with_create(|c, _| c.open_sheet(Some(tab)));
     }
 
@@ -598,10 +747,12 @@ mod tests {
         s.create.edit();
         s.create.project.bpm = 77.0;
         paint_at(&mut s, 890.0, 411.0);
-        assert!(!s.create.dirty);
-        let job = s.create.shelf.saving.take().expect("under way");
-        assert!(job.join().unwrap());
-        assert_eq!(Project::load(&dir.join("create").join(AUTOSAVE_NAME)).unwrap().bpm, 77.0);
+        assert!(!s.create.dirty && s.create.unsaved());
+        s.create.project.bpm = 78.0;
+        s.create.dirty = true;
+        s.create.goes_away();
+        drop(s.create.shelf.saver.take());
+        assert_eq!(Project::load(&dir.join("create").join(AUTOSAVE_NAME)).unwrap().bpm, 78.0);
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }

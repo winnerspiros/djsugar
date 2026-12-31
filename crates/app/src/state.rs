@@ -12583,6 +12583,7 @@ impl State {
     pub fn release_all(&mut self) {
         self.keys_released();
         self.create_quiet();
+        self.create.goes_away();
         for d in &mut self.drags {
             d.moved = true;
         }

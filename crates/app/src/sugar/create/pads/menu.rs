@@ -163,13 +163,13 @@ impl Create {
         for (c, channel) in self.project.channels.iter().zip(self.project.engine_ids().0) {
             let Sound::Kit(k) = &c.sound else { continue };
             for (pad, p) in k.pads.iter().enumerate() {
-                let plays = |l: &(usize, &crate::create::pads::Layer)| {
-                    matches!(&l.1.source, Source::File(f) if f == path) && l.1.part != (0.0, 1.0)
-                };
+                let plays =
+                    |l: &(usize, &crate::create::pads::Layer)| matches!(&l.1.source, Source::File(f) if f == path);
                 let layers = p.layers.iter().enumerate().filter(plays);
                 out.extend(layers.map(|(layer, l)| super::Part { channel, pad, layer, part: l.part }));
             }
         }
+        out.retain(|p: &super::Part| p.part != (0.0, 1.0));
         out
     }
 

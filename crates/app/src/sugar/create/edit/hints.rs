@@ -1,4 +1,4 @@
-//! What each control of the audio editor does, for the line that tells it, and the editor's keys.
+//! What each control of the audio editor does, for the line that tells it.
 
 use super::{Act, Ed, Lane, Pick};
 
@@ -86,7 +86,19 @@ pub fn hint(t: Ed) -> (&'static str, &'static str) {
         Ed::Even => ("Cuts into so many parts of one length", ""),
         Ed::Pull => ("Pull a flag and the sound under it comes along", ""),
         Ed::Clips => ("Each slice a clip on the song", ""),
-        _ => ("", ""),
+        Ed::Dirt(_) => ("What is wrong with the sound; the buttons beside it put it right", ""),
+        Ed::Part(_) => ("Cutting slices, naming them, moving them, sending them on, and the loop", ""),
+        Ed::Unpaint => ("Lets go of what is picked or painted", ""),
+        Ed::Step(..) => ("One step less or more; drag the value for any other", ""),
+        Ed::Effect(_) => ("Which of Create's effects is put on", ""),
+        Ed::Preset(_) => ("The effect's ready-made settings", ""),
+        Ed::Knob(_) => ("Drag up or down", ""),
+        Ed::KnobPage | Ed::More | Ed::FlagPage => ("The next ones", ""),
+        Ed::Tab(_) => ("Another set of tools", "1 to 8"),
+        Ed::Go(_) => ("Goes to how it was at this step", ""),
+        Ed::Flag(_) => ("Goes there, and picks it when it is a part", ""),
+        Ed::Unflag(_) => ("Takes this one away; its sound stays", ""),
+        Ed::Pad => ("Opens the pad's sound in the audio editor", ""),
     }
 }
 
@@ -119,7 +131,7 @@ fn work(a: Act) -> (&'static str, &'static str) {
         Act::Gate => "Silences what is under the level beside it",
         Act::Erase => "Takes out what is picked of the spectrum",
         Act::Isolate => "Keeps only what is picked of the spectrum",
-        Act::BoxGain => "Louder or quieter picked of the spectrum",
+        Act::BoxGain => "What is picked of the spectrum louder or quieter",
         Act::Effect => "Puts the effect on",
         Act::Drawn => "Puts on what is drawn",
         Act::Match => "Brings its tone to the one kept",
@@ -138,26 +150,3 @@ fn work(a: Act) -> (&'static str, &'static str) {
     };
     (what, "")
 }
-
-/// The editor's keys, as the list of keys shows them.
-pub const KEYS: &[(&str, &str)] = &[
-    ("Ctrl X, C, V", "Cut, copy, paste"),
-    ("Ctrl B", "Paste over"),
-    ("Ctrl Shift V", "Mix in"),
-    ("Ctrl D", "Repeat"),
-    ("Ctrl T", "Crop"),
-    ("Ctrl G", "The last work again"),
-    ("Shift Delete", "Silence"),
-    ("Shift arrows", "Pull the pick's end"),
-    ("Alt arrows", "By one frame"),
-    ("Ctrl Shift arrows", "Pull it far"),
-    ("[ and ]", "Halve, double the pick"),
-    (", and .", "Back, on by its length"),
-    ("Tab", "Next part"),
-    ("Ctrl Left, Right", "Marker to marker"),
-    ("M, N, F", "Marker, region, list"),
-    ("S, B, Z", "Spectrum, brush, zoom"),
-    ("H", "Hear first"),
-    ("1 to 8", "The tabs"),
-    ("Up, Down", "Taller, lower wave"),
-];
