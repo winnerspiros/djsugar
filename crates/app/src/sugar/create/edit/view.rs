@@ -27,6 +27,27 @@ const GRIDS: [&str; 7] = ["1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bar
 /// The least height the waveform keeps.
 pub(super) const LEAST: f32 = 84.0;
 
+/// Lines at round pitches over the spectrum, with what they are.
+fn scale(p: &mut Painter, r: Rect) {
+    let marks = [(100.0, "100"), (1_000.0, "1k"), (10_000.0, "10k")];
+    let more = [(50.0, "50"), (200.0, "200"), (500.0, "500"), (2_000.0, "2k"), (5_000.0, "5k")];
+    let room = r.h >= 160.0;
+    for (hz, name) in marks.into_iter().chain(more.into_iter().filter(|_| room)) {
+        let y = r.y + (1.0 - spectrum::height_of(hz)) * r.h;
+        p.rect(r.x + 26.0, y, r.w - 26.0, 1.0, 0.0, fade(kit::TEXT, 0x18));
+        p.rect(r.x, y - 6.0, 26.0, 12.0, kit::R1, fade(kit::INK0, 0xb0));
+        p.text(r.x + 4.0, y + 3.5, Style { colour: kit::TEXT, ..kit::CAPTION }, name);
+    }
+}
+
+/// One beat doubled `n` times, for reading.
+fn beats(n: f32) -> String {
+    match n.exp2() as u32 {
+        1 => "1 beat".into(),
+        n => format!("{n} beats"),
+    }
+}
+
 /// The part of the line from `a` to `b` between two heights of `x`; none when it lies wholly outside.
 fn within(a: (f32, f32), b: (f32, f32), (lo, hi): (f32, f32)) -> Option<((f32, f32), (f32, f32))> {
     let at = |x: f32| (x, a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0).max(1e-3));
@@ -92,15 +113,38 @@ impl Session {
                 act("Invert", Act::Invert),
                 act("Centre", Act::Centre),
             ],
+            // Warping or tuning, only that is on hand.
+            2 if self.warp.is_some() => vec![
+                button("Warp", lit(true), ed(Ed::Warp)),
+                step(GRIDS[(v(Par::Grid) as usize).min(GRIDS.len() - 1)].into(), Par::Grid),
+                plain("To the grid", ed(Ed::ToGrid)),
+                plain("Hear", ed(Ed::Try(Act::Warp))),
+                button("Put on", Look::On(kit::SUGAR), ed(Ed::Do(Act::Warp))),
+            ],
+            2 if self.tuning.is_some() => vec![
+                button("Tune notes", lit(true), ed(Ed::Tune)),
+                plain("On the keys", ed(Ed::InTune)),
+                plain("In the scale", ed(Ed::ToScale)),
+                step(format!("Steady {:.0}%", v(Par::Steady)), Par::Steady),
+                plain("As sung", ed(Ed::AsSung)),
+                plain("Hear", ed(Ed::Try(Act::Tune))),
+                button("Put on", Look::On(kit::SUGAR), ed(Ed::Do(Act::Tune))),
+            ],
             2 => vec![
                 step(format!("Length {:.0}%", v(Par::Length)), Par::Length),
                 step(format!("Pitch {:+.0}", v(Par::Pitch)), Par::Pitch),
+                step(format!("Fine {:+.0}", v(Par::Cents)), Par::Cents),
+                button("Keep the voice", lit(self.keep_voice), ed(Ed::KeepVoice)),
                 plain("Hear", ed(Ed::Try(Act::Stretch))),
                 act("Stretch", Act::Stretch),
                 step(format!("Tape {:.0}%", v(Par::Speed)), Par::Speed),
                 act("Speed", Act::Speed),
+                step(beats(v(Par::Beats)), Par::Beats),
+                act("Fit beats", Act::FitBeats),
                 act("Fit tempo", Act::FitTempo),
                 act("Fit key", Act::FitKey),
+                plain("Warp", ed(Ed::Warp)),
+                plain("Tune notes", ed(Ed::Tune)),
             ],
             3 => {
                 let mut all = vec![
@@ -120,8 +164,10 @@ impl Session {
                     act("Gate", Act::Gate),
                     act("Trim ends", Act::TrimEnds),
                 ];
+                all.extend([step(format!("Room {:.0}%", v(Par::Room)), Par::Room), act("Dry room", Act::Dry)]);
                 if self.spectral {
                     all.extend([
+                        act("Heal box", Act::Heal),
                         act("Erase box", Act::Erase),
                         act("Only box", Act::Isolate),
                         step(format!("Box {:+.0} dB", v(Par::BoxGain)), Par::BoxGain),
@@ -149,6 +195,7 @@ impl Session {
             }
             5 => vec![
                 plain("Mark", ed(Ed::Mark)),
+                button("List", lit(self.regions.is_some()), ed(Ed::Regions)),
                 plain("Beats", ed(Ed::Beats)),
                 step(format!("Sense {:.0}%", v(Par::Sense)), Par::Sense),
                 plain("Hits", ed(Ed::Hits)),
@@ -203,6 +250,14 @@ impl Session {
 
     pub(super) fn press(&mut self, (x, y): (f32, f32)) {
         self.was = self.sel.clone();
+        if self.warp.is_some() {
+            self.grab = self.pin_at(x).map(Grab::Pin);
+            return;
+        }
+        if self.tuning.is_some() {
+            self.grab = self.sung_at(x, y).map(|(i, at)| Grab::Sung(i, at, false));
+            return;
+        }
         if self.drawing_level.is_some() {
             let (at, high) = (self.frame_at(x), self.height_at(y));
             let near = (f64::from(NEAR) * self.per) as usize;
@@ -267,6 +322,11 @@ impl Session {
                     *p = (at.clamp(lo, hi.max(lo)), if (high - 0.5).abs() < 0.03 { 0.5 } else { high });
                 }
             }
+            Some(Grab::Pin(i)) => self.drag_pin(i, self.frame_at(x)),
+            Some(Grab::Sung(i, was, moved)) if moved || (y - tap.1).abs() >= PICKS => {
+                self.grab = Some(Grab::Sung(i, was, true));
+                self.drag_sung(i, was, tap.1 - y);
+            }
             Some(Grab::Edge(end)) => {
                 if let Some(r) = self.sel.clone() {
                     let (still, moved) = if end { (r.start, to) } else { (r.end, to) };
@@ -308,9 +368,22 @@ impl Session {
             let (a, b) = (inside(self.x_of(q.start)), inside(self.x_of(q.end)));
             p.rect(a, wave.y, (b - a).max(1.0), wave.h, 0.0, fade(kit::SUGAR, 0x14));
         }
+        if self.tuning.is_some() {
+            self.waveform(p, wave, true);
+            self.sung(p, wave);
+            if let Some(at) = playing {
+                p.rect(self.x_of(at) - 1.0, wave.y, 2.0, wave.h, 0.0, kit::PLAY);
+            }
+            return self.told(p, Rect::new(r.x, wave.y + wave.h, r.w, TOLD));
+        }
+        if self.warp.is_some() {
+            self.warped(p, wave);
+            return self.told(p, Rect::new(r.x, wave.y + wave.h, r.w, TOLD));
+        }
         let seen = self.spectral && self.picture(p);
         if seen {
             p.layer();
+            scale(p, wave);
         }
         if !seen || self.both {
             self.waveform(p, wave, seen);
@@ -334,6 +407,7 @@ impl Session {
                 p.tri([(x, wave.y), (x + 8.0, wave.y), (x, wave.y + 8.0)], 0.5, kit::AUDIO);
             }
         }
+        self.flags(p, wave);
         match (&self.sel, self.band.filter(|_| self.spectral)) {
             (Some(q), Some((lo, hi))) => {
                 let (a, b) = (inside(self.x_of(q.start)), inside(self.x_of(q.end)));
@@ -469,7 +543,7 @@ impl Session {
                 let (a, b) = ends(c);
                 let over = c[0].min(c[2]) < -1.0 || c[1].max(c[3]) > 1.0;
                 let tint = match (over, picked(x)) {
-                    _ if through => fade(kit::TEXT, 0x70),
+                    _ if through => fade(kit::TEXT, if self.tuning.is_some() { 0x14 } else { 0x70 }),
                     (true, _) => kit::REC,
                     (_, true) => crate::create::look::mix(kit::AUDIO, kit::TEXT, 0.45),
                     _ => kit::AUDIO,

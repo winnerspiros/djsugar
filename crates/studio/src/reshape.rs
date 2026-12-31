@@ -1,0 +1,180 @@
+//! A sound whose time and pitch are moved from place to place: each part between two pins plays longer or shorter so
+//! that the pins land where they are put, and every moment is raised or lowered by an amount of its own.
+
+use djsugar_stretch::Stretch;
+
+use crate::sample::Sample;
+
+/// Output frames worked at a time: short enough that a pin's place is met to a millisecond or two.
+const PART: usize = 64;
+/// The most a part is stretched or squeezed.
+const MOST: f64 = 8.0;
+/// Seconds between two looks of the stretcher where only pitch moves; four are heard over each other. Shorter than
+/// for time, so a note's own pitch does not reach into the next.
+const LOOK: f32 = 0.015;
+
+/// Where frames of the sound go: `pins` as (frame, new frame) in order of both, moving on past the ends at the pace
+/// of the part beside them.
+struct Way {
+    pins: Vec<(f64, f64)>,
+}
+
+impl Way {
+    /// `pins` within a sound of `n` frames, those out of order left out, with its ends pinned where they are not.
+    fn new(pins: &[(usize, usize)], n: usize) -> Way {
+        let mut all: Vec<(f64, f64)> = Vec::with_capacity(pins.len() + 2);
+        for &(a, b) in pins {
+            let (a, b) = (a as f64, b as f64);
+            let after = |l: &(f64, f64)| a - l.0 >= 1.0 && b - l.1 >= (a - l.0) / MOST && b - l.1 <= (a - l.0) * MOST;
+            if a <= n as f64 && all.last().is_none_or(after) {
+                all.push((a, b));
+            }
+        }
+        // Outside the pins the sound keeps its own pace; what would start before nothing is squeezed into the room.
+        match all.first().copied() {
+            Some((a, b)) if a >= 1.0 => {
+                let room = b.clamp(a / MOST, a * MOST);
+                all.iter_mut().for_each(|p| p.1 += room - b);
+                all.insert(0, (0.0, 0.0));
+            }
+            Some((_, b)) => all.iter_mut().for_each(|p| p.1 -= b),
+            None => all.push((0.0, 0.0)),
+        }
+        let (a, b) = all.last().copied().unwrap_or_default();
+        if n as f64 - a >= 1.0 {
+            all.push((n as f64, b + n as f64 - a));
+        }
+        Way { pins: all }
+    }
+
+    /// The frames the sound has now.
+    fn len(&self) -> f64 {
+        self.pins.last().map_or(0.0, |p| p.1)
+    }
+
+    /// The old frame heard at new frame `at`.
+    fn back(&self, at: f64) -> f64 {
+        let i = self.pins.partition_point(|p| p.1 <= at).clamp(1, self.pins.len().max(2) - 1);
+        let (Some(a), Some(b)) = (self.pins.get(i - 1), self.pins.get(i)) else { return at };
+        a.0 + (at - a.1) * (b.0 - a.0) / (b.1 - a.1).max(1e-9)
+    }
+}
+
+impl Sample {
+    /// The sound with each of `pins` (a frame, and the frame it is to be at) in its new place, the parts between them
+    /// at the pace that takes and at the pitch they had. Past the outermost pins it keeps its own pace.
+    pub fn warped(&self, pins: &[(usize, usize)]) -> Sample {
+        let way = Way::new(pins, self.len());
+        let st = Stretch::preset_default(2, self.rate as u32);
+        self.reshaped(st, &way, |_| 0.0)
+    }
+
+    /// The sound as long as it was, every frame moved by the semitones `by` gives for it.
+    pub fn retuned(&self, by: impl Fn(usize) -> f32) -> Sample {
+        let hop = (self.rate * LOOK).round().max(16.0) as usize;
+        self.reshaped(Stretch::new(2, 4 * hop, hop), &Way::new(&[], self.len()), by)
+    }
+
+    fn reshaped(&self, mut st: Stretch, way: &Way, by: impl Fn(usize) -> f32) -> Sample {
+        let n = self.len();
+        if n == 0 {
+            return self.clone();
+        }
+        // The stretcher is fed half a window ahead of what it plays, and is heard as much later. It starts on silence
+        // before the sound, so the first frames are heard in full.
+        let (lead, late) = (st.input_latency() as i64, st.output_latency());
+        let keep = way.len().round() as usize;
+        let feed = |st_from: i64, to: i64, buf: &mut Vec<f32>| {
+            buf.clear();
+            buf.extend((st_from..to).flat_map(|i| {
+                let i = usize::try_from(i).ok().filter(|i| *i < n);
+                i.map_or([0.0; 2], |i| [self.left[i], self.right[i]])
+            }));
+        };
+        let mut input = Vec::new();
+        feed(-lead, lead, &mut input);
+        st.seek(&input, 1.0);
+        let mut fed = lead;
+        let mut out = vec![0.0; 2 * (keep + late).next_multiple_of(PART)];
+        for (k, part) in out.chunks_mut(2 * PART).enumerate() {
+            let heard = way.back((k * PART) as f64);
+            let to = way.back(((k + 1) * PART) as f64).round() as i64 + lead;
+            feed(fed, to.max(fed), &mut input);
+            fed = to.max(fed);
+            st.set_transpose_factor_semitones(by((heard.max(0.0) as usize).min(n - 1)).clamp(-36.0, 36.0), None);
+            st.process(&input, part);
+        }
+        let side = |c: usize| (0..keep).map(|i| out[2 * (late + i) + c]).collect();
+        Sample { rate: self.rate, left: side(0), right: side(1) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::TAU;
+
+    const RATE: f32 = 48_000.0;
+
+    fn tone(hz: f32, n: usize) -> Sample {
+        Sample::mono(RATE, (0..n).map(|i| (i as f32 * hz * TAU / RATE).sin() * 0.5).collect())
+    }
+
+    /// The loudest frame between two.
+    fn top(s: &Sample, from: usize, to: usize) -> usize {
+        (from..to).max_by(|&a, &b| s.left[a].abs().total_cmp(&s.left[b].abs())).unwrap()
+    }
+
+    #[test]
+    fn a_way_goes_through_its_pins_and_leaves_out_what_is_out_of_order() {
+        let w = Way::new(&[(100, 150), (90, 160), (200, 200)], 300);
+        assert_eq!(w.pins, [(0.0, 0.0), (100.0, 150.0), (200.0, 200.0), (300.0, 300.0)]);
+        assert_eq!((w.back(75.0), w.back(175.0), w.back(250.0), w.len()), (50.0, 150.0, 250.0, 300.0));
+        assert_eq!(Way::new(&[], 10).pins, [(0.0, 0.0), (10.0, 10.0)]);
+        // Nothing starts before the sound does.
+        assert_eq!(Way::new(&[(0, 20), (50, 70)], 60).pins, [(0.0, 0.0), (50.0, 50.0), (60.0, 60.0)]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn hits_land_where_their_pins_are_put_and_the_rest_moves_with_them() {
+        let mut x = vec![0.0; 96_000];
+        for at in [12_000usize, 40_000, 70_000] {
+            for i in 0..600 {
+                x[at + i] = (i as f32 * 0.4).sin() * (-(i as f32) / 120.0).exp();
+            }
+        }
+        let s = Sample::mono(RATE, x);
+        let out = s.warped(&[(12_000, 12_000), (40_000, 48_000), (70_000, 72_000)]);
+        assert_eq!(out.len(), 98_000);
+        for (want, from) in [(12_000, 4_000), (48_000, 30_000), (72_000, 60_000)] {
+            let got = top(&out, from, from + 26_000);
+            assert!(got.abs_diff(want) < 1_000, "{got} for {want}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn time_moves_without_the_pitch_and_pitch_without_the_time() {
+        let s = tone(440.0, 96_000);
+        let slow = s.warped(&[(0, 0), (48_000, 72_000)]);
+        for (from, to) in [(10_000, 60_000), (80_000, 110_000)] {
+            let key = crate::pitch::note(&slow, from, to).unwrap();
+            assert!((key - 69.0).abs() < 0.1, "{key}");
+        }
+        let up = s.retuned(|i| if i < 48_000 { 0.0 } else { 3.0 });
+        assert_eq!(up.len(), s.len());
+        let keys = [(5_000, 42_000), (54_000, 90_000)].map(|(a, b)| crate::pitch::note(&up, a, b).unwrap());
+        assert!((keys[0] - 69.0).abs() < 0.1 && (keys[1] - 72.0).abs() < 0.1, "{keys:?}");
+        let level = |s: &Sample| (s.left[20_000..90_000].iter().map(|x| x * x).sum::<f32>() / 70_000.0).sqrt();
+        assert!((level(&up) / level(&s) - 1.0).abs() < 0.1, "as loud: {} {}", level(&up), level(&s));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn nothing_and_next_to_nothing_come_through() {
+        assert!(Sample::mono(RATE, Vec::new()).warped(&[(0, 10)]).is_empty());
+        assert_eq!(tone(440.0, 1).warped(&[(0, 0)]).len(), 1);
+        assert_eq!(tone(440.0, 50).retuned(|_| 1.0).len(), 50);
+    }
+}

@@ -20,7 +20,7 @@ fn hann(n: usize) -> Vec<f32> {
 
 /// `x` taken apart into overlapping spectra, each handed to `work` in order with the frame at its middle (before
 /// the start for the first ones), and put together again.
-fn rework(x: &[f32], n: usize, mut work: impl FnMut(isize, &mut [Complex32])) -> Vec<f32> {
+pub fn rework(x: &[f32], n: usize, mut work: impl FnMut(isize, &mut [Complex32])) -> Vec<f32> {
     let hop = n / DEEP;
     let mut plan = RealFftPlanner::<f32>::new();
     let (fwd, inv) = (plan.plan_fft_forward(n), plan.plan_fft_inverse(n));

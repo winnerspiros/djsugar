@@ -65,6 +65,8 @@ pub struct Doc {
     pub pieces: Vec<Piece>,
     /// Frames, in order, each once.
     pub marks: Vec<usize>,
+    /// What some marks are called, by their frame and in order.
+    pub names: Vec<(usize, String)>,
     /// The part a sampler goes round while a key is held.
     pub looped: Option<Looped>,
 }
@@ -74,6 +76,7 @@ impl PartialEq for Doc {
     fn eq(&self, o: &Doc) -> bool {
         let same = |a: &Piece, b: &Piece| Arc::ptr_eq(&a.buf, &b.buf) && (a.from, a.len) == (b.from, b.len);
         self.marks == o.marks
+            && self.names == o.names
             && self.looped == o.looped
             && self.pieces.len() == o.pieces.len()
             && self.pieces.iter().zip(&o.pieces).all(|(a, b)| same(a, b))
@@ -101,7 +104,7 @@ pub fn length(pieces: &[Piece]) -> usize {
 impl Doc {
     pub fn new(s: Sample) -> Doc {
         let rate = s.rate;
-        Doc { rate, pieces: whole(s), marks: Vec::new(), looped: None }
+        Doc { rate, pieces: whole(s), marks: Vec::new(), names: Vec::new(), looped: None }
     }
 
     pub fn len(&self) -> usize {
@@ -149,6 +152,8 @@ impl Doc {
         };
         self.marks = self.marks.iter().filter_map(|m| to(*m)).collect();
         self.marks.dedup();
+        self.names = std::mem::take(&mut self.names).into_iter().filter_map(|(m, n)| Some((to(m)?, n))).collect();
+        self.names.dedup_by_key(|n| n.0);
         self.looped = self.looped.take().and_then(|l| {
             let (a, b) = (to(l.span.start).unwrap_or(r.start), to(l.span.end).unwrap_or(r.start));
             (b > a + 1).then_some(Looped { span: a..b, ..l })
@@ -161,6 +166,8 @@ impl Doc {
         self.pieces = cut(&self.pieces, &r);
         self.marks.retain(|m| r.contains(m));
         self.marks.iter_mut().for_each(|m| *m -= r.start);
+        self.names.retain(|n| r.contains(&n.0));
+        self.names.iter_mut().for_each(|n| n.0 -= r.start);
         self.looped = self.looped.take().and_then(|l| {
             let (a, b) = (l.span.start.max(r.start), l.span.end.min(r.end));
             (b > a + 1).then(|| Looped { span: a - r.start..b - r.start, ..l })
@@ -191,6 +198,7 @@ impl Doc {
         } else {
             self.marks.insert(i, at.min(self.len()));
         }
+        self.forget_names();
     }
 
     /// The marks inside `r` replaced with `marks`.
@@ -199,6 +207,38 @@ impl Doc {
         self.marks.extend(marks.into_iter().filter(|m| r.contains(m)));
         self.marks.sort_unstable();
         self.marks.dedup();
+        self.forget_names();
+    }
+
+    /// Lets go of the names whose marks are gone.
+    fn forget_names(&mut self) {
+        let marks = &self.marks;
+        self.names.retain(|n| marks.binary_search(&n.0).is_ok());
+    }
+
+    /// What the mark at frame `at` is called.
+    pub fn name_at(&self, at: usize) -> Option<&str> {
+        self.names.binary_search_by_key(&at, |n| n.0).ok().map(|i| self.names[i].1.as_str())
+    }
+
+    /// Calls the mark at `at` by `name`; nothing when there is no such mark.
+    pub fn call(&mut self, at: usize, name: &str) {
+        self.names.retain(|n| n.0 != at);
+        if !name.is_empty() && self.marks.binary_search(&at).is_ok() {
+            self.names.insert(self.names.partition_point(|n| n.0 < at), (at, name.to_owned()));
+        }
+    }
+
+    /// The mark `i` taken to `at`, its name with it; it stays between its neighbours.
+    pub fn move_mark(&mut self, i: usize, at: usize) {
+        let Some(&was) = self.marks.get(i) else { return };
+        let lo = i.checked_sub(1).map_or(0, |k| self.marks[k] + 1);
+        let hi = self.marks.get(i + 1).map_or(self.len(), |m| m.saturating_sub(1));
+        let at = at.clamp(lo, hi.max(lo));
+        self.marks[i] = at;
+        if let Some(n) = self.names.iter_mut().find(|n| n.0 == was) {
+            n.0 = at;
+        }
     }
 
     /// The spans between the marks inside `r`, its own ends included.
@@ -424,6 +464,26 @@ mod tests {
         assert_eq!(d.marks, [20, 70]);
         assert_eq!(d.regions(&(10..100)), [10..20, 20..70, 70..100]);
         assert_eq!((d.region_at(5), d.region_at(20), d.region_at(99)), (0..20, 20..70, 70..100));
+    }
+
+    #[test]
+    fn a_marks_name_stays_with_it_and_goes_with_it() {
+        let mut d = Doc::new(ramp(100));
+        d.marks = vec![20, 50, 70];
+        d.call(50, "Hook");
+        d.call(70, "Out");
+        d.call(60, "nowhere");
+        assert_eq!(d.names.len(), 2);
+        d.replace(0..10, Vec::new());
+        assert_eq!((d.name_at(40), d.name_at(60), d.name_at(10)), (Some("Hook"), Some("Out"), None));
+        d.move_mark(1, 200);
+        assert_eq!((d.marks.clone(), d.name_at(59)), (vec![10, 59, 60], Some("Hook")), "held by its neighbour");
+        d.toggle_mark(59, 0);
+        assert_eq!(d.names, [(60, "Out".to_owned())]);
+        d.crop(55..90);
+        assert_eq!((d.marks.clone(), d.name_at(5)), (vec![5], Some("Out")));
+        d.call(5, "");
+        assert!(d.names.is_empty());
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod plugin;
 mod pool;
 pub mod project;
 pub mod render;
+mod reshape;
 pub mod sample;
 pub mod sequence;
 mod sinc;

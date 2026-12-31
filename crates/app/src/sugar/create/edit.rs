@@ -21,11 +21,15 @@ use crate::create::{CURVES, Insert, Kind, Note, STEP, Sound, cue, render};
 use crate::state::{Key, Mods, State, Target};
 
 pub mod doc;
+mod heal;
 mod ops;
+mod regions;
 mod repair;
 pub mod row;
 mod spectrum;
+mod tune;
 mod view;
+mod warp;
 
 use doc::{Doc, History, Peak, Piece};
 use ops::{Done, Drawn, Op, Voices};
@@ -73,11 +77,28 @@ pub enum Ed {
     Each,
     /// The last work done once more, here.
     Again,
+    /// Marks dragged to where they are to be in time, and each put on the song's grid.
+    Warp,
+    ToGrid,
+    /// Notes dragged to where they are to be in pitch, and all put on keys, on the song's scale's, or back.
+    Tune,
+    InTune,
+    ToScale,
+    AsSung,
+    /// Whether a voice keeps its size when its pitch is moved.
+    KeepVoice,
     /// The open tab's next buttons, where there is no room for all.
     More,
     /// The noise's print taken from the selection, or thrown away.
     Learn,
     Mark,
+    /// The list of regions, and one of them picked and played, its mark named or taken away.
+    Regions,
+    Region(u16),
+    NameMark(u16),
+    DropMark(u16),
+    /// To the last or the next mark.
+    Jump(bool),
     Beats,
     Hits,
     /// Where the notes of a tune change, and at even steps of the song's tempo.
@@ -135,6 +156,11 @@ pub enum Act {
     Drawn,
     Voice,
     NoVoice,
+    FitBeats,
+    Warp,
+    Tune,
+    Heal,
+    Dry,
 }
 
 /// The values stepped by hand, in the order of [`PARS`].
@@ -146,6 +172,13 @@ pub enum Par {
     Width,
     Length,
     Pitch,
+    Cents,
+    /// Beats of the song to fit in: one, doubled so many times.
+    Beats,
+    /// Percent of a note's wander taken out.
+    Steady,
+    /// Percent of a room's echo taken out.
+    Room,
     Speed,
     Denoise,
     Clicks,
@@ -161,13 +194,17 @@ pub enum Par {
 }
 
 /// Each value's start, step and ends.
-const PARS: [(f32, f32, f32, f32); 15] = [
+const PARS: [(f32, f32, f32, f32); 19] = [
     (-3.0, 1.0, -48.0, 48.0),
     (-1.0, 1.0, -24.0, 0.0),
     (-14.0, 1.0, -40.0, -6.0),
     (150.0, 10.0, 0.0, 200.0),
     (100.0, 5.0, 10.0, 800.0),
     (0.0, 1.0, -24.0, 24.0),
+    (0.0, 5.0, -100.0, 100.0),
+    (2.0, 1.0, 0.0, 7.0),
+    (0.0, 10.0, 0.0, 100.0),
+    (70.0, 10.0, 10.0, 100.0),
     (100.0, 5.0, 10.0, 400.0),
     (18.0, 3.0, 3.0, 48.0),
     (50.0, 10.0, 0.0, 100.0),
@@ -232,6 +269,7 @@ enum Got {
     Work(Done),
     /// Frames to put markers on.
     Marks(Vec<usize>),
+    Tune(Box<tune::Tuning>),
     Files(Vec<PathBuf>),
 }
 
@@ -261,6 +299,13 @@ enum Grab {
     Knob(u8, f32),
     /// A point of the levels drawn, and whether it was only just put down.
     Point(usize, bool),
+    /// A mark being warped; a note being tuned, from the pitch it was at, and whether it has moved.
+    Pin(usize),
+    Sung(usize, f32, bool),
+    /// The list of regions, from where it was scrolled to.
+    Scroll(f32),
+    /// A mark by its flag, and whether it has moved.
+    Flag(usize, bool),
 }
 
 /// The spectrum's picture: which, of what (the document's step, the view and size), and its pixels until drawn.
@@ -314,6 +359,14 @@ pub struct Session {
     tapped: Option<(Instant, f32)>,
     pinch: Option<(f64, f64, f32)>,
     list: bool,
+    /// The list of regions, open and scrolled by so much.
+    regions: Option<f32>,
+    /// Where each mark is to be, while the sound is warped; the notes heard in it, while they are tuned.
+    warp: Option<Vec<usize>>,
+    tuning: Option<Box<tune::Tuning>>,
+    keep_voice: bool,
+    /// The document while a mark is dragged, taken as one step when it is let go.
+    moving: Option<Doc>,
     wave: Rect,
     over: Rect,
     /// The columns drawn last, with what they were drawn of.
@@ -373,6 +426,9 @@ fn read(path: &Path) -> Result<Doc, String> {
     let mut d = Doc::new(Sample::stereo(t.rate as f32, left, right));
     d.marks = cue::read(path);
     d.marks.retain(|m| *m < t.frames.len());
+    for (at, name) in cue::names(path) {
+        d.call(at, &name);
+    }
     d.looped = cue::looped(path).filter(|l| l.span.end <= t.frames.len());
     Ok(d)
 }
@@ -414,7 +470,7 @@ fn write(path: &Path, d: &Doc, r: Range<usize>) -> Result<(), String> {
     w.finish().map_err(err)?;
     // A mark on the very start parts nothing.
     own.marks.retain(|m| *m > 0);
-    cue::write(path, &own.marks, own.looped.as_ref()).map_err(err)
+    cue::write(path, &own.marks, &own.names, own.looped.as_ref()).map_err(err)
 }
 
 impl Session {
@@ -455,6 +511,11 @@ impl Session {
             tapped: None,
             pinch: None,
             list: false,
+            regions: None,
+            warp: None,
+            tuning: None,
+            keep_voice: true,
+            moving: None,
             wave: Rect::new(0.0, 0.0, 0.0, 0.0),
             over: Rect::new(0.0, 0.0, 0.0, 0.0),
             cols: (None, Vec::new()),
@@ -469,7 +530,7 @@ impl Session {
     }
 
     fn doc(&self) -> &Doc {
-        self.hist.now()
+        self.moving.as_ref().unwrap_or_else(|| self.hist.now())
     }
 
     fn val(&self, p: Par) -> f32 {
@@ -490,6 +551,7 @@ impl Session {
     /// Keeps the cursor, selection and view inside the document as it is now.
     fn settle(&mut self) {
         let n = self.doc().len();
+        (self.warp, self.tuning) = (None, None);
         self.cursor = self.cursor.min(n);
         self.sel = self.sel.take().map(|r| r.start.min(n)..r.end.min(n)).filter(|r| r.len() > 1);
         for points in [&mut self.drawn.volume, &mut self.drawn.pan] {
@@ -567,16 +629,34 @@ impl Session {
             Act::Mono => Op::Mono,
             Act::Width => Op::Width(v(Par::Width) / 100.0),
             Act::Silence => Op::Silence,
-            Act::Stretch => Op::Stretch(f64::from(v(Par::Length)) / 100.0, v(Par::Pitch)),
+            Act::Stretch => {
+                Op::Stretch(f64::from(v(Par::Length)) / 100.0, v(Par::Pitch) + v(Par::Cents) / 100.0, self.keep_voice)
+            }
+            Act::FitBeats => {
+                let secs = f64::from(v(Par::Beats).exp2()) * 4.0 * song.seconds_per_step();
+                let ratio = secs / self.doc().secs(self.span().len()).max(1e-3);
+                if !(0.1..=10.0).contains(&ratio) {
+                    return Err(format!("It would be {ratio:.1} times as long: pick other beats"));
+                }
+                Op::Stretch(ratio, 0.0, false)
+            }
+            Act::Warp => {
+                let to = self.warp.as_ref().ok_or("Tap Warp first")?;
+                Op::Warp(self.doc().marks.iter().copied().zip(to.iter().copied()).collect())
+            }
+            Act::Tune => {
+                let t = self.tuning.as_deref().ok_or("Tap Tune notes first")?;
+                Op::Tune(t.curve(v(Par::Steady) / 100.0).ok_or("Drag a note up or down first, or step Steady")?)
+            }
             Act::Speed => Op::Speed(f64::from(v(Par::Speed)) / 100.0),
             Act::FitTempo => {
                 let g = self.heard.and_then(|h| h.grid).ok_or("No steady beat was heard in it")?;
-                Op::Stretch(g.bpm / f64::from(song.bpm.max(20.0)), 0.0)
+                Op::Stretch(g.bpm / f64::from(song.bpm.max(20.0)), 0.0, false)
             }
             Act::FitKey => {
                 let k = self.heard.and_then(|h| h.key).ok_or("No key was heard in it")?;
                 let minor = crate::create::SCALES[song.scale.min(crate::create::SCALES.len() - 1)].1.contains(&3);
-                Op::Stretch(1.0, f32::from(key_shift(k, song.root % 12, minor)))
+                Op::Stretch(1.0, f32::from(key_shift(k, song.root % 12, minor)), self.keep_voice)
             }
             Act::Denoise => Op::Denoise(self.noise.clone(), v(Par::Denoise)),
             Act::Declick => Op::Declick(v(Par::Clicks) / 100.0),
@@ -584,6 +664,8 @@ impl Session {
             Act::Dehum => Op::Dehum,
             Act::Gate => Op::Gate(v(Par::Gate)),
             Act::TrimEnds => Op::TrimEnds(v(Par::Gate)),
+            Act::Heal => Op::Heal(self.band.ok_or(nothing)?),
+            Act::Dry => Op::Dry(v(Par::Room) / 100.0),
             Act::Erase => boxed(0.0, 1.0)?,
             Act::Isolate => boxed(1.0, 0.0)?,
             Act::BoxGain => boxed(djsugar_studio::dsp::db_to_gain(v(Par::BoxGain)), 1.0)?,
@@ -601,15 +683,15 @@ impl Session {
     fn work(&mut self, op: Op, want: Want) {
         let d = self.doc().clone();
         let span = match (&op, &d.looped) {
-            (Op::Shape(_), _) => 0..d.len(),
+            _ if op.whole() => 0..d.len(),
             (Op::Round, Some(l)) if self.sel.is_none() => l.span.clone(),
             _ => self.span(),
         };
         let label = op.name().to_owned();
-        if want == Want::Apply && !matches!(op, Op::Shape(_)) {
+        if want == Want::Apply && !op.whole() {
             self.last = Some(op.clone());
         }
-        let parts = if self.each && !matches!(op, Op::Shape(_) | Op::Round) { d.regions(&span) } else { Vec::new() };
+        let parts = if self.each && !op.whole() && op != Op::Round { d.regions(&span) } else { Vec::new() };
         let own = span.clone();
         let slot = away("create-edit", move || {
             let done = if parts.len() > 1 {
@@ -857,6 +939,8 @@ impl Create {
                 | Ed::Overview
                 | Ed::Scrub
                 | Ed::Step(..)
+                | Ed::Regions
+                | Ed::Jump(_)
         );
         if e.job.is_some() && !looks {
             return say(s, "Still working on the last one".into());
@@ -900,14 +984,22 @@ impl Create {
                 e.sel = Some(0..e.doc().len()).filter(|r| !r.is_empty());
                 e.band = None;
             }
-            Ed::History => e.list ^= true,
+            Ed::History => (e.list, e.regions) = (!e.list, None),
+            Ed::Regions | Ed::Region(_) | Ed::DropMark(_) | Ed::Jump(_) => self.region_press(s, t),
+            Ed::NameMark(i) => self.rename(s, super::Named::Mark(usize::from(i))),
             Ed::Go(i) => {
                 e.list = false;
                 if e.hist.go(usize::from(i)) {
                     e.settle();
                 }
             }
-            Ed::Tab(n) => (e.tab, e.rows) = (usize::from(n), 0),
+            Ed::Tab(n) => {
+                (e.tab, e.rows) = (usize::from(n), 0);
+                (e.warp, e.tuning) = (None, None);
+            }
+            Ed::Warp | Ed::ToGrid => self.warp_press(s, t),
+            Ed::Tune | Ed::InTune | Ed::ToScale | Ed::AsSung => self.tune_press(s, t),
+            Ed::KeepVoice => e.keep_voice ^= true,
             Ed::More => e.rows += 1,
             Ed::Wave => e.press(tap),
             Ed::Overview => {
@@ -996,6 +1088,7 @@ impl Create {
                 };
                 self.editor.listening = Some((name, away("create-tone", tone)));
             }
+            Ed::Scrub if e.flag_at(tap).is_some() => e.grab = e.flag_at(tap).map(|i| Grab::Flag(i, false)),
             Ed::Scrub => {
                 let at = e.frame_at(tap.0);
                 e.grab = Some(Grab::Scrub);
@@ -1209,7 +1302,7 @@ impl Create {
                 for (k, (f, r)) in files.iter().zip(&regions).enumerate() {
                     let c = self
                         .project
-                        .add_channel(&format!("{name} {}", k + 1), Sound::Sample(f.clone(), Default::default()));
+                        .add_channel(&regions::called(&d, r, k, &name), Sound::Sample(f.clone(), Default::default()));
                     let step = (ticks(r.start - span.start) + STEP / 2) / STEP;
                     if step < len {
                         self.project.patterns[self.pattern].steps[c][step as usize] = 100;
@@ -1309,6 +1402,12 @@ impl Create {
                 let n = e.marked(&job.label, &job.span, marks);
                 say(s, format!("{n} slices"));
             }
+            (Ok(Got::Tune(t)), _) => {
+                if t.is_empty() {
+                    return say(s, "No notes were heard: it is for one voice at a time".into());
+                }
+                e.start_tuning(t);
+            }
             (Ok(Got::Work(done)), Want::Try) => {
                 let mut d = Doc::new(done.sound);
                 if let Some(t) = &done.tail {
@@ -1323,7 +1422,9 @@ impl Create {
                 if let Some(t) = &done.tail {
                     d.mix(job.span.start + n, t);
                 }
-                if done.starts.len() > 1 {
+                if let Some(pins) = &done.pins {
+                    warp::carry(e.doc(), pins, &mut d);
+                } else if done.starts.len() > 1 {
                     let to = job.span.start;
                     d.set_marks(&(to..to + n), done.starts[1..].iter().map(|m| to + m));
                 }
@@ -1355,6 +1456,10 @@ impl Create {
         let Some(e) = self.editor.open.as_deref_mut() else { return };
         match (t, e.grab) {
             (Ed::Wave, _) => e.drag(tap, (x, y)),
+            (Ed::Scrub, Some(Grab::Flag(i, _))) => e.drag_flag(i, tap.0, x),
+            (Ed::Region(_) | Ed::NameMark(_) | Ed::DropMark(_), Some(Grab::Scroll(from))) => {
+                e.regions = Some((from + tap.1 - y).max(0.0));
+            }
             (Ed::Scrub, Some(Grab::Scrub)) => {
                 if let Some(b) = &self.booth {
                     b.hold(e.frame_at(x));
@@ -1378,6 +1483,9 @@ impl Create {
         let tap = self.tap;
         let Some(e) = self.editor.open.as_deref_mut() else { return };
         let grab = e.grab.take();
+        if let Some(Grab::Flag(i, moved)) = grab {
+            return e.drop_flag(i, moved);
+        }
         if matches!(grab, Some(Grab::Scrub)) {
             // The cursor stays where the hand let go.
             (e.cursor, e.sel) = (e.snapped(e.frame_at(at.0)), None);
@@ -1388,6 +1496,9 @@ impl Create {
         }
         if e.pinch.take().is_some() || t != Ed::Wave {
             return;
+        }
+        if matches!(grab, Some(Grab::Pin(_) | Grab::Sung(..))) {
+            return e.let_go(grab);
         }
         // A tap on a point already there takes it away.
         if let Some(Grab::Point(i, false)) = grab {
@@ -1473,6 +1584,8 @@ impl Create {
             Key::Char('s') if m.ctrl => Ed::Keep,
             Key::Delete | Key::Backspace if m.shift => Ed::Do(Act::Silence),
             Key::Delete | Key::Backspace => Ed::Delete,
+            Key::Left | Key::Right if m.ctrl => Ed::Jump(key == Key::Right),
+            Key::Char('m') if m.shift => Ed::Regions,
             Key::Char('m') if !m.ctrl => Ed::Mark,
             Key::Char('l') if !m.ctrl => Ed::Loop,
             Key::Char('r') if !m.ctrl => Ed::Rec,
@@ -1562,6 +1675,13 @@ impl Create {
         }
         kit::tabs(p, s, tabs, &TABS, (e.tab, e.tab as f32), |n| Target::Create(Cr::Edit(Ed::Tab(n as u8))));
         e.sound(p, s, Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, tabs.y - r.y - kit::S1), playing);
+        if e.regions.is_some() {
+            let typed = match &self.naming {
+                Some((super::Named::Mark(i), text)) => Some((*i, text.as_str())),
+                _ => None,
+            };
+            e.region_list(p, s, Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, tabs.y - r.y - kit::S1), typed);
+        }
         if e.list {
             e.steps(p, s, Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, tabs.y - r.y - kit::S1));
         }
@@ -1918,6 +2038,10 @@ mod tests {
         let (mut s, dir) = opened("shots", x.collect());
         press(&mut s, Ed::Hits);
         settle(&mut s);
+        let mark = ed(&mut s).doc().marks[2];
+        let mut d = ed(&mut s).doc().clone();
+        d.call(mark, "Second hit");
+        ed(&mut s).push("Name mark", d);
         for (tag, w, h, scale) in
             [("phone", 2316u32, 1080u32, 2.6f32), ("tall", 1080, 2316, 2.6), ("desktop", 1920, 1080, 1.0)]
         {
@@ -1933,6 +2057,19 @@ mod tests {
                     (w, h, scale),
                     &format!("{out}/{tag}-edit-{}.ppm", name.to_lowercase()),
                 );
+            }
+            // The list of regions, then warping and tuning.
+            (ed(&mut s).tab, ed(&mut s).spectral, ed(&mut s).band) = (5, false, None);
+            press(&mut s, Ed::Regions);
+            super::super::tests::shot(&mut s, (w, h, scale), &format!("{out}/{tag}-edit-regions.ppm"));
+            press(&mut s, Ed::Regions);
+            ed(&mut s).tab = 2;
+            for (mode, name) in [(Ed::Warp, "warp"), (Ed::Tune, "tune")] {
+                press(&mut s, mode);
+                settle(&mut s);
+                press(&mut s, if mode == Ed::Warp { Ed::ToGrid } else { Ed::ToScale });
+                super::super::tests::shot(&mut s, (w, h, scale), &format!("{out}/{tag}-edit-{name}.ppm"));
+                press(&mut s, mode);
             }
         }
         done(dir);
@@ -1971,7 +2108,7 @@ mod tests {
             Op::Declip,
             Op::Dehum,
             Op::Speed(1.1),
-            Op::Stretch(1.1, 0.0),
+            Op::Stretch(1.1, 0.0, false),
             Op::Effect(Box::new(djsugar_studio::fx::EffectSpec::new(EffectKind::Reverb))),
         ] {
             time(op.name(), &mut || drop(op.run(&s, 0, 0)));

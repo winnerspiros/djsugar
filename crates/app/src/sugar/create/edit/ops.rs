@@ -3,10 +3,11 @@
 
 use djsugar_studio::Sample;
 use djsugar_studio::dsp::db_to_gain;
-use djsugar_studio::fx::{Block, EffectSpec, MOST};
+use djsugar_studio::fx::{Block, EffectKind, EffectSpec, MOST};
 use djsugar_studio::loudness::{BANDS, match_eq, measure};
 
-use super::{repair, spectrum};
+use super::tune::Curve;
+use super::{heal, repair, spectrum};
 use crate::create::curve;
 
 /// A stem of a split song kept alone, or taken out.
@@ -75,8 +76,13 @@ pub enum Op {
     /// The sides 0 (mono) to 2 times as wide.
     Width(f32),
     Silence,
-    /// So many times as long at the same pitch, and so many semitones higher at the same length.
-    Stretch(f64, f32),
+    /// So many times as long at the same pitch, and so many semitones higher at the same length; a voice's size kept
+    /// as its notes move.
+    Stretch(f64, f32, bool),
+    /// Each of these frames put at another, the sound between them stretched to it.
+    Warp(Vec<(usize, usize)>),
+    /// Every moment moved by the semitones a curve has for it.
+    Tune(Curve),
     /// So many times as fast, as a tape is: higher and shorter together.
     Speed(f64),
     /// By a print of the noise; its quietest moments when none was taken.
@@ -90,6 +96,10 @@ pub enum Op {
     TrimEnds(f32),
     /// The pitches between two, and what is outside them, at these gains.
     Band((f32, f32), f32, f32),
+    /// The pitches between two brought down to how loud they are before and after.
+    Heal((f32, f32)),
+    /// So much of the room's echo out.
+    Dry(f32),
     Effect(Box<EffectSpec>),
     /// Its tone brought so much of the way (0 to 1) to a sound with this spectrum.
     Match(Box<[f32; BANDS.len()]>, f32),
@@ -108,17 +118,22 @@ pub struct Done {
     pub said: Option<String>,
     /// Where each part begins now, when it was worked a part at a time.
     pub starts: Vec<usize>,
+    /// Which frames went where, when it was warped.
+    pub pins: Option<Vec<(usize, usize)>>,
 }
 
 impl Done {
     fn new(sound: Sample) -> Done {
-        Done { sound, tail: None, said: None, starts: Vec::new() }
+        Done { sound, tail: None, said: None, starts: Vec::new(), pins: None }
     }
 }
 
 /// How long an effect may ring on, the level it is let die to, and what it hears ahead to settle.
 const RING: f32 = 6.0;
 const DIED: f32 = 1e-4;
+
+/// Why a box that takes in all of the sound cannot be healed.
+const ALONE: &str = "Leave some of the sound before or after the box: it is mended from that";
 
 impl Op {
     pub fn name(&self) -> &'static str {
@@ -135,7 +150,9 @@ impl Op {
             Op::Mono => "Mono",
             Op::Width(_) => "Width",
             Op::Silence => "Silence",
-            Op::Stretch(r, _) if *r == 1.0 => "Pitch",
+            Op::Stretch(r, ..) if *r == 1.0 => "Pitch",
+            Op::Warp(_) => "Warp",
+            Op::Tune(_) => "Tune notes",
             Op::Stretch(..) => "Stretch",
             Op::Speed(_) => "Speed",
             Op::Denoise(..) => "Denoise",
@@ -145,6 +162,8 @@ impl Op {
             Op::Gate(_) => "Gate",
             Op::TrimEnds(_) => "Trim silence",
             Op::Band(..) => "Spectral edit",
+            Op::Heal(_) => "Heal",
+            Op::Dry(_) => "Dry room",
             Op::Effect(i) => i.kind.name(),
             Op::Match(..) => "Match",
             Op::Round => "Smooth loop",
@@ -154,10 +173,16 @@ impl Op {
         }
     }
 
+    /// Whether it is worked on all of the sound, whatever is picked.
+    pub fn whole(&self) -> bool {
+        matches!(self, Op::Shape(_) | Op::Warp(_) | Op::Tune(_))
+    }
+
     /// Seconds of the sound on either side it wants to hear, for its edges to come out as its middle does.
     pub fn margin(&self) -> f32 {
         match self {
-            Op::Denoise(..) | Op::Dehum | Op::Effect(_) | Op::Match(..) => 0.5,
+            Op::Heal(_) => heal::BESIDE,
+            Op::Denoise(..) | Op::Dehum | Op::Dry(_) | Op::Effect(_) | Op::Match(..) => 0.5,
             Op::Round => ROUND,
             Op::Band(..) | Op::Declick(_) | Op::Declip => 0.1,
             _ => 0.0,
@@ -175,6 +200,12 @@ impl Op {
             Op::Effect(i) => return effect(i, s, lead, after),
             Op::Match(to, share) => return effect(&matched(&s.trimmed(lead, lead + n), to, *share), s, lead, after),
             Op::Round => return round(s, lead, after),
+            Op::Heal(_) if lead + after == 0 => {}
+            Op::Heal(hz) => {
+                let made = heal::heal(s, (lead, after), *hz).ok_or(ALONE)?;
+                let own = s.trimmed(lead, lead + n);
+                return Ok(Done::new(seamed(made.trimmed(lead, lead + n), &own, lead > 0, after > 0)));
+            }
             _ => {}
         }
         let own = s.trimmed(lead, lead + n);
@@ -263,7 +294,15 @@ impl Op {
             Op::Mono => widened(s, 0.0),
             Op::Width(w) => widened(s, *w),
             Op::Silence => super::doc::silence(s.rate, n),
-            Op::Stretch(ratio, semis) => s.stretched(*ratio, *semis),
+            Op::Stretch(ratio, semis, voice) => {
+                let made = s.stretched(*ratio, *semis);
+                if *voice && *semis != 0.0 { sized(made, -*semis)? } else { made }
+            }
+            Op::Warp(pins) => {
+                let sound = s.warped(pins);
+                return Ok(Done { pins: Some(pins.clone()), ..Done::new(sound) });
+            }
+            Op::Tune(c) => c.put_on(&s),
             Op::Speed(by) => respeed(&s, *by),
             Op::Denoise(print, db) => {
                 let own = || Box::new(spectrum::Print::of(&s, false));
@@ -293,6 +332,8 @@ impl Op {
             Op::Effect(i) => return effect(i, &s, 0, 0),
             Op::Match(to, share) => return effect(&matched(&s, to, *share), &s, 0, 0),
             Op::Round => return round(&s, 0, 0),
+            Op::Heal(_) => return Err(ALONE.into()),
+            Op::Dry(share) => heal::dry(&s, *share),
             Op::Shape(d) => {
                 d.put_on(&mut s);
                 s
@@ -413,6 +454,15 @@ fn effect(spec: &EffectSpec, s: &Sample, lead: usize, after: usize) -> Result<Do
         tail.trimmed(0, n).faded(0, (n / 4).min((s.rate * 0.05) as usize))
     });
     Ok(Done { tail, ..Done::new(sound) })
+}
+
+/// A voice's size moved by `semis`, its notes left where they are: what its pitch moved along is put back.
+fn sized(s: Sample, semis: f32) -> Result<Sample, String> {
+    let mut spec = EffectSpec::new(EffectKind::Formant);
+    if let Some(size) = spec.params.first_mut() {
+        *size = semis.clamp(-12.0, 12.0);
+    }
+    Ok(effect(&spec, &s, 0, 0)?.sound)
 }
 
 /// The EQ that brings `s` to a spectrum.
