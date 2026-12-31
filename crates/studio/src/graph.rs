@@ -2,11 +2,11 @@
 //! Built from a [`Project`] off the audio thread; running it allocates nothing.
 
 use crate::automation::Compiled;
-use crate::dsp::db_to_gain;
 use crate::fx::Transport;
 use crate::instrument::Instrument;
-use crate::mixer::{SUB, Stereo, StripNode, build_strip, fader, route, run_inserts};
-use crate::param::{ParamId, STRIP_GAIN, STRIP_MUTE, STRIP_PAN, STRIP_SEND, Slot};
+use crate::meters::Meters;
+use crate::mixer::{Key, SUB, Stereo, StripNode, build_strip, route};
+use crate::param::{ParamId, Slot};
 use crate::project::{Project, TrackSource};
 use crate::sample::Bank;
 use crate::sequence::{Event, Span, events, spans};
@@ -142,36 +142,37 @@ impl Graph {
     pub fn set_param(&mut self, id: ParamId, v: f32) {
         let Some((strip, source)) = self.strip_mut(id.strip) else { return };
         match id.slot {
-            Slot::Strip => match id.index {
-                STRIP_GAIN => strip.gain = if v <= -60.0 { 0.0 } else { db_to_gain(v) },
-                STRIP_PAN => strip.pan = v.clamp(-1.0, 1.0),
-                STRIP_MUTE => strip.mute = v >= 0.5,
-                n => {
-                    if let Some(s) = strip.sends.get_mut(usize::from(n - STRIP_SEND)) {
-                        s.level = if v <= -60.0 { 0.0 } else { db_to_gain(v) };
-                    }
-                }
-            },
+            Slot::Strip => strip.set(id.index, v),
             Slot::Source => {
                 if let Some(s) = source {
                     s.set(usize::from(id.index), v);
                 }
             }
-            Slot::Insert(n) => {
-                if let Some(i) = strip.inserts.get_mut(usize::from(n)) {
-                    i.fx.set(usize::from(id.index), v);
-                }
+            Slot::Insert(n) => strip.set_insert(usize::from(n), id.index, v),
+        }
+    }
+
+    fn strips(&mut self) -> impl Iterator<Item = &mut StripNode> {
+        self.tracks.iter_mut().map(|t| &mut t.strip).chain(self.buses.iter_mut()).chain([&mut self.master])
+    }
+
+    /// Goes on from `old`, the graph before an edit: strips that are still there keep their effects sounding.
+    pub(crate) fn adopt(&mut self, old: &mut Graph) {
+        for s in self.strips() {
+            if let Some(o) = old.strips().find(|o| o.id == s.id) {
+                s.adopt(o);
             }
         }
     }
 
-    /// Each strip's id and loudest sample since the last call.
-    pub fn take_peaks(&mut self, mut f: impl FnMut(u16, f32)) {
-        let strips = self.tracks.iter_mut().map(|t| &mut t.strip).chain(self.buses.iter_mut());
-        for s in strips.chain([&mut self.master]) {
-            f(s.id, s.peak);
-            s.peak = 0.0;
-        }
+    /// Every strip's levels and slot readings.
+    pub(crate) fn report(&mut self, meters: &Meters) {
+        self.strips().for_each(|s| meters.put_strip(s));
+    }
+
+    /// What strip `id` put out in the last step.
+    pub(crate) fn heard(&mut self, id: u16) -> Option<(&[f32], &[f32])> {
+        self.strips().find(|s| s.id == id).map(|s| (&s.buf.l[..], &s.buf.r[..]))
     }
 
     /// One step of up to [`SUB`] frames from sample `pos`, written to `out_l`/`out_r`.
@@ -194,8 +195,10 @@ impl Graph {
             key.l[..n].copy_from_slice(&t.strip.buf.l[..n]);
             key.r[..n].copy_from_slice(&t.strip.buf.r[..n]);
         }
+        let keys = &self.keys;
+        let keys = |_: usize, k: Key| keys.get(k.from).map(|k| (&k.l[..n], &k.r[..n]));
         for t in &mut self.tracks {
-            run_inserts(&mut t.strip, &self.keys, n, transport);
+            t.strip.run_inserts(0..n, keys, transport);
         }
         if let Tap::PreFader(i) = self.tap {
             out_l[..n].copy_from_slice(&self.tracks[i].strip.buf.l[..n]);
@@ -210,7 +213,7 @@ impl Graph {
         for (i, t) in self.tracks.iter_mut().enumerate() {
             let heard = !any_solo || t.strip.solo;
             if self.tap == Tap::PostFader(i) {
-                fader(&mut t.strip, n, true);
+                t.strip.fader(0..n, true);
                 out_l[..n].copy_from_slice(&t.strip.buf.l[..n]);
                 out_r[..n].copy_from_slice(&t.strip.buf.r[..n]);
             } else {
@@ -225,14 +228,14 @@ impl Graph {
             let input = &before[b];
             bus.buf.l[..n].copy_from_slice(&input.l[..n]);
             bus.buf.r[..n].copy_from_slice(&input.r[..n]);
-            run_inserts(bus, &self.keys, n, transport);
+            bus.run_inserts(0..n, keys, transport);
             route(bus, n, true, (after, b + 1), &mut self.master_in);
         }
         let m = &mut self.master;
         m.buf.l[..n].copy_from_slice(&self.master_in.l[..n]);
         m.buf.r[..n].copy_from_slice(&self.master_in.r[..n]);
-        run_inserts(m, &self.keys, n, transport);
-        fader(m, n, true);
+        m.run_inserts(0..n, keys, transport);
+        m.fader(0..n, true);
         out_l[..n].copy_from_slice(&m.buf.l[..n]);
         out_r[..n].copy_from_slice(&m.buf.r[..n]);
     }

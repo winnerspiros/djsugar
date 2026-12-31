@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::automation::Lane;
 use crate::fx::{EffectKind, EffectSpec, PluginRef};
 use crate::instrument::InstrumentSpec;
-use crate::param::{Desc, ParamId, ParamInfo, SEND_PARAM, STRIP_PARAMS, STRIP_SEND, Slot};
+use crate::param::{
+    Desc, INSERT_MIX, INSERT_ON, INSERT_PARAMS, ParamId, ParamInfo, SEND_PARAM, STRIP_FLIP, STRIP_FX, STRIP_GAIN,
+    STRIP_MUTE, STRIP_PAN, STRIP_PARAMS, STRIP_SEND, STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot,
+};
 use crate::sample::{Bank, Sample};
 use crate::tempo::{TempoMap, Tick};
 
@@ -150,12 +153,26 @@ pub struct Bus {
 /// Fader, pan, inserts, sends and the automation of one track, bus or the master.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Strip {
+    /// Gain before the inserts.
+    #[serde(default)]
+    pub trim_db: f32,
     pub gain_db: f32,
     pub pan: f32,
+    /// How wide the sides are: 0 mono, 1 as they are, 2 twice.
+    #[serde(default = "always")]
+    pub width: f32,
+    /// Upside down, and left for right.
+    #[serde(default)]
+    pub flip: bool,
+    #[serde(default)]
+    pub swap: bool,
     #[serde(default)]
     pub mute: bool,
     #[serde(default)]
     pub solo: bool,
+    /// Every insert passed by.
+    #[serde(default)]
+    pub fx_off: bool,
     #[serde(default)]
     pub inserts: Vec<EffectSpec>,
     #[serde(default)]
@@ -169,10 +186,15 @@ pub struct Strip {
 impl Default for Strip {
     fn default() -> Self {
         Self {
+            trim_db: 0.0,
             gain_db: 0.0,
             pan: 0.0,
+            width: 1.0,
+            flip: false,
+            swap: false,
             mute: false,
             solo: false,
+            fx_off: false,
             inserts: Vec::new(),
             sends: Vec::new(),
             output: Output::Master,
@@ -183,6 +205,7 @@ impl Default for Strip {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Send {
+    /// The strip it feeds, by id.
     pub bus: u16,
     pub level_db: f32,
     #[serde(default)]
@@ -193,7 +216,10 @@ pub struct Send {
 pub enum Output {
     #[default]
     Master,
+    /// Another strip, by id.
     Bus(u16),
+    /// Nowhere but its sends.
+    None,
 }
 
 /// Why a project could not be read.
@@ -299,6 +325,15 @@ impl Project {
         self.track(id).map(|t| &t.strip).or_else(|| self.buses.iter().find(|b| b.id == id).map(|b| &b.strip))
     }
 
+    /// What the strip with this id is called.
+    pub fn strip_name(&self, id: u16) -> Option<&str> {
+        if id == 0 {
+            return Some("Master");
+        }
+        let bus = || self.buses.iter().find(|b| b.id == id).map(|b| b.name.as_str());
+        self.track(id).map(|t| t.name.as_str()).or_else(bus)
+    }
+
     pub fn strip_mut(&mut self, id: u16) -> Option<&mut Strip> {
         if id == 0 {
             return Some(&mut self.master);
@@ -347,11 +382,11 @@ impl Project {
                     desc: d,
                 });
             };
-            for (i, d) in STRIP_PARAMS.iter().enumerate() {
-                push(Slot::Strip, i, name, *d);
+            for (i, d) in STRIP_PARAMS {
+                push(Slot::Strip, usize::from(i), name, d);
             }
             for (i, s) in strip.sends.iter().enumerate() {
-                let to = self.buses.iter().find(|b| b.id == s.bus).map_or("bus", |b| b.name.as_str());
+                let to = self.strip_name(s.bus).unwrap_or("bus");
                 push(Slot::Strip, usize::from(STRIP_SEND) + i, &format!("{name} to {to}"), SEND_PARAM);
             }
             if let Some(TrackSource::Instrument(inst)) = source {
@@ -364,6 +399,9 @@ impl Project {
                 for (i, d) in fx.descs().iter().enumerate() {
                     push(Slot::Insert(n as u8), i, &owner, *d);
                 }
+                for (i, d) in INSERT_PARAMS {
+                    push(Slot::Insert(n as u8), usize::from(i), &owner, d);
+                }
             }
         }
         out
@@ -374,9 +412,14 @@ impl Project {
         let Some(strip) = self.strip_mut(id.strip) else { return };
         match id.slot {
             Slot::Strip => match id.index {
-                0 => strip.gain_db = value,
-                1 => strip.pan = value,
-                2 => strip.mute = value >= 0.5,
+                STRIP_GAIN => strip.gain_db = value,
+                STRIP_PAN => strip.pan = value,
+                STRIP_MUTE => strip.mute = value >= 0.5,
+                STRIP_WIDTH => strip.width = value,
+                STRIP_TRIM => strip.trim_db = value,
+                STRIP_FLIP => strip.flip = value >= 0.5,
+                STRIP_SWAP => strip.swap = value >= 0.5,
+                STRIP_FX => strip.fx_off = value < 0.5,
                 n => {
                     if let Some(s) = strip.sends.get_mut(usize::from(n - STRIP_SEND)) {
                         s.level_db = value;
@@ -385,8 +428,14 @@ impl Project {
             },
             Slot::Insert(n) => {
                 if let Some(fx) = strip.inserts.get_mut(usize::from(n)) {
-                    let d = fx.descs();
-                    put(&mut fx.params, d, id.index, value);
+                    match id.index {
+                        INSERT_MIX => fx.mix = value,
+                        INSERT_ON => fx.bypass = value < 0.5,
+                        i => {
+                            let d = fx.descs();
+                            put(&mut fx.params, d, i, value);
+                        }
+                    }
                 }
             }
             Slot::Source => {
