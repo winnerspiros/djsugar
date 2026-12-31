@@ -2,11 +2,12 @@
 //! a grid or where their sound hits, stuttered, and joined again; put on the snap, repeated to the end of the loop
 //! region or the song, deleted with the gap closed; given something else to play; audio brought up to full level.
 
+use super::pianoroll_chords::{KNOWN, offered};
 use super::playlist::{Ct, Sg, Tm, Tr};
 use super::playlist_menu::{Menu, Row, more, row, tint};
 use super::playlist_wave::Peaks;
 use super::*;
-use crate::create::{Marker, Pattern, Point, Project};
+use crate::create::{MOST_STEPS, Marker, NAMES, Note, Pattern, Point, Project};
 use crate::flow::structure::{self, Label, Structure};
 use djsugar_studio::onsets::Onsets;
 use djsugar_studio::sample::Sample;
@@ -27,6 +28,8 @@ pub enum Page {
     Bars,
     /// Everything the song's lists do, narrowed by the words typed.
     Find,
+    /// Progressions of the song's key to write along it as markers, and those markers' chords played.
+    Chords,
 }
 
 /// The lines a chopped clip is cut on.
@@ -110,6 +113,15 @@ pub struct Finder {
 /// The most actions found are listed: more words find fewer.
 const FOUND: usize = 60;
 
+/// Progressions written a bar a chord, as steps of the key from 0: those of a major key, and of a minor one.
+const PROGRESSIONS: [[[usize; 4]; 6]; 2] = [
+    [[0, 4, 5, 3], [0, 5, 3, 4], [5, 3, 0, 4], [0, 3, 4, 3], [1, 4, 0, 5], [0, 3, 5, 4]],
+    [[0, 5, 2, 6], [0, 6, 5, 6], [0, 3, 4, 0], [0, 5, 3, 4], [0, 2, 6, 5], [5, 6, 0, 0]],
+];
+/// The key a chord played from the markers is laid about, and how hard it is struck.
+const CHORD_KEY: i32 = 55;
+const CHORD_VEL: u8 = 92;
+
 /// The most clips one press makes: more than that was not meant, and would only slow the song.
 const MOST: usize = 2048;
 /// As loud as a clip's gain goes.
@@ -163,6 +175,10 @@ pub enum Mo {
     /// The list of everything the song's lists do, found by typing: opened anew, or typed on in.
     Find,
     FindOn,
+    /// A progression of the song's key written along it as markers, a bar a chord; and the chords the markers
+    /// name played on the open channel, as a clip of a pattern of its own.
+    Chords(u8),
+    PlayChords,
 }
 
 impl Create {
@@ -180,6 +196,8 @@ impl Create {
             Mo::After => all.filter(|&i| clips[i].at >= self.cursor).collect(),
             Mo::Source(n) => return self.choose_source(s, usize::from(n)),
             Mo::Find | Mo::FindOn => return self.find_action(s, m == Mo::FindOn),
+            Mo::Chords(n) => return self.write_chords(s, usize::from(n)),
+            Mo::PlayChords => return self.play_chords(s),
             Mo::Only | Mo::Unmute => return self.mute_but(s, if m == Mo::Only { &v } else { &[] }, m == Mo::Only),
             _ if v.is_empty() => return,
             Mo::Chop(g) => return self.chop_clips(s, &v, g, false),
@@ -260,6 +278,79 @@ impl Create {
         let cuts: Vec<(usize, Vec<u32>)> =
             v.iter().filter(whole).map(|&i| (i, cuts(p, &p.clips[i], grid, snap))).collect();
         self.cut_all(s, &cuts, again);
+    }
+
+    /// The bars a progression is written over, in steps: the loop region, else four bars from the cursor's.
+    fn chord_bars(&self) -> Vec<u32> {
+        let p = &self.project;
+        let (from, to) = p.looped.unwrap_or_else(|| {
+            let from = p.bar_start(self.cursor);
+            (from, from + 4 * p.bar_steps().max(1))
+        });
+        let bars = p.beats(i64::from(from), i64::from(to)).into_iter().filter(|b| b.1).map(|b| b.0 as u32);
+        bars.take(64).collect()
+    }
+
+    /// Writes progression `n` of the song's key along it: a marker a bar named by its chord, round and round over
+    /// the loop region or four bars from the cursor. A marker already there keeps its name before the chord.
+    fn write_chords(&mut self, s: &mut State, n: usize) {
+        let Some(names) = progressions(&self.project).into_iter().nth(n) else { return };
+        let bars = self.chord_bars();
+        if bars.is_empty() {
+            return;
+        }
+        self.edit();
+        let markers = &mut self.project.markers;
+        for (k, &at) in bars.iter().enumerate() {
+            let chord = &names[k % names.len()];
+            match markers.iter_mut().find(|m| m.at == at) {
+                Some(m) => m.name = format!("{} {chord}", section_of(&m.name)).trim_start().to_owned(),
+                None => {
+                    let i = markers.partition_point(|m| m.at < at);
+                    markers.insert(i, Marker { at, name: chord.clone() });
+                }
+            }
+        }
+        say(s, format!("{}, a bar each: Build > Chords plays them", names.join("  ")));
+    }
+
+    /// Plays the chords the markers name on the open channel: a pattern of its own, each chord held to the next
+    /// marker and laid near the one before it, on a clip under the song from the first chord on.
+    fn play_chords(&mut self, s: &mut State) {
+        let p = &self.project;
+        let end = p.looped.map_or(p.song_steps(), |l| l.1).max(p.markers.last().map_or(0, |m| m.at + p.bar_steps()));
+        let held: Vec<(u32, u32, Chord)> = p
+            .markers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| Some((m.at, p.markers.get(i + 1).map_or(end, |n| n.at), chord_of(&m.name)?)))
+            .collect();
+        let Some(&(first, ..)) = held.first() else {
+            return say(s, "No marker names a chord yet: write a progression, or name markers Am, F, C7".into());
+        };
+        let last = held.iter().map(|h| h.1).max().unwrap_or(first).min(first + MOST_STEPS);
+        let (mut notes, mut about) = (Vec::new(), CHORD_KEY);
+        for &(from, to, (root, steps)) in held.iter().filter(|h| h.0 < last) {
+            let keys = voiced(root, steps, about);
+            about = keys.iter().sum::<i32>() / keys.len().max(1) as i32;
+            let len = (to.min(last) - from).max(1) * STEP;
+            notes.extend(keys.iter().map(|&k| Note::new((from - first) * STEP, len, k.clamp(0, 127) as u8, CHORD_VEL)));
+        }
+        let (channel, track) = (self.channel, self.free_track(first, last - first));
+        self.edit();
+        let p = &mut self.project;
+        let n = p.add_pattern();
+        p.patterns[n].name = "Chords".into();
+        p.patterns[n].resize(last - first);
+        if let Some(slot) = p.patterns[n].notes.get_mut(channel) {
+            *slot = notes;
+        }
+        p.clips.push(Clip::new(track, first, last - first, Kind::Pattern(n)));
+        let i = p.clips.len() - 1;
+        let name = p.channels.get(channel).map_or(String::new(), |c| c.name.clone());
+        self.choose(vec![i], Some(i));
+        self.show_clip(i);
+        say(s, format!("{} chords on {name}: open the clip to play them your way", held.len()));
     }
 
     /// Opens the list of everything the song's lists do, to be narrowed by typing; `on` keeps the words typed.
@@ -1031,6 +1122,18 @@ impl Create {
                 ]);
                 v
             }
+            Page::Chords => {
+                let mut v: Vec<Row> = progressions(p)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, names)| row(names.join("  "), false, Sg::More(Mo::Chords(n as u8))))
+                    .collect();
+                if p.markers.iter().any(|m| chord_of(&m.name).is_some()) {
+                    let on = p.channels.get(self.channel).map_or("", |c| c.name.as_str());
+                    v.push(row(format!("Play the markers' chords on {on}"), false, Sg::More(Mo::PlayChords)));
+                }
+                v
+            }
             Page::Find => {
                 let caret = if matches!(self.naming, Some((Named::Action, _))) { "|" } else { "" };
                 let typed = format!("Find: {}{caret}", self.list.finder.query);
@@ -1118,6 +1221,59 @@ impl Dice {
 /// "1 clip", "3 clips".
 fn clips_of(n: usize) -> String {
     format!("{n} clip{}", if n == 1 { "" } else { "s" })
+}
+
+/// The progressions offered in the song's key, each as the names of its four chords.
+fn progressions(p: &Project) -> Vec<Vec<String>> {
+    let chords = offered(p.root, p.scale).0;
+    let minor = chords.first().is_some_and(|c| c.name.ends_with('m'));
+    let named = |steps: &[usize; 4]| steps.iter().filter_map(|&d| Some(chords.get(d)?.name.clone())).collect();
+    PROGRESSIONS[usize::from(minor)].iter().map(named).filter(|names: &Vec<String>| names.len() == 4).collect()
+}
+
+/// A chord: its root from C and its steps over it.
+type Chord = (u8, &'static [u8]);
+
+/// The chord a marker's name ends in ("Am", "Verse F#m7", "Bb").
+fn chord_of(name: &str) -> Option<Chord> {
+    let word = name.split_whitespace().next_back()?;
+    let letter = word.chars().next().filter(|c| ('A'..='G').contains(c))?;
+    let natural = NAMES.iter().position(|n| n.len() == 1 && n.starts_with(letter))? as i32;
+    let (bent, rest) = match word[1..].chars().next() {
+        Some('#') => (1, &word[2..]),
+        Some('b') => (-1, &word[2..]),
+        _ => (0, &word[1..]),
+    };
+    let steps = KNOWN.iter().find(|k| k.1 == rest)?.0;
+    Some(((natural + bent).rem_euclid(12) as u8, steps))
+}
+
+/// A marker's name without the chord it ends in: the section it names, if any.
+fn section_of(name: &str) -> &str {
+    match (chord_of(name), name.rsplit_once(char::is_whitespace)) {
+        (Some(_), Some((section, _))) => section.trim_end(),
+        (Some(_), None) => "",
+        _ => name,
+    }
+}
+
+/// The keys of the chord of `steps` over `root` (from C), turned and set in the octave that brings them nearest
+/// to `about`, so one chord leads into the next with little movement.
+fn voiced(root: u8, steps: &[u8], about: i32) -> Vec<i32> {
+    let close: Vec<i32> = steps.iter().map(|&s| 48 + i32::from(root) + i32::from(s)).collect();
+    let middle = |keys: &[i32]| keys.iter().sum::<i32>() / keys.len().max(1) as i32;
+    let mut best = close.clone();
+    for turn in 0..close.len() {
+        for octave in [-12, 0, 12] {
+            let mut keys: Vec<i32> = close.iter().map(|k| k + octave).collect();
+            keys[..turn].iter_mut().for_each(|k| *k += 12);
+            keys.sort_unstable();
+            if (middle(&keys) - about).abs() < (middle(&best) - about).abs() {
+                best = keys;
+            }
+        }
+    }
+    best
 }
 
 /// What a clip plays, to tell the clips of one thing by: a pattern's or an FX device's place, a file, a knob.
@@ -1598,7 +1754,7 @@ mod tests {
             let chosen: Vec<usize> = (0..all).filter(|_| roll(2) == 0).collect();
             let lead = chosen.first().copied();
             s.create.choose(chosen, lead);
-            let m = match roll(29) {
+            let m = match roll(31) {
                 0 => Mo::Alike,
                 1 => Mo::Muted,
                 2 => Mo::Others,
@@ -1625,6 +1781,8 @@ mod tests {
                 25 => Mo::Follow,
                 26 => Mo::Only,
                 27 => Mo::Unmute,
+                28 => Mo::Chords(roll(6) as u8),
+                29 => Mo::PlayChords,
                 _ => Mo::Close,
             };
             let before = s.create.project.clone();
@@ -2143,6 +2301,58 @@ mod tests {
         tap(&mut s, Cr::Song(Sg::Shut));
         paint_at(&mut s, DESK.0, DESK.1);
         assert!(s.create.project == before && s.create.list.menu.is_none() && !s.create_typing());
+    }
+
+    #[test]
+    fn chords_are_written_along_the_song_as_markers_and_played_on_a_channel() {
+        assert_eq!(chord_of("Am"), Some((9, &[0, 3, 7][..])));
+        assert_eq!(chord_of("Verse F#m7"), Some((6, &[0, 3, 7, 10][..])));
+        assert_eq!((chord_of("Bb"), chord_of("Cb")), (Some((10, &[0, 4, 7][..])), Some((11, &[0, 4, 7][..]))));
+        assert_eq!((chord_of("Drop"), chord_of("Build"), chord_of("Intro"), chord_of("")), (None, None, None, None));
+        assert_eq!((section_of("Verse Am"), section_of("Am"), section_of("Drop")), ("Verse", "", "Drop"));
+        // One chord leads into the next: C to F moves a tone or two, not a fourth.
+        let c = voiced(0, &[0, 4, 7], CHORD_KEY);
+        let f = voiced(5, &[0, 4, 7], c.iter().sum::<i32>() / 3);
+        assert_eq!((c, f), (vec![52, 55, 60], vec![53, 57, 60]));
+
+        let mut s = song(vec![pattern(0, 0, 64)]);
+        (s.create.project.root, s.create.project.scale) = (0, 1);
+        s.create.project.markers = vec![Marker { at: 16, name: "Verse".into() }];
+        s.create.cursor = 3;
+        let rows: Vec<String> = s.create.more_rows(&s, Page::Chords).into_iter().map(|r| r.label).collect();
+        assert_eq!(rows[0], "C  G  Am  F", "the first of C major's: {rows:?}");
+        assert_eq!(rows.len(), 6, "nothing to play until a marker names a chord");
+        pick(&mut s, Menu::More(Page::Chords), Mo::Chords(0));
+        let names = |s: &State| s.create.project.markers.iter().map(|m| (m.at, m.name.clone())).collect::<Vec<_>>();
+        let named = |v: &[(u32, &str)]| v.iter().map(|x| (x.0, x.1.to_owned())).collect::<Vec<_>>();
+        assert_eq!(
+            names(&s),
+            named(&[(0, "C"), (16, "Verse G"), (32, "Am"), (48, "F")]),
+            "a bar each from the cursor's"
+        );
+        // Over the loop region it goes round, and a chord written before is written over.
+        s.create.project.looped = Some((0, 96));
+        pick(&mut s, Menu::More(Page::Chords), Mo::Chords(1));
+        let now = names(&s);
+        assert_eq!(now, named(&[(0, "C"), (16, "Verse Am"), (32, "F"), (48, "G"), (64, "C"), (80, "Am")]));
+
+        // Played on the open channel: a pattern of its own, each chord held to the next marker.
+        s.create.channel = 2;
+        pick(&mut s, Menu::More(Page::Chords), Mo::PlayChords);
+        let clip = s.create.project.clips.last().unwrap().clone();
+        let Kind::Pattern(n) = clip.kind else { panic!("a pattern clip") };
+        assert_eq!((clip.track, clip.at, clip.len, n), (1, 0, 96, s.create.project.patterns.len() - 1));
+        let pat = &s.create.project.patterns[n];
+        assert_eq!((pat.name.as_str(), pat.len), ("Chords", 96));
+        let heard: Vec<(u32, u32, u8)> = pat.notes[2].iter().map(|x| (x.at / STEP, x.len / STEP, x.pitch)).collect();
+        assert_eq!(heard.len(), 18, "six triads");
+        assert_eq!(heard[..6], [(0, 16, 52), (0, 16, 55), (0, 16, 60), (16, 16, 52), (16, 16, 57), (16, 16, 60)]);
+        assert!(pat.notes.iter().enumerate().all(|(c, x)| c == 2 || x.is_empty()), "on no other channel");
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(s.create.project.patterns.len(), n, "one step: the pattern and its clip");
+        // In a minor key the progressions are the minor ones.
+        (s.create.project.root, s.create.project.scale) = (9, 2);
+        assert_eq!(s.create.more_rows(&s, Page::Chords)[0].label, "Am  F  C  G");
     }
 
     #[test]

@@ -281,6 +281,7 @@ impl Create {
                 let mut v = vec![
                     plain("Whole song from the pattern", Cr::AutoArrange),
                     plain("Next section", Cr::NextSection),
+                    more("Chords", Menu::More(playlist_more::Page::Chords)),
                     plain("Export, whole or each track or pattern", Cr::Export),
                 ];
                 if let Some(id) = list.touched {
