@@ -613,6 +613,82 @@ fn a_session_of_anything_is_undone_step_by_step_to_the_song_it_began_with() {
     }
 }
 
+/// Everything the finder finds is pressed, on songs made by chance with clips chosen by chance: every row of every
+/// list of the song view does something or says why not, and none leaves the song broken.
+#[test]
+fn every_row_of_every_list_can_be_pressed_on_any_song() {
+    use super::super::playlist::{Ar, Mk};
+    let mut s = song(Vec::new());
+    s.create.project.add_pattern();
+    s.create.list.matching = false;
+    let mut dice = Dice(0x600d_f00d_cafe_0003);
+    let mut roll = |n: u64| (dice.next() >> 11) % n.max(1);
+    let (mut pressed, mut names) = (0, std::collections::BTreeSet::new());
+    for round in 0..14 {
+        let kind = |k: u64, n: u64| match k {
+            0 | 1 => Kind::Pattern(n as usize % 2),
+            2 => Kind::Audio(if n % 2 == 0 { "nowhere/a.wav" } else { "nowhere/b.wav" }.into()),
+            _ => Kind::Automation {
+                param: ParamId::new(n as u16 % 2, Slot::Strip, STRIP_GAIN),
+                points: (0..n % 4).map(|q| crate::create::Point::new(q as f32 / 4.0, 0.5)).collect(),
+            },
+        };
+        let clips: Vec<Clip> = (0..1 + roll(9))
+            .map(|_| {
+                let mut c = Clip::new(roll(4) as usize, roll(40) as u32, 1 + roll(24) as u32, kind(roll(4), roll(8)));
+                (c.group, c.mute, c.fit) = (roll(3) as u32, roll(5) == 0, roll(3) == 0);
+                c
+            })
+            .collect();
+        let markers: Vec<Marker> = (0..roll(3)).map(|k| Marker { at: 16 * k as u32, name: "Am".into() }).collect();
+        let (looped, cursor) = ((roll(2) == 0).then(|| (roll(20) as u32, 20 + roll(30) as u32)), roll(60) as u32);
+        // The song as each row finds it, the leading clip of every kind in turn.
+        let lead = round % clips.len();
+        let set = |s: &mut State| {
+            let p = &mut s.create.project;
+            (p.clips, p.markers, p.looped) = (clips.clone(), markers.clone(), looped);
+            p.tracks.clear();
+            p.arrangements.truncate(1);
+            p.arrangement = 0;
+            s.create.history = crate::create::History::default();
+            s.create.shut_menu();
+            (s.create.naming, s.create.launch, s.create.section, s.create.cursor) = (None, false, SONG, cursor);
+            s.create.choose((0..clips.len()).filter(|i| i % 2 == lead % 2).collect(), Some(lead));
+        };
+        set(&mut s);
+        let rows = s.create.found_rows(&s, &[]);
+        assert!(rows.len() > 60, "all there is to do: {}", rows.len());
+        for r in rows {
+            // What starts a thread, writes a file, opens another view or asks for typing has tests of its own.
+            let apart = match r.act {
+                Cr::Song(Sg::Clip(Ct::Bounce | Ct::Stems | Ct::Rename | Ct::Open)) => true,
+                Cr::Song(Sg::Track(_, Tr::Rename) | Sg::Marker(_, Mk::Rename) | Sg::Arr(Ar::Rename)) => true,
+                Cr::Song(Sg::More(Mo::Chop(Grid::Hits)) | Sg::Audio) => true,
+                Cr::Song(_)
+                | Cr::Loop
+                | Cr::Mark
+                | Cr::Metre
+                | Cr::NewArrangement
+                | Cr::AutoArrange
+                | Cr::NextSection => false,
+                _ => true,
+            };
+            if apart {
+                continue;
+            }
+            set(&mut s);
+            s.with_create(|c, s| c.press(s, r.act));
+            let clips = &s.create.project.clips;
+            let what = format!("round {round}: {}", r.label);
+            assert!(clips.iter().all(|c| c.len_ticks() >= 1), "{what} left a clip of no length");
+            assert!(s.create.chosen_clips().iter().all(|&i| i < clips.len()), "{what} chose a clip that is not there");
+            pressed += 1;
+            names.insert(r.label);
+        }
+    }
+    assert!(pressed > 900 && names.len() > 110, "{pressed} presses of {} rows", names.len());
+}
+
 #[test]
 fn deleted_clips_leave_no_gap_and_nothing_lands_on_a_clip_that_lay_under_them() {
     assert_eq!(apart(vec![(10, 20), (20, 30), (50, 60)], &[]), [(10, 30), (50, 60)]);

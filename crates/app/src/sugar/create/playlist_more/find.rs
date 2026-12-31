@@ -23,7 +23,7 @@ impl Create {
         if let Some(last) = self.again(s) {
             v.push(Row { label: format!("Again: {}", last.label), ..last });
         }
-        v.extend(self.found_rows(s, &words_of(&self.list.finder.query)));
+        v.extend(self.found_rows(s, &words_of(&self.list.finder.query)).into_iter().take(FOUND));
         v
     }
 
@@ -92,7 +92,7 @@ impl Create {
 
     /// Everything the song's lists do that has every word typed in its name, each called by the lists it is found
     /// through, in their order.
-    fn found_rows(&self, s: &State, words: &[String]) -> Vec<Row> {
+    pub(super) fn found_rows(&self, s: &State, words: &[String]) -> Vec<Row> {
         let track = self.clip.and_then(|i| self.project.clips.get(i)).map_or(0, |c| c.track);
         let tops = [
             ("Clip", Menu::Clip),
@@ -115,9 +115,6 @@ impl Create {
     /// Adds to `out` the rows of list `menu`, reached by `path`, and of the lists it opens, that have all `words`.
     fn gather(&self, s: &State, (path, menu, depth): (&str, Menu, u8), words: &[String], out: &mut Vec<Row>) {
         for r in self.rows_of(s, menu) {
-            if out.len() >= FOUND {
-                return;
-            }
             match r.act {
                 // Every knob, pattern and sound has a list of its own: such a list is found, not what is in it.
                 Cr::Song(Sg::Menu(sub))
