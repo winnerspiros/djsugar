@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use super::Instrument;
+use super::knobs::Shown;
 use super::region::{Envelope, Looping, Pass, Region, Tone, Zone};
 use crate::dsp::{Noise, Svf, coef, db_to_gain};
 use crate::fx::Transport;
@@ -100,6 +101,52 @@ pub const SAMPLER_PARAMS: [Desc; 41] = [
     desc("Grain", 10.0, 250.0, 60.0),
     desc("Scatter", 0.0, 1.0, 0.0),
     desc("Spread", 0.0, 1.0, 0.0),
+];
+
+const OFF_ON: &[&str] = &["Off", "On"];
+/// How the knobs read.
+pub(super) const SHOWN: [Shown; SAMPLER_PARAMS.len()] = [
+    Shown::Choice(OFF_ON),
+    Shown::Whole,
+    Shown::Milliseconds,
+    Shown::Milliseconds,
+    Shown::Decibels,
+    Shown::Percent,
+    Shown::Percent,
+    Shown::Choice(&["Off", "Forward", "There and back", "While held"]),
+    Shown::Semitones,
+    Shown::Milliseconds,
+    Shown::Milliseconds,
+    Shown::Percent,
+    Shown::Percent,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Choice(&["Off", "Low", "High", "Band", "Notch"]),
+    Shown::Hz,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Milliseconds,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Semitones,
+    Shown::Semitones,
+    Shown::Percent,
+    Shown::Percent,
+    Shown::Semitones,
+    Shown::Hz,
+    Shown::Milliseconds,
+    Shown::Semitones,
+    Shown::Semitones,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Whole,
+    Shown::Choice(OFF_ON),
+    Shown::Choice(OFF_ON),
+    Shown::Choice(OFF_ON),
+    Shown::Times,
+    Shown::Milliseconds,
+    Shown::Percent,
+    Shown::Percent,
 ];
 
 const KNOBS: usize = SAMPLER_PARAMS.len();

@@ -679,6 +679,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_frequency_shifter_moves_one_way_and_ring_both() {
         let run = |does: f32, side: usize| {
             let mut fx = made(EffectKind::FreqShift, &[(0, 300.0), (2, does)]);

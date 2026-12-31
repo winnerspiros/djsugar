@@ -433,6 +433,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_eq_at_zero_gain_passes_the_band_unchanged() {
         let mut e = Eq::new(RATE);
         let (mut l, mut r) = (sine(1000.0, 0.5, 48_000), sine(1000.0, 0.5, 48_000));
@@ -486,6 +487,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_steepest_cuts_and_the_side_filter_leave_the_rest_alone() {
         // 48 dB an octave: an octave under is almost gone, two over untouched.
         let mut cut = made(EffectKind::ParamEq, &[(0, 6.0), (1, 200.0)]);
@@ -496,6 +498,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_swept_band_makes_no_clicks_and_a_flat_one_costs_nothing() {
         let mut eq = ParamEq::new(RATE);
         eq.set(4, 1.0);

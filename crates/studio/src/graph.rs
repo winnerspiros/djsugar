@@ -1,14 +1,6 @@
-//! The song as the audio thread runs it. Every track has a source (its instrument's notes and its audio clips),
-//! and every track, bus and the master a strip; strips may feed any other, so long as nothing feeds itself.
-//!
-//! It is built from a [`Project`] off the audio thread and runs in blocks of up to [`BLOCK`] frames, allocating
-//! nothing. Each source and strip is a task that starts once what it hears is done, on one core or several, and
-//! hears its inputs in one fixed order, so the sound is the same to the last bit however the tasks fall.
-//!
-//! - Late sound is made up for: an effect or instrument that holds its sound back has every path that meets it
-//!   held back as long, sidechains and the automation of what it feeds included.
-//! - What is silent sleeps: an instrument with no voice sounding, and a strip once its effects have rung out.
-//! - An edit goes on from the graph before it: instruments, effects and delays that are still there move over.
+//! The song as the audio thread runs it, built from a [`Project`] on another thread: a source per track (its notes and
+//! clips) and a strip per track, bus and the master. Each is a task that starts once what it hears is done, on one
+//! core or several, and hears its inputs in one fixed order: the sound is the same to the last bit either way.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -373,7 +365,7 @@ impl Graph {
             .iter()
             .enumerate()
             .map(|(i, (id, s))| Node {
-                strip: build_strip(s, *id, p, setup),
+                strip: build_strip(s, *id, p, bank, setup),
                 inputs: if i < sources.len() { vec![Input::new(From::Source(i), None, 1.0)] } else { Vec::new() },
                 keys: Vec::new(),
                 input: None,
@@ -713,7 +705,7 @@ impl Graph {
         let sources = self.sources.len();
         self.nodes.iter().enumerate().map(move |(i, n)| {
             let own = if i < sources { took(i) } else { 0 };
-            (n.strip.id, own + took(sources + i))
+            (n.strip.id, took(sources + i).saturating_add(own))
         })
     }
 
@@ -1225,6 +1217,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn what_is_late_meets_the_rest_in_time() {
         let mut p = Project::new("Late");
         let bank = bank();
@@ -1249,6 +1242,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_sidechain_waits_for_the_slot_it_keys() {
         let mut p = Project::new("Key");
         let bank = bank();
@@ -1268,6 +1262,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_fader_ride_stays_on_the_sound_it_was_drawn_over() {
         let mut p = Project::new("Ride");
         let bank = bank();
@@ -1286,6 +1281,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn strips_feed_any_other_and_a_loop_is_left_out() {
         let mut p = Project::new("Routes");
         let bank = bank();
@@ -1304,6 +1300,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_solo_keeps_what_feeds_it_and_what_it_feeds() {
         let mut p = Project::new("Solo");
         let bank = bank();
@@ -1422,6 +1419,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn an_edit_elsewhere_leaves_a_clip_alone_and_a_stop_leads_out_of_it() {
         let mut p = Project::new("Clip");
         let bank = bank();
@@ -1467,6 +1465,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn the_playhead_shows_what_is_heard() {
         let mut p = Project::new("Heard");
         let bank = bank();
@@ -1485,6 +1484,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_drawn_mute_is_seen_on_the_meter() {
         let mut p = Project::new("Mute");
         let bank = bank();

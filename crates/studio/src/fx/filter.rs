@@ -344,6 +344,7 @@ mod tests {
     use crate::fx::testkit::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_filter_sounds_as_it_is_drawn() {
         for (mode, name) in FILTER_MODES.iter().enumerate() {
             for slope in [0.0, 1.0] {
@@ -363,6 +364,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_louder_sound_opens_a_following_filter() {
         let loss = |amp: f32| {
             let mut fx = made(EffectKind::Filter, &[(1, 300.0), (8, 5.0)]);
@@ -372,6 +374,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn each_vowel_lifts_its_own_resonances() {
         let level = |vowel: f32, hz: f32| {
             let mut fx = made(EffectKind::Vowel, &[(0, vowel)]);
