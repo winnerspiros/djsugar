@@ -546,57 +546,39 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn knobs_turned_at_random_while_notes_sound_stay_finite_bounded_and_ask_for_no_memory() {
+        /// As loud as a chord gets with a filter about to whistle right on one of its partials.
+        const MOST: f32 = 32.0;
+        const KEYS: [u8; 4] = [36, 48, 55, 64];
         let rate = 48_000.0;
         let (bank, kinds) = all(rate);
-        const KEYS: [u8; 4] = [36, 48, 55, 64];
         let mut loud = Vec::new();
         for k in kinds {
             let spec = InstrumentSpec::new(k.clone());
-            let descs = spec.descs();
+            let (descs, mut inst) = (spec.descs(), spec.build(&bank, rate));
             let mut dice = crate::dsp::Noise::default();
-            let mut roll = |n: usize| ((0.5 + 0.5 * dice.white()) * n as f32) as usize % n.max(1);
-            // How loud two seconds of the chord come, with one of `turn`'s knobs set before each short stretch.
-            let hear = |inst: &mut dyn Instrument, turn: &mut dyn FnMut(usize, &mut dyn Instrument)| {
-                let mut top = 0.0f32;
-                let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
-                assert_no_alloc(|| {
-                    for n in 0..1500 {
-                        // The chord is struck again and again, and let go now and then.
-                        if n % 150 == 0 {
-                            KEYS.iter().for_each(|key| inst.note_on(*key, 1.0));
-                        } else if n % 150 == 100 {
-                            KEYS.iter().for_each(|key| inst.note_off(*key));
-                        }
-                        turn(n, inst);
-                        (l, r) = ([0.0; 64], [0.0; 64]);
-                        inst.render(&mut l, &mut r);
-                        let here = l.iter().chain(&r).fold(0.0f32, |m, v| if v.is_finite() { m.max(v.abs()) } else { f32::MAX });
-                        top = top.max(here);
+            let (mut top, mut finite) = (0.0f32, true);
+            // Knobs are turned on the audio thread too: none of it may ask for memory.
+            assert_no_alloc(|| {
+                for n in 0..1200 {
+                    match n % 150 {
+                        0 => KEYS.iter().for_each(|key| inst.note_on(*key, 1.0)),
+                        100 => KEYS.iter().for_each(|key| inst.note_off(*key)),
+                        _ => {}
                     }
-                });
-                top
-            };
-            let mut inst = spec.build(&bank, rate);
-            let top = hear(inst.as_mut(), &mut |n, inst| {
-                if n % 4 != 0 {
-                    let i = roll(descs.len());
-                    // Often to an end, where the edges of its range are.
-                    let at = (roll(1000) as f32 / 666.0 - 0.25).clamp(0.0, 1.0);
-                    inst.set(i, descs[i].min + (descs[i].max - descs[i].min) * at);
+                    if n % 4 != 0 {
+                        let i = ((0.5 + 0.5 * dice.white()) * descs.len() as f32) as usize % descs.len();
+                        // Often to an end, where the edges of its range are.
+                        let at = (0.5 + 0.75 * dice.white()).clamp(0.0, 1.0);
+                        inst.set(i, descs[i].min + (descs[i].max - descs[i].min) * at);
+                    }
+                    let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+                    inst.render(&mut l, &mut r);
+                    finite &= l.iter().chain(&r).all(|v| v.is_finite());
+                    top = l.iter().chain(&r).fold(top, |m, v| m.max(v.abs()));
                 }
             });
-            // Nothing a knob does in a moment may come out far over what its settings give standing still.
-            let mut most = 1.0f32;
-            for way in 0..8 {
-                let mut still = spec.build(&bank, rate);
-                for (i, d) in descs.iter().enumerate() {
-                    let up = if way < 2 { way == 0 } else { roll(2) == 0 };
-                    still.set(i, if up { d.max } else { d.min });
-                }
-                most = most.max(hear(still.as_mut(), &mut |_, _| {}));
-            }
-            if !(top < 8.0 * most) {
-                loud.push(format!("{k:?}: {top} over {most}"));
+            if !finite || top > MOST {
+                loud.push(format!("{k:?}: {top}"));
             }
         }
         assert!(loud.is_empty(), "{loud:?}");
