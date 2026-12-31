@@ -1393,7 +1393,7 @@ mod tests {
             .iter()
             .map(|h| match h {
                 Heard::Down { channel, key, vel, along, .. } => (*channel, *key, *vel, *along),
-                Heard::Note(..) => panic!("{h:?}"),
+                Heard::Note(..) | Heard::Rolled(..) => panic!("{h:?}"),
             })
             .collect();
         let want = [(3, 60, 100, false), (4, 60, 90, false), (0, 72, 90, true)];
