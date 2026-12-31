@@ -1,5 +1,5 @@
 //! The SOUND section: the open channel's sound. A preset browser that plays each preset as it is picked, says
-//! which instrument plays it and keeps the starred ones together, a
+//! which instrument plays it and keeps the starred ones together with the sounds you made yourself, a
 //! sample editor (trim, fades, reverse, gain, pitch, tempo and key fit, slices), recording from the mic, and
 //! a library song split into stems on the chip in one tap.
 
@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use djsugar_studio::instrument::FIRST_SLICE_KEY;
 use djsugar_studio::instrument::presets::{Family, PRESETS};
+use djsugar_studio::instrument::{FIRST_SLICE_KEY, InstrumentSpec};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
@@ -27,6 +27,11 @@ pub enum Sp {
     Star(u16),
     /// The favourites, of every family.
     Starred,
+    /// The open channel's sound, every knob where it stands, kept among the user's own.
+    Keep,
+    /// One of the user's own sounds, and the corner that forgets it.
+    Own(u16),
+    Forget(u16),
     /// The previous or next preset.
     Step(i8),
     Hear,
@@ -82,6 +87,8 @@ pub struct Panel {
     find: bool,
     /// The favourite presets by their places, read from the store when first looked at.
     stars: Option<Vec<u16>>,
+    /// The user's own sounds: a name and an instrument with every knob set, from the store as well.
+    own: Option<Vec<(String, InstrumentSpec)>>,
     look: Option<Look>,
     looking: Option<Arc<Mutex<Option<Look>>>>,
     split: Option<(String, Arc<Mutex<Option<Split>>>)>,
@@ -120,6 +127,11 @@ const STARRED: u8 = Family::ALL.len() as u8;
 /// The favourite presets, by name, in the store.
 fn stars_file() -> Option<PathBuf> {
     crate::store::dir().map(|d| d.join("create-favourites.json"))
+}
+
+/// The user's own sounds, in the store.
+fn own_file() -> Option<PathBuf> {
+    crate::store::dir().map(|d| d.join("create-sounds.json"))
 }
 
 /// A five-pointed star about `(x, y)`: bold when kept.
@@ -219,6 +231,32 @@ impl Create {
         match t {
             Sp::Family(f) => (self.panel.family, self.panel.scroll) = (f, 0.0),
             Sp::Starred => (self.panel.family, self.panel.scroll) = (STARRED, 0.0),
+            Sp::Own(_) => self.grab = Some(super::Grab::Level(self.panel.scroll)),
+            Sp::Keep => {
+                let channel = &self.project.channels[ch];
+                let name = channel.name.clone();
+                // A sample belongs to its project; a synth is its knobs, and those are kept.
+                let Some(mut spec) = channel.spec().filter(|x| x.kind.samples().is_empty()) else {
+                    return say(s, "Only a synth's sound is kept here: a sample stays with its project".into());
+                };
+                spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
+                let own = self.own_sounds();
+                // Kept again under its name, it takes the old one's place.
+                match own.iter_mut().find(|o| o.0 == name) {
+                    Some(o) => o.1 = spec,
+                    None => own.push((name.clone(), spec)),
+                }
+                self.own_kept(s);
+                (self.panel.family, self.panel.scroll) = (STARRED, 0.0);
+                say(s, format!("{name} is kept among your sounds"));
+            }
+            Sp::Forget(n) => {
+                let own = self.own_sounds();
+                if usize::from(n) < own.len() {
+                    own.remove(usize::from(n));
+                    self.own_kept(s);
+                }
+            }
             Sp::Star(n) => {
                 let stars = self.stars();
                 match stars.iter().position(|k| *k == n) {
@@ -299,6 +337,32 @@ impl Create {
         if let Sp::Preset(n) = t {
             self.set_preset(s, usize::from(n));
             self.panel.find = false;
+        }
+        if let Sp::Own(n) = t
+            && let Some((name, spec)) = self.own_sounds().get(usize::from(n)).cloned()
+        {
+            self.edit();
+            let c = self.channel;
+            self.project.set_sound(c, Sound::Studio(spec));
+            self.project.channels[c].name = name;
+            self.start(s);
+            self.audition();
+        }
+    }
+
+    /// The user's own sounds, as kept the last time; one that no longer reads is left out.
+    fn own_sounds(&mut self) -> &mut Vec<(String, InstrumentSpec)> {
+        self.panel.own.get_or_insert_with(|| {
+            let text = own_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+            let all: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+            all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect()
+        })
+    }
+
+    fn own_kept(&mut self, s: &mut State) {
+        let text = serde_json::to_string(self.own_sounds()).unwrap_or_default();
+        if let Some(Err(e)) = own_file().map(|f| std::fs::write(f, text)) {
+            say(s, format!("Could not keep it: {e}"));
         }
     }
 
@@ -563,14 +627,18 @@ impl Create {
             Some(family) => djsugar_studio::instrument::presets::of(*family).collect(),
             None => stars.iter().filter_map(|k| Some((usize::from(*k), PRESETS.get(usize::from(*k))?))).collect(),
         };
+        // Among the favourites: a tile that keeps the open sound, then the user's own, then the starred.
+        let own: Vec<String> =
+            if starred { self.own_sounds().iter().map(|o| o.0.clone()).collect() } else { Vec::new() };
+        let lead = if starred { 1 + own.len() } else { 0 };
         let low = r.y + r.h - if current.is_none() { 22.0 } else { 0.0 };
         let fit = ((low - y + 6.0) / line).floor().max(1.0);
-        let rows = (all.len() as f32 / cols).ceil();
+        let rows = ((lead + all.len()) as f32 / cols).ceil();
         let most = (rows - fit).max(0.0) * line;
         if std::mem::take(&mut self.panel.find)
             && let Some(k) = all.iter().position(|a| current == Some(a.0))
         {
-            let at = (k as f32 / cols).floor() * line;
+            let at = ((lead + k) as f32 / cols).floor() * line;
             self.panel.scroll = self.panel.scroll.clamp((at - (fit - 1.0) * line).max(0.0), at);
         }
         self.panel.scroll = self.panel.scroll.min(most);
@@ -581,13 +649,36 @@ impl Create {
             p.rect(x, y, 3.0, h, 1.5, kit::INK0);
             p.rect(x, y + h * first / rows, 3.0, h * fit / rows, 1.5, kit::TEXT3);
         }
-        for (k, &(i, preset)) in all.iter().enumerate() {
+        for k in 0..lead + all.len() {
             let row = (k as f32 / cols).floor() - first;
             if row < 0.0 || row >= fit {
                 continue;
             }
             let (cx, cy) = (r.x + 8.0 + (k as f32 % cols) * (tw + 6.0), y + row * line);
             let b = Rect::new(cx, cy, tw, ROW);
+            if k < lead {
+                // The tile that keeps, or one of the user's own with the corner that forgets it.
+                let t = if k == 0 { Sp::Keep } else { Sp::Own(k as u16 - 1) };
+                let (d, _) = kit::face(p, s, b, kit::Look::Plain, Target::Create(Cr::Sound(t)));
+                let (mark, name) =
+                    if k == 0 { (kit::Icon::Plus, "Keep this sound") } else { (kit::Icon::Sound, own[k - 1].as_str()) };
+                kit::icon(p, (d.x + 20.0, d.y + d.h * 0.5), 8.0, mark, SUGAR);
+                p.text_in(d.x + 38.0, d.y + d.h * 0.5 + 4.5, d.w - if k == 0 { 46.0 } else { 72.0 }, BODY, name);
+                hit(s, b, Target::Create(Cr::Sound(t)));
+                if k > 0 {
+                    let corner = Rect::new(b.x + b.w - TOUCH, b.y, TOUCH, b.h);
+                    kit::icon(
+                        p,
+                        (corner.x + TOUCH * 0.5, corner.y + corner.h * 0.5),
+                        6.0,
+                        kit::Icon::Close,
+                        kit::TEXT3,
+                    );
+                    hit(s, corner, Target::Create(Cr::Sound(Sp::Forget(k as u16 - 1))));
+                }
+                continue;
+            }
+            let (i, preset) = all[k - lead];
             let on = current == Some(i);
             let t = Target::Create(Cr::Sound(Sp::Preset(i as u16)));
             let (d, _) = kit::face(p, s, b, if on { kit::Look::On(SUGAR) } else { kit::Look::Plain }, t);
@@ -605,7 +696,7 @@ impl Create {
             star(p, (corner.x + TOUCH * 0.5, corner.y + corner.h * 0.5), 7.0, stars.contains(&(i as u16)));
             hit(s, corner, Target::Create(Cr::Sound(Sp::Star(i as u16))));
         }
-        let hint = match (starred && all.is_empty(), current) {
+        let hint = match (starred && all.is_empty() && own.is_empty(), current) {
             (true, _) => "Tap a preset's star to keep it here",
             (false, None) => "Tap a preset to hear it and play it on this channel",
             _ => "",
@@ -811,6 +902,50 @@ mod tests {
         press(&mut next, Sp::Star(pad));
         super::super::tests::paint_at(&mut next, 772.0, 360.0);
         assert!(!shown(&next, pad) && shown(&next, kick));
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_sound_made_with_the_knobs_is_kept_played_again_and_forgotten() {
+        use crate::create::CHANNEL_KNOB;
+        use djsugar_studio::param::{ParamId, Slot};
+        let dir = std::env::temp_dir().join(format!("djsugar-own-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::keep_in(Some(dir.clone()));
+        let mut s = state();
+        // An organ with a drawbar pushed in, under a name of its own.
+        let c = s.create.channel;
+        let organ = InstrumentSpec::new(djsugar_studio::instrument::Kind::Organ);
+        s.create.project.set_sound(c, Sound::Studio(organ));
+        s.create.project.channels[c].name = "Sunday".into();
+        s.with_create(|cr, _| cr.project.set_learned(ParamId::new(c as u16, Slot::Source, CHANNEL_KNOB), 0.25));
+        let made = s.create.project.channels[c].spec().unwrap();
+        assert_eq!(made.value(0), 2.0);
+        press(&mut s, Sp::Keep);
+        // A sample is not kept: it stays with its project.
+        let loop_ = sample(&mut s);
+        press(&mut s, Sp::Keep);
+        // The next launch shows it among the favourites, a finger wide with its corner, and plays it on any channel.
+        let mut next = state();
+        press(&mut next, Sp::Starred);
+        for (w, h) in [(772.0, 360.0), (1920.0, 1080.0)] {
+            super::super::tests::paint_at(&mut next, w, h);
+            for t in [Sp::Keep, Sp::Own(0), Sp::Forget(0)] {
+                let r = next.rect_of(Target::Create(Cr::Sound(t))).unwrap_or_else(|| panic!("{t:?} at {w}"));
+                assert!(r.w >= TOUCH - 0.5 && r.h >= TOUCH - 0.5 && r.x >= 0.0 && r.x + r.w <= w, "{t:?}: {r:?}");
+            }
+            assert!(next.rect_of(Target::Create(Cr::Sound(Sp::Own(1)))).is_none(), "the sample was not kept");
+        }
+        press(&mut next, Sp::Own(0));
+        let ch = &next.create.project.channels[next.create.channel];
+        assert_eq!((ch.name.as_str(), ch.spec().unwrap()), ("Sunday", made.clone()));
+        next.create_press(Cr::Undo, (0.0, 0.0));
+        assert_ne!(next.create.project.channels[next.create.channel].name, "Sunday", "undo takes it back");
+        press(&mut next, Sp::Forget(0));
+        super::super::tests::paint_at(&mut next, 772.0, 360.0);
+        assert!(next.rect_of(Target::Create(Cr::Sound(Sp::Own(0)))).is_none());
+        assert!(matches!(s.create.project.channels[loop_].sound, Sound::Sample(..)));
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }
