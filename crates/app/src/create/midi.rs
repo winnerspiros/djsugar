@@ -86,7 +86,7 @@ fn program(s: &Sound) -> Option<u8> {
             Family::Bell => 9,
             Family::Strings => 48,
             Family::Fx => 96,
-            Family::Kit => return None,
+            Family::Kit | Family::Drum => return None,
         }),
         _ => None,
     }
