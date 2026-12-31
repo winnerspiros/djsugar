@@ -351,9 +351,10 @@ fn roll(t: Pr) -> Hint {
         Pr::Names => ("The chords' names along the ruler", ""),
         Pr::Backdrop => ("The picked sound drawn behind the notes", ""),
         Pr::Replace => ("A take clears the notes it comes to", ""),
-        Pr::LoopSpan => ("Goes round the chosen notes while it plays", ""),
+        Pr::LoopSpan => ("Goes round the chosen notes while it plays", "Shift L"),
         Pr::Space(_) => ("Puts time in, or takes it out", ""),
-        Pr::MarkHere | Pr::Mark(_) => ("A named place in the pattern", ""),
+        Pr::MarkHere => ("Names this place in the pattern, or takes its name away", "M"),
+        Pr::Mark(_) => ("A named place: tap to go there, again to name it", "Ctrl Left, Right"),
         Pr::Preset(_) => ("The tool's knobs as this was kept", ""),
         Pr::KeepKnobs => ("Keeps the tool's knobs as they stand", ""),
         Pr::SendTo(_) => ("Moves the chosen notes to this channel", ""),
@@ -379,7 +380,7 @@ fn quick(q: Quick) -> Hint {
         Quick::ToScale => ("Moves each note to the nearest in the scale", ""),
         Quick::Mute => ("Silences the chosen notes, or lets them sound", ""),
         Quick::Slide => ("The chosen notes bend those that sound to their pitch", ""),
-        _ => ("Works on the chosen notes, or all of them", ""),
+        Quick::More(m) => pianoroll::more_hint(m),
     }
 }
 
