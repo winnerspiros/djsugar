@@ -50,7 +50,7 @@ impl Session {
         let act = |l: &'static str, a: Act| plain(l, ed(Ed::Do(a)));
         let step = |l: String, p: Par| stepper(l, ed(Ed::Step(p, -1)), ed(Ed::Step(p, 1)));
         let v = |p| self.val(p);
-        let lit = |on: bool| if on { Look::On(kit::SUGAR) } else { Look::Plain };
+        let lit = |on: bool| if on { Look::On(kit::SUGAR) } else { Look::Quiet };
         match self.tab {
             0 => {
                 let mut all: Vec<Item<'static>> =
@@ -71,7 +71,7 @@ impl Session {
                 button("Draw volume", lit(self.drawing_level == Some(false)), ed(Ed::Draw(false))),
                 button("Draw pan", lit(self.drawing_level == Some(true)), ed(Ed::Draw(true))),
                 plain("Hear", ed(Ed::Try(Act::Drawn))),
-                button("Put on", Look::On(kit::SUGAR), ed(Ed::Do(Act::Drawn))),
+                button("Put on", Look::Main(kit::SUGAR), ed(Ed::Do(Act::Drawn))),
             ],
             1 => vec![
                 plain("Draw volume", ed(Ed::Draw(false))),
@@ -157,14 +157,14 @@ impl Session {
                 plain("Grid", ed(Ed::Grid)),
                 plain("Clear", ed(Ed::Unmark)),
                 button("Work on each", lit(self.each), ed(Ed::Each)),
-                button("Slices to keys", Look::On(kit::SUGAR), ed(Ed::Keys)),
+                button("Slices to keys", Look::Main(kit::SUGAR), ed(Ed::Keys)),
                 plain("To channels", ed(Ed::Channels)),
                 step(format!("Key {}", look::name(v(Par::Root) as u8)), Par::Root),
                 button("Loop this", lit(self.doc().looped.is_some()), ed(Ed::SetLoop)),
                 act("Smooth loop", Act::Round),
             ],
             _ => vec![
-                button("Keep", Look::On(kit::SUGAR), ed(Ed::Keep)),
+                button("Keep", Look::Main(kit::SUGAR), ed(Ed::Keep)),
                 plain("New channel", ed(Ed::NewChannel)),
                 plain("To song", ed(Ed::ToSong)),
                 plain("Save file", ed(Ed::ToFile)),

@@ -1016,6 +1016,7 @@ impl Create {
                 self.presets_drag(from, dy)
             }
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
+            (Cr::Rec(t), _) => self.rec_drag(t, x),
             (Cr::Fader(_), Some(Grab::Level(_))) => self.fader_drag(dy),
             (Cr::Turn(id), Some(Grab::Level(v))) => self.turn_drag(id, v, (dx, dy)),
             (Cr::Mix(m), _) => self.mix_drag(m, x, y),
@@ -1041,6 +1042,10 @@ impl Create {
         }
         if let Cr::Pads(t) = t {
             return self.pads_release(s, t, at);
+        }
+        if let Cr::Rec(_) = t {
+            self.rec_release();
+            return true;
         }
         if let Cr::Edit(t) = t {
             self.ed_release(t, at);
