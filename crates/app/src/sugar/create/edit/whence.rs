@@ -163,24 +163,37 @@ impl Whence {
         }
     }
 
-    /// Where the frames `of` of the sound as it was are now, from the first of them to the last, and how much slower
-    /// each is with how many of them were so. Where none is left, the place they were at.
-    fn now(&self, of: &[Range<f64>]) -> (Range<f64>, Vec<(f64, f64)>) {
+    /// Where the frames `of` of the sound as it was are now, from the first of them to the last. Where none is
+    /// left, the place they were at.
+    fn now(&self, of: &[Range<f64>]) -> Range<f64> {
         let mut out: Option<Range<f64>> = None;
-        let (mut gone, mut how) = (None, Vec::new());
+        let mut gone = None;
         let both = self.0.iter().flat_map(|r| of.iter().filter_map(move |o| Some((r, shared(o, &r.was)?))));
         for (r, was) in both {
-            let much = long(&was);
             let now = r.turned().part(was).was;
             if long(&now) < NEAR {
                 gone.get_or_insert(now);
                 continue;
             }
-            how.push((much, r.slower));
             out = Some(out.map_or(now.clone(), |o| o.start.min(now.start)..o.end.max(now.end)));
         }
         let at = || self.0.iter().rfind(|r| r.was.start < NEW as f64).map_or(0.0, |r| r.now.end);
-        (out.or(gone.map(|g| g.start..g.start)).unwrap_or_else(|| at()..at()), how)
+        out.or(gone.map(|g| g.start..g.start)).unwrap_or_else(|| at()..at())
+    }
+
+    /// The pieces that are at `of` of the sound as it was: how long each is, and how much slower than it was `then`.
+    fn paces(&self, then: &Whence, of: &[Range<f64>]) -> Vec<(f64, f64)> {
+        let old = then.0.iter().filter(|t| long(&t.now) >= NEAR);
+        let was = old.flat_map(|t| of.iter().filter_map(move |o| Some((t, shared(o, &t.was)?))));
+        was.flat_map(|(t, was)| {
+            self.0.iter().filter_map(move |r| Some((long(&shared(&was, &r.was)?), r.slower / t.slower)))
+        })
+        .collect()
+    }
+
+    /// How many times slower most of the frames `r` of the document as it was `then` are now.
+    pub fn slower(&self, then: &Whence, r: &Range<f64>) -> f64 {
+        slowness(&self.paces(then, &then.before(r)))
     }
 
     /// Where the frames `r` of the document as it was `then` are now, from the first to the last, and whether nothing
@@ -256,7 +269,7 @@ impl Played {
         // One that plays all of the file still does.
         let whole = |p: (f32, f32)| p == (0.0, 1.0) && !self.parts.iter().any(|k| k.0.part == p);
         let n = d.len().max(1) as f64;
-        let (mut was, mut now, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut paces, mut parts) = (Vec::new(), Vec::new());
         for (pad, p) in kit.pads.iter().enumerate() {
             for (layer, l) in p.layers.iter().enumerate() {
                 if !matches!(&l.source, Source::File(f) if *f == self.file) {
@@ -264,16 +277,15 @@ impl Played {
                 }
                 let of = Part { channel, pad, layer, part: l.part };
                 let first = self.first(of);
-                let (at, how) = d.whence.now(&first);
-                was.extend(self.whence.now(&first).1);
-                now.extend(how);
+                let at = d.whence.now(&first);
+                paces.extend(d.whence.paces(&self.whence, &first));
                 if !whole(l.part) {
                     let part = ((at.start / n) as f32, (at.end / n) as f32);
                     parts.push((Part { part, ..of }, first));
                 }
             }
         }
-        let slower = slowness(&now) / slowness(&was);
+        let slower = slowness(&paces);
         let moved = |pad, layer, _| {
             let own = |p: &&Followed| (p.0.pad, p.0.layer) == (pad, layer);
             parts.iter().find(own).map(|p| p.0.part)
@@ -441,5 +453,14 @@ mod tests {
         assert!(last.put(&mut k, 1, &d, Path::new("e.wav"), &mut Vec::new()));
         let (a, b) = k.slice(3).unwrap();
         assert!((a - 0.4).abs() < 1e-3 && b == 1.0, "{a} {b}");
+        // Opened and pasted sound slowed by as much is one tempo, though one was slowed before.
+        let was = k.bpm.unwrap();
+        d.rework(0..500, sound(750), &[], 1.5);
+        let kept = Played::kept("e.wav".into(), &d, Vec::new());
+        let n = d.len();
+        d.rework(0..n, sound(n * 2), &[], 2.0);
+        k.pads[0].layers[0].part = (0.0, 1.0);
+        assert!(kept.put(&mut k, 1, &d, Path::new("f.wav"), &mut Vec::new()));
+        assert!((k.bpm.unwrap() - was / 2.0).abs() < 0.01, "{:?} from {was}", k.bpm);
     }
 }
