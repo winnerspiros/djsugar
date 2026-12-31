@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use djsugar_studio::Sample;
 
+use crate::create::cue::Looped;
+
 /// Frames to one entry of a buffer's peaks.
 const BLOCK: usize = 256;
 
@@ -63,6 +65,8 @@ pub struct Doc {
     pub pieces: Vec<Piece>,
     /// Frames, in order, each once.
     pub marks: Vec<usize>,
+    /// The part a sampler goes round while a key is held.
+    pub looped: Option<Looped>,
 }
 
 impl PartialEq for Doc {
@@ -70,6 +74,7 @@ impl PartialEq for Doc {
     fn eq(&self, o: &Doc) -> bool {
         let same = |a: &Piece, b: &Piece| Arc::ptr_eq(&a.buf, &b.buf) && (a.from, a.len) == (b.from, b.len);
         self.marks == o.marks
+            && self.looped == o.looped
             && self.pieces.len() == o.pieces.len()
             && self.pieces.iter().zip(&o.pieces).all(|(a, b)| same(a, b))
     }
@@ -96,7 +101,7 @@ pub fn length(pieces: &[Piece]) -> usize {
 impl Doc {
     pub fn new(s: Sample) -> Doc {
         let rate = s.rate;
-        Doc { rate, pieces: whole(s), marks: Vec::new() }
+        Doc { rate, pieces: whole(s), marks: Vec::new(), looped: None }
     }
 
     pub fn len(&self) -> usize {
@@ -135,18 +140,19 @@ impl Doc {
         pieces.extend(new);
         pieces.extend(tail);
         self.pieces = pieces;
-        self.marks.retain_mut(|m| {
-            if *m >= r.end {
-                *m = *m - was + now;
-            } else if *m > r.start {
-                if now == 0 {
-                    return false;
-                }
-                *m = r.start + ((*m - r.start) as f64 * now as f64 / was as f64) as usize;
-            }
-            true
-        });
+        // Where a place in the old sound is now; none for one that was cut out.
+        let to = |m: usize| match m {
+            m if m >= r.end => Some(m - was + now),
+            m if m > r.start && now == 0 => None,
+            m if m > r.start => Some(r.start + ((m - r.start) as f64 * now as f64 / was as f64) as usize),
+            m => Some(m),
+        };
+        self.marks = self.marks.iter().filter_map(|m| to(*m)).collect();
         self.marks.dedup();
+        self.looped = self.looped.take().and_then(|l| {
+            let (a, b) = (to(l.span.start).unwrap_or(r.start), to(l.span.end).unwrap_or(r.start));
+            (b > a + 1).then_some(Looped { span: a..b, ..l })
+        });
     }
 
     /// Only `r` kept.
@@ -155,6 +161,10 @@ impl Doc {
         self.pieces = cut(&self.pieces, &r);
         self.marks.retain(|m| r.contains(m));
         self.marks.iter_mut().for_each(|m| *m -= r.start);
+        self.looped = self.looped.take().and_then(|l| {
+            let (a, b) = (l.span.start.max(r.start), l.span.end.min(r.end));
+            (b > a + 1).then(|| Looped { span: a - r.start..b - r.start, ..l })
+        });
     }
 
     /// `s` summed onto the sound from `at`, the document made longer where it reaches past the end.
@@ -352,6 +362,21 @@ mod tests {
         assert_eq!(d.marks, [5, 8]);
         d.crop(4..8);
         assert_eq!((heard(&d), d.marks.clone()), (vec![1.0, 2.0, 6.0, 7.0], vec![1]));
+    }
+
+    #[test]
+    fn the_loop_stays_on_its_sound_and_goes_with_it() {
+        let looped = |span| Some(Looped { span, root: 60 });
+        let mut d = Doc::new(ramp(100));
+        d.looped = looped(20..60);
+        d.replace(0..10, Vec::new());
+        assert_eq!(d.looped, looped(10..50));
+        d.replace(0..20, whole(ramp(40)));
+        assert_eq!(d.looped, looped(20..70));
+        d.crop(30..60);
+        assert_eq!(d.looped, looped(0..30));
+        d.replace(0..30, Vec::new());
+        assert_eq!(d.looped, None);
     }
 
     #[test]

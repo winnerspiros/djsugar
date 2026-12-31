@@ -109,6 +109,17 @@ fn a_render_waits_for_every_block_of_the_plugin_and_its_sidechain() {
 }
 
 #[test]
+fn a_plugin_that_puts_out_no_numbers_plays_dry() {
+    let (mut p, bank, t) = song(0.4);
+    // Its state is its gain: here one that is not a number.
+    let broken = PluginRef { state: Some(f64::NAN.to_bits().to_le_bytes().to_vec()), ..gain(&[]) };
+    let inserts = &mut p.track_mut(t).unwrap().strip.inserts;
+    inserts.extend([insert(broken, &[]), EffectSpec::new(EffectKind::Width)]);
+    let out = render(&p, &bank, &setup(), Target::Master, (0, PPQ), 0.0);
+    assert!(close(out.left[4000], 0.4), "{}", out.left[4000]);
+}
+
+#[test]
 fn an_edit_keeps_the_plugin_running_wherever_it_moves() {
     let (mut p, bank, t) = song(0.4);
     p.track_mut(t).unwrap().strip.inserts.push(insert(gain(&[GAIN]), &[]));

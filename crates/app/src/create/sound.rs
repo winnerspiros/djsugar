@@ -25,11 +25,11 @@ impl Slicing {
 
     pub fn name(self) -> &'static str {
         match self {
-            Slicing::Whole => "WHOLE",
-            Slicing::Beats => "BEATS",
-            Slicing::Hits => "HITS",
-            Slicing::Marks => "MARKS",
-            Slicing::Notes => "NOTES",
+            Slicing::Whole => "Whole",
+            Slicing::Beats => "Beats",
+            Slicing::Hits => "Hits",
+            Slicing::Marks => "Marks",
+            Slicing::Notes => "Notes",
         }
     }
 }

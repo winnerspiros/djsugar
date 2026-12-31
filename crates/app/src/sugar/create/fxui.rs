@@ -98,6 +98,8 @@ pub enum Dm {
     Reset,
     Automate,
     Learn,
+    /// Lets the knob follow how loud something plays.
+    Follow,
     Shut,
 }
 
@@ -115,6 +117,9 @@ pub(super) enum Over {
     Parameters,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Instruments,
+    /// The strips one of an instrument's further outputs can go to.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Output(u8),
     /// The places of this stepped knob.
     Places(ParamId),
 }
@@ -398,6 +403,7 @@ impl Create {
                 self.links().arm(&crate::create::links::Tie::Knob(id));
                 say(s, "Move a knob or fader on your controller".into());
             }
+            Dm::Follow => self.follow_new(s, id),
             Dm::Shut => {}
         }
     }
@@ -411,7 +417,8 @@ impl Create {
         };
         hit(s, r, Target::Create(Cr::Fx(Fx::Menu(Dm::Shut))));
         p.layer();
-        let (w, h) = (340.0, 44.0 + TOUCH + S2);
+        let w = if id.slot == Slot::Source { 340.0 } else { 400.0 };
+        let h = 44.0 + TOUCH + S2;
         let x = (at.x + at.w * 0.5 - w * 0.5).clamp(r.x + S2, (r.x + r.w - w - S2).max(r.x + S2));
         let over = at.y - h - S2;
         let y = if over > r.y { over } else { (at.y + at.h + S2).min(r.y + r.h - h - S2) };
@@ -424,12 +431,17 @@ impl Create {
         p.text_in(x + S3, y + 27.0, w - 100.0, kit::LABEL, &name);
         let vw = p.text_width(kit::TITLE, &typed);
         p.text(x + w - S3 - vw, y + 28.0, kit::TITLE, &typed);
-        let bw = (w - S2 * 2.0 - S1 * 3.0) / 4.0;
-        for (n, (label, d)) in
-            [("Type", Dm::Type), ("Reset", Dm::Reset), ("Automate", Dm::Automate), ("Learn", Dm::Learn)]
-                .into_iter()
-                .enumerate()
-        {
+        let does = [
+            ("Type", Dm::Type),
+            ("Reset", Dm::Reset),
+            ("Automate", Dm::Automate),
+            ("Learn", Dm::Learn),
+            ("Follow", Dm::Follow),
+        ];
+        // Only the mixer's knobs follow a sound.
+        let does = &does[..if id.slot == Slot::Source { 4 } else { 5 }];
+        let bw = (w - S2 * 2.0 - S1 * (does.len() - 1) as f32) / does.len() as f32;
+        for (n, &(label, d)) in does.iter().enumerate() {
             let b = Rect::new(x + S2 + n as f32 * (bw + S1), y + 44.0, bw, TOUCH);
             chip(p, s, b, label, false, Cr::Fx(Fx::Menu(d)));
         }

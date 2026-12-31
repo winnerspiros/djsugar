@@ -41,13 +41,13 @@ pub fn what(path: &Path) -> Option<What> {
 
 /// Kinds of sound told from a name, each with the words that say so.
 pub const KINDS: [(&str, &[&str]); 11] = [
-    ("KICK", &["kick", "kik", "bd", "bassdrum"]),
-    ("SNARE", &["snare", "snr", "sd", "rim", "rimshot"]),
-    ("CLAP", &["clap", "clp", "snap"]),
-    ("HAT", &["hat", "hats", "hh", "hihat", "hihats", "openhat", "closedhat", "ohh", "chh"]),
-    ("CYMBAL", &["cymbal", "crash", "ride", "splash"]),
+    ("Kick", &["kick", "kik", "bd", "bassdrum"]),
+    ("Snare", &["snare", "snr", "sd", "rim", "rimshot"]),
+    ("Clap", &["clap", "clp", "snap"]),
+    ("Hat", &["hat", "hats", "hh", "hihat", "hihats", "openhat", "closedhat", "ohh", "chh"]),
+    ("Cymbal", &["cymbal", "crash", "ride", "splash"]),
     (
-        "PERC",
+        "Perc",
         &[
             "perc",
             "percs",
@@ -64,9 +64,9 @@ pub const KINDS: [(&str, &[&str]); 11] = [
         ],
     ),
     ("808", &["808", "808s"]),
-    ("BASS", &["bass", "sub", "reese"]),
-    ("LOOP", &["loop", "loops", "break", "breaks", "groove", "toploop"]),
-    ("VOCAL", &["vocal", "vocals", "vox", "voice", "acapella", "acappella", "chant", "adlib", "adlibs"]),
+    ("Bass", &["bass", "sub", "reese"]),
+    ("Loop", &["loop", "loops", "break", "breaks", "groove", "toploop"]),
+    ("Vocal", &["vocal", "vocals", "vox", "voice", "acapella", "acappella", "chant", "adlib", "adlibs"]),
     (
         "FX",
         &[
@@ -399,9 +399,9 @@ mod tests {
     fn a_name_tells_a_sounds_kind_tempo_and_key() {
         let t = |n: &str| told(n, "");
         let kind = |n: &str| t(n).kind.map(|k| KINDS[usize::from(k)].0);
-        assert_eq!(kind("KSHMR_Kick_12"), Some("KICK"));
-        assert_eq!(kind("TightSnare03"), Some("SNARE"));
-        assert_eq!(kind("open hat 2"), Some("HAT"));
+        assert_eq!(kind("KSHMR_Kick_12"), Some("Kick"));
+        assert_eq!(kind("TightSnare03"), Some("Snare"));
+        assert_eq!(kind("open hat 2"), Some("Hat"));
         assert_eq!(kind("Bassline Cm"), None, "a bassline is no bass one-shot");
         assert_eq!(told("One 14", "Claps").kind, Some(2), "from its folder");
         assert_eq!((t("Drum Loop 124bpm").bpm, t("BPM 98 keys").bpm), (Some(124.0), Some(98.0)));

@@ -114,7 +114,7 @@ impl Create {
     }
 
     /// Sets how keys, pads and takes work, kept for the next time.
-    fn midi_ways(&mut self, set: impl FnOnce(&mut super::midi::Desk)) {
+    pub(super) fn midi_ways(&mut self, set: impl FnOnce(&mut super::midi::Desk)) {
         set(&mut self.midi);
         if let Some(f) = super::midi::ways_file().filter(|_| !cfg!(test)) {
             let _ = std::fs::write(f, self.midi.ways());
@@ -344,7 +344,7 @@ impl Create {
                 kit::small(p, s, Rect::new(x + w - 48.0, y, 48.0, 48.0), "+", kit::Look::Quiet, t(more));
             }
         }
-        let add = [("+ Channel for a hardware synth", false, t(Md::AddSynth))];
+        let add = [("Channel for a hardware synth", false, t(Md::AddSynth))];
         kit::choices(p, s, (Rect { y, ..at }, view), "", h, add)
     }
 

@@ -22,6 +22,8 @@ pub(super) const KNOB: f32 = 60.0;
 pub(super) const OVER: f32 = 22.0;
 pub(super) const RULER: f32 = 18.0;
 pub(super) const TOLD: f32 = 16.0;
+/// The grid's steps, as notes of the song's tempo.
+const GRIDS: [&str; 7] = ["1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars"];
 /// The least height the waveform keeps.
 pub(super) const LEAST: f32 = 84.0;
 
@@ -42,13 +44,13 @@ fn within(a: (f32, f32), b: (f32, f32), (lo, hi): (f32, f32)) -> Option<((f32, f
 
 impl Session {
     /// The open tab's buttons.
-    pub(super) fn tools(&self, clip: bool) -> Vec<Item<'static>> {
+    pub(super) fn tools(&self, clip: bool, like: Option<&str>) -> Vec<Item<'static>> {
         use row::{button, plain, stepper};
         let ed = Cr::Edit;
         let act = |l: &'static str, a: Act| plain(l, ed(Ed::Do(a)));
         let step = |l: String, p: Par| stepper(l, ed(Ed::Step(p, -1)), ed(Ed::Step(p, 1)));
         let v = |p| self.val(p);
-        let lit = |on: bool| if on { Look::On(kit::SUGAR) } else { Look::Plain };
+        let lit = |on: bool| if on { Look::On(kit::SUGAR) } else { Look::Quiet };
         match self.tab {
             0 => {
                 let mut all: Vec<Item<'static>> =
@@ -69,7 +71,7 @@ impl Session {
                 button("Draw volume", lit(self.drawing_level == Some(false)), ed(Ed::Draw(false))),
                 button("Draw pan", lit(self.drawing_level == Some(true)), ed(Ed::Draw(true))),
                 plain("Hear", ed(Ed::Try(Act::Drawn))),
-                button("Put on", Look::On(kit::SUGAR), ed(Ed::Do(Act::Drawn))),
+                button("Put on", Look::Main(kit::SUGAR), ed(Ed::Do(Act::Drawn))),
             ],
             1 => vec![
                 plain("Draw volume", ed(Ed::Draw(false))),
@@ -138,6 +140,11 @@ impl Session {
                 }
                 all.extend([plain("Hear", ed(Ed::Try(Act::Effect))), act("Put on", Act::Effect)]);
                 all.extend([act("Voice only", Act::Voice), act("No voice", Act::NoVoice)]);
+                let name = like.map_or_else(|| "Like this".into(), |n| n.chars().take(14).collect::<String>());
+                all.push(button(name, lit(like.is_some()), ed(Ed::Like)));
+                if like.is_some() {
+                    all.extend([step(format!("{:.0}% alike", v(Par::Match)), Par::Match), act("Match", Act::Match)]);
+                }
                 all
             }
             5 => vec![
@@ -145,13 +152,19 @@ impl Session {
                 plain("Beats", ed(Ed::Beats)),
                 step(format!("Sense {:.0}%", v(Par::Sense)), Par::Sense),
                 plain("Hits", ed(Ed::Hits)),
+                plain("Notes", ed(Ed::Notes)),
+                step(GRIDS[(v(Par::Grid) as usize).min(GRIDS.len() - 1)].into(), Par::Grid),
+                plain("Grid", ed(Ed::Grid)),
                 plain("Clear", ed(Ed::Unmark)),
                 button("Work on each", lit(self.each), ed(Ed::Each)),
-                button("Slices to keys", Look::On(kit::SUGAR), ed(Ed::Keys)),
+                button("Slices to keys", Look::Main(kit::SUGAR), ed(Ed::Keys)),
                 plain("To channels", ed(Ed::Channels)),
+                step(format!("Key {}", look::name(v(Par::Root) as u8)), Par::Root),
+                button("Loop this", lit(self.doc().looped.is_some()), ed(Ed::SetLoop)),
+                act("Smooth loop", Act::Round),
             ],
             _ => vec![
-                button("Keep", Look::On(kit::SUGAR), ed(Ed::Keep)),
+                button("Keep", Look::Main(kit::SUGAR), ed(Ed::Keep)),
                 plain("New channel", ed(Ed::NewChannel)),
                 plain("To song", ed(Ed::ToSong)),
                 plain("Save file", ed(Ed::ToFile)),
@@ -280,9 +293,13 @@ impl Session {
         }
         self.look();
         self.overview(p, s, playing);
-        self.ruler(p, Rect::new(r.x, r.y + OVER, r.w, RULER));
+        let ruler = Rect::new(r.x, r.y + OVER, r.w, RULER);
+        self.ruler(p, ruler);
         p.rect(wave.x, wave.y, wave.w, wave.h, kit::R2, kit::INK0);
         hit(s, wave, Target::Create(Cr::Edit(Ed::Wave)));
+        // The ruler is thin: the markers' flags under it are its own too.
+        let held = Rect::new(ruler.x, ruler.y, ruler.w, RULER + 14.0);
+        hit(s, held, Target::Create(Cr::Edit(Ed::Scrub)));
         if self.doc().is_empty() {
             return kit::centred(p, wave, kit::BODY, "Empty: record with Rec, or paste");
         }
@@ -304,6 +321,12 @@ impl Session {
                 p.rect(x - w * 0.5, wave.y, w, wave.h, 0.0, tint);
             }
         };
+        if let Some(l) = &self.doc().looped {
+            let (a, b) = (inside(self.x_of(l.span.start)), inside(self.x_of(l.span.end)));
+            p.rect(a, wave.y + wave.h - 4.0, (b - a).max(1.0), 4.0, 2.0, kit::PLAY);
+            line(p, l.span.start, 1.5, fade(kit::PLAY, 0xa0));
+            line(p, l.span.end, 1.5, fade(kit::PLAY, 0xa0));
+        }
         for m in &self.doc().marks {
             line(p, *m, 1.0, fade(kit::AUDIO, 0xc0));
             let x = self.x_of(*m);
@@ -483,7 +506,7 @@ impl Session {
             p.rect(at(f as f64), r.y, 1.5, r.h - 1.0, 0.0, kit::PLAY);
         }
         // The strip is thin: touched a little above and below it too.
-        hit(s, Rect::new(r.x, r.y - 6.0, r.w, r.h + RULER + 6.0), Target::Create(Cr::Edit(Ed::Overview)));
+        hit(s, Rect::new(r.x, r.y - 6.0, r.w, r.h + 6.0), Target::Create(Cr::Edit(Ed::Overview)));
     }
 
     pub(super) fn ruler(&self, p: &mut Painter, r: Rect) {

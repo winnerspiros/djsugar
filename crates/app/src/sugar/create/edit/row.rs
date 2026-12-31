@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
+use super::super::style_marks::mark_of;
 use super::super::{Cr, kit};
 use crate::state::{State, Target};
 use kit::{Look, TOUCH};
@@ -22,7 +23,7 @@ pub fn button<'a>(label: impl Into<Cow<'a, str>>, look: Look, t: Cr) -> Item<'a>
 }
 
 pub fn plain<'a>(label: impl Into<Cow<'a, str>>, t: Cr) -> Item<'a> {
-    button(label, Look::Plain, t)
+    button(label, Look::Quiet, t)
 }
 
 pub fn stepper<'a>(label: impl Into<Cow<'a, str>>, down: Cr, up: Cr) -> Item<'a> {
@@ -36,7 +37,13 @@ pub const HIGH: f32 = TOUCH + kit::S1;
 pub fn places(p: &Painter, w: f32, items: &[Item<'_>]) -> (Vec<Rect>, f32) {
     let (mut x, mut y) = (kit::S2, 0.0);
     let all = items.iter().map(|i| {
-        let own = (p.text_width(kit::LABEL, &i.label) + 20.0).max(TOUCH);
+        // A tool has its mark over its word; a value between its steps, and a word with no mark, stand alone.
+        let mark = mark_of(i.t).filter(|_| i.up.is_none()).map(|m| m.0);
+        let own = match i.up {
+            Some(_) => p.text_width(kit::LABEL, &i.label) + 20.0,
+            None => kit::tool_width(p, mark, &i.label, true),
+        };
+        let own = own.max(TOUCH);
         let own = if i.up.is_some() { own + 2.0 * TOUCH } else { own };
         if x + own > w - kit::S2 && x > kit::S2 {
             (x, y) = (kit::S2, y + TOUCH + kit::S1);
@@ -74,7 +81,8 @@ pub fn draw(p: &mut Painter, s: &mut State, (x, y): (f32, f32), places: &[Rect],
     for (b, i) in places.iter().zip(items) {
         let b = Rect::new(x + b.x, y + b.y, b.w, b.h);
         let Some(up) = i.up else {
-            kit::button(p, s, b, &i.label, i.look, Target::Create(i.t));
+            let mark = mark_of(i.t).map(|m| m.0);
+            kit::tool(p, s, b, (mark, &i.label), i.look, Target::Create(i.t));
             continue;
         };
         p.rect(b.x, b.y, b.w, b.h, kit::R2, kit::INK0);

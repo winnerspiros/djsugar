@@ -208,6 +208,54 @@ fn a_tap_on_the_chosen_clip_and_a_hold_open_its_list() {
 }
 
 #[test]
+fn a_finger_held_on_the_song_opens_lists_and_draws_boxes() {
+    let mut s = song(PHONE);
+    let hold = |s: &mut State, at: (f32, f32)| {
+        s.pointer_down(1, at.0, at.1);
+        crate::clock::pass(std::time::Duration::from_millis(crate::state::LONG_PRESS_MS as u64));
+        s.tick();
+        paint_at(s, PHONE.0, PHONE.1);
+    };
+    // Held on a clip, its list opens, and lifting the finger leaves it open; a row tapped does what it says.
+    let at = on(&s, 4.0, 0.0, 0.6);
+    hold(&mut s, at);
+    s.pointer_up(1, at.1);
+    paint_at(&mut s, PHONE.0, PHONE.1);
+    assert_eq!((s.create.list.menu, s.create.clip), (Some(Menu::Clip), Some(0)));
+    let mute = Cr::Song(Sg::Clip(Ct::Mute));
+    let n = s.create.list.rows.iter().position(|r| r.act == mute).unwrap();
+    let r = s.rect_of(Target::Create(Cr::Song(Sg::Row(n as u16)))).unwrap();
+    s.pointer_down(1, r.x + 20.0, r.y + 20.0);
+    s.pointer_up(1, r.y + 20.0);
+    assert!(s.create.project.clips[0].mute && s.create.list.menu.is_none());
+    // Held on an empty row, then dragged: a box over the clip, and no clip left behind.
+    s.create.choose(Vec::new(), None);
+    paint_at(&mut s, PHONE.0, PHONE.1);
+    let (a, b) = (on(&s, 40.0, 2.0, 0.5), on(&s, 2.0, 0.0, 0.5));
+    hold(&mut s, a);
+    s.pointer_move(1, b.0, b.1);
+    s.pointer_up(1, b.1);
+    assert_eq!((places(&s).len(), s.create.chosen_clips()), (1, vec![0]));
+}
+
+#[test]
+fn a_marker_mutes_its_section_and_changes_the_tempo_and_metre_there() {
+    let mut s = song(DESK);
+    s.create.project.clips = (0..3).map(|k| Clip::new(0, k * 16, 16, Kind::Pattern(0))).collect();
+    for at in [16, 32] {
+        s.create.project.toggle_marker(at);
+    }
+    for m in [Mk::Mute, Mk::Tempo, Mk::Metre] {
+        pick(&mut s, DESK, Menu::Marker(0), Cr::Song(Sg::Marker(0, m)));
+    }
+    let p = &s.create.project;
+    assert_eq!(p.clips.iter().map(|c| c.mute).collect::<Vec<_>>(), [false, true, false]);
+    assert_eq!((p.tempo.clone(), p.metre.clone()), (vec![(16, 124.0)], vec![(16, (3, 4))]));
+    pick(&mut s, DESK, Menu::Marker(0), Cr::Song(Sg::Marker(0, Mk::Mute)));
+    assert!(s.create.project.clips.iter().all(|c| !c.mute), "and heard again");
+}
+
+#[test]
 fn clips_split_mute_colour_merge_and_get_patterns_of_their_own() {
     let mut s = song(DESK);
     s.create.project.clips[0].len = 32;
@@ -284,6 +332,72 @@ fn audio_dropped_over_audio_fades_across() {
     drag(&mut s, Cr::Lane, a, b);
     let c = &s.create.project.clips;
     assert_eq!((c[1].at, c[0].fades, c[1].fades), (24, (0, 8), (8, 0)));
+}
+
+/// A file of `secs` of sound the library knows as `bpm` in `key`.
+fn measured(dir: &std::path::Path, name: &str, secs: f32, bpm: f32, key: Option<(u8, bool)>) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    let flat: Vec<f32> = (0..(secs * 44_100.0) as u32).flat_map(|i| [(i as f32 * 0.03).sin() * 0.4; 2]).collect();
+    std::fs::write(&path, crate::sounds::wav(2, 44_100, &flat)).unwrap();
+    let key = key.map(|(tonic, minor)| sugar_analysis::Key { tonic, minor });
+    crate::library::meta_cache::put(&path, crate::library::Meta { bpm, key, secs });
+    path
+}
+
+#[test]
+fn a_library_song_lands_in_the_songs_time_and_key() {
+    let dir = std::env::temp_dir().join(format!("create-match-{}", std::process::id()));
+    let path = measured(&dir, "Tune.wav", 16.0, 120.0, Some((2, true)));
+    let mut s = song(DESK);
+    // A beat with a melody in C minor at 124: the song in D minor comes down two semitones.
+    s.create.project.patterns[0].notes[4] = vec![Note::new(0, STEP, 60, 100)];
+    let at = on(&s, 33.0, 2.0, 0.5);
+    s.with_create(|c, s| c.drop_audio(s, "Tune", path.clone(), at));
+    let c = s.create.project.clips.last().unwrap().clone();
+    assert_eq!((c.at, c.track, c.fit, c.tempo, c.pitch), (32, 2, true, 120.0, -2.0));
+    assert_eq!(c.len, 128, "sixteen seconds at 120 are eight bars, whatever the song's tempo");
+    // Heard at twice its tempo: set right it plays half as fast, over half the steps.
+    let last = s.create.project.clips.len() - 1;
+    s.create.choose(vec![last], Some(last));
+    clip(&mut s, Ct::Halve);
+    let c = &s.create.project.clips[last];
+    assert_eq!((c.tempo, c.len, c.fit), (60.0, 64, true));
+    clip(&mut s, Ct::Twice);
+    assert_eq!(s.create.project.clips[last].len, 128);
+    // Alone in an empty project it gives the project its tempo and key.
+    s.create.project = crate::create::template(0);
+    s.create.project.clips.clear();
+    s.with_create(|c, s| c.audio_at_cursor(s, "Tune", path.clone()));
+    let p = &s.create.project;
+    assert_eq!((p.bpm, p.root, crate::create::SCALES[p.scale].0), (120.0, 2, "Minor"));
+    assert_eq!((p.clips[0].pitch, p.clips[0].len), (0.0, 128));
+    // A hit is played as it is.
+    let hit = measured(&dir, "Hit.wav", 0.5, 120.0, None);
+    s.with_create(|c, s| c.audio_at_cursor(s, "Hit", hit));
+    assert!(!s.create.project.clips[1].fit);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_song_splits_into_a_group_of_stems_kept_in_step() {
+    let mut s = song(DESK);
+    let tune = PathBuf::from("/t/Tune.opus");
+    let whole = Clip { fit: true, tempo: 98.0, pitch: 3.0, offset: 16, ..Clip::new(0, 32, 64, Kind::Audio(tune)) };
+    s.create.project.clips = vec![whole.clone(), Clip::new(1, 0, 16, Kind::Pattern(0))];
+    let stems =
+        ["drums", "bass", "other", "vocals"].map(|n| (format!("Tune {n}"), PathBuf::from(format!("/t/{n}.opus"))));
+    s.create.list.stems = Some(("Tune".into(), Arc::new(Mutex::new(Some(Ok(stems.to_vec())))), whole));
+    paint_at(&mut s, DESK.0, DESK.1);
+    let p = &s.create.project;
+    assert_eq!(places(&s), [(5, 0, 16), (1, 32, 64), (2, 32, 64), (3, 32, 64), (4, 32, 64)], "tracks opened for them");
+    let of = |k: usize| (p.clips[k].tempo, p.clips[k].pitch, p.clips[k].offset);
+    assert_eq!((of(1), of(2)), ((98.0, 0.0, 16), (98.0, 3.0, 16)), "one tempo for all; drums keep their pitch");
+    let names: Vec<String> = (0..5).map(|t| s.create.track_name(t)).collect();
+    assert_eq!(names, ["Tune", "drums", "bass", "other", "vocals"]);
+    assert!(!p.track(0).under && (1..5).all(|t| p.track(t).under));
+    s.create_key(Key::Char('z'), CTRL);
+    assert_eq!(places(&s).len(), 2, "undone in one step");
 }
 
 #[test]
@@ -805,8 +919,10 @@ fn song_shots() {
         ("song_phone", 2316u32, 1080u32, 2.6f32),
         ("song_phone_menu", 2316, 1080, 2.6),
         ("song_desktop", 1920, 1080, 1.0),
+        ("song_desktop_menu", 1920, 1080, 1.0),
         ("song_desktop_line", 1920, 1080, 1.0),
         ("song_desktop_live", 1920, 1080, 1.0),
+        ("song_desktop_groups", 1920, 1080, 1.0),
         ("song_upright", 1080, 2316, 2.6),
     ] {
         let size = (w as f32 / scale, h as f32 / scale);
@@ -862,6 +978,15 @@ fn song_shots() {
         if name == "song_desktop_line" {
             s.create.list.row = 72.0;
         }
+        if name == "song_desktop_groups" {
+            // One group open and one folded, a tall track and a locked one.
+            let p = &mut s.create.project;
+            for t in [1, 2, 4, 5] {
+                p.track_mut(t).under = true;
+            }
+            (p.track_mut(0).name, p.track_mut(3).name) = ("Drums".into(), "Tops".into());
+            (p.track_mut(3).folded, p.track_mut(2).fixed, p.track_mut(6).size) = (true, true, 200);
+        }
         if name == "song_desktop_live" {
             s.create.launch = true;
             for i in [0, 20, audio] {
@@ -874,7 +999,7 @@ fn song_shots() {
             std::thread::sleep(std::time::Duration::from_millis(5));
             s.create.list.waves.collect();
         }
-        if name == "song_phone_menu" {
+        if name.ends_with("_menu") {
             s.create.open_menu(Menu::Clip, (400.0, 150.0));
             s.create.list.menu_since = None;
         }
