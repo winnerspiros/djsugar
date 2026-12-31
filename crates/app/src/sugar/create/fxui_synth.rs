@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn every_knob_of_every_instrument_is_on_a_page_a_finger_can_turn() {
         let older = [Kind::Synth, Kind::Drums, Kind::Bass808, Kind::Trio, Kind::Bass, Kind::Deep { table: None }];
-        for kind in older.into_iter().chain([Kind::Organ, Kind::Drum, Kind::Epiano]) {
+        for kind in older.into_iter().chain([Kind::Organ, Kind::Drum, Kind::Epiano, Kind::Piano]) {
             let spec = InstrumentSpec::new(kind.clone());
             let parts = spec.groups().len().max(1);
             for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {

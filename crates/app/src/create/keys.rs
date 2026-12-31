@@ -159,7 +159,7 @@ impl Hands {
 }
 
 /// How hard keys are taken to be struck.
-pub const CURVES: [&str; 4] = ["AS PLAYED", "SOFT TOUCH", "FIRM TOUCH", "FIXED"];
+pub const CURVES: [&str; 4] = ["As played", "Soft touch", "Firm touch", "Fixed"];
 
 /// Velocity `v` on curve `n` of [`CURVES`]: soft hands lifted, heavy ones eased, or all alike.
 pub fn curve(n: u8, v: u8) -> u8 {

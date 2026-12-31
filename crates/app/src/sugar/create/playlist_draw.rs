@@ -260,7 +260,7 @@ impl Create {
         }
         let (a, w) = (self.song_x * per, self.lanes.r.w / self.song_px * per);
         let a = a.min(r.w - 4.0);
-        p.outlined(r.x + a, r.y, w.clamp(4.0, r.w - a), r.h, 4.0, fade(TEXT, 0x12), 1.0, fade(TEXT, 0x80));
+        p.outlined(r.x + a, r.y, w.clamp(4.0, r.w - a), r.h, 4.0, fade(TEXT, 0x05), 1.0, fade(TEXT, 0x50));
         if let Some(at) = self.playhead().filter(|_| self.what() == What::Song) {
             p.rect(r.x + (at * per).min(r.w - 1.0), r.y, 1.5, r.h, 0.0, SUGAR);
         }

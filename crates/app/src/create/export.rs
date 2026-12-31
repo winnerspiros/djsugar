@@ -30,7 +30,7 @@ pub enum Range {
 
 impl Range {
     pub const ALL: [(Range, &'static str); 4] =
-        [(Range::Song, "SONG"), (Range::Loop, "LOOP"), (Range::Pattern, "PATTERN"), (Range::Launched, "LAUNCHED")];
+        [(Range::Song, "Song"), (Range::Loop, "Loop"), (Range::Pattern, "Pattern"), (Range::Launched, "Launched")];
 }
 
 /// One file of the whole mix, or one for each part of it.
@@ -47,10 +47,10 @@ pub enum Parts {
 
 impl Parts {
     pub const ALL: [(Parts, &'static str); 4] = [
-        (Parts::Mix, "ONE MIX"),
-        (Parts::Channels, "EACH CHANNEL"),
-        (Parts::Strips, "EACH STRIP"),
-        (Parts::Patterns, "EACH PATTERN"),
+        (Parts::Mix, "One mix"),
+        (Parts::Channels, "Each channel"),
+        (Parts::Strips, "Each strip"),
+        (Parts::Patterns, "Each pattern"),
     ];
 }
 
@@ -66,7 +66,7 @@ pub enum Tail {
 }
 
 impl Tail {
-    pub const ALL: [(Tail, &'static str); 3] = [(Tail::Ring, "RINGS OUT"), (Tail::Cut, "CUT"), (Tail::Wrap, "LOOPS")];
+    pub const ALL: [(Tail, &'static str); 3] = [(Tail::Ring, "Rings out"), (Tail::Cut, "Cut"), (Tail::Wrap, "Loops")];
 }
 
 /// How loud a mix is made; stems keep their level so they still add up to it.
@@ -82,8 +82,8 @@ pub enum Level {
 
 impl Level {
     pub const ALL: [(Level, &'static str); 4] = [
-        (Level::AsMixed, "AS MIXED"),
-        (Level::Peak, "PEAK -1 dB"),
+        (Level::AsMixed, "As mixed"),
+        (Level::Peak, "Peak -1 dB"),
         (Level::Share, "-14 LUFS"),
         (Level::Club, "-9 LUFS"),
     ];

@@ -13,7 +13,7 @@ use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
 use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 
-use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, TEMPO};
+use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, of_song};
 use super::pads::Sounds;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
@@ -152,6 +152,14 @@ fn source(ch: &Channel, slides: bool, made: Option<Inst>) -> Option<studio::Trac
             let v = (spec.value(tune) + ch.pitch).clamp(d.min, d.max);
             set(&mut spec, tune, v);
         }
+        // Every note told to glide, an instrument whose own glide is at nothing takes a short one.
+        _ if ch.play.glide => {
+            if let Some((i, d)) = spec.descs().iter().enumerate().find(|(_, d)| d.name == "Glide")
+                && spec.value(i) == d.min
+            {
+                set(&mut spec, i, if d.max > 1.0 { 80.0 } else { 0.3 });
+            }
+        }
         _ => {}
     }
     // A slid note glides; a sound without its own glide takes a short one.
@@ -287,7 +295,7 @@ pub struct Built {
 }
 
 /// The engine's knob for the project's knob `id`, and its value there at `place` (0 to 1): what to send while it is
-/// turned. None for one that takes a rebuild: a channel's pitch, the tempo, or a knob that is not there.
+/// turned. None for one that takes a rebuild: a channel's or the song's pitch, the tempo, or a knob that is not there.
 pub fn engine_knob(
     p: &Project,
     tracks: &[Option<u16>],
@@ -304,7 +312,7 @@ pub fn engine_knob(
 type Reads = Box<dyn Fn(f32) -> f32>;
 
 fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Option<(ParamId, Scale, Reads)> {
-    let knob = p.knob(id).filter(|_| id != TEMPO)?;
+    let knob = p.knob(id).filter(|_| !of_song(id))?;
     let n = usize::from(id.strip);
     let to = match (id.slot, id.index) {
         (Slot::Source, CHANNEL_PITCH) => return None,
@@ -405,7 +413,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let from =
             (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
         let from: Vec<usize> = from.collect();
-        let slides = p.patterns.iter().any(|pat| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide)));
+        let slid = |pat: &super::Pattern| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide));
+        let slides = ch.play.glide || p.patterns.iter().any(slid);
         let made = match (&ch.sound, file) {
             (Sound::Table(path), _) => {
                 (decoded.raw(path)).map(|s| Inst::Deep { table: Some(put(&mut sp, &mut bank, path, s)) })
@@ -486,6 +495,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
                 loud_db: f.loud,
                 attack_ms: f.attack,
                 release_ms: f.release,
+                formula: f.formula.clone(),
+                abc: f.abc,
                 ..studio::project::Follower::new(from, to.slot, to.index, (low, high))
             })
         };
@@ -551,6 +562,17 @@ pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
 
+/// The song from one step to another as strip `strip` puts it out, after its effects, fader and pan (0 the master).
+pub fn bounce(p: &Project, strip: usize, (from, to): (u32, u32), rate: u32) -> studio::Sample {
+    let clips = clips(p, What::Song);
+    let b = to_studio(p, &clips, 0, &mut Decoded::default());
+    let target = match b.strips.get(strip) {
+        Some(&id) if strip > 0 => studio::Target::Stem(id),
+        _ => studio::Target::Master,
+    };
+    studio::render(&b.project, &b.bank, &setup(rate as f32), target, (ticks(from), ticks(to)), 0.0)
+}
+
 pub use djsugar_engine::audio_out::AudioFormat as Format;
 
 /// A file name in `dir` from `name` that is not taken yet.
@@ -578,6 +600,7 @@ pub fn keep(dir: &Path, name: &str, format: Format, rate: u32, frames: &[f32]) -
 mod tests {
     use super::super::{Note, Play, Point as At, SendTo, Track};
     use super::*;
+    use crate::create::TEMPO;
     use studio::instrument::presets::PRESETS;
 
     fn built(p: &Project) -> Built {

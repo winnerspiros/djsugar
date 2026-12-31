@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use sugar_layout::Rect;
 use sugar_ui::Painter;
 
+use super::kit::Icon;
 use super::{Cr, Create, Grab, MIDI_DEPTH, MIDI_LOOK, RACK, SUGAR, hit, kit, say, stem};
 use crate::create::render::What;
 use crate::create::{Project, bundle, file_name};
@@ -43,6 +44,8 @@ pub const DEVICES: u8 = 5;
 pub const TIED: u8 = 6;
 pub const SYNC: u8 = 7;
 const TABS: [&str; 8] = ["Project", "Parts", "Undo", "Backups", "Export", "Gear", "Tied", "Sync"];
+const MARKS: [Icon; 8] =
+    [Icon::Song, Icon::Clone, Icon::Undo, Icon::Save, Icon::Export, Icon::Piano, Icon::Link, Icon::Metre];
 /// From this wide the tabs stand in one row.
 const ONE_ROW: f32 = 620.0;
 
@@ -250,7 +253,8 @@ impl Create {
             let bar = Rect::new(r.x + kit::S2, r.y + kit::S1 + k as f32 * (high + kit::S1), w, high);
             let on = usize::from(self.sheet.tab).checked_sub(k * per).filter(|n| *n < per).unwrap_or(usize::MAX);
             let tab = |n: usize| Target::Create(Cr::Sheet(Sh::Tab((k * per + n) as u8)));
-            kit::tabs(p, s, bar, &TABS[k * per..(k + 1) * per], (on, on as f32), tab);
+            let items = TABS[k * per..(k + 1) * per].iter().zip(&MARKS[k * per..]).map(|(l, m)| (Some(*m), *l));
+            kit::marked_tabs(p, s, bar, items, (on, on as f32), tab);
         }
         kit::button(p, s, x, "Close", kit::Look::Quiet, Target::Create(Cr::Sheet(Sh::Close)));
         let top = rows as f32 * (high + kit::S1) + kit::S2;
@@ -284,7 +288,7 @@ impl Create {
             ("Pattern to MIDI", false, t(Sh::MidiPattern)),
         ];
         let top = Rect::new(r.x + kit::S3, r.y + kit::S2, r.w - 2.0 * kit::S3, r.h);
-        let end = kit::choices(p, s, (top, r), &self.project.name.to_uppercase(), h, actions);
+        let end = kit::choices(p, s, (top, r), &self.project.name, h, actions);
         let r = Rect::new(r.x + kit::S2, end - kit::S2, r.w - 2.0 * kit::S2, r.y + r.h - end + kit::S2);
         self.open_page(p, s, r);
         if self.sheet.bundling.is_some() {

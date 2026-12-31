@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::presets::PRESETS;
+use djsugar_studio::instrument::sampler::knob;
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
@@ -132,6 +133,61 @@ pub struct Play {
     pub swing: f32,
     /// Ticks played late, or early below 0.
     pub shift: i32,
+    /// The chord each key plays, of [`Play::CHORDS`]; 0 for the key alone.
+    pub chord: u8,
+    /// The most notes that sound at once, the oldest giving way; 0 for as many as there are.
+    pub voices: u8,
+    /// Every note glides from the one before, as if it slid.
+    pub glide: bool,
+    /// The key that sounds the instrument at its own pitch, where keys are pitches.
+    pub root: u8,
+    /// How far a key moves its note's velocity, pan and modulation, -1 to 1 each, and the key that leaves them be.
+    pub track: [f32; 3],
+    pub track_mid: u8,
+}
+
+impl Play {
+    /// The chords a channel can make of every key: a name and the semitones over the key. The last two take
+    /// theirs from the song's scale, so every key plays the chord that belongs on it.
+    pub const CHORDS: [(&'static str, &'static [i8]); 17] = [
+        ("Off", &[0]),
+        ("Octave", &[0, 12]),
+        ("Fifth", &[0, 7]),
+        ("Power", &[0, 7, 12]),
+        ("Major", &[0, 4, 7]),
+        ("Minor", &[0, 3, 7]),
+        ("Sus 2", &[0, 2, 7]),
+        ("Sus 4", &[0, 5, 7]),
+        ("Diminished", &[0, 3, 6]),
+        ("Augmented", &[0, 4, 8]),
+        ("Major 7", &[0, 4, 7, 11]),
+        ("Minor 7", &[0, 3, 7, 10]),
+        ("Seventh", &[0, 4, 7, 10]),
+        ("Major 9", &[0, 4, 7, 11, 14]),
+        ("Minor 9", &[0, 3, 7, 10, 14]),
+        ("In key", &[]),
+        ("Sevenths in key", &[]),
+    ];
+
+    pub fn chord_name(&self) -> &'static str {
+        Self::CHORDS[usize::from(self.chord).min(Self::CHORDS.len() - 1)].0
+    }
+
+    /// The semitones its chord puts over `key`, in a song of `scale` on `root`.
+    pub fn chord_over(&self, key: u8, root: u8, scale: usize) -> Vec<i32> {
+        let shape = usize::from(self.chord).min(Self::CHORDS.len() - 1);
+        let fixed = Self::CHORDS[shape].1;
+        if !fixed.is_empty() {
+            return fixed.iter().map(|s| i32::from(*s)).collect();
+        }
+        // Every other step of the scale from the key's own, or from the one below a key outside it.
+        let steps = super::SCALES[scale.min(super::SCALES.len() - 1)].1;
+        let over = (key + 12 - root % 12) % 12;
+        let first = steps.iter().rposition(|s| *s <= over).unwrap_or(0);
+        let tones = if shape + 1 == Self::CHORDS.len() { 4 } else { 3 };
+        let step = |at: usize| i32::from(steps[at % steps.len()]) + 12 * (at / steps.len()) as i32;
+        (0..tones).map(|k| step(first + 2 * k) - step(first)).collect()
+    }
 }
 
 impl Default for Play {
@@ -149,6 +205,12 @@ impl Default for Play {
             mono: false,
             swing: 1.0,
             shift: 0,
+            chord: 0,
+            voices: 0,
+            glide: false,
+            root: 60,
+            track: [0.0; 3],
+            track_mid: 60,
         }
     }
 }
@@ -261,11 +323,12 @@ impl Channel {
     }
 
     /// The key a step plays: a kit's kick or its own drum, the first pad with a sound, a cut sample's first slice,
-    /// or the sound's own pitch.
+    /// a whole sample's root key, or the sound's own pitch.
     pub fn step_key(&self) -> u8 {
         match &self.sound {
             Sound::Drum(d) => DRUM_KEYS[PARTS[usize::from(*d).min(PARTS.len() - 1)]],
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
+            Sound::Sample(..) => self.spec().map_or(60, |s| s.value(knob::ROOT) as u8),
             Sound::Kit(kit) => Kit::key(kit.pads.iter().position(|p| !p.layers.is_empty()).unwrap_or(0)),
             _ if self.spec().is_some_and(|s| s.kind == Inst::Drums) => DRUM_KEYS[0],
             _ => 60,
@@ -339,11 +402,13 @@ pub struct Hit {
     pub shift: i8,
     pub modulation: u8,
     pub chance: u8,
+    /// How fast its key is let go, 0 to 127; 64 plain.
+    pub release: u8,
 }
 
 impl Default for Hit {
     fn default() -> Self {
-        Hit { pan: 0, fine: 0, pitch: 0, shift: 0, modulation: 0, chance: 100 }
+        Hit { pan: 0, fine: 0, pitch: 0, shift: 0, modulation: 0, chance: 100, release: 64 }
     }
 }
 
@@ -433,6 +498,7 @@ impl Pattern {
                 fine: h.fine,
                 modulation: h.modulation,
                 chance: h.chance,
+                release: h.release,
                 ..Note::new(
                     (k as u32 * STEP).saturating_add_signed(i32::from(h.shift)),
                     STEP,
