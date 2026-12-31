@@ -79,6 +79,7 @@ impl EffectKind {
             EffectKind::Dehum => super::dehum::DEHUM_PRESETS,
             EffectKind::Tame => super::tame::TAME_PRESETS,
             EffectKind::Carve => super::carve::CARVE_PRESETS,
+            EffectKind::Opto => super::opto::OPTO_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }

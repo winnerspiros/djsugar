@@ -21,6 +21,7 @@ mod imager;
 mod kit;
 mod linear;
 mod modulation;
+mod opto;
 mod pitch;
 mod presets;
 mod pump;
@@ -59,6 +60,7 @@ pub use hush::*;
 pub use imager::*;
 pub use linear::*;
 pub use modulation::*;
+pub use opto::*;
 pub use pitch::*;
 pub use presets::Preset;
 pub use pump::*;
@@ -282,6 +284,7 @@ effects! {
     Dehum "Dehum" Eq DEHUM_PARAMS Dehum;
     Tame "Tame" Eq TAME_PARAMS Tame;
     Carve "Carve" Dynamics CARVE_PARAMS Carve;
+    Opto "Opto" Dynamics OPTO_PARAMS Opto;
 }
 
 impl EffectKind {
@@ -418,6 +421,7 @@ impl EffectSpec {
             (EffectKind::Rig, 2) => &AMP_VOICES,
             (EffectKind::Rig, 8) => &SPEAKERS,
             (EffectKind::Dehum, 0) => &MAINS,
+            (EffectKind::Opto, 2) => &SWITCH,
             _ => return None,
         })
     }
