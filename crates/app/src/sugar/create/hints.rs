@@ -434,10 +434,7 @@ fn song(t: Sg) -> Hint {
             Lk::Knobs => ("The chosen clips' knobs under the song", ""),
             Lk::Crossfade => ("Audio clips laid over one another fade into each other", ""),
             Lk::Match => ("Songs put in are fitted to the tempo and key", ""),
-            Sg::Type(_) => ("Type the number", ""),
-        Sg::Jump(_) => ("The tempo changes at once here, or little by little", ""),
-        Sg::Untempo(_) => ("Takes this tempo away", ""),
-        #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
+            #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
             _ => ("", ""),
         },
         Sg::Pattern(_) => ("The next touch puts this pattern in", ""),
@@ -455,6 +452,9 @@ fn song(t: Sg) -> Hint {
         Sg::Overview => ("The whole song; drag to go along it", ""),
         Sg::Turn(_) => ("Drag to change the chosen clips; double tap to put back", ""),
         Sg::More(m) => more(m),
+        Sg::Type(_) => ("Type the number", ""),
+        Sg::Jump(_) => ("The tempo changes at once here, or little by little", ""),
+        Sg::Untempo(_) => ("Takes this tempo away", ""),
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => ("", ""),
     }
@@ -806,7 +806,7 @@ fn rec(t: Rc) -> Hint {
         Rc::Inputs | Rc::Input(_) => "What is recorded",
         Rc::Bounce => "Renders a strip into the editor",
         Rc::Channels => "Which of the device's inputs",
-        Rc::Hear => "You hear yourself through the strip",
+        Rc::Hear => "You hear yourself: never, always, or only while it is kept",
         Rc::Gain(_) => "The input louder or softer",
         Rc::PunchIn | Rc::PunchOut => "Recording starts or ends at the cursor by itself",
         Rc::Loop => "Goes round the loop, a take each time",
@@ -815,10 +815,10 @@ fn rec(t: Rc) -> Hint {
         Rc::Catch => "Keeps what came in before you pressed Record",
         Rc::Throughs | Rc::Through(_) => "The strip whose effects you hear yourself through",
         Rc::Takes => "The takes under the song, to pick the best of each part",
-        Rc::Lane(_) => "Drag over the part this take plays",
-        Rc::Whole(_) => "The whole of this take",
-        Rc::LanePage => "The next takes",
-        Rc::KeepPlayed => "Lets go of takes nothing plays",
+        Rc::Lane(_) => "Drag over the part this take plays; its name for all of it",
+        Rc::Lead(_) => "Bars played before recording starts",
+        Rc::Way => "A take goes in between, over what is there, or on top of it",
+        Rc::Wait => "The take begins with the first sound that comes",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => "",
     };

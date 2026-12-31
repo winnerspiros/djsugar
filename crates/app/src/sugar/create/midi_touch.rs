@@ -42,7 +42,7 @@ pub struct Touches {
 
 /// Grounds, pictures and grids: where a finger comes down on them is what counts, so no button can stand for one.
 fn place(t: Cr) -> bool {
-    use {edit::Ed, fxui::Fx, mixer::Mx, pads::Pd, pianoroll::Pr, rack::Rk, sound::Sp, super::windows::Wn};
+    use {super::windows::Wn, edit::Ed, fxui::Fx, mixer::Mx, pads::Pd, pianoroll::Pr, rack::Rk, sound::Sp};
     pans(t)
         || matches!(t, Cr::Learn | Cr::Files | Cr::More | Cr::Shield | Cr::Midi(_) | Cr::Sheet(_) | Cr::Rename(_))
         || matches!(t, Cr::Rack(Rk::Ground | Rk::Bars | Rk::Cells) | Cr::Mix(Mx::Ground(_)))
