@@ -286,7 +286,8 @@ impl Create {
                 return live.stop();
             }
             if std::mem::take(&mut self.transport.waiting) {
-                return live.await_key(false);
+                live.await_key(false);
+                return self.strips_let_go();
             }
             if held {
                 self.transport.started = Some(crate::clock::now());
@@ -312,6 +313,9 @@ impl Create {
         if let Some(live) = self.live.as_mut().filter(|l| l.playing() || self.transport.waiting) {
             live.await_key(false);
             live.stop();
+            if self.transport.waiting {
+                self.strips_let_go();
+            }
         }
         (self.transport.waiting, self.transport.paused, self.transport.started) = (false, None, None);
     }
@@ -327,8 +331,8 @@ impl Create {
     /// What plays is held where it is.
     pub(super) fn hold_now(&mut self) {
         let now = (self.what(), self.cursor);
-        // A take of an input ends with the music.
-        let taking = self.rec.span().is_some();
+        // A take of an input or of armed strips ends with the music.
+        let taking = self.rec.span().is_some() || self.rec.strips_roll();
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             live.stop();
             (self.transport.paused, self.transport.started) = ((!taking).then_some(now), None);
@@ -341,6 +345,7 @@ impl Create {
             return;
         }
         let (what, plan) = (self.what(), self.plan(false));
+        self.strips_begin(s, &plan);
         if let Some(live) = &mut self.live {
             live.plan(plan);
             live.sync(&self.project, what);

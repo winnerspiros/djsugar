@@ -24,6 +24,7 @@ use crate::sugar::fade;
 pub mod booth;
 pub mod lanes;
 mod safe;
+mod strips;
 mod tape;
 
 use booth::{Beat, Chain, Hear, When};
@@ -240,6 +241,9 @@ pub struct Recorder {
     mix: Option<djsugar_engine::MasterFeed>,
     taking: Option<Taking>,
     keeping: Option<Keeping>,
+    /// The armed strips being kept, and those on their way to the song.
+    rolling: Option<strips::Rolling>,
+    writing: Option<strips::Writing>,
     /// A take that never got to be kept.
     lost: Option<PathBuf>,
     /// The probe being listened for, and since when.
@@ -281,6 +285,8 @@ impl Default for Recorder {
             mix: None,
             taking: None,
             keeping: None,
+            rolling: None,
+            writing: None,
             lost: None,
             probing: None,
             late: Vec::new(),
@@ -316,7 +322,16 @@ impl Recorder {
     }
 
     pub fn busy(&self) -> bool {
-        self.tape.is_some() || self.keeping.is_some() || self.lanes.busy()
+        self.tape.is_some()
+            || self.keeping.is_some()
+            || self.strips_roll()
+            || self.writing.is_some()
+            || self.lanes.busy()
+    }
+
+    /// Whether armed strips are being kept.
+    pub fn strips_roll(&self) -> bool {
+        self.rolling.is_some()
     }
 
     fn find_lost(&mut self) {
@@ -919,6 +934,7 @@ impl Create {
             return;
         }
         (self.song, self.launch) = (true, false);
+        self.strips_keep((from, lead), kept, looped);
         let (what, plan) = (self.what(), self.plan(true));
         if let Some(live) = &mut self.live {
             live.plan(plan);
@@ -944,6 +960,7 @@ impl Create {
         if song && self.live.as_ref().is_some_and(|l| l.playing()) {
             self.play(s);
         }
+        self.strips_end();
         let late = self.lateness(s);
         let Some(tape) = &self.rec.tape else {
             self.rec.lost = t.safe;
@@ -1103,6 +1120,7 @@ impl Create {
 
     /// Another project is open: a take for the last one is not its own, and waits to be found.
     pub(super) fn rec_let_go(&mut self) {
+        self.strips_let_go();
         if let Some(k) = self.rec.keeping.take() {
             self.rec.lost = k.safe;
         }
@@ -1137,6 +1155,7 @@ impl Create {
         if !self.rec.lanes.held() {
             self.lanes_tick(s);
             self.take_kept(s);
+            self.strips_tick(s);
         }
         // Back from another page, the input let go meanwhile is taken up again.
         if self.rec.tape.as_ref().is_some_and(Tape::is_away) {
@@ -1739,6 +1758,109 @@ mod tests {
         r.press(Rc::Through(0));
         r.run(1);
         assert!(r.s.create.rec.runs.is_none());
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    impl Rig {
+        /// Plays `n` lots of 20 buffers, the strips' keeper looking in at its own pace, and waits for what was kept.
+        fn play_armed(&mut self, n: usize) {
+            self.s.create.recording = true;
+            self.s.create_press(Cr::Play, (0.0, 0.0));
+            assert!(self.s.create.rec.strips_roll(), "Record and Play are enough");
+            for _ in 0..n {
+                self.run(20);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            self.s.create_press(Cr::Play, (0.0, 0.0));
+            self.run(41);
+            while self.s.create.rec.writing.is_some() {
+                self.s.with_create(|c, s| c.rec_tick(s));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
+
+    #[test]
+    fn an_armed_strip_lands_on_the_song_to_the_frame_with_no_input_at_all() {
+        let dir = std::env::temp_dir().join(format!("create-arm-{}", std::process::id()));
+        crate::store::keep_in(Some(dir.clone()));
+        let mut p = project();
+        p.clips.push(Clip::new(0, 0, 32, Kind::Pattern(0)));
+        // A limiter holds the drums back; the take is as if it did not.
+        let limiter = djsugar_studio::fx::EffectKind::ALL
+            .iter()
+            .position(|k| *k == djsugar_studio::fx::EffectKind::Limiter)
+            .map_or(0, |n| n as u8 + 1);
+        p.strips[1].inserts[0] = Insert::new(limiter);
+        p.strips[1].output = 3;
+        let want = render::bounce(&p, 1, (0, 16), RATE);
+        let mut r = rig(p, 0);
+        (r.s.create.rec.tape, r.s.create.rec.open) = (None, false);
+        r.s.with_create(|c, s| c.mix_press(s, super::super::mixer::Mx::Arm(1)));
+        assert_eq!(r.s.create.armed_strips(), [1]);
+        r.play_armed(12);
+        let c = r.s.create.project.clips.last().unwrap().clone();
+        assert_eq!((c.at, c.offset, c.name.as_str()), (0, 0, "Drums take"));
+        assert_eq!(r.s.create.project.track(c.track).strip, 3, "it plays where its strip does");
+        let Kind::Audio(path) = &c.kind else { panic!("{c:?}") };
+        let took: Vec<f32> = sugar_decode::file(path).unwrap().frames.iter().map(|f| f[0]).collect();
+        let late = behind(&took[..90_000], &want.left[4_800..][..60_000], 6_000);
+        assert_eq!(late, 4_800, "on its own frames");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_strips_take_ends_at_a_pause_and_waits_with_the_music_for_the_first_key() {
+        let dir = std::env::temp_dir().join(format!("create-arm-pause-{}", std::process::id()));
+        crate::store::keep_in(Some(dir.clone()));
+        let mut p = project();
+        p.clips.push(Clip::new(0, 0, 32, Kind::Pattern(0)));
+        let mut r = rig(p, 0);
+        (r.s.create.rec.tape, r.s.create.rec.open, r.s.create.recording) = (None, false, true);
+        r.s.with_create(|c, s| c.mix_press(s, super::super::mixer::Mx::Arm(1)));
+        r.s.create_press(Cr::Play, (0.0, 0.0));
+        r.run(20);
+        let pause = Cr::Transport(super::super::transport::Tp::Pause);
+        r.s.create_press(pause, (0.0, 0.0));
+        assert!(!r.s.create.held(), "the take would have a hole in it");
+        r.run(20);
+        assert!(!r.s.create.rec.strips_roll());
+        r.s.create_press(Cr::Transport(super::super::transport::Tp::Wait), (0.0, 0.0));
+        r.s.create_press(Cr::Play, (0.0, 0.0));
+        assert!(r.s.create.waiting() && r.s.create.rec.strips_roll());
+        r.s.create_press(Cr::Play, (0.0, 0.0));
+        assert!(!r.s.create.waiting() && !r.s.create.rec.strips_roll(), "called off, nothing is kept");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_strips_take_leaves_other_arrangements_alone_and_the_master_is_not_armed() {
+        let dir = std::env::temp_dir().join(format!("create-arm2-{}", std::process::id()));
+        crate::store::keep_in(Some(dir.clone()));
+        let mut p = project();
+        // Vocals on the second track of the first arrangement; the second one is open, with only the beat.
+        p.clips.push(Clip::new(1, 0, 16, Kind::Audio("/vocals.opus".into())));
+        p.track_mut(1).strip = 2;
+        p.add_arrangement();
+        p.clips = vec![Clip::new(0, 0, 32, Kind::Pattern(0))];
+        // The drums are heard through a send alone.
+        p.strips[1].output = crate::create::NOWHERE;
+        p.strips[1].sends = vec![crate::create::SendTo { to: 3, level: 0.5, pre: false }];
+        let mut r = rig(p, 0);
+        r.s.with_create(|c, s| [0, 1].map(|i| c.mix_press(s, super::super::mixer::Mx::Arm(i))));
+        assert_eq!(r.s.create.armed_strips(), [1], "the master is for Export");
+        r.play_armed(6);
+        let c = r.s.create.project.clips.last().unwrap().clone();
+        assert!(c.track > 1 && c.mute, "on a track no arrangement plays, waiting: {c:?}");
+        assert_eq!(r.s.create.project.track(1).strip, 2, "the vocals still go through their strip");
+        // Without Record nothing is kept.
+        r.s.create.recording = false;
+        r.s.create_press(Cr::Play, (0.0, 0.0));
+        assert!(!r.s.create.rec.strips_roll());
+        r.s.create_press(Cr::Play, (0.0, 0.0));
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }
