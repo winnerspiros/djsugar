@@ -20,7 +20,7 @@ pub const MODES: [&str; 3] = ["Poly", "Mono", "Legato"];
 pub const LFO_MODES: [&str; 3] = ["Free", "Each note", "Once"];
 
 /// Lengths in beats an LFO or the echo can keep to; 0 runs by its own rate.
-const BEATS: [f32; 15] =
+pub const BEATS: [f32; 15] =
     [0.0, 0.125, 1.0 / 6.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0, 16.0, 32.0];
 pub const BEAT_NAMES: [&str; 15] = [
     "Free", "1/32", "1/16 T", "1/16", "1/8 T", "1/8", "1/4 T", "1/8 dot", "1/4", "1/4 dot", "1/2", "1 bar", "2 bars",
