@@ -1362,6 +1362,35 @@ fn an_edit_of_a_big_song_reaches_the_studio_within_a_frame() {
     assert!(ms < if cfg!(debug_assertions) { 60.0 } else { 8.0 }, "{ms:.1} ms");
 }
 
+#[test]
+fn a_finger_moves_the_song_while_launching_and_a_tap_launches() {
+    let mut s = song(PHONE);
+    s.create.project.clips = (0..12).map(|k| Clip::new(k % 3, k as u32 * 16, 16, Kind::Pattern(0))).collect();
+    s.create.launch_mode();
+    paint_at(&mut s, PHONE.0, PHONE.1);
+    let launched = |s: &State| s.create.project.clips.iter().filter(|c| c.launched).count();
+    let at = on(&s, 4.0, 0.0, 0.5);
+    s.pointer_down(1, at.0, at.1);
+    assert_eq!(launched(&s), 0, "not before it is known to be a tap");
+    for k in 1..=8 {
+        s.pointer_move(1, at.0 - 20.0 * k as f32, at.1);
+    }
+    s.pointer_up(1, at.1);
+    assert!(s.create.song_x > 1.0 && launched(&s) == 0, "dragged, the song moved: {}", s.create.song_x);
+    (s.create.song_x, s.create.list.pan) = (0.0, Default::default());
+    paint_at(&mut s, PHONE.0, PHONE.1);
+    s.pointer_down(1, at.0, at.1);
+    s.pointer_up(1, at.1);
+    assert!(s.create.project.clips[0].launched && launched(&s) == 1, "tapped, it is launched");
+    // Waiting for nothing, a launch comes with the touch.
+    s.create.list.perf.sync = super::playlist_perf::SYNC.iter().position(|x| x.0 == "At once").unwrap();
+    paint_at(&mut s, PHONE.0, PHONE.1);
+    let next = on(&s, 20.0, 1.0, 0.5);
+    s.pointer_down(1, next.0, next.1);
+    assert!(s.create.project.clips[1].launched);
+    s.pointer_up(1, next.1);
+}
+
 /// Long presses, second fingers and launching anywhere on the page, in any order: nothing stays held once the fingers
 /// are up, what is chosen is there, and undo goes back to the song it was.
 #[test]

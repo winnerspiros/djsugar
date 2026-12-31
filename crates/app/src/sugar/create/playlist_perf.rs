@@ -88,6 +88,11 @@ pub struct Perf {
 }
 
 impl Perf {
+    /// Whether a launch waits for nothing.
+    pub fn at_once(&self) -> bool {
+        SYNC[self.sync % SYNC.len()].1 == 1
+    }
+
     /// The step a launch made at `now` takes hold on.
     fn point(&self, p: &Project, now: f32) -> u32 {
         let q = match SYNC[self.sync % SYNC.len()].1 {
