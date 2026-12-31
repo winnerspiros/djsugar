@@ -252,7 +252,7 @@ impl Shared {
                 continue;
             }
             looks += 1;
-            if looks % LOOKS != 0 {
+            if !looks.is_multiple_of(LOOKS) {
                 std::hint::spin_loop();
                 continue;
             }
@@ -317,7 +317,7 @@ impl Pool {
             }
             idle += 1;
             // A helper is on the last tasks. Should the system have taken its core, ours may be the one it needs.
-            if idle % 4096 == 0 {
+            if idle.is_multiple_of(4096) {
                 std::thread::yield_now();
             } else {
                 std::hint::spin_loop();
