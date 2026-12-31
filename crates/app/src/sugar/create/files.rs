@@ -199,9 +199,9 @@ impl Create {
 
     /// Puts `p` in place of the project open; the edit before it can still be gone back to.
     pub(super) fn put_project(&mut self, p: Project, path: Option<PathBuf>) {
-        self.automix_end();
         self.edit();
         self.song_left();
+        self.history.another();
         self.project = p;
         // A note on its way to being audio was the other project's.
         self.panel.keeping = None;
