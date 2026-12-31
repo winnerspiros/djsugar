@@ -631,6 +631,10 @@ impl Create {
     /// Takes the hits found since the last frame and cuts on them the clips that asked, where they still stand as
     /// they did.
     pub(super) fn hits_tick(&mut self, s: &mut State) {
+        // Not under a finger, which holds clips by their places: the cuts wait for it to lift.
+        if self.list.hold.is_some() {
+            return;
+        }
         let Some((found, asked)) = &self.list.hits else { return };
         if found.lock().map_or(true, |g| g.is_none()) {
             return;
