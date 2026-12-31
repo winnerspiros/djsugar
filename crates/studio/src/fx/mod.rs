@@ -30,6 +30,7 @@ mod pump;
 mod rhythm;
 mod rider;
 mod rig;
+mod rise;
 mod smear;
 mod space;
 mod stereo;
@@ -72,6 +73,7 @@ pub use pump::*;
 pub use rhythm::*;
 pub use rider::*;
 pub use rig::*;
+pub use rise::*;
 pub use smear::*;
 pub use space::*;
 pub use stereo::*;
@@ -294,6 +296,7 @@ effects! {
     Harmony "Harmony" Pitch HARMONY_PARAMS Harmony;
     Looper "Loop" Beat LOOP_PARAMS Looper;
     Sweep "Sweep" Filter SWEEP_PARAMS Sweep;
+    Rise "Rise" Beat RISE_PARAMS Rise;
 }
 
 impl EffectKind {
