@@ -92,10 +92,10 @@ const DRIFT: f64 = 0.125;
 const TEMPO_EASE: f64 = 0.2;
 const TEMPO_STEP: f64 = 0.1;
 
-/// Who holds a key: a finger on the screen, a key of the computer's, or a keyboard by its port.
+/// Who holds a key: a finger by the pad it is on, a key of the computer's, or a keyboard by its port.
 #[derive(Clone, Debug, PartialEq)]
 pub enum By {
-    Finger,
+    Finger(u8),
     Letter,
     Port(Box<str>),
 }
@@ -115,8 +115,8 @@ impl Hold {
     }
 }
 
-/// Every key held, once for the screen, once for the computer's keys and once for each of a keyboard's: a note ends
-/// as the last lets go of it.
+/// Every key held, once for each finger, once for the computer's keys and once for each of a keyboard's: a note
+/// ends as the last lets go of it.
 #[derive(Debug, Default)]
 struct Holds(Mutex<Vec<Hold>>);
 
@@ -152,6 +152,15 @@ impl Holds {
     }
 }
 
+/// A strike of a track's to write down on `line` once that has passed.
+#[derive(Debug)]
+struct Ahead {
+    due: std::time::Instant,
+    track: u16,
+    note: Note,
+    line: u32,
+}
+
 #[derive(Debug)]
 pub struct Live {
     studio: studio::Studio,
@@ -170,8 +179,8 @@ pub struct Live {
     heard: Receiver<Stroke>,
     hear: SyncSender<Stroke>,
     take: Take,
-    /// Strikes that stand for a line still to come, and when it does: written down sooner, they would be played there.
-    ahead: Vec<(std::time::Instant, Heard)>,
+    /// Strikes that stand for a line still to come: written down sooner, they would be played there.
+    ahead: Vec<Ahead>,
     /// Every message keyboards send and its port, for MIDI learn and the gear's own maps.
     moved: Receiver<Sent>,
     move_to: SyncSender<Sent>,
@@ -607,20 +616,21 @@ impl Live {
         }
     }
 
-    /// Strikes `key` on `channel` again and again, `every` of the engine's ticks, until sent again at velocity 0.
+    /// Strikes `key` on `channel` for `by` again and again, `every` of the engine's ticks, until sent again at
+    /// velocity 0.
     /// The track is given, to be let go of whatever becomes of the channel.
-    pub fn roll(&self, channel: usize, key: u8, velocity: f32, every: i64) -> Option<u16> {
+    pub fn roll(&self, channel: usize, key: u8, velocity: f32, every: i64, by: By) -> Option<u16> {
         let track = self.tracks.get(channel).copied().flatten()?;
-        self.roll_on(track, key, velocity, every);
+        self.roll_on(track, key, velocity, every, by);
         Some(track)
     }
 
     /// [`Live::roll`] on a track it gave.
-    pub fn roll_on(&self, track: u16, key: u8, velocity: f32, every: i64) {
+    pub fn roll_on(&self, track: u16, key: u8, velocity: f32, every: i64, by: By) {
         if velocity <= 0.0 {
-            return self.let_go(track, key, &By::Finger);
+            return self.let_go(track, key, &by);
         }
-        self.holds.take(Hold { track, key, by: By::Finger, roll: Some((velocity, every)) });
+        self.holds.take(Hold { track, key, by, roll: Some((velocity, every)) });
         self.studio.notes().repeat(track, key, velocity, every);
     }
 
@@ -709,6 +719,13 @@ impl Live {
         self.waiting.load(Ordering::Relaxed)
     }
 
+    /// `what` is open now: strikes still to be written into something else are not written into it.
+    pub fn opened(&mut self, what: What) {
+        if self.built.as_ref().is_none_or(|b| b.1 != what) {
+            self.ahead.clear();
+        }
+    }
+
     /// What was played since the last call: keys as they go down, and each note once it is let go, held as long
     /// as its key was. Stopping lets go of them all.
     pub fn heard(&mut self) -> Vec<Heard> {
@@ -730,7 +747,11 @@ impl Live {
         // A key is struck to what is heard, which the engine played a moment before.
         let bpm = self.built.as_ref().map_or(120.0, |b| f64::from(b.0.bpm));
         let moment = std::time::Instant::now();
-        out.extend(self.ahead.extract_if(.., |a| !playing || a.0 <= moment).map(|a| a.1));
+        for a in self.ahead.extract_if(.., |a| !playing || a.due <= moment) {
+            // Its channel may have moved since, or be gone.
+            let channel = self.tracks.iter().position(|t| *t == Some(a.track));
+            out.extend(channel.map(|c| Heard::Rolled(c, a.note, a.line)));
+        }
         let late = djsugar_engine::output_delay() * bpm / 60.0 * studio::PPQ as f64;
         for r in self.studio.struck() {
             let Some(channel) = self.tracks.iter().position(|t| *t == Some(r.track)) else { continue };
@@ -754,12 +775,12 @@ impl Live {
                 let line = placed(r.line).map_or(n.at, |l| l.1.at);
                 // Round the loop's end, a line ahead is behind.
                 let to = if r.tick - r.line > r.every as f64 { r.line + here.span - r.tick } else { r.line - r.tick };
-                let strike = Heard::Rolled(c, n, line);
                 if to > 0.0 {
                     let secs = (to + late) / studio::PPQ as f64 * 60.0 / bpm.max(1.0) + 0.02;
-                    self.ahead.push((moment + std::time::Duration::from_secs_f64(secs), strike));
+                    let due = moment + std::time::Duration::from_secs_f64(secs);
+                    self.ahead.push(Ahead { due, track: r.track, note: n, line });
                 } else {
-                    out.push(strike);
+                    out.push(Heard::Rolled(c, n, line));
                 }
             }
         }
@@ -1185,13 +1206,15 @@ mod tests {
             live.heard().iter().filter(|h| matches!(h, Heard::Down { .. })).count()
         };
         for screen_first in [true, false] {
-            let track = live.roll(2, 42, 0.8, 240).unwrap();
+            let track = live.roll(2, 42, 0.8, 240, By::Finger(0)).unwrap();
             sink("Pads", [0x99, 38, 90]);
             assert!(strikes(&mut live) > 1);
-            let ends: [&dyn Fn(); 2] = [&|| live.roll_on(track, 42, 0.0, 0), &|| sink("Pads", [0x89, 38, 0])];
+            let ends: [&dyn Fn(); 2] =
+                [&|| live.roll_on(track, 42, 0.0, 0, By::Finger(0)), &|| sink("Pads", [0x89, 38, 0])];
             ends[usize::from(!screen_first)]();
             assert!(strikes(&mut live) > 1, "the other still holds it");
-            let ends: [&dyn Fn(); 2] = [&|| live.roll_on(track, 42, 0.0, 0), &|| sink("Pads", [0x89, 38, 0])];
+            let ends: [&dyn Fn(); 2] =
+                [&|| live.roll_on(track, 42, 0.0, 0, By::Finger(0)), &|| sink("Pads", [0x89, 38, 0])];
             ends[usize::from(screen_first)]();
             strikes(&mut live);
             assert_eq!(strikes(&mut live), 0);

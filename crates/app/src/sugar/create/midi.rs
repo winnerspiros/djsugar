@@ -199,7 +199,10 @@ impl Create {
     /// Puts what is played on keyboards into the open pattern while recording: held as long as the keys were, where
     /// the loop was, or stepped in one after another when stopped. Over the song it goes where the song is.
     pub(super) fn take_keys(&mut self) {
-        let Some(heard) = self.live.as_mut().map(Live::heard) else { return };
+        let what = self.what();
+        let Some(live) = &mut self.live else { return };
+        live.opened(what);
+        let heard = live.heard();
         let playing = self.live.as_ref().is_some_and(Live::playing);
         if !playing && !self.midi.fresh.is_empty() && heard.is_empty() {
             self.midi.fresh.clear();

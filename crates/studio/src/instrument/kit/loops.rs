@@ -180,12 +180,23 @@ impl Kit {
         }
     }
 
-    /// Cuts the slice under share `at` in two there; the pad that starts there, unless no pad is free or a cut is
-    /// there already. The slices after it move up; other pads stay.
+    /// Cuts the first slice over share `at`: see [`Kit::cut_slice`].
     pub fn cut_at(&mut self, at: f32) -> Option<usize> {
+        let i = self.places().into_iter().find(|&i| self.over(i, at))?;
+        self.cut_slice(i, at)
+    }
+
+    /// Whether slice `i` can be cut at share `at`.
+    fn over(&self, i: usize, at: f32) -> bool {
         let close = 1e-4;
+        self.slice(i).is_some_and(|p| at > p.0 + close && at < p.1 - close)
+    }
+
+    /// Cuts slice `i` in two at share `at`; the pad that starts there, unless no pad is free or a cut is there
+    /// already. The slices after it move up; other pads stay.
+    pub fn cut_slice(&mut self, i: usize, at: f32) -> Option<usize> {
         let on = self.places();
-        let n = on.iter().position(|&i| self.slice(i).is_some_and(|p| at > p.0 + close && at < p.1 - close))?;
+        let n = on.iter().position(|&k| k == i).filter(|_| self.over(i, at))?;
         let mut all: Vec<Pad> = on.iter().map(|&i| self.pads[i].clone()).collect();
         let mut after = all[n].clone();
         all[n].layers[0].part.1 = at;
@@ -317,6 +328,11 @@ mod tests {
         let mut k = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.5), (0.5, 1.0)], Some(120.0));
         assert_eq!(k.cut_at(0.25), Some(1));
         assert_eq!(k.cut_at(0.25), None, "one is there");
+        // Of two pads on the same part, the one asked for is cut.
+        let mut two = k.clone();
+        *two.pad_mut(9) = two.pads[0].clone();
+        assert_eq!((two.cut_slice(9, 0.1), two.slice(0)), (Some(9), k.slice(0)));
+        assert_eq!((two.slice(2), two.slice(9)), (Some((0.0, 0.1)), Some((0.1, 0.25))));
         let parts = |k: &Kit| (0..k.pads.len()).filter_map(|i| k.slice(i)).collect::<Vec<_>>();
         assert_eq!(parts(&k), [(0.0, 0.25), (0.25, 0.5), (0.5, 1.0)]);
         assert_eq!(k.pads[2].name, "3");
