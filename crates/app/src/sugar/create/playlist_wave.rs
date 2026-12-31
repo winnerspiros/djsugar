@@ -130,6 +130,11 @@ impl Waves {
         self.kept.get(path).is_some_and(|k| k.read && k.peaks.is_none())
     }
 
+    /// `path`'s waveform when it has been read, without asking for it.
+    pub fn peek(&self, path: &Path) -> Option<Arc<Peaks>> {
+        self.kept.get(path)?.peaks.clone()
+    }
+
     /// The tempo and key heard in `path`, once listened to; asked for the first time they are wanted.
     pub fn heard(&mut self, path: &Path) -> Option<Heard> {
         self.get(path, true);
