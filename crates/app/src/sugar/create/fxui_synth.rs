@@ -49,6 +49,16 @@ impl Heard {
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
     }
+
+    /// Takes the note once it is played, whether or not its picture is on the screen still.
+    pub(super) fn collect(&mut self) {
+        if let Some((of, job)) = &self.job
+            && let Some(note) = job.lock().ok().and_then(|mut g| g.take())
+        {
+            self.done = Some((of.clone(), note));
+            self.job = None;
+        }
+    }
 }
 
 /// Plays one note of `spec` in the middle of its range.
@@ -145,6 +155,13 @@ impl Create {
                     None => chip(p, s, b, "As it came", false, Cr::Fx(Fx::Plain)),
                 };
             }
+            // More of them than fit: how far down the list is, in the gap beside it.
+            if most > 0.0 {
+                let (all, at) = (side.h + most, self.fx.scrolled_by());
+                let x = side.x + side.w + 4.0;
+                p.rect(x, side.y, 3.0, side.h, 1.5, kit::INK0);
+                p.rect(x, side.y + side.h * at / all, 3.0, side.h * side.h / all, 1.5, kit::TEXT3);
+            }
             body = Rect::new(body.x + PARTS + S3, body.y, body.w - PARTS - S3, body.h);
         }
         let (_, first, count) = parts[part];
@@ -194,12 +211,7 @@ impl Create {
         kit::well(p, r);
         hit(s, r, Target::Create(Cr::Sound(sound::Sp::Hear)));
         let heard = &mut self.heard_note;
-        if let Some((of, job)) = &heard.job
-            && let Some(note) = job.lock().ok().and_then(|mut g| g.take())
-        {
-            heard.done = Some((of.clone(), note));
-            heard.job = None;
-        }
+        heard.collect();
         if heard.job.is_none() && heard.done.as_ref().is_none_or(|d| d.0 != *spec) {
             let slot = Arc::new(Mutex::new(None));
             let (put, of) = (slot.clone(), spec.clone());
@@ -292,6 +304,22 @@ mod tests {
                 assert!(lost.is_empty(), "{kind:?} at {w} shows no {lost:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_note_still_being_played_for_its_picture_does_not_keep_another_page_awake() {
+        let mut s = open(Kind::Boom);
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.heard_note.busy());
+        s.create.section = super::super::SONG;
+        for _ in 0..2000 {
+            paint_at(&mut s, 890.0, 411.0);
+            if !s.create.heard_note.busy() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never taken");
     }
 
     #[test]

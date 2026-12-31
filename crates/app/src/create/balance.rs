@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use djsugar_studio as studio;
-use djsugar_studio::fx::{EffectKind, eq_curve};
+use djsugar_studio::fx::{EffectKind, Group, eq_curve};
 use djsugar_studio::instrument::Kind as Inst;
 use djsugar_studio::instrument::presets::{Family, PRESETS};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, Slot};
@@ -118,6 +118,10 @@ pub struct Part {
     /// Its strip has an equalizer, or something it ducks under, already: that is somebody's work and stays.
     shaped: bool,
     ducks: bool,
+    /// How many effects there is still a slot for; none where the strip's are switched off.
+    slots: usize,
+    /// The gain from its sound to the master's entry, by its faders and trims.
+    gain: f32,
 }
 
 /// How far the listening is, in thousandths, and whether to stop it.
@@ -185,8 +189,8 @@ const CUT_Q: f32 = 1.4;
 /// How far a bass dips under the kick, in dB, and how long it takes to come back, in ms.
 const DUCK: f32 = 4.0;
 const DUCK_BACK: f32 = 120.0;
-/// The kick's level it dips from, in dB.
-const DUCK_FROM: f32 = -30.0;
+/// How far under the kick's hardest hit it still dips, in dB.
+const DUCK_FROM: f32 = -24.0;
 
 /// What plays in the song, muted parts left out.
 fn sources(p: &Project, clips: &[Clip]) -> Vec<From> {
@@ -247,9 +251,8 @@ fn reach(p: &Project, s: usize) -> f32 {
     way(p, s, 0)
 }
 
-/// The words of a name that say what it plays, before the browser's own.
-const WORDS: [(Role, &[&str]); 6] = [
-    (Role::Drums, &["drums", "drum", "kit", "beat", "breakbeat"]),
+/// Words of a name that say what it plays.
+const WORDS: [(Role, &[&str]); 5] = [
     (Role::Voice, &["vocals", "vocal", "voice", "sing", "rap", "verse", "hook", "speech", "mic"]),
     (Role::Lead, &["lead", "melody", "solo", "pluck", "arp", "bell", "bells", "flute", "sax", "trumpet", "theme"]),
     (Role::Pad, &["pad", "pads", "strings", "atmos", "ambient", "ambience", "drone", "choir", "texture"]),
@@ -257,26 +260,36 @@ const WORDS: [(Role, &[&str]); 6] = [
         Role::Chords,
         &["chord", "chords", "keys", "piano", "organ", "guitar", "stab", "stabs", "rhodes", "epiano", "brass", "other"],
     ),
-    (Role::Bass, &["bassline", "low"]),
+    (Role::Drums, &["drum"]),
 ];
+/// Those of a whole kit, whatever else is in the name.
+const KITS: [&str; 5] = ["drums", "kit", "beat", "beats", "breakbeat"];
 
-/// What `name` says the part does.
+/// What `name` says the part does: a whole kit, one drum or a bass, then the rest.
 fn named(name: &str) -> Option<Role> {
     let low = name.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let by_word = WORDS.iter().find(|(_, says)| words.iter().any(|w| says.contains(w)));
-    by_word.map(|x| x.0).or_else(|| {
-        let kind = browse::told(name, "").kind?;
-        Some(match browse::KINDS[usize::from(kind)].0 {
-            "Kick" => Role::Kick,
-            "Snare" | "Clap" => Role::Snare,
-            "Hat" | "Cymbal" => Role::Hat,
-            "Perc" => Role::Perc,
-            "808" | "Bass" => Role::Bass,
-            "Loop" => Role::Drums,
-            "Vocal" => Role::Voice,
-            _ => Role::Effect,
-        })
+    if words.iter().any(|w| KITS.contains(w)) {
+        return Some(Role::Drums);
+    }
+    if words.concat().contains("bassdrum") {
+        return Some(Role::Kick);
+    }
+    let kind = browse::told(name, "").kind.map(|k| browse::KINDS[usize::from(k)].0);
+    match kind {
+        Some("Kick") => return Some(Role::Kick),
+        Some("Snare" | "Clap") => return Some(Role::Snare),
+        Some("Hat" | "Cymbal") => return Some(Role::Hat),
+        Some("Perc") => return Some(Role::Perc),
+        Some("808" | "Bass") => return Some(Role::Bass),
+        _ => {}
+    }
+    let word = WORDS.iter().find(|(_, says)| words.iter().any(|w| says.contains(w)));
+    word.map(|x| x.0).or(match kind {
+        Some("Vocal") => Some(Role::Voice),
+        Some("Loop") => Some(Role::Drums),
+        Some(_) => Some(Role::Effect),
+        None => None,
     })
 }
 
@@ -308,13 +321,18 @@ fn sounded(sound: &Plays) -> Option<Role> {
     })
 }
 
+/// Looks at the sound in about two seconds.
+const TWO_SECS: usize = 43;
+
 /// What a part does by the sound of it, `alone` when it plays one note at a time.
 fn by_ear(sound: &Sound, alone: bool) -> Role {
     let (low, high) = (sound.under(180.0), 1.0 - sound.under(5600.0));
     // Struck sounds are over long before the next: most looks are far under the loudest.
     let whole: Vec<f32> = sound.looks.iter().map(|b| b.iter().sum()).collect();
     let top = whole.iter().copied().fold(0.0, f32::max);
-    let held = whole.iter().filter(|&&p| p > top * 0.1).count() as f32 / whole.len().max(1) as f32;
+    // Only where it plays: a part of one verse is not struck for being silent in the others.
+    let plays = || whole.chunks(TWO_SECS).filter(|w| w.iter().any(|&p| p > top * 0.1));
+    let held = plays().flatten().filter(|&&p| p > top * 0.1).count() as f32 / plays().flatten().count().max(1) as f32;
     match () {
         () if low > 0.6 && held < 0.3 => Role::Kick,
         () if low > 0.6 => Role::Bass,
@@ -353,12 +371,17 @@ impl Part {
             placed: own.is_some_and(|s| p.strips[s].pan != 0.0),
             shaped: false,
             ducks: false,
+            gain: reach(p, strip_of(p, from)),
+            slots: own.map_or(SLOTS, |s| match p.strips[s].fx_off {
+                true => 0,
+                false => p.strips[s].inserts.iter().filter(|x| x.is_empty()).count(),
+            }),
         };
         if let Some(s) = own {
             let on = p.strips[s].inserts.iter().filter(|x| !x.is_empty() && !x.off);
             for ins in on {
                 let kind = super::effect_kind(ins.kind);
-                part.shaped |= matches!(kind, Some(EffectKind::Eq | EffectKind::ParamEq | EffectKind::Graphic));
+                part.shaped |= kind.and_then(EffectKind::group) == Some(Group::Eq);
                 part.ducks |= ins.key.is_some() || matches!(kind, Some(EffectKind::Duck | EffectKind::Pump));
             }
         }
@@ -367,6 +390,7 @@ impl Part {
                 let Some(c) = channel(p, id) else { return part };
                 let ch = &p.channels[c];
                 part.name.clone_from(&ch.name);
+                part.gain *= ch.volume;
                 part.placed |= ch.pan != 0.0;
                 part.rides |= automated(p, ParamId::new(c as u16, Slot::Source, CHANNEL_VOLUME));
                 part.steered |= automated(p, ParamId::new(c as u16, Slot::Source, CHANNEL_PAN));
@@ -459,16 +483,26 @@ pub fn listen(p: &Project, what: What, watch: &Watch) -> Option<Vec<Part>> {
     let spans = stretches(i64::from(end) * TICK, i64::from(p.bar_steps() * STEP) * TICK, parts.len(), plays);
     let setup = render::setup(render::RATE as f32);
     let targets: Vec<studio::Target> = taps.iter().map(|t| t.0).collect();
-    let mut ear = Listener::new(render::RATE as f32);
+    let cores = std::thread::available_parallelism().map_or(2, usize::from).min(parts.len()).max(1);
+    let mut ears: Vec<Listener> = (0..cores).map(|_| Listener::new(render::RATE as f32)).collect();
     for (n, &span) in spans.iter().enumerate() {
         let mut step = |share: f32| {
             watch.done.store(((n as f32 + share) / spans.len() as f32 * 1000.0) as u32, Ordering::Relaxed);
             !watch.stop.load(Ordering::Relaxed)
         };
         let all = studio::render::renders(&built.project, &built.bank, &setup, &targets, span, 0.0, &mut step)?;
-        for ((part, s), (_, gain)) in parts.iter_mut().zip(&all).zip(&taps) {
-            ear.hear(s, *gain, &mut part.sound);
-        }
+        // Each core takes some of the parts.
+        let share = parts.len().div_ceil(ears.len()).max(1);
+        std::thread::scope(|scope| {
+            for (k, (ear, parts)) in ears.iter_mut().zip(parts.chunks_mut(share)).enumerate() {
+                let (all, taps) = (&all[k * share..], &taps[k * share..]);
+                scope.spawn(move || {
+                    for ((part, s), (_, gain)) in parts.iter_mut().zip(all).zip(taps) {
+                        ear.hear(s, *gain, &mut part.sound);
+                    }
+                });
+            }
+        });
     }
     parts.retain(|x| x.sound.peaks.iter().any(|v| *v > 1e-3));
     parts.iter_mut().for_each(|x| x.role = x.guess(p));
@@ -530,7 +564,8 @@ fn level(parts: &[Part], moves: &mut [Move], ear: &Bands) {
             let mut w = weighed(x, &shape(m));
             // Quieter by the dip while the kick it goes under sounds.
             if let Some(kick) = m.duck.and_then(|j| parts.get(j)) {
-                let hits = w.iter_mut().zip(&kick.sound.peaks).filter(|(_, p)| 2.0 * db(**p) > DUCK_FROM);
+                let least = kick.sound.top() * power(DUCK_FROM).sqrt();
+                let hits = w.iter_mut().zip(&kick.sound.peaks).filter(|(_, p)| **p > least);
                 hits.for_each(|(w, _)| *w *= power(-DUCK));
             }
             w
@@ -545,18 +580,21 @@ fn level(parts: &[Part], moves: &mut [Move], ear: &Bands) {
         .iter()
         .zip(&shaped)
         .map(|(x, w)| {
-            if x.rides {
+            let loud = heard::loudness(w);
+            // Too quiet to have a loudness, it says nothing of where it should be.
+            if x.rides || !loud.is_finite() {
                 return 0.0;
             }
             // Several that do the same share its place.
             let same = parts.iter().filter(|y| y.role == x.role).count() as f32;
-            x.role.level() - 1.5 * same.log2() - heard::loudness(w)
+            x.role.level() - 1.5 * same.log2() - loud
         })
         .collect();
     let plain: Vec<Vec<f32>> = parts.iter().map(|x| weighed(x, &[1.0; BANDS.len()])).collect();
     let before = whole(&vec![0.0; parts.len()], &plain);
-    let free: Vec<usize> = (0..parts.len()).filter(|&i| !parts[i].rides).collect();
-    if free.len() < 2 && parts.len() < 2 {
+    let plays = |i: usize| heard::loudness(&shaped[i]).is_finite();
+    let free: Vec<usize> = (0..parts.len()).filter(|&i| !parts[i].rides && plays(i)).collect();
+    if free.is_empty() || parts.len() < 2 {
         moves.iter_mut().for_each(|m| m.level = 0.0);
         return;
     }
@@ -598,7 +636,7 @@ fn place(parts: &[Part], moves: &mut [Move]) {
     free.sort_by(|&a, &b| power_of(b).total_cmp(&power_of(a)));
     // What stands to a side already, and how far.
     let mut stand: Vec<(usize, f32)> = (0..parts.len())
-        .filter(|&i| parts[i].role.spread() > 0.0 && !free.contains(&i))
+        .filter(|i| !free.contains(i))
         .map(|i| (i, (parts[i].sound.leans() / 12.0).clamp(-1.0, 1.0)))
         .filter(|x| x.1.abs() > 0.05)
         .collect();
@@ -629,7 +667,7 @@ fn room(parts: &[Part], moves: &mut [Move]) {
     };
     let lows = (0..parts.len()).filter(|&i| parts[i].role.low()).map(|i| lowest(i, moves)).fold(0.0, f32::max);
     for i in 0..parts.len() {
-        if parts[i].shaped {
+        if parts[i].shaped || parts[i].slots == 0 {
             continue;
         }
         let top = means[i].iter().copied().fold(0.0, f32::max);
@@ -644,7 +682,7 @@ fn room(parts: &[Part], moves: &mut [Move]) {
     for i in 0..parts.len() {
         let rank = |k: usize| Role::ALL.iter().position(|r| *r == parts[k].role).unwrap_or(0);
         let over: Vec<usize> = (0..parts.len()).filter(|&j| rank(j) < rank(i)).collect();
-        if parts[i].role == Role::Bass && !parts[i].ducks {
+        if parts[i].role == Role::Bass && !parts[i].ducks && parts[i].slots > usize::from(moves[i].low_cut.is_some()) {
             let kick = over.iter().copied().find(|&j| {
                 parts[j].role == Role::Kick
                     && matches!(parts[j].from, From::Channel(_))
@@ -652,7 +690,7 @@ fn room(parts: &[Part], moves: &mut [Move]) {
             });
             moves[i].duck = kick;
         }
-        if parts[i].shaped {
+        if parts[i].shaped || parts[i].slots <= usize::from(moves[i].duck.is_some()) {
             continue;
         }
         let mut covered = [(0.0f32, 0usize); BANDS.len()];
@@ -756,8 +794,15 @@ impl Before {
                 (ch.volume, ch.pan, ch.strip) = (volume, pan, strip);
             }
         }
-        for (t, k) in p.tracks.iter_mut().enumerate() {
-            k.strip = self.tracks.get(t).copied().unwrap_or(0);
+        for t in 0..p.tracks.len().max(self.tracks.len()) {
+            let strip = self.tracks.get(t).copied().unwrap_or(0);
+            if p.track(t).strip != strip {
+                p.track_mut(t).strip = strip;
+            }
+        }
+        // Plain tracks made only to have a strip go again.
+        while p.tracks.len() > self.tracks.len() && p.tracks.last() == Some(&super::Track::default()) {
+            p.tracks.pop();
         }
     }
 }
@@ -829,14 +874,16 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
         });
         let knobs: Vec<(usize, f32)> = equalizer(m).into_iter().enumerate().collect();
         let eq = (m.low_cut.is_some() || !m.cuts.is_empty()).then(|| insert(&EffectKind::Eq, &knobs));
-        let duck = key.map(|key| Insert {
-            key: Some(key),
-            ..insert(&EffectKind::Duck, &[(0, DUCK), (2, DUCK_BACK), (3, DUCK_FROM)])
-        });
-        // After what the strip has already, while there is a slot left.
+        // The key is the kick before its faders.
+        let from = m.duck.and_then(|j| parts.get(j)).map_or(0.0, |k| 2.0 * db(k.sound.top() / k.gain.max(1e-3)));
+        let knobs = [(0, DUCK), (2, DUCK_BACK), (3, (from + DUCK_FROM).clamp(-60.0, -6.0))];
+        let duck = key.map(|key| Insert { key: Some(key), ..insert(&EffectKind::Duck, &knobs) });
+        // After what the strip has already; when its last slot is taken, in those left free before.
         let slots = &mut p.strips[s].inserts;
         let next = slots.iter().rposition(|i| !i.is_empty()).map_or(0, |k| k + 1);
-        slots[next..].iter_mut().zip(eq.into_iter().chain(duck)).for_each(|(slot, ins)| *slot = ins);
+        let new: Vec<Insert> = eq.into_iter().chain(duck).collect();
+        let from = if slots.len() - next < new.len() { 0 } else { next };
+        slots[from..].iter_mut().filter(|x| x.is_empty()).zip(new).for_each(|(slot, ins)| *slot = ins);
     }
 }
 
@@ -1031,6 +1078,66 @@ mod tests {
     }
 
     #[test]
+    fn a_part_too_quiet_to_measure_leaves_the_others_their_levels() {
+        let voice = steady(Role::Voice, -20.0, (1000.0, 2500.0));
+        let pad = steady(Role::Pad, -20.0, (200.0, 4000.0));
+        let click = steady(Role::Hat, -90.0, (5000.0, 9000.0));
+        let moves = plan(&[voice, pad, click], ALL);
+        assert!(moves.iter().all(|m| m.level.is_finite()), "{moves:?}");
+        assert!(moves[2].level == 0.0 && moves[1].level < moves[0].level, "{moves:?}");
+    }
+
+    #[test]
+    fn a_part_of_one_verse_is_held_all_the_same() {
+        let mut bass = steady(Role::Pad, -20.0, (40.0, 100.0)).sound;
+        bass.looks.resize(43 * 12, [1e-12; BANDS.len()]);
+        assert_eq!(by_ear(&bass, false), Role::Bass);
+        let mut kick = bass;
+        kick.looks.iter_mut().enumerate().filter(|(i, _)| i % 10 > 1).for_each(|(_, b)| *b = [1e-12; BANDS.len()]);
+        assert_eq!(by_ear(&kick, false), Role::Kick);
+    }
+
+    #[test]
+    fn a_part_goes_to_the_side_that_is_free_and_a_bass_dips_under_a_soft_kick() {
+        let mut lead = steady(Role::Lead, -20.0, (1000.0, 2500.0));
+        (lead.placed, lead.sound.sides) = (true, [0.01, 1.0]);
+        let chords = steady(Role::Chords, -20.0, (300.0, 2000.0));
+        assert_eq!(plan(&[lead, chords], ALL)[1].pan, Some(-0.3), "the lead has the right");
+        // A kick recorded far down and lifted by its trim is heard far down by what ducks under it.
+        let p = Project::default();
+        let mut kick = Part::new(&p, From::Channel(p.engine_ids().0[0]));
+        kick.sound = steady(Role::Kick, -20.0, (40.0, 100.0)).sound;
+        (kick.role, kick.gain) = (Role::Kick, 10.0);
+        let mut bass = Part::new(&p, From::Channel(p.engine_ids().0[4]));
+        (bass.role, bass.sound) = (Role::Bass, kick.sound.clone());
+        let mut to = p.clone();
+        let parts = [kick, bass];
+        apply(&mut to, &parts, &plan(&parts, ALL));
+        let duck = to.strips[2].inserts.iter().find(|x| x.key == Some(0)).expect("a duck keyed by the kick");
+        let from = render::insert_descs(duck.kind)[3].from_unit(duck.knobs[3]);
+        assert!((from + 60.0).abs() < 5.0, "from under its hits at -40 dB: {from}");
+    }
+
+    #[test]
+    fn effects_go_in_the_slots_there_are_and_are_not_promised_without() {
+        let mut p = Project::default();
+        let last = SLOTS - 1;
+        p.strips[2].inserts[last] = insert(&EffectKind::Compressor, &[]);
+        let bass = Part::new(&p, From::Channel(p.engine_ids().0[4]));
+        assert_eq!(bass.slots, last);
+        let cut = Move { low_cut: Some(90.0), ..Move::default() };
+        apply(&mut p, std::slice::from_ref(&bass), &[cut]);
+        assert_eq!(super::super::insert_name(p.strips[2].inserts[0].kind), "EQ");
+        assert!(Part::new(&p, bass.from).shaped);
+        p.strips[2].fx_off = true;
+        let mut off = Part::new(&p, bass.from);
+        (off.shaped, off.role) = (false, Role::Pad);
+        off.sound = steady(Role::Pad, -20.0, (200.0, 4000.0)).sound;
+        let moves = plan(&[off, steady(Role::Voice, -20.0, (1000.0, 2500.0))], ALL);
+        assert!(!moves[0].makes_room(), "{:?}", moves[0]);
+    }
+
+    #[test]
     fn names_and_sounds_say_what_a_part_does() {
         for (name, role) in [
             ("Main Vox", Role::Voice),
@@ -1041,6 +1148,11 @@ mod tests {
             ("Song - drums", Role::Drums),
             ("Sub bass", Role::Bass),
             ("Riser", Role::Effect),
+            ("Kick Drum 01", Role::Kick),
+            ("Bass Drum", Role::Kick),
+            ("Bass guitar", Role::Bass),
+            ("808 kit", Role::Drums),
+            ("Steel drum", Role::Drums),
         ] {
             assert_eq!(named(name), Some(role), "{name}");
         }
@@ -1057,5 +1169,55 @@ mod tests {
         assert!(got.iter().filter(|s| s.0 >= 390).count() >= 2, "{got:?}");
         assert!(got.windows(2).all(|w| w[0].1 <= w[1].0), "in order, none twice: {got:?}");
         assert!(stretches(400, 1, 1, |_, _, _| false).is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
+    fn a_recorded_track_is_mixed_on_a_strip_of_its_own() {
+        let mut p = song();
+        let mut alone = song();
+        alone.channels.iter_mut().for_each(|c| c.mute = c.name != "Lead");
+        let path = std::env::temp_dir().join(format!("create-balance-{}.wav", std::process::id()));
+        let sound = render::render(&alone, What::Song, render::RATE);
+        std::fs::write(&path, crate::sounds::wav(2, render::RATE, &sound)).unwrap();
+        p.channels.iter_mut().find(|c| c.name == "Lead").unwrap().mute = true;
+        p.clips.push(Clip::new(3, 0, 64, Kind::Audio(path.clone())));
+        p.track_mut(3).name = "Vocals".into();
+        let parts = heard(&p);
+        let voice = at(&parts, "Vocals");
+        assert_eq!((parts[voice].from, parts[voice].role), (From::Track(3), Role::Voice));
+        let moves = plan(&parts, ALL);
+        assert!(moves[voice].level > 6.0, "recorded far too low: {:?}", moves[voice]);
+        apply(&mut p, &parts, &moves);
+        let strip = &p.strips[p.track(3).strip];
+        assert_eq!((strip.name.as_str(), strip.output), ("Vocals", 0));
+        let again = heard(&p);
+        let got = levels(&again);
+        let kick = got[at(&again, "Kick")];
+        assert!((got[at(&again, "Vocals")] - kick - 3.0).abs() < 2.0, "{got:?}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    #[ignore = "measures how long a song takes"]
+    fn a_long_song_is_heard_in_seconds() {
+        let mut p = song();
+        for _ in 0..3 {
+            for c in 0..p.channels.len().min(8) {
+                p.clone_channel(c);
+            }
+        }
+        p.clips = (0..64).map(|k| Clip::new(0, k * 32, 32, Kind::Pattern(0))).collect();
+        let from = std::time::Instant::now();
+        let parts = heard(&p);
+        let heard = from.elapsed();
+        let moves = plan(&parts, ALL);
+        println!(
+            "{} parts of {} steps: {heard:?}, planned in {:?}",
+            parts.len(),
+            p.song_steps(),
+            from.elapsed() - heard
+        );
+        assert_eq!(moves.len(), parts.len());
     }
 }

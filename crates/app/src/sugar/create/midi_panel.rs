@@ -1,6 +1,7 @@
 //! The FILE sheet's pages for gear: what is plugged in and how it plays, the controls tied by MIDI learn, and what
 //! keeps time with DJ Sugar.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use djsugar_controllers::MappingChoice;
@@ -12,7 +13,7 @@ use sugar_ui::{Painter, Style};
 use super::midi::Recording;
 use super::{BODY, Cr, Create, SMALL, SUGAR, hit, kit, say};
 use crate::create::keys::CURVES;
-use crate::create::sync::Sync;
+use crate::create::sync::{Buttons, Sync};
 use crate::create::{MidiOut, Sound};
 use crate::state::{State, Target};
 
@@ -44,6 +45,11 @@ pub enum Md {
     FollowIn(usize),
     TimeCode,
     KeepsOn,
+    /// Machine commands out with the clock, and which of the gear's transport buttons are heard.
+    Mmc,
+    Buttons(Buttons),
+    /// The last messages that came in shown or not.
+    Watch,
     /// A device's own page opened and shut, the MIDI channel it is heard on, how its keys are struck, whether its
     /// knobs work, and its stretches of keys.
     Open(usize),
@@ -52,10 +58,20 @@ pub enum Md {
     Touch(Option<u8>),
     Knobs(bool),
     Zone(super::midi_device::Zn),
+    /// Its template: the one its name finds, none, then each there is.
+    Template(u8),
+    /// Its ties kept for another day, those kept put on it, and one of them forgotten.
+    KeepTies,
+    PutTies(u8),
+    DropTies(u8),
+    /// The page of a channel that plays a hardware synth.
+    Hard(super::hardware::Hw),
 }
 
 /// How long a light stays on after a message.
 const LIT: Duration = Duration::from_millis(150);
+/// Messages shown while they are watched.
+const LOG: usize = 12;
 /// A row's height on these pages.
 pub(super) const LINE: f32 = 52.0;
 
@@ -63,11 +79,17 @@ pub(super) const LINE: f32 = 52.0;
 pub struct Panel {
     /// The ports heard from: the last message each sent, and when.
     heard: Vec<(String, [u8; 3], Instant)>,
+    /// The last messages, newest first, while they are watched.
+    log: VecDeque<(String, [u8; 3])>,
+    watching: bool,
     /// The devices plugged in and what each runs; the clock's outputs and inputs.
     devices: Vec<(String, String)>,
     outs: Vec<String>,
     ins: Vec<String>,
-    synths: Vec<String>,
+    pub(super) synths: Vec<String>,
+    /// The synth's channel, by its id, whose other sounds are shown; and whether its knobs are being picked.
+    pub(super) sounds: Option<u16>,
+    pub(super) choosing: bool,
     pub(super) device: super::midi_device::Page,
     /// The tie whose settings are open.
     pub(super) tie: Option<usize>,
@@ -76,6 +98,10 @@ pub struct Panel {
 impl Panel {
     pub fn hear(&mut self, port: &str, m: [u8; 3]) {
         let now = crate::clock::now();
+        if self.watching {
+            self.log.truncate(LOG - 1);
+            self.log.push_front((port.to_owned(), m));
+        }
         match self.heard.iter_mut().find(|h| h.0 == port) {
             Some(h) => (h.1, h.2) = (m, now),
             None => self.heard.push((port.to_owned(), m, now)),
@@ -152,7 +178,10 @@ impl Create {
                 self.show_device(port);
             }
             Md::Shut => self.show_device(None),
+            Md::Watch => self.midi.panel.watching ^= true,
             Md::Zone(z) => self.zone_press(z),
+            Md::Hard(h) => self.hardware_press(h),
+            Md::Template(_) | Md::KeepTies | Md::PutTies(_) | Md::DropTies(_) => self.template_press(s, t),
             Md::Only(_) | Md::Touch(_) | Md::Knobs(_) => {
                 let Some(port) = self.midi.panel.device.port.clone() else { return };
                 self.midi.devices.set(&port, |d| match t {
@@ -192,7 +221,7 @@ impl Create {
                 self.edit();
                 let port = self.midi.panel.synths.first().cloned().unwrap_or_default();
                 let name = if port.is_empty() { "Synth".to_owned() } else { port.clone() };
-                self.channel = self.project.add_channel(&name, Sound::Midi(MidiOut { port, ..MidiOut::default() }));
+                self.channel = self.project.add_channel(&name, Sound::Midi(MidiOut::on(&port)));
                 self.clamp();
             }
             Md::Port(c) | Md::Channel(c, _) | Md::Program(c, _) => {
@@ -231,6 +260,8 @@ impl Create {
                         y.follow = if y.follow == new { None } else { new };
                     }
                     Md::TimeCode => y.timecode ^= true,
+                    Md::Mmc => y.mmc ^= true,
+                    Md::Buttons(b) => y.buttons = b,
                     _ => y.keeps_on ^= true,
                 }
                 y.save();
@@ -312,6 +343,11 @@ impl Create {
         let find = [("Look again", false, t(Md::Again)), ("All notes off", false, t(Md::Panic))];
         left.y = kit::choices(p, s, (left, r), "", h, find);
         left.y = self.synth_rows(p, s, (left, r), h);
+        let watching = self.midi.panel.watching;
+        left.y = kit::choices(p, s, (left, r), "", h, [("Watch what comes in", watching, t(Md::Watch))]);
+        if watching {
+            left.y = self.draw_log(p, (left, r));
+        }
         let mut right = if two { Rect::new(left.x + w + kit::S3, top, w, r.h) } else { left };
         let (rec, pads, touch, follow) = (self.midi.recording, self.midi.pads_open, self.midi.curve, self.midi.follow);
         let jump = self.links().jump;
@@ -343,6 +379,29 @@ impl Create {
         let curves = CURVES.iter().enumerate().map(|(i, c)| (*c, usize::from(touch) == i, t(Md::Curve(i as u8))));
         right.y = kit::choices(p, s, (right, r), "Keys are struck", h, curves);
         self.sheet.end(left.y.max(right.y) - top, r.h - kit::S2);
+    }
+
+    /// The last messages that came in, each with its port: to see what a control sends, or why none is heard.
+    fn draw_log(&self, p: &mut Painter, (at, view): (Rect, Rect)) -> f32 {
+        let b = Rect::new(at.x, at.y - kit::S2, at.w, LOG as f32 * 18.0 + 2.0 * kit::S2);
+        let log = &self.midi.panel.log;
+        for n in 0..LOG {
+            let row = Rect::new(b.x, b.y + kit::S2 + n as f32 * 18.0, b.w, 18.0);
+            if !kit::within(view, row) {
+                continue;
+            }
+            p.rect(row.x, row.y, row.w, row.h, 0.0, kit::INK0);
+            let Some((port, m)) = log.get(n) else {
+                if n == 0 && log.is_empty() {
+                    p.text_in(row.x + kit::S3, row.y + 13.0, row.w - 24.0, SMALL, "Play or turn something on the gear");
+                }
+                continue;
+            };
+            let half = row.w * 0.5;
+            p.text_in(row.x + kit::S3, row.y + 13.0, half - 20.0, Style { colour: kit::TEXT, ..SMALL }, &said(*m));
+            p.text_in(row.x + half, row.y + 13.0, half - kit::S3, SMALL, port);
+        }
+        b.y + b.h
     }
 
     /// The channels that play hardware synths: each one's port, MIDI channel and program.
@@ -396,6 +455,7 @@ impl Create {
             at.y += kit::S4;
         };
         caption(p, &mut left, "The clock goes out to");
+        let sent = s.clock_outputs();
         let (outs, ins) = (self.midi.panel.outs.clone(), self.midi.panel.ins.clone());
         for (i, port) in outs.iter().enumerate() {
             let b = Rect::new(left.x, left.y, w, LINE - kit::S1);
@@ -406,7 +466,13 @@ impl Create {
             let on = y.outs.iter().find(|o| o.port == *port);
             p.outlined(b.x, b.y, b.w, b.h, kit::R2, kit::INK3, 1.0, if on.is_some() { SUGAR } else { kit::LINE_SOFT });
             let side = if on.is_some() { 164.0 } else { 0.0 };
-            p.text_in(b.x + kit::S3, b.y + b.h * 0.5 + 4.0, b.w - side - 24.0, BODY, port);
+            let open = on.map(|_| sent.iter().any(|o| o.port == *port && o.open));
+            let up = if open.is_some() { 4.0 } else { 0.0 };
+            p.text_in(b.x + kit::S3, b.y + b.h * 0.5 + 4.0 - up, b.w - side - 24.0, BODY, port);
+            if let Some(open) = open {
+                let (word, colour) = if open { ("Sending", kit::PLAY) } else { ("Does not open", kit::REC) };
+                p.text_in(b.x + kit::S3, b.y + b.h * 0.5 + 15.0, b.w - side - 24.0, Style { colour, ..SMALL }, word);
+            }
             hit(s, Rect::new(b.x, b.y, b.w - side, b.h), t(Md::ClockTo(i)));
             if let Some(o) = on {
                 // Later for gear that sounds early, earlier for gear that sounds late.
@@ -417,9 +483,14 @@ impl Create {
                 kit::small(p, s, Rect::new(x + 112.0, b.y, 48.0, b.h), "+1", kit::Look::Quiet, t(Md::Nudge(i, 1)));
             }
         }
+        if outs.is_empty() && kit::within(r, Rect::new(left.x, left.y, 1.0, 28.0)) {
+            p.text_in(left.x, left.y + 18.0, w, SMALL, "No MIDI output is plugged in");
+            left.y += 28.0;
+        }
         let with = [
             ("Time code too", y.timecode, t(Md::TimeCode)),
             ("Keeps on while stopped", y.keeps_on, t(Md::KeepsOn)),
+            ("Play and stop recorders (Mmc)", y.mmc, t(Md::Mmc)),
             ("Look again", false, t(Md::Again)),
         ];
         left.y = kit::choices(p, s, (left, r), "", h, with);
@@ -444,6 +515,14 @@ impl Create {
             }
             hit(s, b, t(Md::FollowIn(i)));
         }
+        let b = |x: Buttons| (y.buttons == x, t(Md::Buttons(x)));
+        let (none, mmc, all) = (b(Buttons::None), b(Buttons::Mmc), b(Buttons::All));
+        let heard = [
+            ("Nothing here", none.0, none.1),
+            ("Play, stop, record", mmc.0, mmc.1),
+            ("Start and Stop too", all.0, all.1),
+        ];
+        right.y = kit::choices(p, s, (right, r), "Transport buttons on the gear work", h, heard);
         self.sheet.end(left.y.max(right.y) - top, r.h - kit::S2);
     }
 }
@@ -488,13 +567,20 @@ mod tests {
         for m in [Md::AddSynth, Md::Port(5), Md::Channel(5, -1), Md::Program(5, 1), Md::Program(5, 1)] {
             tap(&mut s, m);
         }
-        let want = MidiOut { port: "Two".into(), channel: 15, program: Some(1), bank: None };
+        let want = MidiOut { channel: 15, program: Some(1), ..MidiOut::on("Two") };
         assert_eq!(s.create.project.channels[5].sound, Sound::Midi(want));
+        tap(&mut s, Md::Watch);
+        for n in 0..40 {
+            s.create.midi.panel.hear("Keys", [0x90, n, 9]);
+        }
+        let log = &s.create.midi.panel.log;
+        assert_eq!((log.len(), log[0].1[1]), (LOG, 39), "the newest first");
         s.create.sheet.tab = SYNC;
-        for m in [Md::ClockTo(1), Md::Nudge(1, 1), Md::FollowIn(0), Md::TimeCode] {
+        for m in [Md::ClockTo(1), Md::Nudge(1, 1), Md::FollowIn(0), Md::TimeCode, Md::Mmc, Md::Buttons(Buttons::All)] {
             tap(&mut s, m);
         }
         let y = s.create.midi_sync().clone();
+        assert!(y.mmc && y.buttons == Buttons::All);
         assert_eq!(
             (y.outs[0].port.as_str(), y.outs[0].offset_ms, y.follow.as_deref()),
             ("Drum box", 1.0, Some("Drum box"))

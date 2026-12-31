@@ -11,11 +11,11 @@ use studio::fx::{EffectKind, EffectSpec, KeyTap};
 use studio::instrument::sampler::knob;
 use studio::instrument::wavetable::Sheet;
 use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
-use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot};
+use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot, WHEEL, WHEEL_SONG};
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 
 use super::crew::{Crew, Kept};
-use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, of_song};
+use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, of_song};
 use super::pads::Sounds;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
@@ -481,6 +481,8 @@ pub struct Built {
     /// By channel; None for a sample that would not decode.
     pub tracks: Vec<Option<u16>>,
     pub strips: Vec<u16>,
+    /// How long a step of each channel sounds, where that is as long as its sample.
+    pub rings: Vec<Option<i64>>,
 }
 
 /// The engine's knob for the project's knob `id`, and its value there at `place` (0 to 1): what to send while it is
@@ -516,6 +518,25 @@ fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Op
         _ => ParamId { strip: *strips.get(n)?, ..id },
     };
     Some((to, knob.scale, Box::new(move |place| knob.value(place))))
+}
+
+/// What a line of the song turns in the engine for knob `id`. A pitch is a wheel over notes laid out at the knob's own:
+/// the channel's, or one for each channel the song's pitch moves.
+fn ridden(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Vec<(ParamId, Scale, Reads)> {
+    let wheel = |n: usize, index: u8, own: f32| {
+        let (track, knob) = (tracks.get(n).copied().flatten()?, p.knob(id)?);
+        let read: Reads = Box::new(move |place| knob.value(place) - own);
+        Some((ParamId::new(track, Slot::Source, index), knob.scale, read))
+    };
+    if id == SONG_PITCH {
+        let tunes = p.channels.iter().enumerate().filter(|(_, c)| c.pitched());
+        return tunes.filter_map(|(n, _)| wheel(n, WHEEL_SONG, p.pitch)).collect();
+    }
+    if (id.slot, id.index) == (Slot::Source, CHANNEL_PITCH) {
+        let n = usize::from(id.strip);
+        return p.channels.get(n).and_then(|c| wheel(n, WHEEL, c.pitch)).into_iter().collect();
+    }
+    aimed(p, tracks, strips, id).into_iter().collect()
 }
 
 /// The engine's project for `clips`, the song's step `shift` before the engine's, reading sound files not yet in
@@ -579,6 +600,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     let whole: Vec<u32> = p.patterns.iter().map(|q| q.ticks() / STEP).collect();
     let alone = |strip: usize| p.strips.get(strip).is_some_and(|s| s.solo);
     let mut tracks = vec![None; p.channels.len()];
+    let mut rings = vec![None; p.channels.len()];
     for (ci, ch) in p.channels.iter().enumerate() {
         let file = match &ch.sound {
             Sound::Sample(path, edit) => sample(&mut sp, &mut bank, decoded, path, edit),
@@ -598,6 +620,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             let frames = slices.first().map_or(s.len(), |x| x.1 - x.0);
             Some((frames as f64 / f64::from(s.rate) * bpm / 60.0 * studio::PPQ as f64).ceil() as i64)
         });
+        rings[ci] = ring;
         // Its own notes and those of the channels it is layered under.
         let from =
             (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
@@ -621,7 +644,6 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let mut t = track(id, &ch.name, source);
         t.figure = ch.play.figure((p.root, p.scale), p.swing, ch.pitched());
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
-        t.strip.solo = ch.solo || alone(ch.strip);
         t.strip.output = into(ch.strip);
         let voice = play::Voice::new(p, ci, ring);
         let to = |&o: &usize| strips.get(o).copied().unwrap_or(0);
@@ -629,6 +651,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             Sound::Kit(kit) => kit.strips().iter().map(to).collect(),
             _ => ch.outputs.iter().map(to).collect(),
         };
+        // Its strip heard alone, what goes to others stays out; heard alone itself, all of it is in.
+        t.strip.solo = ch.solo || (t.outputs.is_empty() && alone(ch.strip));
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
@@ -707,18 +731,20 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     }
     for c in clips.iter().filter(|c| !c.mute) {
         let Kind::Automation { param, points } = &c.kind else { continue };
-        let Some((to, scale, value)) = aimed(p, &tracks, &strips, *param) else { continue };
         let (at, len) = (fine(c.at_ticks()), fine(c.len_ticks()) as f64);
-        let mut lane = Lane::new(to);
-        lane.scale = scale;
         let tick = |share: f32| at + (f64::from(share) * len) as i64;
-        lane.points = points.iter().map(|q| Point { ease: q.ease, ..Point::new(tick(q.at), value(q.level)) }).collect();
-        if let Some(s) = sp.strip_mut(to.strip) {
-            s.automation.push(lane);
+        for (to, scale, value) in ridden(p, &tracks, &strips, *param) {
+            let mut lane = Lane::new(to);
+            lane.scale = scale;
+            let point = |q: &super::Point| Point { ease: q.ease, ..Point::new(tick(q.at), value(q.level)) };
+            lane.points = points.iter().map(point).collect();
+            if let Some(s) = sp.strip_mut(to.strip) {
+                s.automation.push(lane);
+            }
         }
     }
     decoded.settle();
-    Built { project: sp, bank, tracks, strips }
+    Built { project: sp, bank, tracks, strips, rings }
 }
 
 /// The studio at `rate`, with the helper its plugins run in. A render's threads stay behind the decks' sound.
@@ -817,14 +843,21 @@ mod tests {
         to_studio(p, &clips(p, What::Song), 0, &mut Decoded::default())
     }
 
+    /// A file of a test, gone with it.
+    struct Lent(PathBuf);
+
+    impl Drop for Lent {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     /// `secs` of a tone in a file of its own.
-    fn tone(name: &str, secs: u32) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("create-crew-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
+    fn tone(name: &str, secs: u32) -> Lent {
+        let path = std::env::temp_dir().join(format!("create-crew-{}-{name}", std::process::id()));
         let flat: Vec<f32> = (0..secs * RATE).flat_map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect();
         std::fs::write(&path, crate::sounds::wav(2, RATE, &flat)).unwrap();
-        path
+        Lent(path)
     }
 
     fn audio(b: &Built) -> Option<(AudioClip, usize)> {
@@ -847,9 +880,9 @@ mod tests {
 
     #[test]
     fn a_long_song_never_holds_a_live_build_and_plays_in_time_until_it_is_stretched() {
-        let path = tone("Long.wav", 16);
+        let file = tone("Long.wav", 16);
         let mut p = Project { bpm: 120.0, clips: Vec::new(), ..Project::default() };
-        p.clips.push(Clip { fit: true, tempo: 100.0, offset: 8, ..Clip::new(0, 0, 64, Kind::Audio(path)) });
+        p.clips.push(Clip { fit: true, tempo: 100.0, offset: 8, ..Clip::new(0, 0, 64, Kind::Audio(file.0.clone())) });
         let mut d = Decoded::live();
         assert!(audio(&to_studio(&p, &p.clips, 0, &mut d)).is_none() && d.busy(), "the build goes on without it");
         while !d.collect() {
@@ -1067,6 +1100,16 @@ mod tests {
         assert!((peak(&p, 3) / loud - 0.5).abs() < 0.02, "{} of {loud}", peak(&p, 3));
         p.channels[c].mute = true;
         assert!(peak(&p, 3) < loud * 0.02);
+        // Its channel's strip alone leaves the snare out, its own or the channel alone lets it through.
+        p.channels[c].mute = false;
+        p.channels[c].volume *= 2.0;
+        p.channels[c].strip = 1;
+        p.strips[1].solo = true;
+        assert!(peak(&p, 0) < loud * 0.02, "{}", peak(&p, 0));
+        (p.strips[1].solo, p.strips[3].solo) = (false, true);
+        assert!(peak(&p, 0) > loud * 0.5);
+        (p.strips[3].solo, p.channels[c].solo) = (false, true);
+        assert!(peak(&p, 0) > loud * 0.5);
     }
 
     #[test]
@@ -1235,6 +1278,23 @@ mod tests {
         }
         assert!(engine_knob(&p, &b.tracks, &b.strips, TEMPO, 0.3).is_none());
         assert!(engine_knob(&p, &b.tracks, &b.strips, ParamId::new(4, Slot::Source, CHANNEL_PITCH), 0.3).is_none());
+    }
+
+    #[test]
+    fn a_line_on_a_pitch_turns_the_wheel_of_each_channel_it_moves() {
+        let mut p = Project::default();
+        (p.pitch, p.channels[4].pitch) = (2.0, 7.0);
+        for param in [ParamId::new(4, Slot::Source, CHANNEL_PITCH), SONG_PITCH] {
+            p.clips.push(Clip::new(1, 0, 16, Kind::Automation { param, points: vec![At::new(0.0, 0.5)] }));
+        }
+        let b = built(&p);
+        let lanes = |c: usize| -> Vec<(u8, f32)> {
+            let strip = b.project.strip(b.tracks[c].unwrap()).unwrap();
+            strip.automation.iter().map(|l| (l.param.index, l.points[0].value)).collect()
+        };
+        assert_eq!(lanes(4), [(WHEEL, -7.0), (WHEEL_SONG, -2.0)], "from where the notes were laid out");
+        let drums: Vec<usize> = (0..p.channels.len()).filter(|&c| !p.channels[c].pitched()).collect();
+        assert!(!drums.is_empty() && drums.iter().all(|&c| lanes(c).is_empty()), "drums stay as they are");
     }
 
     #[test]

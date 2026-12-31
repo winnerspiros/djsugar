@@ -1,0 +1,16 @@
+[package]
+name = "sugar-vorbis"
+description = "A Vorbis encoder (stereo, average bitrate) writing Ogg Vorbis."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+sugar-opus = { path = "../opus" }
+
+[dev-dependencies]
+symphonia = { version = "0.6", default-features = false, features = ["ogg", "vorbis"] }
+
+[lints]
+workspace = true

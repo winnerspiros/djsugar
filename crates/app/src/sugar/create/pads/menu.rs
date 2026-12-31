@@ -37,6 +37,8 @@ pub enum Menu {
     Notes,
     Fill,
     Beat,
+    /// How fast a held pad is struck again and again.
+    Roll,
 }
 
 /// A row of a list: its words, whether it is what stands now, and a colour to show.
@@ -64,7 +66,25 @@ const FILTERS: [(&str, Pass); 5] = [
     ("Band pass", Pass::Band),
     ("Notch", Pass::Notch),
 ];
+/// How far apart a held pad's strikes come: a name and the engine's ticks, off first.
+const ROLLS: [(&str, u32); 9] = [
+    ("Off", 0),
+    ("1/4", 960),
+    ("1/8", 480),
+    ("1/8 triplet", 320),
+    ("1/16", 240),
+    ("1/16 triplet", 160),
+    ("1/32", 120),
+    ("1/32 triplet", 80),
+    ("1/64", 60),
+];
 const CELL: f32 = TOUCH;
+
+/// The name of roll `ticks`, short enough for its button: a triplet has a T.
+pub(super) fn roll_name(ticks: u32) -> String {
+    let name = ROLLS.iter().find(|r| r.1 == ticks).map_or("Roll", |r| r.0);
+    if ticks == 0 { "Roll".to_owned() } else { name.replace(" triplet", "T") }
+}
 
 /// The drums a layer can play that come with the app: the built-in kit's, then the designed ones.
 fn drums() -> impl Iterator<Item = Source> {
@@ -85,7 +105,66 @@ pub(super) fn filter_name(pad: &Pad) -> &'static str {
     FILTERS.iter().find(|f| f.1 == pass).map_or("Open", |f| f.0)
 }
 
+/// What can be done to the chosen pad, or to a loop's slices.
+#[derive(Clone, Copy)]
+enum Act {
+    Swap,
+    Copy,
+    Empty,
+    Colour,
+    Rename,
+    Open,
+    ToChannel,
+    AllToChannels,
+    Level,
+    Files,
+}
+
 impl Create {
+    /// What the chosen pad's list offers, as far as the pad has it.
+    fn pad_edits(&self) -> Vec<(Act, &'static str)> {
+        let mut v =
+            vec![(Act::Swap, "Swap with"), (Act::Copy, "Copy onto"), (Act::Empty, "Empty it"), (Act::Colour, "Colour")];
+        v.push((Act::Rename, "Rename"));
+        if self.pad_file().is_some() {
+            v.push((Act::Open, "Edit its sound"));
+        }
+        v.extend([(Act::ToChannel, "To its own channel"), (Act::AllToChannels, "All to channels")]);
+        if self.kit().is_some_and(|k| k.span().is_some()) {
+            v.extend([(Act::Level, "Slices as loud"), (Act::Files, "Slices as files")]);
+        }
+        v
+    }
+
+    fn pad_edit(&mut self, s: &mut State, act: Act) {
+        match act {
+            Act::Swap => {
+                self.pads.moving = Some(super::Moving::Swap);
+                say(s, "Now tap the pad to swap it with".into());
+            }
+            Act::Copy => {
+                self.pads.moving = Some(super::Moving::Copy);
+                say(s, "Now tap the pad to copy it onto".into());
+            }
+            Act::Empty => self.change(|p| *p = Pad::default()),
+            Act::Rename => self.pads_press(s, super::Pd::Rename),
+            Act::Colour => self.pads.menu = Some((Menu::Colour, self.pads.menu_box)),
+            Act::Open => self.ed_press(s, super::super::edit::Ed::Pad),
+            Act::ToChannel => self.pad_to_channel(s),
+            Act::AllToChannels => self.all_to_channels(s),
+            Act::Level => self.level_slices(s),
+            Act::Files => self.slices_to_files(s),
+        }
+    }
+
+    /// The file the chosen pad's open layer plays, when it is one.
+    pub(in crate::sugar::create) fn pad_file(&self) -> Option<std::path::PathBuf> {
+        match &self.kit()?.pads.get(self.pads.chosen)?.layers.get(self.pads.layer)?.source {
+            Source::File(f) => Some(f.clone()),
+            _ => None,
+        }
+    }
+
     fn pad_menu_rows(&self, m: Menu) -> Vec<Item> {
         let i = self.pads.chosen;
         let empty = Pad::default();
@@ -93,15 +172,7 @@ impl Create {
         let pad = k.pads.get(i).unwrap_or(&empty);
         let plain = |words: &[&str]| words.iter().map(|w| ((*w).to_owned(), false, None)).collect::<Vec<_>>();
         match m {
-            Menu::Edit => {
-                let of_one = ["Swap with", "Copy onto", "Empty it", "Colour", "To its own channel"];
-                let mut v = plain(&of_one);
-                v.extend(plain(&["All to channels", "Rename"]));
-                if k.cut.is_some() {
-                    v.extend(plain(&["Slices as files"]));
-                }
-                v
-            }
+            Menu::Edit => self.pad_edits().iter().map(|(_, word)| ((*word).to_owned(), false, None)).collect(),
             Menu::Choke => {
                 let none = std::iter::once(("Rings on".to_owned(), pad.choke == 0 && pad.cuts == 0, None));
                 let of = (1..=GROUPS).map(|n| (format!("Group {n}"), pad.choke == n, None));
@@ -121,7 +192,7 @@ impl Create {
             }
             Menu::Key => {
                 let own = format!("Its place: {}", look::name(Kit::key(i)));
-                let first = [(own, pad.key.is_none(), None), ("Play it".to_owned(), self.pads.hearing, None)];
+                let first = [(own, pad.key.is_none(), None), ("Play it".to_owned(), self.pads.hearing.is_some(), None)];
                 first.into_iter().chain(KEYS.map(|n| (look::name(n), pad.key == Some(n), None))).collect()
             }
             Menu::Colour => {
@@ -148,6 +219,9 @@ impl Create {
                 let marks = self.loop_look().map_or(0, |l| l.marks.len());
                 v.push((format!("Its {marks} markers"), false, None));
                 v.push(("Take the whole sound".to_owned(), false, None));
+                if let Some((name, _)) = &self.picked {
+                    v.push((format!("Add {name}"), false, None));
+                }
                 v
             }
             Menu::Tempo => {
@@ -172,29 +246,29 @@ impl Create {
                 "Clear all pads",
             ]),
             Menu::Beat => plain(&BEATS.map(|b| b.0)),
+            Menu::Roll => ROLLS.iter().map(|r| (r.0.to_owned(), r.1 == self.pads.roll, None)).collect(),
         }
     }
 
     /// Row `n` of list `m` taken.
     fn pad_menu_take(&mut self, s: &mut State, m: Menu, n: usize) {
         match m {
-            Menu::Edit => match n {
-                0 | 1 => {
-                    self.pads.moving = Some(if n == 0 { super::Moving::Swap } else { super::Moving::Copy });
-                    say(s, format!("Now tap the pad to {}", if n == 0 { "swap it with" } else { "copy it onto" }));
+            Menu::Edit => {
+                if let Some((act, _)) = self.pad_edits().get(n) {
+                    self.pad_edit(s, *act);
                 }
-                2 => self.change(|p| *p = Pad::default()),
-                3 => self.pads.menu = Some((Menu::Colour, self.pads.menu_box)),
-                4 => self.pad_to_channel(s),
-                5 => self.all_to_channels(s),
-                6 => self.pads_press(s, super::Pd::Rename),
-                _ => self.slices_to_files(s),
-            },
-            Menu::Choke => self.change_all(|p| match (n as u8).checked_sub(GROUPS + 1) {
-                None if n == 0 => (p.choke, p.cuts) = (0, 0),
-                None => p.choke = if p.choke == n as u8 { 0 } else { n as u8 },
-                Some(k) => p.cuts = if p.cuts == k + 1 { 0 } else { k + 1 },
-            }),
+            }
+            Menu::Choke => {
+                let (choke, cuts) =
+                    self.kit().and_then(|k| k.pads.get(self.pads.chosen)).map_or((0, 0), |p| (p.choke, p.cuts));
+                let n = n as u8;
+                // The chosen pad's own group again takes it out, and the rest with it.
+                self.change_all(|p| match n.checked_sub(GROUPS) {
+                    _ if n == 0 => (p.choke, p.cuts) = (0, 0),
+                    None | Some(0) => p.choke = if choke == n { 0 } else { n },
+                    Some(k) => p.cuts = if cuts == k { 0 } else { k },
+                });
+            }
             Menu::Hits => {
                 self.pads.sense = (n + 1) as f32 / 10.0;
                 self.recut(|l, span, sense| l.at_hits(span, sense));
@@ -204,7 +278,7 @@ impl Create {
                 self.change_all(|p| p.strip = to);
             }
             Menu::Key if n == 1 => {
-                self.pads.hearing = true;
+                self.pads.hearing = Some((self.channel, self.pads.chosen));
                 self.start(s);
                 say(s, "Now play the key or the pad of your keyboard for it".into());
             }
@@ -269,6 +343,10 @@ impl Create {
             }
             Menu::Fill => self.fill_pad(n),
             Menu::Beat => self.beat_on_pads(s, n),
+            Menu::Roll => {
+                self.pads.roll = ROLLS.get(n).map_or(0, |r| r.1);
+                self.start(s);
+            }
         }
     }
 

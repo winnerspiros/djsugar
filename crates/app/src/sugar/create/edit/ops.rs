@@ -5,6 +5,7 @@ use djsugar_studio::Sample;
 use djsugar_studio::dsp::db_to_gain;
 use djsugar_studio::fx::{Block, EffectSpec, MOST};
 use djsugar_studio::loudness::{BANDS, match_eq, measure};
+use djsugar_studio::warp::{Kind, Warp};
 
 use super::{repair, spectrum, warp};
 use crate::create::curve;
@@ -16,27 +17,64 @@ pub enum Voices {
     Without,
 }
 
-/// Levels drawn over the sound: points of a frame and a height, 0 to 1, straight between them.
+/// What can be drawn over the sound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lane {
+    /// A half is as it is, nothing silence, the top 12 dB louder.
+    #[default]
+    Volume,
+    /// A half is the middle, nothing all left, the top all right.
+    Pan,
+    /// A half is as it is, nothing an octave lower, the top an octave higher.
+    Pitch,
+}
+
+/// Semitones from the middle of the drawn pitch to its top.
+const OCTAVE: f32 = 12.0;
+
+/// Drawn over the sound: for each [`Lane`], points of a frame and a height, 0 to 1, straight between them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Drawn {
-    /// A half is as it is, nothing silence, the top 12 dB louder.
-    pub volume: Vec<(usize, f32)>,
-    /// A half is the middle, nothing all left, the top all right.
-    pub pan: Vec<(usize, f32)>,
+    pub lanes: [Vec<(usize, f32)>; 3],
+    /// How the pitch is moved where it is drawn.
+    pub time: Time,
+}
+
+/// A new length and pitch: so many times as long, so many semitones higher.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Time {
+    /// What the sound is, for how it is taken apart.
+    pub nature: Kind,
+    pub ratio: f64,
+    pub semis: f32,
+    /// Semitones the vowels move by themselves; none lets them go with the pitch.
+    pub vowels: Option<f32>,
+}
+
+impl Default for Time {
+    fn default() -> Time {
+        Time { nature: Kind::default(), ratio: 1.0, semis: 0.0, vowels: None }
+    }
 }
 
 impl Drawn {
     pub fn is_empty(&self) -> bool {
-        self.volume.is_empty() && self.pan.is_empty()
+        self.lanes.iter().all(Vec::is_empty)
     }
 
     fn put_on(&self, s: &mut Sample) {
-        along(&self.volume, s.len(), |i, y| {
+        let [volume, pan, pitch] = &self.lanes;
+        if !pitch.is_empty() {
+            let semis = pitch.iter().map(|p| (p.0 as f64, (2.0 * p.1 - 1.0) * OCTAVE)).collect();
+            let own = Warp::even(self.time.nature, s.len(), 1.0, 0.0);
+            *s = Warp { pitch: semis, vowels: self.time.vowels, ..own }.run(s);
+        }
+        along(volume, s.len(), |i, y| {
             let g = (2.0 * y) * (2.0 * y);
             s.left[i] *= g;
             s.right[i] *= g;
         });
-        along(&self.pan, s.len(), |i, y| {
+        along(pan, s.len(), |i, y| {
             let p = 2.0 * y - 1.0;
             s.left[i] *= 1.0 - p.max(0.0);
             s.right[i] *= 1.0 + p.min(0.0);
@@ -75,8 +113,7 @@ pub enum Op {
     /// The sides 0 (mono) to 2 times as wide.
     Width(f32),
     Silence,
-    /// So many times as long at the same pitch, and so many semitones higher at the same length.
-    Stretch(f64, f32),
+    Stretch(Time),
     /// So many times as fast, as a tape is: higher and shorter together.
     Speed(f64),
     /// By a print of the noise; its quietest moments when none was taken.
@@ -95,16 +132,16 @@ pub enum Op {
     Match(Box<[f32; BANDS.len()]>, f32),
     /// Its end led into its start by what comes before the start, so it goes round without a click.
     Round,
-    /// Each place pulled to another, all of it so many frames long after; drums keep their attacks.
+    /// Each place pulled to another, all of it so many frames long after.
     Warp {
         pulls: Vec<warp::Pull>,
         end: usize,
-        drums: bool,
+        kind: Kind,
     },
-    /// Notes moved to other keys; a voice keeps its mouth.
+    /// Notes moved to other keys, the vowels left where they were or gone along.
     Tune {
         notes: Vec<warp::Shift>,
-        voice: bool,
+        vowels: bool,
     },
     /// The volume and pan drawn over the whole sound.
     Shape(Box<Drawn>),
@@ -146,7 +183,7 @@ impl Op {
             Op::Mono => "Mono",
             Op::Width(_) => "Width",
             Op::Silence => "Silence",
-            Op::Stretch(r, _) if *r == 1.0 => "Pitch",
+            Op::Stretch(t) if t.ratio == 1.0 => "Pitch",
             Op::Stretch(..) => "Stretch",
             Op::Speed(_) => "Speed",
             Op::Denoise(..) => "Denoise",
@@ -173,6 +210,7 @@ impl Op {
             Op::Denoise(..) | Op::Dehum | Op::Effect(_) | Op::Match(..) => 0.5,
             Op::Round => ROUND,
             Op::Band(..) | Op::Declick(_) | Op::Declip => 0.1,
+            Op::Stretch(_) => 0.01,
             _ => 0.0,
         }
     }
@@ -186,6 +224,12 @@ impl Op {
         }
         match self {
             Op::Effect(i) => return effect(i, s, lead, after),
+            // Its length is new: only its ends are led into what is beside it.
+            Op::Stretch(_) => {
+                let own = s.trimmed(lead, lead + n);
+                let made = self.work(own.clone())?;
+                return Ok(Done { sound: seamed(made.sound, &own, lead > 0, after > 0), ..made });
+            }
             Op::Match(to, share) => return effect(&matched(&s.trimmed(lead, lead + n), to, *share), s, lead, after),
             Op::Round => return round(s, lead, after),
             _ => {}
@@ -276,7 +320,7 @@ impl Op {
             Op::Mono => widened(s, 0.0),
             Op::Width(w) => widened(s, *w),
             Op::Silence => super::doc::silence(s.rate, n),
-            Op::Stretch(ratio, semis) => s.stretched(*ratio, *semis),
+            Op::Stretch(t) => Warp { vowels: t.vowels, ..Warp::even(t.nature, n, t.ratio, t.semis) }.run(&s),
             Op::Speed(by) => respeed(&s, *by),
             Op::Denoise(print, db) => {
                 let own = || Box::new(spectrum::Print::of(&s, false));
@@ -306,20 +350,11 @@ impl Op {
             Op::Effect(i) => return effect(i, &s, 0, 0),
             Op::Match(to, share) => return effect(&matched(&s, to, *share), &s, 0, 0),
             Op::Round => return round(&s, 0, 0),
-            Op::Warp { pulls, end, drums } => {
-                let sound = if *drums { warp::drums(&s, *end, pulls) } else { warp::bend(&s, *end, pulls, &[]) };
+            Op::Warp { pulls, end, kind } => {
                 let starts = std::iter::once(0).chain(pulls.iter().map(|p| p.1)).collect();
-                return Ok(Done { starts, ..Done::new(sound) });
+                return Ok(Done { starts, ..Done::new(warp::pulled(&s, *end, pulls, *kind)) });
             }
-            Op::Tune { notes, voice } => {
-                let made = warp::bend(&s, n, &[], notes);
-                let hz = |at: usize| {
-                    let i = notes.partition_point(|n| n.from <= at).checked_sub(1)?;
-                    let n = notes.get(i).filter(|n| at < n.to)?;
-                    Some(440.0 * ((n.key + n.by.max(0.0) - 69.0) / 12.0).exp2())
-                };
-                if *voice { spectrum::same_voice(&made, &s, hz) } else { made }
-            }
+            Op::Tune { notes, vowels } => warp::tuned(&s, notes, *vowels),
             Op::Shape(d) => {
                 d.put_on(&mut s);
                 s
@@ -349,19 +384,19 @@ fn widened(mut s: Sample, w: f32) -> Sample {
 
 /// `made` crossed into `own` over a few milliseconds at the ends asked for, so nothing clicks where they meet.
 fn seamed(mut made: Sample, own: &Sample, start: bool, end: bool) -> Sample {
-    let n = made.len().min(own.len());
-    let span = ((made.rate * 0.008) as usize).min(n / 2);
-    let mut cross = |i: usize, t: f32| {
-        made.left[i] = own.left[i] + (made.left[i] - own.left[i]) * t;
-        made.right[i] = own.right[i] + (made.right[i] - own.right[i]) * t;
+    let (n, was) = (made.len(), own.len());
+    let span = ((made.rate * 0.008) as usize).min(n.min(was) / 2);
+    let mut cross = |i: usize, k: usize, t: f32| {
+        made.left[i] = own.left[k] + (made.left[i] - own.left[k]) * t;
+        made.right[i] = own.right[k] + (made.right[i] - own.right[k]) * t;
     };
     for k in 0..span {
         let t = curve(3, k as f32 / span as f32);
         if start {
-            cross(k, t);
+            cross(k, k, t);
         }
         if end {
-            cross(n - 1 - k, t);
+            cross(n - 1 - k, was - 1 - k, t);
         }
     }
     made
@@ -598,11 +633,33 @@ mod tests {
     #[test]
     fn levels_drawn_go_on_the_sound_straight_between_their_points() {
         let s = Sample::mono(RATE, vec![0.2; 100]);
-        let drawn = Drawn { volume: vec![(20, 0.5), (60, 0.0)], pan: vec![(0, 1.0)] };
+        let lanes = [vec![(20, 0.5), (60, 0.0)], vec![(0, 1.0)], Vec::new()];
+        let drawn = Drawn { lanes, ..Drawn::default() };
         let out = run(Op::Shape(Box::new(drawn)), &s).sound;
         assert_eq!((out.right[0], out.right[20], out.right[80]), (0.2, 0.2, 0.0));
         assert!((out.right[40] - 0.05).abs() < 1e-6, "half way down is a quarter as loud");
         assert!(out.left.iter().all(|x| *x == 0.0), "all to the right");
+    }
+
+    #[test]
+    fn a_part_made_longer_leads_out_of_and_into_what_is_beside_it() {
+        let s = tone(300.0, 48_000);
+        let op = Op::Stretch(Time { ratio: 1.5, ..Time::default() });
+        let out = op.run(&s, 10_000, 10_000).unwrap().sound;
+        assert_eq!(out.len(), 42_000);
+        assert!((out.left[0] - s.left[10_000]).abs() < 1e-3 && (out.left[41_999] - s.left[37_999]).abs() < 1e-3);
+        assert!((peak(&out) - 0.5).abs() < 0.03);
+    }
+
+    #[test]
+    fn a_pitch_drawn_moves_the_sound_only_where_it_is_drawn() {
+        let s = tone(440.0, 48_000);
+        let lanes = [Vec::new(), Vec::new(), vec![(20_000, 0.5), (24_000, 1.0)]];
+        let out = run(Op::Shape(Box::new(Drawn { lanes, ..Drawn::default() })), &s).sound;
+        let turns = |x: &[f32]| x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        assert_eq!(out.len(), 48_000);
+        assert!(turns(&out.left[2_000..14_000]).abs_diff(110) <= 1, "{}", turns(&out.left[2_000..14_000]));
+        assert!(turns(&out.left[30_000..42_000]).abs_diff(220) <= 1, "{}", turns(&out.left[30_000..42_000]));
     }
 
     #[test]

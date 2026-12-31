@@ -87,6 +87,12 @@ impl Hands {
 
     /// What one channel message does to the notes, told to `out`.
     pub fn message(&mut self, [status, a, b]: [u8; 3], mut out: impl FnMut(Play)) {
+        if self.apart && std::mem::take(&mut self.mpe) && (self.ch[0].pedal || self.ch[15].pedal) {
+            // The pedal that held every channel's notes speaks for its own alone from here.
+            for h in self.ch[1..15].iter_mut().filter(|h| !h.pedal) {
+                bits(std::mem::take(&mut h.kept)).for_each(|key| out(Play::Off { key }));
+            }
+        }
         let (c, a, b) = (usize::from(status & 0xf), a & 0x7f, b & 0x7f);
         let (bit, unit) = (1u128 << a, f32::from(b) / 127.0);
         match status & 0xf0 {
@@ -201,6 +207,8 @@ pub struct Rules {
     pads: [AtomicU64; PADS],
     pub to_rack: AtomicBool,
     pub curve: AtomicU8,
+    /// The channel whose keys are struck again and again while held, and how many of the engine's ticks apart.
+    rolls: AtomicU64,
     /// Notes and controllers tied to something else, by device (empty for any), status and number.
     tied: Mutex<Vec<(String, [u8; 2])>>,
     /// The devices that are not read or do not play as the rest.
@@ -214,6 +222,7 @@ impl Default for Rules {
             pads: std::array::from_fn(|_| AtomicU64::new(u64::MAX)),
             to_rack: AtomicBool::new(true),
             curve: AtomicU8::new(0),
+            rolls: AtomicU64::new(0),
             tied: Mutex::default(),
             seats: Mutex::default(),
         }
@@ -230,6 +239,18 @@ fn many(c: &Channel) -> bool {
 }
 
 impl Rules {
+    /// Has `channel`'s keys struck every so many ticks while they are held; none of them at 0.
+    pub fn roll(&self, channel: usize, every: u32) {
+        let set = if every == 0 { 0 } else { (channel as u64) << 32 | u64::from(every) };
+        self.rolls.store(set, Ordering::Relaxed);
+    }
+
+    /// The ticks between strikes of a key held on `channel`, when they are.
+    pub fn rolled(&self, channel: u16) -> Option<i64> {
+        let set = self.rolls.load(Ordering::Relaxed);
+        (set != 0 && set >> 32 == u64::from(channel)).then_some((set & 0xffff_ffff) as i64)
+    }
+
     /// Keys play channel `open` of `p`; pads the first channels in order, unless `open` is a kit of its own.
     pub fn aim(&self, p: &Project, open: usize, tracks: &[Option<u16>]) {
         let at = |c: usize, key: u8| {
@@ -359,6 +380,21 @@ pub fn on_grid(n: Note, grid: u32, span: u32) -> Note {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_master_pedals_notes_are_let_go_of_when_each_channel_becomes_a_player() {
+        let mut h = Hands::default();
+        let mut got = Vec::new();
+        // Two keys on channels of their own, held on by the first channel's pedal alone.
+        for m in [[0x91, 60, 90], [0x92, 64, 90], [0xb0, 64, 127], [0x81, 60, 0], [0x82, 64, 0]] {
+            h.message(m, |p| got.push(p));
+        }
+        assert!(got.iter().all(|p| !matches!(p, Play::Off { .. })), "{got:?}");
+        got.clear();
+        h.apart = true;
+        h.message([0xb0, 64, 0], |p| got.push(p));
+        assert_eq!(got, [Play::Off { key: 60 }, Play::Off { key: 64 }]);
+    }
 
     fn all(h: &mut Hands, m: &[[u8; 3]]) -> Vec<Play> {
         let mut out = Vec::new();

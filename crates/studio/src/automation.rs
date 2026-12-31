@@ -241,6 +241,20 @@ impl Compiled {
     }
 }
 
+/// What the knobs `lanes` turn are put to at each of `ticks`, wherever that is news: for a sound outside that is told
+/// rather than rendered.
+pub fn moves(lanes: &[Lane], ticks: impl Iterator<Item = Tick>) -> Vec<(ParamId, Tick, f32)> {
+    let mut knobs = compile(lanes.iter(), |_| None);
+    let from = |k: &Compiled| k.segments.first().map_or(f64::MAX, |s| s.from);
+    let mut out = Vec::new();
+    for tick in ticks {
+        for k in knobs.iter_mut().filter(|k| from(k) <= tick as f64) {
+            out.extend(k.step(tick as f64).map(|v| (k.param, tick, v)));
+        }
+    }
+    out
+}
+
 /// Points along recorded moves `(at, value)` that stay within `tolerance` of every one, as few as the moves need.
 /// `at` must not go back.
 pub fn thinned(moves: &[(f32, f32)], tolerance: f32) -> Vec<(f32, f32)> {

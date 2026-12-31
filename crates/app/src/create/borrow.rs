@@ -23,6 +23,8 @@ const MOST: usize = 4;
 const TWICE: usize = 2;
 /// Weaker than this share of the loudest hit in the loop, it is what another drum or a melody leaves in the band.
 const LEAST: [f32; 3] = [0.42, 0.5, 0.375];
+/// The share a kick needs on a step the snare plays too, which has some low of its own.
+const UNDER_SNARE: f32 = 0.54;
 /// Its loudest hit under this share of the song's strongest in its band, a drum is hardly there and not played.
 const THERE: [f32; 3] = [0.25, 0.4, 0.25];
 /// Two bars alike by this much are one bar played twice.
@@ -99,32 +101,29 @@ fn high(v: impl Iterator<Item = f32>) -> f32 {
 /// The first beat and the time from one to the next, in hops, brought from near to where the song's strokes line up on
 /// the sixteenths all through: a tempo a little off slides a whole step over a few dozen bars.
 fn lined_up(env: &[f32], first: f64, period: f64) -> (f64, f64) {
-    let level = high(env.iter().copied());
     // A stroke counts for the hops beside it too, less, so that the best line is found from close by.
     let near: Vec<f32> = (0..env.len())
         .map(|i| {
-            let at = |k: usize| env.get(k).map_or(0.0, |v| v.min(level));
+            let at = |k: usize| env.get(k).map_or(0.0, |v| v.min(1.5));
             at(i) + 0.6 * (at(i.wrapping_sub(1)) + at(i + 1)) + 0.2 * (at(i.wrapping_sub(2)) + at(i + 2))
         })
         .collect();
+    let on = |at: f64| near.get(at.round() as usize).copied().unwrap_or(0.0);
     let fits = |first: f64, period: f64| -> f32 {
         let lines = ((env.len() as f64 - first) / period * 4.0) as usize;
-        // The beats themselves count double.
-        let on = |k: usize| near.get((first + period * 0.25 * k as f64).round() as usize).copied().unwrap_or(0.0);
-        (0..lines).map(|k| on(k) * if k % 4 == 0 { 2.0 } else { 1.0 }).sum::<f32>() / lines.max(1) as f32
+        (0..lines).map(|k| on(first + period * 0.25 * k as f64)).sum::<f32>() / lines.max(1) as f32
     };
     let beats = (env.len() as f64 / period).max(1.0);
     // The end of the song moves by a hop and a half from one tempo tried to the next.
     let (by, reach) = (1.5 / beats, period * 0.008);
     let tempos = (reach / by).ceil() as i32;
-    // The beats may have been heard a sixteenth or two off, but only what is plainly better moves them.
-    let (shifts, near_it) = ((period * 0.5) as i32, period * 0.125);
+    let shifts = (period * 0.125).ceil() as i32;
     let start = if first < period * 0.5 { first + period } else { first };
     let mut best = (fits(start, period), start, period);
     for t in -tempos..=tempos {
         for shift in -shifts..=shifts {
             let (f, p) = (start + f64::from(shift), period + f64::from(t) * by);
-            let got = fits(f, p) * if f64::from(shift.abs()) > near_it { 0.92 } else { 1.0 };
+            let got = fits(f, p);
             if got > best.0 {
                 best = (got, f, p);
             }
@@ -133,12 +132,23 @@ fn lined_up(env: &[f32], first: f64, period: f64) -> (f64, f64) {
     (best.1, best.2)
 }
 
+/// How alike each bar of four beats is to the next, over the whole song.
+fn repeats(cells: &[Cell]) -> f32 {
+    let whole: Vec<[f32; 3]> = cells.iter().map(|c| c.0).collect();
+    let bars: Vec<f32> = whole.windows(32).step_by(4).map(|w| alike(&w[..16], &w[16..])).collect();
+    bars.iter().sum::<f32>() / bars.len().max(1) as f32
+}
+
 /// Where every beat falls, in hops: from the grid, leaning to what is struck near each so that a player's drift and
 /// the rounding of the tempo do not add up.
 fn beats(env: &[f32], first: f64, period: f64) -> Vec<f64> {
     let reach = (period * 0.08).max(1.0) as i64;
     let level = high(env.iter().copied());
     let (mut at, mut step) = (first % period, period);
+    // A song that starts on its first stroke may have that beat a hair before it.
+    if at > period * 0.875 {
+        at -= period;
+    }
     let mut out = Vec::with_capacity((env.len() as f64 / period) as usize + 1);
     while at < env.len() as f64 {
         let near = (-reach..=reach).filter_map(|d| {
@@ -179,7 +189,7 @@ fn unmixed(cells: &mut [Cell]) {
         c.0[KICK] = c.0[KICK].min(1.3 * usual);
         // One kick's click differs from the next: what is little beside it is no snare.
         let click = left * (c.0[KICK] / usual).min(1.0);
-        c.0[SNARE] = if c.0[SNARE] > 1.6 * click { c.0[SNARE] - click } else { 0.0 };
+        c.0[SNARE] = if c.0[SNARE] > 1.3 * click { c.0[SNARE] - click } else { 0.0 };
     }
 }
 
@@ -249,17 +259,21 @@ fn listen(rate: u32, frames: &[[f32; 2]]) -> Option<Vec<Beat>> {
     // What each band reaches about once a beat: a stroke's own strength, however few of them there are.
     let once = (low.len() as f64 * HOP as f64 / grid.beat_frames(rate)) as usize;
     let tops = [&low, &noise, &air, &body].map(|b| {
-        let share = 1.0 - once as f32 / b.len().max(1) as f32;
-        from_low(b.clone(), share).max(1e-9)
+        let rank = |n: usize| from_low(b.clone(), 1.0 - n as f32 / b.len().max(1) as f32);
+        // One struck once a bar is measured by its strokes too, not by the silence between them.
+        rank(once).max(0.5 * rank(once / 4)).max(1e-9)
     });
     let own = |b: &[f32], k: usize, i: usize| b[i] / tops[k];
     // A kick is low and has an edge, which a bass line lacks; a snare has a body and as much air as rattle over it; a
-    // hat is mostly air. A kick's click has a rattle too, but little air, so it is taken for neither.
+    // hat is mostly air. A kick's click has a rattle too: what all of them share is taken out below.
     let heard: Vec<[f32; 3]> = (0..low.len())
         .map(|i| {
             let (l, b) = (own(&low, 0, i), own(&body, 3, i));
             let edge = b.max(own(&noise, 1, i)).min(1.0);
-            let snare = noise[i].min(air[i]) / tops[1] * (3.0 * b).min(1.0);
+            let rattle = noise[i].min(air[i]) - 0.6 * (air[i] - noise[i]).max(0.0);
+            // A clap is all rattle, with less air than a snare.
+            let clap = 1.3 * (noise[i] - air[i]);
+            let snare = rattle.max(clap).max(0.0) / tops[1] * (5.0 * b).min(1.0);
             [l * (0.4 + 0.6 * edge), snare, (air[i] - 0.6 * noise[i]).max(0.0) / tops[2]]
         })
         .collect();
@@ -269,9 +283,16 @@ fn listen(rate: u32, frames: &[[f32; 2]]) -> Option<Vec<Beat>> {
     // A tempo heard two to three or three to two off puts what is struck a third of a step beside the line.
     let own = grid.beat_frames(rate) / HOP as f64;
     let read = |by: f64| {
-        let (first, period) = lined_up(&struck, grid.first_beat / HOP as f64, own / by);
-        let at = beats(&all, first, period);
-        let cells = sixteenths(&heard, &ring, f64::from(rate) * 0.1 / HOP as f64, &at);
+        let (near, period) = (grid.first_beat / HOP as f64, own / by);
+        let follow = |(first, period): (f64, f64)| {
+            let at = beats(&all, first, period);
+            let cells = sixteenths(&heard, &ring, f64::from(rate) * 0.1 / HOP as f64, &at);
+            let each = (at[at.len() - 1] - at[0]) / (at.len() - 1).max(1) as f64;
+            (repeats(&cells), cells, each)
+        };
+        // A band's tempo wanders, and is better followed from where it was heard.
+        let (lined, plain) = (follow(lined_up(&struck, near, period)), follow((near, period)));
+        let (_, cells, period) = if plain.0 > lined.0 + 0.03 { plain } else { lined };
         let (off, sum) =
             cells.iter().flat_map(|c| (0..3).map(move |d| (c.0[d], c.1[d]))).fold((0.0, 0.0), |a, (v, by)| {
                 let v = if v > 0.4 { v } else { 0.0 };
@@ -289,7 +310,7 @@ fn listen(rate: u32, frames: &[[f32; 2]]) -> Option<Vec<Beat>> {
         }
     }
     // One heard at half its speed has strokes all along between the sixteenths.
-    if found.2 * 2.0 <= 190.0 {
+    if found.2 <= 85.0 {
         let twice = read(2.0 * found.2 / grid.bpm);
         let sum = |odd: usize| twice.0.iter().skip(odd).step_by(2).flat_map(|c| c.0).filter(|v| *v > 0.4).sum::<f32>();
         if sum(1) > 0.3 * sum(0) {
@@ -297,6 +318,12 @@ fn listen(rate: u32, frames: &[[f32; 2]]) -> Option<Vec<Beat>> {
         }
     }
     let (mut cells, _, bpm) = found;
+    // The beat may have been heard a sixteenth or two off: it is where most falls, if that is plainly more.
+    let falls =
+        |k: usize| cells.iter().skip(k).step_by(4).map(|c| c.0[KICK].min(1.5) + c.0[SNARE].min(1.5)).sum::<f32>();
+    let here = (1.15 * falls(0), 0);
+    let (_, off) = (1..4).map(|k| (falls(k), k)).fold(here, |b, x| if x.0 > b.0 { x } else { b });
+    cells.drain(..off.min(cells.len()));
     if cells.len() < 32 {
         return None;
     }
@@ -338,8 +365,9 @@ fn listen(rate: u32, frames: &[[f32; 2]]) -> Option<Vec<Beat>> {
         let (same, other): (Vec<usize>, Vec<usize>) =
             left.iter().partition(|&&k| k == best || one_beat(pairs[best], pairs[k]));
         left = other;
+        // A fill or a break heard once is none.
         if same.len() < TWICE && !found.is_empty() {
-            break;
+            continue;
         }
         let all: Vec<&[Cell]> = same.iter().map(|&k| &cells[k * 2 * bar..][..2 * bar]).collect();
         let beat = Beat { bpm: bpm as f32, beats: count, rows: strokes(&all, f64::from(rate), bpm) };
@@ -377,17 +405,26 @@ fn strokes(all: &[&[Cell]], rate: f64, bpm: f64) -> [Vec<Stroke>; 4] {
         long = bar;
     }
     let kick = mean.iter().fold(0.0f32, |m, c| m.max(c[KICK]));
+    // A snare has some low of its own, so a kick under one has to be more than that.
+    let rattle = mean.iter().fold(0.0f32, |m, c| m.max(c[SNARE]));
+    let snared = |c: &[f32; 3]| rattle > THERE[SNARE] && c[SNARE] > 0.5 * rattle;
     let row = |d: usize| -> Vec<Stroke> {
         let most = mean.iter().fold(0.0f32, |m, c| m.max(c[d]));
         let there = most > THERE[d];
         // A kick is measured by what is usual: one out of silence is heard far stronger than one while the last rings.
-        let struck = || mean.iter().map(|c| c[d]).filter(|v| *v > most * 0.35);
-        let top = if d == KICK { struck().sum::<f32>() / struck().count().max(1) as f32 } else { most };
+        let alone = || mean.iter().filter(|c| !snared(c)).map(|c| c[d]).filter(|v| *v > most * 0.35);
+        let usual = alone().sum::<f32>() / alone().count().max(1) as f32;
+        let top = if d == KICK && usual > 0.0 { usual } else { most };
         let stroke = |k: usize| {
             let share = (mean[k][d] / top.max(1e-9)).min(1.0);
             // The beater's click is heard among the hats.
             let click = d == HAT && mean[k][KICK] >= LEAST[KICK] * kick;
-            if !there || share < if click { 0.37 } else { LEAST[d] } {
+            let least = match d {
+                KICK if snared(&mean[k]) => UNDER_SNARE,
+                _ if click => 0.37,
+                _ => LEAST[d],
+            };
+            if !there || share < least {
                 return Stroke::default();
             }
             let late = sum[k].1[d] / sum[k].0[d].max(1e-9);
@@ -556,5 +593,47 @@ mod tests {
         assert_eq!(to.patterns[got].steps[n].iter().filter(|v| **v > 0).count(), 1);
         beats[1].put(&mut to, "Chorus");
         assert_eq!(to.channels.len(), n + 1);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
+    fn a_beat_starts_where_the_song_does_after_silence_and_with_a_clap_for_a_snare() {
+        // Kicks on the first and the eleventh step say little of where the bar is.
+        let mut p = Project { bpm: 105.0, ..Project::default() };
+        let steps = &mut p.patterns[0].steps;
+        steps.iter_mut().for_each(|r| r.fill(0));
+        (steps[0][0], steps[0][10], steps[3][4], steps[3][12]) = (115, 110, 110, 110);
+        for k in [2, 6, 10, 14] {
+            (steps[2][k], steps[2][k + 1]) = (85, 70);
+        }
+        p.channels[3].volume = 1.0;
+        p.clips = vec![Clip::new(0, 0, 16 * 16, Kind::Pattern(0))];
+        let sound = render(&p, What::Song, RATE);
+        let lead = vec![[0.0; 2]; RATE as usize * 3 / 4];
+        let beats = hear(RATE, &[&lead, sound.as_chunks::<2>().0].concat());
+        let on = |d: usize| (0..16).filter(|&k| beats[0].rows[d][k].vel > 0).collect::<Vec<_>>();
+        assert!((beats[0].bpm - 105.0).abs() < 0.2, "{}", beats[0].bpm);
+        assert_eq!((on(KICK), on(SNARE)), (vec![0, 10], vec![4, 12]));
+        assert_eq!(on(HAT), [2, 3, 6, 7, 10, 11, 14, 15]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
+    fn a_drum_struck_once_a_bar_hides_nothing_of_the_others() {
+        // Half time over two bars: a kick a bar, the snare on three, and one more at the very end.
+        let mut p = Project { bpm: 90.0, ..Project::default() };
+        p.patterns[0].resize(32);
+        let steps = &mut p.patterns[0].steps;
+        steps.iter_mut().for_each(|r| r.fill(0));
+        for k in [0, 16] {
+            (steps[0][k], steps[1][k + 8]) = (115, 110);
+        }
+        steps[1][30] = 110;
+        (0..32).step_by(2).for_each(|k| steps[2][k] = 80);
+        p.clips = vec![Clip::new(0, 0, 32 * 8, Kind::Pattern(0))];
+        let sound = render(&p, What::Song, RATE);
+        let beats = hear(RATE, sound.as_chunks::<2>().0);
+        let on = |d: usize| (0..beats[0].rows[d].len()).filter(|&k| beats[0].rows[d][k].vel > 0).collect::<Vec<_>>();
+        assert_eq!((on(KICK), on(SNARE)), (vec![0, 16], vec![8, 24, 30]), "{:.1} BPM", beats[0].bpm);
     }
 }

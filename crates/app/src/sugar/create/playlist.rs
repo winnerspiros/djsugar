@@ -6,7 +6,7 @@ use super::playlist_more::Mo;
 use super::playlist_perf::Perf;
 use super::playlist_wave::Waves;
 use super::*;
-use crate::create::Point;
+use crate::create::{Point, reframed};
 
 /// What a touch on the song does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,6 +101,11 @@ pub enum Sg {
     Turn(Kn),
     /// What playlist_more does to the chosen clips.
     More(playlist_more::Mo),
+    /// A number typed over the one there.
+    Type(Typed),
+    /// A point of the tempo lane: the tempo before it kept until it comes, or the point taken away.
+    Jump(u16),
+    Untempo(u16),
 }
 
 /// Done to the chosen clips.
@@ -117,6 +122,8 @@ pub enum Ct {
     Group,
     Split,
     SplitHere,
+    /// Cut along the box last drawn, what was in it chosen.
+    SplitBox,
     Unique,
     Merge,
     /// A clip for each channel its pattern plays, a track each.
@@ -254,6 +261,16 @@ impl Kn {
         }
     }
 
+    /// Clip `c`, which was `was`, with the knob at `v`. At another speed it still starts at the same place of its
+    /// sound.
+    fn put(self, c: &mut Clip, was: &Clip, v: f32) {
+        *self.slot(c) = v;
+        if self == Kn::Speed && matches!(c.kind, Kind::Audio(_)) {
+            let start = f64::from(was.offset_ticks()) * f64::from(was.speed) / f64::from(v.max(0.01));
+            c.set_ticks(c.at_ticks(), c.len_ticks(), start.round() as u32);
+        }
+    }
+
     pub(super) fn of(self, c: &Clip) -> f32 {
         *self.slot(&mut c.clone())
     }
@@ -271,6 +288,15 @@ impl Kn {
             Kn::Speed => ("Speed", format!("{:.0}%", v * 100.0)),
         }
     }
+}
+
+/// A number typed on the song: where the open automation clip's point is, a point of the tempo lane, a knob of the
+/// chosen audio clips.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Typed {
+    Point,
+    Tempo(u16),
+    Knob(Kn),
 }
 
 /// Which edge of a clip is pulled.
@@ -379,6 +405,8 @@ pub struct List {
     tapped_clip: Option<(usize, std::time::Instant)>,
     /// The chosen clips, in order, when there is more than one; `Create::clip` leads them.
     pub(super) sel: Vec<usize>,
+    /// The box the chosen clips were chosen with: from and to in ticks, its first and last track.
+    boxed: Option<(u32, u32, usize, usize)>,
     /// The chosen clips as they were when taken.
     pub(super) taken: Vec<Clip>,
     pub(super) copied: Vec<Clip>,
@@ -448,6 +476,7 @@ impl Default for List {
             loose: false,
             tapped_clip: None,
             sel: Vec::new(),
+            boxed: None,
             taken: Vec::new(),
             copied: Vec::new(),
             hold: None,
@@ -491,6 +520,11 @@ impl Default for List {
     }
 }
 
+/// A tempo to the hundredth, as short as it is.
+pub(super) fn tempo_text(bpm: f32) -> String {
+    format!("{}", (bpm * 100.0).round() / 100.0)
+}
+
 /// `v` on the nearest multiple of `snap`.
 fn nearest(v: i64, snap: u32) -> i64 {
     let s = i64::from(snap.max(1));
@@ -520,7 +554,42 @@ impl Create {
         v.dedup();
         self.clip = lead.filter(|i| v.contains(i)).or(v.first().copied());
         self.list.sel = if v.len() > 1 { v } else { Vec::new() };
-        self.list.point = 0;
+        (self.list.point, self.list.boxed) = (0, None);
+    }
+
+    /// The box the chosen clips were chosen with, while an edge of it runs through one of them.
+    pub(super) fn box_cuts(&self) -> Option<(u32, u32, usize, usize)> {
+        let b = self.list.boxed?;
+        let through = |c: &Clip| [b.0, b.1].iter().any(|&t| c.at_ticks() < t && t < c.end_ticks());
+        let on = self.chosen_clips();
+        on.iter()
+            .filter_map(|&i| self.project.clips.get(i))
+            .any(|c| (b.2..=b.3).contains(&c.track) && through(c))
+            .then_some(b)
+    }
+
+    /// Cuts the chosen clips along the box they were chosen with: what was in it is chosen, to be moved, copied or
+    /// deleted without the rest.
+    pub(super) fn cut_box(&mut self) {
+        let Some((a, b, top, low)) = self.box_cuts() else { return };
+        let on: Vec<usize> = self.chosen_clips();
+        let old = self.project.clips.len();
+        for t in [b, a] {
+            self.cut_at(t, |i, c| on.contains(&i) && (top..=low).contains(&c.track));
+        }
+        let clips = &self.project.clips;
+        let inside = |i: &usize| {
+            let c = &clips[*i];
+            (*i >= old || on.contains(i)) && (top..=low).contains(&c.track) && c.at_ticks() >= a && c.end_ticks() <= b
+        };
+        let v: Vec<usize> = (0..clips.len()).filter(inside).collect();
+        // Parts of a group are one of their own, or the rest of it would come along.
+        let last = clips.iter().map(|c| c.group).max().unwrap_or(0);
+        for &i in &v {
+            let c = &mut self.project.clips[i];
+            c.group += if c.group > 0 { last } else { 0 };
+        }
+        self.choose(v, None);
     }
 
     /// Keeps the song for undo, once a touch, as it first changes it.
@@ -537,6 +606,61 @@ impl Create {
         let (n, d) = self.project.sig_at(step);
         let len = u32::from(n) * 16 / u32::from(d.max(1));
         (self.project.bar_start(step) * STEP, len.max(1) * STEP)
+    }
+
+    /// The number at `t` as it is typed.
+    pub(super) fn song_value(&self, t: Typed) -> Option<String> {
+        let c = self.clip.and_then(|i| self.project.clips.get(i));
+        match (t, c.map(|c| &c.kind)) {
+            (Typed::Point, Some(Kind::Automation { param, points })) => {
+                Some(self.knob_at(*param, points.get(self.list.point)?.level)?.0)
+            }
+            (Typed::Point, _) => None,
+            (Typed::Tempo(i), _) => self.project.tempo.get(usize::from(i)).map(|q| tempo_text(q.1)),
+            (Typed::Knob(k), _) => {
+                let v = k.of(c?);
+                Some(match k {
+                    Kn::Gain => fxui::db_text(v),
+                    Kn::Pan | Kn::Speed => format!("{:.0}", v * 100.0),
+                    Kn::Pitch => format!("{v}"),
+                })
+            }
+        }
+    }
+
+    /// The number typed for `t` taken, as [`Create::song_value`] shows it.
+    pub(super) fn song_typed(&mut self, t: Typed, text: &str) {
+        match t {
+            Typed::Point => {
+                let (Some(i), k) = (self.clip, self.list.point) else { return };
+                let Some(Kind::Automation { param, .. }) = self.project.clips.get(i).map(|c| &c.kind) else { return };
+                let level = self.knob_read(*param, text);
+                if let (Some(level), Some(Kind::Automation { points, .. })) =
+                    (level, self.project.clips.get_mut(i).map(|c| &mut c.kind))
+                    && let Some(q) = points.get_mut(k)
+                {
+                    q.level = level;
+                }
+            }
+            Typed::Tempo(i) => {
+                if let (Some(v), Some(q)) = (fxui::number(text), self.project.tempo.get_mut(usize::from(i))) {
+                    q.1 = v.clamp(40.0, 240.0);
+                }
+            }
+            Typed::Knob(k) => {
+                let Some(v) = fxui::number(text) else { return };
+                let v = match k {
+                    Kn::Gain => 10.0f32.powf(v / 20.0).min(2.0),
+                    Kn::Pan => (v / 100.0).clamp(-1.0, 1.0),
+                    Kn::Pitch => v.clamp(-24.0, 24.0),
+                    Kn::Speed => (v / 100.0).clamp(0.25, 4.0),
+                };
+                for i in self.chosen_clips() {
+                    let c = &mut self.project.clips[i];
+                    k.put(c, &c.clone(), v);
+                }
+            }
+        }
     }
 
     /// The snap things are moved by, in ticks: AUTO is the finest line drawn.
@@ -620,8 +744,21 @@ impl Create {
         lead.or_else(|| clips.iter().rposition(on))
     }
 
-    /// A clip of what is being placed, at tick `at` of `track`; None when nothing is picked for it.
+    /// A clip of what is being placed, at tick `at` of `track`, or of what the track keeps to; None when nothing is
+    /// picked for it.
     fn fresh_clip(&self, track: usize, at: u32) -> Option<Clip> {
+        let mut c = self.picked_clip(track, at)?;
+        // A track that keeps to its content takes the clip it holds most of.
+        if self.project.tracks.get(track).is_some_and(|t| t.content)
+            && let Some(own) = self.most_of(track)
+        {
+            c = Clip { launched: false, group: 0, ..own.clone() };
+            c.set_ticks(at, own.len_ticks(), own.offset_ticks());
+        }
+        Some(c)
+    }
+
+    fn picked_clip(&self, track: usize, at: u32) -> Option<Clip> {
         let p = &self.project;
         let step = at / STEP;
         let bar = self.bar_of(at).1 / STEP;
@@ -636,12 +773,6 @@ impl Create {
             2 => self.automation_clip(track, step, bar * 4),
             _ => Clip::new(track, step, bar, Kind::Cue(self.cue)),
         };
-        // A track that keeps to its content takes the clip it holds most of.
-        if self.project.tracks.get(track).is_some_and(|t| t.content)
-            && let Some(own) = self.most_of(track)
-        {
-            c = Clip { launched: false, group: 0, ..own.clone() };
-        }
         let (len, off) = (c.len_ticks(), c.offset_ticks());
         c.set_ticks(at, len, off);
         Some(c)
@@ -868,7 +999,7 @@ impl Create {
         let at = self.tap;
         self.list.at = at;
         self.list.hold = None;
-        if self.list.menu.is_some() && !matches!(t, Cr::Song(Sg::Row(_) | Sg::Menu(_) | Sg::Shut)) {
+        if self.list.menu.is_some() && !matches!(t, Cr::Song(Sg::Row(_) | Sg::Menu(_) | Sg::Shut | Sg::Type(_))) {
             self.shut_menu();
         }
         match t {
@@ -907,10 +1038,14 @@ impl Create {
     /// gives.
     fn tempo_press(&mut self) {
         let (g, (x, y), lane) = (self.lanes, self.tap, self.touch.tempo_lane);
-        self.begin();
         let reach = self.reach(NEAR);
+        let far = |q: &(u32, f32)| ((q.0 as f32 - g.x0) * g.px + g.r.x - x).abs();
+        let all = self.project.tempo.iter().enumerate();
+        let near = all.filter(|q| far(q.1) < reach).min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|q| q.0);
+        if near.is_none() {
+            self.begin();
+        }
         let tempo = &mut self.project.tempo;
-        let near = tempo.iter().position(|q| ((q.0 as f32 - g.x0) * g.px + g.r.x - x).abs() < reach);
         let i = near.unwrap_or_else(|| {
             let step = ((g.step_at(x).max(0.0) / 4.0).round() * 4.0) as u32;
             let i = tempo.partition_point(|q| q.0 < step);
@@ -1024,6 +1159,10 @@ impl Create {
             }
             Hold::Marker { .. } | Hold::Ruler { .. } => {}
             Hold::Tempo { i, step, bpm, .. } => {
+                if !self.touch.lane_edit && dx.hypot(dy) < 6.0 {
+                    return true;
+                }
+                self.begin();
                 let tempo = &mut self.project.tempo;
                 let lo = i.checked_sub(1).map_or(0, |k| tempo[k].0 + 1);
                 let hi = tempo.get(i + 1).map_or(u32::MAX, |q| q.0 - 1);
@@ -1039,7 +1178,7 @@ impl Create {
                 let by = (dx - dy) / 220.0;
                 for (i, was) in self.chosen_clips().into_iter().zip(self.list.taken.clone()) {
                     if let Some(c) = self.project.clips.get_mut(i) {
-                        *k.slot(c) = k.value(k.unit(k.of(&was)) + by);
+                        k.put(c, &was, k.value(k.unit(k.of(&was)) + by));
                     }
                 }
             }
@@ -1061,6 +1200,25 @@ impl Create {
             let (at, len, off) = (i64::from(was.at_ticks()), i64::from(was.len_ticks()), i64::from(was.offset_ticks()));
             *c = was.clone();
             let least = i64::from(snap.min(was.len_ticks())).max(1);
+            if let Some(edge) = edge.filter(|_| self.list.stretch && !matches!(was.kind, Kind::Pattern(_))) {
+                // Stretched, all of it stays in the clip: a sound goes faster or slower, a line's points move.
+                let by = if edge == Edge::Left { by.clamp(-at, len - least) } else { by.max(least - len) };
+                let (from, new) = if edge == Edge::Left { (at + by, len - by) } else { (at, len + by) };
+                c.set_ticks(from as u32, new as u32, was.offset_ticks());
+                if let Kind::Audio(path) = &was.kind {
+                    // One no tempo is heard in fills its clip as it is.
+                    let fills =
+                        was.fit && was.tempo <= 0.0 && matches!(self.list.waves.get(path, true), (Some(_), None));
+                    if fills {
+                        let start = was.offset_ticks() as f32 * new as f32 / len as f32;
+                        c.set_ticks(from as u32, new as u32, start.round() as u32);
+                    } else {
+                        Kn::Speed.put(c, was, (was.speed * len as f32 / new as f32).clamp(0.25, 4.0));
+                    }
+                }
+                c.fades = (c.fades.0.min(c.len), c.fades.1.min(c.len.saturating_sub(c.fades.0)));
+                continue;
+            }
             match edge {
                 None => {
                     c.track = (was.track as i32 + rows) as usize;
@@ -1069,12 +1227,12 @@ impl Create {
                 Some(Edge::Right) => {
                     let new = (len + by).max(least);
                     c.set_ticks(was.at_ticks(), new as u32, was.offset_ticks());
-                    if self.list.stretch && matches!(c.kind, Kind::Audio(_)) {
-                        c.speed = (was.speed * len as f32 / new as f32).clamp(0.25, 4.0);
+                    if let Kind::Automation { points, .. } = &mut c.kind {
+                        *points = reframed(points, was.len_ticks(), 0, new as u32);
                     }
                 }
                 Some(Edge::Left) => {
-                    // Audio and patterns uncover what was cut off, as far back as they start; automation just grows.
+                    // Audio and patterns uncover what was cut off, as far back as they start; a line is held level.
                     let back = if matches!(was.kind, Kind::Audio(_)) { off } else { i64::MAX };
                     let by = by.clamp(-back.min(at), len - least);
                     c.set_ticks((at + by) as u32, (len - by) as u32, was.offset_ticks());
@@ -1083,6 +1241,8 @@ impl Create {
                         c.set_ticks((at + by) as u32, (len - by) as u32, (off + by).rem_euclid(span) as u32);
                     } else if matches!(was.kind, Kind::Audio(_)) {
                         c.set_ticks((at + by) as u32, (len - by) as u32, (off + by) as u32);
+                    } else if let Kind::Automation { points, .. } = &mut c.kind {
+                        *points = reframed(points, was.len_ticks(), by, (len - by) as u32);
                     }
                 }
             }
@@ -1115,6 +1275,7 @@ impl Create {
     /// The finger lifted off part of the song at `at`; None when it held nothing of it.
     pub(super) fn song_release(&mut self, s: &mut State, at: (f32, f32)) -> Option<bool> {
         let hold = self.list.hold.take()?;
+        self.list.loose = false;
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         match hold {
             Hold::Clips { i, .. } if still && !self.touch.lane_edit && self.tapped_twice(i) => self.open_clip(s, i),
@@ -1152,6 +1313,10 @@ impl Create {
                 };
                 v.extend(self.project.clips.iter().enumerate().filter(|(_, c)| hit(c)).map(|(i, _)| i));
                 self.choose(v, None);
+                let snap = self.move_snap();
+                let edge = |t: f32| nearest(t as i64, snap).max(0) as u32;
+                let tracks = (top.max(0.0) as usize, (low.ceil() as usize).saturating_sub(1));
+                self.list.boxed = (!add).then_some((edge(a), edge(b), tracks.0, tracks.1));
             }
             Hold::Slice { tick, from, to } => {
                 let tracks = from.min(to).max(0) as usize..=from.max(to).max(0) as usize;
@@ -1165,9 +1330,8 @@ impl Create {
                 self.go(s, to);
             }
             Hold::Marker { i, moved: false, .. } => self.marker_tap(s, i),
-            // A tap on a tempo point already there takes it away.
-            Hold::Tempo { i, fresh: false, .. } if still => {
-                self.project.tempo.remove(i);
+            Hold::Tempo { i, fresh: false, .. } if still && !self.touch.lane_edit => {
+                self.open_menu(Menu::Tempo(i as u16), at);
             }
             Hold::List(_, n) if still => self.menu_pick(s, usize::from(n)),
             Hold::Rows(_) if still => {
@@ -1181,7 +1345,8 @@ impl Create {
                 if again {
                     self.begin();
                     for i in self.chosen_clips() {
-                        *k.slot(&mut self.project.clips[i]) = k.plain();
+                        let c = &mut self.project.clips[i];
+                        k.put(c, &c.clone(), k.plain());
                     }
                 }
             }
@@ -1193,7 +1358,7 @@ impl Create {
 
     /// A long press or a right click on part of the song: the list of what can be done there; on empty rows a held
     /// finger draws a box and a right click opens what can be placed.
-    pub(super) fn song_hold(&mut self, t: Cr, at: (f32, f32)) {
+    pub(super) fn song_hold(&mut self, s: &mut State, t: Cr, at: (f32, f32)) {
         match t {
             Cr::Lane if self.launch => {}
             Cr::Lane => {
@@ -1228,6 +1393,11 @@ impl Create {
                 let found = self.project.markers.iter().rposition(on);
                 self.open_menu(found.map_or(Menu::Time, |i| Menu::Marker(i as u16)), at);
             }
+            // Held still a knob's value is typed; one being turned goes on.
+            Cr::Song(Sg::Turn(k)) if !self.touch.lane_edit => {
+                self.list.hold = None;
+                self.rename(s, Named::Song(Typed::Knob(k)));
+            }
             Cr::Song(Sg::Header(n) | Sg::Light(n)) => {
                 self.undo_touch();
                 self.open_menu(Menu::Track(n), at);
@@ -1242,7 +1412,7 @@ impl Create {
             self.history.undo(&mut self.project);
             (self.clip, self.list.sel) = (None, Vec::new());
         }
-        (self.list.hold, self.touch.lane_edit) = (None, false);
+        (self.list.hold, self.list.loose, self.touch.lane_edit) = (None, false, false);
         self.clamp();
     }
 
@@ -1383,7 +1553,8 @@ impl Create {
         true
     }
 
-    /// The song's keys: a letter picks a tool, Ctrl copies, pastes and groups, Shift and the arrows nudge.
+    /// The song's keys: a letter picks a tool, Ctrl copies, pastes and groups, Shift and the arrows nudge, with
+    /// Alt by the least there is.
     pub(super) fn song_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         if self.section != SONG {
             return false;
@@ -1398,7 +1569,7 @@ impl Create {
                 return true;
             }
             Key::Left | Key::Right | Key::Up | Key::Down if m.shift && self.clip.is_some() => {
-                let snap = i64::from(self.move_snap());
+                let snap = if m.alt { 1 } else { i64::from(self.move_snap()) };
                 let (by, rows) = match key {
                     Key::Left => (-snap, 0),
                     Key::Right => (snap, 0),
@@ -1528,7 +1699,7 @@ impl Create {
     }
 
     /// Where tick `t` of the song is, in words: its bar, with the beat and the step where it is not on them.
-    fn place_words(&self, t: u32) -> String {
+    pub(super) fn place_words(&self, t: u32) -> String {
         let step = t / STEP;
         let from = self.project.bar_start(step);
         let bar = self.project.beats(0, i64::from(from) + 1).iter().filter(|b| b.1).count();
@@ -1542,7 +1713,7 @@ impl Create {
     }
 
     /// `t` ticks in words: whole bars, else beats.
-    fn length_words(&self, t: u32) -> String {
+    pub(super) fn length_words(&self, t: u32) -> String {
         let bar = self.project.bar_steps().max(1) * STEP;
         let (n, what) = match t.is_multiple_of(bar) && t > 0 {
             true => (t as f32 / bar as f32, "bar"),
@@ -1568,7 +1739,7 @@ impl Create {
                     let c = clips.get(i)?;
                     match edge {
                         None => self.place_words(c.at_ticks()),
-                        Some(Edge::Right) if self.list.stretch && matches!(c.kind, Kind::Audio(_)) => {
+                        Some(_) if self.list.stretch && matches!(c.kind, Kind::Audio(_)) => {
                             format!("{}, {:.0}% speed", self.length_words(c.len_ticks()), c.speed * 100.0)
                         }
                         Some(_) => self.length_words(c.len_ticks()),
@@ -1610,8 +1781,14 @@ impl Create {
 
     /// A sound dropped on the song at `at`: an audio clip there, on the snap.
     pub(super) fn drop_audio(&mut self, s: &mut State, name: &str, path: PathBuf, at: (f32, f32)) {
+        let (from, track) = self.drop_spot(at);
+        self.put_audio(s, name, path, track, from);
+    }
+
+    /// The tick and track a sound let go at a point of the song goes to.
+    pub(super) fn drop_spot(&self, at: (f32, f32)) -> (u32, usize) {
         let (tick, track) = self.spot(at);
-        self.put_audio(s, name, path, track.max(0) as usize, self.placed_at(tick.max(0) as u32));
+        (self.placed_at(tick.max(0) as u32), track.max(0) as usize)
     }
 
     /// A sound put on the song at the cursor, on the first track with nothing over it or after it.
@@ -1621,8 +1798,11 @@ impl Create {
     }
 
     fn put_audio(&mut self, s: &mut State, name: &str, path: PathBuf, track: usize, at: u32) {
+        if !self.free(track) {
+            return say(s, format!("{} is locked: its list unlocks it", self.track_name(track)));
+        }
         (self.picked, self.place) = (Some((name.to_owned(), path)), 1);
-        let Some(c) = self.fresh_clip(track, at) else { return };
+        let Some(c) = self.picked_clip(track, at) else { return };
         self.edit();
         self.project.clips.push(c);
         let i = self.project.clips.len() - 1;

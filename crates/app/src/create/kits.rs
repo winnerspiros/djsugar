@@ -2,6 +2,7 @@
 //! pad its name says.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::pads::{BANK, DEPTH, ENTRIES, Kit, PADS, Pad, Source, audio_in};
 use super::{Channel, Note, Project, Sound};
@@ -40,6 +41,24 @@ pub fn keep(kit: &Kit, name: &str, dir: &Path) -> Result<PathBuf, String> {
 
 pub fn load(path: &Path) -> Option<Kit> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// A kit with its files' sounds read, so that what plays it need not wait for them, and how many would not be.
+#[derive(Debug)]
+pub struct Read {
+    pub kit: Kit,
+    pub sounds: Vec<(PathBuf, Arc<djsugar_studio::Sample>)>,
+    pub gone: usize,
+}
+
+impl Read {
+    pub fn of(mut kit: Kit) -> Self {
+        let files: std::collections::BTreeSet<PathBuf> = kit.files().map(|f| f.clone()).collect();
+        let all = files.len();
+        let sounds: Vec<_> =
+            files.into_iter().filter_map(|f| super::pads::read(&f).map(|s| (f, Arc::new(s)))).collect();
+        Self { gone: all - sounds.len(), kit, sounds }
+    }
 }
 
 /// The words a drum sample's name has, and the pad each belongs on; the first that is there decides.
@@ -144,7 +163,14 @@ impl Project {
         let key = kit.key_of(i);
         let own = Pad { key: Some(key), strip: None, mute: false, solo: false, ..pad.clone() };
         // Cut from a loop, it still follows the song's tempo as the loop did.
-        let alone = Kit { pads: vec![own], cut: None, bpm: kit.bpm, fit: kit.fit };
+        let of = kit.loop_of(i);
+        let alone = Kit {
+            pads: vec![own],
+            bpm: of.as_ref().and_then(|l| l.bpm),
+            fit: of.as_ref().is_some_and(|l| l.fit),
+            cut: of.map(|l| l.file),
+            more: Vec::new(),
+        };
         let name = if pad.name.is_empty() { format!("Pad {}", i + 1) } else { pad.name.clone() };
         let n = self.add_channel(&name, Sound::Kit(alone.clone()));
         self.channels[n] = Channel {
@@ -170,7 +196,16 @@ impl Project {
 
     /// Pad `i` of channel `c` taken out to a channel of its own with its notes; that channel.
     pub fn pad_to_channel(&mut self, c: usize, i: usize) -> Option<usize> {
-        let n = self.part_pad(c, i, false)?;
+        let Sound::Kit(kit) = &self.channels.get(c)?.sound else { return None };
+        // The channel's steps play its first pad, and go along with that.
+        let first = kit.pads.iter().position(|p| !p.layers.is_empty()) == Some(i);
+        let n = self.part_pad(c, i, first)?;
+        if first {
+            for p in &mut self.patterns {
+                p.steps[c].fill(0);
+                p.hits[c].clear();
+            }
+        }
         let Sound::Kit(kit) = &mut self.channels[c].sound else { return None };
         let key = kit.key_of(i);
         kit.pads[i] = Pad::default();
@@ -287,6 +322,10 @@ mod tests {
         assert_eq!((p.channels[n].name.as_str(), p.patterns[0].notes[n].len()), ("Snare", 2));
         assert_eq!(p.patterns[0].notes[c].iter().map(|n| n.pitch).collect::<Vec<_>>(), [36]);
         assert!(p.pad_to_channel(c, 2).is_none(), "it is empty now");
+        assert_eq!((p.patterns[0].steps[n][4], p.patterns[0].steps[c][4]), (0, 77), "the kick's steps stay with it");
+        let mut q = p.clone();
+        let k = q.pad_to_channel(c, 0).unwrap();
+        assert_eq!((q.patterns[0].steps[k][4], q.patterns[0].steps[c][4]), (77, 0), "or go where it goes");
         // A pad put on another key keeps its notes.
         p.set_pad_key(c, 0, Some(60));
         assert_eq!((p.patterns[0].notes[c][0].pitch, p.channels[c].step_key()), (60, 60));

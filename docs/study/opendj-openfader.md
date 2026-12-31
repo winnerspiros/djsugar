@@ -304,7 +304,7 @@
 | `beat-this` | Neural beat tracking | Djsugar uses as fallback. MIT, runs on `rten`. |
 | `lofty` | Audio metadata/tags | Djsugar uses. Pure Rust, supports ID3, Vorbis, MP4, APE. |
 | `hound` | WAV read/write | Djsugar uses for recorder. Pure Rust. |
-| `flacenc` | FLAC encoding | Djsugar uses for recorder. Pure Rust. |
+| `flacenc` | FLAC encoding | Djsugar has its own encoder (`crates/flac`). |
 | `midir` | MIDI I/O | Both use. Cross-platform (ALSA/CoreMIDI/WinMM). |
 | `mdns-sd` | Bonjour/MDNS | Djsugar for OSC discovery. Pure Rust. |
 | `souvlaki` | Now Playing / Media controls | Djsugar uses (MPRIS/macOS/Windows). |

@@ -1,6 +1,6 @@
 //! The FM synth: six operators, each a wave with a pitch and an envelope of its own, and a matrix in which any works
-//! on any other or itself, by pushing its phase or its speed or multiplying its sound. Up to nine copies of a note
-//! stand side by side, and it runs at twice the rate, so bright sounds stay clean all the way up the keyboard.
+//! on any other or on itself, by pushing its phase, pushing its speed or multiplying its sound. Up to nine copies of
+//! a note stand side by side. It runs at twice the rate, so bright sounds stay clean all the way up the keyboard.
 
 pub mod patch;
 mod voice;

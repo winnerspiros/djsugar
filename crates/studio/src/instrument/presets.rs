@@ -4,9 +4,12 @@
 mod boom;
 mod deep;
 mod fm;
+mod heard;
 mod more;
 mod pluck;
 mod quick;
+mod tables;
+pub mod tags;
 
 use super::deep::at;
 use super::{InstrumentSpec, Kind};
@@ -211,7 +214,7 @@ const FIRST: [Preset; 32] = [
 ];
 
 /// The presets as they came, set by set.
-const PARTS: [&[Preset]; 13] = [
+const PARTS: [&[Preset]; 14] = [
     &FIRST,
     &deep::PRESETS,
     &quick::TRIO,
@@ -225,6 +228,7 @@ const PARTS: [&[Preset]; 13] = [
     &pluck::PLUCK,
     &fm::PRESETS,
     &more::ORGAN_MORE,
+    &tables::PRESETS,
 ];
 
 const COUNT: usize = {

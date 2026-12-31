@@ -55,6 +55,24 @@ impl Create {
             }
             Sg::Turn(k) => self.knob_press(k),
             Sg::More(m) => self.more_do(s, m),
+            Sg::Type(t) => self.rename(s, Named::Song(t)),
+            Sg::Untempo(i) if usize::from(i) < self.project.tempo.len() => {
+                self.edit();
+                self.project.tempo.remove(usize::from(i));
+            }
+            Sg::Jump(i) => {
+                let (i, tempo) = (usize::from(i), &self.project.tempo);
+                // The tempo the song comes from, held to the step before.
+                if let Some(&(at, _)) = tempo.get(i).filter(|q| q.0 > 0) {
+                    let before = if i > 0 { tempo[i - 1] } else { (0, self.project.bpm) };
+                    self.edit();
+                    match i > 0 && before.0 == at - 1 {
+                        true => self.project.tempo[i - 1].1 = self.project.bpm_at(before.0.saturating_sub(1) as f32),
+                        false => self.project.tempo.insert(i, (at - 1, before.1)),
+                    }
+                }
+            }
+            Sg::Untempo(_) => {}
         }
     }
 
@@ -167,6 +185,10 @@ impl Create {
                 self.touch.lane_edit = false;
                 return self.cut_at((at * STEP as f32) as u32, |i, _| v.is_empty() || v.contains(&i));
             }
+            Ct::SplitBox => {
+                self.touch.lane_edit = false;
+                return self.cut_box();
+            }
             Ct::Bounce => return self.bounce(s),
             Ct::Stems => return self.split_stems(s),
             Ct::Halve => return self.right_tempo(s, 0.5),
@@ -195,6 +217,15 @@ impl Create {
             Ct::Unique => {
                 p.make_unique(&v);
             }
+            Ct::Reverse | Ct::Fit | Ct::Plain => {
+                for i in v.into_iter().filter(|&i| audio(&self.project.clips[i])).collect::<Vec<_>>() {
+                    self.same_part(i, |q| match c {
+                        Ct::Reverse => q.reverse = !first.reverse,
+                        Ct::Fit => q.fit = !first.fit,
+                        _ => (q.gain, q.clip_pan, q.pitch, q.speed, q.fades) = (1.0, 0.0, 0.0, 1.0, (0, 0)),
+                    });
+                }
+            }
             Ct::Parts => self.split_parts(s, &v),
             Ct::Merge => match p.merge_clips(&v) {
                 Some(i) => self.choose(vec![i], Some(i)),
@@ -206,12 +237,7 @@ impl Create {
                     match c {
                         Ct::Mute => q.mute = !first.mute,
                         Ct::Colour(n) => q.colour = n,
-                        Ct::Reverse if audio(q) => q.reverse = !first.reverse,
-                        Ct::Fit if audio(q) => q.fit = !first.fit,
                         Ct::Curve(n) if audio(q) => q.curve = n,
-                        Ct::Plain if audio(q) => {
-                            (q.gain, q.clip_pan, q.pitch, q.speed, q.fades) = (1.0, 0.0, 0.0, 1.0, (0, 0));
-                        }
                         Ct::Take(n) => {
                             if let (Kind::Audio(path), Some(t)) = (&mut q.kind, q.takes.get(usize::from(n))) {
                                 path.clone_from(t);

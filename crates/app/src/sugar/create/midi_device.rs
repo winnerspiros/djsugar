@@ -6,9 +6,10 @@ use sugar_ui::{Painter, Style};
 use super::kit::{Icon, Look};
 use super::midi_panel::Md;
 use super::style_canvas as look;
-use super::{BODY, COLOURS, Cr, Create, SMALL, SUGAR, hit, kit};
-use crate::create::devices::{SHIFT, To};
+use super::{BODY, COLOURS, Cr, Create, SMALL, SUGAR, hit, kit, say};
+use crate::create::devices::{SHIFT, Template, To, port_key};
 use crate::create::keys::CURVES;
+use crate::create::tie_sets;
 use crate::state::{State, Target};
 
 /// What a press on a stretch of keys does, by its place in the project's zones.
@@ -34,6 +35,8 @@ pub struct Page {
     waits: Option<(usize, bool)>,
     /// The keys of the device shown that are down.
     down: u128,
+    /// The names ties are kept under.
+    pub kept: Vec<String>,
 }
 
 /// Height of a stepper's row.
@@ -88,6 +91,118 @@ impl Create {
     pub(super) fn show_device(&mut self, port: Option<String>) {
         self.midi.panel.device = Page { port, ..Page::default() };
         self.sheet.scroll = 0.0;
+        self.find_kept();
+    }
+
+    fn find_kept(&mut self) {
+        let dir = tie_sets::dir().filter(|_| !cfg!(test));
+        self.midi.panel.device.kept = dir.map(|d| tie_sets::list(&d)).unwrap_or_default();
+    }
+
+    /// The device's knobs given a template, or its ties kept, put back or forgotten.
+    pub(super) fn template_press(&mut self, s: &mut State, t: Md) {
+        let Some(port) = self.midi.panel.device.port.clone() else { return };
+        let key = port_key(&port);
+        let kept = |n: u8| self.midi.panel.device.kept.get(usize::from(n)).cloned();
+        let dir = tie_sets::dir();
+        match t {
+            Md::Template(n) => {
+                let maps = self.maps();
+                let to = match usize::from(n) {
+                    0 => Template::Auto,
+                    1 => Template::None,
+                    n => match maps.get(n - 2) {
+                        Some(m) => Template::Named(m.name.clone()),
+                        None => return,
+                    },
+                };
+                self.midi.devices.set(&port, |d| d.template = to);
+                self.greet_again();
+            }
+            Md::KeepTies => {
+                let ties = self.links().on(&key);
+                let Some(dir) = dir.filter(|_| !ties.is_empty()) else { return };
+                match tie_sets::keep(&dir, &key, &ties) {
+                    Ok(name) => say(s, format!("{} ties kept as {name}", ties.len())),
+                    Err(e) => say(s, format!("They could not be kept: {e}")),
+                }
+                self.find_kept();
+            }
+            Md::PutTies(n) => {
+                let (Some(name), Some(dir)) = (kept(n), dir) else { return };
+                match tie_sets::read(&dir, &name, &key) {
+                    Ok(ties) => {
+                        say(s, format!("{} ties of {name} are on it", ties.len()));
+                        self.midi.panel.tie = None;
+                        self.links().put_on(&key, ties);
+                        self.keep_links();
+                    }
+                    Err(e) => say(s, format!("{name} does not open: {e}")),
+                }
+            }
+            Md::DropTies(n) => {
+                let (Some(name), Some(dir)) = (kept(n), dir) else { return };
+                match tie_sets::forget(&dir, &name) {
+                    Ok(()) => say(s, format!("{name} is forgotten; what is tied now stays")),
+                    Err(e) => say(s, format!("{name} could not be forgotten: {e}")),
+                }
+                self.find_kept();
+            }
+            _ => {}
+        }
+    }
+
+    /// What the device's knobs do as they come: the template chosen and its controls, then the ties kept.
+    fn template_rows(&mut self, p: &mut Painter, s: &mut State, (mut at, view): (Rect, Rect), h: f32) -> f32 {
+        let t = |x: Md| Target::Create(Cr::Midi(x));
+        let Some(port) = self.midi.panel.device.port.clone() else { return at.y };
+        let (maps, d) = (self.maps(), self.midi.devices.of(&port));
+        let found = crate::create::gear::find(maps.iter(), &port).map(|m| m.name.as_str());
+        let auto = found.map_or("By its name: none known".to_owned(), |n| format!("By its name: {n}"));
+        let named = |n: &str| matches!(&d.template, Template::Named(x) if x == n);
+        let first =
+            [(auto.as_str(), d.template == Template::Auto, 0), ("None", d.template == Template::None, 1)].into_iter();
+        let each = maps.iter().enumerate().take(250).map(|(i, m)| (m.name.as_str(), named(&m.name), i as u8 + 2));
+        let items = first.chain(each).map(|(label, on, n)| (label, on, t(Md::Template(n))));
+        at.y = kit::choices(p, s, (at, view), "Its knobs work as a", h, items);
+        if let Some(map) = self.midi.devices.map(&port, &maps) {
+            for (control, does) in map.says() {
+                let b = Rect::new(at.x, at.y, at.w, 20.0);
+                if kit::within(view, b) {
+                    p.text_in(b.x, b.y + 14.0, b.w * 0.5 - kit::S2, SMALL, &control);
+                    let ink = Style { colour: kit::TEXT, ..SMALL };
+                    p.text_in(b.x + b.w * 0.5, b.y + 14.0, b.w * 0.5, ink, &does);
+                }
+                at.y += b.h;
+            }
+            at.y += kit::S2;
+        }
+        let kept = self.midi.panel.device.kept.clone();
+        let tied = self.links().on(&port_key(&port)).len();
+        if kept.is_empty() && tied == 0 {
+            return at.y;
+        }
+        if kit::within(view, Rect::new(at.x, at.y, 1.0, 14.0)) {
+            p.text(at.x, at.y + 11.0, kit::CAPTION, "Ties kept to use again");
+        }
+        at.y += kit::S4;
+        for (n, name) in kept.iter().enumerate() {
+            let b = Rect::new(at.x, at.y, at.w, 48.0);
+            at.y += b.h + kit::S1;
+            if !kit::within(view, b) {
+                continue;
+            }
+            p.outlined(b.x, b.y, b.w, b.h, kit::R2, kit::INK3, 1.0, kit::LINE_SOFT);
+            p.text_in(b.x + kit::S3, b.y + 28.0, b.w - 168.0, BODY, name);
+            let x = b.x + b.w - 152.0;
+            kit::small(p, s, Rect::new(x, b.y, 76.0, b.h), "Put on it", Look::Quiet, t(Md::PutTies(n as u8)));
+            kit::small(p, s, Rect::new(x + 76.0, b.y, 76.0, b.h), "Forget", Look::Quiet, t(Md::DropTies(n as u8)));
+        }
+        if tied == 0 {
+            return at.y;
+        }
+        let label = if tied == 1 { "Keep its tie".to_owned() } else { format!("Keep its {tied} ties") };
+        kit::choices(p, s, (Rect { y: at.y - kit::S2, ..at }, view), "", h, [(label.as_str(), false, t(Md::KeepTies))])
     }
 
     pub(super) fn zone_press(&mut self, t: Zn) {
@@ -244,6 +359,9 @@ impl Create {
         right.y = kit::choices(p, s, (right, r), "Its keys are struck", h, as_all.into_iter().chain(own));
         let work = [("Work Create", d.knobs, t(Md::Knobs(true))), ("Do nothing", !d.knobs, t(Md::Knobs(false)))];
         right.y = kit::choices(p, s, (right, r), "Its knobs and buttons", h, work);
+        if d.knobs {
+            right.y = self.template_rows(p, s, (right, r), h);
+        }
         self.sheet.end(left.y.max(right.y) - top, r.h - kit::S2);
     }
 
@@ -337,6 +455,13 @@ mod tests {
         assert!(!s.create.key_shown("Another", [0x90, 50, 90]), "another keyboard says nothing here");
         assert!(s.create.key_shown("Keys 61", [0x90, 50, 90]) && !s.create.key_shown("Keys 61", [0x90, 51, 90]));
         for m in [Md::Zone(Zn::End(1, false, -1)), Md::Only(1), Md::Touch(Some(2)), Md::Knobs(false)] {
+            tap(&mut s, m);
+        }
+        tap(&mut s, Md::Knobs(true));
+        tap(&mut s, Md::Template(3));
+        let name = s.create.maps()[1].name.clone();
+        assert_eq!(s.create.midi.devices.of("Keys 61").template, Template::Named(name));
+        for m in [Md::Template(0), Md::Knobs(false)] {
             tap(&mut s, m);
         }
         let c = &s.create;
