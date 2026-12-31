@@ -84,6 +84,8 @@ fn program(s: &Sound) -> Option<u8> {
             Family::Pad => 88,
             Family::Pluck => 45,
             Family::Bell => 9,
+            Family::Strings => 48,
+            Family::Fx => 96,
             Family::Kit => return None,
         }),
         _ => None,
@@ -443,7 +445,9 @@ fn sound_of(program: Option<u8>, mean: u32) -> Sound {
         Some(0..=23) => Family::Keys,
         Some(24..=31 | 45..=46 | 104..=111) => Family::Pluck,
         Some(32..=39) => Family::Bass,
-        Some(40..=55 | 88..=103) => Family::Pad,
+        Some(40..=51) => Family::Strings,
+        Some(52..=55 | 88..=95) => Family::Pad,
+        Some(96..=103 | 120..=127) => Family::Fx,
         Some(_) => Family::Lead,
     };
     let all: Vec<usize> = of(family).map(|(i, _)| i).collect();

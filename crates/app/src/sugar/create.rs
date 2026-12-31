@@ -15,6 +15,7 @@ use super::{fade, hit};
 mod browser;
 mod browser_files;
 mod export;
+mod files;
 mod kit;
 mod midi;
 mod midi_panel;
@@ -29,7 +30,7 @@ use crate::create::render::What;
 use crate::create::tools::{self, FILLS, TOOLS};
 use crate::create::{
     CHORDS, COLOURS, CURVES, Clip, DRUMS, History, Kind, NAMES, Note, PPQ, Point, Project, SCALES, STEP, SendTo, Sound,
-    TEMPLATES, in_scale,
+    in_scale,
 };
 use crate::state::{Key, Mods, State, Target, View};
 use crate::theme;
@@ -72,9 +73,6 @@ fn ramp_points(n: usize) -> Vec<Point> {
 const PLAY_KEYS: &str = "zsxdcvgbhnjm";
 /// The piano roll's lower lane: what of each note it shows and sets.
 const LANES: [&str; 5] = ["VEL", "PAN", "MOD", "PITCH", "CHANCE"];
-/// Edits are kept in the autosave this long after the last one written.
-const AUTOSAVE: std::time::Duration = std::time::Duration::from_secs(30);
-const AUTOSAVE_NAME: &str = "Autosave.json";
 /// The ruler over the playlist: dragged along for the loop region, tapped for where playing starts.
 const RULER: f32 = 34.0;
 // The song view's own shades: the bed, every other bar, beat lines, the loop and the section markers.
@@ -166,8 +164,6 @@ pub enum Cr {
     AutoArrange,
     NextSection,
     CopyClip,
-    /// A MIDI file of those found, read into a new pattern.
-    MidiFile(usize),
     /// The open channel heard alone.
     Solo,
     StripSolo(usize),
@@ -190,8 +186,8 @@ pub enum Cr {
     More,
     /// The MORE panel's ground, which a tap goes no further than.
     Shield,
-    Template(u8),
-    Recent(usize),
+    /// The file panel's own.
+    File(files::Fl),
     /// The browser's search, typed into.
     Find,
     /// The lower lane of the piano roll steps to its next kind.
@@ -386,14 +382,12 @@ pub struct Create {
     /// The browser's search, and whether keys type into it.
     pub(crate) find: String,
     pub(crate) finding: bool,
-    /// The file panel is open, with its projects and MIDI files as last looked for.
+    /// The file panel is open, with the MIDI files as last looked for and the rest of what it lists.
     files: bool,
-    recent: Vec<PathBuf>,
     midis: Vec<PathBuf>,
-    files_scroll: [f32; 3],
-    /// An edit not yet in the autosave, and when it was last written.
+    shelf: Box<files::Shelf>,
+    /// An edit not yet in the autosave.
     dirty: bool,
-    autosaved: Option<std::time::Instant>,
     ruler: Rect,
     /// The piano roll's lower lane as last drawn.
     vel_lane: Rect,
@@ -493,11 +487,9 @@ impl Default for Create {
             find: String::new(),
             finding: false,
             files: false,
-            recent: Vec::new(),
             midis: Vec::new(),
-            files_scroll: [0.0; 3],
+            shelf: Box::default(),
             dirty: false,
-            autosaved: None,
             ruler: Rect::new(0.0, 0.0, 0.0, 0.0),
             vel_lane: Rect::new(0.0, 0.0, 0.0, 0.0),
             panel: sound::Panel::default(),
@@ -751,23 +743,10 @@ impl Create {
         self.aim_keys();
         self.sound_tick(s);
         self.desk_tick(s);
-        self.autosave();
+        self.files_tick();
         self.export_tick(s);
         self.sheet_tick(s);
         self.browser_tick(s);
-    }
-
-    /// Saves edits made since the last autosave, at most every [`AUTOSAVE`], beside the projects.
-    fn autosave(&mut self) {
-        let due = self.autosaved.is_none_or(|t| t.elapsed() >= AUTOSAVE);
-        if !self.dirty || !due {
-            return;
-        }
-        self.autosaved = Some(crate::clock::now());
-        let Some(dir) = crate::create::projects_dir() else { return };
-        if self.project.save(&dir.join(AUTOSAVE_NAME)).is_ok() {
-            self.dirty = false;
-        }
     }
 
     fn press(&mut self, s: &mut State, t: Cr) {
@@ -824,15 +803,7 @@ impl Create {
                     row.iter_mut().zip(from.iter().cycle()).for_each(|(v, &d)| *v = d);
                 }
             }
-            Cr::Template(n) => {
-                self.edit();
-                self.project = crate::create::template(usize::from(n));
-                (self.path, self.files, self.cursor) = (None, false, 0);
-                self.section = RACK;
-            }
-            // Opened when the finger lifts, so the lists can be dragged along.
-            Cr::Recent(_) => self.grab = Some(Grab::Level(self.files_scroll[1])),
-            Cr::MidiFile(_) => self.grab = Some(Grab::Level(self.files_scroll[2])),
+            Cr::File(f) => self.file_press(f),
             Cr::Solo => {
                 self.edit();
                 let c = self.channel;
@@ -1594,8 +1565,7 @@ impl Create {
             (Cr::Sheet(browser_files::Sh::Body) | Cr::Out(_) | Cr::Midi(_), Some(Grab::Level(from))) => {
                 self.sheet.scroll = (from - dy).max(0.0)
             }
-            (Cr::Recent(_), Some(Grab::Level(from))) => self.files_scroll[1] = (from - dy).max(0.0),
-            (Cr::MidiFile(_), Some(Grab::Level(from))) => self.files_scroll[2] = (from - dy).max(0.0),
+            (Cr::File(f), Some(Grab::Level(from))) => self.file_drag(f, from, dy),
             (Cr::Ruler, Some(Grab::Ruler(from, moved))) => {
                 if !moved {
                     self.history.keep(&self.project);
@@ -1667,16 +1637,7 @@ impl Create {
             (Cr::Item(i), _) => self.browse_tap(s, i),
             (Cr::Out(t), _) => self.export_press(s, t),
             (Cr::Midi(t), _) => self.midi_press(s, t),
-            (Cr::Recent(i), _) => {
-                if let Some(path) = self.recent.get(i).cloned() {
-                    self.open_file(s, path);
-                }
-            }
-            (Cr::MidiFile(i), _) => {
-                if let Some(path) = self.midis.get(i).cloned() {
-                    self.midi_in(s, &path);
-                }
-            }
+            (Cr::File(f), _) => self.file_tap(s, f),
             _ => {}
         }
         self.clamp();
@@ -1693,6 +1654,7 @@ impl Create {
             Key::Char('z') if m.ctrl && m.shift => self.press(s, Cr::Redo),
             Key::Char('z') if m.ctrl => self.press(s, Cr::Undo),
             Key::Char('y') if m.ctrl => self.press(s, Cr::Redo),
+            Key::Char('s') if m.ctrl && m.shift => self.save_version(s),
             Key::Char('s') if m.ctrl => self.save(s),
             Key::Char('c') if m.ctrl && self.section == PIANO => self.copy(false),
             Key::Char('x') if m.ctrl && self.section == PIANO => self.copy(true),
@@ -1737,6 +1699,7 @@ impl Create {
     fn wheel(&mut self, x: f32, y: f32, dy: f32, ctrl: bool) -> bool {
         if self.files && !self.bars.areas[3].hit(x, y) {
             self.sheet.wheel(dy);
+            self.file_wheel((x, y), dy);
             return true;
         }
         let Some(n) = self.bars.areas.iter().position(|a| a.hit(x, y)) else { return false };
@@ -3490,7 +3453,7 @@ mod tests {
         paint_at(&mut s, 915.0, 412.0);
         tap(&mut s, Cr::Files);
         paint_at(&mut s, 915.0, 412.0);
-        tap(&mut s, Cr::Template(2));
+        tap(&mut s, Cr::File(files::Fl::Row(files::List::New, 2)));
         assert_eq!(s.create.project.bpm, 140.0);
         assert!(!s.create.files);
         s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });

@@ -1,0 +1,66 @@
+//! How much of one core each synth takes with sixteen notes held, those whose name has the first argument in it:
+//! `cargo run --release -p djsugar-studio --example synths -- FM`.
+
+use std::time::Instant;
+
+use djsugar_studio::instrument::deep::at;
+use djsugar_studio::instrument::{InstrumentSpec, Kind};
+use djsugar_studio::{Bank, instrument::VOICES};
+
+fn osc(o: usize, k: usize) -> usize {
+    at::OSC + o * at::PER_OSC + k
+}
+
+fn main() {
+    let rate = 48_000.0;
+    let started = Instant::now();
+    InstrumentSpec::new(Kind::Deep { table: None }).build(&Bank::default(), rate);
+    println!("wavetables made in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+
+    let deep = Kind::Deep { table: None };
+    let stack: Vec<(usize, f32)> = (0..3)
+        .flat_map(|o| [(osc(o, at::TABLE), 1.0), (osc(o, at::UNISON), 7.0), (osc(o, at::LEVEL), 0.5)])
+        .chain([(at::FILTER, 2.0), (at::FILTER + at::PER_FILTER, 9.0), (at::SERIES, 1.0)])
+        .chain([(at::ROW, 4.0), (at::ROW + 2, 5.0), (at::ROW + 3, 0.5)])
+        .collect();
+    let fm = vec![(at::FM + 1, 2.0), (at::FM + 6, 2.0), (at::FM + 11, 1.0), (at::FM + 15, 0.5)];
+    let ring = vec![(at::FM + 1, 2.0), (at::FM + 4, 2.0)];
+    let cases = [
+        ("Synth, two saws", Kind::Synth, vec![(2, 12.0)]),
+        ("Synth, wavetable", Kind::Synth, vec![(0, 1.0)]),
+        ("Synth, FM", Kind::Synth, vec![(0, 2.0)]),
+        ("Deep, one saw", deep.clone(), Vec::new()),
+        ("Deep, 3 x 7 copies, 2 filters, LFO", deep.clone(), stack),
+        ("Deep, 4 operator FM", deep.clone(), fm),
+        ("Deep, FM in a ring", deep, ring),
+        ("Trio", Kind::Trio, Vec::new()),
+        ("Trio, 3 x 4 copies", Kind::Trio, vec![(18, 4.0)]),
+        ("Bass", Kind::Bass, vec![(2, 0.5), (4, 0.5)]),
+        ("Struck, steel strings", Kind::Struck, vec![(0, 1.0), (6, 5.0)]),
+        ("Struck, vibraphone", Kind::Struck, vec![(0, 6.0)]),
+    ];
+    let only = std::env::args().nth(1).unwrap_or_default();
+    for (name, kind, knobs) in cases.into_iter().filter(|c| c.0.contains(&only)) {
+        let mut inst = InstrumentSpec::new(kind).build(&Bank::default(), rate);
+        for (i, v) in knobs {
+            inst.set(i, v);
+        }
+        for k in 0..VOICES as u8 {
+            inst.note_on(36 + k * 3, 0.8);
+        }
+        let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+        // The best of many short looks: the machine may be busy with other work.
+        let blocks = rate as usize / 4 / 64;
+        let mut best = f64::MAX;
+        for _ in 0..40 {
+            let t = Instant::now();
+            for _ in 0..blocks {
+                (l, r) = ([0.0; 64], [0.0; 64]);
+                inst.render(&mut l, &mut r);
+            }
+            best = best.min(t.elapsed().as_secs_f64() * 4.0);
+        }
+        let sound = l.iter().chain(&r).fold(0.0f32, |m, v| m.max(v.abs()));
+        println!("{name:36} {:6.2}% of a core (peak {sound:.2})", best * 100.0);
+    }
+}
