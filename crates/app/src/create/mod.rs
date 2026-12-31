@@ -32,6 +32,7 @@ pub mod midi;
 pub mod outside;
 pub mod pads;
 mod play;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod plugins;
 pub mod presets;
 pub mod rack;
