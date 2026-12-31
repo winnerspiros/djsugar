@@ -209,7 +209,7 @@ pub enum Pr {
     Invert,
     /// Time put in, or taken out, where the chosen notes are, or a bar of it at the marker.
     Space(bool),
-    /// A marker put at the cursor, or taken from it; and marker `n` of the pattern tapped.
+    /// A named place put at the marker, or taken from it; and named place `n` of the pattern tapped.
     MarkHere,
     Mark(u16),
     /// A setting of the open tool's knobs taken, ready-made ones first, or taken away while FORGET is on; and
@@ -3293,7 +3293,7 @@ pub(super) mod tests {
         let under = s.hits.iter().rev().find(|h| h.rect.hit(flag.x + 4.0, ruler)).map(|h| h.target);
         assert_eq!(under, Some(Target::Create(Cr::Roll(Pr::Ruler))), "the ruler over it is free");
         swipe(&mut s, Pr::Mark(1), &[(flag.x + 4.0, flag.y + 4.0)]);
-        assert_eq!(s.create.roll.marker, 16 * STEP, "a tap takes the cursor there");
+        assert_eq!(s.create.roll.marker, 16 * STEP, "a tap takes the marker there");
         swipe(&mut s, Pr::Mark(1), &[(flag.x + 4.0, flag.y + 4.0)]);
         assert!(s.create.naming.is_some(), "a second tap names it");
         s.create.typed_mut().clear();
@@ -3702,7 +3702,7 @@ pub(super) mod tests {
         s.create.roll.marker = 5 * STEP;
         s.create_key(Key::Char('l'), shift());
         let bar = s.create.project.bar_steps();
-        assert_eq!(s.create.roll_looped(), Some((0, bar * STEP)), "none chosen: the cursor's bar");
+        assert_eq!(s.create.roll_looped(), Some((0, bar * STEP)), "none chosen: the marker's bar");
         s.create.pattern = s.create.project.add_pattern();
         paint_at(&mut s, PHONE.0, PHONE.1);
         assert_eq!(s.create.roll_looped(), None, "another pattern is not looped");
@@ -3757,14 +3757,14 @@ pub(super) mod tests {
             }
             assert_eq!(notes(&s), [(12, 1, 64)], "those it came to are gone, the one ahead stands");
             assert!(s.create.roll.sel.is_empty(), "none is chosen by a place that has moved");
-            s.create.project.record(0, 4, 72, 100, 2 * STEP);
+            s.create.project.patterns[0].notes[4].push(Note::new(2 * STEP, STEP, 72, 100));
             let len = s.create.project.patterns[0].ticks() / STEP;
             run(&mut s, len as usize * 8);
             assert_eq!(notes(&s), [(2, 1, 72)], "a round on, what the take put in is all there is");
             undo(&mut s);
             assert_eq!(notes(&s).len(), 2, "each note cleared comes back by undo");
             s.create.recording = false;
-            s.create.project.record(0, 4, 74, 100, 0);
+            s.create.project.patterns[0].notes[4].push(Note::new(0, STEP, 74, 100));
             run(&mut s, len as usize * 8);
             assert_eq!(notes(&s).len(), 3, "not recording, nothing is cleared");
         }
@@ -3821,7 +3821,7 @@ pub(super) mod tests {
         s.create_press(grid, a);
         s.create_drag(grid, b.0, b.1);
         s.create.roll_records();
-        s.create.project.record(0, 4, 72, 90, 8 * STEP);
+        s.create.project.patterns[0].notes[4].push(Note::new(8 * STEP, STEP, 72, 90));
         s.create.roll_recorded();
         s.create_drag(grid, c.0, c.1);
         s.create_release(grid, c);

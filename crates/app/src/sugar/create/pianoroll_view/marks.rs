@@ -1,4 +1,4 @@
-//! The pattern's markers drawn at the top of the notes: a flag with its name on a faint line down them, and
+//! The pattern's named places drawn at the top of the notes: a flag with its name on a faint line down them, and
 //! where a touch finds each.
 
 use sugar_layout::Rect;
@@ -11,11 +11,11 @@ use crate::state::State;
 use crate::sugar::{fade, hit};
 
 /// The least width of a flag's touch, and how far it reaches over and under the flag: the ruler above it
-/// stays free for the cursor.
+/// stays free for the roll's marker.
 const TOUCH_W: f32 = 44.0;
 const REACH: f32 = 8.0;
 
-/// Draws the markers of `pat`; `typed` is the marker being named and what has been typed for it so far.
+/// Draws the named places of `pat`; `typed` is the one being named and what has been typed for it so far.
 pub fn marks(p: &mut Painter, s: &mut State, roll: &Roll, pat: &Pattern, typed: Option<(usize, &str)>) {
     let (g, r) = (roll.grid, roll.grid.r);
     for (i, m) in pat.marks.iter().enumerate() {

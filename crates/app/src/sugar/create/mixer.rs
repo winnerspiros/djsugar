@@ -27,6 +27,7 @@ use crate::state::{Key, Mods, State, Target};
 pub(super) mod groups;
 pub(super) mod keys;
 mod map;
+pub mod mixes;
 mod time;
 
 pub(super) const STRIP_W: f32 = 120.0;
@@ -127,6 +128,8 @@ pub enum Mx {
     Ask(Ask),
     To(usize),
     Keys(keys::Ky),
+    /// The mixes kept by name.
+    Mixes(mixes::Mi),
     Group(groups::Gp),
     /// Every way through the mixer waits for the latest.
     InStep,
@@ -162,6 +165,8 @@ pub enum Ask {
     Duck,
     /// Where the effect in this slot goes.
     Effect(u8),
+    /// None: the mixes kept by name are listed there.
+    Mixes,
 }
 
 /// What can be done to the whole strip.
@@ -489,6 +494,8 @@ impl Create {
             Mx::Unsend(k) => self.unsend(i, usize::from(k)),
             Mx::Ask(what) => {
                 self.desk.ask = (self.desk.ask != Some(what)).then_some(what);
+                // Asked for from the bar over the strips, its list opens the column.
+                self.desk.open |= self.desk.ask == Some(Ask::Mixes);
                 self.desk.at[usize::from(SIDE)].1 = 0.0;
             }
             Mx::To(to) => match self.desk.ask.take() {
@@ -507,9 +514,11 @@ impl Create {
                 Some(Ask::Send) => self.send_to(i, to),
                 Some(Ask::Duck) => self.duck_under(s, i, to),
                 Some(Ask::Effect(k)) => self.slot_send(s, (i, k), to),
+                Some(Ask::Mixes) => {}
                 None => {}
             },
             Mx::Keys(t) => self.keyed_press(t),
+            Mx::Mixes(t) => self.mixes_press(s, t),
             Mx::Group(t) => self.group_press(s, t),
             Mx::InStep => {
                 self.edit();
@@ -902,6 +911,7 @@ impl Create {
             ("Routing", self.desk.routes, Cr::Mix(Mx::Routes)),
             ("Link", self.desk.linking, Cr::Mix(Mx::Link)),
             ("Compare", self.desk.other.is_some(), Cr::Mix(Mx::Compare)),
+            ("Mixes", self.desk.ask == Some(Ask::Mixes), Cr::Mix(Mx::Ask(Ask::Mixes))),
             (HOLDS[self.desk.hold].0, false, Cr::Mix(Mx::Hold)),
         ];
         if self.desk.auto.is_some() {
@@ -1279,6 +1289,7 @@ impl Create {
         let off = self.desk.at[usize::from(SIDE)].1;
         let at = Rect::new(room.x, room.y + S1 - off, room.w, room.h - S1);
         let end = match (self.desk.ask, self.desk.tab) {
+            (Some(Ask::Mixes), _) => self.mix_list(p, s, at, room),
             (Some(what), _) => self.pick_strip(p, s, at, room, i, what),
             (None, 0) => self.slots(p, s, at, room, i),
             (None, 1) => self.routes(p, s, at, room, i),
@@ -1412,6 +1423,7 @@ impl Create {
             let open = match what {
                 Ask::Output => self.project.strips[i].output == k || self.project.can_route(i, k),
                 Ask::Duck => self.project.can_route(i, k),
+                Ask::Mixes => false,
                 Ask::Send => self.project.can_route(i, k) && !self.project.strips[i].sends.iter().any(|x| x.to == k),
                 Ask::Effect(_) => self.project.filled(k).count() < SLOTS,
             };

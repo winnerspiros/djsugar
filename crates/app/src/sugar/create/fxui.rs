@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use djsugar_studio::automation::Scale;
-use djsugar_studio::fx::{EffectKind, EffectSpec, Group};
+use djsugar_studio::fx::{EffectKind, EffectSpec, Group, PluginRef};
 use djsugar_studio::param::{Desc, INSERT_MIX, ParamId, STRIP_GAIN, Slot};
 use serde_json::{Value, json};
 use sugar_layout::Rect;
@@ -65,6 +65,10 @@ pub enum Fx {
     /// The list of channels to key it from, and one of them.
     Keys,
     Key(Option<Ear>),
+    /// The recordings of rooms a reverb can play through, one of them or none, and the browser's picked sound as one.
+    Rooms,
+    Room(Option<u16>),
+    RoomPicked,
     /// The band whose knobs are shown, and one dragged on the picture.
     Band(u8),
     Node(u8),
@@ -124,6 +128,7 @@ pub(super) enum Over {
     Picker,
     Presets,
     Keys,
+    Rooms,
     Chains,
     /// An outside plugin's parameters, to pick its knobs from; and the outside instruments.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -146,6 +151,18 @@ struct Kept {
     of: String,
     name: String,
     fx: Vec<Insert>,
+    /// The plugins and the recorded rooms its slots play through, by their places here.
+    plugins: Vec<PluginRef>,
+    rooms: Vec<PathBuf>,
+}
+
+/// The place of `x` in `all`, put there when it is new.
+fn place<T: Clone + PartialEq>(all: &mut Vec<T>, x: &T) -> u16 {
+    let n = all.iter().position(|a| a == x).unwrap_or_else(|| {
+        all.push(x.clone());
+        all.len() - 1
+    });
+    n as u16
 }
 
 /// The effect panel's own state, one field of [`Create`].
@@ -286,14 +303,26 @@ fn kept_read(text: &str) -> Vec<Kept> {
     let all = v.as_array().into_iter().flatten().take(KEPT);
     all.map(|k| {
         let fx = k.get("fx").and_then(Value::as_array).into_iter().flatten().take(SLOTS).map(Insert::from_json);
-        Kept { of: word(k, "of"), name: word(k, "name"), fx: fx.collect() }
+        let list = |name: &str| k.get(name).and_then(Value::as_array).cloned().unwrap_or_default();
+        Kept {
+            of: word(k, "of"),
+            name: word(k, "name"),
+            fx: fx.collect(),
+            plugins: list("plugins").into_iter().filter_map(|p| serde_json::from_value(p).ok()).collect(),
+            rooms: list("rooms").iter().filter_map(Value::as_str).map(PathBuf::from).collect(),
+        }
     })
     .filter(|k| !k.fx.is_empty())
     .collect()
 }
 
 fn kept_text(all: &[Kept]) -> String {
-    let one = |k: &Kept| json!({"of": k.of, "name": k.name, "fx": k.fx.iter().copied().map(Insert::to_json).collect::<Vec<_>>()});
+    let one = |k: &Kept| {
+        json!({
+            "of": k.of, "name": k.name, "fx": k.fx.iter().copied().map(Insert::to_json).collect::<Vec<_>>(),
+            "plugins": k.plugins, "rooms": k.rooms.iter().map(|r| r.to_string_lossy()).collect::<Vec<_>>(),
+        })
+    };
     Value::Array(all.iter().map(one).collect()).to_string()
 }
 
@@ -536,15 +565,35 @@ impl Create {
         })
     }
 
-    fn keep(&mut self, s: &mut State, of: &str, fx: Vec<Insert>) {
+    fn keep(&mut self, s: &mut State, of: &str, mut fx: Vec<Insert>) {
+        // Places in this project's lists mean nothing to another: what is kept has its own.
+        let (mut plugins, mut rooms) = (Vec::new(), Vec::new());
+        for x in &mut fx {
+            let plugin = x.plugin.and_then(|n| self.project.plugins.get(usize::from(n)));
+            x.plugin = plugin.map(|p| place(&mut plugins, p));
+            let room = x.impulse.and_then(|n| self.project.impulses.get(usize::from(n)));
+            x.impulse = room.map(|r| place(&mut rooms, r));
+        }
         let all = self.kept();
         let n = all.iter().filter(|k| k.of == of).count() + 1;
         let name = format!("{} {n}", if of == CHAIN { "Chain" } else { of });
-        all.push(Kept { of: of.to_owned(), name: name.clone(), fx });
+        all.push(Kept { of: of.to_owned(), name: name.clone(), fx, plugins, rooms });
         let from = all.len().saturating_sub(KEPT);
         all.drain(..from);
         self.keep_file(s);
         say(s, format!("Kept as {name}"));
+    }
+
+    /// The effects of kept `n`, with their plugins and rooms in this project's lists.
+    fn brought(&mut self, n: usize) -> Option<Vec<Insert>> {
+        let k = self.kept().get(n)?.clone();
+        let here = |x: Insert| {
+            let plugin = x.plugin.and_then(|n| k.plugins.get(usize::from(n)).cloned());
+            let room = x.impulse.and_then(|n| k.rooms.get(usize::from(n)).cloned());
+            let plugin = plugin.map(|p| self.project.add_plugin(p));
+            Insert { plugin, impulse: room.map(|r| self.project.add_impulse(r)), ..x }
+        };
+        Some(k.fx.iter().copied().map(here).collect())
     }
 
     fn keep_file(&mut self, s: &mut State) {
@@ -567,14 +616,13 @@ impl Create {
     fn put_preset(&mut self, n: usize) {
         let Some(kind) = self.open_fx().map(|x| x.kind) else { return };
         let Some((_, mine)) = self.fx_presets(kind).into_iter().nth(n) else { return };
+        self.edit();
         let got = match mine {
-            Some(k) => self.kept().get(k).and_then(|x| x.fx.first().cloned()),
+            Some(k) => self.brought(k).and_then(|x| x.first().copied()),
             None => ready_made(kind, n),
         };
-        let Some(got) = got else { return };
-        self.edit();
-        if let Some(ins) = self.open_fx() {
-            (ins.knobs, ins.mix) = (got.knobs, got.mix);
+        if let (Some(ins), Some(got)) = (self.open_fx(), got) {
+            (ins.knobs, ins.mix, ins.impulse) = (got.knobs, got.mix, got.impulse);
         }
     }
 
@@ -670,6 +718,26 @@ impl Create {
                 }
                 self.fx.over = Over::None;
             }
+            Fx::Rooms => self.show(Over::Rooms),
+            Fx::Room(n) => {
+                self.edit();
+                if let Some(ins) = self.open_fx() {
+                    ins.impulse = n;
+                }
+                self.fx.over = Over::None;
+            }
+            Fx::RoomPicked => {
+                let Some((name, path)) = self.picked.clone() else {
+                    return say(s, "Pick a recording of a room in the browser first".into());
+                };
+                self.edit();
+                let n = self.project.add_impulse(path);
+                if let Some(ins) = self.open_fx() {
+                    ins.impulse = Some(n);
+                }
+                self.fx.over = Over::None;
+                say(s, format!("It sounds as {name} does"));
+            }
             Fx::Band(b) => self.fx.band = b,
             // From the wavetable page to the knobs, whichever way they were left.
             Fx::Knobs => {
@@ -714,8 +782,8 @@ impl Create {
             }
             Fx::Chains => self.show(Over::Chains),
             Fx::Chain(n) => {
-                let Some(fx) = self.kept().get(usize::from(n)).map(|k| k.fx.clone()) else { return };
                 self.edit();
+                let Some(fx) = self.brought(usize::from(n)) else { return };
                 let st = &mut self.project.strips[self.desk.strip];
                 for (slot, x) in st.inserts.iter_mut().zip(fx.into_iter().chain(std::iter::repeat(Insert::new(0)))) {
                     *slot = x;
@@ -850,6 +918,7 @@ impl Create {
         match self.fx.over {
             Over::Presets => return self.preset_list(p, s, body, ins.kind),
             Over::Keys => return self.key_list(p, s, body, i, ins.key),
+            Over::Rooms => return self.room_list(p, s, body, ins.impulse),
             Over::Places(id) => return self.place_list(p, s, body, id, kind_places(kind, id)),
             _ => {}
         }
@@ -909,6 +978,10 @@ impl Create {
             let from = ins.key.map_or("Key", |k| self.ear_name(k));
             let b = Rect::new(x, r.y, left.min(120.0), TOUCH);
             chip(p, s, b, from, ins.key.is_some(), Cr::Fx(Fx::Keys));
+        } else if effect_kind(ins.kind) == Some(&EffectKind::Space) && left >= TOUCH {
+            let room = ins.impulse.and_then(|n| self.project.impulses.get(usize::from(n)));
+            let name = room.and_then(|f| f.file_stem()).map_or("Room".into(), |f| f.to_string_lossy().into_owned());
+            chip(p, s, Rect::new(x, r.y, left.min(120.0), TOUCH), &name, room.is_some(), Cr::Fx(Fx::Rooms));
         }
         TOUCH + S2
     }
@@ -1206,6 +1279,18 @@ impl Create {
         self.list_rows(p, s, r, &rows);
     }
 
+    /// The made spaces, the recordings of rooms the project plays through, and the browser's pick to be one more.
+    fn room_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, now: Option<u16>) {
+        let mut rows = vec![("The spaces made here".to_owned(), now.is_none(), Fx::Room(None), None)];
+        rows.extend(self.project.impulses.iter().zip(0u16..).map(|(f, n)| {
+            let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            (name, now == Some(n), Fx::Room(Some(n)), None)
+        }));
+        let pick = self.picked.as_ref().map_or("A recording picked in the browser".into(), |x| format!("Take {}", x.0));
+        rows.push((pick, false, Fx::RoomPicked, None));
+        self.list_rows(p, s, r, &rows);
+    }
+
     fn chain_list(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let rows: Vec<_> = self
             .kept()
@@ -1400,15 +1485,55 @@ mod tests {
         let mut a = Insert::new(of("Delay"));
         (a.knobs[2], a.mix, a.off) = (0.25, 0.5, true);
         let all = vec![
-            Kept { of: "Delay".into(), name: "Dub".into(), fx: vec![a] },
-            Kept { of: CHAIN.into(), name: "Chain 1".into(), fx: vec![Insert::new(0), a] },
+            Kept {
+                of: "Delay".into(),
+                name: "Dub".into(),
+                fx: vec![a],
+                plugins: vec![],
+                rooms: vec!["/r/hall.wav".into()],
+            },
+            Kept {
+                of: CHAIN.into(),
+                name: "Chain 1".into(),
+                fx: vec![Insert::new(0), a],
+                plugins: vec![],
+                rooms: vec![],
+            },
         ];
         let back = kept_read(&kept_text(&all));
         assert_eq!(back.len(), 2);
         for (x, y) in all.iter().zip(&back) {
-            assert_eq!((&x.of, &x.name, &x.fx), (&y.of, &y.name, &y.fx));
+            assert_eq!((&x.of, &x.name, &x.fx, &x.rooms), (&y.of, &y.name, &y.fx, &y.rooms));
         }
         assert!(kept_read("not json").is_empty());
+    }
+
+    #[test]
+    fn a_reverb_plays_through_a_picked_recording_and_a_kept_one_brings_its_room_to_another_project() {
+        let mut s = open("Space");
+        tap(&mut s, Cr::Fx(Fx::Rooms));
+        tap(&mut s, Cr::Fx(Fx::RoomPicked));
+        assert!(slot(&s).impulse.is_none(), "nothing is picked yet");
+        s.create.picked = Some(("Church".into(), "/r/church.wav".into()));
+        tap(&mut s, Cr::Fx(Fx::RoomPicked));
+        assert_eq!((slot(&s).impulse, &s.create.project.impulses[..]), (Some(0), &["/r/church.wav".into()][..]));
+        let one = *slot(&s);
+        s.create.fx.kept = Some(Vec::new());
+        s.with_create(|c, s| c.keep(s, CHAIN, vec![one]));
+        // In a project whose first room is another, it still is the church.
+        s.create.project.impulses = vec!["/r/hall.wav".into()];
+        let back = s.create.brought(0).expect("kept");
+        assert_eq!((back[0].impulse, s.create.project.impulses.len()), (Some(1), 2));
+        // Back to the made ones, by the list; undone, the church again.
+        s.create.project.strips[1].inserts[0].impulse = Some(1);
+        paint_at(&mut s, 890.0, 411.0);
+        tap(&mut s, Cr::Fx(Fx::Rooms));
+        tap(&mut s, Cr::Fx(Fx::Room(None)));
+        assert!(slot(&s).impulse.is_none());
+        tap(&mut s, Cr::Undo);
+        assert_eq!(slot(&s).impulse, Some(1));
+        // Other effects have no such button.
+        assert!(open("Delay").rect_of(Target::Create(Cr::Fx(Fx::Rooms))).is_none());
     }
 
     #[test]

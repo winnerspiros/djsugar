@@ -344,6 +344,11 @@ impl History {
         self.kept(now, self.back.last().or(self.ahead.last()))
     }
 
+    /// How many edits can be undone, and done again.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.back.len(), self.ahead.len())
+    }
+
     /// Every edit, oldest first, in a few words each, and how many of them stand: the rest are undone.
     pub fn list(&self, now: &Project) -> (Vec<String>, usize) {
         let here = self.here(now);

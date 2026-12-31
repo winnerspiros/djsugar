@@ -44,11 +44,6 @@ impl Project {
         out
     }
 
-    /// The nearest group strip `i` is in.
-    pub fn group_of(&self, i: usize) -> Option<usize> {
-        self.groups_of(i).first().copied()
-    }
-
     /// The strips in group `g`, those of groups inside it too.
     pub fn members(&self, g: usize) -> Vec<usize> {
         (1..self.strips.len()).filter(|&i| self.is_in(i, g)).collect()

@@ -699,8 +699,9 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let Kind::Audio(path) = &c.kind else { continue };
         let (at, len, offset) = (fine(c.at_ticks()), fine(c.len_ticks()), fine(c.offset_ticks()));
         let bpm = clock.bpm_at(at);
-        // As much into it as has been played, where the clip is the rest of one cut; else by the tempo here.
-        let before = match offset <= at {
+        // As much into it as has been played, where the clip is the rest of one cut; else, and where it is fitted to
+        // the tempo so that a beat of it is a beat of the song, by the tempo here.
+        let before = match offset <= at && !c.fit {
             true => seconds(at) - seconds(at - offset),
             false => offset as f64 / studio::PPQ as f64 * 60.0 / bpm,
         };
@@ -1372,6 +1373,18 @@ mod tests {
         }
         assert!(engine_knob(&p, &b.tracks, &b.strips, TEMPO, 0.3).is_none());
         assert!(engine_knob(&p, &b.tracks, &b.strips, ParamId::new(4, Slot::Source, CHANNEL_PITCH), 0.3).is_none());
+    }
+
+    #[test]
+    fn a_fitted_sound_cut_where_the_tempo_changes_goes_on_where_it_was() {
+        let file = tone("Fitted.wav", 8);
+        let whole = Clip { fit: true, tempo: 120.0, ..Clip::new(0, 0, 64, Kind::Audio(file.0.clone())) };
+        let (_, half) = whole.halves(32 * STEP).unwrap();
+        let p = Project { bpm: 120.0, tempo: vec![(31, 120.0), (32, 160.0)], clips: vec![half], ..Project::default() };
+        let (a, _) = audio(&built(&p)).unwrap();
+        // Stretched to three quarters of its time, four seconds into it are three.
+        let into = a.offset as f64 / f64::from(RATE);
+        assert!((into - 3.0).abs() < 0.01, "{into} s in");
     }
 
     #[test]
