@@ -501,7 +501,8 @@ fn a_song_splits_into_a_group_of_stems_kept_in_step() {
     s.create.project.clips = vec![whole.clone(), Clip::new(1, 0, 16, Kind::Pattern(0))];
     let stems =
         ["drums", "bass", "other", "vocals"].map(|n| (format!("Tune {n}"), PathBuf::from(format!("/t/{n}.opus"))));
-    s.create.list.stems = Some(("Tune".into(), Arc::new(Mutex::new(Some(Ok(stems.to_vec())))), whole, 0));
+    s.create.list.stems =
+        Some(("Tune".into(), Arc::new(Mutex::new(Some(Ok(stems.to_vec())))), whole, (0, String::new())));
     paint_at(&mut s, DESK.0, DESK.1);
     let p = &s.create.project;
     assert_eq!(places(&s), [(5, 0, 16), (1, 32, 64), (2, 32, 64), (3, 32, 64), (4, 32, 64)], "tracks opened for them");
@@ -1230,8 +1231,12 @@ fn chosen_clips_bounce_to_audio_in_their_place() {
     let mut s = song(DESK);
     s.create.project = p;
     let made = Clip::new(0, 0, 32, Kind::Audio(PathBuf::new()));
-    s.create.list.bounce =
-        Some((Arc::new(Mutex::new(Some(Ok(path.clone())))), s.create.project.clips[..2].to_vec(), made, 0));
+    s.create.list.bounce = Some((
+        Arc::new(Mutex::new(Some(Ok(path.clone())))),
+        s.create.project.clips[..2].to_vec(),
+        made,
+        (0, String::new()),
+    ));
     paint_at(&mut s, DESK.0, DESK.1);
     let c = &s.create.project.clips;
     assert!(c[0].mute && c[1].mute && c[2].kind == Kind::Audio(path), "the clips it was made from stay, muted");
@@ -1517,7 +1522,8 @@ fn work_that_ends_under_a_finger_waits_and_lands_where_it_was_asked_for() {
     let (a, b) = (on(&s, 4.0, 1.0, 0.7), on(&s, 20.0, 1.0, 0.7));
     s.create_press(Cr::Lane, a);
     s.create_drag(Cr::Lane, b.0, b.1);
-    s.create.list.bounce = Some((Arc::new(Mutex::new(Some(Ok("/t/made.flac".into())))), from, made, 0));
+    s.create.list.bounce =
+        Some((Arc::new(Mutex::new(Some(Ok("/t/made.flac".into())))), from, made, (0, String::new())));
     paint_at(&mut s, DESK.0, DESK.1);
     let l = &s.create.list;
     assert!(l.bounce.is_some(), "it waits: {:?} {:?}", l.hold, places(&s));
@@ -1534,7 +1540,7 @@ fn work_that_ends_under_a_finger_waits_and_lands_where_it_was_asked_for() {
     // Of two alike, the one its stems were asked of.
     let stems = vec![("song - Drums".to_owned(), PathBuf::from("/t/d.wav"))];
     let of = s.create.project.clips[2].clone();
-    s.create.list.stems = Some(("song".into(), Arc::new(Mutex::new(Some(Ok(stems)))), of, 0));
+    s.create.list.stems = Some(("song".into(), Arc::new(Mutex::new(Some(Ok(stems)))), of, (0, String::new())));
     paint_at(&mut s, DESK.0, DESK.1);
     let c = &s.create.project.clips;
     assert!(c.iter().any(|c| c.at == 16 && c.kind == Kind::Audio("/t/song.wav".into())), "the other stays");
@@ -1685,14 +1691,60 @@ fn a_copy_is_told_from_what_it_was_copied_from_and_a_cut_pins_only_what_it_cuts(
     clip(&mut s, Ct::Split);
     let tempos: Vec<f32> = s.create.project.clips.iter().map(|c| c.tempo).collect();
     assert_eq!(tempos, [60.0, 0.0, 60.0], "the other goes on filling its clip");
-    // An arrangement deleted while something is made for one after it.
-    s.create.project.add_arrangement();
-    let made = Clip::new(0, 0, 16, Kind::Audio(PathBuf::new()));
-    s.create.list.bounce = Some((Arc::default(), Vec::new(), made, 1));
-    s.create.project.open_arrangement(0);
-    pick(&mut s, DESK, Menu::Arrangement, Cr::Song(Sg::Arr(Ar::Remove)));
-    assert_eq!(s.create.list.bounce.as_ref().map(|b| b.3), Some(0));
     let _ = std::fs::remove_file(pad);
+}
+
+#[test]
+fn a_bounce_finds_its_arrangement_whatever_is_deleted_and_undone_meanwhile() {
+    // Of A and B, for B: A deleted; A deleted and undone; B deleted and undone; B deleted.
+    for (deleted, undone, there) in [(0, false, true), (0, true, true), (1, true, true), (1, false, false)] {
+        let mut s = song(DESK);
+        let p = &mut s.create.project;
+        p.add_arrangement();
+        p.clips = vec![Clip::new(0, 0, 16, Kind::Pattern(0))];
+        let of = p.clips.clone();
+        let home = s.create.arrangement_open();
+        let made = Clip::new(0, 0, 16, Kind::Audio(PathBuf::new()));
+        let done = Arc::new(Mutex::new(None));
+        s.create.list.bounce = Some((done.clone(), of, made, home));
+        s.create.project.open_arrangement(deleted);
+        pick(&mut s, DESK, Menu::Arrangement, Cr::Song(Sg::Arr(Ar::Remove)));
+        if undone {
+            s.create_key(Key::Char('z'), CTRL);
+        }
+        *done.lock().unwrap() = Some(Ok("/t/made.flac".into()));
+        paint_at(&mut s, DESK.0, DESK.1);
+        let c = &s.create;
+        let has = |c: &Clip| c.kind == Kind::Audio("/t/made.flac".into());
+        let at = (0..c.project.arrangements.len()).find(|&n| c.clips_in(n).iter().any(has));
+        let name = at.map(|n| c.project.arrangements[n].name.clone());
+        let what = format!("{deleted} deleted, undone: {undone}");
+        assert_eq!(name.as_deref(), there.then_some("Arrangement 2"), "{what}");
+        if let Some(n) = at {
+            assert!(c.clips_in(n).iter().any(|c| c.mute), "{what}: what it was made from is muted");
+        }
+    }
+}
+
+#[test]
+fn a_renamed_pattern_plays_on_through_a_jump_in_the_history() {
+    let mut s = song(DESK);
+    let p = &mut s.create.project;
+    let n = p.add_pattern();
+    p.patterns[n].steps[0][3] = 90;
+    p.clips = vec![Clip::new(0, 0, 16, Kind::Pattern(n))];
+    s.create.launch_mode();
+    s.create.edit();
+    s.create.project.patterns[n].name = "Hook".into();
+    s.create.edit();
+    s.create.project.add_pattern();
+    s.create.list.perf.launch(&mut s.create.project, 0, None);
+    let was = s.create.launched_patterns();
+    s.create.history.jump(0, &mut s.create.project);
+    s.create.patterns_went(was);
+    s.create.list.perf.relight(&mut s.create.project);
+    let p = &s.create.project;
+    assert!(!p.stage.is_empty() && p.stage.iter().all(|c| c.kind == Kind::Pattern(n)) && p.clips[0].launched);
 }
 
 /// Long presses, second fingers and launching anywhere on the page, in any order: nothing stays held once the fingers

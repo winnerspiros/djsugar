@@ -215,6 +215,7 @@ impl Create {
                 let launched = self.launched_patterns();
                 if self.history.jump(i, &mut self.project) {
                     self.patterns_went(launched);
+                    self.list.perf.relight(&mut self.project);
                     self.panel.keeping = None;
                     self.dirty = true;
                 }
