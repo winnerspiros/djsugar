@@ -848,7 +848,7 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     s.create.project.clips.push(Clip::new(2, 0, 16, Kind::Audio("nowhere/a.wav".into())));
     s.create.choose(vec![2], Some(2));
     for (word, found) in [("normalize", "Clip: Full level"), ("ripple", "Place: Delete and close the gap")] {
-        s.create_key(Key::Char('k'), CTRL);
+        s.create_key(Key::Char('k'), ALT);
         s.create.typed_mut().push_str(word);
         paint_at(&mut s, DESK.0, DESK.1);
         assert_eq!(labels(&s)[1..], [found], "{word}");
@@ -857,7 +857,7 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     }
 
     // The buttons every view has are found as well: the mixer is two words away.
-    s.create_key(Key::Char('k'), CTRL);
+    s.create_key(Key::Char('k'), ALT);
     s.create.typed_mut().push_str("show mix");
     paint_at(&mut s, DESK.0, DESK.1);
     assert_eq!(labels(&s)[1..], ["Create: Show mixer"]);
