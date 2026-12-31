@@ -83,6 +83,12 @@ fn nearest(now: f32, root: f32, (least, most): (f32, f32)) -> f32 {
     }
 }
 
+/// Semitones a channel's `pitch` moves a sound whose pitch follows the keys by `track`: the whole ones are other
+/// keys, the rest is a bend.
+fn moved(pitch: f32, track: f32) -> f32 {
+    pitch.round() * track + pitch - pitch.round()
+}
+
 /// The open drum's pitch knob: its place, what it stands at, its range, and the root as it is on that knob.
 struct Pitched {
     knob: usize,
@@ -109,9 +115,7 @@ impl Create {
             _ => return None,
         };
         let d = spec.descs()[k];
-        // The channel's own pitch comes on top: whole semitones as other keys, the rest as a bend.
-        let whole = channel.pitch.round();
-        let over = whole * spec.value(track) + channel.pitch - whole;
+        let over = moved(channel.pitch, spec.value(track));
         let root = (f32::from(self.project.root % 12) - over).rem_euclid(12.0);
         Some(Pitched { knob: k, now: spec.value(k), range: (d.min, d.max), root })
     }
@@ -157,7 +161,13 @@ impl Create {
     fn keep_note_in(&mut self, dir: PathBuf) {
         let channel = &self.project.channels[self.channel];
         let Some(spec) = channel.spec().filter(|_| self.panel.keeping.is_none()) else { return };
-        let (id, name, pitch, key) = (channel.id, channel.name.clone(), channel.pitch, self.audition_key());
+        let (id, name, key) = (channel.id, channel.name.clone(), self.audition_key());
+        let track = match spec.kind {
+            Kind::Drum => spec.value(drum::TRACK),
+            Kind::Boom => spec.value(boom::TRACK),
+            _ => 1.0,
+        };
+        let pitch = moved(channel.pitch, track);
         // At a key it plays as it stands: the notes under it are then where they were.
         let key = if spec.kind == Kind::Boom { boom::unfolded(|i| spec.value(i), key) } else { key };
         let file = aside("create-keep", move || written(&dir, &note(&spec, key)));
@@ -236,6 +246,7 @@ mod tests {
         assert_eq!(nearest(31.0, 5.0, (12.0, 84.0)), 29.0);
         assert_eq!(nearest(31.0, 0.0, (12.0, 84.0)), 36.0);
         assert_eq!(nearest(36.4, 0.0, (12.0, 84.0)), 36.0);
+        assert_eq!((moved(5.25, 0.0), moved(-3.0, 1.0)), (0.25, -3.0));
         assert_eq!(nearest(12.0, 11.0, (12.0, 84.0)), 23.0, "not under the knob's least");
         for (name, k) in [("Boom kick", boom::PITCH), ("Kick 909", drum::PITCH)] {
             let mut s = open(name);

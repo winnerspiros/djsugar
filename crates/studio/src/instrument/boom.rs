@@ -441,7 +441,13 @@ impl Instrument for Boom {
 
     fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
         self.keys[..self.down].iter_mut().filter(|k| k.key == key).for_each(|k| k.bend = bend);
-        self.hits.iter_mut().filter(|h| h.key == key && h.held).for_each(|h| h.bend = bend);
+        for h in self.hits.iter_mut().filter(|h| h.key == key && h.held) {
+            // Told as a slide begins, it is where the slide goes, not a jump on the way.
+            if h.slid == 0.0 {
+                h.from -= bend - h.bend;
+            }
+            h.bend = bend;
+        }
     }
 
     fn pan(&mut self, key: u8, pan: f32) {
@@ -736,6 +742,13 @@ mod tests {
         assert!((key_of(&l2[12_000..]) - 43.0).abs() < 0.05, "in tune: {}", key_of(&l2[12_000..]));
         assert!((peak(&l2[12_000..]) - peak(&r2[12_000..])).abs() < 1e-3, "in the middle");
         assert!(peak(&l2[12_000..]) > 2.5 * peak(&l[12_000..]), "as hard as it was played");
+        // A slide to another bent note leaves from where the pitch is.
+        b.note_on(48, 0.9);
+        b.expression(48, 2.0, 0.0, 0.0);
+        let there = b.hits[b.now];
+        assert!((there.from + there.bend - 43.0).abs() < 1e-4 && there.to + there.bend == 50.0);
+        b.note_off(48);
+        render(&mut b, 24_000);
         // Let go, the key still held is as it was before.
         b.note_off(43);
         let [l3, r3] = render(&mut b, 24_000);
