@@ -4,6 +4,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
+use djsugar_studio::dsp::NoDenormals;
 use djsugar_studio::fx::{Block, EffectKind, EffectSpec, Group, MOST, Transport};
 
 const RATE: f32 = 48_000.0;
@@ -44,6 +45,8 @@ fn time(fx: &mut dyn djsugar_studio::fx::Effect, l: &mut [f32], r: &mut [f32], k
 }
 
 fn main() {
+    // As the engine runs them.
+    let _quick = NoDenormals::on();
     let only = std::env::args().nth(1).map(|s| s.to_lowercase());
     let n = RATE as usize * SECONDS;
     let (ml, mr) = music(n);

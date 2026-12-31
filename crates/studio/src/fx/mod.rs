@@ -9,6 +9,7 @@ mod filter;
 #[allow(dead_code)]
 mod kit;
 mod modulation;
+mod presets;
 mod space;
 mod stereo;
 #[cfg(test)]
@@ -23,6 +24,7 @@ use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
 pub use modulation::*;
+pub use presets::Preset;
 pub use space::*;
 pub use stereo::*;
 
@@ -179,6 +181,16 @@ effects! {
     Eq "EQ" Eq EQ_PARAMS Eq;
     Duck "Duck" Dynamics DUCK_PARAMS Duck;
     ParamEq "EQ 7" Eq PARAM_EQ_PARAMS ParamEq;
+    Multiband "Multiband" Dynamics MULTI_PARAMS Multiband;
+    DeEss "De-ess" Dynamics DEESS_PARAMS DeEss;
+}
+
+impl EffectKind {
+    /// Whether it listens to a sidechain, for the panel to offer one.
+    pub fn keyed(&self) -> bool {
+        use EffectKind::{Compressor, Duck, Gate};
+        matches!(self, Compressor | Gate | Duck)
+    }
 }
 
 /// Which plugin, and the state it last saved.
@@ -233,6 +245,10 @@ impl EffectSpec {
             (EffectKind::Filter, 0) => &["Low pass", "High pass", "Band pass"],
             (EffectKind::ParamEq, HEARS) => &EQ_SIDES,
             (EffectKind::ParamEq, i) if i < HEARS - 1 && i % PARAM_EQ_BAND == 0 => &BAND_SHAPES,
+            (EffectKind::Compressor, 8) => &FOLLOWS,
+            (EffectKind::Limiter, 3) | (EffectKind::DeEss, 5) => &SWITCH,
+            (EffectKind::Multiband, 21) => &SOLOS,
+            (EffectKind::DeEss, 4) => &DEESS_WHAT,
             _ => return None,
         })
     }
@@ -293,25 +309,19 @@ enum Unit {
     Number,
 }
 
-/// Knob names mean the same in every effect, so the name and range tell the unit.
+/// A knob's last word means the same in every effect, so it and the range tell the unit.
 fn unit(kind: &EffectKind, d: &Desc) -> Unit {
-    let name = d.name.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ');
-    match name {
-        "Rate" => Unit::Hz,
-        "LFO depth" => Unit::Octaves,
-        "Depth" if *kind == EffectKind::Duck => Unit::Db,
-        "Depth" if *kind == EffectKind::Chorus => Unit::Ms,
-        "Q" => Unit::Number,
-        "Ratio" => Unit::Ratio,
-        "Beats" | "LFO beats" => Unit::Beats,
+    match d.name.rsplit(' ').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "rate" => Unit::Hz,
+        "depth" if d.name == "LFO depth" => Unit::Octaves,
+        "depth" if *kind == EffectKind::Duck => Unit::Db,
+        "depth" if *kind == EffectKind::Chorus => Unit::Ms,
+        "ratio" => Unit::Ratio,
+        "beats" => Unit::Beats,
         _ if d.min >= -1.0 && d.max <= 2.0 => Unit::Share,
-        "Attack" | "Release" | "Hold" | "Time" | "Pre-delay" | "Delay" | "Speed" => Unit::Ms,
-        "Freq" | "Low cut" | "Low freq" | "Mid freq" | "High freq" | "High cut" | "Tone" | "Cutoff" | "Centre"
-        | "Bass mono" => Unit::Hz,
-        "Threshold" | "Gain" | "Low gain" | "High gain" | "Makeup" | "Knee" | "Ceiling" | "Drive" | "Output"
-        | "Floor" => Unit::Db,
-        "Mid 1 freq" | "Mid 2 freq" => Unit::Hz,
-        "Mid 1 gain" | "Mid 2 gain" => Unit::Db,
+        "attack" | "release" | "hold" | "time" | "pre-delay" | "delay" | "speed" => Unit::Ms,
+        "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" => Unit::Hz,
+        "threshold" | "gain" | "makeup" | "knee" | "ceiling" | "drive" | "output" | "floor" | "range" => Unit::Db,
         _ => Unit::Number,
     }
 }
