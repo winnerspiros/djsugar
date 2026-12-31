@@ -1,12 +1,14 @@
 //! Joins that do not click: where a cut or a paste makes the sound jump, what came before runs on into what comes
 //! after for a few milliseconds, out of the sound each side has past the cut.
 
+use std::sync::Arc;
+
 use djsugar_studio::Sample;
 
 use super::doc::{Doc, Piece, whole};
 
-/// How long the two sides run into each other, in seconds.
-const OVER: f32 = 0.004;
+/// How long the two sides run into each other when only a click is to go, in seconds.
+pub const OVER: f32 = 0.004;
 /// The frames beside a join that tell how fast the sound moves there anyway.
 const BESIDE: usize = 32;
 
@@ -52,21 +54,48 @@ impl Doc {
 
     /// Leads the sound before `at` into the sound after it when the two do not meet; false when there was no need.
     pub fn soften(&mut self, at: usize) -> bool {
-        if !self.jumps(at) {
+        self.jumps(at) && self.blend(at, OVER)
+    }
+
+    /// Joins the sound before `at` and after it as was asked: over `secs`, or, that being short, only when they jump.
+    pub fn lead(&mut self, at: usize, secs: f32) -> bool {
+        if secs <= OVER { self.soften(at) } else { self.blend(at, secs) }
+    }
+
+    /// Runs the sound before `at` into the sound after it over `secs`, as long as there is more of both past the
+    /// cut; as loud all the way, however alike the two are.
+    fn blend(&mut self, at: usize, secs: f32) -> bool {
+        let Some((a, b)) = self.meeting(at) else { return false };
+        // Sound cut from one place that meets again has nothing to be led over.
+        if Arc::ptr_eq(&a.buf, &b.buf) && a.from + a.len == b.from {
             return false;
         }
-        let Some((a, b)) = self.meeting(at) else { return false };
-        let half = ((self.rate * OVER * 0.5) as usize).min(a.len).min(b.len);
+        let least = (self.rate * OVER * 0.5) as usize;
+        let more = (a.buf.s.len() - a.from - a.len).min(b.from).max(least);
+        let half = ((self.rate * secs * 0.5) as usize).min(more).min(a.len).min(b.len);
         if half == 0 {
             return false;
         }
         let (n, h) = (half * 2, half as isize);
-        let both = (0..n).map(|i| {
+        let pair = |i: usize| {
             let k = i as isize - h;
-            let (x, y) = (beyond(a, a.len as isize + k), beyond(b, k));
+            (beyond(a, a.len as isize + k), beyond(b, k))
+        };
+        let (mut aa, mut bb, mut ab) = (0.0f32, 0.0f32, 0.0f32);
+        for (x, y) in (0..n).map(pair) {
+            aa += x[0] * x[0] + x[1] * x[1];
+            bb += y[0] * y[0] + y[1] * y[1];
+            ab += x[0] * y[0] + x[1] * y[1];
+        }
+        // Sounds that are one and the same add up by their level, others by their power.
+        let alike = if aa * bb > 0.0 { (ab / (aa * bb).sqrt()).clamp(0.0, 1.0) } else { 1.0 };
+        let both = (0..n).map(|i| {
+            let (x, y) = pair(i);
             let t = (i as f32 + 0.5) / n as f32;
             let t = t * t * (3.0 - 2.0 * t);
-            (x[0] + (y[0] - x[0]) * t, x[1] + (y[1] - x[1]) * t)
+            let u = 1.0 - t;
+            let g = 1.0 / (u * u + t * t + 2.0 * u * t * alike).sqrt();
+            ((x[0] * u + y[0] * t) * g, (x[1] * u + y[1] * t) * g)
         });
         let (left, right) = both.unzip();
         self.replace(at - half..at + half, whole(Sample { rate: self.rate, left, right }));
@@ -118,5 +147,34 @@ mod tests {
         let was = d.clone();
         assert!(!d.soften(4_000) && !d.soften(0) && !d.soften(10_000) && !d.soften(77));
         assert_eq!(d, was);
+    }
+
+    #[test]
+    fn a_long_join_blends_the_sound_past_both_cuts_as_loud_all_the_way() {
+        let mut noise = djsugar_studio::dsp::Noise::default();
+        let x: Vec<f32> = (0..96_000).map(|_| noise.white() * 0.5).collect();
+        let mut d = Doc::new(Sample::mono(RATE, x.clone()));
+        d.replace(40_000..60_000, Vec::new());
+        assert!(d.lead(40_000, 0.2) && d.len() == 76_000);
+        let out = d.read(0..d.len()).left;
+        assert_eq!((&out[..35_200], &out[44_800..]), (&x[..35_200], &x[64_800..]));
+        let power = |x: &[f32]| x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32;
+        let (mid, own) = (power(&out[39_000..41_000]), power(&x));
+        assert!((mid / own - 1.0).abs() < 0.15, "{mid} beside {own}");
+        // The same sound after itself keeps its level too.
+        let mut d =
+            Doc::new(Sample::mono(RATE, (0..96_000).map(|i| (i as f32 * 0.02 * std::f32::consts::PI).sin()).collect()));
+        d.replace(40_000..60_000, Vec::new());
+        assert!(d.lead(40_000, 0.2));
+        assert!(d.read(35_000..45_000).left.iter().all(|v| v.abs() <= 1.001));
+        // With only a little left past the cut, it takes that little.
+        let mut d = Doc::new(Sample::mono(RATE, x));
+        d.replace(40_000..95_000, Vec::new());
+        assert!(d.lead(40_000, 1.0) && d.len() == 41_000);
+        let clip = d.slice(0..10_000);
+        let mut d = Doc::new(Sample::mono(RATE, vec![0.1; 10_000]));
+        d.replace(0..0, clip);
+        assert!(d.lead(10_000, 1.0));
+        assert_eq!(d.read(10_096..10_097).left[0], 0.1, "nothing comes before its start, so it is only a moment");
     }
 }

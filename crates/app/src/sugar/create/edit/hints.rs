@@ -30,7 +30,7 @@ pub fn hint(t: Ed) -> (&'static str, &'static str) {
         Ed::Delete => ("Takes out what is picked and closes up", "Delete"),
         Ed::Crop => ("Keeps only what is picked", "Ctrl T"),
         Ed::Gaps => ("No silence is left longer than the gap beside it", ""),
-        Ed::Smooth => ("Cuts and pastes that would click are led over in a few milliseconds", ""),
+        Ed::Smooth => ("Cuts and pastes do not click; with a longer time, the two parts blend into one another", ""),
         Ed::Side => ("Work goes to both sides, or only the left or the right", ""),
         Ed::Curve => ("How a fade goes: one bend, or slow at both ends", ""),
         Ed::Turn(_) => ("Drag for the value, with Shift finely; double tap to put it back", ""),

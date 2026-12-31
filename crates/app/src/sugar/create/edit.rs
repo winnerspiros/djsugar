@@ -187,10 +187,12 @@ pub enum Par {
     Floor,
     /// The longest silence left, in seconds.
     Gap,
+    /// Which of [`JOINS`] a cut is led over.
+    Join,
 }
 
 /// Each value's start, step and ends.
-const PARS: [(f32, f32, f32, f32); 18] = [
+const PARS: [(f32, f32, f32, f32); 19] = [
     (-3.0, 1.0, -48.0, 48.0),
     (-1.0, 1.0, -24.0, 0.0),
     (-14.0, 1.0, -40.0, -6.0),
@@ -209,6 +211,19 @@ const PARS: [(f32, f32, f32, f32); 18] = [
     (40.0, 10.0, -90.0, 90.0),
     (0.0, 10.0, 0.0, 90.0),
     (0.5, 0.1, 0.1, 5.0),
+    (0.0, 1.0, 0.0, JOINS.len() as f32 - 1.0),
+];
+
+/// How long a cut may be led over: a moment for a click, longer to blend two parts.
+const JOINS: [(&str, f32); 8] = [
+    ("4 ms", join::OVER),
+    ("10 ms", 0.01),
+    ("25 ms", 0.025),
+    ("50 ms", 0.05),
+    ("0.1 s", 0.1),
+    ("0.25 s", 0.25),
+    ("0.5 s", 0.5),
+    ("1 s", 1.0),
 ];
 
 /// Where an edge or the cursor goes when it is let near something.
@@ -833,7 +848,7 @@ impl Session {
         let by = (dx - dy) / 10.0;
         let to = match p {
             // These are counted, not measured.
-            Par::Grid | Par::Root => v + (by * 0.5).round() * step,
+            Par::Grid | Par::Root | Par::Join => v + (by * 0.5).round() * step,
             _ if fine => ((v + by * step * 0.1) / (step * 0.1)).round() * step * 0.1,
             _ => ((v + by * step) / step).round() * step,
         };
@@ -872,6 +887,11 @@ impl Session {
             self.push("Shorten gaps", d);
             secs
         })
+    }
+
+    /// How long cuts and pastes are led over, in words and in seconds.
+    fn join(&self) -> (&'static str, f32) {
+        JOINS[(self.val(Par::Join) as usize).min(JOINS.len() - 1)]
     }
 
     fn dirty(&self) -> bool {
@@ -1210,6 +1230,7 @@ impl Create {
         let beat = self.project.seconds_per_step() * 4.0;
         let smooth = !self.editor.rough;
         let Some(e) = self.editor.open.as_deref_mut() else { return };
+        let over = e.join().1;
         let mut d = e.doc().clone();
         if t == Ed::Blank {
             if d.rate == 0.0 {
@@ -1218,6 +1239,10 @@ impl Create {
             let at = e.sel.as_ref().map_or(e.cursor, |r| r.start);
             let n = e.sel.as_ref().map_or((beat * f64::from(d.rate)) as usize, |r| r.len());
             d.replace(at..at, doc::whole(doc::silence(d.rate, n)));
+            if smooth {
+                d.soften(at);
+                d.soften(at + n);
+            }
             (e.sel, e.cursor) = (Some(at..at + n), at);
             return e.push("Insert silence", d);
         }
@@ -1253,8 +1278,8 @@ impl Create {
                 }
             };
             if smooth && t != Ed::PasteMix {
-                d.soften(r.start);
-                d.soften(r.start + n);
+                d.lead(r.start, over);
+                d.lead(r.start + n, over);
             }
             e.sel = Some(r.start..r.start + n);
             return e.push(label, d);
@@ -1274,8 +1299,8 @@ impl Create {
                 let (at, n) = (r.end, r.len());
                 d.replace(at..at, d.slice(r));
                 if smooth {
-                    d.soften(at);
-                    d.soften(at + n);
+                    d.lead(at, over);
+                    d.lead(at + n, over);
                 }
                 (e.cursor, e.sel) = (at, Some(at..at + n));
                 e.show(&(at..at));
@@ -1284,7 +1309,7 @@ impl Create {
             _ => {
                 d.replace(r.clone(), Vec::new());
                 if smooth {
-                    d.soften(r.start);
+                    d.lead(r.start, over);
                 }
                 (e.cursor, e.sel) = (r.start, None);
                 if t == Ed::Cut { "Cut" } else { "Delete" }
@@ -1543,7 +1568,10 @@ impl Create {
                 say(s, format!("{n} slices"));
             }
             (Ok(Got::Gaps(gaps)), _) => match e.closed(&gaps, smooth) {
-                Some(secs) => say(s, format!("{} silences closed up, {secs:.1} s shorter", gaps.len())),
+                Some(secs) => {
+                    let silences = if gaps.len() == 1 { "silence" } else { "silences" };
+                    say(s, format!("{} {silences} closed up, {secs:.1} s shorter", gaps.len()));
+                }
                 None => say(s, "No silence is that long here".into()),
             },
             (Ok(Got::Work(done)), Want::Try) => {
@@ -1565,9 +1593,6 @@ impl Create {
                     d.set_marks(&(to..to + n), done.starts[1..].iter().map(|m| to + m));
                 }
                 if smooth {
-                    for at in done.starts.iter().skip(1).map(|m| job.span.start + m) {
-                        d.soften(at);
-                    }
                     d.soften(job.span.start);
                     d.soften(job.span.start + n);
                 }
@@ -1633,7 +1658,10 @@ impl Create {
             return;
         }
         if let Some(Grab::Par(p, _)) = grab {
-            let twice = e.tapped.take().is_some_and(|(when, x)| crate::clock::elapsed(when) < TWICE && x == tap.0);
+            let twice = e
+                .tapped
+                .take()
+                .is_some_and(|(when, x)| crate::clock::elapsed(when) < TWICE && (x - tap.0).abs() < 24.0);
             if (at.0 - tap.0).hypot(at.1 - tap.1) < PICKS {
                 if twice {
                     e.vals[p as usize] = PARS[p as usize].0;
@@ -2057,6 +2085,20 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_led_over_for_longer_blends_the_two_parts() {
+        let (mut s, dir) = opened("blend", (0..RATE).map(|i| if i < 4_000 { 0.4 } else { 0.2 }).collect());
+        ed(&mut s).vals[Par::Join as usize] = 4.0;
+        ed(&mut s).sel = Some(3_000..5_000);
+        press(&mut s, Ed::Cut);
+        // A tenth of a second at 8 kHz: 400 frames to each side.
+        let x = ed(&mut s).doc().read(0..usize::MAX).left;
+        let level = |i: usize| (x[i] * 100.0).round() as i32;
+        assert_eq!((x.len(), level(2_590), level(3_410)), (6_000, 40, 20));
+        assert!((26..=34).contains(&level(3_000)) && level(2_800) > level(3_200), "{}", level(3_000));
+        done(dir);
+    }
+
+    #[test]
     fn work_on_one_side_leaves_the_other() {
         let (mut s, dir) = opened("side", vec![0.2; RATE]);
         press(&mut s, Ed::Side);
@@ -2125,7 +2167,9 @@ mod tests {
         assert!((ed(&mut s).val(Par::Gain) - 5.7).abs() < 0.11, "a tenth at a time: {}", ed(&mut s).val(Par::Gain));
         s.wheel_mods.shift = false;
         pull(&mut s, 0.0);
-        pull(&mut s, 0.0);
+        // No finger lands on the same point twice.
+        s.create_press(t, (104.0, 12.0));
+        s.create_release(t, (104.5, 12.0));
         assert_eq!(ed(&mut s).val(Par::Gain), PARS[0].0);
         done(dir);
     }

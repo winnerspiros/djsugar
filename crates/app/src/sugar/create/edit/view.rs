@@ -72,6 +72,9 @@ impl Session {
                 all.extend([plain("Repeat", ed(Ed::Repeat)), plain("Add silence", ed(Ed::Blank))]);
                 all.extend([plain("Delete", ed(Ed::Delete)), plain("Crop", ed(Ed::Crop))]);
                 all.push(button("Smooth cuts", lit(smooth), ed(Ed::Smooth)));
+                if smooth {
+                    all.push(step(self.join().0.into(), Par::Join));
+                }
                 all.extend([act("Silence", Act::Silence), act("Reverse", Act::Reverse)]);
                 all.extend([act("Fade in", Act::FadeIn), act("Fade out", Act::FadeOut), plain("Mark", ed(Ed::Mark))]);
                 if let Some(op) = &self.last {
