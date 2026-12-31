@@ -226,7 +226,8 @@ fn join(mine: &mut Value, known: &Value, there: &Value) {
     }
     for v in there {
         let n = name(v);
-        if named(&out, &n).is_none() && named(known, &n).is_none() {
+        // One let go here stays gone, unless another was made there under its name.
+        if named(&out, &n).is_none() && named(known, &n).is_none_or(|k| k != *v) {
             out.push(v.clone());
         }
     }
@@ -435,6 +436,15 @@ mod tests {
             assert_eq!((got.desk("Twice"), got.desk("Twice 2")), (Some(&json!("ours")), Some(&json!("theirs"))));
             assert_eq!(got.desk("Twice 3"), None);
         }
+        // One let go here while another was made there under its name: that one stays.
+        let mut other = Choices::load();
+        ours.meet();
+        other.desks.iter_mut().filter(|d| d.0 == "Twice").for_each(|d| d.1 = json!("new"));
+        std::fs::write(&file, other.to_json().to_string()).unwrap();
+        ours.desks.retain(|d| d.0 != "Twice");
+        ours.save();
+        ours.meet();
+        assert_eq!(ours.desk("Twice"), Some(&json!("new")));
         // One let go here is gone there.
         ours.recent.retain(|r| r.0 != Path::new("/a"));
         ours.save();

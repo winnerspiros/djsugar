@@ -913,9 +913,8 @@ impl Create {
             }
             Wn::Name(n) => self.rename(s, Named::Layout(usize::from(n))),
             Wn::Forget(n) => {
-                let name = self.mine().nth(usize::from(n)).map(|d| d.0.clone());
-                if let Some(name) = name {
-                    self.shelf.choices.desks.retain(|d| d.0 != name);
+                if let Some(i) = self.met(usize::from(n)) {
+                    self.shelf.choices.desks.remove(i);
                     self.shelf.choices.save();
                 }
             }
@@ -948,19 +947,29 @@ impl Create {
         self.dirty |= self.shelf.choices.every != every && self.shelf.unsaved;
     }
 
+    /// Where the player's layout `n` as drawn is among all once the other copies' are taken in: it may go by a number now,
+    /// its name given to another there.
+    fn met(&mut self, n: usize) -> Option<usize> {
+        let was = self.mine().nth(n)?.clone();
+        self.meet_choices();
+        let desks = &self.shelf.choices.desks;
+        let numbered = |d: &(String, Value)| d.1 == was.1 && d.0.starts_with(&format!("{} ", was.0));
+        desks.iter().position(|d| *d == was).or_else(|| desks.iter().position(numbered))
+    }
+
     /// Layout `n` of the player's is called `name` from now on, numbered when another is already.
     pub(super) fn layout_renamed(&mut self, n: usize, name: &str) {
-        let Some(old) = self.mine().nth(n).map(|d| d.0.clone()).filter(|o| o != name) else { return };
-        self.meet_choices();
+        if self.mine().nth(n).is_none_or(|d| d.0 == name) {
+            return;
+        }
+        let Some(at) = self.met(n) else { return };
         let desks = &mut self.shelf.choices.desks;
         let free = |x: &str| desks.iter().all(|d| d.0 != x);
         let name = std::iter::once(name.to_owned())
             .chain((2..).map(|k| format!("{name} {k}")))
-            .find(|x| *x == old || free(x))
+            .find(|x| *x == desks[at].0 || free(x))
             .unwrap_or_default();
-        if let Some(d) = desks.iter_mut().find(|d| d.0 == old) {
-            d.0 = name;
-        }
+        desks[at].0 = name;
         self.shelf.choices.save();
     }
 
@@ -1630,6 +1639,29 @@ mod tests {
         press(&mut s, Wn::Forget(1));
         assert_eq!(names(&s), ["Layout 2", "Late"], "the list moved under the finger, so none is let go");
         press(&mut s, Wn::Forget(0));
+        assert_eq!(names(&s), ["Late"]);
+        // Another made there under the name of one still drawn here is not let go in its place.
+        let called = |v: &mut Value, to: Value| {
+            v["desks"].as_array_mut().unwrap().iter_mut().find(|d| d[0] == "Late").unwrap()[1] = to
+        };
+        let ours = s.create.shelf.choices.desk("Late").unwrap().clone();
+        let theirs = ready(4).to_json();
+        assert_ne!(ours, theirs);
+        other(&|v| called(v, theirs.clone()));
+        press(&mut s, Wn::Forget(0));
+        assert_eq!(s.create.shelf.choices.desk("Late"), Some(&theirs));
+        // Nor is it renamed for ours, which has a number since both took one name.
+        other(&|v| {
+            called(v, ours.clone());
+            v["desks"].as_array_mut().unwrap().push(json!(["Late 2", theirs]));
+        });
+        press(&mut s, Wn::Name(0));
+        s.type_text("Own");
+        s.with_create(|c, _| c.typed_end(true));
+        let desk = |n: &str| s.create.shelf.choices.desk(n).cloned();
+        assert_eq!((desk("Late"), desk("Own"), desk("Late 2")), (Some(ours), Some(theirs), None));
+        paint_at(&mut s, DESK.0, DESK.1);
+        press(&mut s, Wn::Forget(1));
         assert_eq!(names(&s), ["Late"]);
         // The other fills the list and turns the autosave on.
         s.create.shelf.choices.every = 0;
