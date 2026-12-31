@@ -14,6 +14,7 @@ use djsugar_studio::pitch::{self, Sung};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
+use super::sound_shelf::Shelf;
 use super::{BODY, Cr, Create, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
 use crate::create::look;
 use crate::create::sound::{Edit, Heard, Slicing, hear, key_shift};
@@ -34,6 +35,13 @@ pub enum Sp {
     /// One of the user's own sounds, and the corner that forgets it.
     Own(u16),
     Forget(u16),
+    /// The tags opened under the bar or shut, one of them asked for or no longer, and all that narrows the list let go.
+    Tags,
+    Tag(u8),
+    Mine(u8),
+    Clear,
+    /// A tag of the player's own taken off the open preset.
+    Untag(u8),
     /// The previous or next preset.
     Step(i8),
     Hear,
@@ -107,14 +115,17 @@ pub struct Panel {
     heard: Option<(usize, u8, Option<Instant>)>,
     /// The preset grid as last drawn, how far it is scrolled, and whether the open preset is to be brought into it.
     grid: Rect,
-    scroll: f32,
+    pub(super) scroll: f32,
     find: bool,
     /// The player's own sounds by name, and the count of the browser's changes they were read at.
     own: Option<(u32, Vec<(String, PathBuf)>)>,
+    pub(super) shelf: Shelf,
     look: Option<Look>,
     looking: Option<Arc<Mutex<Option<Look>>>>,
     split: Option<(String, Arc<Mutex<Option<Split>>>)>,
     pub(super) keeping: Option<super::sound_keep::Keeping>,
+    /// The drum last put in key: its channel's id, where that left its pitch, and where it was.
+    pub(super) keyed: Option<(u16, f32, f32)>,
     wave: Rect,
     /// The trim edge a drag on the waveform holds: start or end.
     holding_end: bool,
@@ -133,7 +144,7 @@ impl Panel {
 }
 
 /// The preset a sound is, if one.
-fn preset_of(s: &Sound) -> Option<usize> {
+pub(super) fn preset_of(s: &Sound) -> Option<usize> {
     match s {
         Sound::Preset(n) => Some(usize::from(*n)),
         _ => None,
@@ -144,8 +155,12 @@ fn family_index(f: Family) -> u8 {
     Family::ALL.iter().position(|g| *g == f).unwrap_or(0) as u8
 }
 
-/// What `Panel::family` is while the favourites are shown.
+/// What `Panel::family` is while the favourites are shown, and while every family is.
 const STARRED: u8 = Family::ALL.len() as u8;
+const EVERY: u8 = STARRED + 1;
+
+/// Under this tall, the presets' page shows its tags or its presets, not both.
+const SMALL_PAGE: f32 = 420.0;
 
 /// What the browser stars preset `n` under.
 fn star_key(n: usize) -> Option<String> {
@@ -277,9 +292,15 @@ impl Create {
             // Picked when the finger lifts, so the grid can be dragged along.
             Sp::Preset(_) => self.grab = Some(super::Grab::Level(self.panel.scroll)),
             Sp::Step(by) => {
-                let at = preset_of(&self.project.channels[ch].sound).map_or(0, |i| i as i32 + i32::from(by));
-                self.set_preset(s, at.rem_euclid(PRESETS.len() as i32) as usize);
+                // Through those listed, round from the last to the first.
+                let all = self.listed();
+                let at = preset_of(&self.project.channels[ch].sound).and_then(|n| all.iter().position(|k| *k == n));
+                let at = at.map_or(if by > 0 { 0 } else { -1 }, |i| i as i32 + i32::from(by));
+                if let Some(&n) = all.get(at.rem_euclid(all.len().max(1) as i32) as usize) {
+                    self.set_preset(s, n);
+                }
             }
+            Sp::Tags | Sp::Tag(_) | Sp::Mine(_) | Sp::Clear | Sp::Untag(_) => self.shelf_press(s, t),
             Sp::Hear => {
                 self.start(s);
                 self.audition();
@@ -373,6 +394,17 @@ impl Create {
     fn stars(&mut self) -> Vec<u16> {
         let names = self.browser.kept().stars.iter().filter_map(|s| s.strip_prefix("sound "));
         names.filter_map(|n| PRESETS.iter().position(|p| p.name == n)).map(|i| i as u16).collect()
+    }
+
+    /// The presets of the family shown, or the favourites, before anything narrows them.
+    pub(super) fn family_presets(&mut self) -> Vec<usize> {
+        match self.panel.family {
+            STARRED => self.stars().iter().map(|k| usize::from(*k)).collect(),
+            f => match Family::ALL.get(usize::from(f)) {
+                Some(family) => djsugar_studio::instrument::presets::of(*family).map(|p| p.0).collect(),
+                None => (0..PRESETS.len()).collect(),
+            },
+        }
     }
 
     /// The preset grid moved along by `dy` from where it was scrolled to `from`.
@@ -721,33 +753,33 @@ impl Create {
     fn presets(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let current = preset_of(&self.project.channels[self.channel].sound);
         let (mut x, mut y) = (r.x + 8.0, r.y);
-        for (i, f) in Family::ALL.iter().enumerate() {
-            let w = (p.text_width(LABEL, f.name()) + 24.0).max(TOUCH + 8.0);
+        for (i, name) in [(EVERY, "All")].into_iter().chain((0..).zip(Family::ALL.map(Family::name))) {
+            let w = (p.text_width(LABEL, name) + 24.0).max(TOUCH + 8.0);
             if x + w > r.x + r.w - 8.0 {
                 (x, y) = (r.x + 8.0, y + 42.0);
             }
-            x = chip(
-                p,
-                s,
-                Rect::new(x, y, w, 36.0),
-                f.name(),
-                self.panel.family == i as u8,
-                Cr::Sound(Sp::Family(i as u8)),
-            );
-            x += 6.0;
+            x = chip(p, s, Rect::new(x, y, w, 36.0), name, self.panel.family == i, Cr::Sound(Sp::Family(i))) + 6.0;
         }
-        // The favourites and the steps from preset to preset, on a row of their own where the families leave no room.
+        // The search, the tags, the favourites and the steps from preset to preset.
         let w = 48.0;
-        if x + 3.0 * w + 20.0 > r.x + r.w {
-            y += 42.0;
-        }
-        let starred = self.panel.family >= STARRED;
+        y += 42.0;
+        let starred = self.panel.family == STARRED;
         let favourites = Rect::new(r.x + r.w - 3.0 * w - 20.0, y, w, 36.0);
         chip(p, s, favourites, "", starred, Cr::Sound(Sp::Starred));
         star(p, (favourites.x + w * 0.5, y + 18.0), 8.0, starred);
         chip(p, s, Rect::new(r.x + r.w - 2.0 * w - 14.0, y, w, 36.0), "<", false, Cr::Sound(Sp::Step(-1)));
         chip(p, s, Rect::new(r.x + r.w - w - 8.0, y, w, 36.0), ">", false, Cr::Sound(Sp::Step(1)));
+        // A phone has room for the tags or for the presets.
+        let small = r.h < SMALL_PAGE;
+        self.shelf_bar(p, s, Rect::new(r.x + 8.0, y, favourites.x - r.x - 14.0, 36.0), small);
         y += 44.0;
+        if self.panel.shelf.open {
+            y = self.shelf_tags(p, s, Rect::new(r.x + 8.0, y, r.w - 16.0, r.y + r.h - y));
+            if small {
+                self.panel.grid = Rect::new(0.0, 0.0, 0.0, 0.0);
+                return;
+            }
+        }
         let stars = self.stars();
         // Big tiles, as many across as fit at a thumb's width.
         // Wider on a wide screen, where each tile also says which instrument plays it.
@@ -755,11 +787,9 @@ impl Create {
         let tw = (r.w - 16.0 - (cols - 1.0) * 6.0) / cols;
         // Whole rows only, scrolled a row at a time, over the hint's line while no preset plays here.
         let line = ROW + 6.0;
-        let all: Vec<_> = match Family::ALL.get(usize::from(self.panel.family)) {
-            Some(family) => djsugar_studio::instrument::presets::of(*family).collect(),
-            None => stars.iter().filter_map(|k| Some((usize::from(*k), PRESETS.get(usize::from(*k))?))).collect(),
-        };
-        // Among the favourites: a tile that keeps the open sound, then the user's own, then the starred.
+        let all: Vec<_> = self.listed().into_iter().filter_map(|k| Some((k, PRESETS.get(k)?))).collect();
+        // Among the favourites, with nothing narrowing them: a tile that keeps the open sound, then the user's own.
+        let starred = starred && !self.narrowed();
         let own: Vec<String> =
             if starred { self.own_sounds().iter().map(|o| o.0.clone()).collect() } else { Vec::new() };
         let lead = if starred { 1 + own.len() } else { 0 };
@@ -827,6 +857,10 @@ impl Create {
             let corner = Rect::new(b.x + b.w - TOUCH, b.y, TOUCH, b.h);
             star(p, (corner.x + TOUCH * 0.5, corner.y + corner.h * 0.5), 7.0, stars.contains(&(i as u16)));
             hit(s, corner, Target::Create(Cr::Sound(Sp::Star(i as u16))));
+        }
+        if all.is_empty() && self.narrowed() {
+            let room = Rect::new(r.x, y, r.w, (low - y).min(200.0));
+            kit::empty(p, room, kit::Icon::Search, "No preset is all of that", "Take a tag off, or try fewer letters");
         }
         let hint = match (starred && all.is_empty() && own.is_empty(), current) {
             (true, _) => "Tap a preset's star to keep it here",

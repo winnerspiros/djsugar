@@ -635,7 +635,8 @@ mod tests {
         let one = read(&kept.join("beat").join("beat 03.wav")).unwrap();
         assert!(one.len().abs_diff(long / 16) < 200 && kept.join("beat-2").is_dir());
         // Markers kept in the file are cuts too.
-        crate::create::cue::write(&path, &[long / 4, long / 2], None).unwrap();
+        use crate::create::cue::Cues;
+        crate::create::cue::write(&path, &Cues { marks: vec![long / 4, long / 2], ..Cues::default() }).unwrap();
         let marked = Look::of(&Source::File(path.clone())).unwrap().at_marks((0.0, 1.0));
         assert!(marked.len() == 3 && near(marked[1], (0.25, 0.5)), "{marked:?}");
         let _ = std::fs::remove_dir_all(dir);

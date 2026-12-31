@@ -38,6 +38,8 @@ Tha = "Tha"
 ba = "ba"
 ue = "ue"
 Belye = "Belye"
+# An effect's name in another studio's project files.
+distructor = "distructor"
 # The MPRIS signal name.
 Seeked = "Seeked"
 

@@ -8,7 +8,7 @@ use sugar_ui::{Painter, Style, Weight};
 use studio::figure::{Does, HITS, STEPS, Spread, Step, Strum, TURNS};
 
 use super::rack::{Knob, Leaf, RATES, Rk, of, rate};
-use super::{Cr, Create, SMALL, TOUCH, hit, kit, say};
+use super::{Cr, Create, SMALL, TOUCH, fade, hit, kit, say};
 use crate::create::figures::{ARPS, STAMPS, turn_name};
 use crate::create::rack::{OWN_KEYS, Run};
 use crate::create::{Arp, NAMES, Play, STEP, look};
@@ -444,12 +444,14 @@ impl Create {
             }
             f.line();
             let rows = usize::from(play.run.count).div_ceil(ROW);
+            let heard = self.playhead().filter(|_| !self.song);
+            let heard = heard.and_then(|at| self.project.arp_step(self.pattern, c, at));
             // Each row is there when it shows whole; the first that does says where the rest are.
             for row in 0..rows {
                 let Some(b) = f.place(f.width(), CELL) else { continue };
                 f.line();
                 self.rack.arp.steps.get_or_insert(Rect::new(b.x, b.y - row as f32 * CELL, b.w, rows as f32 * CELL));
-                self.steps_row(p, b, row, tint);
+                self.steps_row(p, b, row, heard, tint);
                 hit(s, b, Target::Create(fg(Fg::Steps)));
             }
             f.line();
@@ -567,14 +569,20 @@ impl Create {
         }
     }
 
-    /// A row of the pattern: each step's level as its height, what it does, its pitch and its strikes.
-    fn steps_row(&self, p: &mut Painter, r: Rect, row: usize, tint: u32) {
+    /// A row of the pattern: each step's level as its height, what it does, its pitch and its strikes, and a glow
+    /// on the one heard.
+    fn steps_row(&self, p: &mut Painter, r: Rect, row: usize, heard: Option<usize>, tint: u32) {
         let run = &self.project.channels[self.channel].play.run;
         let (w, lane) = (r.w / ROW as f32, self.rack.arp.lane);
         for (i, step) in run.steps().iter().skip(row * ROW).take(ROW).enumerate() {
             let b = Rect::new(r.x + i as f32 * w + 1.5, r.y + 2.0, w - 3.0, r.h - 4.0);
             let ground = if (i / 4) % 2 == 0 { kit::INK3 } else { look::SIXTEENTH };
-            p.rect(b.x, b.y, b.w, b.h, kit::R1, ground);
+            // The one heard glows, as a step of the rack does.
+            let now = heard == Some(row * ROW + i);
+            if now {
+                p.glow(b.x, b.y, b.w, b.h, kit::R1, 10.0, fade(tint, 0x90));
+            }
+            p.rect(b.x, b.y, b.w, b.h, kit::R1, look::mix(ground, look::HEAD, if now { 0.2 } else { 0.0 }));
             match step.does {
                 Does::Rest => {
                     p.rect(b.x + b.w * 0.5 - 6.0, b.y + b.h * 0.5 - 1.0, 12.0, 2.0, 1.0, kit::TEXT3);
@@ -592,6 +600,7 @@ impl Create {
             let cw = (b.w - (hits - 1) as f32 * 2.0) / hits as f32;
             let full = b.h;
             let ink = look::mix(kit::INK2, tint, if lane == LEVEL { 0.45 + 0.55 * level } else { 0.4 });
+            let ink = look::mix(ink, look::HEAD, if now { 0.45 } else { 0.0 });
             for n in 0..hits {
                 let x = b.x + n as f32 * (cw + 2.0);
                 let h = (full * level).max(4.0);

@@ -16,6 +16,8 @@ struct Held {
     key: u8,
     velocity: f32,
     down: bool,
+    /// Let go before the arpeggio came to a step: it goes once one has played.
+    ends: bool,
     /// Its bend, pressure and slide.
     moves: [f32; 3],
 }
@@ -189,12 +191,12 @@ impl Keys {
     pub(crate) fn press(&mut self, key: u8, velocity: f32) {
         let key = key & 127;
         // Held on by the arpeggio, the last keys make way for the next.
-        if self.held.iter().all(|h| !h.down) {
+        if self.held.iter().all(|h| !h.down && !h.ends) {
             self.held.clear();
             (self.step, self.fresh) = (0, true);
         }
         self.held.retain(|h| h.key != key);
-        self.held.push(Held { key, velocity, down: true, moves: [0.0; 3] });
+        self.held.push(Held { key, velocity, down: true, ends: false, moves: [0.0; 3] });
         if self.runs() {
             return;
         }
@@ -208,17 +210,24 @@ impl Keys {
         self.struck += 1;
     }
 
-    /// A key let go.
-    pub(crate) fn release(&mut self, key: u8) {
+    /// A key let go; the arpeggio's hold keeps it only when it `may`.
+    pub(crate) fn release(&mut self, key: u8, may: bool) {
         let key = key & 127;
         if self.runs() {
-            let hold = self.figure.arp.hold;
-            self.held.iter_mut().filter(|h| h.key == key).for_each(|h| h.down = false);
-            self.held.retain(|h| h.down || hold);
+            let hold = may && self.figure.arp.hold;
+            let fresh = self.fresh;
+            self.held.iter_mut().filter(|h| h.key == key).for_each(|h| (h.down, h.ends) = (false, fresh && !hold));
+            self.held.retain(|h| h.down || h.ends || hold || h.key != key);
             // Its note of the arpeggio plays out; one the arpeggio did not make ends with it.
         } else {
             self.held.retain(|h| h.key != key);
-            self.waiting.retain(|w| w.of != key);
+            // Tapped between two blocks it still sounds, a moment.
+            self.waiting.retain(|w| {
+                if w.of == key {
+                    w.len = 1.0;
+                }
+                w.of != key || w.wait <= 0.0
+            });
         }
         self.sounding.iter_mut().filter(|s| s.of == key && s.left.is_infinite()).for_each(|s| s.left = 0.0);
     }
@@ -331,6 +340,7 @@ impl Keys {
         self.strike(k, wait, past);
         self.step += 1;
         self.fresh = false;
+        self.held.retain(|h| !h.ends);
     }
 
     /// What starts and ends in the frames `now`, in order.
@@ -380,5 +390,48 @@ impl Keys {
         // Those that end first, where one starts as another ends.
         due.all[..due.len].sort_unstable_by_key(|d| d.map(|d| (d.at, d.velocity > 0.0, d.key)));
         self.due.iter().copied()
+    }
+}
+
+/// The keys of a track played live somewhere else than in the engine, such as out of a MIDI port.
+#[derive(Debug)]
+pub struct Player {
+    keys: Keys,
+    tempo: TempoMap,
+}
+
+impl Player {
+    /// With the song's `tempo`, prepared for the rate its frames are counted at.
+    pub fn new(figure: Figure, tempo: TempoMap) -> Self {
+        Player { keys: Keys::new(figure, tempo.rate() as f32), tempo }
+    }
+
+    /// Goes on after an edit of the song.
+    pub fn take_up(&mut self, figure: Figure, tempo: TempoMap) {
+        self.tempo = tempo;
+        self.keys.take_up(figure, true);
+    }
+
+    /// Whether something starts or ends by itself soon.
+    pub fn busy(&self) -> bool {
+        self.keys.busy()
+    }
+
+    /// A key pressed, or let go at velocity 0; `may` as an arpeggio's hold may keep it.
+    pub fn key(&mut self, key: u8, velocity: f32, may: bool) {
+        if velocity > 0.0 { self.keys.press(key, velocity) } else { self.keys.release(key, may) }
+    }
+
+    /// What starts, and at velocity 0 ends, in the next `frames` frames, from `pos` of the song while it plays.
+    pub fn run(&mut self, pos: Option<u64>, frames: usize, mut out: impl FnMut(u8, f32)) {
+        let clock = Clock { pos: pos.unwrap_or(0), playing: pos.is_some(), wrapped: None };
+        let now = Now { tempo: &self.tempo, clock, from: 0, frames };
+        self.keys.play(&now).for_each(|d| out(d.key, d.velocity));
+    }
+
+    /// Lets everything go.
+    pub fn stop(&mut self, mut out: impl FnMut(u8, f32)) {
+        self.keys.sounding.iter().for_each(|s| out(s.key, 0.0));
+        self.keys.clear();
     }
 }

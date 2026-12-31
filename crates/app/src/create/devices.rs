@@ -229,6 +229,8 @@ pub struct Seat {
     key: String,
     pub only: Option<u8>,
     pub curve: Option<u8>,
+    /// Its knobs and buttons work Create, and so play nothing.
+    pub knobs: bool,
     /// Set for a device whose map was picked.
     pub map: Option<Option<Arc<Map>>>,
     zones: Vec<(Zone, Sounds)>,
@@ -310,6 +312,7 @@ pub fn seats(p: &Project, tracks: &[Option<u16>], d: &Devices, maps: &[Map]) -> 
             key: key.clone(),
             only: known.and_then(|x| x.only),
             curve: known.and_then(|x| x.curve),
+            knobs: known.is_none_or(|x| x.knobs),
             map,
             zones: p.zones.iter().filter(|z| z.device == *key).map(|z| (z.clone(), sounds(z.to))).collect(),
         }

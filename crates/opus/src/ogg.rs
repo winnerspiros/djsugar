@@ -2,8 +2,9 @@
 
 use std::io::{self, Write};
 
-pub(crate) const BOS: u8 = 2;
-pub(crate) const EOS: u8 = 4;
+/// Flags of the first and of the last packet of a stream.
+pub const BOS: u8 = 2;
+pub const EOS: u8 = 4;
 /// Packets per page: about a second of 20 ms frames.
 const PAGE_PACKETS: usize = 50;
 
@@ -23,8 +24,9 @@ pub(crate) fn crc(data: &[u8]) -> u32 {
     data.iter().fold(0u32, |c, &b| (c << 8) ^ t[((c >> 24) as u8 ^ b) as usize])
 }
 
+/// Laces packets into pages and writes them to `out`.
 #[derive(Debug)]
-pub(crate) struct Writer<W: Write> {
+pub struct Writer<W: Write> {
     out: W,
     serial: u32,
     seq: u32,
@@ -36,12 +38,12 @@ pub(crate) struct Writer<W: Write> {
 }
 
 impl<W: Write> Writer<W> {
-    pub(crate) fn new(out: W, serial: u32) -> Self {
+    pub fn new(out: W, serial: u32) -> Self {
         Writer { out, serial, seq: 0, lacing: Vec::new(), body: Vec::new(), packets: 0, flags: 0, granule: 0 }
     }
 
     /// Adds a packet that ends at `granule`; pages go out as they fill.
-    pub(crate) fn packet(&mut self, data: &[u8], granule: u64, flags: u8) -> io::Result<()> {
+    pub fn packet(&mut self, data: &[u8], granule: u64, flags: u8) -> io::Result<()> {
         let segs = data.len() / 255 + 1;
         if self.lacing.len() + segs > 255 {
             self.flush(self.granule, 0)?;
@@ -65,7 +67,8 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    pub(crate) fn flush(&mut self, granule: u64, flags: u8) -> io::Result<()> {
+    /// Ends the page here, its last packet ending at `granule`.
+    pub fn flush(&mut self, granule: u64, flags: u8) -> io::Result<()> {
         if self.lacing.is_empty() {
             return Ok(());
         }
@@ -91,7 +94,8 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> io::Result<W> {
+    /// Writes what is left and gives the output back.
+    pub fn finish(mut self) -> io::Result<W> {
         self.flush(self.granule, EOS)?;
         self.out.flush()?;
         Ok(self.out)

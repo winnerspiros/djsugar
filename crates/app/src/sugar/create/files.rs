@@ -201,6 +201,8 @@ impl Create {
     pub(super) fn put_project(&mut self, p: Project, path: Option<PathBuf>) {
         self.edit();
         self.project = p;
+        // A note on its way to being audio was the other project's.
+        self.panel.keeping = None;
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.clamp();
     }

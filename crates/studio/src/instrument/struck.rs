@@ -513,7 +513,8 @@ impl Instrument for Struck {
     }
 
     fn all_off(&mut self) {
-        self.voices.iter_mut().for_each(|v| v.held = false);
+        // What a strum has not reached yet is not struck any more.
+        self.voices.iter_mut().for_each(|v| (v.held, v.on) = (false, v.on && v.wait == 0));
     }
 
     fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
@@ -848,5 +849,10 @@ mod tests {
         assert!(up.windows(2).all(|w| (w[1].1 - w[0].1).abs_diff(960) <= 64), "{up:?}");
         assert_eq!(order(-20.0).iter().map(|b| b.0).collect::<Vec<_>>(), [57, 52, 45]);
         assert!(order(0.0).iter().all(|b| b.1 == 0), "all at once without one");
+        let mut s = struck(&[(STRUM, 80.0)]);
+        [45, 52, 57].into_iter().for_each(|k| s.note_on(k, 0.8));
+        render(&mut s, 64);
+        s.all_off();
+        assert_eq!(s.voices.iter().filter(|v| v.on).count(), 1, "stopped, the strum goes no further");
     }
 }
