@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use crate::automation::{self, Compiled};
+use crate::figure::{Keys, Now};
 use crate::fx::{KeyTap, Transport};
 use crate::instrument::{Instrument, Kind};
 use crate::loudness::peak_of;
@@ -109,6 +110,8 @@ enum Same {
 struct Source {
     id: u16,
     play: Option<(Box<dyn Instrument>, Same)>,
+    /// The keys played live, on their way through the track's chord and arpeggio.
+    keys: Box<Keys>,
     /// The instrument's knobs as they stand.
     values: Vec<f32>,
     /// Its shape's, while it has one.
@@ -417,6 +420,7 @@ impl Graph {
                     id: t.id,
                     late: play.as_ref().filter(|_| p.compensate).map_or(0, |(i, _)| i.latency()),
                     play,
+                    keys: Box::new(Keys::new(t.figure, rate)),
                     values,
                     shape,
                     events: laid.events(t, &p.patterns, &tempo),
@@ -650,8 +654,9 @@ impl Graph {
     pub fn seek(&mut self, pos: u64) {
         for s in &mut self.sources {
             s.cursor = s.events.partition_point(|e| e.at < pos);
+            s.hush_notes();
+            s.keys.hush();
         }
-        self.all_off();
     }
 
     /// Jumps from the loop's end `b` back to its start `a`, leading out of clips it cuts through; one that ends or
@@ -676,28 +681,27 @@ impl Graph {
         self.sources.iter_mut().for_each(|s| s.chase(pos));
     }
 
-    fn source_mut(&mut self, track: u16) -> Option<&mut Box<dyn Instrument>> {
-        self.sources.iter_mut().find(|s| s.id == track)?.play.as_mut().map(|p| &mut p.0)
+    fn source_mut(&mut self, track: u16) -> Option<&mut Source> {
+        self.sources.iter_mut().find(|s| s.id == track)
     }
 
+    /// A key played live, from the next frame on: through the track's chord and arpeggio.
     pub fn note(&mut self, track: u16, key: u8, velocity: f32) {
         if let Some(s) = self.source_mut(track) {
-            if velocity > 0.0 { s.note_on(key, velocity) } else { s.note_off(key) }
+            if velocity > 0.0 { s.keys.press(key, velocity) } else { s.keys.release(key) }
         }
     }
 
     pub fn expression(&mut self, track: u16, key: u8, bend: f32, pressure: f32, slide: f32) {
-        if let Some(s) = self.source_mut(track) {
-            s.expression(key, bend, pressure, slide);
+        if let Some(Source { keys, play: Some((i, _)), .. }) = self.source_mut(track) {
+            keys.moved(key, [bend, pressure, slide], |key, [b, p, s]| i.expression(key, b, p, s));
         }
     }
 
     pub fn all_off(&mut self) {
         for s in &mut self.sources {
-            s.held = 0;
-            if let Some((i, _)) = &mut s.play {
-                i.all_off();
-            }
+            s.hush_notes();
+            s.keys.clear();
         }
     }
 
@@ -962,7 +966,7 @@ impl Source {
         let end = clock.pos + n as u64;
         let from = clock.heard(0, self.late);
         !self.mend.still()
-            || self.play.as_ref().is_some_and(|(i, _)| !i.idle())
+            || self.play.as_ref().is_some_and(|(i, _)| !i.idle() || self.keys.busy())
             || clock.playing
                 && (self.events.get(self.cursor).is_some_and(|e| e.at < end)
                     || self.spans.iter().take_while(|s| s.start < end).any(|s| s.end > from))
@@ -990,7 +994,7 @@ impl Source {
             if let Some((i, _)) = &mut self.play {
                 i.transport(transport(tempo, clock, from, 0));
             }
-            self.notes(clock, from, to);
+            self.notes(tempo, clock, from, to);
             if clock.playing {
                 self.clips(clock.heard(from, self.late), from, to);
             }
@@ -1007,16 +1011,43 @@ impl Source {
         self.extras.iter_mut().chain([&mut self.out]).for_each(|s| s.clear(n));
     }
 
-    /// The frames `from..to` of the instrument, each note at its exact frame.
-    fn notes(&mut self, clock: Clock, mut from: usize, to: usize) {
+    /// Lets every note of the instrument go.
+    fn hush_notes(&mut self) {
+        self.held = 0;
+        if let Some((i, _)) = &mut self.play {
+            i.all_off();
+        }
+    }
+
+    /// The frames `from..to` of the instrument, each note at its exact frame: the written ones and those the keys
+    /// played live make.
+    fn notes(&mut self, tempo: &TempoMap, clock: Clock, mut from: usize, to: usize) {
         let Some((src, _)) = &mut self.play else { return };
-        let end = clock.pos + to as u64;
-        while let Some(e) = self.events.get(self.cursor).filter(|e| clock.playing && e.at < end) {
-            let at = (e.at.saturating_sub(clock.pos) as usize).clamp(from, to);
+        let (first, end) = (from, clock.pos + to as u64);
+        let busy = self.keys.busy();
+        let now = Now { tempo, clock, from, frames: to - from };
+        let mut live = busy.then(|| self.keys.play(&now)).into_iter().flatten().peekable();
+        loop {
+            let e = self.events.get(self.cursor).filter(|e| clock.playing && e.at < end);
+            let at = e.map(|e| (e.at.saturating_sub(clock.pos) as usize).clamp(from, to));
+            let key = live.next_if(|d| at.is_none_or(|at| first + d.at < at));
+            let Some(at) = key.map(|d| first + d.at).or(at) else { break };
             if at > from {
                 src.render_split(&mut self.out, &mut self.extras, from..at);
                 from = at;
             }
+            if let Some(d) = key {
+                if d.velocity > 0.0 {
+                    src.note_on(d.key, d.velocity);
+                    if d.moves != [0.0; 3] {
+                        src.expression(d.key, d.moves[0], d.moves[1], d.moves[2]);
+                    }
+                } else {
+                    src.note_off(d.key);
+                }
+                continue;
+            }
+            let Some(e) = e else { break };
             if e.velocity > 0.0 {
                 start(src.as_mut(), e);
                 self.held |= 1 << (e.key & 127);
@@ -1074,6 +1105,8 @@ impl Source {
             old.quiet = true;
         }
         let same = matches!((&self.play, &old.play), (Some((_, a)), Some((_, b))) if a == b);
+        std::mem::swap(&mut self.keys, &mut old.keys);
+        self.keys.take_up(old.keys.figure(), same);
         if !same {
             return;
         }
@@ -1570,6 +1603,43 @@ mod tests {
         s.load(&q, &bank);
         play(&mut e, 96_000);
         assert!(quiet(&e, t), "and with no notes left, all is let go");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn keys_held_live_run_through_the_loop_and_an_edit_and_stop_with_the_song() {
+        use crate::figure::{Arp, Arpeggio, Figure, Tones};
+        let mut p = Project::new("Arp");
+        let bank = bank();
+        let t = p.add_track("Pluck", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        let gate = 0.25;
+        p.track_mut(t).unwrap().figure.arp = Arpeggio { order: Arp::Up, step: PPQ, gate, ..Arpeggio::default() };
+        p.looped = Some((0, 2 * PPQ));
+        let (s, mut e) = live(&p, &bank);
+        s.send(Command::Looping(true));
+        s.note(t, 60, 0.9);
+        // A beat is 24,000 frames at 120 BPM: a note starts on each, round the loop too.
+        let loud = |out: &[f32]| out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        for beat in 0..5 {
+            let out = crate::rt_guard::assert_no_alloc(|| e.step(1));
+            assert_eq!(out, 1);
+            let out = play(&mut e, 23_999);
+            assert!(loud(&out[..4000]) > 0.05, "beat {beat} plays");
+            assert!(loud(&out[23_000..]) < loud(&out[..4000]) * 0.2, "and ends");
+        }
+        // A chord put on the channel is heard in the keys already held.
+        let figure = &mut p.track_mut(t).unwrap().figure;
+        *figure = Figure { arp: Arpeggio { order: Arp::Chord, ..figure.arp }, ..*figure };
+        figure.chord.on = [Tones::new(vec![0, 7]); 12];
+        s.load(&p, &bank);
+        play(&mut e, 1000);
+        assert!(!quiet(&e, t));
+        s.stop();
+        play(&mut e, 96_000);
+        assert!(quiet(&e, t), "nothing goes on once stopped");
+        s.play();
+        play(&mut e, 48_000);
+        assert!(quiet(&e, t), "nor comes back");
     }
 
     #[test]

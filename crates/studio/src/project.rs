@@ -122,6 +122,9 @@ pub struct Track {
     pub source: TrackSource,
     #[serde(default)]
     pub clips: Vec<Clip>,
+    /// What keys played live become; written notes have been through it.
+    #[serde(default)]
+    pub figure: crate::figure::Figure,
     pub strip: Strip,
     /// For a plugin with several outputs: the strip each one past the first goes to, by id. Outputs beyond the list
     /// go with the first.
@@ -433,6 +436,7 @@ impl Project {
             source,
             clips: Vec::new(),
             strip: Strip::default(),
+            figure: Default::default(),
             outputs: Vec::new(),
             frozen: None,
         });
