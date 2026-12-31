@@ -111,6 +111,54 @@ impl Place {
     }
 }
 
+/// Follows the engine as it is heard: `late` frames after it plays them, so a synth sounds with the speakers. Gone
+/// round the loop, the end of the last pass is still to be heard before the start of the next.
+#[derive(Debug, Default)]
+struct Ear {
+    now: Option<Place>,
+    /// The pass before, and when it has been heard out.
+    last: Option<(Place, Instant)>,
+}
+
+/// What an [`Ear`] says to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Go {
+    /// On to this frame.
+    On(u64),
+    /// From this frame anew, then on to the other.
+    Anew(u64, u64),
+}
+
+impl Ear {
+    fn hear(&mut self, read: u64, now: Instant, rate: f64, late: f64, from: u64) -> Go {
+        let at = |p: &Place| (p.frame - late).max(0.0) as u64;
+        let Some(p) = &mut self.now else {
+            let p = Place { frame: read as f64, at: now, read };
+            self.now = Some(p);
+            // What was due between the start and the first look is played late rather than not.
+            let start = read.saturating_sub((JUMP * rate) as u64).max(from.min(read));
+            return Go::Anew(start, at(&p));
+        };
+        let before = *p;
+        if p.go(read, now, rate) {
+            let out = now + Duration::from_secs_f64((late / rate).max(0.0));
+            self.last = Some((before, out));
+        }
+        let here = *p;
+        if let Some((mut old, until)) = self.last {
+            if now < until {
+                old.go(old.read, now, rate);
+                self.last = Some((old, until));
+                return Go::On(at(&old));
+            }
+            self.last = None;
+            let back = ((JUMP * rate) as u64).min(here.frame as u64);
+            return Go::Anew((here.frame as u64 - back).max(from.min(here.frame as u64)), at(&here));
+        }
+        Go::On(at(&here))
+    }
+}
+
 /// Plays a score: what is due as the place moves on, and which notes are sounding.
 #[derive(Debug, Default)]
 struct Hand {
@@ -207,7 +255,7 @@ impl Ports {
 
 fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
     let (mut ports, mut score, mut hand) = (Ports::default(), Score::default(), Hand::default());
-    let mut place: Option<Place> = None;
+    let mut ear = Ear::default();
     loop {
         let wait = if telemetry.playing() && !score.lines.is_empty() { TICK } else { IDLE };
         match say.recv_timeout(wait) {
@@ -219,7 +267,7 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
                 if was.set != score.set || was.ports != score.ports {
                     score.set.iter().for_each(|(p, b)| ports.send(&score.ports[usize::from(*p)], *b));
                 }
-                let from = place.map_or(score.from, |p| p.frame as u64);
+                let from = ear.now.map_or(score.from, |p| p.frame as u64);
                 hand.next = score.lines.partition_point(|l| l.at < from);
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -228,27 +276,22 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
             }
         }
         if !telemetry.playing() || score.lines.is_empty() {
-            if place.take().is_some() {
+            if std::mem::take(&mut ear).now.is_some() {
                 hand.seek(&score, 0, |p, b| ports.send(&score.ports[usize::from(p)], b));
             }
             continue;
         }
         let (read, now) = (telemetry.sample(), Instant::now());
-        let jumped = match &mut place {
-            Some(p) => p.go(read, now, score.rate),
-            None => {
-                place = Some(Place { frame: read as f64, at: now, read });
-                true
+        let late = djsugar_engine::output_delay() * score.rate;
+        let mut out = |p: u16, b: [u8; 3]| ports.send(&score.ports[usize::from(p)], b);
+        let to = match ear.hear(read, now, score.rate, late, score.from) {
+            Go::On(to) => to,
+            Go::Anew(from, to) => {
+                hand.seek(&score, from, &mut out);
+                to
             }
         };
-        let frame = place.map_or(0, |p| p.frame.max(0.0) as u64);
-        let mut out = |p: u16, b: [u8; 3]| ports.send(&score.ports[usize::from(p)], b);
-        if jumped {
-            // What was due between the start and the first look is played late rather than not.
-            let back = (JUMP * score.rate) as u64;
-            hand.seek(&score, frame.saturating_sub(back).max(score.from.min(frame)), &mut out);
-        }
-        hand.play(&score, frame, &mut out);
+        hand.play(&score, to, &mut out);
     }
 }
 
@@ -271,6 +314,23 @@ mod tests {
         assert!((last - 499.0 * 48.0).abs() < 600.0, "{last}");
         assert!(p.go(100, t + Duration::from_millis(501), 48_000.0), "round the loop");
         assert_eq!(p.frame, 100.0);
+    }
+
+    #[test]
+    fn a_synth_sounds_with_the_speakers_round_the_loop_too() {
+        let (t, ms) = (Instant::now(), |n: u64| Duration::from_millis(n));
+        let (mut e, rate) = (Ear::default(), 1000.0);
+        // A hundred milliseconds of sound on its way to the speakers.
+        let mut hear = |read, at| e.hear(read, t + ms(at), rate, 100.0, 0);
+        assert_eq!(hear(0, 0), Go::Anew(0, 0));
+        for k in 1..=50 {
+            hear(k * 10, k * 10);
+        }
+        assert_eq!(hear(510, 510), Go::On(410));
+        assert_eq!(hear(0, 520), Go::On(420), "round the loop, the last pass is heard out");
+        assert_eq!(hear(90, 610), Go::On(510));
+        assert_eq!(hear(110, 630), Go::Anew(50, 10));
+        assert_eq!(hear(120, 640), Go::On(20));
     }
 
     #[test]

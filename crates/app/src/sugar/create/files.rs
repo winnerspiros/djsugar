@@ -379,7 +379,13 @@ impl Create {
     }
 }
 
+/// Three lists side by side; on a phone held upright, two over the third, so each keeps the button at its rows' end.
 fn columns(r: Rect) -> [Rect; 3] {
+    if r.w < 560.0 && r.h > 3.0 * ROW + 2.0 * HEAD {
+        let (w, h) = ((r.w - S2) / 2.0, (r.h - S2) / 2.0);
+        let at = |x: f32, y: f32, w: f32| Rect::new(r.x + x, r.y + y, w, h);
+        return [at(0.0, 0.0, w), at(w + S2, 0.0, w), at(0.0, h + S2, r.w)];
+    }
     let w = (r.w - 2.0 * S2) / 3.0;
     [0.0, 1.0, 2.0].map(|k| Rect::new(r.x + k * (w + S2), r.y, w, r.h))
 }

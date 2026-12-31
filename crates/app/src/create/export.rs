@@ -845,6 +845,34 @@ mod tests {
         assert!((m.finish().unwrap().lufs - SHARE_LUFS).abs() < 0.5);
     }
 
+    /// How fast a song of 32 channels is written as a mix, as stems and in every format at once.
+    #[test]
+    #[ignore = "a measurement"]
+    fn export_speed() {
+        let d = dir("speed");
+        let mut p = Project::default();
+        for i in 0..27u16 {
+            let c = p.add_channel(&format!("C{i}"), super::super::Sound::Preset(i));
+            p.channels[c].strip = usize::from(i % 3) + 1;
+            for k in 0..16u32 {
+                let key = 40 + (i as u8 * 5 + k as u8 * 7) % 36;
+                p.patterns[0].notes[c].push(super::super::Note::new(k * STEP, STEP, key, 90));
+            }
+        }
+        p.clips = vec![Clip::new(0, 0, 16 * 64, Kind::Pattern(0))];
+        let time = |name: &str, o: Options| {
+            let at = std::time::Instant::now();
+            let n = export(&p, &o, 0, &d, &Job::default()).unwrap().len();
+            let (t, secs) = (at.elapsed().as_secs_f64(), o.size(&p, 0).0);
+            eprintln!("{name}: {n} files of {secs:.0} s in {t:.2} s, {:.0}x real time", secs * n as f64 / t);
+        };
+        time("mix, Opus", Options { tail: Tail::Cut, ..Options::default() });
+        time("mix, four formats", Options { tail: Tail::Cut, formats: only(&[0, 1, 2, 3]), ..Options::default() });
+        time("stems, WAV", Options { tail: Tail::Cut, parts: Parts::Channels, formats: only(&[3]), ..Options::default() });
+        time("strips, WAV", Options { tail: Tail::Cut, parts: Parts::Strips, formats: only(&[3]), ..Options::default() });
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     #[test]
     fn a_stopped_export_leaves_nothing_behind() {
         let d = dir("stop");

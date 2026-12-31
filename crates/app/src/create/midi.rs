@@ -761,6 +761,25 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a measurement"]
+    fn reading_speed() {
+        let mut p = super::super::template(0);
+        for c in 0..5 {
+            p.patterns[0].notes[c] = (0..20_000).map(|k| Note::new(k * 7, 11, 30 + (k % 60) as u8, 90)).collect();
+        }
+        p.clips = vec![Clip::new(0, 0, p.patterns[0].ticks() / STEP, Kind::Pattern(0))];
+        let at = std::time::Instant::now();
+        let b = write(&p, What::Song);
+        eprintln!("100000 notes written in {:?}, {} bytes", at.elapsed(), b.len());
+        let at = std::time::Instant::now();
+        let n: usize = read(&b).unwrap().parts.iter().map(|x| x.notes.len()).sum();
+        eprintln!("{n} read in {:?}", at.elapsed());
+        let at = std::time::Instant::now();
+        let q = song(&b, "x").unwrap();
+        eprintln!("a song of {} patterns in {:?}", q.patterns.len(), at.elapsed());
+    }
+
+    #[test]
     fn junk_is_refused_and_a_broken_track_keeps_what_it_had() {
         assert!(read(b"nope").is_none() && read(b"MThd\0\0\0\x06\0\x01\0\x01\0\x00").is_none());
         let mut b = smf(1, &[&[0, 0x90, 60, 100, 48, 0x80, 60, 0, 0, 0x90, 62]]);

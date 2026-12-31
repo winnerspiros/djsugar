@@ -415,7 +415,11 @@ impl Live {
             let left = self.take.finish(self.tick, here);
             out.extend(left.into_iter().map(|(c, n)| Heard::Note(c, n)));
         }
-        for s in self.heard.try_iter() {
+        // A key is struck to what is heard, which the engine played a moment before.
+        let bpm = self.built.as_ref().map_or(120.0, |b| f64::from(b.0.bpm));
+        let late = djsugar_engine::output_delay() * bpm / 60.0 * studio::PPQ as f64;
+        for mut s in self.heard.try_iter() {
+            s.tick -= late;
             if s.vel > 0 {
                 out.push(Heard::Down { channel: usize::from(s.channel), key: s.key, vel: s.vel, playing });
             }
