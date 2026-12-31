@@ -909,6 +909,7 @@ impl Create {
         self.keys_tick(s);
         self.export_tick(s);
         self.sheet_tick(s);
+        self.cards_tick();
         self.browser_tick(s);
     }
 
