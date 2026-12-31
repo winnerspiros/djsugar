@@ -12,7 +12,7 @@ use crate::param::{Desc, desc};
 
 pub const VOICE_PARAMS: [Desc; 8] = [
     desc("Low cut", 20.0, 300.0, 90.0),
-    desc("Gate threshold", -80.0, -20.0, -65.0),
+    desc("Gate", -80.0, -20.0, -65.0),
     desc("Level", 0.0, 1.0, 0.5),
     desc("Bright", -1.0, 1.0, 0.25),
     desc("De-ess", 0.0, 1.0, 0.4),
