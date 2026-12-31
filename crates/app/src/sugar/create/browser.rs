@@ -142,7 +142,12 @@ impl std::fmt::Debug for Browser {
 impl Browser {
     /// Whether it changes by itself: a walk or something to hear under way.
     pub fn busy(&self) -> bool {
-        self.index.as_ref().is_some_and(|i| !i.done.load(Ordering::Acquire)) || self.waiting() || self.beat.is_some()
+        // Presets being heard for a search by what they sound like.
+        let heard = |m: &Made| m.heard || m.tab != SOUNDS || m.words.is_empty() || !presets::listening();
+        self.index.as_ref().is_some_and(|i| !i.done.load(Ordering::Acquire))
+            || self.waiting()
+            || self.beat.is_some()
+            || !self.made.as_ref().is_none_or(heard)
     }
 
     fn waiting(&self) -> bool {
@@ -458,6 +463,10 @@ impl Create {
     }
 
     fn go_to(&mut self, dir: Option<PathBuf>) {
+        if dir.as_ref().is_some_and(|d| browse::what(d) == Some(What::Bank) && d.is_file()) {
+            // What found the bank would hide its sounds.
+            self.find.clear();
+        }
         self.browser.dir = dir;
         self.scroll[3] = 0.0;
     }
@@ -1096,7 +1105,16 @@ mod tests {
         tap(&mut s, Cr::Item(1));
         assert_eq!(names(&s), ["Back", "No FM sounds in this file"]);
         tap(&mut s, Cr::Item(1));
-        tap(&mut s, Cr::Item(2));
+        // Found by a search, its sounds are not searched for the bank's own name.
+        let index = Index::start(vec![dir.clone()]);
+        while !index.done.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        s.create.browser.index = Some(index);
+        s.create.find = "rom".into();
+        paint_at(&mut s, 915.0, 412.0);
+        let row = names(&s).iter().position(|n| n == "rom").expect("found");
+        tap(&mut s, Cr::Item(row));
         assert_eq!((names(&s).len(), names(&s)[3].as_str()), (33, "VOICE 2"));
         tap(&mut s, Cr::Item(3));
         tap(&mut s, Cr::Browse(Br::Star));

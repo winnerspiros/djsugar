@@ -237,6 +237,8 @@ impl Instrument for Deep {
             Some(v) if v.held || !legato => {
                 let again = !(legato && v.held);
                 (v.key, v.to, v.velocity, v.started, v.held) = (key, f32::from(key), velocity, count, true);
+                // Nothing of the last note's own stays with the next.
+                (v.pan, v.bend, v.pressure, v.slide) = (0.0, 0.0, 0.0, 0.0);
                 if again {
                     v.gate();
                 }
@@ -258,11 +260,13 @@ impl Instrument for Deep {
         // Forgotten whatever the mode is now, or a key let go in another would seem to be down for good.
         self.let_go(key);
         if self.patch.mode != 0 {
+            // The one voice's own key: a chord held from before mono was turned on has voices of its own to let go.
             if let Some(back) = self.held[..self.held_count].last().copied()
-                && let Some(v) = self.single().filter(|v| v.held)
+                && let Some(v) = self.single().filter(|v| v.held && v.key == key)
             {
-                // Back to the key still down.
+                // Back to the key still down, which is let go at its own speed when its turn comes.
                 (v.key, v.to) = (back, f32::from(back));
+                v.hurry(0.0);
                 return;
             }
         }

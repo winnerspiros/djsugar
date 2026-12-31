@@ -676,12 +676,14 @@ impl Create {
             }
         }
         lines.iter().for_each(|(a, b)| p.line(*a, *b, 2.0, tint));
-        // Each corner's share of the picture ends half way to the next, and is never too small for a finger.
+        // Each corner's share of the picture ends half way to the next, and is never too small for a finger, or as
+        // large as they all can be.
+        let least = TOUCH.min(r.w / held.len().max(1) as f32);
         let mut left = r.x;
         for (n, &((x, y), a, b, name)) in held.iter().enumerate() {
-            let after = (held.len() - n - 1) as f32 * TOUCH;
+            let after = (held.len() - n - 1) as f32 * least;
             let right = held.get(n + 1).map_or(r.x + r.w, |next| (x + next.0.0) * 0.5);
-            let right = right.max(left + TOUCH).min(r.x + r.w - after);
+            let right = right.max(left + least).min(r.x + r.w - after);
             let (area, t) = (Rect::new(left, r.y, right - left, r.h), Target::Create(Cr::Fx(Fx::Env(a, b))));
             let push = kit::lift(s, t);
             if push > 0.0 {
@@ -868,6 +870,15 @@ mod tests {
     }
 
     #[test]
+    fn five_corners_have_room_on_the_narrowest_phone() {
+        let mut s = open(Kind::Deep { table: None }, "Envelope 1");
+        paint_at(&mut s, 360.0, 780.0);
+        let env = |x: &&crate::state::Hit| matches!(x.target, Target::Create(Cr::Fx(Fx::Env(..))));
+        let all: Vec<f32> = s.hits.iter().filter(env).map(|x| x.rect.w).collect();
+        assert!(all.len() == 5 && all.iter().all(|w| *w >= TOUCH - 0.5), "{all:?}");
+    }
+
+    #[test]
     fn a_layout_tapped_lays_the_matrix_and_is_the_one_lit() {
         let mut s = open(Kind::Six, "Matrix");
         paint_at(&mut s, 1920.0, 1080.0);
@@ -876,13 +887,36 @@ mod tests {
         paint_at(&mut s, 1920.0, 1080.0);
         assert!(s.rect_of(Target::Create(Cr::Fx(Fx::Layout(31)))).is_some(), "all of them fit a desktop");
         for (n, l) in LAYOUTS.iter().enumerate() {
-            s.with_create(|c, s| c.fx_press(s, Fx::Layout(n as u8)));
+            s.with_create(|c, _| c.lay_out(n as u8));
             let spec = s.create.project.channels[s.create.channel].spec().unwrap();
             assert!(laid(&spec.params, l), "{n}");
             let alike = LAYOUTS.iter().filter(|l| laid(&spec.params, l)).count();
             assert_eq!(alike, 1, "layout {n} is told from the rest");
             assert!((0..six::patch::OPS).all(|o| spec.value(six::at::op(o, six::at::LEVEL)) > 0.0));
         }
+    }
+
+    #[test]
+    fn the_layouts_are_dragged_along_on_a_phone_and_picked_by_a_tap() {
+        let mut s = open(Kind::Six, "Matrix");
+        paint_at(&mut s, 890.0, 411.0);
+        s.with_create(|c, s| c.fx_press(s, Fx::Layouts));
+        paint_at(&mut s, 890.0, 411.0);
+        let before = s.create.project.channels[s.create.channel].knobs.clone();
+        let t = |n: u8| Cr::Fx(Fx::Layout(n));
+        let at = |s: &State, n: u8| s.rect_of(Target::Create(t(n))).map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5));
+        let from = at(&s, 10).expect("the second row");
+        assert_eq!(at(&s, 31), None, "the last are further down");
+        s.create_press(t(10), from);
+        s.create_drag(t(10), from.0, from.1 - 200.0);
+        s.create_release(t(10), (from.0, from.1 - 200.0));
+        assert_eq!(s.create.project.channels[s.create.channel].knobs, before, "a drag picks none");
+        paint_at(&mut s, 890.0, 411.0);
+        let last = at(&s, 31).expect("dragged into view");
+        s.create_press(t(31), last);
+        s.create_release(t(31), last);
+        let spec = s.create.project.channels[s.create.channel].spec().unwrap();
+        assert!(laid(&spec.params, &LAYOUTS[31]));
     }
 
     #[test]
@@ -958,12 +992,15 @@ mod tests {
         std::fs::write(&path, crate::sounds::wav(2, 48_000, &(0..192_000).map(word).collect::<Vec<_>>())).unwrap();
         let mut s = open(Kind::Six, "Voice");
         let c = s.create.channel;
-        s.create.project.channels[c].sound = Sound::Grains(path);
+        s.create.project.channels[c].sound = Sound::Grains(path.clone());
         while s.create.synth_look().is_none() {
             s.with_create(|c, s| c.sound_tick(s));
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         shot(&mut s, "grains");
+        s.create.project.channels[c].sound = Sound::Sample(path, crate::create::sound::Edit::default());
+        s.create.fx.knobs = false;
+        shot(&mut s, "sample");
         let mut s = open(Kind::Deep { table: None }, "Oscillator A");
         s.with_create(|c, s| c.fx_press(s, Fx::Wave(super::super::fxui_wave::Wv::Open)));
         shot(&mut s, "wave");

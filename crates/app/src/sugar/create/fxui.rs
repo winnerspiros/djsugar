@@ -550,7 +550,8 @@ impl Create {
             Fx::Keys => self.show(Over::Keys),
             Fx::Places(n) => self.show(Over::Places(n)),
             Fx::Layouts => self.show(Over::Layouts),
-            Fx::Layout(n) => self.lay_out(n),
+            // Picked when the finger lifts, so the list can be dragged along.
+            Fx::Layout(_) => self.fx.was = self.fx.scroll,
             Fx::Wave(t) => self.wave_press(s, t),
             Fx::Shut => {
                 self.fx.over = Over::None;
@@ -691,7 +692,7 @@ impl Create {
 
     pub(super) fn fx_drag(&mut self, t: Fx, x: f32, y: f32) {
         match t {
-            Fx::Ground => self.fx.scroll = (self.fx.was - (y - self.tap.1)).max(0.0),
+            Fx::Ground | Fx::Layout(_) => self.fx.scroll = (self.fx.was - (y - self.tap.1)).max(0.0),
             Fx::Node(b) => self.node_drag(b, x, y),
             Fx::Pad(a, b) => self.pad_drag(a, b, x, y),
             Fx::Env(a, b) => self.env_drag(a, b, x, y),

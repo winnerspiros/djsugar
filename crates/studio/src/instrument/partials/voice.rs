@@ -54,6 +54,7 @@ pub struct Voice {
     /// Where it is in the sample's image, and which way it goes; and that it came to an end it stops at.
     along: f32,
     back: bool,
+    ended: bool,
     over: bool,
     /// Partials sounding, of each copy; the rest of the arrays are silent.
     count: usize,
@@ -74,6 +75,7 @@ impl Voice {
             env: [Envelope::default(); 2],
             along: 0.0,
             back: false,
+            ended: false,
             over: false,
             count: 0,
             wide: false,
@@ -102,7 +104,7 @@ impl Voice {
     /// Sets its envelopes off again from where they are, and the sample from its start.
     pub fn gate(&mut self, p: &Patch, image: Option<&Image>) {
         self.env.iter_mut().for_each(Envelope::start);
-        (self.back, self.over) = (p.speed < 0.0, false);
+        (self.back, self.ended, self.over) = (p.speed < 0.0, false, false);
         self.along = image.map_or(0.0, |i| {
             // Played backwards from its start it would be over at once: then it starts at its end.
             if self.back && p.start == 0.0 { i.end() } else { p.start * i.end() }
@@ -162,9 +164,11 @@ impl Voice {
         let blend = (p.blend + sway * p.lfo_blend).clamp(0.0, 1.0);
         let uses_image = (p.own[0] && blend < 1.0) || (p.own[1] && blend > 0.0);
         if let Some(image) = image.filter(|_| uses_image) {
-            // It ends the note only where nothing else sounds.
-            let alone = (p.own[0] || blend >= 1.0) && (p.own[1] || blend <= 0.0);
-            self.over |= !self.walk(p, image.end(), frames) && alone;
+            // It ends the note only where nothing else sounds, nor will as the blend is moved.
+            let still = p.lfo_blend == 0.0;
+            let alone = (p.own[0] || (still && blend >= 1.0)) && (p.own[1] || (still && blend <= 0.0));
+            self.ended |= !self.walk(p, image.end(), frames);
+            self.over |= self.ended && alone;
         }
 
         // Every partial's pitch in hertz, and its level.
@@ -176,7 +180,7 @@ impl Voice {
         for (l, (a, b)) in level.iter_mut().zip(p.shape[0].iter().zip(&p.shape[1])) {
             *l = a + (b - a) * blend;
         }
-        if let Some(image) = image.filter(|_| uses_image) {
+        if let Some(image) = image.filter(|_| uses_image && !self.ended) {
             self.look(p, image, note, blend, hz, &mut pitch, &mut level);
         }
         let most = p.times.iter().take_while(|t| hz * *t < ROOM * rate).count();

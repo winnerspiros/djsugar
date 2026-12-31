@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Once, OnceLock};
+use std::time::{Duration, Instant};
 
 use djsugar_studio::instrument::presets::{PRESETS, Traits};
 
@@ -53,15 +54,22 @@ pub fn load(path: &Path) -> Option<Channel> {
 /// The words each ready-made preset is told by, in their order; none until they have all been heard once, which the
 /// first to ask sets going on a thread of its own.
 pub fn traits() -> Option<&'static [Traits]> {
-    static HEARD: OnceLock<Vec<Traits>> = OnceLock::new();
     static ASKED: Once = Once::new();
     ASKED.call_once(|| {
-        let listen = || drop(HEARD.set(djsugar_studio::instrument::presets::listen()));
+        let listen = || drop(HEARD.set((djsugar_studio::instrument::presets::listen(), Instant::now())));
         if let Err(e) = std::thread::Builder::new().name("create-traits".into()).spawn(listen) {
             crate::log::note(&format!("Presets are not told by their sound: {e}"));
         }
     });
-    HEARD.get().map(Vec::as_slice)
+    HEARD.get().map(|h| h.0.as_slice())
+}
+
+/// The words of every preset, and when they were all told.
+static HEARD: OnceLock<(Vec<Traits>, Instant)> = OnceLock::new();
+
+/// Whether what waits for [`traits`] is still to be drawn again: until they are told, and a moment after.
+pub fn listening() -> bool {
+    HEARD.get().is_none_or(|h| h.1.elapsed() < Duration::from_millis(500))
 }
 
 /// What a search finds a preset by: its name, its family, what plays it and, once heard, what it sounds like.

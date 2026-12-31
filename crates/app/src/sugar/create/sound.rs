@@ -92,6 +92,7 @@ type Split = Result<Vec<(String, PathBuf)>, String>;
 
 /// Under this width the section is on a phone held upright.
 const UPRIGHT: f32 = 480.0;
+const NARROWEST: f32 = 400.0;
 /// Peaks drawn across the waveform.
 const PEAKS: usize = 400;
 /// Milliseconds a fade steps by, and decibels the gain does.
@@ -128,7 +129,7 @@ impl std::fmt::Debug for Panel {
 
 impl Panel {
     pub fn busy(&self) -> bool {
-        let listening = !self.wanted.is_empty() && presets::traits().is_none();
+        let listening = !self.wanted.is_empty() && presets::listening();
         listening || self.heard.is_some() || self.looking.is_some() || self.split.is_some()
     }
 }
@@ -674,9 +675,17 @@ impl Create {
         kit::badge(p, Rect::new(x, y, 36.0, 36.0), mark, look::hue(self.channel));
         // On a phone held upright the marks say it without their words.
         let small = r.w < UPRIGHT;
-        let room = if small { 64.0 } else { 114.0 };
-        p.text_in(x + 46.0, y + 17.0, room, kit::TITLE, &name);
-        p.text_in(x + 46.0, y + 32.0, room, kit::CAPTION, kind);
+        let narrow = r.w < NARROWEST;
+        let room = match (narrow, small) {
+            (true, _) => -8.0,
+            (_, true) => 64.0,
+            _ => 114.0,
+        };
+        // The narrowest have room for the badge alone.
+        if !narrow {
+            p.text_in(x + 46.0, y + 17.0, room, kit::TITLE, &name);
+            p.text_in(x + 46.0, y + 32.0, room, kit::CAPTION, kind);
+        }
         x += room + 54.0;
         let hear = Target::Create(Cr::Sound(Sp::Hear));
         let (w, word) = if small { (TOUCH, "") } else { (84.0, "Hear") };
@@ -691,9 +700,16 @@ impl Create {
             p.rect(rx + 4.0, y + 32.0, 96.0 * self.rec.level().min(1.0), 3.0, 1.5, TEXT);
         }
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
-            x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "Edit", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
+            x = chip(
+                p,
+                s,
+                Rect::new(x, y, if small { 58.0 } else { 64.0 }, 36.0),
+                "Edit",
+                false,
+                Cr::Edit(super::edit::Ed::Channel),
+            ) + 6.0;
         }
-        x = self.to_pads_chip(p, s, Rect::new(x, y, if small { 56.0 } else { 84.0 }, 36.0));
+        x = self.to_pads_chip(p, s, Rect::new(x, y, if small { 50.0 } else { 84.0 }, 36.0));
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
@@ -852,7 +868,42 @@ impl Create {
         };
         p.text(r.x + 10.0, r.y + 12.0, SMALL, &info);
         // The waveform: the part kept bright, slices and fades drawn over it.
-        let wave = Rect::new(r.x + 8.0, r.y + 20.0, r.w - 16.0, (r.h * 0.4).clamp(96.0, 180.0));
+        let slicing = format!("Slice {}", e.slicing.name());
+        // A sample with one note can be put in tune by ear, one with a tune written out as notes.
+        let tune = self.sample_note().map(|k| (format!("Tune {}", ear::name(k)), self.in_tune(), Sp::Tune));
+        let sung = self.looked().is_some_and(|l| l.2.tune.len() > 1);
+        let apart = self.looked().is_some_and(|l| ear::keys(&l.2.notes) > 1);
+        let toggles = [
+            Some(("Reverse".to_owned(), e.reverse, Sp::Reverse)),
+            Some(("Normalize".to_owned(), e.normalize, Sp::Normalize)),
+            Some(("Fit tempo".to_owned(), e.fit_tempo, Sp::FitTempo)),
+            Some(("Fit key".to_owned(), e.fit_key, Sp::FitKey)),
+            tune,
+            Some((slicing, e.slicing != Slicing::Whole, Sp::Slicing)),
+            Some(("To pattern".to_owned(), false, Sp::ToPattern)),
+            sung.then(|| ("To notes".to_owned(), false, Sp::ToNotes)),
+            apart.then(|| ("To keys".to_owned(), false, Sp::ToKeys)),
+            Some(("To synth".to_owned(), false, Sp::Table)),
+            Some(("To partials".to_owned(), false, Sp::Partials)),
+            Some(("To grains".to_owned(), false, Sp::Grains)),
+            Some(("Reset".to_owned(), false, Sp::Reset)),
+        ];
+        let wide = |p: &Painter, label: &str, t: Sp| {
+            let mark = super::mark_of(Cr::Sound(t)).map(|m| m.0);
+            kit::tool_width(p, mark, label, false).max(TOUCH)
+        };
+        // The waveform has the room the rows of buttons and steppers leave it.
+        let (mut x, mut rows) = (r.x + 8.0, 1.0);
+        for (label, _, t) in toggles.iter().flatten() {
+            let w = wide(p, label, *t);
+            if x + w > r.x + r.w - 8.0 {
+                (x, rows) = (r.x + 8.0, rows + 1.0);
+            }
+            x += w + 6.0;
+        }
+        rows += if r.w >= 760.0 { 1.0 } else { 2.0 };
+        let left = r.h - 26.0 - rows * 42.0;
+        let wave = Rect::new(r.x + 8.0, r.y + 20.0, r.w - 16.0, left.clamp(72.0, (r.h * 0.4).clamp(96.0, 180.0)));
         self.panel.wave = wave;
         kit::well(p, wave);
         let (a, b) = (e.start.min(e.end), e.start.max(e.end));
@@ -890,30 +941,10 @@ impl Create {
         }
         hit(s, wave, Target::Create(Cr::Sound(Sp::Wave)));
         let mut y = wave.y + wave.h + 6.0;
-        let slicing = format!("Slice {}", e.slicing.name());
-        // A sample with one note can be put in tune by ear, one with a tune written out as notes.
-        let tune = self.sample_note().map(|k| (format!("Tune {}", ear::name(k)), self.in_tune(), Sp::Tune));
-        let sung = self.looked().is_some_and(|l| l.2.tune.len() > 1);
-        let apart = self.looked().is_some_and(|l| ear::keys(&l.2.notes) > 1);
-        let toggles = [
-            Some(("Reverse".to_owned(), e.reverse, Sp::Reverse)),
-            Some(("Normalize".to_owned(), e.normalize, Sp::Normalize)),
-            Some(("Fit tempo".to_owned(), e.fit_tempo, Sp::FitTempo)),
-            Some(("Fit key".to_owned(), e.fit_key, Sp::FitKey)),
-            tune,
-            Some((slicing, e.slicing != Slicing::Whole, Sp::Slicing)),
-            Some(("To pattern".to_owned(), false, Sp::ToPattern)),
-            sung.then(|| ("To notes".to_owned(), false, Sp::ToNotes)),
-            apart.then(|| ("To keys".to_owned(), false, Sp::ToKeys)),
-            Some(("To synth".to_owned(), false, Sp::Table)),
-            Some(("To partials".to_owned(), false, Sp::Partials)),
-            Some(("To grains".to_owned(), false, Sp::Grains)),
-            Some(("Reset".to_owned(), false, Sp::Reset)),
-        ];
         let mut x = r.x + 8.0;
         for (label, on, t) in toggles.iter().flatten() {
             let (label, on, t) = (label.as_str(), *on, *t);
-            let w = (p.text_width(LABEL, label) + 20.0).max(TOUCH);
+            let w = wide(p, label, t);
             if x + w > r.x + r.w - 8.0 {
                 (x, y) = (r.x + 8.0, y + 42.0);
             }
@@ -1119,6 +1150,25 @@ mod tests {
         press(&mut s, Sp::Family(pad));
         assert_eq!(s.create.shown().len(), PRESETS.len());
         assert!(presets::said_of(some[0]).contains("Pad") && presets::said_of(some[0]).contains("Wide"));
+    }
+
+    #[test]
+    fn a_samples_buttons_stand_apart_on_every_phone_held_upright() {
+        let mut s = state();
+        sample(&mut s);
+        for w in [360.0, 390.0, 411.0, 479.0] {
+            super::super::tests::paint_at(&mut s, w, 800.0);
+            let row = [
+                Cr::Sound(Sp::Hear),
+                Cr::Sound(Sp::Record),
+                Cr::Edit(super::super::edit::Ed::Channel),
+                Cr::Pads(super::super::pads::Pd::ChopOpen),
+                Cr::Fx(super::super::fxui::Fx::Knobs),
+            ];
+            let at: Vec<Rect> = row.iter().map(|t| s.rect_of(Target::Create(*t)).expect("on the row")).collect();
+            assert!(at.windows(2).all(|r| r[0].x + r[0].w <= r[1].x + 0.5), "{w}: {at:?}");
+            assert!(at.iter().all(|r| r.w >= TOUCH - 0.5), "{w}: {at:?}");
+        }
     }
 
     #[test]

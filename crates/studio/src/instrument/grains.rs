@@ -290,10 +290,12 @@ impl Model for Cloud {
         let place = (stands + f64::from(sway * p[LFO_POSITION] * p[LFO_POSITION] * 0.5) * last).clamp(0.0, last);
         let key = (note.pitch - p[ROOT]) * p[FOLLOW] + note.bend + p[TUNE] + sway * p[VIBRATO].powi(3) * 12.0;
         let ratio = f64::from((key / 12.0).exp2()).min(16.0);
-        let len = (p[TIME] * t.rate).max(32.0);
         let beats = SYNC_BEATS[(p[BEATS].round() as usize).min(SYNC_BEATS.len() - 1)];
         let over = if beats > 0.0 { 1.0 } else { fast_exp2(3.0 * p[DENSITY]) };
-        let gap = if beats > 0.0 { (beats * 60.0 / f64::from(t.bpm)) as f32 * t.rate } else { len / over };
+        let whole = (p[TIME] * t.rate).max(32.0);
+        let gap = if beats > 0.0 { (beats * 60.0 / f64::from(t.bpm)) as f32 * t.rate } else { whole / over };
+        // No longer than there is room for, or every few would be missing.
+        let len = whole.min(gap.max(16.0) * (MOST - 1) as f32);
         while v.next < frames && !v.over {
             let wait = v.next.max(0.0) as u32;
             self.grain(v, s, wait, Throw { place, ratio, len, rate: t.rate });
@@ -422,6 +424,18 @@ mod tests {
             render(&mut g, 200_000);
             assert!(render(&mut g, 9600)[0].iter().any(|v| v.abs() > 0.05), "{way}");
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn long_grains_on_a_short_beat_leave_no_holes() {
+        let mut g = cloud(&[(BEATS, 1.0), (TIME, 0.5), (SPRAY, 0.0), (POSITION, 0.25)]);
+        g.note_on(60, 1.0);
+        render(&mut g, 48_000);
+        let x = render(&mut g, 48_000)[0].clone();
+        let looks: Vec<f32> = x.chunks(2400).map(|c| c.iter().fold(0.0f32, |m, v| m.max(v.abs()))).collect();
+        let (low, high) = looks.iter().fold((f32::MAX, 0.0f32), |(a, b), v| (a.min(*v), b.max(*v)));
+        assert!(low > high * 0.3, "{looks:?}");
     }
 
     #[test]

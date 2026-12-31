@@ -123,7 +123,13 @@ impl Create {
         let turned = !self.project.channels[c].knobs.is_empty();
         if parts.len() > 1 || turned {
             // On a phone held upright the knobs need the room more.
-            let wide = if r.w < 480.0 { 108.0 } else { PARTS };
+            let wide = if r.w < 380.0 {
+                92.0
+            } else if r.w < 480.0 {
+                108.0
+            } else {
+                PARTS
+            };
             let side = Rect::new(body.x, body.y, wide, body.h);
             hit(s, side, Target::Create(Cr::Fx(Fx::Ground)));
             // Under the sections: a wave of one's own where it can have one, and the sound as it came.

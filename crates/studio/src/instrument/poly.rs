@@ -178,11 +178,6 @@ impl<M: Model> Poly<M> {
         }
     }
 
-    /// The voice playing in mono.
-    fn single(&mut self) -> Option<&mut (Note, M::Voice)> {
-        self.voices.iter_mut().filter(|v| v.0.live()).max_by_key(|v| v.0.started)
-    }
-
     /// The voices of `key` still held down.
     fn down(&mut self, key: u8) -> impl Iterator<Item = &mut (Note, M::Voice)> {
         self.voices.iter_mut().filter(move |v| v.0.key == key && v.0.held)
@@ -241,6 +236,8 @@ impl<M: Model> Instrument for Poly<M> {
                 let again = !(legato && note.held);
                 (note.key, note.to, note.velocity, note.started, note.held) =
                     (key, f32::from(key), velocity, count, true);
+                // Nothing of the last note's own stays with the next.
+                (note.pan, note.bend, note.pressure, note.slide) = (0.0, 0.0, 0.0, 0.0);
                 if again {
                     self.model.gate(voice);
                 }
@@ -265,12 +262,15 @@ impl<M: Model> Instrument for Poly<M> {
     fn note_off(&mut self, key: u8) {
         // Forgotten whatever the mode is now, or a key let go in another would seem to be down for good.
         let back = self.held.lift(key);
-        if self.mode() != 0
+        // The one voice's own key: a chord held from before mono was turned on has voices of its own to let go.
+        let single = self.voices.iter_mut().filter(|v| v.0.live()).max_by_key(|v| v.0.started);
+        if self.p[M::COMMON.mode] >= 0.5
             && let Some(back) = back
-            && let Some((note, _)) = self.single().filter(|v| v.0.held)
+            && let Some((note, voice)) = single.filter(|v| v.0.held && v.0.key == key)
         {
-            // Back to the key still down.
+            // Back to the key still down, which is let go at its own speed when its turn comes.
             (note.key, note.to) = (back, f32::from(back));
+            self.model.hurry(voice, 0.0);
             return;
         }
         for (note, voice) in self.voices.iter_mut().filter(|v| v.0.key == key && v.0.held) {

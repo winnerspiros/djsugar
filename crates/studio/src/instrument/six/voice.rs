@@ -152,11 +152,15 @@ impl Voice {
 
         // Each operator's pitch, and its gain at the tick's end.
         let (mut pitch, mut to) = ([0.0f32; OPS], [0.0f32; LANES]);
+        // It goes on while an operator that is heard does, its level at nothing or not, for that may be on its way up;
+        // with none let out, while any does.
+        let silent = p.op.iter().all(|op| op.out == [0.0; 2]);
         let mut heard = false;
         let above = (note.pitch - 60.0) / 12.0;
         for (o, op) in p.op.iter().enumerate() {
             let pace = (-above * 12.0 * op.faster).exp2();
             let env = self.env[o].run(op, frames, pace, self.hurry);
+            heard |= (silent || op.out != [0.0; 2]) && !self.env[o].done();
             pitch[o] = if op.fixed { op.times } else { hz * op.times };
             if op.level <= 0.0 {
                 continue;
@@ -167,7 +171,6 @@ impl Voice {
             // Quieter as it nears what cannot be sounded.
             let fits = ((ROOM * rate - pitch[o]) / (0.05 * rate)).clamp(0.0, 1.0);
             to[o] = gain(own) * gain(env) * fits;
-            heard |= (op.out[0] > 0.0 || op.out[1] > 0.0) && !self.env[o].done();
         }
         let from = if note.fresh { [0.0; LANES] } else { self.amp };
         let step: Lane = std::array::from_fn(|o| (to[o] - from[o]) / frames);

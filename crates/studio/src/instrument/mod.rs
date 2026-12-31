@@ -504,9 +504,43 @@ mod tests {
             inst.set(mode, 1.0);
             play(inst.as_mut(), 67, 4800);
             inst.note_off(67);
+            // The other way round: a chord held, then mono, whose note takes one of its voices.
+            inst.set(mode, 0.0);
+            inst.note_on(60, 1.0);
+            inst.note_on(64, 1.0);
+            inst.set(mode, 1.0);
+            inst.note_on(67, 1.0);
+            [60, 64, 67].into_iter().for_each(|k| inst.note_off(k));
             let (mut l, mut r) = (vec![0.0; 192_000], vec![0.0; 192_000]);
             inst.render(&mut l, &mut r);
             assert!(inst.idle(), "{:?} still sounds", spec.kind);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn one_voices_next_note_has_nothing_of_the_last_ones_place_or_bend() {
+        for kind in [Kind::Deep { table: None }, Kind::Six, Kind::Partials { image: None }] {
+            let spec = InstrumentSpec::new(kind);
+            let mode = (0..spec.descs().len()).find(|&i| spec.choices(i).is_some_and(|c| c.contains(&"Legato")));
+            let second = |moved: bool| {
+                let mut inst = spec.build(&Bank::default(), 48_000.0);
+                inst.set(mode.expect("a knob for it"), 1.0);
+                inst.note_on(60, 1.0);
+                if moved {
+                    inst.pan(60, -1.0);
+                    inst.expression(60, 0.5, 0.0, 0.0);
+                }
+                let (mut l, mut r) = (vec![0.0; 9600], vec![0.0; 9600]);
+                inst.render(&mut l, &mut r);
+                inst.note_on(64, 1.0);
+                inst.render(&mut l, &mut r);
+                (l, r) = (vec![0.0; 9600], vec![0.0; 9600]);
+                inst.render(&mut l, &mut r);
+                (pitch(&l, 48_000.0), r.iter().any(|v| v.abs() > 0.01))
+            };
+            let (plain, after) = (second(false), second(true));
+            assert!((plain.0 - after.0).abs() < 6.0 && after.1, "{:?}: {plain:?} {after:?}", spec.kind);
         }
     }
 

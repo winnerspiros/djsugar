@@ -154,6 +154,18 @@ fn a_sound_that_dies_away_frees_its_voice_while_the_key_is_down() {
 }
 
 #[test]
+fn a_note_whose_level_starts_at_nothing_can_still_be_brought_up() {
+    let mut s = six(&[(at::op(0, at::LEVEL), 0.0)]);
+    s.note_on(60, 1.0);
+    render(&mut s, 960);
+    s.set(at::op(0, at::LEVEL), 1.0);
+    assert!(peak(&render(&mut s, 2400)[0]) > 0.5);
+    s.note_off(60);
+    render(&mut s, 48_000);
+    assert!(s.idle());
+}
+
+#[test]
 fn copies_spread_to_the_sides_and_a_note_leans_where_it_is_put() {
     let mut s = six(&[(at::COPIES, 4.0), (at::SPREAD, 20.0), (at::WIDTH, 1.0)]);
     s.note_on(60, 1.0);

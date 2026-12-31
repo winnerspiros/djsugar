@@ -177,6 +177,17 @@ fn a_sample_ends_with_its_note_or_goes_round() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+fn a_shape_blended_with_a_sample_sounds_on_after_it() {
+    let image = Arc::new(Image::new(&sung()).unwrap());
+    let own = [(at::SHAPE_A, patch::OWN as f32), (at::SHAPE_B, 0.0), (at::BLEND, 0.1), (at::LFO_RATE, 2.0)];
+    let mut s = synth(Some(image), &[&own[..], &[(at::LFO_BLEND, 0.3)]].concat());
+    s.note_on(55, 1.0);
+    render(&mut s, 96_000);
+    assert!(!s.idle() && rms(&render(&mut s, 24_000)[0]) > 0.005, "its saw is heard where the LFO lets it");
+}
+
+#[test]
 fn a_note_let_go_ends_and_many_make_no_steps() {
     let mut s = synth(None, &[(at::SHAPE_A, 3.0)]);
     let mut all = Vec::new();

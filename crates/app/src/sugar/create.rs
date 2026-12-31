@@ -1051,6 +1051,12 @@ impl Create {
             self.wave_release(s);
             return true;
         }
+        if let Cr::Fx(fxui::Fx::Layout(n)) = t
+            && still
+        {
+            self.lay_out(n);
+            return true;
+        }
         let grab = self.grab.take();
         if !still {
             return grab.is_some();

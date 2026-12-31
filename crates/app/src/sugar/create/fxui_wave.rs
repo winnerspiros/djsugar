@@ -47,8 +47,9 @@ const SHAPES: [&str; 5] = ["Sine", "Triangle", "Saw", "Square", "Dice"];
 /// The frames as they stand, and how they are shown.
 #[derive(Debug, Default)]
 pub(super) struct Drawing {
-    /// The file the frames are those of.
+    /// The file the frames are those of, and the channel they are drawn for.
     of: Option<PathBuf>,
+    on: usize,
     frames: Vec<Vec<f32>>,
     at: usize,
     bars: bool,
@@ -171,6 +172,14 @@ impl Create {
         self.project.channels[self.channel].spec().is_some_and(|s| matches!(s.kind, Kind::Deep { .. }))
     }
 
+    /// The table of its own the open channel plays, if it has one.
+    fn wave_file(&self) -> Option<PathBuf> {
+        match &self.project.channels[self.channel].sound {
+            Sound::Table(p) => Some(p.clone()),
+            _ => None,
+        }
+    }
+
     /// Keeps the frames as the open channel's own table, heard at once.
     fn keep_wave(&mut self, s: &mut State) {
         let Some(dir) = sound::own_dir("waves") else { return say(s, "No room to keep it".to_owned()) };
@@ -202,11 +211,9 @@ impl Create {
     pub(super) fn wave_press(&mut self, s: &mut State, t: Wv) {
         match t {
             Wv::Open => {
-                let of = match &self.project.channels[self.channel].sound {
-                    Sound::Table(p) => Some(p.clone()),
-                    _ => None,
-                };
+                let of = self.wave_file();
                 self.fx.wave.read(of.as_deref());
+                self.fx.wave.on = self.channel;
                 self.show(Over::Wave);
                 return;
             }
@@ -282,13 +289,12 @@ impl Create {
     }
 
     pub(super) fn wave_board(&mut self, p: &mut Painter, s: &mut State, r: Rect, tint: u32) {
-        // Undone or done again under the board, it is the file the channel plays now that is shown.
-        if let Sound::Table(now) = &self.project.channels[self.channel].sound
-            && self.fx.wave.pen.is_none()
-            && self.fx.wave.of.as_ref() != Some(now)
-        {
-            let (now, at) = (now.clone(), self.fx.wave.at);
-            self.fx.wave.read(Some(&now));
+        // Undone or done again under the board, or another channel opened, it is what plays now that is shown and drawn on.
+        let now = self.wave_file();
+        if self.fx.wave.pen.is_none() && (self.fx.wave.of != now || self.fx.wave.on != self.channel) {
+            let at = self.fx.wave.at;
+            self.fx.wave.read(now.as_deref());
+            self.fx.wave.on = self.channel;
             self.fx.wave.at = at.min(self.fx.wave.frames.len() - 1);
             self.fx.wave.weigh();
         }
@@ -429,6 +435,20 @@ mod tests {
         assert_eq!(table(&s), sine);
         paint_at(&mut s, 890.0, 411.0);
         assert!(s.create.fx.wave.frames[0][512] > 0.95, "the board shows it again");
+        // Undone to where nothing was drawn, the board starts again too; and another channel's is its own.
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert!(matches!(s.create.project.channels[s.create.channel].sound, Sound::Studio(_)));
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.fx.wave.frames[0][512].abs() < 0.6, "the saw it starts with, not the sine undone");
+        press(&mut s, Wv::Shape(0));
+        let first = s.create.channel;
+        let other = Sound::Studio(InstrumentSpec::new(Kind::Deep { table: None }));
+        s.create.channel = s.create.project.add_channel("Other", other);
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.fx.wave.frames[0][512].abs() < 0.6);
+        s.create.channel = first;
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.fx.wave.frames[0][512] > 0.95);
         // Two frames, the second with only its third harmonic.
         press(&mut s, Wv::More);
         press(&mut s, Wv::Bars(true));
