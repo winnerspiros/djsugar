@@ -105,6 +105,7 @@ fn more_shots() {
             ("place", Menu::More(Page::Place)),
             ("patterns", Menu::More(Page::Patterns)),
             ("find", Menu::More(Page::Find)),
+            ("chords", Menu::More(Page::Chords)),
         ];
         for (name, menu) in pages {
             let size = (w as f32 / scale, h as f32 / scale);
@@ -122,6 +123,10 @@ fn more_shots() {
             let lead = if name == "patterns" { 0 } else { 1 };
             s.create.choose(vec![lead, 2], Some(lead));
             s.create.list.finder.query = "end".into();
+            if name == "chords" {
+                s.create.project.looped = Some((0, 128));
+                s.with_create(|c, s| c.more_do(s, Mo::Chords(0)));
+            }
             s.create.open_menu(menu, (size.0 * 0.3, size.1 * 0.25));
             // As it stands once it has faded in.
             s.create.list.menu_since = None;
@@ -807,6 +812,18 @@ fn chords_are_written_along_the_song_as_markers_and_played_on_a_channel() {
     // In a minor key the progressions are the minor ones.
     (s.create.project.root, s.create.project.scale) = (9, 2);
     assert_eq!(s.create.more_rows(&s, Page::Chords)[0].label, "Am  F  C  G");
+    // A key with flats writes its chords with them.
+    (s.create.project.root, s.create.project.scale) = (0, 2);
+    assert_eq!(s.create.more_rows(&s, Page::Chords)[0].label, "Cm  Ab  Eb  Bb");
+    (s.create.project.root, s.create.project.scale) = (5, 1);
+    assert_eq!(s.create.more_rows(&s, Page::Chords)[0].label, "F  C  Dm  Bb");
+    // A marker that names no chord does not stop the one sounding: it is held to the next chord, or the end.
+    s.create.project.markers = vec![Marker { at: 0, name: "Am".into() }, Marker { at: 16, name: "Drop".into() }];
+    s.create.project.looped = Some((0, 48));
+    pick(&mut s, Menu::More(Page::Chords), Mo::PlayChords);
+    let n = s.create.project.patterns.len() - 1;
+    let held = &s.create.project.patterns[n].notes[keys];
+    assert!(held.len() == 3 && held.iter().all(|x| (x.at, x.len) == (0, 48 * STEP)), "{held:?}");
 }
 
 #[test]
