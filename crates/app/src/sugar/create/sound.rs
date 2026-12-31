@@ -356,7 +356,7 @@ impl Create {
             Sp::Table | Sp::Partials | Sp::Grains => {
                 let Sound::Sample(path, e) = &self.project.channels[ch].sound else { return };
                 let (path, from) = (path.clone(), e.start.min(e.end));
-                let note = self.looked().and_then(|l| l.2.note);
+                let note = self.looked().and_then(|l| l.1.note);
                 self.edit();
                 let into = match t {
                     Sp::Table => Sound::Table,
