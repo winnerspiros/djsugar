@@ -13,6 +13,7 @@ pub mod mixer;
 pub mod param;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod plugin;
+mod pool;
 pub mod project;
 pub mod render;
 pub mod sample;
