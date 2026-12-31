@@ -87,7 +87,7 @@ enum Done {
     Mastered(Vec<Insert>, f32, Report),
     Reference(String, Report),
     /// What the strip of this id put out, as a file with the gain it needs, and how many steps it is of.
-    Bounced(u16, (PathBuf, f32), u32),
+    Bounced(u16, (PathBuf, f32), u32, super::playlist::Home),
     Failed(String),
 }
 
@@ -390,7 +390,7 @@ impl Create {
                 say(s, format!("{name}: {:.1} LUFS. Auto master now aims for its sound", report.integrated));
                 self.desk.reference = Some((name, report));
             }
-            Done::Bounced(id, made, len) => self.put_bounce(s, id, made, len),
+            Done::Bounced(id, made, len, home) => self.put_bounce(s, id, made, len, home),
             Done::Failed(why) => say(s, why),
         }
     }
@@ -783,26 +783,39 @@ impl Create {
         // Played for itself, whatever is soloed or muted.
         p.strips[i].mute = false;
         p.clips.retain(|c| !c.mute);
-        let (id, name) = (p.engine_ids().1[i], p.strips[i].name.clone());
+        let (id, name, home) = (p.engine_ids().1[i], p.strips[i].name.clone(), self.arrangement_open());
         say(s, format!("Making {name} into audio..."));
         self.start_task(Task::Bounce, move || {
             match super::playlist_do::render_bounce(&p, Some(i), (0, len), &dir, &name) {
-                Ok(made) => Done::Bounced(id, made, len),
+                Ok(made) => Done::Bounced(id, made, len, home),
                 Err(why) => Done::Failed(why),
             }
         });
     }
 
     /// Puts what strip `id` put out on the song, through a strip that stands in for it: the mix stays as it was.
-    fn put_bounce(&mut self, s: &mut State, id: u16, (path, gain): (PathBuf, f32), len: u32) {
-        let Some(i) = self.project.engine_ids().1.iter().position(|&n| n == id) else { return };
+    fn put_bounce(
+        &mut self,
+        s: &mut State,
+        id: u16,
+        (path, gain): (PathBuf, f32),
+        len: u32,
+        home: super::playlist::Home,
+    ) {
+        let strip = self.project.engine_ids().1.iter().position(|&n| n == id);
+        // The song, the arrangement or the strip may be another by now.
+        let (Some(i), Some(arrangement)) = (strip, self.arrangement_at(home)) else {
+            return say(s, format!("What it was made for is gone: the sound is {}", path.display()));
+        };
         let was = self.project.strips[i].name.clone();
         let name = format!("{was} audio");
         self.edit();
-        let track = self.free_track(0, len);
-        self.project.clips.push(Clip { name: name.clone(), gain, ..Clip::new(track, 0, len, Kind::Audio(path)) });
         let new = self.project.stand_in(i, &name);
-        self.project.track_mut(track).strip = new;
+        self.in_arrangement(arrangement, |c| {
+            let track = c.free_track(0, len);
+            c.project.clips.push(Clip { name: name.clone(), gain, ..Clip::new(track, 0, len, Kind::Audio(path)) });
+            c.project.track_mut(track).strip = new;
+        });
         self.desk.linked.clear();
         self.desk.strip += usize::from(self.desk.strip >= new);
         say(s, format!("{name} is on the song now, through a strip of its own; {was} is muted"));
