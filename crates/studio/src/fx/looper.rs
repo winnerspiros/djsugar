@@ -1,6 +1,6 @@
 //! A looper pedal: a few beats played once are caught and go round, in time with the song, with more laid over them.
 
-use super::kit::{Glide, Pair, bend};
+use super::kit::{Glide, Pair};
 use super::presets::Preset;
 use super::{Block, Effect, store};
 use crate::dsp::db_to_gain;
@@ -83,6 +83,14 @@ impl Looper {
     }
 }
 
+/// A layered frame: as it is up to full level, and bent over towards twice that above it. Layer on layer stays
+/// within bounds, and what is under full level is not worn by being laid over again and again.
+#[inline]
+fn bounded(x: f32) -> f32 {
+    let over = x.abs() - 1.0;
+    if over <= 0.0 { x } else { (1.0 + over / (1.0 + over)).copysign(x) }
+}
+
 impl Effect for Looper {
     fn set(&mut self, i: usize, v: f32) {
         store(&mut self.p, &LOOP_PARAMS, i, v);
@@ -137,9 +145,7 @@ impl Effect for Looper {
             } else {
                 out = *held;
                 if does == OVERDUB {
-                    // Layer on layer stays within bounds: the sum bends over at twice full level.
-                    *held =
-                        [2.0 * bend(0.5 * (held[0] * keep + live[0])), 2.0 * bend(0.5 * (held[1] * keep + live[1]))];
+                    *held = [bounded(held[0] * keep + live[0]), bounded(held[1] * keep + live[1])];
                 }
             }
             self.taking = self.taking.saturating_sub(1);
@@ -150,8 +156,10 @@ impl Effect for Looper {
     }
 
     fn reset(&mut self) {
-        // The loop is what was played, not a state: it stays, and finds its beat again.
-        self.taking = 0;
+        // The loop is what was played, not a state: it stays, and finds its beat again. Half a take is no loop.
+        if std::mem::take(&mut self.taking) > 0 {
+            self.len = 0;
+        }
     }
 
     fn tail(&self) -> usize {
@@ -259,5 +267,32 @@ mod tests {
             fx.process(Block { left: l, right: r, key: None, transport: crate::fx::Transport::default() });
         }
         assert!(l[2 * BEAT + SEAM..3 * BEAT] == x[SEAM..BEAT]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn layers_are_not_worn_by_more_layers_and_their_sum_stays_in_bounds() {
+        // A note caught, then twelve turns of overdub with nothing played: it is still exactly what it was.
+        let mut x = vec![0.0; 16 * BEAT];
+        x[..BEAT + SEAM].copy_from_slice(&sine(200.0, 0.6, BEAT + SEAM));
+        let (out, _) = played(&x, &[(0, 1.0), (BEAT + SEAM, 3.0), (14 * BEAT, 2.0)], &[]);
+        assert!(out[15 * BEAT + SEAM..16 * BEAT] == out[2 * BEAT + SEAM..3 * BEAT]);
+        // The same note laid over itself on every turn settles under twice full level: where one more layer of
+        // 0.9 bends back to what was there, at 1.6.
+        let x = sine(200.0, 0.9, 16 * BEAT);
+        let (out, _) = played(&x, &[(0, 1.0), (BEAT + SEAM, 3.0)], &[]);
+        assert!((peak(&out[15 * BEAT..]) - 1.6).abs() < 0.01, "{}", peak(&out[15 * BEAT..]));
+        assert_eq!([0.5, -1.0, 2.0, -1e9].map(bounded), [0.5, -1.0, 1.5, -2.0]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn a_take_cut_short_leaves_no_loop() {
+        let mut fx = made(EffectKind::Looper, &[(0, 1.0), (1, 1.0)]);
+        let _ = through(fx.as_mut(), &hiss(BEAT / 2));
+        fx.reset();
+        fx.set(0, 2.0);
+        let out = through(fx.as_mut(), &vec![0.0; 2 * BEAT]).0;
+        assert!(peak(&out) == 0.0 && fx.tail() == 0);
     }
 }
