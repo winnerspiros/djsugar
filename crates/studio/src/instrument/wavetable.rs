@@ -5,6 +5,8 @@
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
+use realfft::RealFftPlanner;
+
 use crate::dsp::Noise;
 use crate::sample::Sample;
 
@@ -74,79 +76,43 @@ pub const OWN: usize = TABLES.len() - 1;
 /// The sine and cosine part of each harmonic from 1; 0 is unused.
 type Spectrum = [[f32; 2]; HARMONICS + 1];
 
-/// An in-place radix-2 Fourier transform (e to the minus) with its roots kept between calls.
-struct Fourier {
-    cos: Vec<f32>,
-    sin: Vec<f32>,
-}
+/// The Fourier transforms cycles are made and read with.
+struct Fourier(RealFftPlanner<f32>);
 
 impl Fourier {
     fn new() -> Self {
-        let root = |f: fn(f32) -> f32| (0..POINTS / 2).map(|i| f(-TAU * i as f32 / POINTS as f32)).collect();
-        Self { cos: root(f32::cos), sin: root(f32::sin) }
+        Self(RealFftPlanner::new())
     }
 
-    fn run(&self, re: &mut [f32], im: &mut [f32]) {
-        let n = re.len();
-        let shift = usize::BITS - n.trailing_zeros();
-        for i in 1..n {
-            let j = i.reverse_bits() >> shift;
-            if i < j {
-                re.swap(i, j);
-                im.swap(i, j);
-            }
-        }
-        let mut half = 1;
-        while half < n {
-            let stride = POINTS / (2 * half);
-            for (re, im) in re.chunks_exact_mut(2 * half).zip(im.chunks_exact_mut(2 * half)) {
-                let ((ra, rb), (ia, ib)) = (re.split_at_mut(half), im.split_at_mut(half));
-                for k in 0..half {
-                    let (c, s) = (self.cos[k * stride], self.sin[k * stride]);
-                    let (tr, ti) = (rb[k] * c - ib[k] * s, rb[k] * s + ib[k] * c);
-                    (rb[k], ib[k]) = (ra[k] - tr, ia[k] - ti);
-                    ra[k] += tr;
-                    ia[k] += ti;
-                }
-            }
-            half *= 2;
-        }
-    }
-
-    /// The harmonics of one cycle, whose length is a power of two.
-    fn analyse(&self, cycle: &[f32], out: &mut Spectrum) {
+    /// The harmonics of one cycle.
+    fn analyse(&mut self, cycle: &[f32], out: &mut Spectrum) {
         let n = cycle.len();
-        let (mut re, mut im) = (cycle.to_vec(), vec![0.0; n]);
-        self.run(&mut re, &mut im);
+        let plan = self.0.plan_fft_forward(n);
+        let (mut x, mut bins) = (cycle.to_vec(), plan.make_output_vec());
         *out = [[0.0; 2]; HARMONICS + 1];
-        for h in 1..=HARMONICS.min(n / 2 - 1) {
-            out[h] = [-2.0 * im[h] / n as f32, 2.0 * re[h] / n as f32];
+        if plan.process(&mut x, &mut bins).is_ok() {
+            for (o, b) in out.iter_mut().zip(&bins).skip(1).take((n / 2).saturating_sub(1)) {
+                *o = [-2.0 * b.im / n as f32, 2.0 * b.re / n as f32];
+            }
         }
     }
 
     /// Adds one frame to a table: `s` at every level, brought to [`RMS`] when `even`.
-    fn frame(&self, s: &Spectrum, even: bool, data: &mut Vec<f32>) {
+    fn frame(&mut self, s: &Spectrum, even: bool, data: &mut Vec<f32>) {
         let at = data.len();
         data.resize(at + FRAME, 0.0);
         let frame = &mut data[at..];
-        // Two levels of a length at a time, one as the real part and one as the imaginary.
-        for pair in 0..LEVELS.len() / 2 {
-            let (one, two) = (pair * 2, pair * 2 + 1);
-            let n = 1usize << LEVELS[one].1;
-            let (mut re, mut im) = (vec![0.0; n], vec![0.0; n]);
-            for h in 1..=LEVELS[one].0 {
-                let [a1, b1] = s[h].map(|v| v * 0.5);
-                let [a2, b2] = if h <= LEVELS[two].0 { [a1, b1] } else { [0.0; 2] };
-                (re[h], im[h]) = (b1 + a2, b2 - a1);
-                (re[n - h], im[n - h]) = (b1 - a2, a1 + b2);
+        for (level, (top, bits)) in LEVELS.into_iter().enumerate() {
+            let plan = self.0.plan_fft_inverse(1 << bits);
+            let mut bins = plan.make_input_vec();
+            for (b, [sin, cos]) in bins.iter_mut().zip(s).skip(1).take(top) {
+                (b.re, b.im) = (cos * 0.5, -sin * 0.5);
             }
-            // Swapped, the parts give the inverse transform.
-            self.run(&mut im, &mut re);
-            for (level, x) in [(one, &re), (two, &im)] {
-                let out = &mut frame[STARTS[level]..STARTS[level + 1]];
-                out[..n].copy_from_slice(x);
-                out[n] = x[0];
-            }
+            let out = &mut frame[STARTS[level]..STARTS[level + 1]];
+            let n = out.len() - 1;
+            // Only sizes that do not fit fail, and these are made to.
+            let _ = plan.process(&mut bins, &mut out[..n]);
+            out[n] = out[0];
         }
         let top = &frame[..POINTS];
         let rms = (top.iter().map(|v| v * v).sum::<f32>() / POINTS as f32).sqrt();
@@ -171,17 +137,17 @@ impl std::fmt::Debug for Table {
 }
 
 impl Table {
-    fn new(frames: usize, spectrum: impl FnMut(&Fourier, f32, &mut Spectrum)) -> Self {
+    fn new(frames: usize, spectrum: impl FnMut(&mut Fourier, f32, &mut Spectrum)) -> Self {
         Self::made(frames, true, spectrum)
     }
 
-    fn made(frames: usize, even: bool, mut spectrum: impl FnMut(&Fourier, f32, &mut Spectrum)) -> Self {
-        let f = Fourier::new();
+    fn made(frames: usize, even: bool, mut spectrum: impl FnMut(&mut Fourier, f32, &mut Spectrum)) -> Self {
+        let mut f = Fourier::new();
         let mut s = [[0.0; 2]; HARMONICS + 1];
         let mut data = Vec::with_capacity(frames * FRAME);
         for i in 0..frames {
             s.fill([0.0; 2]);
-            spectrum(&f, i as f32 / (frames - 1).max(1) as f32, &mut s);
+            spectrum(&mut f, i as f32 / (frames - 1).max(1) as f32, &mut s);
             f.frame(&s, even, &mut data);
         }
         Self { frames, data }
