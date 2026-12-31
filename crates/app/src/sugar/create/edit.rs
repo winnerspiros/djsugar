@@ -49,7 +49,7 @@ use ops::{Done, Drawn, Op, Time, Voices};
 use paint::{How, Mask, Scale, Sight, Stroke};
 pub use pick::Pick;
 use view::{EFFECT, KNOB, LEAST, LEVEL, OVER, PAINT, RULER, SLICE, TIME, TOLD};
-use whence::{Followed, Played};
+use whence::{Followed, Played, Whence};
 
 /// What a press in the editor touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -547,6 +547,12 @@ pub struct Session {
     heard: Option<Heard>,
     hearing: Option<Slot<Heard>>,
     heard_at: Option<u64>,
+    /// The step `heard` is of.
+    heard_of: Option<u64>,
+    /// The sound as it was opened or last kept: how long, and where it had come from.
+    base: (usize, Whence),
+    /// What plays is work only heard, not the document.
+    preview: bool,
     job: Option<Job>,
     /// Takes that came in while something was worked on.
     waiting: Vec<Sample>,
@@ -558,7 +564,7 @@ pub struct Session {
     named: Option<Range<usize>>,
     grab: Option<Grab>,
     was: Option<Range<usize>>,
-    tapped: Option<(Instant, f32)>,
+    tapped: Option<(Instant, (f32, f32))>,
     pinch: Option<Pinch>,
     /// How many times taller than it is the waveform is drawn.
     tall: f32,
@@ -684,6 +690,7 @@ impl Session {
     fn new(home: Home, name: String, doc: Doc) -> Session {
         let long = doc.len();
         let sight = Sight::new(if doc.rate > 0.0 { doc.rate } else { 48_000.0 });
+        let base = (doc.len(), doc.whence.clone());
         Session {
             home,
             name,
@@ -732,6 +739,9 @@ impl Session {
             heard: None,
             hearing: None,
             heard_at: None,
+            heard_of: None,
+            base,
+            preview: false,
             job: None,
             waiting: Vec::new(),
             safe: Vec::new(),
@@ -776,11 +786,9 @@ impl Session {
     /// A new state, the picture and readouts of the last gone with it.
     fn push(&mut self, label: impl Into<String>, doc: Doc) {
         self.picked.entry(self.hist.id()).or_insert_with(|| self.sel.clone());
-        // Notes heard stay open while only what is marked changes.
-        let notes = self.tune.take().filter(|_| self.doc().sounds_as(&doc));
+        let (was, id) = (self.doc().clone(), self.hist.id());
         self.hist.push(label.into(), doc);
-        self.settle();
-        self.tune = notes;
+        self.bring(&was, id);
     }
 
     /// Takes down what is picked, to be picked again when this step is come back to.
@@ -791,27 +799,54 @@ impl Session {
     /// Goes to step `i`; at another length, what was picked there is picked again.
     fn go(&mut self, i: usize) {
         self.remember();
-        let was = self.doc().clone();
+        let (was, id) = (self.doc().clone(), self.hist.id());
         if !self.hist.go(i) {
             return;
-        }
-        let notes = self.tune.take().filter(|_| self.doc().sounds_as(&was));
-        if !self.doc().sounds_as(&was) {
-            self.strokes.clear();
         }
         if self.doc().len() != self.long
             && let Some(sel) = self.picked.get(&self.hist.id())
         {
             (self.sel, self.band) = (sel.clone(), None);
         }
+        self.bring(&was, id);
+    }
+
+    /// Brings along what goes by the sound as it `was` in step `id`: the notes and tempo heard in it, what is painted
+    /// and what is drawn over it.
+    fn bring(&mut self, was: &Doc, id: u64) {
+        if self.doc().sounds_as(was) {
+            // Only what is marked has changed: all that was heard still holds.
+            let (notes, now) = (self.tune.take(), Some(self.hist.id()));
+            for at in [&mut self.heard_at, &mut self.heard_of] {
+                *at = if *at == Some(id) { now } else { *at };
+            }
+            self.settle();
+            self.tune = notes;
+            return;
+        }
+        self.strokes.clear();
+        let (n, whence) = (self.hist.now().len(), &self.hist.now().whence);
+        let same = n == was.len();
+        let to = |p: usize| match whence.since(&was.whence, &(p as f64..p as f64 + 1.0)) {
+            Some(r) => Some((r.start.round() as usize).min(n)),
+            None if p >= was.len() => Some(n),
+            None => same.then_some(p),
+        };
+        for points in &mut self.drawn.lanes {
+            points.retain_mut(|p| to(p.0).map(|at| p.0 = at).is_some());
+            points.sort_by_key(|p| p.0);
+        }
         self.settle();
-        self.tune = notes;
     }
 
     /// Keeps the cursor, selection and view inside the document as it is now.
     fn settle(&mut self) {
         // Notes heard in the sound as it was are not where they were.
         self.tune = None;
+        if let Some(Grab::Point(..)) = self.grab {
+            // The one held may be gone, or another.
+            self.grab = None;
+        }
         let n = self.doc().len();
         if n != self.long {
             self.strokes.clear();
@@ -912,7 +947,7 @@ impl Session {
             }
             Act::Speed => Op::Speed(f64::from(v(Par::Speed)) / 100.0),
             Act::FitTempo => {
-                let g = self.heard.and_then(|h| h.grid).ok_or("No steady beat was heard in it")?;
+                let g = self.heard()?.and_then(|h| h.grid).ok_or("No steady beat was heard in it")?;
                 Op::Stretch(self.time(g.bpm / f64::from(song.bpm.max(20.0)), 0.0))
             }
             Act::FitBeats => {
@@ -920,7 +955,7 @@ impl Session {
                 Op::Stretch(self.time(self.beats(song, secs) * song.seconds_per_step() * 4.0 / secs.max(1e-3), 0.0))
             }
             Act::FitKey => {
-                let k = self.heard.and_then(|h| h.key).ok_or("No key was heard in it")?;
+                let k = self.heard()?.and_then(|h| h.key).ok_or("No key was heard in it")?;
                 let minor = crate::create::SCALES[song.scale.min(crate::create::SCALES.len() - 1)].1.contains(&3);
                 Op::Stretch(self.time(1.0, f32::from(key_shift(k, song.root % 12, minor))))
             }
@@ -1034,10 +1069,18 @@ impl Session {
         self.job = Some(Job { of: self.hist.id(), want: Want::Save(to), label: "Keep".into(), span, slot, since });
     }
 
+    /// The tempo and key of the sound as it is now, once it has been listened to.
+    fn heard(&self) -> Result<Option<Heard>, String> {
+        if self.heard_of == Some(self.hist.id()) {
+            return Ok(self.heard);
+        }
+        Err("Still listening to it: try again in a moment".into())
+    }
+
     /// Listens again once the document has changed and nothing listens yet.
     fn listen(&mut self) {
         if let Some(got) = self.hearing.as_ref().and_then(taken) {
-            (self.heard, self.hearing) = (Some(got), None);
+            (self.heard, self.hearing, self.heard_of) = (Some(got), None, self.heard_at);
         }
         if let Some(l) = self.louding.as_ref().and_then(taken) {
             (self.loud.1, self.louding) = (l, None);
@@ -1057,9 +1100,15 @@ impl Session {
             }
         }
         let d = self.doc();
-        if self.hearing.is_some() || self.heard_at == Some(self.hist.id()) || d.secs(d.len()) > LISTEN {
+        let long = d.secs(d.len()) > LISTEN;
+        if long {
+            // What was heard was of another sound.
+            (self.heard, self.heard_of) = (None, Some(self.hist.id()));
+        }
+        if self.hearing.is_some() || self.heard_at == Some(self.hist.id()) || long {
             return;
         }
+        let d = self.doc();
         let d = d.clone();
         self.heard_at = Some(self.hist.id());
         self.hearing = Some(away("create-hear", move || hear(&d)));
@@ -1144,6 +1193,11 @@ impl Session {
         JOINS[(self.val(Par::Join) as usize).min(JOINS.len() - 1)]
     }
 
+    /// Whether it is being written, to go to its place.
+    fn saves(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| matches!(j.want, Want::Save(_)))
+    }
+
     fn dirty(&self) -> bool {
         self.hist.id() != self.kept || !self.waiting.is_empty()
     }
@@ -1172,6 +1226,14 @@ impl Editor {
                 || s.drawing.is_some()
         };
         self.opening.is_some() || self.listening.is_some() || self.open.as_ref().is_some_and(|s| working(s))
+    }
+
+    /// Another project is open: what was on its way into the last one is not put in it.
+    pub fn let_go(&mut self) {
+        let into = |j: &mut Job| matches!(j.want, Want::Save(to) if !matches!(to, Where::File | Where::Files));
+        if let Some(e) = &mut self.open {
+            e.job.take_if(into);
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -1204,6 +1266,10 @@ impl Create {
             return false;
         }
         let Some(e) = self.editor.open.as_deref_mut() else { return true };
+        if e.saves() {
+            say(s, "Still keeping it".into());
+            return false;
+        }
         if e.dirty() && e.leaving.is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
             e.leaving = Some(crate::clock::now());
             say(s, format!("{} is not kept yet: tap again to leave it", e.name));
@@ -1383,6 +1449,7 @@ impl Create {
             return say(s, "Still working on the last one".into());
         }
         match t {
+            Ed::Done if e.saves() => say(s, "Still keeping it".into()),
             Ed::Done => {
                 if e.dirty() && e.leaving.is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
                     e.leaving = Some(crate::clock::now());
@@ -1554,7 +1621,7 @@ impl Create {
             }
             Ed::Again => {
                 if let Some(op) = e.last.clone() {
-                    e.work(op, Want::Apply);
+                    e.work(op, if e.first { Want::Try } else { Want::Apply });
                 }
             }
             Ed::Dirt(d) => (e.dirt, e.rows) = (d, 0),
@@ -1776,9 +1843,11 @@ impl Create {
         let quiet = djsugar_studio::dsp::db_to_gain(e.val(Par::Gate));
         let (label, marks): (_, Vec<usize>) = match t {
             Ed::Beats => {
-                let Some(g) = e.heard.and_then(|h| h.grid) else {
-                    return say(s, "No steady beat was heard in it".into());
+                let g = match e.heard() {
+                    Ok(h) => h.and_then(|h| h.grid),
+                    Err(why) => return say(s, why),
                 };
+                let Some(g) = g else { return say(s, "No steady beat was heard in it".into()) };
                 let beat = g.beat_frames(d.rate as u32);
                 let first = g.first_beat - (g.first_beat / beat).floor() * beat;
                 let all = (0..).map(|k| (first + f64::from(k) * beat) as usize);
@@ -1831,7 +1900,8 @@ impl Create {
         if !self.start(s) {
             return;
         }
-        let (Some(e), Some(desk)) = (self.editor.open.as_deref(), &mut self.booth) else { return };
+        let (Some(e), Some(desk)) = (self.editor.open.as_deref_mut(), &mut self.booth) else { return };
+        e.preview = other.is_some();
         if let Some((rate, pieces)) = other {
             return desk.play(&pieces, rate, 0..doc::length(&pieces), e.looped);
         }
@@ -1921,7 +1991,7 @@ impl Create {
         let Some(e) = self.editor.open.as_deref() else { return };
         let cut = matches!(to, Where::Keys | Where::Pads | Where::Channels | Where::Clips);
         let d = e.doc().clone();
-        let (d, name, home) = (if cut { d.sliced(span) } else { d }, e.name.clone(), e.home.clone());
+        let (d, name, mut home) = (if cut { d.sliced(span) } else { d }, e.name.clone(), e.home.clone());
         let Some(path) = files.first().cloned() else { return };
         let mut parts = Vec::new();
         if to == Where::File {
@@ -1937,9 +2007,11 @@ impl Create {
         let per = self.project.seconds_per_step();
         let ticks = |frames: usize| (d.secs(frames) / per * f64::from(STEP)).round() as u32;
         let told = match to {
-            Where::Home => match self.ed_home(&home, &d, &path, &mut parts) {
+            Where::Home => match self.ed_home(&mut home, &d, &path, &mut parts) {
                 true => format!("{name} is kept"),
                 false => {
+                    // Where it came from is gone: this is its home from now on.
+                    home = Home::Nowhere;
                     self.channel = self.project.add_channel(&name, Sound::Sample(path.clone(), Default::default()));
                     format!("{name} is a channel")
                 }
@@ -2030,6 +2102,7 @@ impl Create {
             && to == Where::Home
         {
             e.kept = of;
+            e.base = (d.len(), d.whence.clone());
             Create::rec_safe_done(std::mem::take(&mut e.safe));
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
@@ -2042,23 +2115,24 @@ impl Create {
     }
 
     /// The channel or clip that played the file the document was read from plays `path` now; false when it is gone.
-    fn ed_home(&mut self, home: &Home, d: &Doc, path: &Path, parts: &mut Vec<Followed>) -> bool {
-        let secs = d.secs(d.len());
-        let same = |was: &Path| sugar_decode::seconds(was).is_some_and(|w| (w - secs).abs() < 0.01);
+    /// What of the file it played, it plays still, wherever that is now.
+    fn ed_home(&mut self, home: &mut Home, d: &Doc, path: &Path, parts: &mut Vec<Followed>) -> bool {
+        let Some((long, base)) = self.editor.open.as_deref().map(|e| e.base.clone()) else { return false };
+        let n = d.len().max(1) as f64;
         match home {
             Home::Channel(was) => {
-                let same = same(was);
                 let mut found = false;
                 for c in &mut self.project.channels {
-                    if let Sound::Sample(p, e) = &mut c.sound
-                        && p == was
-                    {
-                        *p = path.to_owned();
-                        // Its trim was a share of the old length.
-                        if !same {
-                            (e.start, e.end) = (0.0, 1.0);
-                        }
-                        found = true;
+                    let Sound::Sample(p, e) = &mut c.sound else { continue };
+                    if p != was {
+                        continue;
+                    }
+                    found = true;
+                    path.clone_into(p);
+                    if (e.start, e.end) != (0.0, 1.0) {
+                        let of = |share: f32| f64::from(share) * long as f64;
+                        let now = d.whence.since(&base, &(of(e.start)..of(e.end)));
+                        (e.start, e.end) = now.map_or((0.0, 1.0), |r| ((r.start / n) as f32, (r.end / n) as f32));
                     }
                 }
                 found
@@ -2073,20 +2147,35 @@ impl Create {
                 all.count() > 0
             }
             Home::Clip(was, at) => {
-                let steps = |secs: f64| (secs / self.project.seconds_per_step()).ceil().max(1.0) as u32;
-                let old = sugar_decode::seconds(was).map(steps);
-                let len = steps(secs);
-                let plays = |c: &&mut crate::create::Clip| c.at == *at && c.kind == Kind::Audio(was.clone());
-                let Some(c) = self.project.clips.iter_mut().find(plays) else { return false };
+                let clips = &mut self.project.clips;
+                let plays = |c: &crate::create::Clip| c.kind == Kind::Audio(was.clone());
+                // Moved along the song meanwhile, it is found by its sound when no other plays that.
+                let here = clips.iter().position(|c| c.at == *at && plays(c));
+                let alone = || clips.iter().position(plays).filter(|_| clips.iter().filter(|c| plays(c)).count() == 1);
+                let Some(i) = here.or_else(alone) else { return false };
+                let c = &mut clips[i];
+                *at = c.at;
                 for t in c.takes.iter_mut().filter(|t| *t == was) {
-                    *t = path.to_owned();
+                    path.clone_into(t);
                 }
                 c.kind = Kind::Audio(path.to_owned());
-                // A clip that showed all of the sound shows all of it still.
-                if c.offset == 0 && old.is_some_and(|o| c.len.abs_diff(o) <= 1) {
-                    c.len = len;
-                    c.fades = (c.fades.0.min(len), c.fades.1.min(len));
+                // Ticks of the song to a frame of the sound, when it plays as it is.
+                let per = f64::from(STEP) / (60.0 / f64::from(self.project.bpm.max(20.0)) / 4.0 * f64::from(d.rate));
+                let whole =
+                    c.offset_ticks() == 0 && (f64::from(c.len_ticks()) - long as f64 * per).abs() <= f64::from(STEP);
+                if whole && !c.fit && c.speed == 1.0 {
+                    // One that showed all of the sound shows all of it still.
+                    c.set_ticks(c.at_ticks(), ((n * per / f64::from(STEP)).ceil() as u32 * STEP).max(STEP), 0);
+                } else if !c.fit && c.speed == 1.0 && !c.reverse {
+                    let from = f64::from(c.offset_ticks()) / per;
+                    let of = from..from + f64::from(c.len_ticks()) / per;
+                    if let (Some(was), Some(now)) = (base.since(&base, &of), d.whence.since(&base, &of)) {
+                        let by = ((now.end - now.start) - (was.end - was.start)) * per;
+                        let len = (f64::from(c.len_ticks()) + by).round().max(1.0) as u32;
+                        c.set_ticks(c.at_ticks(), len, (now.start * per).round() as u32);
+                    }
                 }
+                c.fades = (c.fades.0.min(c.len), c.fades.1.min(c.len));
                 true
             }
             Home::Nowhere => false,
@@ -2186,13 +2275,13 @@ impl Create {
                 if let Some(t) = done.said {
                     say(s, t);
                 }
-                // What plays goes on with the sound as it is now.
-                if let Some(at) = self.booth.as_ref().and_then(|b| b.playing())
-                    && at < e.doc().len()
-                    && let Some(b) = &mut self.booth
-                {
-                    let span = if e.looped { e.span() } else { at..e.span().end.max(at) };
-                    b.play(&e.doc().pieces, e.doc().rate, span, e.looped);
+                // What plays goes on with the sound as it is now; work that was only heard gives way to it.
+                let Some(at) = self.booth.as_ref().and_then(|b| b.playing()) else { return };
+                let Some(e) = self.editor.open.as_deref() else { return };
+                if e.preview || e.looped {
+                    self.ed_sound(s, None);
+                } else if let Some(b) = self.booth.as_mut().filter(|_| at < e.doc().len()) {
+                    b.play(&e.doc().pieces, e.doc().rate, at..e.span().end.max(at), false);
                 }
             }
             (Ok(Got::Files(_)), _) => {}
@@ -2245,7 +2334,7 @@ impl Create {
             match to {
                 Some(to) if e.job.is_none() && e.pulling => {
                     if let Some((op, span)) = e.pulled(i, to) {
-                        e.work_on(op, Want::Apply, span);
+                        e.work_on(op, if e.first { Want::Try } else { Want::Apply }, span);
                     }
                 }
                 Some(to) if e.job.is_none() => {
@@ -2259,15 +2348,14 @@ impl Create {
             return;
         }
         if let Some(Grab::Par(p, _)) = grab {
-            let twice = e
-                .tapped
-                .take()
-                .is_some_and(|(when, x)| crate::clock::elapsed(when) < TWICE && (x - tap.0).abs() < 24.0);
+            let twice = e.tapped.take().is_some_and(|(when, at)| {
+                crate::clock::elapsed(when) < TWICE && (at.0 - tap.0).hypot(at.1 - tap.1) < 24.0
+            });
             if (at.0 - tap.0).hypot(at.1 - tap.1) < PICKS {
                 if twice {
                     e.vals[p as usize] = PARS[p as usize].0;
                 } else {
-                    e.tapped = Some((crate::clock::now(), tap.0));
+                    e.tapped = Some((crate::clock::now(), tap));
                 }
             }
             return;
@@ -2310,7 +2398,7 @@ impl Create {
             return;
         }
         let here = e.frame_at(at.0);
-        let twice = e.tapped.is_some_and(|(when, x)| crate::clock::elapsed(when) < TWICE && (x - at.0).abs() < 24.0);
+        let twice = e.tapped.is_some_and(|(when, x)| crate::clock::elapsed(when) < TWICE && (x.0 - at.0).abs() < 24.0);
         if twice {
             (e.sel, e.tapped) = (Some(e.doc().region_at(here)).filter(|r| r.len() > 1), None);
             // Slicing, what is picked is heard at once.
@@ -2321,7 +2409,7 @@ impl Create {
             (e.sel, e.band, e.anchor) = (None, None, None);
             e.cursor = e.snapped(here);
             e.listen_at(at);
-            e.tapped = Some((crate::clock::now(), at.0));
+            e.tapped = Some((crate::clock::now(), at));
         }
     }
 
@@ -2337,7 +2425,7 @@ impl Create {
                 // What the first finger began to pick or put down is taken back.
                 match e.grab.take() {
                     Some(Grab::Pick(..) | Grab::Edge(_) | Grab::Fade { .. }) => e.sel = e.was.take(),
-                    Some(Grab::Point(i, true)) => drop(e.points().remove(i)),
+                    Some(Grab::Point(i, true)) if i < e.points().len() => drop(e.points().remove(i)),
                     Some(Grab::Brush) => drop(e.strokes.pop()),
                     _ => {}
                 }
@@ -2382,7 +2470,8 @@ impl Create {
 
     /// Steps the editor's own history back or on; false when it does not show.
     pub(super) fn ed_undo(&mut self, back: bool) -> bool {
-        let editing = self.editing();
+        // Behind the files it is not seen, and not stepped.
+        let editing = self.editing() && !self.files;
         if editing && self.rec.over() {
             return true;
         }
@@ -2395,7 +2484,7 @@ impl Create {
     }
 
     pub(super) fn ed_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
-        if !self.editing() || self.editor.open.is_none() {
+        if !self.editing() || self.files || self.editor.open.is_none() {
             return false;
         }
         let t = match key {
@@ -2630,7 +2719,9 @@ mod tests {
         settle(&mut s);
         let c = s.create.channel;
         let Sound::Sample(path, e) = s.create.project.channels[c].sound.clone() else { panic!() };
-        assert!(path.starts_with(dir.join("create")) && (e.start, e.semis) == (0.0, 2), "{path:?} {e:?}");
+        assert!(path.starts_with(dir.join("create")) && e.semis == 2, "{path:?} {e:?}");
+        let start = 2_000.0 / (RATE - left) as f32;
+        assert!((e.start - start).abs() < 0.01 && e.end == 1.0, "it still starts where it did: {e:?}");
         assert_eq!(sugar_decode::file(&path).unwrap().frames.len(), RATE - left);
         press(&mut s, Ed::Done);
         assert!(!s.create.editing(), "kept, it leaves at once");
@@ -2838,6 +2929,63 @@ mod tests {
         press(&mut s, Ed::Do(Act::Redraw));
         settle(&mut s);
         assert_eq!(ed(&mut s).hist.at(), 1, "all of it cannot be drawn from nothing");
+        done(dir);
+    }
+
+    #[test]
+    fn a_clip_moved_and_cut_short_is_kept_in_its_place_and_plays_the_same_sound() {
+        let (mut s, dir) = opened("moved", (0..RATE * 8).map(|i| (i as f32 * 0.05).sin() * 0.3).collect());
+        let path = dir.join("loop.wav");
+        s.create.project.bpm = 120.0;
+        // The right half of eight seconds, four bars at 120, opened from the song.
+        let mut c = crate::create::Clip::new(0, 32, 32, Kind::Audio(path));
+        c.offset = 32;
+        s.create.project.clips = vec![c];
+        s.create.clip = Some(0);
+        press(&mut s, Ed::Clip);
+        settle(&mut s);
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        ed(&mut s).snap = Snap::Off;
+        // A second goes from before it, half a one from inside it.
+        ed(&mut s).sel = Some(RATE..RATE * 2);
+        press(&mut s, Ed::Delete);
+        ed(&mut s).sel = Some(RATE * 4..RATE * 4 + RATE / 2);
+        press(&mut s, Ed::Delete);
+        s.create.project.clips[0].at = 48;
+        press(&mut s, Ed::Keep);
+        press(&mut s, Ed::Done);
+        assert!(s.create.editing(), "not left while it is written");
+        settle(&mut s);
+        let n = s.create.project.channels.len();
+        let c = &s.create.project.clips[0];
+        assert_eq!((c.at, c.offset, c.len), (48, 24, 28));
+        press(&mut s, Ed::Do(Act::Reverse));
+        settle(&mut s);
+        press(&mut s, Ed::Keep);
+        settle(&mut s);
+        assert_eq!(s.create.project.channels.len(), n, "and again");
+        done(dir);
+    }
+
+    #[test]
+    fn what_is_drawn_and_boxed_goes_with_its_sound_and_not_on_without_it() {
+        let (mut s, dir) = opened("astray", vec![0.2; RATE]);
+        ed(&mut s).drawn.lanes[0] = vec![(1_000, 0.5), (3_000, 0.2), (6_000, 0.9)];
+        ed(&mut s).drawing_level = Some(Lane::Volume);
+        ed(&mut s).grab = Some(Grab::Point(2, false));
+        ed(&mut s).sel = Some(2_000..4_000);
+        ed(&mut s).band = Some((300.0, 900.0));
+        press(&mut s, Ed::Delete);
+        assert_eq!(ed(&mut s).drawn.lanes[0], [(1_000, 0.5), (4_000, 0.9)]);
+        assert!(ed(&mut s).grab.is_none() && ed(&mut s).mask().is_none(), "nothing is boxed any more");
+        s.create.files = true;
+        s.create_key(Key::Delete, Mods::default());
+        s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
+        assert_eq!(
+            (ed(&mut s).doc().len(), ed(&mut s).hist.at()),
+            (RATE - 2_000, 1),
+            "behind the files it is left alone"
+        );
         done(dir);
     }
 
