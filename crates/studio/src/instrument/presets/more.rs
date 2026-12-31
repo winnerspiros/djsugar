@@ -6,7 +6,8 @@ use crate::instrument::drum::{
     OVERTONE, PITCH, PUSH, RATIO, SHAPE, SHARP,
 };
 use crate::instrument::organ::{
-    ATTACK, CLICK, DEPTH, DRIVE, LEAK, MODEL, PERC, PERC_DECAY, PERC_LEVEL, RELEASE, ROTARY, TONE, VIBRATO,
+    ATTACK, CLICK, DEPTH, DRIVE, LEAK, MODEL, PEDAL_HIGH, PEDALS, PERC, PERC_DECAY, PERC_LEVEL, RELEASE, ROTARY, TONE,
+    VIBRATO,
 };
 
 const fn organ(name: &'static str, family: Family, volume: f32, knobs: &'static [(usize, f32)]) -> Preset {
@@ -94,6 +95,65 @@ pub const ORGAN: [Preset; 16] = [
         Family::Pad,
         -2.0,
         bars!(0 6 8 6 0 4 0 0 0, (MODEL, 1.0), (VIBRATO, 6.0), (ATTACK, 0.5), (RELEASE, 0.5), (ROTARY, 2.0), (TONE, -0.3), (CLICK, 0.0)),
+    ),
+];
+
+/// Those with pedals, and more of the player's own settings. Pedals below 48: the keys under C3.
+pub const ORGAN_MORE: [Preset; 10] = [
+    organ("Split jazz", Family::Keys, -4.5, bars!(8 8 8 0 0 0 0 0 0, (PERC, 2.0), (VIBRATO, 6.0), (PEDALS, 48.0))),
+    organ(
+        "Split church",
+        Family::Keys,
+        -5.5,
+        bars!(0 0 8 8 4 8 0 0 6, (MODEL, 2.0), (ROTARY, 0.0), (RELEASE, 0.45), (LEAK, 0.0), (DRIVE, 0.0), (PEDALS, 48.0), (PEDAL_HIGH, 6.0)),
+    ),
+    organ(
+        "Squabble blues",
+        Family::Keys,
+        -6.0,
+        bars!(8 8 8 0 0 0 0 0 8, (PERC, 2.0), (PERC_DECAY, 0.35), (DRIVE, 0.4)),
+    ),
+    organ(
+        "Reggae shuffle",
+        Family::Keys,
+        -3.0,
+        bars!(8 8 8 0 0 0 0 0 0, (PERC, 1.0), (VIBRATO, 3.0), (CLICK, 0.7), (TONE, 0.2)),
+    ),
+    organ(
+        "Prog solo",
+        Family::Lead,
+        -4.0,
+        bars!(8 8 8 6 4 2 0 2 6, (DRIVE, 0.65), (ROTARY, 3.0), (PERC, 2.0), (VIBRATO, 6.0)),
+    ),
+    organ(
+        "Garage stab",
+        Family::Keys,
+        -1.5,
+        bars!(0 0 8 6 0 0 0 0 0, (PERC, 1.0), (PERC_LEVEL, 1.0), (PERC_DECAY, 0.22), (ROTARY, 0.0), (CLICK, 0.4), (RELEASE, 0.12)),
+    ),
+    organ(
+        "Glass flutes",
+        Family::Pad,
+        0.5,
+        bars!(0 0 6 0 0 6 0 0 4, (MODEL, 2.0), (ATTACK, 0.35), (RELEASE, 0.5), (VIBRATO, 2.0), (ROTARY, 0.0)),
+    ),
+    organ(
+        "Toy organ",
+        Family::Keys,
+        -4.0,
+        bars!(0 0 0 8 0 5 0 0 0, (MODEL, 1.0), (VIBRATO, 1.0), (ROTARY, 0.0), (CLICK, 0.3), (TONE, 0.4)),
+    ),
+    organ(
+        "Ghost whistle",
+        Family::Lead,
+        -1.0,
+        bars!(0 0 0 0 0 8 0 0 2, (VIBRATO, 3.0), (ATTACK, 0.2), (RELEASE, 0.35), (LEAK, 0.0), (CLICK, 0.0)),
+    ),
+    organ(
+        "Dub organ bass",
+        Family::Bass,
+        1.0,
+        bars!(8 0 8 0 0 0 0 0 0, (MODEL, 1.0), (ROTARY, 0.0), (TONE, -0.7), (CLICK, 0.2), (LEAK, 0.0)),
     ),
 ];
 
