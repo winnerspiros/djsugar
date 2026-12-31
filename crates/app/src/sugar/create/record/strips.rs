@@ -183,7 +183,7 @@ fn write(k: &Kept, t: &Rolling, dir: Option<&Path>, name: &str) -> Result<Option
 
 /// Clip `i` put where its track plays into strip `strip`: on its own track when it has that to itself, else on the
 /// first empty one.
-fn aim(p: &mut Project, i: usize, strip: usize) {
+pub(super) fn aim(p: &mut Project, i: usize, strip: usize) {
     // The tracks are every arrangement's, not only the open one's.
     let used = |p: &Project, t: usize| {
         let others = p.arrangements.iter().flat_map(|a| &a.clips);

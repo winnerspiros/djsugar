@@ -1221,12 +1221,9 @@ impl Create {
         for (lane, (files, origin, span)) in ready.into_iter().enumerate() {
             let on = into.filter(|_| lane == 0);
             let i = put(&mut self.project, on, files, origin, span);
-            // A take on a track of its own plays through what it was heard through.
+            // A take of its own plays through what it was heard through.
             if let Some(strip) = self.goes_through().filter(|_| on.is_none()) {
-                let track = self.project.clips[i].track;
-                if self.project.clips.iter().filter(|c| c.track == track).count() == 1 {
-                    self.project.track_mut(track).strip = strip;
-                }
+                strips::aim(&mut self.project, i, strip);
             }
             chosen = chosen.or(Some(i));
         }
@@ -2051,6 +2048,30 @@ mod tests {
         assert_eq!((r.s.create.armed_for(Arm::In).len(), r.s.create.goes_through()), (0, Some(3)));
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_inputs_take_plays_into_its_strip_and_leaves_other_clips_where_they_play() {
+        let mut p = project();
+        // The first track is free after the beat, the second here but not in another arrangement.
+        p.clips.push(Clip::new(0, 0, 16, Kind::Pattern(0)));
+        p.arrangements.push(crate::create::Arrangement {
+            clips: vec![Clip::new(1, 0, 16, Kind::Pattern(0))],
+            ..Default::default()
+        });
+        let mut r = rig(p, 0);
+        r.s.create.rec.tape = None;
+        r.s.with_create(|c, s| c.arm(s, 2, Some(Arm::In)));
+        let slot = away("create-test-take", || Ok(vec![(vec![PathBuf::from("take.opus")], 16, (16, 24))]));
+        r.s.create.rec.keeping = Some(Keeping { into: None, channel: None, safe: None, slot });
+        while r.s.create.rec.keeping.is_some() {
+            r.s.with_create(|c, s| c.rec_tick(s));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let p = &r.s.create.project;
+        let take = p.clips.last().unwrap();
+        assert_eq!((take.at, take.track, p.track(take.track).strip), (16, 2, 2));
+        assert_eq!((p.track(0).strip, p.track(1).strip), (0, 0), "the beats play where they did, here and there");
     }
 
     #[test]
