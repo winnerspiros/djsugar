@@ -235,7 +235,7 @@ fn whatever_is_done_to_whatever_song_is_one_step_of_undo_and_leaves_it_whole() {
             21 => Mo::Bars(1 << roll(5)),
             22 => Mo::Chop(Grid::Sections),
             23 => Mo::Strip,
-            24 => Mo::Loop(0),
+            24 => [Mo::Loop(0), Mo::OnBar][roll(2) as usize],
             25 => Mo::Follow,
             26 => Mo::Only,
             27 => Mo::Unmute,
@@ -1174,6 +1174,18 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     assert_eq!(pieces(&s), named(&[(16, 64, "Intro"), (80, 64, "Verse"), (144, 128, "Drop")]));
     s.create_key(Key::Char('z'), CTRL);
     assert_eq!(pieces(&s), named(&[(16, 256, "")]), "the cut and the names are one step");
+
+    // Started somewhere in a bar of its song, it is put on the nearest bar line of it: where it plays from moves,
+    // the clip does not.
+    for (from, on) in [(5, 0), (11, 16), (38, 32), (16, 16)] {
+        s.create.project.clips[0].offset = from;
+        s.create.choose(vec![0, 1], Some(0));
+        pick(&mut s, Menu::Clip, Mo::OnBar);
+        let c = s.create.project.clips[0].clone();
+        assert_eq!((c.at, c.len, c.offset), (16, 256, on), "from {from} steps into the song");
+    }
+    s.create.project.clips[0].offset = 0;
+    s.create.history = crate::create::History::default();
 
     // Its loops, the best first: the clip is trimmed to one and stays where it starts.
     s.create.choose(vec![0], Some(0));

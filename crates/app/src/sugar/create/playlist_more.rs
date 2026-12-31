@@ -155,6 +155,8 @@ pub enum Mo {
     Marks,
     /// The leading clip trimmed to one of its song's loops, by its place among the best.
     Loop(u8),
+    /// The chosen audio clips of the leading clip's song started on the nearest bar line of the song itself.
+    OnBar,
     /// The chosen audio clips' sounds said to be so many bars long, and fitted to the song by that.
     Bars(u8),
     /// The chosen clips deleted, and what comes after them on their tracks moved up to where they were.
@@ -216,6 +218,7 @@ impl Create {
             Mo::Follow => return self.line_from_sound(s),
             Mo::Marks => return self.mark_sections(s),
             Mo::Loop(n) => return self.keep_loop(s, usize::from(n)),
+            Mo::OnBar => return self.start_on_bar(s, &v),
             Mo::Bars(n) => return self.bars_long(s, &v, n),
             Mo::Close => return self.close_gap(s, &v),
         };
@@ -382,6 +385,33 @@ impl Create {
         c.set_ticks(c.at_ticks(), ticks(to - from), ticks(first));
         c.fades = (0, 0);
         say(s, format!("{} bars from bar {}: Place repeats it along the song", lp.bars, lp.from + 1));
+    }
+
+    /// Starts the audio clips among `v` whose song's form is known on the bar line of that song nearest to where
+    /// they start in it now: what they play from moves by less than half a bar, where they stand and how long they
+    /// are stay. Fitted to the tempo, the song's bars then fall on the song's.
+    fn start_on_bar(&mut self, s: &mut State, v: &[usize]) {
+        let mut moved = Vec::new();
+        for &i in v {
+            let c = self.project.clips[i].clone();
+            let Some((form, w, per)) = self.heard_form(&c).filter(|_| !c.reverse) else { continue };
+            let ticks = |secs: f64| secs * f64::from(w.rate()) / per.max(1e-9) * f64::from(STEP);
+            let (first, bar) = (ticks(form.first), ticks(form.bar).max(1.0));
+            let bars = ((f64::from(c.offset_ticks()) - first) / bar).round().max(if first < 0.0 { 1.0 } else { 0.0 });
+            let on = (first + bars * bar).round().max(0.0) as u32;
+            if on != c.offset_ticks() {
+                moved.push((i, on));
+            }
+        }
+        if moved.is_empty() {
+            return say(s, "It starts on a bar of its song already".into());
+        }
+        self.edit();
+        for &(i, on) in &moved {
+            let c = &mut self.project.clips[i];
+            c.set_ticks(c.at_ticks(), c.len_ticks(), on);
+        }
+        say(s, clips_of(moved.len()) + " started on a bar of the song");
     }
 
     /// Takes the sound of each audio clip among `v` to be `bars` bars long where the clip stands: its tempo follows
@@ -860,6 +890,9 @@ impl Create {
                     out.push(more("Its length in bars", Menu::More(Page::Bars)));
                 }
                 if self.has_form(lead) {
+                    if !lead.reverse {
+                        out.push(row("Start on a bar of its song", false, Sg::More(Mo::OnBar)));
+                    }
                     out.push(row("Mark its sections on the song", false, Sg::More(Mo::Marks)));
                     out.push(more("Its loops", Menu::More(Page::Loops)));
                 }
