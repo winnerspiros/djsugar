@@ -8,6 +8,7 @@ pub mod browse;
 pub mod bundle;
 mod crew;
 pub mod cue;
+pub mod devices;
 pub mod ear;
 pub mod export;
 pub mod file;
@@ -142,6 +143,8 @@ pub struct Project {
     /// The tempo lane: (step, bpm) points ramped between, from `bpm` at the start; and metre changes by step.
     pub tempo: Vec<(u32, f32)>,
     pub metre: Vec<(u32, (u8, u8))>,
+    /// Which channels each keyboard's keys play; one with none plays what is open.
+    pub zones: Vec<devices::Zone>,
 }
 
 /// Steps to a bar and to a beat of `sig`.
@@ -191,6 +194,7 @@ impl Default for Project {
             compensate: true,
             tempo: Vec::new(),
             metre: Vec::new(),
+            zones: Vec::new(),
         };
         new.give_ids();
         new
