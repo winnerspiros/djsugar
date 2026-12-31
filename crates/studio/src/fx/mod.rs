@@ -445,7 +445,7 @@ impl EffectSpec {
             (EffectKind::Loud, 1) => &LOUD_STYLES,
             (EffectKind::Replay, 18) => &REPLAY_PLAYS,
             (EffectKind::Warp, 20 | 21) => &WARP_SHAPES,
-            (EffectKind::Stereo, 1 | 2) => &SWITCH,
+            (EffectKind::Stereo, 1 | 2 | 8) => &SWITCH,
             (EffectKind::Grain, 9) => &SWITCH,
             (EffectKind::Imager, 5) => &SOLOS,
             (EffectKind::Heat, 8) => &HEATS,
