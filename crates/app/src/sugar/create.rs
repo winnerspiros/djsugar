@@ -42,6 +42,7 @@ mod playlist_do;
 mod playlist_draw;
 mod playlist_match;
 mod playlist_menu;
+mod playlist_more;
 mod playlist_perf;
 #[cfg(test)]
 mod playlist_tests;
@@ -501,6 +502,7 @@ impl Create {
             || self.list.waves.busy()
             || self.list.bounce.is_some()
             || self.list.stems.is_some()
+            || self.list.hits.is_some()
             || self.panel.busy()
             || self.shell_moves()
             || self.pads.busy()
