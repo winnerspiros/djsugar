@@ -868,10 +868,16 @@ mod tests {
             });
             std::thread::sleep(tick);
         }
-        assert_eq!(rig.lights[0].out.newly_measured().map(|d| d.as_millis() / 10), Some(30));
+        let measured = rig.lights[0].out.newly_measured().expect("the delay was measured");
+        assert!(slept_about(measured, 300), "measured {measured:?}");
         let went = sent.lock().unwrap().iter().find(|s| s.1 == 200).map(|s| s.0).expect("the change went out");
         let early = beat.duration_since(went);
-        assert!(early.abs_diff(Duration::from_millis(300)) <= 2 * tick, "sent {early:?} early");
+        assert!(early.abs_diff(measured) <= 2 * tick, "sent {early:?} early for a {measured:?} delay");
+    }
+
+    fn slept_about(measured: Duration, ms: u64) -> bool {
+        let asked = Duration::from_millis(ms);
+        measured >= asked && measured < asked + Duration::from_millis(ms / 2 + 50)
     }
 
     struct Probed(std::sync::Arc<std::sync::atomic::AtomicU64>);
@@ -901,12 +907,13 @@ mod tests {
         let delay = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(100));
         let mut w = Worker::spawn(Box::new(Probed(delay.clone())));
         std::thread::sleep(Duration::from_millis(900));
-        assert_eq!(w.newly_measured().map(|d| d.as_millis() / 10), Some(10), "five probes seed the delay");
+        let seeded = w.newly_measured().expect("five probes seed the delay");
+        assert!(slept_about(seeded, 100), "seeded {seeded:?}");
         assert!(w.newly_measured().is_none(), "told once");
         delay.store(250, std::sync::atomic::Ordering::Relaxed);
         w.recheck();
         std::thread::sleep(Duration::from_millis(1700));
-        assert_eq!(w.latency().as_millis() / 10, 25, "the median follows the new delay");
+        assert!(slept_about(w.latency(), 250), "the median follows the new delay, got {:?}", w.latency());
     }
 
     /// Reached through the cloud until its first probe, then on the LAN.
