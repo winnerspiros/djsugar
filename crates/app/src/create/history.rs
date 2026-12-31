@@ -300,7 +300,7 @@ impl History {
         self.stamp += 1;
         let last = self.back.last();
         let kept = self.kept(before, last);
-        if last.is_none_or(|l| !l.same(&kept)) {
+        if last.is_none_or(|l| l.song != kept.song || !l.same(&kept)) {
             self.back.push(kept);
             if self.back.len() > MOST {
                 self.back.remove(0);
@@ -504,6 +504,14 @@ mod tests {
         assert!(h.undo(&mut p) && p.bpm == 99.0 && h.song() == first);
         assert!(h.redo(&mut p) && h.song() == second);
         assert!(h.jump(0, &mut p) && h.song() == first);
+        // One just like the song it takes the place of is another all the same.
+        let (mut p, mut h) = (Project::default(), History::default());
+        h.keep(&p);
+        h.another();
+        let second = h.song();
+        h.keep(&p);
+        p.bpm = 90.0;
+        assert!(h.undo(&mut p) && h.song() == second);
     }
 
     #[test]

@@ -126,7 +126,7 @@ pub struct Part {
     gain: f32,
     /// How its own faders stood.
     stood: Faders,
-    /// How many dB its strip's fader can still go up, where more before the effects would drive them harder.
+    /// How many dB it can go up at most before an effect on its way is driven harder.
     driven: Option<f32>,
 }
 
@@ -151,8 +151,9 @@ pub struct Cut {
 /// What auto-mix does to one part.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Move {
-    /// Decibels on its fader.
+    /// Decibels on its fader, and whether they were worked out: none may be just right.
     pub level: f32,
+    set: bool,
     /// Its new place, -1 to 1.
     pub pan: Option<f32>,
     /// Everything under this many Hz taken out.
@@ -186,6 +187,7 @@ const LEAST: f32 = 0.3;
 const MOST: (f32, f32) = (-24.0, 18.0);
 /// What the mix's peaks are kept under before the master, in dB.
 const HEADROOM: f32 = -6.0;
+const CLIPS: f32 = -1.0;
 /// How far the whole mix goes down for one fader, in dB.
 const LOWER: f32 = 12.0;
 /// At least this much sound is heard of a song shorter than it, and of a longer one no more than so many stretches.
@@ -464,6 +466,12 @@ fn clip_of(p: &Project, t: usize) -> Option<(PathBuf, (u32, u32))> {
     audio.min_by_key(|x| x.1).map(|(path, at)| (path.clone(), at))
 }
 
+/// Whether an effect changes the sound of what comes in louder.
+fn drives(x: &Insert) -> bool {
+    let group = super::effect_kind(x.kind).and_then(EffectKind::group);
+    !x.off && (x.plugin.is_some() || matches!(group, Some(Group::Dynamics | Group::Drive)))
+}
+
 /// Whether two channels' sounds are one, however its knobs stand.
 fn one_voice(a: &Voice, b: &Voice) -> bool {
     match (a, b) {
@@ -517,15 +525,22 @@ impl Part {
             for ins in on {
                 let kind = super::effect_kind(ins.kind);
                 part.shaped |= kind.and_then(EffectKind::group) == Some(Group::Eq);
-                // Louder before one of these is another sound, not only a louder one.
-                if ins.plugin.is_some()
-                    || matches!(kind.and_then(EffectKind::group), Some(Group::Dynamics | Group::Drive))
-                {
-                    part.driven = Some(-2.0 * db(strip_volume(p, s)));
-                }
                 part.ducks |= ins.key.is_some() || matches!(kind, Some(EffectKind::Duck | EffectKind::Pump));
             }
         }
+        // Louder before one of these is another sound, not only a louder one: its own strip's come before the fader and
+        // after the trim, those of what it goes on through after both.
+        let on = |s: usize| p.strips[s].inserts.iter().any(|x| !p.strips[s].fx_off && drives(x));
+        let past = |s: usize| Some(p.strips[s].output).filter(|o| (1..p.strips.len()).contains(o));
+        let first = match own {
+            Some(s) => past(s),
+            None => Some(strip_of(p, from)).filter(|s| *s > 0),
+        };
+        part.driven = if std::iter::successors(first, |s| past(*s)).take(p.strips.len()).any(on) {
+            Some(0.0)
+        } else {
+            own.filter(|s| on(*s)).map(|s| -2.0 * db(strip_volume(p, s)))
+        };
         match from {
             From::Channel(id) => {
                 let Some(c) = channel(p, id) else { return part };
@@ -640,14 +655,16 @@ pub fn listen(p: &Project, what: What, watch: &Watch) -> Option<Vec<Part>> {
     let targets: Vec<studio::Target> = taps.iter().map(|t| t.0).collect();
     let cores = std::thread::available_parallelism().map_or(2, usize::from).min(parts.len()).max(1);
     let mut ears: Vec<Listener> = (0..cores).map(|_| Listener::new(render::RATE as f32)).collect();
-    for (n, &span) in spans.iter().enumerate() {
-        let mut step = |share: f32| {
-            watch.done.store(((n as f32 + share) / spans.len() as f32 * 1000.0) as u32, Ordering::Relaxed);
-            !watch.stop.load(Ordering::Relaxed)
-        };
-        let all = studio::render::renders(&built.project, &built.bank, &setup, &targets, span, 0.0, &mut step)?;
-        // Each core takes some of the parts.
-        let share = parts.len().div_ceil(ears.len()).max(1);
+    let share = parts.len().div_ceil(ears.len()).max(1);
+    let done = std::cell::Cell::new(0);
+    let mut step = |part: f32| {
+        let all = (done.get() as f32 + part) / spans.len() as f32;
+        watch.done.store((all * 1000.0) as u32, Ordering::Relaxed);
+        !watch.stop.load(Ordering::Relaxed)
+    };
+    // Each core takes some of the parts.
+    let mut got = |all: Vec<studio::Sample>| {
+        done.set(done.get() + 1);
         std::thread::scope(|scope| {
             for (k, (ear, parts)) in ears.iter_mut().zip(parts.chunks_mut(share)).enumerate() {
                 let (all, taps) = (&all[k * share..], &taps[k * share..]);
@@ -658,6 +675,9 @@ pub fn listen(p: &Project, what: What, watch: &Watch) -> Option<Vec<Part>> {
                 });
             }
         });
+    };
+    if !studio::render::takes(&built.project, &built.bank, &setup, &targets, (&spans, 0.0), &mut step, &mut got) {
+        return None;
     }
     parts.retain(|x| x.sound.peaks.iter().any(|v| *v > 1e-3));
     parts.iter_mut().for_each(|x| x.role = x.guess(p));
@@ -758,9 +778,11 @@ fn level(parts: &[Part], moves: &mut [Move], ear: &Bands) {
         moves.iter_mut().for_each(|m| m.level = 0.0);
         return;
     }
-    // The rest go about a part whose level is not ours to move, the one that matters most; without one, the whole stays
-    // as loud as it was.
-    let fixed = (0..parts.len()).filter(|&i| matches!(parts[i].held, Some(AUTOMATED | FOLLOWS)) && plays(i));
+    // The rest go about a voice or a lead whose level is not ours to move; without one, the whole stays as loud as it
+    // was.
+    let carries = |x: &Part| matches!(x.role, Role::Voice | Role::Lead);
+    let ridden = |x: &Part| matches!(x.held, Some(AUTOMATED | FOLLOWS));
+    let fixed = (0..parts.len()).filter(|&i| carries(&parts[i]) && ridden(&parts[i]) && plays(i));
     let anchor = fixed.min_by_key(|&i| rank(&parts[i]));
     let by = match anchor {
         Some(i) => heard::loudness(&shaped[i]) - parts[i].role.level(),
@@ -777,10 +799,15 @@ fn level(parts: &[Part], moves: &mut [Move], ear: &Bands) {
         .fold(0.0, f32::max);
     // All go down together for the peaks, and for a fader that would have to go past its top.
     let past = free.iter().filter_map(|&i| Some(want[i] - parts[i].driven?)).fold(0.0, f32::max);
-    let over = if anchor.is_some() { 0.0 } else { (db(peak) - HEADROOM).max(past.min(LOWER)).max(0.0) };
+    // Beside a part that stays where it is, only what would go over the top brings the rest down.
+    let over = match anchor {
+        Some(_) => db(peak) - CLIPS,
+        None => (db(peak) - HEADROOM).max(past.min(LOWER)),
+    }
+    .max(0.0);
     for &i in &free {
         let to = (want[i] - over).clamp(MOST.0, MOST.1).min(parts[i].driven.unwrap_or(MOST.1));
-        moves[i].level = if to.abs() < LEAST { 0.0 } else { to };
+        (moves[i].level, moves[i].set) = (if to.abs() < LEAST { 0.0 } else { to }, true);
     }
 }
 
@@ -951,12 +978,27 @@ fn turned(volume: f32, trim: f32, level: f32) -> (f32, f32) {
 /// its own on the way to where it went.
 pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
     let Some(at) = found(parts, p) else { return };
-    // Each one's strip and gain before any is moved: one leaving a strip leaves it to the other.
-    let stands: Vec<_> = at.iter().map(|&from| (from, own_strip(p, from), Faders::of(p, from))).collect();
-    let moved = parts.iter().zip(moves).zip(stands).filter(|((_, m), _)| !m.is_nothing());
-    for ((x, m), (from, own, now)) in moved {
+    // How each stands before any is moved: one leaving a strip leaves it to the other.
+    let stands: Vec<Part> = at.iter().map(|&from| Part::new(p, from)).collect();
+    for ((x, m), now) in parts.iter().zip(moves).zip(stands) {
+        let mut m = m.clone();
+        // What has been put there since it was heard stays: a pan, an equalizer, a duck.
+        if now.placed && !x.placed || now.steered && !x.steered {
+            m.pan = None;
+        }
+        if now.shaped && !x.shaped {
+            (m.low_cut, m.cuts) = (None, Vec::new());
+        }
+        if now.ducks && !x.ducks {
+            m.duck = None;
+        }
         // From where its fader was when it was heard, wherever it has been put since.
-        let level = if m.level == 0.0 { 0.0 } else { m.level - x.stood.moved(now) };
+        let by = x.stood.moved(now.stood);
+        let level = if (m.set || m.level != 0.0) && by.abs() > LEAST { m.level - by } else { m.level };
+        if m.is_nothing() && level == 0.0 {
+            continue;
+        }
+        let (from, own) = (now.from, own_strip(p, now.from).filter(|_| now.stood.strip.is_some()));
         let c = match from {
             From::Channel(id) => channel(p, id),
             From::Track(_) => None,
@@ -994,7 +1036,7 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
             From::Channel(id) => channel(p, id),
             From::Track(_) => None,
         });
-        let knobs: Vec<(usize, f32)> = equalizer(m).into_iter().enumerate().collect();
+        let knobs: Vec<(usize, f32)> = equalizer(&m).into_iter().enumerate().collect();
         let eq = (m.low_cut.is_some() || !m.cuts.is_empty()).then(|| insert(&EffectKind::Eq, &knobs));
         // The key is the kick before its faders.
         let from = m.duck.and_then(|j| parts.get(j)).map_or(0.0, |k| 2.0 * db(k.sound.top() / k.gain.max(1e-3)));
@@ -1225,6 +1267,12 @@ mod tests {
             heard::loudness(&x) + moves[i].level
         };
         assert!(moves[0].level == 0.0 && (loud(1) - loud(0) + 10.0).abs() < 0.1, "{} and {}", loud(0), loud(1));
+        // A riser that is ridden says nothing of how loud the song is.
+        let mut riser = steady(Role::Effect, -20.0, (1000.0, 4000.0));
+        riser.held = Some(AUTOMATED);
+        let song = [riser, steady(Role::Voice, -20.0, (1000.0, 2500.0)), steady(Role::Pad, -20.0, (200.0, 4000.0))];
+        let moves = plan(&song, levels);
+        assert!(moves[1].level < 8.0, "11 dB over the riser it would be: {moves:?}");
         // A lead into a compressor goes up no further than its fader: the others come down to it.
         let mut lead = steady(Role::Lead, -40.0, (1000.0, 2500.0));
         lead.driven = Some(2.0);
@@ -1287,6 +1335,11 @@ mod tests {
         let mut other = p.clone();
         other.channels[4].sound = Voice::Drum(5);
         assert!(found(&parts, &other).is_none(), "one plays something else");
+        // One that was right goes back to where it was right.
+        let mut q = Project::default();
+        q.strips[2].volume = 0.2;
+        apply(&mut q, &parts[1..], &[Move { set: true, ..Move::default() }]);
+        assert!((q.strips[2].volume - bass_was).abs() < 1e-3, "{}", q.strips[2].volume);
         // A strip another came onto since is no fader moved.
         let mut q = Project::default();
         q.channels[3].strip = 2;
@@ -1296,6 +1349,12 @@ mod tests {
             "{}",
             q.channels[4].volume
         );
+        // What is put on a part once it was heard stays.
+        let mut q = Project::default();
+        (q.strips[2].pan, q.strips[2].inserts[0]) = (-0.8, insert(&EffectKind::Tilt, &[]));
+        let all = Move { pan: Some(0.3), low_cut: Some(80.0), level: -6.0206, ..Move::default() };
+        apply(&mut q, &parts[1..], &[all]);
+        assert!(q.strips[2].pan == -0.8 && q.strips[2].inserts[1].is_empty() && q.strips[2].volume < 0.41);
         // Of two on one strip, the first leaving it for an effect leaves the other's level right.
         let mut q = Project::default();
         q.channels.iter_mut().skip(2).for_each(|c| c.strip = 3);
@@ -1331,6 +1390,16 @@ mod tests {
         assert_eq!(part(&p).held, Some("Heard before its fader"));
         p.channels[4].outputs = vec![3];
         assert_eq!(part(&p).held, Some("Plays into several strips"));
+        // Into a strip with a compressor, or on through one, it is not made louder.
+        let mut q = Project::default();
+        let part = |q: &Project, c: usize| Part::new(q, From::Channel(q.engine_ids().0[c])).driven;
+        assert_eq!((part(&q, 0), part(&q, 4)), (None, None));
+        q.strips[1].inserts[0] = insert(&EffectKind::Compressor, &[]);
+        assert_eq!((part(&q, 0), part(&q, 4)), (Some(0.0), None));
+        q.strips[2].output = 1;
+        assert_eq!(part(&q, 4), Some(0.0));
+        (q.strips[2].output, q.strips[2].inserts[0]) = (0, insert(&EffectKind::Compressor, &[]));
+        assert!(part(&q, 4).is_some_and(|d| (d - 1.94).abs() < 0.01), "{:?}", part(&q, 4));
         // A fader at nothing that a ride brings up is heard as loud as it gets.
         p.channels[0].volume = 0.0;
         assert!(!sources(&p, &p.clips).contains(&From::Channel(ids[0])));

@@ -120,7 +120,7 @@ impl Create {
             Am::Keep => {
                 let Some(a) = self.desk.auto.take() else { return };
                 let moved = a.moves.iter().filter(|m| !m.is_nothing()).count();
-                let word = if a.after && moved > 0 {
+                let word = if moved > 0 {
                     self.edit();
                     balance::apply(&mut self.project, &a.parts, &a.moves);
                     format!("Mixed: {moved} of {} parts moved. Undo brings the old mix back", a.parts.len())
@@ -139,16 +139,22 @@ impl Create {
         }
     }
 
-    /// Its sheet's keys: the arrows go between before and after, Enter keeps the mix, Escape leaves it. The strips
-    /// under it are out of reach.
-    pub(super) fn automix_key(&mut self, s: &mut State, key: Key) -> bool {
-        let there = self.desk.auto.as_ref().is_some_and(|a| !a.listening());
+    /// Its sheet's keys: the arrows go between before and after, Enter uses the mix, Escape shuts the roles, then
+    /// leaves the mix. The strips under it are out of reach of their own keys.
+    pub(super) fn automix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        let Some(a) = &mut self.desk.auto else { return false };
+        let there = !a.listening();
         match key {
+            Key::Escape if a.asking.is_some() => a.asking = None,
             Key::Escape => self.automix_press(s, Am::Go),
-            Key::Left | Key::Right if there => self.automix_press(s, Am::Hear(u8::from(key == Key::Right))),
+            Key::Left | Key::Right if there && !m.alt => {
+                self.automix_press(s, Am::Hear(u8::from(key == Key::Right)));
+            }
             Key::Enter if there => self.automix_press(s, Am::Keep),
-            Key::Char('1'..='5') => return false,
-            _ => {}
+            Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter | Key::Delete => {}
+            Key::Char('m' | 's' | 'r') if !m.ctrl => {}
+            Key::Char('c' | 'v' | 'd') if m.ctrl => {}
+            _ => return false,
         }
         true
     }
@@ -383,6 +389,13 @@ mod tests {
             let c = &mut s.create;
             played(&mut c.desk.auto, &c.project).strips.clone()
         };
+        // Back shuts the roles alone; the button uses the mix whichever side is heard.
+        tap(&mut s, am(Am::Ask(0)));
+        s.create_key(Key::Escape, Mods::default());
+        assert!(s.create.desk.auto.as_ref().is_some_and(|a| a.asking.is_none()));
+        assert!(!s.create_key(Key::Char('q'), Mods { ctrl: true, ..Mods::default() }), "not ours to take");
+        paint_at(&mut s, 890.0, 411.0);
+        tap(&mut s, am(Am::Hear(0)));
         tap(&mut s, am(Am::Keep));
         assert!(s.create.desk.auto.is_none() && s.create.project.strips == heard, "what was heard is what stays");
         tap(&mut s, Cr::Undo);

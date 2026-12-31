@@ -301,21 +301,32 @@ fn listen(rate: u32, frames: &[[f32; 2]]) -> Option<Vec<Beat>> {
             });
         (cells, off / f32::max(sum, 1e-9), 60.0 * f64::from(rate) / HOP as f64 / period)
     };
+    // How much of what is struck a reading catches in a second: one too slow has room for one of two strokes only.
+    let caught = |r: &(Vec<Cell>, f32, f64)| {
+        let strokes = r.0.iter().flat_map(|c| c.0).filter(|v| *v > 0.25).map(|v| v.min(1.5));
+        f64::from(strokes.sum::<f32>()) / r.0.len().max(1) as f64 * r.2
+    };
     let mut found = read(1.0);
     for by in [1.5, 2.0 / 3.0] {
         if (60.0..=190.0).contains(&(grid.bpm * by)) {
             let other = read(by);
-            if other.1 < found.1 * 0.6 {
+            // Its bars repeat, too: a swing in triplets lies on such a line, but not in such bars.
+            if other.1 < found.1 * 0.6 && repeats(&other.0) > repeats(&found.0) {
                 found = other;
             }
         }
     }
-    // One heard at half its speed has strokes all along between the sixteenths.
+    let now = found.2 / grid.bpm;
     if found.2 <= 85.0 {
-        let twice = read(2.0 * found.2 / grid.bpm);
-        let sum = |odd: usize| twice.0.iter().skip(odd).step_by(2).flat_map(|c| c.0).filter(|v| *v > 0.4).sum::<f32>();
-        if sum(1) > 0.3 * sum(0) {
+        let twice = read(2.0 * now);
+        if caught(&twice) > 1.15 * caught(&found) {
             found = twice;
+        }
+    } else if found.2 >= 130.0 {
+        // Heard at twice its speed, its bars are halves of bars; at half of it nothing is lost.
+        let half = read(0.5 * now);
+        if repeats(&half.0) > repeats(&found.0) + 0.2 && caught(&half) > 0.95 * caught(&found) {
+            found = half;
         }
     }
     let (mut cells, _, bpm) = found;
@@ -636,5 +647,24 @@ mod tests {
         let beats = hear(RATE, sound.as_chunks::<2>().0);
         let on = |d: usize| (0..beats[0].rows[d].len()).filter(|&k| beats[0].rows[d][k].vel > 0).collect::<Vec<_>>();
         assert_eq!((on(KICK), on(SNARE)), (vec![0, 16], vec![8, 24, 30]), "{:.1} BPM", beats[0].bpm);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
+    fn a_slow_swung_beat_keeps_its_tempo_and_its_swing() {
+        let mut p = Project { bpm: 80.0, ..Project::default() };
+        let pat = &mut p.patterns[0];
+        for k in 0..16 {
+            pat.steps[2][k] = 85;
+            if k % 2 == 1 {
+                pat.hit_mut(2, k).shift = 8;
+            }
+        }
+        p.clips = vec![Clip::new(0, 0, 16 * 12, Kind::Pattern(0))];
+        let sound = render(&p, What::Song, RATE);
+        let beat = &hear(RATE, sound.as_chunks::<2>().0)[0];
+        assert!((beat.bpm - 80.0).abs() < 0.5, "{}", beat.bpm);
+        let late: Vec<i8> = beat.rows[HAT].iter().skip(1).step_by(2).map(|s| s.shift).collect();
+        assert!(late.iter().all(|s| (5..=10).contains(s)), "swung as it is played: {late:?}");
     }
 }

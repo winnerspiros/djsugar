@@ -746,7 +746,7 @@ impl Create {
     /// Delete, moved by Alt and an arrow.
     pub(super) fn mix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         if self.desk.auto.is_some() {
-            return self.automix_key(s, key);
+            return self.automix_key(s, key, m);
         }
         let i = self.chosen();
         match key {
