@@ -214,3 +214,37 @@ fn every_instrument_can_be_shaped_and_falls_silent() {
         assert_eq!(peak(&run(i.as_mut(), 480).0), 0.0, "{kind:?} is let go with its envelope");
     }
 }
+
+#[test]
+fn an_instruments_own_glide_and_one_voice_are_kept_and_a_closed_hat_still_ends_the_open_one() {
+    // The 808 plays one note at a time and glides between joined ones, though each is on another of it.
+    let mut i = spec(Kind::Bass808, &[(at::RESONANCE, 0.0)]).build(&Bank::default(), RATE);
+    i.note_on(48, 1.0);
+    run(i.as_mut(), 9600);
+    i.note_on(60, 1.0);
+    i.note_off(48);
+    let l = run(i.as_mut(), 24_000).0;
+    assert!((hz(&l[14_000..]) - 261.6).abs() < 6.0, "one note, at the second key: {}", hz(&l[14_000..]));
+    let mut kit = spec(Kind::Drums, &[(at::VOICES, 8.0)]).build(&Bank::default(), RATE);
+    let ring = |kit: &mut Box<dyn Instrument>, close: bool| {
+        kit.note_on(crate::instrument::DRUM_KEYS[5], 1.0);
+        run(kit.as_mut(), 2400);
+        if close {
+            kit.note_on(crate::instrument::DRUM_KEYS[4], 0.001);
+        }
+        let loud = peak(&run(kit.as_mut(), 2400).0);
+        run(kit.as_mut(), 96_000);
+        loud
+    };
+    assert!(ring(&mut kit, false) > 20.0 * ring(&mut kit, true));
+}
+
+#[test]
+fn a_bent_808_moves() {
+    let mut i = InstrumentSpec::new(Kind::Bass808).build(&Bank::default(), RATE);
+    i.note_on(48, 1.0);
+    run(i.as_mut(), 9600);
+    i.expression(48, 12.0, 0.0, 0.0);
+    let l = run(i.as_mut(), 24_000).0;
+    assert!((hz(&l[2400..]) - 261.6).abs() < 6.0, "{}", hz(&l[2400..]));
+}

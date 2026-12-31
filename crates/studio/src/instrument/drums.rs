@@ -110,6 +110,12 @@ impl Instrument for DrumMachine {
             Hit { on: true, t: 0, velocity, phase: 0.0, amp: 1.0, noise_amp: 1.0, drop: 1.0, filter, bend: 0.0 };
     }
 
+    fn beside(&mut self, key: u8, _velocity: f32) {
+        if key == KEYS[4] {
+            self.hits[5].on = false;
+        }
+    }
+
     fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
         let Some(part) = KEYS.iter().position(|&k| k == key) else { return };
         let h = &mut self.hits[part];
@@ -200,7 +206,11 @@ pub struct Bass808 {
     amp: f32,
     punch: f32,
     velocity: f32,
+    bend: f32,
 }
+
+/// Its glide knob.
+pub(super) const BASS_GLIDE: usize = 3;
 
 impl Bass808 {
     pub fn new(rate: f32) -> Self {
@@ -214,6 +224,7 @@ impl Bass808 {
             amp: 0.0,
             punch: 0.0,
             velocity: 0.0,
+            bend: 0.0,
         }
     }
 }
@@ -228,7 +239,7 @@ impl Instrument for Bass808 {
         }
         self.key = Some(key);
         self.amp = 1.0;
-        self.velocity = velocity;
+        (self.velocity, self.bend) = (velocity, 0.0);
     }
 
     fn note_off(&mut self, key: u8) {
@@ -240,6 +251,12 @@ impl Instrument for Bass808 {
     fn all_off(&mut self) {
         // It fades as any released note does: cut dead, every pass of a loop would click.
         self.key = None;
+    }
+
+    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
+        if self.key == Some(key) {
+            self.bend = bend;
+        }
     }
 
     fn idle(&self) -> bool {
@@ -264,7 +281,7 @@ impl Instrument for Bass808 {
         let g = db_to_gain(volume) * self.velocity / k.tanh();
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             self.pitch = self.target + (self.pitch - self.target) * glide;
-            let hz = 440.0 * fast_exp2((self.pitch + tune + punch * self.punch - 69.0) * (1.0 / 12.0));
+            let hz = 440.0 * fast_exp2((self.pitch + self.bend + tune + punch * self.punch - 69.0) * (1.0 / 12.0));
             self.phase = wrapped(self.phase + hz / self.rate);
             let y = fast_tanh(fast_sin(self.phase) * k) * self.amp * g;
             *l += y;

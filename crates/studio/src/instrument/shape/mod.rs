@@ -8,8 +8,8 @@ pub use envelope::{Env, Times, wave};
 pub use knobs::{KNOBS, PARAMS, PARTS, at};
 
 use self::knobs::{CUTOFF, HIGH, LOW, PAN, PITCH, RESONANCE, SYNC_BEATS, VOLUME, part};
-use super::Instrument;
 use super::knobs::seconds;
+use super::{Instrument, One, Own};
 use crate::dsp::{Svf, fast_exp2, fast_log2, key_to_hz};
 use crate::fx::Transport;
 
@@ -122,15 +122,11 @@ struct Look {
     pan: f32,
 }
 
-/// The most notes a shape of these knobs sounds at once.
-fn sounding(values: &[f32]) -> usize {
-    let knob = |i: usize| values.get(i).map_or(PARAMS[i].default, |v| v.clamp(PARAMS[i].min, PARAMS[i].max)).round();
-    if knob(at::MODE) > 0.0 { 1 } else { knob(at::VOICES) as usize }
-}
-
 /// The instruments a shape of these knobs is made with; none for an instrument played as it is.
 pub(crate) fn made(values: &[f32]) -> usize {
-    if values.is_empty() { 0 } else { sounding(values) + SPARE }
+    let d = PARAMS[at::VOICES];
+    let voices = values.get(at::VOICES).map_or(d.default, |v| v.clamp(d.min, d.max)).round() as usize;
+    if values.is_empty() { 0 } else { voices + SPARE }
 }
 
 /// See the module.
@@ -145,6 +141,9 @@ pub struct Shaped {
     /// The keys down in the order they were struck, for one voice to go back to.
     down: [u8; 32],
     downs: usize,
+    /// What the instrument glides and keeps to one voice by, done here in its place, and where those knobs stand.
+    own: Own,
+    knobs: (f32, f32),
     /// The LFOs that run on under every note.
     free: [f64; PARTS.len()],
     transport: Transport,
@@ -152,8 +151,14 @@ pub struct Shaped {
 
 impl Shaped {
     /// `make` gives an instrument for each voice; `values` are the knobs, a missing one at its default. Only as many
-    /// are made as they ask for, and turning up the voices later finds no more.
-    pub fn new(rate: f32, values: &[f32], mut make: impl FnMut() -> Box<dyn Instrument>) -> Self {
+    /// are made as they ask for, and turning up the voices later finds no more. `own` is how the instrument glides
+    /// by itself, and where its knobs for it stand.
+    pub(super) fn new(
+        rate: f32,
+        values: &[f32],
+        (own, knobs): (Own, (f32, f32)),
+        mut make: impl FnMut() -> Box<dyn Instrument>,
+    ) -> Self {
         let mut s = Self {
             rate,
             p: PARAMS.map(|d| d.default),
@@ -163,6 +168,8 @@ impl Shaped {
             last: None,
             down: [0; 32],
             downs: 0,
+            own,
+            knobs,
             free: [0.0; PARTS.len()],
             transport: Transport { bpm: 120.0, beat: 0.0, playing: false },
         };
@@ -195,9 +202,40 @@ impl Shaped {
         self.p[part(VOLUME, at::AMOUNT)] >= 0.5
     }
 
+    /// 0 for many notes, 1 for one struck anew, 2 for one joined: by the shape, or as the instrument is by itself.
+    fn mode(&self) -> usize {
+        let (glide, one) = self.knobs;
+        match (self.pick(at::MODE), self.own.one) {
+            (mode, _) if mode > 0 => mode,
+            (_, One::Always) => 2,
+            (_, One::Gliding) if glide > 0.0 => 2,
+            (_, One::Mode(_)) => one.round() as usize,
+            (_, One::Voices(_)) if one < 1.5 => 1 + usize::from(glide > 0.0),
+            _ => 0,
+        }
+    }
+
+    /// Notes that sound at once.
+    fn most(&self) -> usize {
+        let own = match self.own.one {
+            One::Voices(_) => (self.knobs.1.round() as usize).max(1),
+            _ => usize::MAX,
+        };
+        self.pick(at::VOICES).min(self.voices.len() - SPARE).min(own)
+    }
+
+    /// The seconds a glide takes, 0 for none, and whether only joined notes do.
+    fn glide(&self) -> (f32, bool) {
+        match self.p[at::GLIDE] {
+            g if g > 0.0 => (seconds(g), self.pick(at::GLIDE_WHEN) == 1),
+            _ => ((self.own.time)(self.knobs.0), self.mode() == 2),
+        }
+    }
+
     /// The semitones a new note on `key` starts away from it, at the one before.
     fn distance(&self, key: u8, joined: bool) -> f32 {
-        let glides = self.p[at::GLIDE] > 0.0 && (joined || self.pick(at::GLIDE_WHEN) == 0);
+        let (time, only) = self.glide();
+        let glides = time > 0.0 && (joined || !only);
         self.last.filter(|_| glides).map_or(0.0, |l| f32::from(l) - f32::from(key))
     }
 
@@ -230,7 +268,7 @@ impl Shaped {
 
     /// Past the limit, the note let go first or else the oldest is cut.
     fn make_room(&mut self) {
-        let most = sounding(&self.p).min(self.voices.len() - SPARE);
+        let most = self.most();
         while self.voices.iter().filter(|v| v.sounding()).count() >= most {
             let sounding = self.voices.iter_mut().filter(|v| v.sounding());
             let Some(oldest) = sounding.min_by_key(|v| (v.life == Life::Held, v.started)) else { return };
@@ -255,11 +293,14 @@ impl Shaped {
         v.tuned = (0.0, 0.0);
         v.inst.note_on(key, velocity);
         self.last = Some(key);
+        for (_, v) in self.voices.iter_mut().enumerate().filter(|(k, _)| *k != i) {
+            v.inst.beside(key, velocity);
+        }
     }
 
     /// The held note taken over to `key` without being struck again; false when none is.
     fn join(&mut self, key: u8) -> bool {
-        let glides = self.p[at::GLIDE] > 0.0;
+        let glides = self.glide().0 > 0.0;
         let Some(v) = self.voices.iter_mut().filter(|v| v.life == Life::Held).max_by_key(|v| v.started) else {
             return false;
         };
@@ -271,7 +312,7 @@ impl Shaped {
 
     /// The one voice goes to `key`: joined on, or struck anew after the one before is cut.
     fn alone(&mut self, key: u8, velocity: f32, joined: bool) {
-        if self.pick(at::MODE) == 2 && self.join(key) {
+        if self.mode() == 2 && self.join(key) {
             return;
         }
         self.voices.iter_mut().for_each(Voice::cut);
@@ -339,7 +380,7 @@ impl Shaped {
         let n = left.len();
         let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
         let (enveloped, kind) = (self.enveloped(), self.pick(at::FILTER));
-        let slide = (-4.6 * n as f32 / (seconds(self.p[at::GLIDE]) * self.rate).max(1.0)).exp();
+        let slide = (-4.6 * n as f32 / (self.glide().0 * self.rate).max(1.0)).exp();
         let mut looks = [None; BLOCK / TICK];
         let ticks = n.div_ceil(TICK);
         for (t, look) in looks[..ticks].iter_mut().enumerate() {
@@ -448,7 +489,7 @@ impl Instrument for Shaped {
         let key = key.min(127);
         let joined = self.downs > 0;
         self.press(key);
-        if self.pick(at::MODE) > 0 {
+        if self.mode() > 0 {
             return self.alone(key, velocity, joined);
         }
         self.make_room();
@@ -460,7 +501,7 @@ impl Instrument for Shaped {
         let enveloped = self.enveloped();
         let Some(i) = self.voices.iter().position(|v| v.life == Life::Held && v.key == key) else { return };
         // One voice goes back to the key still down.
-        if self.pick(at::MODE) > 0 && self.downs > 0 {
+        if self.mode() > 0 && self.downs > 0 {
             let (back, velocity) = (self.down[self.downs - 1], self.voices[i].velocity);
             return self.alone(back, velocity, true);
         }
@@ -517,7 +558,11 @@ impl Instrument for Shaped {
     }
 
     fn set(&mut self, index: usize, value: f32) {
-        self.voices.iter_mut().for_each(|v| v.inst.set(index, value));
+        match index {
+            i if self.own.glide == Some(i) => self.knobs.0 = value,
+            i if self.own.one.knob() == Some(i) => self.knobs.1 = value,
+            _ => self.voices.iter_mut().for_each(|v| v.inst.set(index, value)),
+        }
     }
 
     fn shape(&mut self, index: usize, value: f32) {

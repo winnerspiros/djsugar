@@ -861,6 +861,20 @@ impl Instrument for Sampler {
         }
     }
 
+    fn beside(&mut self, key: u8, velocity: f32) {
+        let key = key.min(127);
+        let hard = (velocity * 127.0).round().clamp(1.0, 127.0) as u8;
+        let turn = self.turns[usize::from(key)];
+        self.turns[usize::from(key)] = turn.wrapping_add(1);
+        for z in self.zones.iter().filter(|z| z.region.choke > 0 && z.takes(key, hard, turn, 0.0)) {
+            for v in self.voices.iter_mut().filter(|v| v.env.stage != Stage::Idle) {
+                if self.zones[v.zone].region.choke == z.region.choke {
+                    v.env.stage = Stage::Cut;
+                }
+            }
+        }
+    }
+
     fn all_off(&mut self) {
         for v in &mut self.voices {
             v.env.release();

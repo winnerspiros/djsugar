@@ -52,6 +52,8 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn hurry(&mut self, _key: u8, _by: f32) {}
     /// Every sounding note let go at once (stop, loop wrap, seek).
     fn all_off(&mut self);
+    /// A note was struck on another of this same instrument, one a voice: what it silences or counts here follows.
+    fn beside(&mut self, _key: u8, _velocity: f32) {}
     /// A sounding note bent (semitones), pressed and slid (0 to 1); instruments without expression ignore it.
     fn expression(&mut self, _key: u8, _bend: f32, _pressure: f32, _slide: f32) {}
     /// A sounding note placed left (-1) to right (1); instruments without voices of their own ignore it.
@@ -257,8 +259,32 @@ impl InstrumentSpec {
     pub fn build(&self, bank: &Bank, rate: f32) -> Box<dyn Instrument> {
         match self.shape.is_empty() {
             true => self.plain(bank, rate),
-            false => Box::new(shape::Shaped::new(rate, &self.shape, || self.plain(bank, rate))),
+            false => {
+                let own = self.own();
+                let mut alone = self.clone();
+                alone.params = (0..self.descs().len()).map(|i| if own.owns(i) { 0.0 } else { self.value(i) }).collect();
+                let at = |i: Option<usize>| i.map_or(0.0, |i| self.value(i));
+                let knobs = (at(own.glide), at(own.one.knob()));
+                Box::new(shape::Shaped::new(rate, &self.shape, (own, knobs), || alone.plain(bank, rate)))
+            }
         }
+    }
+
+    /// The knobs it glides and keeps to one voice by, which a shape around it takes over.
+    fn own(&self) -> Own {
+        let millis: fn(f32) -> f32 = |v| v * 0.001;
+        let (glide, time, one) = match self.kind {
+            Kind::Synth => (Some(synth::GLIDE), millis, One::Gliding),
+            Kind::Sampler { .. } | Kind::Zones { .. } => {
+                (Some(sampler::knob::GLIDE), millis, One::Voices(sampler::knob::VOICES))
+            }
+            Kind::Bass808 => (Some(drums::BASS_GLIDE), millis, One::Always),
+            Kind::Deep { .. } => (Some(deep::at::GLIDE), knobs::seconds as fn(f32) -> f32, One::Mode(deep::at::MODE)),
+            Kind::Trio => (Some(trio::GLIDE), knobs::seconds as fn(f32) -> f32, One::Mode(trio::MODE)),
+            Kind::Bass => (Some(bass::GLIDE), knobs::seconds as fn(f32) -> f32, One::Always),
+            _ => (None, millis, One::Never),
+        };
+        Own { glide, time, one }
     }
 
     /// The instrument alone.
@@ -285,6 +311,43 @@ impl InstrumentSpec {
             inst.set(i, self.value(i));
         }
         inst
+    }
+}
+
+/// How an instrument glides and keeps to one voice by knobs of its own.
+#[derive(Clone, Copy, Debug)]
+struct Own {
+    glide: Option<usize>,
+    /// Its glide knob in seconds.
+    time: fn(f32) -> f32,
+    one: One,
+}
+
+/// When an instrument plays one note at a time.
+#[derive(Clone, Copy, Debug)]
+enum One {
+    Never,
+    Always,
+    /// While it glides.
+    Gliding,
+    /// By a knob of many, one struck anew or one joined.
+    Mode(usize),
+    /// By how many voices a knob leaves it.
+    Voices(usize),
+}
+
+impl One {
+    fn knob(self) -> Option<usize> {
+        match self {
+            One::Mode(i) | One::Voices(i) => Some(i),
+            _ => None,
+        }
+    }
+}
+
+impl Own {
+    fn owns(&self, i: usize) -> bool {
+        self.glide == Some(i) || self.one.knob() == Some(i)
     }
 }
 
