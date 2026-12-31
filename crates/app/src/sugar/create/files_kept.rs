@@ -102,8 +102,7 @@ impl Create {
                 }
                 Err(e) => crate::log::note(&format!("Create could not keep the unsaved song: {e}")),
             }
-        } else if let Some(path) =
-            self.shelf.choices.recent.iter().map(|r| r.0.clone()).find(|p| p.exists()).filter(|_| reopen)
+        } else if let Some(path) = self.shelf.choices.recent.iter().map(|r| r.0.clone()).find(|p| reopen && p.exists())
         {
             self.open_file(s, path);
         } else if !self.shelf.choices.start.is_empty()
@@ -605,6 +604,12 @@ mod tests {
         next.view = crate::state::View::Create;
         paint_at(&mut next, 1600.0, 1000.0);
         assert_eq!((&*next.create.project.name, next.create.project.bpm), ("One", 91.0));
+        next.create.shelf.choices.reopen = false;
+        next.create.shelf.choices.save();
+        let mut new = State::new(None, |_| None, None, 48_000);
+        new.view = crate::state::View::Create;
+        paint_at(&mut new, 1600.0, 1000.0);
+        assert!(new.create.path.is_none() && *new.create.project.name != *"One", "a new song when not asked for");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }
