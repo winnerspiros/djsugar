@@ -12,6 +12,8 @@ pub enum Slot {
     Source,
     /// The insert effect at this position.
     Insert(u8),
+    /// The shape around the track's instrument.
+    Shape,
 }
 
 pub const STRIP_GAIN: u8 = 0;
@@ -47,7 +49,8 @@ impl ParamId {
         let slot = match self.slot {
             Slot::Strip => 0u32,
             Slot::Source => 1,
-            Slot::Insert(n) => 2 + u32::from(n.min(253)),
+            Slot::Insert(n) => 2 + u32::from(n.min(252)),
+            Slot::Shape => 255,
         };
         (u32::from(self.strip) << 16) | (slot << 8) | u32::from(self.index)
     }
@@ -56,6 +59,7 @@ impl ParamId {
         let slot = match (v >> 8) & 0xFF {
             0 => Slot::Strip,
             1 => Slot::Source,
+            255 => Slot::Shape,
             n => Slot::Insert((n - 2) as u8),
         };
         Self { strip: (v >> 16) as u16, slot, index: v as u8 }
@@ -121,6 +125,7 @@ mod tests {
             ParamId::new(0, Slot::Strip, STRIP_GAIN),
             ParamId::new(7, Slot::Source, 12),
             ParamId::new(65_535, Slot::Insert(9), 255),
+            ParamId::new(3, Slot::Shape, 86),
         ] {
             assert_eq!(ParamId::unpack(id.pack()), id);
         }

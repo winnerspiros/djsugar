@@ -465,7 +465,12 @@ pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, bank: &Bank, setup: &
         nudge: Nudge { late: Late::new(delay.max(0.0) as usize), ..Nudge::default() },
         early: (-delay).max(0.0) as usize,
         compensate: p.compensate,
-        followers: s.followers.iter().filter(|f| f.slot != Slot::Source).filter_map(follows).collect(),
+        followers: s
+            .followers
+            .iter()
+            .filter(|f| !matches!(f.slot, Slot::Source | Slot::Shape))
+            .filter_map(follows)
+            .collect(),
     };
     strip.place();
     strip.heard = if strip.mute { [0.0; 4] } else { strip.matrix };
