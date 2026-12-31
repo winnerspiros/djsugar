@@ -477,16 +477,15 @@ impl Graph {
         let order: Vec<usize> = g.plan.order().filter_map(|t| t.checked_sub(g.sources.len())).collect();
         order.into_iter().for_each(|i| g.settle_late(i));
         g.solo(&routes);
-        for i in 0..g.nodes.len() {
-            let on = |f: From| f.strip() == i;
-            let listened: Vec<From> = g
-                .nodes
-                .iter()
-                .flat_map(|n| n.inputs.iter().map(|x| x.from).chain(n.keys.iter().map(|k| k.from)))
-                .filter(|&f| on(f))
-                .collect();
-            let copy = |f: From| listened.contains(&f).then(|| Stereo::new(BLOCK));
-            (g.nodes[i].input, g.nodes[i].dry) = (copy(From::Input(i)), copy(From::Dry(i)));
+        let heard = g.nodes.iter().flat_map(|n| n.inputs.iter().map(|x| x.from).chain(n.keys.iter().map(|k| k.from)));
+        for f in heard.collect::<Vec<_>>() {
+            // A copy where something listens before a strip's fader or its effects.
+            let copy = match f {
+                From::Input(i) => &mut g.nodes[i].input,
+                From::Dry(i) => &mut g.nodes[i].dry,
+                _ => continue,
+            };
+            copy.get_or_insert_with(|| Stereo::new(BLOCK));
         }
         g.automate(automation::compile(strips.iter().flat_map(|s| &s.1.automation), |id| p.value_of(id)));
         let at = |t: i64| g.tempo.sample_at(t as f64).round().max(0.0) as u64;
