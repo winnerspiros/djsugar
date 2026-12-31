@@ -744,8 +744,21 @@ impl Create {
         lead.or_else(|| clips.iter().rposition(on))
     }
 
-    /// A clip of what is being placed, at tick `at` of `track`; None when nothing is picked for it.
+    /// A clip of what is being placed, at tick `at` of `track`, or of what the track keeps to; None when nothing is
+    /// picked for it.
     fn fresh_clip(&self, track: usize, at: u32) -> Option<Clip> {
+        let mut c = self.picked_clip(track, at)?;
+        // A track that keeps to its content takes the clip it holds most of.
+        if self.project.tracks.get(track).is_some_and(|t| t.content)
+            && let Some(own) = self.most_of(track)
+        {
+            c = Clip { launched: false, group: 0, ..own.clone() };
+            c.set_ticks(at, own.len_ticks(), own.offset_ticks());
+        }
+        Some(c)
+    }
+
+    fn picked_clip(&self, track: usize, at: u32) -> Option<Clip> {
         let p = &self.project;
         let step = at / STEP;
         let bar = self.bar_of(at).1 / STEP;
@@ -760,12 +773,6 @@ impl Create {
             2 => self.automation_clip(track, step, bar * 4),
             _ => Clip::new(track, step, bar, Kind::Cue(self.cue)),
         };
-        // A track that keeps to its content takes the clip it holds most of.
-        if self.project.tracks.get(track).is_some_and(|t| t.content)
-            && let Some(own) = self.most_of(track)
-        {
-            c = Clip { launched: false, group: 0, ..own.clone() };
-        }
         let (len, off) = (c.len_ticks(), c.offset_ticks());
         c.set_ticks(at, len, off);
         Some(c)
@@ -1774,8 +1781,14 @@ impl Create {
 
     /// A sound dropped on the song at `at`: an audio clip there, on the snap.
     pub(super) fn drop_audio(&mut self, s: &mut State, name: &str, path: PathBuf, at: (f32, f32)) {
+        let (from, track) = self.drop_spot(at);
+        self.put_audio(s, name, path, track, from);
+    }
+
+    /// The tick and track a sound let go at a point of the song goes to.
+    pub(super) fn drop_spot(&self, at: (f32, f32)) -> (u32, usize) {
         let (tick, track) = self.spot(at);
-        self.put_audio(s, name, path, track.max(0) as usize, self.placed_at(tick.max(0) as u32));
+        (self.placed_at(tick.max(0) as u32), track.max(0) as usize)
     }
 
     /// A sound put on the song at the cursor, on the first track with nothing over it or after it.
@@ -1785,8 +1798,11 @@ impl Create {
     }
 
     fn put_audio(&mut self, s: &mut State, name: &str, path: PathBuf, track: usize, at: u32) {
+        if !self.free(track) {
+            return say(s, format!("{} is locked: its list unlocks it", self.track_name(track)));
+        }
         (self.picked, self.place) = (Some((name.to_owned(), path)), 1);
-        let Some(c) = self.fresh_clip(track, at) else { return };
+        let Some(c) = self.picked_clip(track, at) else { return };
         self.edit();
         self.project.clips.push(c);
         let i = self.project.clips.len() - 1;

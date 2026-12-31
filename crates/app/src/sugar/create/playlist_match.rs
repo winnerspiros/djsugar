@@ -38,6 +38,16 @@ impl Create {
         }
     }
 
+    /// The steps of the song the sound at `path` will take when it is put down, as far as is known before it is heard.
+    pub(super) fn steps_of(&self, path: &Path) -> u32 {
+        let known = meta_cache::get(path).filter(|m| self.list.matching && m.bpm > 0.0 && m.secs >= LOOP);
+        let steps = known.map_or_else(
+            || sugar_decode::seconds(path).unwrap_or(8.0) / self.project.seconds_per_step(),
+            |m| f64::from(m.secs * m.bpm / 15.0),
+        );
+        (steps as u32).max(1)
+    }
+
     /// Takes what was heard since the last frame to the clips waiting for it, those not turned by hand meanwhile.
     pub(super) fn match_tick(&mut self, s: &mut State) {
         // Not under a finger: a clip being carried goes back to how it was taken at each move.

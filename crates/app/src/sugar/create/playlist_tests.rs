@@ -661,6 +661,28 @@ fn a_box_cuts_out_what_it_holds() {
 }
 
 #[test]
+fn a_dropped_sound_goes_where_it_is_let_go_and_never_onto_a_locked_track() {
+    let mut s = song(DESK);
+    let path = std::path::PathBuf::from("/t/hit.wav");
+    for t in [0, 1] {
+        s.create.project.track_mut(t).fixed = true;
+    }
+    s.create.project.track_mut(2).content = true;
+    s.create.project.clips.push(Clip::new(2, 0, 16, Kind::Pattern(0)));
+    let n = s.create.project.clips.len();
+    let put = |s: &mut State, track: f32| {
+        let at = on(s, 37.0, track, 0.5);
+        s.with_create(|c, s| c.drop_audio(s, "Hit", path.clone(), at));
+    };
+    put(&mut s, 1.0);
+    assert_eq!(s.create.project.clips.len(), n, "a locked track takes nothing");
+    put(&mut s, 2.0);
+    let c = s.create.project.clips.last().unwrap();
+    assert_eq!((c.at, c.track, &c.kind), (32, 2, &Kind::Audio(path.clone())), "itself, whatever the track keeps to");
+    assert_eq!(s.create.free_track(200, 16), 2, "the first that is not locked");
+}
+
+#[test]
 fn a_line_stays_in_time_as_its_clip_is_pulled_and_goes_with_it_when_stretched() {
     let mut s = song(DESK);
     let param = ParamId::new(1, Slot::Strip, STRIP_PAN);
@@ -1294,6 +1316,7 @@ fn song_shots() {
         ("song_desktop_line", 1920, 1080, 1.0),
         ("song_desktop_live", 1920, 1080, 1.0),
         ("song_desktop_groups", 1920, 1080, 1.0),
+        ("song_desktop_drop", 1920, 1080, 1.0),
         ("song_upright", 1080, 2316, 2.6),
         ("song_upright_point", 1080, 2316, 2.6),
     ] {
@@ -1386,6 +1409,14 @@ fn song_shots() {
             s.create.open_menu(Menu::Tempo(0), (120.0, 300.0));
             s.create.list.menu_since = None;
             s.create.rename(&mut State::new(None, |_| None, None, 48_000), Named::Song(Typed::Tempo(0)));
+        }
+        if name == "song_desktop_drop" {
+            // A row of the browser under the finger, carried over the song.
+            let r = s.rect_of(Target::Create(Cr::Item(4))).expect("the browser is beside the song");
+            s.pointer_down(1, r.x + 20.0, r.y + 20.0);
+            let at = on(&s, 36.0, 8.0, 0.5);
+            let (name, what) = ("Vox".into(), rack_drop::Browsed::File(vox.clone()));
+            s.create.carry = Some(Box::new(rack_drop::Carry { name, what, at, steps: 100 }));
         }
         if name == "song_phone_drag" {
             let (a, b) = (on(&s, 20.0, 0.0, 0.6), on(&s, 60.0, 2.0, 0.6));
