@@ -157,6 +157,8 @@ pub enum Group {
     Stereo,
     Pitch,
     Beat,
+    /// Several effects in one slot, for one kind of sound.
+    Chain,
 }
 
 impl Group {
@@ -172,6 +174,7 @@ impl Group {
             Group::Stereo => "Stereo",
             Group::Pitch => "Pitch",
             Group::Beat => "Beat",
+            Group::Chain => "All in one",
         }
     }
 }
@@ -285,10 +288,10 @@ effects! {
     Imager "Imager" Stereo IMAGER_PARAMS Imager;
     Heat "Heat" Drive HEAT_PARAMS Heat;
     Double "Double" Modulation DOUBLE_PARAMS Double;
-    Strip "Strip" Dynamics STRIP_PARAMS Strip;
+    Strip "Strip" Chain STRIP_PARAMS Strip;
     Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
     Blur "Blur" Reverb BLUR_PARAMS Blur;
-    Rig "Rig" Drive RIG_PARAMS Rig;
+    Rig "Rig" Chain RIG_PARAMS Rig;
     Pump "Pump" Dynamics PUMP_PARAMS Pump;
     Rider "Rider" Dynamics RIDER_PARAMS Rider;
     Tilt "Tilt" Eq TILT_PARAMS Tilt;
@@ -301,8 +304,8 @@ effects! {
     Looper "Loop" Beat LOOP_PARAMS Looper;
     Sweep "Sweep" Filter SWEEP_PARAMS Sweep;
     Rise "Rise" Beat RISE_PARAMS Rise;
-    Voice "Voice" Dynamics VOICE_PARAMS Voice;
-    Drums "Drums" Dynamics DRUMS_PARAMS Drums;
+    Voice "Voice" Chain VOICE_PARAMS Voice;
+    Drums "Drums" Chain DRUMS_PARAMS Drums;
 }
 
 impl EffectKind {
