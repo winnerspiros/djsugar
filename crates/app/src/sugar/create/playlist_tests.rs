@@ -919,8 +919,10 @@ fn song_shots() {
         ("song_phone", 2316u32, 1080u32, 2.6f32),
         ("song_phone_menu", 2316, 1080, 2.6),
         ("song_desktop", 1920, 1080, 1.0),
+        ("song_desktop_menu", 1920, 1080, 1.0),
         ("song_desktop_line", 1920, 1080, 1.0),
         ("song_desktop_live", 1920, 1080, 1.0),
+        ("song_desktop_groups", 1920, 1080, 1.0),
         ("song_upright", 1080, 2316, 2.6),
     ] {
         let size = (w as f32 / scale, h as f32 / scale);
@@ -976,6 +978,15 @@ fn song_shots() {
         if name == "song_desktop_line" {
             s.create.list.row = 72.0;
         }
+        if name == "song_desktop_groups" {
+            // One group open and one folded, a tall track and a locked one.
+            let p = &mut s.create.project;
+            for t in [1, 2, 4, 5] {
+                p.track_mut(t).under = true;
+            }
+            (p.track_mut(0).name, p.track_mut(3).name) = ("Drums".into(), "Tops".into());
+            (p.track_mut(3).folded, p.track_mut(2).fixed, p.track_mut(6).size) = (true, true, 200);
+        }
         if name == "song_desktop_live" {
             s.create.launch = true;
             for i in [0, 20, audio] {
@@ -988,7 +999,7 @@ fn song_shots() {
             std::thread::sleep(std::time::Duration::from_millis(5));
             s.create.list.waves.collect();
         }
-        if name == "song_phone_menu" {
+        if name.ends_with("_menu") {
             s.create.open_menu(Menu::Clip, (400.0, 150.0));
             s.create.list.menu_since = None;
         }
