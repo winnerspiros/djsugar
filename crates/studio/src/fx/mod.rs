@@ -1,8 +1,10 @@
 //! Insert effects, a file per group: equalizers, dynamics, distortion, filters, echoes, reverbs, modulation and the
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
+mod blur;
 mod convolve;
 mod delay;
+mod double;
 mod drive;
 mod dynamics;
 mod eq;
@@ -21,14 +23,18 @@ mod rhythm;
 mod smear;
 mod space;
 mod stereo;
+mod strip;
 #[cfg(test)]
 mod testkit;
+mod vinyl;
 mod vocoder;
 
 use serde::{Deserialize, Serialize};
 
+pub use blur::*;
 pub use convolve::*;
 pub use delay::*;
+pub use double::*;
 pub use drive::*;
 pub use dynamics::*;
 use eq::HEARS;
@@ -47,6 +53,8 @@ pub use rhythm::*;
 pub use smear::*;
 pub use space::*;
 pub use stereo::*;
+pub use strip::*;
+pub use vinyl::*;
 pub use vocoder::*;
 
 use crate::param::{Desc, desc};
@@ -245,6 +253,10 @@ effects! {
     Smear "Smear" Filter SMEAR_PARAMS Smear;
     Imager "Imager" Stereo IMAGER_PARAMS Imager;
     Heat "Heat" Drive HEAT_PARAMS Heat;
+    Double "Double" Modulation DOUBLE_PARAMS Double;
+    Strip "Strip" Dynamics STRIP_PARAMS Strip;
+    Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
+    Blur "Blur" Reverb BLUR_PARAMS Blur;
 }
 
 impl EffectKind {
@@ -374,6 +386,10 @@ impl EffectSpec {
             (EffectKind::Grain, 9) => &SWITCH,
             (EffectKind::Imager, 5) => &SOLOS,
             (EffectKind::Heat, 8) => &HEATS,
+            (EffectKind::Double, 0) => &VOICES,
+            (EffectKind::Strip, 15) => &STRIP_ORDERS,
+            (EffectKind::Vinyl, 3) => &MAINS,
+            (EffectKind::Blur, 3) => &SWITCH,
             _ => return None,
         })
     }
