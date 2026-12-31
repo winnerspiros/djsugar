@@ -90,6 +90,7 @@ impl EffectKind {
             EffectKind::Warp => super::warp::WARP_PRESETS,
             EffectKind::Lows => super::lows::LOWS_PRESETS,
             EffectKind::Lush => super::lush::LUSH_PRESETS,
+            EffectKind::Sift => super::sift::SIFT_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
