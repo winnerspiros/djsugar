@@ -239,6 +239,8 @@ pub struct Plan {
     pub click: bool,
     /// Steps of clicks before the music, while counting in.
     pub lead: u32,
+    /// The ticks of an open pattern played round, when that is not all of it.
+    pub part: Option<(u32, u32)>,
 }
 
 impl Live {
@@ -519,7 +521,8 @@ impl Live {
     /// Plays from the plan's start, after its count-in.
     pub fn play(&self) {
         self.studio.telemetry().meters.reset_loudness();
-        self.studio.locate(0);
+        let start = self.built.as_ref().and_then(|b| part(&b.0, b.1, b.2)).map_or(0, |p| i64::from(p.0) * TICK);
+        self.studio.locate(start);
         self.turns.set(self.turns.get() + 1);
         self.studio.play();
     }
@@ -848,11 +851,7 @@ impl Live {
 
     /// The song's step the build starts at.
     fn start_step(&self) -> u32 {
-        self.built.as_ref().map_or(0, |(p, w, n)| match w {
-            What::Song => n.region.map_or(n.from, |r| r.0),
-            What::Pattern(_) => span_of(p, *w, *n).0,
-            What::Launched => 0,
-        })
+        self.built.as_ref().map_or(0, |(_, w, n)| if *w == What::Song { n.region.map_or(n.from, |r| r.0) } else { 0 })
     }
 
     /// Messages keyboards sent since the last call.
@@ -1041,23 +1040,14 @@ fn put_states(p: &mut Project, states: &mut dyn Iterator<Item = Option<Vec<u8>>>
     }
 }
 
-/// The steps of `p` that `what` plays by `plan`, from the first to before the last. A pattern plays whole, or
-/// round the part of it the plan names.
-fn span_of(p: &Project, what: What, plan: Plan) -> (u32, u32) {
-    match what {
-        What::Song => plan.region.unwrap_or((plan.from.min(p.song_steps().saturating_sub(1)), p.song_steps())),
-        What::Pattern(i) => {
-            let len = p.patterns[i.min(p.patterns.len() - 1)].ticks() / super::STEP;
-            plan.region.filter(|r| r.0 < r.1 && r.1 <= len).unwrap_or((0, len))
-        }
-        What::Launched => (0, STAGE),
-    }
-}
-
 /// The engine's project for `what` played by `plan`: the music from its start moved to after the count-in and
 /// looped over its length there. Also that length in the engine's ticks.
 fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render::Built, i64) {
-    let (from, to) = span_of(p, what, plan);
+    let (from, to) = match what {
+        What::Song => plan.region.unwrap_or((plan.from.min(p.song_steps().saturating_sub(1)), p.song_steps())),
+        What::Pattern(i) => (0, p.patterns[i.min(p.patterns.len() - 1)].ticks() / super::STEP),
+        What::Launched => (0, STAGE),
+    };
     let lead = plan.lead;
     // Clips cut where playing starts, then moved so that start falls after the count-in.
     let clips: Vec<_> = render::clips(p, what)
@@ -1081,9 +1071,19 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     }
     let span = i64::from(steps * super::STEP) * TICK;
     let start = i64::from(lead * super::STEP) * TICK;
-    b.project.looped = Some((start, start + span));
+    b.project.looped = Some(match part(p, what, plan) {
+        Some((a, z)) => (i64::from(a) * TICK, i64::from(z) * TICK),
+        None => (start, start + span),
+    });
     b.project.origin = shift * i64::from(super::STEP) * TICK;
     (b, span)
+}
+
+/// The ticks of its pattern `plan` plays round: none while counting in, which leads to the pattern's start.
+fn part(p: &Project, what: What, plan: Plan) -> Option<(u32, u32)> {
+    let What::Pattern(i) = what else { return None };
+    let len = p.patterns.get(i)?.ticks();
+    plan.part.filter(|_| plan.lead == 0).map(|(a, b)| (a, b.min(len))).filter(|(a, b)| a < b)
 }
 
 /// The metronome under the launcher's timeline: a bar of clicks, looped, as launches count in the song's metre.

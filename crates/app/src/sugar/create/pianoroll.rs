@@ -446,8 +446,9 @@ pub struct Roll {
     ticked: Option<Instant>,
     seen: bool,
     wipe: record::Wipe,
-    /// The pattern and its steps that go round while it plays, and whether what plays is to start again there.
-    span: Option<(usize, u32, u32)>,
+    /// The ticks of the pattern played round, when that is not all of it.
+    pub part: Option<(u32, u32)>,
+    /// What plays is to start again, in the part just taken or let go.
     replay: bool,
     /// Kept between frames so that painting one allocates nothing: which notes are chosen, where notes start
     /// in order, and a line of text.
@@ -528,7 +529,7 @@ impl Default for Roll {
             spread: None,
             ticked: None,
             wipe: record::Wipe::default(),
-            span: None,
+            part: None,
             replay: false,
             seen: true,
             chosen: Vec::new(),
@@ -891,6 +892,9 @@ impl Create {
         if self.roll.on != on {
             let r = &mut self.roll;
             r.centre |= (r.on.0, r.on.1) != (on.0, on.1);
+            if r.on.0 != on.0 {
+                r.part = None;
+            }
             (r.on, r.hold, r.open, r.tapped) = (on, None, None, None);
             r.sel.clear();
             r.hush = r.hush.or_else(|| Some(crate::clock::now()));
@@ -3346,10 +3350,11 @@ mod tests {
     #[test]
     fn the_beats_of_the_chosen_notes_go_round_while_the_pattern_plays() {
         let mut s = open(PHONE, &[(0, 1, 60), (5, 2, 62), (12, 1, 64)]);
-        assert_eq!(s.create.plan(true).region, None, "a pattern plays whole");
+        assert_eq!(s.create.plan(true).part, None, "a pattern plays whole");
         s.create.roll.sel = vec![1];
         s.create_key(Key::Char('l'), shift());
-        assert_eq!(s.create.roll_looped(), Some((4, 8)), "the beat the note is in");
+        assert_eq!(s.create.roll_looped(), Some((4 * STEP, 8 * STEP)), "the beat the note is in");
+        assert_eq!(s.create.plan(true).part, Some((4 * STEP, 8 * STEP)));
         let (mut live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
         live.plan(s.create.plan(true));
         live.sync(&s.create.project, s.create.what());
@@ -3368,17 +3373,38 @@ mod tests {
         run(&mut s, 150);
         assert!(s.create.roll_head().is_some(), "and it is playing");
         s.create_key(Key::Char('l'), shift());
-        assert_eq!((s.create.roll_looped(), s.create.plan(true).region), (None, None), "let go");
+        assert_eq!((s.create.roll_looped(), s.create.plan(true).part), (None, None), "let go");
         s.create.roll.sel.clear();
         s.create.roll.marker = 5 * STEP;
         s.create_key(Key::Char('l'), shift());
         let bar = s.create.project.bar_steps();
-        assert_eq!(s.create.roll_looped(), Some((0, bar)), "none chosen: the cursor's bar");
+        assert_eq!(s.create.roll_looped(), Some((0, bar * STEP)), "none chosen: the cursor's bar");
         s.create.pattern = s.create.project.add_pattern();
+        paint_at(&mut s, PHONE.0, PHONE.1);
         assert_eq!(s.create.roll_looped(), None, "another pattern is not looped");
         let was = s.create.song;
         s.create_key(Key::Char('l'), Mods::default());
         assert_ne!(s.create.song, was, "L alone is still pattern or song, as everywhere in Create");
+    }
+
+    #[test]
+    fn a_take_that_replaces_clears_only_the_part_that_goes_round() {
+        let mut s = open(PHONE, &[(1, 1, 60), (5, 1, 62), (12, 1, 64)]);
+        s.create.roll.sel = vec![1];
+        s.create_key(Key::Char('l'), shift());
+        let (mut live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
+        live.plan(s.create.plan(true));
+        live.sync(&s.create.project, s.create.what());
+        live.play();
+        s.create.live = Some(live);
+        s.create.recording = true;
+        swipe(&mut s, Pr::Replace, &[(0.0, 0.0)]);
+        for _ in 0..150 {
+            let (mut l, mut r) = (vec![0.0f32; 800], vec![0.0f32; 800]);
+            voice.render(&mut l, &mut r);
+            paint_at(&mut s, PHONE.0, PHONE.1);
+        }
+        assert_eq!(notes(&s), [(1, 1, 60), (12, 1, 64)], "the note in the looped beat goes, those outside it stay");
     }
 
     #[test]
