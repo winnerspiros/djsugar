@@ -1,13 +1,14 @@
 //! The audio-thread [`Engine`] and the [`Studio`] handle the app keeps. Commands travel through a bounded queue;
 //! a new graph is built on the caller's thread and swapped in whole, and the old one comes back to be freed there.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::Instant;
 
 use crate::Setup;
-use crate::graph::{BLOCK, Clock, Graph, Mend};
+use crate::graph::{BLOCK, Clock, Graph, Laid, Mend};
 use crate::loudness::Meter;
 use crate::meters::{Meters, STRIPS};
 use crate::param::ParamId;
@@ -152,6 +153,7 @@ pub struct Studio {
     trash: Receiver<Box<Graph>>,
     telemetry: Arc<Telemetry>,
     setup: Setup,
+    laid: RefCell<Laid>,
     _helpers: Helpers,
 }
 
@@ -187,8 +189,9 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
     let telemetry = Arc::new(Telemetry::new());
     let count = setup.helpers.unwrap_or_else(helpers);
     let (pool, helpers) = pool(count, TASKS, setup.helper_start);
+    let mut laid = Laid::default();
     let engine = Engine {
-        graph: Box::new(Graph::build(project, bank, &setup)),
+        graph: Box::new(Graph::build_on(project, bank, &setup, &mut laid)),
         commands: rx,
         trash: trash_tx,
         telemetry: telemetry.clone(),
@@ -205,7 +208,7 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
         loudness: (!setup.offline).then(|| Meter::new(setup.sample_rate)),
         mend: Mend::default(),
     };
-    (Studio { commands: tx, trash: trash_rx, telemetry, setup, _helpers: helpers }, engine)
+    (Studio { commands: tx, trash: trash_rx, telemetry, setup, laid: RefCell::new(laid), _helpers: helpers }, engine)
 }
 
 impl Studio {
@@ -225,7 +228,8 @@ impl Studio {
 
     /// Rebuilds the graph for an edited project (here, not on the audio thread) and swaps it in.
     pub fn load(&self, project: &Project, bank: &Bank) -> bool {
-        self.send(Command::Graph(Box::new(Graph::build(project, bank, &self.setup))))
+        let graph = Graph::build_on(project, bank, &self.setup, &mut self.laid.borrow_mut());
+        self.send(Command::Graph(Box::new(graph)))
     }
 
     pub fn play(&self) -> bool {
@@ -305,6 +309,13 @@ impl Engine {
                 let was = self.pos;
                 let tick = self.graph.tempo.tick_at(was as f64);
                 self.pos = g.tempo.sample_at(tick).round().max(0.0) as u64;
+                // A loop that now ends before the playhead takes it along.
+                let inside = |l: Option<(u64, u64)>, at: u64| l.is_some_and(|(a, b)| a <= at && at < b);
+                if let (true, Some((a, b))) = (self.looping && inside(self.graph.looped, was), g.looped)
+                    && self.pos >= b
+                {
+                    self.pos = a + (self.pos - a) % (b - a).max(1);
+                }
                 g.seek(self.pos);
                 self.wrapped = self.wrapped.and(g.looped);
                 if !g.adopt(&mut self.graph, self.pos, was) {
@@ -396,7 +407,7 @@ impl Engine {
             {
                 self.pos = a;
                 self.wrapped = span;
-                self.graph.seek(a);
+                self.graph.wrap((a, b));
             }
             if self.wrapped.is_some_and(|(a, _)| self.pos >= a + self.graph.latency() as u64) {
                 self.wrapped = None;
@@ -530,6 +541,34 @@ mod tests {
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.play();
         assert_eq!(onsets(&render(&mut e, 160_000, 512)), [0, 24_000, 48_000, 96_000]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn notes_keep_to_a_gliding_tempo_and_an_edit_of_it_keeps_the_beat() {
+        let mut p = Project::new("Glide");
+        let mut bank = Bank::default();
+        let notes = (0..8).map(|i| Note::new(i * PPQ / 2, 100, 60, 1.0)).collect();
+        clicks(&mut p, &mut bank, notes);
+        p.tempo.glide(0, 100.0);
+        p.tempo.set(3 * PPQ, 160.0);
+        p.tempo.set_meter(2 * PPQ, 3, 8);
+        let at = |p: &Project, i: i64| p.tempo.sample_at((i * PPQ / 2) as f64).round() as usize;
+        let want: Vec<usize> = (0..8).map(|i| at(&p, i)).collect();
+        assert!(want[1] - want[0] > want[6] - want[5], "it speeds up");
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.play();
+        assert_eq!(onsets(&render(&mut e, 90_000, 256)), want);
+        // Halfway through the third half beat the song goes to a steady 120: the next note comes when its beat does.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.play();
+        let here = (want[2] + want[3]) / 2;
+        render(&mut e, here, here);
+        let tick = p.tempo.tick_at(here as f64);
+        p.tempo = crate::TempoMap::new(120.0);
+        s.load(&p, &bank);
+        let next = onsets(&render(&mut e, 20_000, 256))[0] as f64;
+        assert!((next - ((3 * PPQ / 2) as f64 - tick) * 25.0).abs() <= 1.0, "{next}");
     }
 
     #[test]

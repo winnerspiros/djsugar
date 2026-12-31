@@ -21,6 +21,11 @@ struct Kept {
     arrangements: Arc<[Arc<Arrangement>]>,
 }
 
+/// Whether two parts are alike: at once when they are one, as steps beside each other mostly share them.
+fn same<T: PartialEq + ?Sized>(a: &Arc<T>, b: &Arc<T>) -> bool {
+    Arc::ptr_eq(a, b) || **a == **b
+}
+
 /// `now` with every item `was` has already shared, whichever place it had; `was` itself when nothing changed.
 fn shared<T: Clone + PartialEq>(now: &[T], was: Option<&Arc<[Arc<T>]>>) -> Arc<[Arc<T>]> {
     let Some(was) = was else { return now.iter().cloned().map(Arc::new).collect() };
@@ -42,7 +47,9 @@ fn rest_of(p: &Project) -> Project {
         about: p.about.clone(),
         markers: p.markers.clone(),
         tracks: p.tracks.clone(),
+        mixes: p.mixes.clone(),
         plugins: p.plugins.clone(),
+        impulses: p.impulses.clone(),
         tempo: p.tempo.clone(),
         metre: p.metre.clone(),
         channels: Vec::new(),
@@ -70,14 +77,14 @@ impl Kept {
         }
     }
 
-    /// Whether it is what `other` is, both kept one after the other.
+    /// Whether it is what `other` is.
     fn same(&self, other: &Kept) -> bool {
-        Arc::ptr_eq(&self.rest, &other.rest)
-            && Arc::ptr_eq(&self.channels, &other.channels)
-            && Arc::ptr_eq(&self.patterns, &other.patterns)
-            && Arc::ptr_eq(&self.strips, &other.strips)
-            && Arc::ptr_eq(&self.clips, &other.clips)
-            && Arc::ptr_eq(&self.arrangements, &other.arrangements)
+        same(&self.rest, &other.rest)
+            && same(&self.channels, &other.channels)
+            && same(&self.patterns, &other.patterns)
+            && same(&self.strips, &other.strips)
+            && same(&self.clips, &other.clips)
+            && same(&self.arrangements, &other.arrangements)
     }
 
     /// Makes `p` this again, the launcher playing on.
@@ -97,10 +104,10 @@ impl Kept {
     /// What the edit from this to `after` was, in a few words.
     fn change(&self, after: &Kept) -> String {
         let (a, b) = (&*self.rest, &*after.rest);
-        if !Arc::ptr_eq(&self.channels, &after.channels) {
+        if !same(&self.channels, &after.channels) {
             return changed(&self.channels, &after.channels, "channel", |c| &c.name, channel_change);
         }
-        if !Arc::ptr_eq(&self.patterns, &after.patterns) {
+        if !same(&self.patterns, &after.patterns) {
             let names = |c: usize| after.channels.get(c).map_or("", |c| c.name.as_str());
             return changed(
                 &self.patterns,
@@ -110,23 +117,26 @@ impl Kept {
                 |a, b| pattern_change(a, b, names),
             );
         }
-        if !Arc::ptr_eq(&self.strips, &after.strips) {
+        if !same(&self.strips, &after.strips) {
             return changed(&self.strips, &after.strips, "strip", |s| &s.name, strip_change);
         }
         if a.arrangement != b.arrangement || self.arrangements.len() != after.arrangements.len() {
             return "Arrangement".into();
         }
-        if !Arc::ptr_eq(&self.clips, &after.clips) {
+        if !same(&self.clips, &after.clips) {
             return clips_change(&self.clips, &after.clips);
         }
         let what = [
             (a.bpm != b.bpm || a.tempo != b.tempo, "Tempo"),
             (a.sig != b.sig || a.metre != b.metre, "Time signature"),
             (a.swing != b.swing, "Swing"),
+            (a.compensate != b.compensate, "Delay compensation"),
+            (a.plugins != b.plugins, "Plugin sound"),
             (a.markers != b.markers, "Markers"),
             (a.looped != b.looped, "Loop"),
             (a.tracks != b.tracks, "Tracks"),
             (a.root != b.root || a.scale != b.scale, "Scale"),
+            (a.mixes != b.mixes, "Kept mixes"),
             (a.name != b.name, "Project name"),
         ];
         what.iter().find(|w| w.0).map_or("Edit", |w| w.1).into()
@@ -142,12 +152,12 @@ fn changed<T: PartialEq>(
     f: impl Fn(&T, &T) -> String,
 ) -> String {
     let lone = |x: &[Arc<T>], y: &[Arc<T>]| {
-        let odd = x.iter().find(|i| !y.iter().any(|j| Arc::ptr_eq(i, j)));
+        let odd = x.iter().find(|i| !y.iter().any(|j| same(i, j)));
         odd.or(x.last()).map(|i| name(i).to_owned()).unwrap_or_default()
     };
     match a.len().cmp(&b.len()) {
-        std::cmp::Ordering::Less => return format!("Add {what} {}", lone(b, a)),
-        std::cmp::Ordering::Greater => return format!("Remove {what} {}", lone(a, b)),
+        std::cmp::Ordering::Less => return format!("Add {}", titled(what, &lone(b, a))),
+        std::cmp::Ordering::Greater => return format!("Remove {}", titled(what, &lone(a, b))),
         std::cmp::Ordering::Equal => {}
     }
     let mut odd = a.iter().zip(b).filter(|(x, y)| x != y);
@@ -159,6 +169,11 @@ fn changed<T: PartialEq>(
         0 => f(x, y),
         n => format!("Edit {} {what}s", n + 1),
     }
+}
+
+/// "channel Lead", but "Pattern 2" for one that says what it is.
+fn titled(what: &str, name: &str) -> String {
+    if name.to_lowercase().starts_with(what) { name.to_owned() } else { format!("{what} {name}") }
 }
 
 fn channel_change(a: &Channel, b: &Channel) -> String {
@@ -204,6 +219,8 @@ fn strip_change(a: &Strip, b: &Strip) -> String {
         (a.sends != b.sends || a.output != b.output, "routing"),
         (a.width != b.width || a.flip != b.flip || a.swap != b.swap, "stereo"),
         (a.trim != b.trim, "trim"),
+        (a.delay != b.delay, "delay"),
+        (a.followers != b.followers, "followers"),
     ];
     format!("{} {}", b.name, what.iter().find(|w| w.0).map_or("look", |w| w.1))
 }
@@ -242,11 +259,14 @@ fn clips_change(a: &[Clip], b: &[Clip]) -> String {
 pub struct History {
     back: Vec<Kept>,
     ahead: Vec<Kept>,
+    /// Counts every change here, for a list drawn from it to know when it is old.
+    pub stamp: u64,
 }
 
 impl History {
     /// Keeps `before` as the step back from an edit about to be made.
     pub fn keep(&mut self, before: &Project) {
+        self.stamp += 1;
         let last = self.back.last();
         let kept = Kept::new(before, last);
         if last.is_none_or(|l| !l.same(&kept)) {
@@ -260,6 +280,7 @@ impl History {
 
     /// Back over the last edit; false when there is none. Kept steps that changed nothing are passed over.
     pub fn undo(&mut self, now: &mut Project) -> bool {
+        self.stamp += 1;
         let here = Kept::new(now, self.back.last());
         while let Some(k) = self.back.pop() {
             if !k.same(&here) {
@@ -273,15 +294,21 @@ impl History {
 
     pub fn redo(&mut self, now: &mut Project) -> bool {
         let Some(k) = self.ahead.pop() else { return false };
+        self.stamp += 1;
         let here = Kept::new(now, Some(&k));
         k.restore(now);
         self.back.push(here);
         true
     }
 
+    /// The project as it is, sharing with a step beside it.
+    fn here(&self, now: &Project) -> Kept {
+        Kept::new(now, self.back.last().or(self.ahead.last()))
+    }
+
     /// Every edit, oldest first, in a few words each, and how many of them stand: the rest are undone.
     pub fn list(&self, now: &Project) -> (Vec<String>, usize) {
-        let here = Kept::new(now, self.back.last());
+        let here = self.here(now);
         let states: Vec<&Kept> = self.back.iter().chain([&here]).chain(self.ahead.iter().rev()).collect();
         let named = |w: &[&Kept]| if w[0].same(w[1]) { String::from("No change") } else { w[0].change(w[1]) };
         (states.windows(2).map(named).collect(), self.back.len())
@@ -293,8 +320,9 @@ impl History {
         if n == self.back.len() {
             return false;
         }
+        self.stamp += 1;
         // One state at a time from one pile to the other, the project itself read only at the end.
-        let mut here = Kept::new(now, self.back.last());
+        let mut here = self.here(now);
         while self.back.len() > n {
             let Some(k) = self.back.pop() else { break };
             self.ahead.push(std::mem::replace(&mut here, k));
@@ -305,11 +333,6 @@ impl History {
         }
         here.restore(now);
         true
-    }
-
-    /// Forgets every step, for a project just opened.
-    pub fn clear(&mut self) {
-        *self = History::default();
     }
 }
 
@@ -376,7 +399,13 @@ mod tests {
         }
         assert!(h.jump(7, &mut p));
         assert_eq!((&p, h.list(&p).1), (&states[7], 7));
+        assert!(h.jump(0, &mut p) && h.list(&p).0[0] == edits[0].0, "named the same with every edit undone");
         assert!(h.jump(2, &mut p) && p == states[2] && h.jump(99, &mut p) && p == states[12]);
+        for n in 0..=12 {
+            h.jump(n, &mut p);
+            let names = h.list(&p).0;
+            assert!(names.iter().zip(&edits).all(|(a, b)| a == b.0), "at {n}: {names:?}");
+        }
     }
 
     #[test]

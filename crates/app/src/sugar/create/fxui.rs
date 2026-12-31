@@ -2,6 +2,7 @@
 //! learned or automated from its menu), and an effect opened from its slot with its picture, its knobs by
 //! section, its presets, a second setting to compare with, its sidechain and the picker of every effect there is.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use djsugar_studio::automation::Scale;
@@ -14,8 +15,9 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::fxui_pics::drawn;
 use super::kit::{self, S1, S2, S3, S4};
 use super::mixer::{SAFE, TINY, VALUE, cut, tint_of, toggle};
-use super::{Cr, Create, DIM, Grab, MIXER, Named, SMALL, SONG, SOUND, TEXT, TOUCH, chip, fade, hit, say};
-use crate::create::{Clip, Insert, KNOBS, Kind, Point, SLOTS, effect_kind};
+use super::{Cr, Create, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
+use crate::create::look;
+use crate::create::{Insert, KNOBS, SLOTS, effect_kind};
 use crate::state::{State, Target};
 
 /// How far a finger goes, in points, to turn a knob all the way; and how much finer with Shift held.
@@ -46,6 +48,9 @@ pub enum Fx {
     Kind(u8),
     Shut,
     On,
+    /// An outside plugin: picked, its window, its knobs.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Plug(super::fxui_plug::Pl),
     /// The effect heard by itself: only what it changes.
     Delta,
     /// The setting kept beside this one, swapped in.
@@ -105,6 +110,11 @@ pub(super) enum Over {
     Presets,
     Keys,
     Chains,
+    /// An outside plugin's parameters, to pick its knobs from; and the outside instruments.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Parameters,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Instruments,
     /// The places of this stepped knob.
     Places(ParamId),
 }
@@ -127,6 +137,9 @@ pub struct Panel {
     pub(super) part: u8,
     /// The page of knobs shown, where not all of them fit, and how many there were when last drawn.
     pub(super) page: u8,
+    /// An outside plugin was just given its knobs: they are still to be read where they stand.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(super) fresh: bool,
     pages: u8,
     scroll: f32,
     was: f32,
@@ -169,6 +182,7 @@ pub(super) fn hz(f: f32) -> String {
     if f >= 1000.0 { format!("{}k", (f / 100.0).round() / 10.0) } else { format!("{f:.0}") }
 }
 
+#[cfg(test)]
 pub(super) fn fx_name(kind: u8) -> &'static str {
     effect_kind(kind).map_or("", EffectKind::name)
 }
@@ -183,7 +197,7 @@ fn kind_places(kind: &EffectKind, id: ParamId) -> Places {
 /// A knob on a board: what it is, its value in words, and the places of a stepped one.
 pub(super) struct Item {
     pub id: ParamId,
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub text: String,
     pub places: Places,
     pub v: f32,
@@ -220,30 +234,12 @@ pub(super) fn dial(p: &mut Painter, s: &mut State, r: Rect, room: Rect, d: &Dial
     let t = Target::Create(Cr::Turn(id));
     let k = (r.w - S2).min(r.h - 28.0).clamp(26.0, 84.0);
     let (cx, cy) = (r.x + r.w * 0.5, r.y + DIAL_TOP + k * 0.5);
-    let rad = k * 0.5;
-    let thick = (k * 0.09).max(3.0);
-    let lit = s.lit(t);
-    let u = d.at.clamp(0.0, 1.0);
-    p.text_in(
-        r.x + (r.w - p.text_width(TINY, d.name).min(r.w)) * 0.5,
-        r.y + 9.0,
-        r.w,
-        Style { colour: DIM, ..TINY },
-        d.name,
-    );
-    p.arc(cx, cy, rad, thick, 0.625, 0.75, kit::INK0);
-    let (a, b) = if d.centred { (u.min(0.5), u.max(0.5)) } else { (0.0, u) };
-    if b - a > 0.003 {
-        p.arc(cx, cy, rad, thick, 0.625 + a * 0.75, (b - a) * 0.75, if lit { TEXT } else { d.tint });
-    }
-    let body = rad - thick - 2.0;
-    p.disc(cx, cy + 1.5, body, fade(rgb(0x000000), 0x90), 0);
-    p.gradient(cx - body, cy - body, body * 2.0, body * 2.0, body, rgb(0x3a3a3f), rgb(0x1e1e21), 1.0, kit::LINE);
-    let (sn, cs) = ((0.625 + u * 0.75) * std::f32::consts::TAU).sin_cos();
-    let dot = (body * 0.2).max(2.5);
-    p.disc(cx + sn * body * 0.62, cy - cs * body * 0.62, dot, TEXT, TEXT);
-    let vw = p.text_width(VALUE, d.text).min(r.w);
-    p.text_in(r.x + (r.w - vw) * 0.5, cy + rad + 11.0, r.w, VALUE, d.text);
+    let name = Style { colour: kit::TEXT2, ..kit::CAPTION };
+    let push = kit::lift(s, t);
+    kit::centred(p, Rect::new(r.x - S1, r.y, r.w + S2, 12.0), name, d.name);
+    look::dial(p, (cx, cy), k * 0.5, (if d.centred { 0.5 } else { 0.0 }, d.at), d.tint, push);
+    let value = Style { colour: look::mix(TEXT, d.tint, push), ..kit::CAPTION };
+    kit::centred(p, Rect::new(r.x - S1, cy + k * 0.5 + 1.0, r.w + S2, 14.0), value, d.text);
     hit(s, touched, t);
 }
 
@@ -348,6 +344,7 @@ impl Create {
 
     /// A wheel over the dial of `id`; turned on by the same wheel, it stays one step to undo.
     pub(super) fn turn_wheel(&mut self, id: ParamId, dy: f32, fine: bool) {
+        self.turned(id);
         let now = crate::clock::now();
         let same = self.fx.wheeled.is_some_and(|(was, at)| was == id && crate::clock::elapsed(at) < SAME_TURN);
         if !same {
@@ -405,17 +402,6 @@ impl Create {
         }
     }
 
-    /// An automation clip for knob `id`. SHIM
-    fn automate(&mut self, s: &mut State, id: ParamId) {
-        let Some(v) = self.project.learned(id) else { return };
-        self.edit();
-        let track = self.project.clips.iter().map(|c| c.track + 1).max().unwrap_or(0);
-        let kind = Kind::Automation { param: id, points: vec![Point::new(0.0, v), Point::new(1.0, v)] };
-        self.project.clips.push(Clip::new(track, 0, 16, kind));
-        (self.section, self.song) = (SONG, true);
-        say(s, self.project.knob_label(id).unwrap_or_default());
-    }
-
     /// The knob menu over everything else in Create.
     pub(super) fn draw_knob_menu(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let Some((id, at)) = self.fx.menu else { return };
@@ -440,12 +426,21 @@ impl Create {
         p.text(x + w - S3 - vw, y + 28.0, kit::TITLE, &typed);
         let bw = (w - S2 * 2.0 - S1 * 3.0) / 4.0;
         for (n, (label, d)) in
-            [("TYPE", Dm::Type), ("RESET", Dm::Reset), ("AUTOMATE", Dm::Automate), ("LEARN", Dm::Learn)]
+            [("Type", Dm::Type), ("Reset", Dm::Reset), ("Automate", Dm::Automate), ("Learn", Dm::Learn)]
                 .into_iter()
                 .enumerate()
         {
             let b = Rect::new(x + S2 + n as f32 * (bw + S1), y + 44.0, bw, TOUCH);
             chip(p, s, b, label, false, Cr::Fx(Fx::Menu(d)));
+        }
+    }
+
+    /// What slot `x` holds, by name.
+    pub(super) fn slot_name(&self, x: &Insert) -> Cow<'static, str> {
+        match x.plugin.and_then(|n| self.project.plugins.get(usize::from(n))) {
+            // A file is named as its maker sells it; one without a file (an Audio Unit) only by its id.
+            Some(p) => p.file.file_stem().map_or(p.id.clone(), |f| f.to_string_lossy().into_owned()).into(),
+            None => effect_kind(x.kind).map_or("", EffectKind::name).into(),
         }
     }
 
@@ -531,10 +526,12 @@ impl Create {
             Fx::Shut => {
                 self.fx.over = Over::None;
                 // Shut with nothing picked, an empty slot has no panel to go back to.
-                if self.open_fx().is_none_or(|x| x.kind == 0) {
+                if self.open_fx().is_none_or(|x| x.is_empty()) {
                     self.insert = None;
                 }
             }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Fx::Plug(t) => self.plug_press(s, t),
             Fx::Kind(kind) => {
                 self.edit();
                 if let Some(ins) = self.open_fx() {
@@ -637,7 +634,7 @@ impl Create {
         }
     }
 
-    fn show(&mut self, over: Over) {
+    pub(super) fn show(&mut self, over: Over) {
         self.fx.over = if self.fx.over == over { Over::None } else { over };
         self.fx.scroll = 0.0;
     }
@@ -704,35 +701,40 @@ impl Create {
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         hit(s, r, Target::Create(Cr::Fx(Fx::Ground)));
         let y = r.y + S1;
-        let mut x = chip(p, s, Rect::new(r.x + S2, y, 84.0, TOUCH), "< MIXER", false, Cr::Fx(Fx::Close)) + S3;
+        let mut x = chip(p, s, Rect::new(r.x + S2, y, 84.0, TOUCH), "Mixer", false, Cr::Fx(Fx::Close)) + S3;
         p.rect(x, y + S3, 4.0, TOUCH - S3 * 2.0, 2.0, tint);
         let room = (r.w - 420.0).clamp(60.0, 150.0);
         x += S2 + p.text_in(x + S2, y + 30.0, room, Style::new(14.0, Weight::Bold, TEXT), &st.name) + S3;
         let kw = 132.0;
-        let filled: Vec<(usize, u8, bool)> =
-            st.inserts.iter().enumerate().filter(|x| x.1.kind > 0).map(|(n, x)| (n, x.kind, x.off)).collect();
-        for (n, kind, off) in filled {
-            let label = effect_kind(kind).map_or("", EffectKind::name);
+        let filled: Vec<(usize, Cow<'static, str>, bool)> = (st.inserts.iter().enumerate())
+            .filter(|x| !x.1.is_empty())
+            .map(|(n, x)| (n, self.slot_name(x), x.off))
+            .collect();
+        for (n, label, off) in &filled {
             let w = (p.text_width(kit::LABEL, label) + 18.0).max(TOUCH);
             if x + w > r.x + r.w - kw - S3 {
                 break;
             }
-            let look = match (n == usize::from(k), off) {
+            let look = match (*n == usize::from(k), *off) {
                 (true, _) => kit::Look::On(tint),
                 (_, true) => kit::Look::Quiet,
                 _ => kit::Look::Plain,
             };
-            kit::button(p, s, Rect::new(x, y, w, TOUCH), label, look, Target::Create(Cr::Fx(Fx::Slot(n as u8))));
+            kit::button(p, s, Rect::new(x, y, w, TOUCH), label, look, Target::Create(Cr::Fx(Fx::Slot(*n as u8))));
             x += w + S1;
         }
-        let name = effect_kind(ins.kind).map_or("PICK", EffectKind::name);
+        let name = if ins.is_empty() { "Pick".into() } else { self.slot_name(&ins) };
         let change = Rect::new(r.x + r.w - kw - S2, y, kw, TOUCH);
         chip(p, s, change, &format!("{name}  v"), self.fx.over == Over::Picker, Cr::Fx(Fx::Pick));
         let body = Rect::new(r.x + S2, y + TOUCH + S1, r.w - S4, r.h - TOUCH - S2 - S1);
         match self.fx.over {
-            Over::Picker => return self.picker(p, s, body, ins.kind),
+            Over::Picker => return self.picker(p, s, body, &ins),
             Over::Chains => return self.chain_list(p, s, body),
             _ => {}
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if ins.plugin.is_some() {
+            return self.plug_panel(p, s, body, (i, k), &ins, tint);
         }
         let Some(kind) = effect_kind(ins.kind) else { return };
         let used = self.tools(p, s, body, (i, k), &ins, tint);
@@ -753,7 +755,7 @@ impl Create {
             let gh = (body.h - self.knob_room(&spec, body.w) - S2).clamp(body.h * 0.35, body.h * 0.7).floor();
             (Rect::new(body.x, body.y, body.w, gh), Rect::new(body.x, body.y + gh + S2, body.w, body.h - gh - S2))
         };
-        p.outlined(graph.x, graph.y, graph.w, graph.h, kit::R3, rgb(0x0c0d10), 1.0, kit::LINE_SOFT);
+        kit::well(p, graph);
         self.fx_picture(p, s, graph, &ins, &spec, (i, k), tint);
         self.fx_knobs(p, s, knobs, &ins, &spec, (i, k), tint);
     }
@@ -766,14 +768,14 @@ impl Create {
         let plain = ins.knobs == Insert::new(ins.kind).knobs;
         let name = on.map_or(if plain { "As it starts" } else { "Own setting" }, |n| all[n].0.as_str()).to_owned();
         let mut x = r.x;
-        toggle(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "ON", !ins.off, SAFE, Cr::Fx(Fx::On));
+        toggle(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "On", !ins.off, SAFE, Cr::Fx(Fx::On));
         x += TOUCH + S1;
         // The mix, dragged across its own bar.
         let mix = Rect::new(x, r.y, 92.0, TOUCH);
         let id = ParamId::new(i as u16, Slot::Insert(k), INSERT_MIX);
         p.outlined(mix.x, mix.y + 2.0, mix.w, mix.h - 4.0, kit::R2, kit::INK0, 1.0, kit::LINE_SOFT);
         p.rect(mix.x + 1.0, mix.y + mix.h - 9.0, (mix.w - 2.0) * ins.mix, 6.0, 3.0, fade(tint, 0xc0));
-        kit::centred(p, Rect::new(mix.x, mix.y, mix.w, mix.h - S2), VALUE, &format!("MIX {:.0}%", ins.mix * 100.0));
+        kit::centred(p, Rect::new(mix.x, mix.y, mix.w, mix.h - S2), VALUE, &format!("Mix {:.0}%", ins.mix * 100.0));
         hit(s, mix, Target::Create(Cr::Turn(id)));
         x += mix.w + S2;
         if !all.is_empty() {
@@ -787,16 +789,16 @@ impl Create {
             chip(p, s, Rect::new(x, r.y, TOUCH, TOUCH), ">", false, Cr::Fx(Fx::Step(1)));
             x += TOUCH + S1;
         }
-        chip(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "KEEP", false, Cr::Fx(Fx::Keep));
+        chip(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "Keep", false, Cr::Fx(Fx::Keep));
         x += TOUCH + S1;
         let compared = self.fx.other.as_ref().is_some_and(|o| o.0 == (i, k));
         chip(p, s, Rect::new(x, r.y, TOUCH, TOUCH), "A/B", compared, Cr::Fx(Fx::Other));
         x += TOUCH + S1;
-        chip(p, s, Rect::new(x, r.y, TOUCH + S2, TOUCH), "DELTA", ins.delta, Cr::Fx(Fx::Delta));
+        chip(p, s, Rect::new(x, r.y, TOUCH + S2, TOUCH), "Delta", ins.delta, Cr::Fx(Fx::Delta));
         x += TOUCH + S2 + S1;
         let left = r.x + r.w - x;
         if effect_kind(ins.kind).is_some_and(EffectKind::keyed) && left >= TOUCH {
-            let from = ins.key.and_then(|c| self.project.channels.get(c)).map_or("KEY", |c| c.name.as_str());
+            let from = ins.key.and_then(|c| self.project.channels.get(c)).map_or("Key", |c| c.name.as_str());
             let b = Rect::new(x, r.y, left.min(120.0), TOUCH);
             chip(p, s, b, from, ins.key.is_some(), Cr::Fx(Fx::Keys));
         }
@@ -853,7 +855,7 @@ impl Create {
             .map(|(n, d)| {
                 let v = d.from_unit(ins.knobs[n]);
                 let id = ParamId::new(i as u16, Slot::Insert(k), n as u8);
-                Item { id, name: own_name(d), text: spec.text(n, v), places: spec.choices(n), v, d: *d }
+                Item { id, name: own_name(d).into(), text: spec.text(n, v), places: spec.choices(n), v, d: *d }
             })
             .collect();
         self.board(p, s, Rect::new(r.x, y, r.w, r.y + r.h - y), &items, tint);
@@ -885,7 +887,7 @@ impl Create {
             let Some(names) = x.places else { continue };
             let on = (x.v.round().max(0.0) as usize).min(names.len() - 1);
             let open = Cr::Fx(Fx::Places(x.id));
-            self.steps(p, s, bar(y, m), (x.name, low), names, on, open, |v| Cr::Fx(Fx::Choose(x.id, v)));
+            self.steps(p, s, bar(y, m), (&x.name, low), names, on, open, |v| Cr::Fx(Fx::Choose(x.id, v)));
         }
         let more = |p: &mut Painter, s: &mut State, b: Rect, page: usize, pages: usize| {
             chip(p, s, b, &format!("{}/{pages} >", page % pages + 1), false, Cr::Fx(Fx::Page));
@@ -914,7 +916,7 @@ impl Create {
             for (m, x) in shown.iter().enumerate() {
                 let at = self.project.learned(x.id).unwrap_or_default();
                 let centred = x.d.min < 0.0 && x.d.max > 0.0;
-                dial(p, s, cell(m), r, &Dial { name: x.name, text: &x.text, at, tint, centred }, x.id);
+                dial(p, s, cell(m), r, &Dial { name: &x.name, text: &x.text, at, tint, centred }, x.id);
             }
             if pages > 1 {
                 let c = cell(cells - 1);
@@ -978,7 +980,7 @@ impl Create {
     }
 
     /// Every effect there is, shelf after shelf along the rows, each shelf's name over its first.
-    fn picker(&mut self, p: &mut Painter, s: &mut State, r: Rect, now: u8) {
+    fn picker(&mut self, p: &mut Painter, s: &mut State, r: Rect, open: &Insert) {
         const TILE: f32 = 100.0;
         const NAME: f32 = 18.0;
         let cols = ((r.w / TILE).floor() as usize).max(2);
@@ -998,10 +1000,11 @@ impl Create {
             }
             chip(p, s, Rect::new(x, y + NAME, w - S1, TOUCH), name, on, Cr::Fx(t));
         };
-        if now > 0 {
-            tile(p, s, None, "REMOVE", false, Fx::Kind(0));
+        let now = open.kind;
+        if !open.is_empty() {
+            tile(p, s, None, "Remove", false, Fx::Kind(0));
         }
-        tile(p, s, None, "CANCEL", false, Fx::Shut);
+        tile(p, s, None, "Cancel", false, Fx::Shut);
         let mut shelves: Vec<Group> = Vec::new();
         for g in EffectKind::ALL.iter().filter_map(EffectKind::group) {
             if !shelves.contains(&g) {
@@ -1014,12 +1017,22 @@ impl Create {
                 tile(p, s, first.then(|| g.name()), kind.name(), k as u8 + 1 == now, Fx::Kind(k as u8 + 1));
             }
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        for (k, (name, t)) in super::fxui_plug::shelf(false).iter().enumerate() {
+            tile(p, s, (k == 0).then_some("Plugins"), name, false, Fx::Plug(*t));
+        }
         let end = r.y + n.div_ceil(cols) as f32 * row;
         self.scrolled(r, end);
     }
 
     /// Rows with an optional way to forget each, scrolled together.
-    fn rows(&mut self, p: &mut Painter, s: &mut State, r: Rect, rows: &[(String, bool, Fx, Option<Fx>)]) {
+    pub(super) fn list_rows(
+        &mut self,
+        p: &mut Painter,
+        s: &mut State,
+        r: Rect,
+        rows: &[(String, bool, Fx, Option<Fx>)],
+    ) {
         // Short names stand closer.
         let longest = rows.iter().map(|x| p.text_width(kit::LABEL, &x.0)).fold(0.0, f32::max);
         let cols = ((r.w / (longest + 40.0).clamp(120.0, 280.0)).floor() as usize).max(1);
@@ -1050,9 +1063,9 @@ impl Create {
             .map(|(n, (name, mine))| (name, on == Some(n), Fx::Preset(n as u16), mine.map(|k| Fx::Forget(k as u16))))
             .collect();
         if rows.is_empty() {
-            return kit::centred(p, r, SMALL, "No presets yet: turn the knobs, then KEEP");
+            return kit::centred(p, r, SMALL, "No presets yet: turn the knobs, then Keep");
         }
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 
     /// The places of stepped knob `id` to pick from.
@@ -1064,14 +1077,14 @@ impl Create {
         let on = (knob.value(at) - knob.desc.min).round() as usize;
         let row = |(k, x): (usize, &&str)| ((*x).to_owned(), k == on, Fx::Choose(id, k as u8), None);
         let rows: Vec<_> = names.iter().enumerate().map(row).collect();
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 
     fn key_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, now: Option<usize>) {
         let mut rows = vec![("Its own sound".to_owned(), now.is_none(), Fx::Key(None), None)];
         let all = self.project.channels.iter().enumerate();
         rows.extend(all.map(|(n, c)| (c.name.clone(), now == Some(n), Fx::Key(Some(n)), None)));
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 
     fn chain_list(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
@@ -1086,9 +1099,9 @@ impl Create {
             })
             .collect();
         if rows.is_empty() {
-            return kit::centred(p, r, SMALL, "No chains kept yet: KEEP CHAIN on a strip keeps its effects");
+            return kit::centred(p, r, SMALL, "No chains kept yet: Keep chain on a strip keeps its effects");
         }
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 }
 

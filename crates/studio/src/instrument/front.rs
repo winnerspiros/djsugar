@@ -90,6 +90,10 @@ impl Instrument for Front {
         self.deep.note_off(key);
     }
 
+    fn hurry(&mut self, key: u8, by: f32) {
+        self.deep.hurry(key, by);
+    }
+
     fn all_off(&mut self) {
         self.deep.all_off();
     }

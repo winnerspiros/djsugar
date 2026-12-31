@@ -1,8 +1,6 @@
-//! Runs a graph's tasks on several cores, each as soon as the ones it waits for are done. The audio thread works
-//! too and never locks or allocates: tasks are handed out through atomics, and helpers with nothing to do sleep.
-//!
-//! Every run has a number that is part of each queued task and of the queue's ends, so a helper held up since an
-//! earlier run can neither take a task of this one by mistake nor keep this one waiting.
+//! Runs a graph's tasks on several cores, each as soon as the ones it waits for are done, without locks. Every run has
+//! a number that is part of each queued task and of the queue's ends, so a helper held up since an earlier run can
+//! neither take a task of this one by mistake nor keep this one waiting.
 
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};

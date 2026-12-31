@@ -14,13 +14,20 @@ use studio::param::{
     STRIP_TRIM, STRIP_WIDTH, Slot,
 };
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use super::Sound;
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, Decoded, TICK, What};
 use super::{Channel, Project};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use super::Sound;
+use std::{
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use studio::fx::PluginRef;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use studio::plugin::{Phase, Place as PluginPlace, Touched};
 
 /// The studio's engine as the main mix's voice, telling the MIDI clock where the song is.
 struct Played(studio::Engine, Arc<studio::Telemetry>, Arc<Place>);
@@ -66,6 +73,9 @@ impl Place {
     }
 }
 
+/// The launcher's timeline, in steps: past any set played on it, so it never comes round to its start.
+const STAGE: u32 = 1 << 20;
+
 /// A clock followed from this far (beats) off is caught up with a jump.
 const DRIFT: f64 = 0.125;
 
@@ -95,6 +105,41 @@ pub struct Live {
     place: Arc<Place>,
     /// The tempo heard from a clock followed, eased, and whether it ran at the last look.
     followed: Option<(f64, bool)>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    windows: Windows,
+}
+
+/// What goes on in the plugins' own windows.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Debug, Default)]
+struct Windows {
+    /// The knob moved last.
+    touched: Option<Touched>,
+    /// A plugin whose sound is to be kept once the hand on it rests, and since when it does.
+    resting: Option<(PluginPlace, Instant)>,
+    asked: Option<Asked>,
+    /// Plugins that would not give theirs.
+    mute: Vec<PluginPlace>,
+}
+
+/// A plugin asked for its sound, and whether that is an edit of its own.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Debug)]
+struct Asked {
+    at: PluginPlace,
+    edit: bool,
+    job: JoinHandle<Option<Vec<u8>>>,
+}
+
+/// How long a hand rests on a plugin's window before what it did counts as one edit.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const REST: Duration = Duration::from_millis(600);
+
+/// The project with a plugin's sound as it is now, and whether undo should go back to the one before.
+#[derive(Debug)]
+pub struct Moved {
+    pub project: Project,
+    pub edit: bool,
 }
 
 /// A key pressed on a keyboard: pitch, velocity and the engine's tick then.
@@ -143,6 +188,8 @@ impl Live {
             move_to,
             place,
             followed: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            windows: Windows::default(),
         };
         live.placed(p, what);
         (live, Box::new(played))
@@ -196,19 +243,59 @@ impl Live {
         self.studio.plugins().changed()
     }
 
+    /// Follows the plugins' own windows, once a frame: what a hand did there comes back as an edit when it rests, so
+    /// undo takes it back. A plugin new in the project gives its first sound, for the first undo to go back to.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn plugin_windows(&mut self, p: &Project) -> Option<Moved> {
+        let plugins = &self.studio.setup().plugins;
+        let w = &mut self.windows;
+        if let Some(t) = plugins.touched() {
+            w.resting = Some((t.place, Instant::now()));
+            w.touched = Some(t);
+        }
+        if let Some(Asked { at, edit, job }) = w.asked.take_if(|a| a.job.is_finished()) {
+            let Some(state) = job.join().ok().flatten() else {
+                w.mute.push(at);
+                return None;
+            };
+            let mut project = p.clone();
+            let mut states = places(p).into_iter().map(|q| (q == at).then(|| state.clone()));
+            put_states(&mut project, &mut states);
+            return (project != *p).then_some(Moved { project, edit });
+        }
+        if w.asked.is_some() {
+            return None;
+        }
+        let (at, edit) = match w.resting.take_if(|r| r.1.elapsed() >= REST) {
+            Some((at, _)) => (at, true),
+            None => {
+                let new = |at: &PluginPlace| {
+                    !w.mute.contains(at) && state_of(p, *at).is_none() && plugins.phase(*at) == Some(Phase::Running)
+                };
+                (places(p).into_iter().find(new)?, false)
+            }
+        };
+        let plugins = plugins.clone();
+        w.asked = Some(Asked { at, edit, job: std::thread::spawn(move || plugins.state(at)) });
+        None
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn plugin_windows(&mut self, _: &Project) -> Option<Moved> {
+        None
+    }
+
+    /// The knob moved last in a plugin's own window: for LEARN, AUTOMATE and giving it to a slot's knob.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn plugin_touched(&self) -> Option<&Touched> {
+        self.windows.touched.as_ref()
+    }
+
     /// Puts every plugin's sound as it is now into `p`, a copy of the project playing, before it is saved or written
     /// out. The plugins are asked side by side: about as long as the slowest takes.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn keep_plugins(&self, p: &mut Project) {
-        use studio::plugin::Place;
-        let (tracks, strips) = p.engine_ids();
-        let slots = p.strips.iter().zip(&strips).flat_map(|(s, &strip)| {
-            let used = s.inserts.iter().enumerate().filter(|(_, i)| i.plugin.is_some());
-            used.map(move |(k, _)| Place { strip, slot: studio::Slot::Insert(k as u8) })
-        });
-        let played = p.channels.iter().zip(&tracks).filter(|(c, _)| matches!(c.sound, Sound::Plugin(_)));
-        let played = played.map(|(_, &strip)| Place { strip, slot: studio::Slot::Source });
-        let places: Vec<Place> = slots.chain(played).collect();
+        let places = places(p);
         let plugins = self.studio.plugins();
         let states: Vec<_> = std::thread::scope(|threads| {
             let asked: Vec<_> = places.iter().map(|&at| threads.spawn(move || plugins.state(at))).collect();
@@ -324,6 +411,11 @@ impl Live {
         &mut self.decoded
     }
 
+    /// What the studio's engine tells of itself.
+    pub fn telemetry(&self) -> &Arc<studio::Telemetry> {
+        self.studio.telemetry()
+    }
+
     /// What MIDI keyboards send, played at once on the aimed track and kept for [`Live::heard`]; an MPE
     /// instrument's bend, pressure and slide move each note on its own.
     pub fn sink(&self) -> djsugar_controllers::NoteSink {
@@ -391,6 +483,16 @@ impl Live {
     /// The note slot `slot` of our strip `strip` hears, in MIDI keys with cents as the fraction; 0 for none.
     pub fn pitch(&self, strip: usize, slot: usize) -> f32 {
         self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().meters.pitch(id, slot))
+    }
+
+    /// The outside plugins running, and where one is by our numbers: a strip's slot, or a channel's instrument.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn plugin(&self, n: usize, slot: Option<u8>) -> Option<(&studio::plugin::Plugins, studio::plugin::Place)> {
+        let (strip, slot) = match slot {
+            Some(k) => (*self.strips.get(n)?, Slot::Insert(k)),
+            None => (self.tracks.get(n).copied().flatten()?, Slot::Source),
+        };
+        Some((self.studio.plugins(), studio::plugin::Place { strip, slot }))
     }
 
     /// Picks the strip [`Live::scope`] hears.
@@ -487,6 +589,35 @@ fn copy_knobs(to: &mut Project, from: &Project) {
     }
 }
 
+/// Where the plugins of `p` run: slots strip by strip, then channels.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn places(p: &Project) -> Vec<PluginPlace> {
+    let (tracks, strips) = p.engine_ids();
+    let slots = p.strips.iter().zip(&strips).flat_map(|(s, &strip)| {
+        let used = s.inserts.iter().enumerate().filter(|(_, i)| i.plugin.is_some());
+        used.map(move |(k, _)| PluginPlace { strip, slot: studio::Slot::Insert(k as u8) })
+    });
+    let played = p.channels.iter().zip(&tracks).filter(|(c, _)| matches!(c.sound, Sound::Plugin(_)));
+    slots.chain(played.map(|(_, &strip)| PluginPlace { strip, slot: studio::Slot::Source })).collect()
+}
+
+/// The sound `p` keeps for the plugin at `at`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn state_of(p: &Project, at: PluginPlace) -> Option<&Vec<u8>> {
+    let (tracks, strips) = p.engine_ids();
+    let plugin = match at.slot {
+        studio::Slot::Insert(k) => {
+            let s = strips.iter().position(|&s| s == at.strip)?;
+            p.plugins.get(usize::from(p.strips[s].inserts.get(usize::from(k))?.plugin?))?
+        }
+        _ => match &p.channels[tracks.iter().position(|&t| t == at.strip)?].sound {
+            Sound::Plugin(plugin) => plugin,
+            _ => return None,
+        },
+    };
+    plugin.state.as_ref()
+}
+
 /// Gives the plugins of `p` their `states`, slots strip by strip and then channels; one without keeps what it has.
 /// The project's list is made anew, so sounds no slot has any more are not saved.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -514,7 +645,7 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let (from, to) = match what {
         What::Song => plan.region.unwrap_or((plan.from.min(p.song_steps().saturating_sub(1)), p.song_steps())),
         What::Pattern(i) => (0, p.patterns[i.min(p.patterns.len() - 1)].ticks() / super::STEP),
-        What::Launched => (0, render::launch_steps(p)),
+        What::Launched => (0, STAGE),
     };
     let lead = plan.lead;
     // Clips cut where playing starts, then moved so that start falls after the count-in.
@@ -532,6 +663,7 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let mut b = render::to_studio(p, &clips, if what == What::Song { shift } else { 0 }, decoded);
     let steps = to.saturating_sub(from).max(1);
     match (plan.click, lead) {
+        (true, _) if what == What::Launched => stage_click(&mut b.project, p),
         (true, _) => render::click(&mut b.project, p, shift, 0, lead + steps),
         (false, 1..) => render::click(&mut b.project, p, shift, 0, lead),
         _ => {}
@@ -540,6 +672,16 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let start = i64::from(lead * super::STEP) * TICK;
     b.project.looped = Some((start, start + span));
     (b, span)
+}
+
+/// The metronome under the launcher's timeline: a bar of clicks, looped, as launches count in the song's metre.
+fn stage_click(sp: &mut studio::Project, p: &Project) {
+    let bar = p.bar_steps().max(1);
+    let plain = Project { sig: p.sig, ..Project::default() };
+    render::click(sp, &plain, 0, 0, bar);
+    if let Some(c) = sp.tracks.last_mut().and_then(|t| t.clips.last_mut()) {
+        c.len = i64::from(STAGE * super::STEP) * TICK;
+    }
 }
 
 #[cfg(test)]
@@ -599,6 +741,10 @@ mod tests {
         assert_eq!(*slot(1, 0), plugin("shared", Some(1)), "one that does not answer keeps what it had");
         assert_eq!(p.channels[0].sound, Sound::Plugin(plugin("synth", Some(9))));
         assert_eq!(p.plugins.len(), 2, "a plugin no slot has is not saved");
+        let all = places(&p);
+        assert_eq!(all.len(), 3);
+        let states: Vec<_> = all.iter().map(|&at| state_of(&p, at).cloned()).collect();
+        assert_eq!(states, [Some(vec![7]), Some(vec![1]), Some(vec![9])], "in the order they are given");
     }
 
     #[test]

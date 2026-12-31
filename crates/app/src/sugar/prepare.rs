@@ -2356,7 +2356,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_of_prepare_at_rest_costs_no_more_than_the_library_view() {
+    fn a_frame_of_prepare_at_rest_works_nothing_out_and_draws_a_few_hundred_shapes() {
         let size = (1920.0, 1080.0);
         let (mut s, mut p) = state(40, size.0, size.1);
         s.prepare_press(Prep::Section(SETS));
@@ -2385,11 +2385,8 @@ mod tests {
         s.prepare_press(Prep::Section(SONGS));
         frame(&mut s, &mut p, size.0, size.1);
         let songs = (p.quads().len(), p.glyphs().len(), s.hits.len());
-        s.view = View::Ctl;
-        frame(&mut s, &mut p, size.0, size.1);
-        let lib = (p.quads().len(), p.glyphs().len(), s.hits.len());
-        println!("quads, glyphs, hits: sets {sets:?}, songs {songs:?}, the controller view with its library {lib:?}");
-        assert!(sets.0 <= lib.0 * 4 && songs.0 <= lib.0 * 2, "{sets:?} {songs:?} against {lib:?}");
+        println!("quads, glyphs, hits: sets {sets:?}, songs {songs:?}");
+        assert!(sets.0 <= 450 && songs.0 <= 700, "{sets:?} {songs:?}");
     }
     /// The home at rest, on a drop and in a quiet bar, at the phone's size and a desktop's, written where
     /// PREPARE_SHOTS names.

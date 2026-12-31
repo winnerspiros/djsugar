@@ -66,6 +66,11 @@ impl Ramp {
         Ramp { from: self.from + other.from, step: self.step + other.step }
     }
 
+    /// The same way, `by` further on: a delay read after a block of `by` frames has gone in.
+    pub fn past(&self, by: usize) -> Ramp {
+        Ramp { from: self.from + by as f32, step: self.step }
+    }
+
     /// The same way `by` times as far.
     pub fn times(&self, by: f32) -> Ramp {
         Ramp { from: self.from * by, step: self.step * by }
@@ -470,7 +475,7 @@ impl Ring {
 
 /// Between the middle two of four frames at `f` of the way, through both at the slope of their neighbours.
 #[inline]
-fn hermite([a, b, c, d]: [f32; 4], f: f32) -> f32 {
+pub fn hermite([a, b, c, d]: [f32; 4], f: f32) -> f32 {
     let (c1, c3) = (0.5 * (c - a), 1.5 * (b - c) + 0.5 * (d - a));
     let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
     ((c3 * f + c2) * f + c1) * f + b
@@ -586,6 +591,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn oversampling_keeps_a_shaper_from_folding() {
         // The third overtone of 11 kHz lands at 33 kHz, which folds to 15 kHz.
         let x = sine(11_000.0, 1.0, 9600);
@@ -598,6 +604,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_split_bands_add_up_flat_and_part_the_sound() {
         for hz in [100.0, 1000.0, 5000.0] {
             let mut s = Split::default();
@@ -655,6 +662,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_quadrature_pair_is_a_quarter_turn_apart() {
         for hz in [50.0, 1000.0, 15_000.0] {
             let mut q = Quadrature::default();

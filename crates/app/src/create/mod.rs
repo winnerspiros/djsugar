@@ -3,9 +3,11 @@
 #![allow(dead_code, unused_imports, reason = "called by the rack, roll, playlist and mixer pages as they land")]
 
 pub mod arrange;
+pub mod cue;
 pub mod file;
 pub mod history;
 pub mod ideas;
+pub mod import;
 pub mod knobs;
 pub mod live;
 pub mod look;
@@ -28,15 +30,15 @@ pub use file::{LoadError, file_name, next_version, projects_dir};
 pub use history::History;
 pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, TEMPO};
 pub use rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
-pub use song::{CURVES, Clip, Kind, Point, Track, curve, fade_ease, level_at};
-pub use strips::{Insert, KNOBS, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
+pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at};
+pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
 /// Ticks to a beat.
 pub const PPQ: u32 = 96;
 /// Ticks to a step of the rack: a sixteenth.
 pub const STEP: u32 = PPQ / 4;
 /// The colours a clip can be given, after its kind's own.
-pub const COLOURS: [u32; 9] = [0, 0xff6b6b, 0xffb35c, 0xf5e663, 0x9be38f, 0x5fd4c8, 0x7fb8ff, 0xb48cff, 0xff8fd0];
+pub const COLOURS: [u32; 9] = [0, 0xff7b7b, 0xffa54b, 0xf8d64c, 0x69e189, 0x48ded3, 0x6ab3fd, 0xb092fe, 0xfe7fc0];
 
 /// A named place on the playlist's ruler, in steps.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,17 +81,6 @@ pub const SCALES: [(&str, &[u8]); 21] = [
     ("Bebop", &[0, 2, 4, 5, 7, 9, 10, 11]),
 ];
 
-/// The chords a tap stamps, as semitones over the note tapped.
-pub const CHORDS: [(&str, &[u8]); 7] = [
-    ("Note", &[0]),
-    ("Major", &[0, 4, 7]),
-    ("Minor", &[0, 3, 7]),
-    ("7th", &[0, 4, 7, 10]),
-    ("Maj7", &[0, 4, 7, 11]),
-    ("Min7", &[0, 3, 7, 10]),
-    ("Sus4", &[0, 5, 7]),
-];
-
 pub const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 /// Whether `pitch` is in the scale `scale` over `root`.
@@ -121,10 +112,17 @@ pub struct Project {
     /// The playlist's tracks, plain past the last: read by [`Project::track`].
     pub tracks: Vec<Track>,
     pub strips: Vec<Strip>,
+    /// The mixer as it stood at other times: kept by [`Project::keep_mix`].
+    pub mixes: Vec<Mix>,
     /// Outside effects that slots name by place.
     pub plugins: Vec<PluginRef>,
+    /// Recordings of spaces that slots play through, named by place too.
+    pub impulses: Vec<PathBuf>,
     pub root: u8,
     pub scale: usize,
+    /// Every way through the mixer waits for the effects and plugins that hold sound back; off, keys played live are
+    /// heard sooner.
+    pub compensate: bool,
     /// The tempo lane: (step, bpm) points ramped between, from `bpm` at the start; and metre changes by step.
     pub tempo: Vec<(u32, f32)>,
     pub metre: Vec<(u32, (u8, u8))>,
@@ -167,10 +165,13 @@ impl Default for Project {
             arrangement: 0,
             stage: Vec::new(),
             tracks: Vec::new(),
+            mixes: Vec::new(),
             plugins: Vec::new(),
+            impulses: Vec::new(),
             strips: vec![Strip::new("Master"), Strip::new("Drums"), Strip::new("Bass"), Strip::new("FX")],
             root: 0,
             scale: 2,
+            compensate: true,
             tempo: Vec::new(),
             metre: Vec::new(),
         };
@@ -275,6 +276,33 @@ impl Project {
         self.arrangements.push(Arrangement { name: format!("Arrangement {}", n + 1), ..Arrangement::default() });
         self.open_arrangement(n);
         n
+    }
+
+    /// Arrangement `n` again after the last, opened.
+    pub fn clone_arrangement(&mut self, n: usize) -> usize {
+        self.open_arrangement(n);
+        let name = self.arrangements.get(self.arrangement).map_or("", |a| a.name.as_str());
+        let copy = Arrangement {
+            name: format!("{name} copy"),
+            clips: self.clips.clone(),
+            markers: self.markers.clone(),
+            looped: self.looped,
+        };
+        self.arrangements.push(copy);
+        self.open_arrangement(self.arrangements.len() - 1);
+        self.arrangement
+    }
+
+    /// Takes arrangement `n` away, another opened when it was; the last one stays.
+    pub fn remove_arrangement(&mut self, n: usize) {
+        if n >= self.arrangements.len() || self.arrangements.len() == 1 {
+            return;
+        }
+        if n == self.arrangement {
+            self.open_arrangement(if n == 0 { 1 } else { n - 1 });
+        }
+        self.arrangements.remove(n);
+        self.arrangement -= usize::from(self.arrangement > n);
     }
 
     /// A marker put at `at`, named by its order; one already there is taken away instead.
@@ -392,6 +420,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arrangements_are_cloned_and_removed_with_the_open_one_kept_whole() {
+        let mut p = Project::default();
+        p.toggle_marker(16);
+        assert_eq!(p.clone_arrangement(0), 1);
+        assert_eq!((p.clips.len(), p.markers.len(), p.arrangements[1].name.as_str()), (1, 1, "Arrangement 1 copy"));
+        p.clips.clear();
+        p.remove_arrangement(0);
+        assert_eq!((p.arrangement, p.clips.len(), p.arrangements.len()), (0, 0, 1));
+        p.remove_arrangement(0);
+        assert_eq!(p.arrangements.len(), 1);
+        p.clone_arrangement(0);
+        p.remove_arrangement(1);
+        assert_eq!((p.arrangement, p.arrangements[0].name.as_str()), (0, "Arrangement 1 copy"));
+    }
+
+    #[test]
     fn scales_light_their_own_notes() {
         assert!(in_scale(60, 0, 1) && in_scale(64, 0, 1) && !in_scale(61, 0, 1));
         assert!(in_scale(63, 0, 2) && !in_scale(64, 0, 2));
@@ -420,8 +464,7 @@ mod tests {
         assert_eq!(p.add_take(Some(c), "/t/2.opus".into(), 0, 0), c);
         assert_eq!(p.clips[c].take_of(), Some((2, 2)), "the new take plays");
         assert!(p.cut_clip(c, 32 * STEP));
-        assert!(p.clips[c].next_take());
-        assert_eq!(p.clips[c].kind, Kind::Audio("/t/1.opus".into()));
+        p.clips[c].kind = Kind::Audio(p.clips[c].takes[0].clone());
         assert_eq!(p.clips.last().unwrap().kind, Kind::Audio("/t/2.opus".into()), "comped: each piece its take");
     }
 

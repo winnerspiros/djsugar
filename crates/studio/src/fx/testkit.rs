@@ -55,6 +55,7 @@ pub fn made(kind: super::EffectKind, knobs: &[(usize, f32)]) -> Box<dyn Effect> 
     for &(i, v) in knobs {
         fx.set(i, v);
     }
+    fx.prepare();
     fx
 }
 

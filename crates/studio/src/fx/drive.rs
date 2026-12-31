@@ -727,7 +727,9 @@ impl Effect for Amp {
         self.dry.run(1, b.right, &mut dry[1]);
         self.tight.process(b.left, b.right);
         scale(b.left, b.right, db_to_gain(first * gain), &mut self.drive);
-        let (second, rest, at_rest) = (db_to_gain(second * gain), coef(8.0, 4.0 * self.rate), bend(lean));
+        // More gain is more level: most of that is taken back.
+        let (back, second, rest, at_rest) =
+            (db_to_gain(-18.0 * gain), db_to_gain(second * gain), coef(8.0, 4.0 * self.rate), bend(lean));
         for (ch, x) in [&mut *b.left, &mut *b.right].into_iter().enumerate() {
             let centre = &mut self.centre[ch];
             self.over.run(ch, x, |x| {
@@ -736,7 +738,7 @@ impl Effect for Amp {
                     *centre = *x + (*centre - *x) * rest;
                     *x -= *centre;
                 }
-                x.iter_mut().for_each(|x| *x = bend(*x * second));
+                x.iter_mut().for_each(|x| *x = bend(*x * second) * back);
             });
         }
         let speaker = if self.p[6] >= 0.5 { &mut self.cone[..] } else { &mut [] };
@@ -746,7 +748,7 @@ impl Effect for Amp {
         let wet = self.wet.to(wet, n);
         blend(b.left, &dry[0], wet);
         blend(b.right, &dry[1], wet);
-        scale(b.left, b.right, db_to_gain(out - 6.0 * gain), &mut self.out);
+        scale(b.left, b.right, db_to_gain(out), &mut self.out);
     }
 
     fn reset(&mut self) {
@@ -903,6 +905,7 @@ mod tests {
     use crate::fx::testkit::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_clipper_never_passes_its_ceiling() {
         let mut fx = EffectSpec::new(EffectKind::Clipper).build(RATE).unwrap();
         fx.set(0, 18.0);
@@ -918,6 +921,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn hard_shapes_do_not_fold_back() {
         for kind in [EffectKind::Distortion, EffectKind::Clipper] {
             let knobs: &[(usize, f32)] =
@@ -930,6 +934,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_dry_part_lines_up_with_the_wet() {
         for (kind, wet) in [
             (EffectKind::Distortion, 3),
@@ -949,6 +954,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_straight_curve_and_an_idle_tape_change_little() {
         let mut fx = made(EffectKind::Shaper, &[]);
         let x = sine(440.0, 0.5, 4800);
@@ -970,6 +976,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn air_adds_overtones_at_any_level_and_leaves_the_lows() {
         for amp in [0.5, 0.02] {
             let mut fx = made(EffectKind::Air, &[(1, 1.0), (2, 1.0), (3, 0.0)]);
@@ -982,6 +989,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn bass_adds_the_octave_under_and_overtones_over() {
         let mut fx = made(EffectKind::Bass, &[(0, 90.0), (1, 0.0), (2, 1.0), (3, 0.0)]);
         let out = through(fx.as_mut(), &sine(80.0, 0.4, 48_000)).0;
@@ -992,6 +1000,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn crush_holds_samples_and_rounds_to_its_bits() {
         let mut fx = made(EffectKind::Crush, &[(0, 3.0), (1, 6000.0)]);
         let out = through(fx.as_mut(), &sine(200.0, 0.9, 4800)).0;
@@ -1001,6 +1010,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_amp_speaker_ends_the_highs_and_more_gain_more_overtones() {
         let top = |speaker: f32, gain: f32, hz: f32| {
             let mut fx = made(EffectKind::Amp, &[(1, gain), (6, speaker)]);

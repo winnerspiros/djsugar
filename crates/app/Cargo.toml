@@ -40,6 +40,9 @@ sugar-net = { path = "../net" }
 sugar-interop = { path = "../interop" }
 sugar-opus = { path = "../opus" }
 djsugar-studio = { path = "../studio" }
+# Create's audio editor and recorder; both already come with the engine.
+realfft = "3.5"
+rtrb = "0.4"
 
 # Fonts mapped rather than read, and Android's crash line in the log.
 [target.'cfg(unix)'.dependencies]

@@ -7,8 +7,8 @@ use sugar_layout::Rect;
 use sugar_ui::Painter;
 
 use super::{BODY, Cr, Create, Grab, RACK, SMALL, SONG, SOUND, SUGAR, fade, kit, say, sounds, stem};
+use crate::create::Sound;
 use crate::create::sound::Edit;
-use crate::create::{Clip, Kind, Sound};
 use crate::state::{State, Target, View};
 
 /// What a row of the browser holds.
@@ -102,18 +102,14 @@ impl Create {
             Some(Land::On(i, _)) => {
                 self.edit();
                 let sound = self.channel_sound(c.what);
-                let ch = &mut self.project.channels[i];
-                (ch.name, ch.sound) = (c.name, sound);
+                self.put_sound(i, &c.name, sound);
                 self.channel = i;
                 self.audition();
             }
             Some(Land::New) => self.new_channel(&c.name, c.what),
             Some(Land::Song) => match c.what {
                 Browsed::File(path) => {
-                    self.picked = Some((c.name, path));
-                    self.place = 1;
-                    self.lane_press(at);
-                    self.grab = None;
+                    self.drop_audio(s, &c.name, path, at);
                 }
                 sound => {
                     let name = c.name.clone();
@@ -136,8 +132,11 @@ impl Create {
     }
 
     pub(super) fn new_channel(&mut self, name: &str, what: Browsed) {
-        self.edit();
         let sound = self.channel_sound(what);
+        if self.replace(name, &sound) {
+            return;
+        }
+        self.edit();
         self.channel = self.project.add_channel(name, sound);
         self.audition();
     }
@@ -192,13 +191,7 @@ impl State {
             if midi {
                 c.midi_in(s, f);
             } else if c.section == SONG {
-                c.edit();
-                let secs = sugar_decode::seconds(f).unwrap_or(8.0);
-                let p = &mut c.project;
-                let len = ((secs / p.seconds_per_step()) as u32).max(1);
-                let track = p.clips.iter().map(|k| k.track + 1).max().unwrap_or(0);
-                p.clips.push(Clip::new(track, c.cursor, len, Kind::Audio(f.to_owned())));
-                c.clip = Some(c.project.clips.len() - 1);
+                c.audio_at_cursor(s, &stem(f), f.to_owned());
             } else if c.section == SOUND && c.pads_open() {
                 c.onto_chosen_pad(s, f);
             } else {
@@ -215,6 +208,7 @@ impl State {
 mod tests {
     use super::super::tests::paint_at;
     use super::*;
+    use crate::create::Kind;
 
     fn mid(r: Rect) -> (f32, f32) {
         (r.x + r.w * 0.5, r.y + r.h * 0.5)
@@ -308,7 +302,7 @@ mod tests {
         s.create.cursor = 16;
         assert!(s.create_dropped(&f));
         let c = s.create.project.clips.last().unwrap();
-        assert_eq!((c.at, c.track, &c.kind), (16, 1, &Kind::Audio(f.clone())));
+        assert_eq!((c.at, c.track, &c.kind), (16, 0, &Kind::Audio(f.clone())));
         // A second at 124 beats a minute.
         assert_eq!(c.len, (1.0 / s.create.project.seconds_per_step()) as u32);
         let _ = std::fs::remove_dir_all(dir);
