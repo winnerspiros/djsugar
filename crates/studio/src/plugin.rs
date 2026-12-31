@@ -218,7 +218,10 @@ impl Stream {
 
 /// One plugin and its helper, shared by the graphs that play it, the app and the thread that starts it.
 struct Slotted {
+    /// With the state it was last known to have, to start it again from.
     plugin: Mutex<PluginRef>,
+    /// The state the project last gave: a new one there is loaded, one only the plugin has is left alone.
+    given: Mutex<Option<Vec<u8>>>,
     place: Mutex<Place>,
     effect: bool,
     /// Knob values asked for, as `f32` bits; NaN leaves the plugin's own.
@@ -261,6 +264,7 @@ impl Slotted {
         };
         Arc::new(Self {
             plugin: Mutex::new(p.clone()),
+            given: Mutex::new(p.state.clone()),
             place: Mutex::new(place),
             effect,
             knobs: std::array::from_fn(|i| AtomicU32::new(first(i).to_bits())),
@@ -365,7 +369,9 @@ impl Slotted {
                 s.turned = [f32::NAN; KNOBS];
             }
         }
-        if p.state.is_some() && known.state != p.state {
+        let mut given = lock(&self.given);
+        if p.state.is_some() && *given != p.state {
+            given.clone_from(&p.state);
             known.state.clone_from(&p.state);
             if let (Some(state), Some(h)) = (&p.state, &*lock(&self.helper)) {
                 self.knobs.iter().for_each(|k| k.store(f32::NAN.to_bits(), Ordering::Relaxed));
@@ -456,10 +462,10 @@ impl Plugins {
         // The same plugin where it was with the sound it had; then one that moved, by its sound; then what is left
         // of the same plugin on the same strip.
         let fits: [fn(&Slotted, Place, &PluginRef) -> bool; 4] = [
-            |s, at, p| *lock(&s.place) == at && lock(&s.plugin).state == p.state,
-            |s, at, p| lock(&s.place).strip == at.strip && lock(&s.plugin).state == p.state,
+            |s, at, p| *lock(&s.place) == at && *lock(&s.given) == p.state,
+            |s, at, p| lock(&s.place).strip == at.strip && *lock(&s.given) == p.state,
             |s, at, _| lock(&s.place).strip == at.strip,
-            |s, _, p| lock(&s.plugin).state == p.state,
+            |s, _, p| *lock(&s.given) == p.state,
         ];
         for fits in fits {
             for ((place, p, _), kept) in wanted.iter().zip(&mut kept).filter(|(_, k)| k.is_none()) {
@@ -607,8 +613,8 @@ impl Plugins {
         ids.iter().take(KNOBS).filter_map(knob).collect()
     }
 
-    /// The plugin's whole sound as it is now, to keep as [`PluginRef::state`] when the project is saved. Waits for
-    /// the plugin, a few seconds at worst.
+    /// The plugin's whole sound as it is now, to keep as [`PluginRef::state`] when the project is saved. A project
+    /// that still has an older one leaves the running plugin as it is. Waits for the plugin, a few seconds at worst.
     pub fn state(&self, place: Place) -> Option<Vec<u8>> {
         let slot = self.at(place)?;
         let state = lock(&slot.helper).as_ref()?.save_state().ok()?;

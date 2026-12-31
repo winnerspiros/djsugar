@@ -707,12 +707,21 @@ impl Create {
         });
     }
 
+    /// The project with its plugins' sounds as they are now, to save or write out.
+    fn whole(&self) -> Project {
+        let mut p = self.project.clone();
+        if let Some(live) = &self.live {
+            live.keep_plugins(&mut p);
+        }
+        p
+    }
+
     /// Writes the project out off this thread, in the exports' folder, unless a write is under way.
     fn run(&mut self, write: impl FnOnce(Project, PathBuf) -> Result<PathBuf, String> + Send + 'static) {
         if self.job.is_some() {
             return;
         }
-        let p = self.project.clone();
+        let p = self.whole();
         let job: Job = Arc::default();
         let put = job.clone();
         std::thread::spawn(move || {
@@ -1048,7 +1057,7 @@ impl Create {
         if path.exists() {
             let _ = std::fs::copy(&path, path.with_extension("json.bak"));
         }
-        match self.project.save(&path) {
+        match self.whole().save(&path) {
             Ok(()) => {
                 say(s, format!("Saved {}", self.project.name));
                 self.path = Some(path);
@@ -1065,7 +1074,7 @@ impl Create {
         }
         self.autosaved = Some(crate::clock::now());
         let Some(dir) = crate::create::projects_dir() else { return };
-        if self.project.save(&dir.join(AUTOSAVE_NAME)).is_ok() {
+        if self.whole().save(&dir.join(AUTOSAVE_NAME)).is_ok() {
             self.dirty = false;
         }
     }

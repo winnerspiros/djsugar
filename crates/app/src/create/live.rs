@@ -17,6 +17,10 @@ use studio::param::{
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, Decoded, TICK, What};
 use super::{Channel, Project};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use super::Sound;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use studio::fx::PluginRef;
 
 /// The studio's engine as the main mix's voice, telling the MIDI clock where the song is.
 struct Played(studio::Engine, Arc<studio::Telemetry>, Arc<Place>);
@@ -113,7 +117,10 @@ impl Live {
         let mut decoded = Decoded::default();
         let plan = Plan::default();
         let (b, span) = build(p, what, plan, &mut decoded);
-        let (studio, engine) = studio::connect(&b.project, &b.bank, render::setup(rate));
+        // The audio thread waits for these, so they run beside it.
+        let helper_start = Some(djsugar_engine::background::raise_helper as fn());
+        let setup = studio::Setup { helper_start, ..render::setup(rate) };
+        let (studio, engine) = studio::connect(&b.project, &b.bank, setup);
         studio.send(Command::Looping(true));
         let (hear, heard) = sync_channel(256);
         let (move_to, moved) = sync_channel(256);
@@ -188,6 +195,30 @@ impl Live {
     fn plugins_changed(&self) -> bool {
         self.studio.plugins().changed()
     }
+
+    /// Puts every plugin's sound as it is now into `p`, a copy of the project playing, before it is saved or written
+    /// out. The plugins are asked side by side: about as long as the slowest takes.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn keep_plugins(&self, p: &mut Project) {
+        use studio::plugin::Place;
+        let (tracks, strips) = p.engine_ids();
+        let slots = p.strips.iter().zip(&strips).flat_map(|(s, &strip)| {
+            let used = s.inserts.iter().enumerate().filter(|(_, i)| i.plugin.is_some());
+            used.map(move |(k, _)| Place { strip, slot: studio::Slot::Insert(k as u8) })
+        });
+        let played = p.channels.iter().zip(&tracks).filter(|(c, _)| matches!(c.sound, Sound::Plugin(_)));
+        let played = played.map(|(_, &strip)| Place { strip, slot: studio::Slot::Source });
+        let places: Vec<Place> = slots.chain(played).collect();
+        let plugins = self.studio.plugins();
+        let states: Vec<_> = std::thread::scope(|threads| {
+            let asked: Vec<_> = places.iter().map(|&at| threads.spawn(move || plugins.state(at))).collect();
+            asked.into_iter().map(|t| t.join().ok().flatten()).collect()
+        });
+        put_states(p, &mut states.into_iter());
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn keep_plugins(&self, _: &mut Project) {}
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn plugins_changed(&self) -> bool {
@@ -445,6 +476,27 @@ fn copy_knobs(to: &mut Project, from: &Project) {
     }
 }
 
+/// Gives the plugins of `p` their `states`, slots strip by strip and then channels; one without keeps what it has.
+/// The project's list is made anew, so sounds no slot has any more are not saved.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn put_states(p: &mut Project, states: &mut dyn Iterator<Item = Option<Vec<u8>>>) {
+    let was = std::mem::take(&mut p.plugins);
+    for s in 0..p.strips.len() {
+        for k in 0..p.strips[s].inserts.len() {
+            let Some(n) = p.strips[s].inserts[k].plugin else { continue };
+            let state = states.next().flatten();
+            let plugin = was.get(usize::from(n)).cloned();
+            let kept = plugin.map(|was| p.add_plugin(PluginRef { state: state.or(was.state), ..was }));
+            p.strips[s].inserts[k].plugin = kept;
+        }
+    }
+    for c in &mut p.channels {
+        if let Sound::Plugin(plugin) = &mut c.sound {
+            plugin.state = states.next().flatten().or(plugin.state.take());
+        }
+    }
+}
+
 /// The engine's project for `what` played by `plan`: the music from its start moved to after the count-in and
 /// looped over its length there. Also that length in the engine's ticks.
 fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render::Built, i64) {
@@ -509,6 +561,33 @@ mod tests {
         live.follow(clock(0.5, 100.0, false), bpm);
         voice.render(&mut l, &mut r);
         assert!(!live.playing(), "its Stop stops it");
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn a_saved_project_holds_the_plugins_sounds_as_they_are() {
+        use studio::fx::PluginFormat;
+        let plugin = |id: &str, state: Option<u8>| PluginRef {
+            format: PluginFormat::Clap,
+            file: "x.clap".into(),
+            id: id.into(),
+            state: state.map(|s| vec![s]),
+            knobs: vec![1],
+        };
+        let mut p = Project::default();
+        let gone = p.add_plugin(plugin("gone", None));
+        let shared = p.add_plugin(plugin("shared", Some(1)));
+        assert_ne!(gone, shared);
+        p.strips[0].inserts[2].plugin = Some(shared);
+        p.strips[1].inserts[0].plugin = Some(shared);
+        p.channels[0].sound = Sound::Plugin(plugin("synth", Some(3)));
+        let mut asked = [Some(vec![7]), None, Some(vec![9])].into_iter();
+        put_states(&mut p, &mut asked);
+        let slot = |s: usize, k: usize| &p.plugins[usize::from(p.strips[s].inserts[k].plugin.unwrap())];
+        assert_eq!(*slot(0, 2), plugin("shared", Some(7)), "one of the two was turned");
+        assert_eq!(*slot(1, 0), plugin("shared", Some(1)), "one that does not answer keeps what it had");
+        assert_eq!(p.channels[0].sound, Sound::Plugin(plugin("synth", Some(9))));
+        assert_eq!(p.plugins.len(), 2, "a plugin no slot has is not saved");
     }
 
     #[test]

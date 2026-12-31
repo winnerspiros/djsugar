@@ -446,6 +446,15 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     Built { project: sp, bank, tracks, strips }
 }
 
+/// The studio at `rate`, with the helper its plugins run in. A render's threads stay behind the decks' sound.
+pub fn setup(rate: f32) -> studio::Setup {
+    studio::Setup {
+        plugin_helper: djsugar_engine::plugin_helper(),
+        helper_start: Some(djsugar_engine::background::lower_priority),
+        ..studio::Setup::new(rate)
+    }
+}
+
 /// Below any fader: the engine takes it as nothing at all.
 const SILENCE: f32 = -60.0;
 
@@ -465,11 +474,6 @@ fn put(sp: &mut studio::Project, bank: &mut studio::Bank, path: &Path, s: Arc<st
 /// Create's ticks in the engine's.
 fn fine(ticks: u32) -> i64 {
     i64::from(ticks) * TICK
-}
-
-/// The studio at `rate`, with the helper its plugins run in.
-pub fn setup(rate: f32) -> studio::Setup {
-    studio::Setup { plugin_helper: djsugar_engine::plugin_helper(), ..studio::Setup::new(rate) }
 }
 
 /// The project played into interleaved stereo at `rate`.
