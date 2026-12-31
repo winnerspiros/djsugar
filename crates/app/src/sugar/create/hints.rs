@@ -22,7 +22,7 @@ use super::sound::Sp;
 use super::wave::Wt;
 use super::windows::Wn;
 use super::*;
-use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID, effect_kind};
+use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
 
 /// What a control does, and the key that does it too.
 pub(super) type Hint = (&'static str, &'static str);
@@ -602,10 +602,14 @@ fn fx(t: Fx) -> Hint {
         Fx::Slot(_) => "Another effect of the strip",
         Fx::Pick => "Another effect for this slot",
         Fx::Kind(0) => "Empties the slot",
-        Fx::Kind(n) => match effect_kind(n).map_or("", |k| k.about()) {
-            "" => "Puts this effect in",
-            about => about,
-        },
+        // What the effect is for, where it says; the tile itself is the button.
+        Fx::Kind(k) => {
+            let kind = djsugar_studio::fx::EffectKind::ALL.get(usize::from(k) - 1);
+            match kind.map(djsugar_studio::fx::EffectKind::about) {
+                Some(about) if !about.is_empty() => about,
+                _ => "Puts this effect in",
+            }
+        }
         Fx::Shut => "Shuts the list",
         Fx::On => "The effect on or off",
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -880,5 +884,17 @@ mod tests {
         assert!(line.starts_with("Level") || line.starts_with("Volume") || line.contains("dB"), "{line}");
         c.told(Cr::Play, &mut line);
         assert!(line.is_empty());
+    }
+
+    #[test]
+    fn an_effect_in_the_list_says_what_it_is_for() {
+        use djsugar_studio::fx::EffectKind;
+        let reverb = EffectKind::ALL.iter().position(|k| *k == EffectKind::Reverb).unwrap();
+        assert_eq!(hint(Cr::Fx(Fx::Kind(reverb as u8 + 1))).0, "A room, from a booth to a cathedral.");
+        assert_eq!(hint(Cr::Fx(Fx::Kind(0))).0, "Empties the slot");
+        // Every effect in the list says something, and a place past its end still what the tile does.
+        for k in 1..=EffectKind::ALL.len() + 1 {
+            assert!(!hint(Cr::Fx(Fx::Kind(k as u8))).0.is_empty(), "{k}");
+        }
     }
 }
