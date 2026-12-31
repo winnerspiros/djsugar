@@ -155,6 +155,30 @@ fn tempo_event(bpm: f32) -> [u8; 3] {
     [(us >> 16) as u8, (us >> 8) as u8, us as u8]
 }
 
+/// The scales a key signature can say, by their place in [`super::SCALES`].
+const MAJOR: usize = 1;
+const MINOR: usize = 2;
+
+/// The song's key as a file has it: sharps, or flats below 0, and whether it is minor. None for a song in every key.
+fn key_event(p: &Project) -> Option<[u8; 2]> {
+    let scale = super::SCALES.get(p.scale)?.1;
+    let minor = match (scale.contains(&3), scale.contains(&4)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => return None,
+    };
+    // Up a fifth is a sharp more, from C major, or from A minor beside it.
+    let tonic = (i32::from(p.root) + if minor { 3 } else { 0 }).rem_euclid(12);
+    let sharps = (tonic * 7 + 5).rem_euclid(12) - 5;
+    Some([sharps as i8 as u8, u8::from(minor)])
+}
+
+/// The root and scale a file's key signature says.
+fn key_of(sharps: i8, minor: bool) -> (u8, usize) {
+    let tonic = i32::from(sharps) * 7 + if minor { 9 } else { 0 };
+    (tonic.rem_euclid(12) as u8, if minor { MINOR } else { MAJOR })
+}
+
 /// The pitch wheel, modulation and pan its notes ask for on MIDI channel `mc`, each where it changes, and the
 /// controllers that ride it.
 fn wheels(t: &mut Track, mc: u8, notes: &[Told], pan: f32, rides: Vec<(u32, u8, u8)>) {
@@ -201,6 +225,9 @@ pub fn write(p: &Project, what: What) -> Vec<u8> {
     let mut lead = Track::default();
     lead.meta(0, 0x03, p.name.as_bytes());
     let song = what == What::Song;
+    if let Some(k) = key_event(p) {
+        lead.meta(0, 0x59, &k);
+    }
     lead.meta(0, 0x51, &tempo_event(if song { p.bpm_at(0.0) } else { p.bpm }));
     let mut sigs = vec![(0, if song { p.sig_at(0) } else { p.sig })];
     if song {
@@ -297,6 +324,8 @@ pub struct File {
     pub tempo: Vec<(u32, f32)>,
     pub metre: Vec<(u32, (u8, u8))>,
     pub markers: Vec<(u32, String)>,
+    /// Its first key signature, as a root and a place in [`super::SCALES`].
+    pub key: Option<(u8, usize)>,
 }
 
 /// One MIDI channel while its track is read.
@@ -426,6 +455,11 @@ fn read_track(body: &[u8], ours: &impl Fn(u64) -> u32, leads: bool, file: &mut F
                     }
                     (0x58, &[top, pow, ..]) if leads && top > 0 && pow < 5 => {
                         file.metre.push((at, (top.min(16), 1 << pow)));
+                    }
+                    (0x59, &[sharps, minor]) if leads && file.key.is_none() => {
+                        let sharps = (sharps as i8).clamp(-7, 7);
+                        // C major is what programs write that know no key.
+                        file.key = ((sharps, minor) != (0, 0)).then(|| key_of(sharps, minor == 1));
                     }
                     (0x06, _) if leads => file.markers.push((at, text(data))),
                     (0x2f, _) => return None,
@@ -679,6 +713,9 @@ pub fn song(bytes: &[u8], name: &str) -> Option<Project> {
     if let Some(q) = file.tempo.first() {
         p.bpm = bpm(q.1);
     }
+    if let Some((root, scale)) = file.key {
+        (p.root, p.scale) = (root, scale);
+    }
     // The lane ramps between its points: a jump is held by a point a step before it.
     for w in file.tempo.windows(2) {
         let at = step(w[1].0);
@@ -829,6 +866,33 @@ mod tests {
         let q = song(&write(&p, What::Song), "x").unwrap();
         assert_eq!((q.clips[0].at, q.clips[0].len), (0, 9 * 16));
         assert_eq!(q.patterns[0].notes[0][1].len, 384);
+    }
+
+    #[test]
+    fn the_songs_key_goes_with_the_file() {
+        let minor = |root: u8| Project { root, scale: MINOR, ..Project::default() };
+        assert_eq!(key_event(&minor(9)), Some([0, 1]), "A minor has no sharps");
+        assert_eq!(
+            key_event(&Project { root: 7, scale: MAJOR, ..Project::default() }),
+            Some([1, 0]),
+            "G major has one"
+        );
+        assert_eq!(
+            key_event(&Project { root: 5, scale: MAJOR, ..Project::default() }),
+            Some([255, 0]),
+            "F major a flat"
+        );
+        assert_eq!(key_event(&Project { scale: 0, ..Project::default() }), None);
+        let plain = super::super::template(0);
+        for root in 0..12 {
+            for scale in [MAJOR, MINOR] {
+                let p = Project { root, scale, ..Project::default() };
+                let q = song(&write(&p, What::Song), "x").unwrap();
+                // C major is not told from no key at all.
+                let want = if (root, scale) == (0, MAJOR) { (plain.root, plain.scale) } else { (root, scale) };
+                assert_eq!((q.root, q.scale), want);
+            }
+        }
     }
 
     #[test]
