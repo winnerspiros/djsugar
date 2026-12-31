@@ -417,7 +417,8 @@ mod tests {
                     inst.note_off(key);
                     (0..40).for_each(|_| inst.render(&mut l, &mut r));
                 }
-                (l.fill(0.0), r.fill(0.0));
+                l.fill(0.0);
+                r.fill(0.0);
                 inst.note_on(key, 1.0);
                 inst.render(&mut l[..2400], &mut r[..2400]);
                 l[..2400].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32

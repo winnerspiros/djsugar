@@ -881,7 +881,7 @@ impl Create {
         let list = Target::Create(Cr::Rack(Rk::Sheet(Page::Pattern)));
         let lit = open(Page::Pattern) || s.lit(list);
         p.outlined(nb.x, nb.y, nb.w, nb.h, kit::R2, if lit { kit::INK4 } else { kit::INK3 }, 1.0, kit::LINE);
-        p.rect(nb.x + 6.0, nb.y + 12.0, 4.0, nb.h - 24.0, 2.0, palette(pat.colour, SUGAR));
+        p.rect(nb.x + 6.0, nb.y + 12.0, 4.0, nb.h - 24.0, 2.0, palette(pat.colour, kit::NOTE));
         let name = self.named(Named::Pattern(self.pattern), &pat.name);
         p.text_in(nb.x + 16.0, nb.y + 21.0, nb.w - 34.0, Style { weight: Weight::Bold, ..BODY }, &name);
         line.clear();
@@ -1099,7 +1099,9 @@ impl Create {
             kit::tool(p, s, remove, face, kit::Look::Quiet, Target::Create(Cr::RemoveChannel));
             x += remove.w;
             let hint = match docked {
-                true => "Drag a sound here from the browser; drag along a row to paint steps, up or down for velocity",
+                true => {
+                    "Drag a sound here from the browser; drag along a row to paint steps, up or down for velocity; hold one for the rest"
+                }
                 false => {
                     "Drag along a row to paint steps, up or down for velocity; hold a step for all it has, a name for its channel"
                 }
@@ -1362,7 +1364,7 @@ impl Create {
             f.chip(p, s, label, on, Cr::Rack(Rk::SwingAs(by)));
         }
         f.title(p, "Colour");
-        self.swatches(p, s, f, pat.colour, SUGAR, Rk::PatternColour);
+        self.swatches(p, s, f, pat.colour, kit::NOTE, Rk::PatternColour);
         f.title(p, "Patterns");
         for (i, q) in self.project.patterns.iter().enumerate() {
             let w = f.r.w;
@@ -1371,7 +1373,7 @@ impl Create {
             let on = i == self.pattern;
             let fill = if on || s.lit(t) { kit::INK4 } else { kit::INK3 };
             p.rect(b.x, b.y, b.w, b.h, kit::R2, fill);
-            p.rect(b.x + 6.0, b.y + 10.0, 4.0, b.h - 20.0, 2.0, palette(q.colour, SUGAR));
+            p.rect(b.x + 6.0, b.y + 10.0, 4.0, b.h - 20.0, 2.0, palette(q.colour, kit::NOTE));
             if on {
                 p.outlined(b.x, b.y, b.w, b.h, kit::R2, 0, 1.0, SUGAR);
             }
