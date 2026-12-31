@@ -10,6 +10,7 @@ use djsugar_controllers::surface::{Profile, hello};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_SEND, Slot};
 
 use super::{Cr, Create, PIANO, say};
+use crate::create::devices::Devices;
 use crate::create::gear::{self, Goal, Map, Moved};
 use crate::create::links::{Did, Links, OPEN, Pickup, Tie};
 use crate::create::live::{Heard, Live};
@@ -57,6 +58,8 @@ pub struct Desk {
     /// Velocity curve of [`keys::CURVES`], and whether pads play the rack.
     pub curve: u8,
     pub pads_open: bool,
+    /// The devices set up otherwise than they come.
+    pub(super) devices: Devices,
     /// The maps of known gear, the player's own first.
     maps: Option<Arc<Vec<Map>>>,
     pickup: Pickup,
@@ -75,7 +78,8 @@ impl Desk {
     /// As it was set the last time.
     pub fn kept() -> Desk {
         let text = ways_file().filter(|_| !cfg!(test)).and_then(|f| std::fs::read_to_string(f).ok());
-        Desk::read(&text.unwrap_or_default())
+        let devices = if cfg!(test) { Devices::default() } else { Devices::load() };
+        Desk { devices, ..Desk::read(&text.unwrap_or_default()) }
     }
 
     fn read(text: &str) -> Desk {
@@ -205,13 +209,16 @@ impl Create {
         let now = std::time::Instant::now();
         for &h in &heard {
             match h {
-                Heard::Down { key, vel, channel, playing } => {
+                Heard::Down { key, vel, channel, playing, along } => {
                     self.capture.hear(now, key, vel);
                     if self.recording && !playing {
                         self.roll_records();
                         self.edit();
-                        self.project.record(self.pattern, channel, key, vel, self.roll.marker);
-                        self.roll.marker += self.snap_ticks().max(1);
+                        // A key that sounds two channels is one step.
+                        let step = self.snap_ticks().max(1);
+                        let at = if along { self.roll.marker.saturating_sub(step) } else { self.roll.marker };
+                        self.project.record(self.pattern, channel, key, vel, at);
+                        self.roll.marker = at + step;
                         self.roll_recorded();
                     }
                 }
@@ -279,6 +286,7 @@ impl Create {
             live.rules().to_rack.store(!self.midi.pads_open, Ordering::Relaxed);
             live.rules().curve.store(self.midi.curve, Ordering::Relaxed);
             live.aim(self.channel);
+            live.seat(&self.midi.devices, self.midi.maps.as_deref().map_or(&[], Vec::as_slice));
         }
     }
 
@@ -354,9 +362,12 @@ impl Create {
         let Some(moved) = self.live.as_ref().map(Live::moved) else { return };
         for (port, m) in moved {
             self.midi.panel.hear(&port, m);
+            if self.key_shown(&port, m) || !self.midi.devices.of(&port).knobs {
+                continue;
+            }
             self.links();
             let Some(mut links) = self.midi.links.take() else { return };
-            let did = links.message(&m, |t| self.tied(t));
+            let did = links.message(&djsugar_controllers::device_key(&port), &m, |t| self.tied(t));
             self.midi.links = Some(links);
             match did {
                 Did::Learned => {
@@ -383,7 +394,7 @@ impl Create {
     /// Does what the map of `port`'s unit says about a message.
     fn mapped(&mut self, s: &mut State, port: &str, m: [u8; 3]) {
         let maps = self.maps();
-        let Some((goal, moved)) = gear::find(maps.iter(), port).and_then(|x| x.message(m)) else { return };
+        let Some((goal, moved)) = self.midi.devices.map(port, &maps).and_then(|x| x.message(m)) else { return };
         let down = matches!(moved, Moved::To(v) if v >= 0.5);
         let here = |n: &u8| self.midi.surfaces.first() + usize::from(*n);
         let source = |c: usize, i: u8| ParamId::new(c as u16, Slot::Source, i);
@@ -490,15 +501,16 @@ impl Create {
             if self.midi.echoed.insert(key.clone(), v) == Some(v) {
                 continue;
             }
-            for m in self.links().echo(&key, v) {
-                outs.iter().for_each(|o| desk.send(o, &m));
+            for o in &outs {
+                let device = djsugar_controllers::device_key(o);
+                self.links().echo(&device, &key, v).iter().for_each(|m| desk.send(o, m));
             }
         }
         // A known unit's button lights: mutes, solos, the open channel, playing.
         let maps = self.maps();
         let playing = self.live.as_ref().is_some_and(Live::playing);
         for port in &outs {
-            let Some(map) = gear::find(maps.iter(), port) else { continue };
+            let Some(map) = self.midi.devices.map(port, &maps) else { continue };
             let mut show = vec![(Goal::Do("play".into()), playing), (Goal::Do("record".into()), self.recording)];
             for n in 0..crate::create::surface::STRIPS as u8 {
                 let at = self.midi.surfaces.first() + usize::from(n);
@@ -557,7 +569,7 @@ impl Create {
             if !m.is_empty() {
                 desk.send(p, &m);
             }
-            if let Some(map) = gear::find(maps.iter(), p) {
+            if let Some(map) = self.midi.devices.map(p, &maps) {
                 map.hello.iter().for_each(|m| desk.send(p, m));
             }
         }
@@ -742,8 +754,8 @@ mod tests {
             let before = c.project.clone();
             c.press(s, Cr::Fader(0));
             assert!(c.armed() && c.project == before, "learning moves nothing");
-            assert_eq!(c.links().message(&[0xb0, 7, 0], |_| None), Did::Learned);
-            let Did::Set(set) = c.links().message(&[0xb0, 7, 127], |_| None) else { panic!() };
+            assert_eq!(c.links().message("", &[0xb0, 7, 0], |_| None), Did::Learned);
+            let Did::Set(set) = c.links().message("", &[0xb0, 7, 127], |_| None) else { panic!() };
             assert_eq!(set, [(Tie::Knob(ParamId::new(0, Slot::Strip, STRIP_GAIN)), 1.0)]);
             // Every button that can be learned is found again by its name.
             let some = [Cr::Mute(3), Cr::Channel(0), Cr::StripMute(1), Cr::StripSolo(2), Cr::Step(1, 15)];

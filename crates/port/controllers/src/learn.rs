@@ -25,6 +25,21 @@ pub enum Source {
     Pressure {
         channel: u8,
     },
+    /// How hard one key or pad is held down.
+    Touch {
+        channel: u8,
+        note: u8,
+    },
+    /// A program change: a press with no release.
+    Program {
+        channel: u8,
+        number: u8,
+    },
+    /// A numbered parameter past the controllers (NRPN), sent as its number and then its value.
+    Numbered {
+        channel: u8,
+        number: u16,
+    },
 }
 
 /// How the control's messages become the parameter's value.
@@ -66,9 +81,30 @@ pub struct Binding {
     pub mode: Mode,
     pub low: f32,
     pub high: f32,
+    /// From -1 to 1 how the travel is bent: over 0 the control starts slow, under 0 fast, both ends staying put.
+    pub bend: f32,
+    /// The device it is on, by [`crate::device_key`]; empty for any.
+    pub port: String,
+}
+
+/// Travel `u` bent by `by`, and back when `undo`.
+fn bent(u: f32, by: f32, undo: bool) -> f32 {
+    let p = 4f32.powf(if undo { -by } else { by });
+    if by == 0.0 { u } else { u.powf(p) }
 }
 
 impl Binding {
+    /// The value for the control at `u`, 0 to 1.
+    fn value(&self, u: f32) -> f32 {
+        self.low + bent(u, self.bend, false) * (self.high - self.low)
+    }
+
+    /// Where the control stands for `value`. A range may run backwards, for a control turned the other way.
+    pub fn place(&self, value: f32) -> f32 {
+        let span = if self.high == self.low { 1.0 } else { self.high - self.low };
+        bent(((value - self.low) / span).clamp(0.0, 1.0), self.bend, true)
+    }
+
     fn line(&self) -> String {
         let src = match self.source {
             Source::Control { channel, number } => format!("cc {channel} {number}"),
@@ -76,9 +112,12 @@ impl Binding {
             Source::Note { channel, note } => format!("note {channel} {note}"),
             Source::Bend { channel } => format!("bend {channel}"),
             Source::Pressure { channel } => format!("pressure {channel}"),
+            Source::Touch { channel, note } => format!("touch {channel} {note}"),
+            Source::Program { channel, number } => format!("program {channel} {number}"),
+            Source::Numbered { channel, number } => format!("nrpn {channel} {number}"),
         };
         let mode = ["absolute", "relative", "toggle", "gate", "signed", "offset"][self.mode as usize];
-        format!("{}\t{src}\t{mode}\t{}\t{}", self.param, self.low, self.high)
+        format!("{}\t{src}\t{mode}\t{}\t{}\t{}\t{}", self.param, self.low, self.high, self.bend, self.port)
     }
 
     fn parse(line: &str) -> Option<Self> {
@@ -86,14 +125,21 @@ impl Binding {
         let (param, src, mode) = (f.next()?, f.next()?, f.next()?);
         let low = f.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
         let high = f.next().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        let bend =
+            f.next().and_then(|v| v.parse::<f32>().ok()).filter(|b| b.is_finite()).unwrap_or(0.0).clamp(-1.0, 1.0);
+        let port = f.next().unwrap_or_default().to_owned();
         let mut s = src.split(' ');
         let kind = s.next()?;
-        let mut n = || s.next().and_then(|v| v.parse::<u8>().ok());
-        let channel = n()?.min(15);
+        let mut n = || s.next().and_then(|v| v.parse::<u16>().ok());
+        let channel = n()?.min(15) as u8;
+        let mut seven = || n().map(|v| v.min(127) as u8);
         let source = match kind {
-            "cc" => Source::Control { channel, number: n()?.min(127) },
-            "wide" => Source::Wide { channel, number: n()?.min(31) },
-            "note" => Source::Note { channel, note: n()?.min(127) },
+            "cc" => Source::Control { channel, number: seven()? },
+            "wide" => Source::Wide { channel, number: seven()?.min(31) },
+            "note" => Source::Note { channel, note: seven()? },
+            "touch" => Source::Touch { channel, note: seven()? },
+            "program" => Source::Program { channel, number: seven()? },
+            "nrpn" => Source::Numbered { channel, number: n()?.min(16_383) },
             "bend" => Source::Bend { channel },
             "pressure" => Source::Pressure { channel },
             _ => return None,
@@ -106,7 +152,7 @@ impl Binding {
             "offset" => Mode::Offset,
             _ => Mode::Absolute,
         };
-        Some(Binding { source, param: param.to_string(), mode, low, high })
+        Some(Binding { source, param: param.to_string(), mode, low, high, bend, port })
     }
 }
 
@@ -119,6 +165,12 @@ pub struct Learn {
     bindings: Vec<Binding>,
     values: HashMap<String, f32>,
     high_bytes: HashMap<(u8, u8), u8>,
+    /// By channel the numbered parameter spoken of (its high and low byte) and its value's high byte.
+    numbered: HashMap<u8, [u8; 3]>,
+    /// What the control just learned sent then, until its next message tells an endless one.
+    first: Option<(Source, u8)>,
+    /// One control may drive several parameters: learning it again adds to what it does.
+    pub several: bool,
 }
 
 impl Learn {
@@ -157,8 +209,50 @@ impl Learn {
         self.values.insert(param.to_string(), value);
     }
 
-    /// Takes one whole MIDI message: learns from it while armed, else gives each bound parameter's new value.
+    /// Takes one whole MIDI message from any device: see [`Learn::from`].
     pub fn message(&mut self, m: &[u8]) -> Vec<(String, f32)> {
+        self.from("", m)
+    }
+
+    /// The value a numbered parameter's message completes, by its channel and number: 0 to 1.
+    fn number(&mut self, channel: u8, d1: u8, d2: u8) -> Option<(u16, f32)> {
+        let n = self.numbered.entry(channel).or_insert([0x7f, 0x7f, 0]);
+        match d1 {
+            99 => n[0] = d2,
+            98 => n[1] = d2,
+            // A registered one is spoken of instead.
+            100 | 101 => *n = [0x7f, 0x7f, 0],
+            6 => n[2] = d2,
+            _ => {}
+        }
+        let number = u16::from(n[0]) << 7 | u16::from(n[1]);
+        // All ones is none at all.
+        (matches!(d1, 6 | 38) && number != 0x3fff).then(|| {
+            let v =
+                if d1 == 6 { f32::from(d2) / 127.0 } else { f32::from(u16::from(n[2]) << 7 | u16::from(d2)) / 16383.0 };
+            (number, v)
+        })
+    }
+
+    /// An endless knob sends the same few steps again and again, which no other knob does: tells which kind it is.
+    fn tell_endless(&mut self, source: Source, v: u8) {
+        let Some((_, first)) = self.first.take_if(|f| f.0 == source) else { return };
+        if v != first {
+            return;
+        }
+        let mode = match v {
+            1..=7 | 121..=127 => Mode::Relative,
+            57..=63 | 65..=71 => Mode::Offset,
+            _ => return,
+        };
+        for b in self.bindings.iter_mut().filter(|b| b.source == source && b.mode == Mode::Absolute) {
+            b.mode = mode;
+        }
+    }
+
+    /// Takes one whole MIDI message from the device `port`: learns from it while armed, else gives each bound
+    /// parameter's new value.
+    pub fn from(&mut self, port: &str, m: &[u8]) -> Vec<(String, f32)> {
         let Some(&status) = m.first().filter(|s| (0x80..0xF0).contains(*s)) else { return Vec::new() };
         let channel = status & 0xF;
         let (d1, d2) = (m.get(1).copied().unwrap_or(0), m.get(2).copied().unwrap_or(0));
@@ -170,8 +264,20 @@ impl Learn {
             self.bindings[i].source = Source::Wide { channel, number: d1 - 32 };
             return Vec::new();
         }
+        let numbered = if status & 0xF0 == 0xB0 { self.number(channel, d1, d2) } else { None };
+        if status & 0xF0 == 0xB0 {
+            self.tell_endless(Source::Control { channel, number: d1 }, d2);
+        }
         if let Some(param) = self.armed.take() {
             let (source, mode) = match status & 0xF0 {
+                0xB0 if let Some((number, _)) = numbered => (Source::Numbered { channel, number }, Mode::Absolute),
+                // The number to come, and what tells every note to stop, are no control's own.
+                0xB0 if matches!(d1, 98..=101 | 120..) => {
+                    self.armed = Some(param);
+                    return Vec::new();
+                }
+                0xA0 => (Source::Touch { channel, note: d1 }, Mode::Absolute),
+                0xC0 => (Source::Program { channel, number: d1 }, Mode::Toggle),
                 0x90 if d2 > 0 => (Source::Note { channel, note: d1 }, Mode::Toggle),
                 0xB0 => (Source::Control { channel, number: d1 }, Mode::Absolute),
                 0xE0 => (Source::Bend { channel }, Mode::Absolute),
@@ -181,15 +287,18 @@ impl Learn {
                     return Vec::new();
                 }
             };
-            self.bindings.retain(|b| b.param != param && b.source != source);
+            let several = self.several;
+            self.bindings.retain(|b| b.param != param && (several || b.source != source || b.port != port));
+            self.first = matches!(source, Source::Control { .. }).then_some((source, d2));
             self.fresh =
                 (matches!(source, Source::Control { number, .. } if number < 32)).then_some(self.bindings.len());
-            self.bindings.push(Binding { source, param, mode, low: 0.0, high: 1.0 });
+            let port = port.to_owned();
+            self.bindings.push(Binding { source, param, mode, low: 0.0, high: 1.0, bend: 0.0, port });
             return Vec::new();
         }
         let mut out = Vec::new();
-        for b in &self.bindings {
-            let last = self.values.get(&b.param).map_or(0.0, |v| ((v - b.low) / (b.high - b.low)).clamp(0.0, 1.0));
+        for b in self.bindings.iter().filter(|b| b.port.is_empty() || port.is_empty() || b.port == port) {
+            let last = self.values.get(&b.param).map_or(0.0, |v| b.place(*v));
             let unit = match (b.source, status & 0xF0) {
                 (Source::Control { channel: c, number }, 0xB0) if c == channel && number == d1 => match b.mode {
                     Mode::Relative | Mode::Signed | Mode::Offset => {
@@ -219,10 +328,18 @@ impl Learn {
                     Some(f32::from(u16::from(d2) << 7 | u16::from(d1)) / 16383.0)
                 }
                 (Source::Pressure { channel: c }, 0xD0) if c == channel => Some(f32::from(d1) / 127.0),
+                (Source::Touch { channel: c, note }, 0xA0) if c == channel && note == d1 => Some(f32::from(d2) / 127.0),
+                (Source::Program { channel: c, number }, 0xC0) if c == channel && number == d1 => match b.mode {
+                    Mode::Toggle => Some(if last >= 0.5 { 0.0 } else { 1.0 }),
+                    _ => Some(1.0),
+                },
+                (Source::Numbered { channel: c, number }, 0xB0) if c == channel => {
+                    numbered.filter(|n| n.0 == number).map(|n| n.1)
+                }
                 _ => None,
             };
             if let Some(u) = unit {
-                out.push((b.param.clone(), b.low + u * (b.high - b.low)));
+                out.push((b.param.clone(), b.value(u)));
             }
         }
         for (param, v) in &out {
@@ -231,13 +348,13 @@ impl Learn {
         out
     }
 
-    /// What lights or moves the controls bound to `param` to show `value` (in its range): rings, motor faders, pads.
-    pub fn echo(&self, param: &str, value: f32) -> Vec<Vec<u8>> {
+    /// What lights or moves the controls bound to `param` on the device `port` (any, when empty) to show `value` (in
+    /// its range): rings, motor faders, pads.
+    pub fn echo(&self, port: &str, param: &str, value: f32) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
-        for b in self.bindings.iter().filter(|b| b.param == param) {
-            // A range may run backwards, for a control turned the other way.
-            let span = if b.high == b.low { 1.0 } else { b.high - b.low };
-            let unit = ((value - b.low) / span).clamp(0.0, 1.0);
+        let there = |b: &&Binding| b.param == param && (b.port.is_empty() || port.is_empty() || b.port == port);
+        for b in self.bindings.iter().filter(there) {
+            let unit = b.place(value);
             let seven = (unit * 127.0).round() as u8;
             match b.source {
                 Source::Control { channel, number } => out.push(vec![0xB0 | channel, number, seven]),
@@ -249,10 +366,34 @@ impl Learn {
                 Source::Note { channel, note } => {
                     out.push(vec![0x90 | channel, note, if unit > 0.5 { 0x7F } else { 0 }])
                 }
-                Source::Bend { .. } | Source::Pressure { .. } => {}
+                Source::Numbered { channel, number } => {
+                    let v = (unit * 16383.0).round() as u16;
+                    let bytes = [
+                        (99, (number >> 7) as u8),
+                        (98, number as u8 & 0x7F),
+                        (6, (v >> 7) as u8),
+                        (38, v as u8 & 0x7F),
+                    ];
+                    out.extend(bytes.map(|(cc, b)| vec![0xB0 | channel, cc, b]));
+                }
+                Source::Bend { .. } | Source::Pressure { .. } | Source::Touch { .. } | Source::Program { .. } => {}
             }
         }
         out
+    }
+
+    /// Changes binding `n` as it is asked to be.
+    pub fn change(&mut self, n: usize, change: impl FnOnce(&mut Binding)) {
+        if let Some(b) = self.bindings.get_mut(n) {
+            change(b);
+        }
+    }
+
+    /// Puts `new` among the bindings, in place of what drove the same parameters.
+    pub fn take(&mut self, new: Vec<Binding>) {
+        self.bindings.retain(|b| !new.iter().any(|n| n.param == b.param));
+        self.bindings.extend(new);
+        self.fresh = None;
     }
 
     pub fn save(&self) -> String {
@@ -276,9 +417,9 @@ mod tests {
         l.message(&[0xB2, 7, 10]);
         l.arm("mute");
         l.message(&[0x91, 36, 100]);
-        assert_eq!(l.echo("vol", 1.0), vec![vec![0xB2, 7, 127]]);
-        assert_eq!(l.echo("mute", 1.0), vec![vec![0x91, 36, 127]]);
-        assert_eq!(l.echo("pan", 1.0), Vec::<Vec<u8>>::new());
+        assert_eq!(l.echo("", "vol", 1.0), vec![vec![0xB2, 7, 127]]);
+        assert_eq!(l.echo("", "mute", 1.0), vec![vec![0x91, 36, 127]]);
+        assert_eq!(l.echo("", "pan", 1.0), Vec::<Vec<u8>>::new());
     }
 
     #[test]
@@ -330,7 +471,7 @@ mod tests {
         l.message(&[0xB0, 40, 1]);
         l.set_mode("vol", Mode::Absolute, 1.0, 0.0);
         assert_eq!(l.message(&[0xB0, 40, 127])[0].1, 0.0);
-        assert_eq!(l.echo("vol", 0.0), vec![vec![0xB0, 40, 127]], "shown turned the same way");
+        assert_eq!(l.echo("", "vol", 0.0), vec![vec![0xB0, 40, 127]], "shown turned the same way");
         l.set_mode("vol", Mode::Offset, 0.0, 1.0);
         assert_eq!(Learn::load(&l.save()).bindings(), l.bindings());
     }
@@ -350,5 +491,84 @@ mod tests {
         let back = Learn::load(&(l.save() + "junk line\n"));
         assert_eq!(back.bindings(), l.bindings());
         assert_eq!(back.bindings()[1].source, Source::Pressure { channel: 5 });
+    }
+
+    #[test]
+    fn two_devices_sending_the_same_control_drive_two_things() {
+        let mut l = Learn::default();
+        for (port, param) in [("left", "a"), ("right", "b")] {
+            l.arm(param);
+            l.from(port, &[0xB0, 7, 10]);
+        }
+        assert_eq!(l.from("left", &[0xB0, 7, 127]), [("a".to_string(), 1.0)]);
+        assert_eq!(l.from("right", &[0xB0, 7, 0]), [("b".to_string(), 0.0)]);
+        assert!(l.from("third", &[0xB0, 7, 0]).is_empty());
+        assert_eq!(l.echo("right", "a", 1.0), Vec::<Vec<u8>>::new(), "only its own device is told");
+        l.change(0, |b| b.port.clear());
+        assert_eq!(l.from("third", &[0xB0, 7, 127]).len(), 1, "from any device");
+        // One control for several things when it is asked for, else it moves over.
+        l.several = true;
+        l.arm("c");
+        l.from("right", &[0xB0, 7, 1]);
+        assert_eq!(l.from("right", &[0xB0, 7, 127]).len(), 3);
+        l.several = false;
+        l.arm("d");
+        l.from("right", &[0xB0, 7, 1]);
+        assert_eq!(l.bindings().iter().map(|b| b.param.as_str()).collect::<Vec<_>>(), ["a", "d"]);
+        assert_eq!(Learn::load(&l.save()).bindings(), l.bindings());
+    }
+
+    #[test]
+    fn endless_knobs_are_told_from_others_as_they_are_learned() {
+        let learned = |bytes: &[u8]| {
+            let mut l = Learn::default();
+            l.arm("x");
+            bytes.iter().for_each(|b| drop(l.message(&[0xB0, 40, *b])));
+            l.bindings()[0].mode
+        };
+        assert_eq!(learned(&[1, 1]), Mode::Relative);
+        assert_eq!(learned(&[127, 127]), Mode::Relative);
+        assert_eq!(learned(&[65, 65]), Mode::Offset);
+        assert_eq!(learned(&[1, 2, 3, 3]), Mode::Absolute, "a knob turned slowly from its end");
+        assert_eq!(learned(&[127, 0, 127]), Mode::Absolute, "a button");
+    }
+
+    #[test]
+    fn every_kind_of_message_can_be_learned() {
+        let mut l = Learn::default();
+        l.arm("fine");
+        // A numbered parameter: only its value names the control.
+        for m in [[0xB3, 99, 2], [0xB3, 98, 5], [0xB3, 6, 10]] {
+            l.message(&m);
+        }
+        assert_eq!(l.bindings()[0].source, Source::Numbered { channel: 3, number: 261 });
+        l.message(&[0xB3, 6, 127]);
+        assert_eq!(l.message(&[0xB3, 38, 127]), [("fine".to_string(), 1.0)]);
+        l.message(&[0xB3, 98, 6]);
+        assert!(l.message(&[0xB3, 6, 127]).is_empty(), "another number");
+        assert_eq!(l.echo("", "fine", 1.0)[3], [0xB3, 38, 127]);
+        l.arm("hold");
+        l.message(&[0xA0, 40, 9]);
+        assert_eq!(l.message(&[0xA0, 40, 127])[0].1, 1.0);
+        l.arm("next");
+        l.message(&[0xB0, 123, 0]);
+        assert_eq!(l.armed(), Some("next"), "all notes off is no control");
+        l.message(&[0xC1, 4]);
+        assert_eq!([l.message(&[0xC1, 4])[0].1, l.message(&[0xC1, 4])[0].1], [1.0, 0.0]);
+        assert_eq!(Learn::load(&l.save()).bindings(), l.bindings());
+    }
+
+    #[test]
+    fn a_bent_range_keeps_its_ends_and_is_shown_where_it_stands() {
+        let mut l = Learn::default();
+        l.arm("cut");
+        l.message(&[0xB0, 74, 9]);
+        l.change(0, |b| (b.low, b.high, b.bend) = (0.2, 0.8, 0.5));
+        let at = |l: &mut Learn, v| l.message(&[0xB0, 74, v])[0].1;
+        assert!((at(&mut l, 0) - 0.2).abs() < 1e-6 && (at(&mut l, 127) - 0.8).abs() < 1e-6);
+        let mid = at(&mut l, 64);
+        assert!(mid < 0.4, "slow at first: {mid}");
+        assert_eq!(l.echo("", "cut", mid), [[0xB0, 74, 64]]);
+        assert_eq!(Learn::load(&l.save()).bindings(), l.bindings());
     }
 }

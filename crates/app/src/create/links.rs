@@ -81,13 +81,15 @@ pub fn mode_name(m: Mode) -> &'static str {
 
 /// A control as the list of links names it: "CC 74", "PAD D1", "WHEEL".
 pub fn source_name(s: Source) -> String {
+    let key = |n: u8| format!("{}{}", super::NAMES[usize::from(n % 12)], i16::from(n) / 12 - 1);
     let (what, channel) = match s {
         Source::Control { channel, number } | Source::Wide { channel, number } => (format!("CC {number}"), channel),
-        Source::Note { channel, note } => {
-            (format!("{}{}", super::NAMES[usize::from(note % 12)], i16::from(note) / 12 - 1), channel)
-        }
+        Source::Note { channel, note } => (key(note), channel),
         Source::Bend { channel } => ("Bend".into(), channel),
         Source::Pressure { channel } => ("Pressure".into(), channel),
+        Source::Touch { channel, note } => (format!("{} held harder", key(note)), channel),
+        Source::Program { channel, number } => (format!("Program {}", u16::from(number) + 1), channel),
+        Source::Numbered { channel, number } => (format!("NRPN {number}"), channel),
     };
     if channel == 0 { what } else { format!("{what} ch {}", channel + 1) }
 }
@@ -112,12 +114,15 @@ pub enum Did {
 
 impl Links {
     pub fn load(text: &str) -> Links {
-        let jump = text.lines().any(|l| l == "jump");
-        Links { learn: Learn::load(text), pickup: Pickup::default(), jump }
+        let has = |w: &str| text.lines().any(|l| l == w);
+        let mut learn = Learn::load(text);
+        learn.several = has("several");
+        Links { learn, pickup: Pickup::default(), jump: has("jump") }
     }
 
     pub fn save(&self) -> String {
-        format!("{}{}", if self.jump { "jump\n" } else { "" }, self.learn.save())
+        let words = [(self.jump, "jump\n"), (self.learn.several, "several\n")];
+        words.iter().filter(|w| w.0).map(|w| w.1).chain([self.learn.save().as_str()]).collect()
     }
 
     /// The next control moved is tied to `t`.
@@ -133,14 +138,34 @@ impl Links {
         self.learn.armed().is_some()
     }
 
+    /// Whether a control learned again keeps what it did before too.
+    pub fn several(&self) -> bool {
+        self.learn.several
+    }
+
+    pub fn set_several(&mut self, on: bool) {
+        self.learn.several = on;
+    }
+
+    /// Changes link `n` as it is asked to be.
+    pub fn change(&mut self, n: usize, change: impl FnOnce(&mut Binding)) {
+        self.learn.change(n, change);
+    }
+
+    /// Puts ties kept elsewhere among these, in place of what drove the same controls.
+    pub fn take(&mut self, new: Vec<Binding>) {
+        self.learn.take(new);
+    }
+
     pub fn all(&self) -> &[Binding] {
         self.learn.bindings()
     }
 
-    /// Takes one message; `now` tells where a tied knob is.
-    pub fn message(&mut self, m: &[u8], now: impl Fn(&Tie) -> Option<f32>) -> Did {
+    /// Takes one message of the device `port`, as [`djsugar_controllers::device_key`] names it; `now` tells where a
+    /// tied knob is.
+    pub fn message(&mut self, port: &str, m: &[u8], now: impl Fn(&Tie) -> Option<f32>) -> Did {
         if let Some(key) = self.learn.armed().map(str::to_owned) {
-            self.learn.message(m);
+            self.learn.from(port, m);
             if self.learn.armed().is_some() {
                 return Did::Set(Vec::new());
             }
@@ -158,7 +183,7 @@ impl Links {
             .filter_map(|b| Some((b.param.clone(), now(&Tie::parse(&b.param)?)?)))
             .collect();
         known.iter().for_each(|(k, v)| self.learn.set_value(k, *v));
-        let set = self.learn.message(m);
+        let set = self.learn.from(port, m);
         let mut out = Vec::new();
         for (key, v) in set {
             let Some(t) = Tie::parse(&key) else { continue };
@@ -173,19 +198,23 @@ impl Links {
         Did::Set(out)
     }
 
-    /// The notes and controllers tied, as the status and number they are sent with: they play nothing.
-    pub fn quiet(&self) -> Vec<[u8; 2]> {
-        let one = |b: &Binding| match b.source {
-            Source::Control { channel, number } | Source::Wide { channel, number } => Some([0xb0 | channel, number]),
-            Source::Note { channel, note } => Some([0x90 | channel, note]),
-            _ => None,
+    /// The notes and controllers tied, by their device and the status and number they are sent with: they play
+    /// nothing.
+    pub fn quiet(&self) -> Vec<(String, [u8; 2])> {
+        let one = |b: &Binding| {
+            let sent = match b.source {
+                Source::Control { channel, number } | Source::Wide { channel, number } => [0xb0 | channel, number],
+                Source::Note { channel, note } => [0x90 | channel, note],
+                _ => return None,
+            };
+            Some((b.port.clone(), sent))
         };
         self.learn.bindings().iter().filter_map(one).collect()
     }
 
-    /// What shows `t` at `v` on the controls tied to it.
-    pub fn echo(&self, key: &str, v: f32) -> Vec<Vec<u8>> {
-        self.learn.echo(key, v)
+    /// What shows `key` at `v` on the controls of `port` tied to it.
+    pub fn echo(&self, port: &str, key: &str, v: f32) -> Vec<Vec<u8>> {
+        self.learn.echo(port, key, v)
     }
 
     /// Link `n` read the next way: a button's ways for an action, every way for a knob.
@@ -232,16 +261,16 @@ mod tests {
         let mut l = Links::default();
         l.arm(&knob(3));
         let at = |v| move |_: &Tie| Some(v);
-        assert_eq!(l.message(&[0xb0, 74, 10], at(0.8)), Did::Learned);
-        assert_eq!(l.message(&[0xb0, 74, 20], at(0.8)), Did::Set(Vec::new()), "far below: nothing jumps");
-        let Did::Set(set) = l.message(&[0xb0, 74, 120], at(0.8)) else { panic!() };
+        assert_eq!(l.message("", &[0xb0, 74, 10], at(0.8)), Did::Learned);
+        assert_eq!(l.message("", &[0xb0, 74, 20], at(0.8)), Did::Set(Vec::new()), "far below: nothing jumps");
+        let Did::Set(set) = l.message("", &[0xb0, 74, 120], at(0.8)) else { panic!() };
         assert_eq!(set[0].0, knob(3), "past it: it follows");
         let v = set[0].1;
-        assert!(matches!(l.message(&[0xb0, 74, 60], at(v)), Did::Set(s) if s.len() == 1), "and keeps hold");
+        assert!(matches!(l.message("", &[0xb0, 74, 60], at(v)), Did::Set(s) if s.len() == 1), "and keeps hold");
         // Moved on the screen, it has to be found again, unless knobs may jump.
-        assert_eq!(l.message(&[0xb0, 74, 50], at(1.0)), Did::Set(Vec::new()));
+        assert_eq!(l.message("", &[0xb0, 74, 50], at(1.0)), Did::Set(Vec::new()));
         l.jump = true;
-        assert!(matches!(l.message(&[0xb0, 74, 40], at(1.0)), Did::Set(s) if s.len() == 1));
+        assert!(matches!(l.message("", &[0xb0, 74, 40], at(1.0)), Did::Set(s) if s.len() == 1));
         assert!(Links::load(&l.save()).jump && Links::load(&l.save()).all() == l.all());
     }
 
@@ -250,11 +279,11 @@ mod tests {
         let mut l = Links::default();
         let play = Tie::Do("play".into());
         l.arm(&play);
-        assert_eq!(l.message(&[0x80, 40, 0], |_| None), Did::Set(Vec::new()), "a key let go is no control");
-        assert_eq!(l.message(&[0x90, 40, 100], |_| None), Did::Learned);
+        assert_eq!(l.message("", &[0x80, 40, 0], |_| None), Did::Set(Vec::new()), "a key let go is no control");
+        assert_eq!(l.message("", &[0x90, 40, 100], |_| None), Did::Learned);
         for _ in 0..2 {
-            assert_eq!(l.message(&[0x90, 40, 100], |_| None), Did::Set(vec![(play.clone(), 1.0)]));
-            assert_eq!(l.message(&[0x80, 40, 0], |_| None), Did::Set(vec![(play.clone(), 0.0)]));
+            assert_eq!(l.message("", &[0x90, 40, 100], |_| None), Did::Set(vec![(play.clone(), 1.0)]));
+            assert_eq!(l.message("", &[0x80, 40, 0], |_| None), Did::Set(vec![(play.clone(), 0.0)]));
         }
         assert_eq!(Tie::parse(&play.key()), Some(play));
         assert_eq!(Tie::parse(&knob(9).key()), Some(knob(9)));
@@ -264,13 +293,13 @@ mod tests {
     fn links_are_read_other_ways_flipped_and_forgotten() {
         let mut l = Links::default();
         l.arm(&knob(1));
-        l.message(&[0xb2, 40, 1], |_| None);
+        l.message("", &[0xb2, 40, 1], |_| None);
         l.next_mode(0);
         assert_eq!(mode_name(l.all()[0].mode), "Endless");
-        let Did::Set(set) = l.message(&[0xb2, 40, 127], |_| Some(0.5)) else { panic!() };
+        let Did::Set(set) = l.message("", &[0xb2, 40, 127], |_| Some(0.5)) else { panic!() };
         assert!((set[0].1 - (0.5 - 1.0 / 127.0)).abs() < 1e-5, "one step down from where it is");
         l.flip(0);
-        let Did::Set(set) = l.message(&[0xb2, 40, 127], |_| Some(0.5)) else { panic!() };
+        let Did::Set(set) = l.message("", &[0xb2, 40, 127], |_| Some(0.5)) else { panic!() };
         assert!(set[0].1 > 0.5);
         assert_eq!(source_name(l.all()[0].source), "CC 40 ch 3");
         l.forget(0);

@@ -10,6 +10,7 @@ use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
 use serde_json::{Value, json};
 
+use super::devices::{SHIFT, To, Zone};
 use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
@@ -301,6 +302,30 @@ impl Pattern {
     }
 }
 
+impl Zone {
+    fn to_json(&self) -> Value {
+        let to = match self.to {
+            To::Open => json!("open"),
+            To::Each => json!("each"),
+            To::Channel(id) => json!(id),
+        };
+        json!({"device": self.device, "low": self.low, "high": self.high, "shift": self.shift, "to": to})
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let low = v.int("low").min(127) as u8;
+        let to = match v.get("to") {
+            Some(Value::String(s)) if s == "each" => To::Each,
+            Some(Value::Number(n)) => To::Channel(u16::try_from(n.as_u64()?).ok()?),
+            _ => To::Open,
+        };
+        let device = Some(v.text("device")).filter(|d| !d.is_empty())?;
+        let shift = v.num("shift", 0.0).clamp(-f32::from(SHIFT), f32::from(SHIFT)) as i8;
+        let high = v.get("high").and_then(Value::as_u64).unwrap_or(127).min(127) as u8;
+        Some(Zone { device, low, high: high.max(low), shift, to })
+    }
+}
+
 impl Point {
     fn to_json(self) -> Value {
         match self.ease == Ease::LINE {
@@ -413,7 +438,7 @@ impl Project {
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
             "tempo": self.tempo, "metre": list(&self.metre, |m| json!([m.0, m.1.0, m.1.1])),
             "strips": list(&self.strips, Strip::to_json), "plugins": self.plugins, "mixes": list(&self.mixes, Mix::to_json),
-            "impulses": list(&self.impulses, |p| json!(p.to_string_lossy())),
+            "impulses": list(&self.impulses, |p| json!(p.to_string_lossy())), "zones": list(&self.zones, Zone::to_json),
             "tracks": list(&self.tracks, |t| {
                 json!({
                     "name": t.name, "colour": t.colour, "mute": t.mute, "solo": t.solo, "strip": t.strip,
@@ -498,6 +523,7 @@ impl Project {
             compensate: v.get("compensate").and_then(Value::as_bool).unwrap_or(true),
             tempo,
             metre,
+            zones: v.list("zones").iter().filter_map(Zone::from_json).collect(),
         };
         p.mend();
         Some(p)
@@ -753,6 +779,9 @@ mod tests {
         p.tempo = vec![(16, 128.0), (64, 140.0)];
         p.metre = vec![(32, (7, 8))];
         p.keep_mix("As it is");
+        let bass = To::Channel(p.channels[4].id);
+        p.zones.push(Zone { high: 59, shift: -12, to: bass, ..Zone::new("Keys") });
+        p.zones.push(Zone { low: 60, to: To::Each, ..Zone::new("Keys") });
         p
     }
 

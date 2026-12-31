@@ -27,6 +27,7 @@ mod fxui_plug;
 mod fxui_synth;
 mod kit;
 mod midi;
+mod midi_device;
 mod midi_panel;
 mod mixer;
 mod pads;
