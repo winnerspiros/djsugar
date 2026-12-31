@@ -32,7 +32,7 @@ mod view;
 mod warp;
 
 use doc::{Doc, History, Peak, Piece};
-use ops::{Done, Drawn, Op, Voices};
+use ops::{Done, Drawn, Keep, Op, Voices};
 use view::{EFFECT, KNOB, LEAST, OVER, RULER, TOLD};
 
 /// What a press in the editor touched.
@@ -87,6 +87,8 @@ pub enum Ed {
     AsSung,
     /// Whether a voice keeps its size when its pitch is moved.
     KeepVoice,
+    /// Whether drums keep their strokes when they are stretched.
+    KeepHits,
     /// The open tab's next buttons, where there is no room for all.
     More,
     /// The noise's print taken from the selection, or thrown away.
@@ -115,7 +117,10 @@ pub enum Ed {
     Bounce(u16),
     Unmark,
     Keys,
+    Pads,
     Channels,
+    /// Each region a file of its own in the library.
+    Files,
     Keep,
     NewChannel,
     ToSong,
@@ -261,7 +266,9 @@ enum Where {
     Channel,
     Song,
     File,
+    Files,
     Keys,
+    Pads,
     Channels,
 }
 
@@ -365,6 +372,7 @@ pub struct Session {
     warp: Option<Vec<usize>>,
     tuning: Option<Box<tune::Tuning>>,
     keep_voice: bool,
+    keep_hits: bool,
     /// The document while a mark is dragged, taken as one step when it is let go.
     moving: Option<Doc>,
     wave: Rect,
@@ -515,6 +523,7 @@ impl Session {
             warp: None,
             tuning: None,
             keep_voice: true,
+            keep_hits: false,
             moving: None,
             wave: Rect::new(0.0, 0.0, 0.0, 0.0),
             over: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -611,6 +620,11 @@ impl Session {
         if to.abs_diff(at) <= reach { to } else { at }
     }
 
+    /// What is to stay as it is when time and pitch move.
+    fn keep(&self) -> Keep {
+        Keep { voice: self.keep_voice, hits: self.keep_hits.then(|| self.val(Par::Sense) / 100.0) }
+    }
+
     /// The op a button stands for, over this selection.
     fn op(&self, a: Act, song: &crate::create::Project) -> Result<Op, String> {
         let v = |p| self.val(p);
@@ -630,7 +644,7 @@ impl Session {
             Act::Width => Op::Width(v(Par::Width) / 100.0),
             Act::Silence => Op::Silence,
             Act::Stretch => {
-                Op::Stretch(f64::from(v(Par::Length)) / 100.0, v(Par::Pitch) + v(Par::Cents) / 100.0, self.keep_voice)
+                Op::Stretch(f64::from(v(Par::Length)) / 100.0, v(Par::Pitch) + v(Par::Cents) / 100.0, self.keep())
             }
             Act::FitBeats => {
                 let secs = f64::from(v(Par::Beats).exp2()) * 4.0 * song.seconds_per_step();
@@ -638,11 +652,11 @@ impl Session {
                 if !(0.1..=10.0).contains(&ratio) {
                     return Err(format!("It would be {ratio:.1} times as long: pick other beats"));
                 }
-                Op::Stretch(ratio, 0.0, false)
+                Op::Stretch(ratio, 0.0, self.keep())
             }
             Act::Warp => {
                 let to = self.warp.as_ref().ok_or("Tap Warp first")?;
-                Op::Warp(self.doc().marks.iter().copied().zip(to.iter().copied()).collect())
+                Op::Warp(self.doc().marks.iter().copied().zip(to.iter().copied()).collect(), self.keep())
             }
             Act::Tune => {
                 let t = self.tuning.as_deref().ok_or("Tap Tune notes first")?;
@@ -651,12 +665,12 @@ impl Session {
             Act::Speed => Op::Speed(f64::from(v(Par::Speed)) / 100.0),
             Act::FitTempo => {
                 let g = self.heard.and_then(|h| h.grid).ok_or("No steady beat was heard in it")?;
-                Op::Stretch(g.bpm / f64::from(song.bpm.max(20.0)), 0.0, false)
+                Op::Stretch(g.bpm / f64::from(song.bpm.max(20.0)), 0.0, self.keep())
             }
             Act::FitKey => {
                 let k = self.heard.and_then(|h| h.key).ok_or("No key was heard in it")?;
                 let minor = crate::create::SCALES[song.scale.min(crate::create::SCALES.len() - 1)].1.contains(&3);
-                Op::Stretch(1.0, f32::from(key_shift(k, song.root % 12, minor)), self.keep_voice)
+                Op::Stretch(1.0, f32::from(key_shift(k, song.root % 12, minor)), self.keep())
             }
             Act::Denoise => Op::Denoise(self.noise.clone(), v(Par::Denoise)),
             Act::Declick => Op::Declick(v(Par::Clicks) / 100.0),
@@ -1000,6 +1014,7 @@ impl Create {
             Ed::Warp | Ed::ToGrid => self.warp_press(s, t),
             Ed::Tune | Ed::InTune | Ed::ToScale | Ed::AsSung => self.tune_press(s, t),
             Ed::KeepVoice => e.keep_voice ^= true,
+            Ed::KeepHits => e.keep_hits ^= true,
             Ed::More => e.rows += 1,
             Ed::Wave => e.press(tap),
             Ed::Overview => {
@@ -1099,6 +1114,8 @@ impl Create {
                 }
             }
             Ed::Keys => self.ed_save(s, Where::Keys),
+            Ed::Pads => self.ed_save(s, Where::Pads),
+            Ed::Files => self.ed_save(s, Where::Files),
             Ed::Channels => self.ed_save(s, Where::Channels),
             Ed::Keep => self.ed_save(s, Where::Home),
             Ed::NewChannel => self.ed_save(s, Where::Channel),
@@ -1225,6 +1242,9 @@ impl Create {
         }
         let safe: String =
             e.name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).take(60).collect();
+        if to == Where::Files {
+            return self.ed_files(s);
+        }
         if to == Where::File {
             let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat);
             let (pieces, rate) = (e.doc().slice(e.span()), e.doc().rate);
@@ -1258,6 +1278,10 @@ impl Create {
         let Some(e) = self.editor.open.as_deref() else { return };
         let (d, name, home) = (e.doc().clone(), e.name.clone(), e.home.clone());
         let Some(path) = files.first().cloned() else { return };
+        if to == Where::Files {
+            s.scan();
+            return say(s, format!("Saved {} files to the library", files.len()));
+        }
         if to == Where::File {
             let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             s.scan();
@@ -1281,6 +1305,7 @@ impl Create {
                 self.section = SONG;
                 format!("{name} is on the song")
             }
+            Where::Pads => self.ed_pads(&name, &path, &d, span),
             Where::Keys => {
                 let edit = crate::create::sound::Edit { slicing: Slicing::Marks, ..Default::default() };
                 let regions = d.regions(span);
@@ -1311,7 +1336,7 @@ impl Create {
                 self.section = super::RACK;
                 format!("{} slices, each a channel", regions.len())
             }
-            Where::Channel | Where::File => {
+            Where::Channel | Where::File | Where::Files => {
                 self.channel = self.project.add_channel(&name, Sound::Sample(path.clone(), Default::default()));
                 format!("{name} is a new channel")
             }
@@ -1939,6 +1964,35 @@ mod tests {
     }
 
     #[test]
+    fn drums_are_made_longer_and_higher_with_their_strokes_as_they_were() {
+        let mut x = vec![0.0; RATE * 2];
+        for k in 0..4 {
+            for i in 0..2_500 {
+                x[k * RATE / 2 + 400 + i] = (i as f32 * 0.5).sin() * 0.8 * (-(i as f32) / 600.0).exp();
+            }
+        }
+        let (mut s, dir) = opened("drums", x);
+        press(&mut s, Ed::KeepHits);
+        ed(&mut s).vals[Par::Length as usize] = 150.0;
+        press(&mut s, Ed::Do(Act::Stretch));
+        settle(&mut s);
+        let d = ed(&mut s).doc().read(0..usize::MAX >> 8);
+        assert_eq!(d.len(), RATE * 3);
+        // Each stroke starts at one and a half times its place, with nothing before it.
+        for k in 0..4 {
+            let at = (k * RATE / 2 + 400) * 3 / 2;
+            let loud = |r: Range<usize>| d.left[r].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(loud(at..at + 100) > 0.5 && loud(at - 160..at - 40) < 0.1, "stroke {k}");
+        }
+        press(&mut s, Ed::Step(Par::Pitch, 12));
+        ed(&mut s).vals[Par::Length as usize] = 100.0;
+        press(&mut s, Ed::Do(Act::Stretch));
+        settle(&mut s);
+        assert!(ed(&mut s).doc().len().abs_diff(RATE * 3) <= 2, "higher, but as long");
+        done(dir);
+    }
+
+    #[test]
     fn marks_go_on_a_grid_of_the_songs_tempo() {
         let (mut s, dir) = opened("grid", vec![0.1; RATE * 2]);
         s.create.project.bpm = 120.0;
@@ -2108,7 +2162,8 @@ mod tests {
             Op::Declip,
             Op::Dehum,
             Op::Speed(1.1),
-            Op::Stretch(1.1, 0.0, false),
+            Op::Stretch(1.1, 0.0, Keep::default()),
+            Op::Stretch(1.1, 0.0, Keep { voice: false, hits: Some(0.6) }),
             Op::Effect(Box::new(djsugar_studio::fx::EffectSpec::new(EffectKind::Reverb))),
         ] {
             time(op.name(), &mut || drop(op.run(&s, 0, 0)));

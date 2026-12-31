@@ -5,6 +5,7 @@ use djsugar_studio::Sample;
 use djsugar_studio::dsp::db_to_gain;
 use djsugar_studio::fx::{Block, EffectKind, EffectSpec, MOST};
 use djsugar_studio::loudness::{BANDS, match_eq, measure};
+use djsugar_studio::onsets::Onsets;
 
 use super::tune::Curve;
 use super::{heal, repair, spectrum};
@@ -15,6 +16,14 @@ use crate::create::curve;
 pub enum Voices {
     Only,
     Without,
+}
+
+/// What stays as it was while time and pitch move: a voice's size, and drums' strokes, of which the clearest are
+/// taken by this sense (0 to 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Keep {
+    pub voice: bool,
+    pub hits: Option<f32>,
 }
 
 /// Levels drawn over the sound: points of a frame and a height, 0 to 1, straight between them.
@@ -76,11 +85,10 @@ pub enum Op {
     /// The sides 0 (mono) to 2 times as wide.
     Width(f32),
     Silence,
-    /// So many times as long at the same pitch, and so many semitones higher at the same length; a voice's size kept
-    /// as its notes move.
-    Stretch(f64, f32, bool),
+    /// So many times as long at the same pitch, and so many semitones higher at the same length.
+    Stretch(f64, f32, Keep),
     /// Each of these frames put at another, the sound between them stretched to it.
-    Warp(Vec<(usize, usize)>),
+    Warp(Vec<(usize, usize)>, Keep),
     /// Every moment moved by the semitones a curve has for it.
     Tune(Curve),
     /// So many times as fast, as a tape is: higher and shorter together.
@@ -151,7 +159,7 @@ impl Op {
             Op::Width(_) => "Width",
             Op::Silence => "Silence",
             Op::Stretch(r, ..) if *r == 1.0 => "Pitch",
-            Op::Warp(_) => "Warp",
+            Op::Warp(..) => "Warp",
             Op::Tune(_) => "Tune notes",
             Op::Stretch(..) => "Stretch",
             Op::Speed(_) => "Speed",
@@ -175,7 +183,7 @@ impl Op {
 
     /// Whether it is worked on all of the sound, whatever is picked.
     pub fn whole(&self) -> bool {
-        matches!(self, Op::Shape(_) | Op::Warp(_) | Op::Tune(_))
+        matches!(self, Op::Shape(_) | Op::Warp(..) | Op::Tune(_))
     }
 
     /// Seconds of the sound on either side it wants to hear, for its edges to come out as its middle does.
@@ -294,12 +302,32 @@ impl Op {
             Op::Mono => widened(s, 0.0),
             Op::Width(w) => widened(s, *w),
             Op::Silence => super::doc::silence(s.rate, n),
-            Op::Stretch(ratio, semis, voice) => {
-                let made = s.stretched(*ratio, *semis);
-                if *voice && *semis != 0.0 { sized(made, -*semis)? } else { made }
-            }
-            Op::Warp(pins) => {
-                let sound = s.warped(pins);
+            Op::Stretch(ratio, semis, keep) => match keep.hits {
+                // Drums are tuned as a tape is, which leaves their strokes sharp, and then given their length.
+                Some(sense) => {
+                    let by = f64::from(semis / 12.0).exp2();
+                    let s = if *semis == 0.0 { s } else { respeed(&s, by) };
+                    let (n, hits) = (s.len(), Onsets::find(&s).at(sense));
+                    s.struck(&[(0, 0), (n, (n as f64 * by * ratio).round() as usize)], &hits)
+                }
+                None => {
+                    let made = s.stretched(*ratio, *semis);
+                    if keep.voice && *semis != 0.0 { sized(made, -*semis)? } else { made }
+                }
+            },
+            Op::Warp(pins, keep) => {
+                let sound = match keep.hits {
+                    Some(sense) => {
+                        // What is dragged is struck too; a hit heard right beside a mark is that mark.
+                        let near = (s.rate * 0.03) as usize;
+                        let mut hits = Onsets::find(&s).at(sense);
+                        hits.retain(|h| pins.iter().all(|p| p.0.abs_diff(*h) > near));
+                        hits.extend(pins.iter().map(|p| p.0));
+                        hits.sort_unstable();
+                        s.struck(pins, &hits)
+                    }
+                    None => s.warped(pins),
+                };
                 return Ok(Done { pins: Some(pins.clone()), ..Done::new(sound) });
             }
             Op::Tune(c) => c.put_on(&s),

@@ -2,6 +2,7 @@
 //! to be found, heard, renamed and taken away.
 
 use std::ops::Range;
+use std::path::Path;
 
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
@@ -9,11 +10,15 @@ use sugar_ui::{Painter, Style};
 use super::super::{Cr, Create, hit, kit, say};
 use super::doc::Doc;
 use super::{Ed, Grab, NEAR, PICKS, RULER, Session, clock};
+use crate::create::pads::{Kit, PADS};
+use crate::create::{Note, STEP, Sound};
 use crate::state::{State, Target};
 use kit::{Icon, Look, TOUCH};
 
 /// How far down the waveform a flag can be taken hold of: as far as the ruler's own touch reaches.
 const FLAG: f32 = 14.0;
+/// The most files written at once.
+const FILES: usize = 256;
 /// The list's width, on a screen with room to spare.
 const WIDE: f32 = 340.0;
 
@@ -83,8 +88,10 @@ impl Session {
             }
             let next = d.marks.get(d.marks.partition_point(|m| m <= at)).map_or(r.x + r.w, |m| self.x_of(*m));
             let room = next.min(r.x + r.w) - x - 14.0;
-            if room >= 16.0 {
-                let w = (p.text_width(kit::CAPTION, name) + 8.0).min(room);
+            let whole = p.text_width(kit::CAPTION, name) + 8.0;
+            // All of it, or enough letters to know it by.
+            if room >= whole.min(44.0) {
+                let w = whole.min(room);
                 p.rect(x + 9.0, r.y + 1.0, w, 14.0, kit::R1, kit::INK2);
                 p.text_in(x + 13.0, r.y + 11.5, w - 6.0, Style { colour: kit::TEXT, ..kit::CAPTION }, name);
             }
@@ -136,7 +143,63 @@ impl Session {
     }
 }
 
+/// A name as a file may have it.
+fn as_file(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).take(60).collect()
+}
+
 impl Create {
+    /// The regions of `span` across the pads of a drum machine at `path`'s sound, called as they are, and played by
+    /// the open pattern as they were; what to say of it.
+    pub(super) fn ed_pads(&mut self, name: &str, path: &Path, d: &Doc, span: &Range<usize>) -> String {
+        let mut regions = d.regions(span);
+        let all = regions.len();
+        regions.truncate(PADS);
+        let share = |f: usize| ((f - span.start) as f64 / span.len().max(1) as f64) as f32;
+        let parts: Vec<(f32, f32)> = regions.iter().map(|r| (share(r.start), share(r.end))).collect();
+        let mut kit = Kit::slices(path, &parts, None);
+        for (k, (pad, r)) in kit.pads.iter_mut().zip(&regions).enumerate() {
+            pad.name = called(d, r, k, "Slice");
+        }
+        self.channel = self.project.add_channel(name, Sound::Kit(kit));
+        let per = self.project.seconds_per_step();
+        let ticks = |frames: usize| (d.secs(frames) / per * f64::from(STEP)).round() as u32;
+        let notes = regions.iter().enumerate().map(|(k, r)| {
+            let (at, end) = (ticks(r.start - span.start), ticks(r.end - span.start));
+            Note::new(at, end.max(at + 1) - at, Kit::key(k), 100)
+        });
+        self.project.patterns[self.pattern].notes[self.channel] = notes.collect();
+        match all - regions.len() {
+            0 => format!("{all} slices on pads, played by the pattern"),
+            left => format!("{} slices on pads; {left} more did not fit", regions.len()),
+        }
+    }
+
+    /// Writes each region of the selection as a file of its own beside the exports, called as it is.
+    pub(super) fn ed_files(&mut self, s: &mut State) {
+        let Some(e) = self.editor.open.as_deref_mut() else { return };
+        let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat);
+        let (d, span, sound) = (e.doc().clone(), e.span(), e.name.clone());
+        let regions = d.regions(&span);
+        if !(2..=FILES).contains(&regions.len()) {
+            return say(s, format!("Mark 2 to {FILES} slices first, with Beats, Hits or Mark"));
+        }
+        let slot = super::away("create-keep", move || {
+            let dir = crate::prepare::mix::export::default_dir();
+            let mut files = Vec::with_capacity(regions.len());
+            for (k, r) in regions.iter().enumerate() {
+                let x = d.read(r.clone());
+                let frames: Vec<f32> = x.left.iter().zip(&x.right).flat_map(|(l, r)| [*l, *r]).collect();
+                let name = as_file(&called(&d, r, k, &sound));
+                files.push(crate::create::render::keep(&dir, &name, format, d.rate as u32, &frames)?);
+            }
+            Ok(super::Got::Files(files))
+        });
+        let since = crate::clock::now();
+        e.job =
+            Some(super::Job { want: super::Want::Save(super::Where::Files), label: "Save".into(), span, slot, since });
+    }
+
     /// What a mark is called now, for its name to be typed over.
     pub(in super::super) fn ed_mark_name(&self, i: usize) -> Option<String> {
         let d = self.editor.open.as_deref()?.doc();
@@ -240,6 +303,9 @@ mod tests {
 
     #[test]
     fn regions_are_listed_named_jumped_to_and_taken_away() {
+        let dir = std::env::temp_dir().join(format!("create-regions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::keep_in(Some(dir.clone()));
         let mut s = opened();
         let press = |s: &mut State, t: Ed| s.create_press(Cr::Edit(t), (0.0, 0.0));
         press(&mut s, Ed::Regions);
@@ -261,7 +327,24 @@ mod tests {
         press(&mut s, Ed::Jump(false));
         press(&mut s, Ed::Jump(false));
         assert_eq!(ed(&mut s).cursor, 0);
+        s.create.pattern = 0;
+        press(&mut s, Ed::Pads);
+        for _ in 0..2_000 {
+            s.with_create(|c, s| c.ed_tick(s));
+            if ed(&mut s).job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let c = s.create.channel;
+        let Sound::Kit(kit) = &s.create.project.channels[c].sound else { panic!("pads") };
+        assert_eq!(kit.pads.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Slice 1", "Hook", "Slice 3"]);
+        assert_eq!(kit.pads[1].layers[0].part, (0.2, 0.6));
+        let notes = &s.create.project.patterns[0].notes[c];
+        assert_eq!(notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [Kit::key(0), Kit::key(1), Kit::key(2)]);
         press(&mut s, Ed::DropMark(0));
         assert_eq!((ed(&mut s).doc().marks.clone(), ed(&mut s).doc().names.len()), (vec![600], 0));
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

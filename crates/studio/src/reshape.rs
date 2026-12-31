@@ -13,6 +13,12 @@ const MOST: f64 = 8.0;
 /// for time, so a note's own pitch does not reach into the next.
 const LOOK: f32 = 0.015;
 
+/// Seconds of a hit kept as they were struck, over which it then passes into what rings after it, and in which a hit
+/// gives way to the next.
+const STRUCK: f32 = 0.035;
+const PASS: f32 = 0.012;
+const YIELD: f32 = 0.002;
+
 /// Where frames of the sound go: `pins` as (frame, new frame) in order of both, moving on past the ends at the pace
 /// of the part beside them.
 struct Way {
@@ -47,6 +53,13 @@ impl Way {
         Way { pins: all }
     }
 
+    /// The new frame of old frame `at`.
+    fn there(&self, at: f64) -> f64 {
+        let i = self.pins.partition_point(|p| p.0 <= at).clamp(1, self.pins.len().max(2) - 1);
+        let (Some(a), Some(b)) = (self.pins.get(i - 1), self.pins.get(i)) else { return at };
+        a.1 + (at - a.0) * (b.1 - a.1) / (b.0 - a.0).max(1e-9)
+    }
+
     /// The frames the sound has now.
     fn len(&self) -> f64 {
         self.pins.last().map_or(0.0, |p| p.1)
@@ -67,6 +80,62 @@ impl Sample {
         let way = Way::new(pins, self.len());
         let st = Stretch::preset_default(2, self.rate as u32);
         self.reshaped(st, &way, |_| 0.0)
+    }
+
+    /// As [`Sample::warped`] for sounds that are struck: from each of `hits` (frames, in order) on, the stroke is kept
+    /// as it was to the sample, only later or sooner, and what rings after it is stretched. Nothing is smeared, and
+    /// nothing is heard before it is struck.
+    pub fn struck(&self, pins: &[(usize, usize)], hits: &[usize]) -> Sample {
+        let n = self.len();
+        let way = Way::new(pins, n);
+        let mut cuts: Vec<usize> = [0].into_iter().chain(hits.iter().copied().filter(|h| *h > 0 && *h < n)).collect();
+        cuts.push(n);
+        cuts.dedup();
+        let whole = way.len().round() as usize;
+        let mut out = Sample::stereo(self.rate, vec![0.0; whole], vec![0.0; whole]);
+        for w in cuts.windows(2) {
+            let (a, b) = (way.there(w[0] as f64).round() as usize, way.there(w[1] as f64).round() as usize);
+            let made = self.stroke(w[0]..w[1], b.min(whole).saturating_sub(a));
+            out.left[a..a + made.len()].copy_from_slice(&made.left);
+            out.right[a..a + made.len()].copy_from_slice(&made.right);
+        }
+        out
+    }
+
+    /// One stroke of the sound made `len` frames long.
+    fn stroke(&self, r: std::ops::Range<usize>, len: usize) -> Sample {
+        let own = self.trimmed(r.start, r.end);
+        let n = own.len();
+        if len == n || n == 0 || len == 0 {
+            return own.trimmed(0, len);
+        }
+        let of = |secs: f32| ((self.rate * secs) as usize).max(1);
+        let (keep, pass, end) = (of(STRUCK), of(PASS), of(YIELD));
+        let mut out = own.trimmed(0, len);
+        // Too short to ring, or squeezed to its stroke alone, it is only cut off or followed by quiet.
+        if n > keep + 4 * pass && len > keep + 2 * pass {
+            // The stretcher hears the stroke too, at its own pace, so what rings goes on from it.
+            let hop = of(LOOK);
+            let ring =
+                own.reshaped(Stretch::new(2, 4 * hop, hop), &Way::new(&[(0, 0), (keep, keep), (n, len)], n), |_| 0.0);
+            for side in [&mut out.left, &mut out.right] {
+                side.resize(len, 0.0);
+            }
+            for i in 0..len.min(ring.len()).saturating_sub(keep) {
+                // Both are the same sound here, so they are passed between on a straight line.
+                let t = (i as f32 / pass as f32).min(1.0);
+                let at = keep + i;
+                let was = |x: &[f32]| if t < 1.0 { x.get(at).copied().unwrap_or(0.0) } else { 0.0 };
+                (out.left[at], out.right[at]) =
+                    (was(&own.left) * (1.0 - t) + ring.left[at] * t, was(&own.right) * (1.0 - t) + ring.right[at] * t);
+            }
+        }
+        let long = out.len();
+        let mut out = out.faded(0, end.min(long));
+        for side in [&mut out.left, &mut out.right] {
+            side.resize(len, 0.0);
+        }
+        out
     }
 
     /// The sound as long as it was, every frame moved by the semitones `by` gives for it.
@@ -151,6 +220,35 @@ mod tests {
             let got = top(&out, from, from + 26_000);
             assert!(got.abs_diff(want) < 1_000, "{got} for {want}");
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn a_struck_sound_keeps_its_strokes_to_the_sample_at_any_length() {
+        let hits = [6_000usize, 30_000, 54_000];
+        let mut x = vec![0.0; 78_000];
+        for at in hits {
+            for i in 0..20_000 {
+                x[at + i] = (i as f32 * 0.02).sin() * 0.7 * (-(i as f32) / 6_000.0).exp();
+            }
+        }
+        let s = Sample::mono(RATE, x);
+        for ratio in [0.6, 1.0, 1.8] {
+            let long = (78_000.0 * ratio) as usize;
+            let out = s.struck(&[(0, 0), (78_000, long)], &hits);
+            assert_eq!(out.len(), long);
+            for at in hits {
+                let to = (at as f64 * ratio).round() as usize;
+                assert_eq!(out.left[to..to + 1_500], s.left[at..at + 1_500], "{ratio}: the stroke at {at}");
+                assert!(out.left[to - 90..to - 2].iter().all(|v| v.abs() < 0.03), "{ratio}: quiet before {at}");
+            }
+            // What rings is there for as long as the stroke now is, with no jump where it takes over.
+            let from = (hits[1] as f64 * ratio) as usize;
+            let jump = out.left[from + 1_500..from + 6_000].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+            assert!(jump < 0.03, "{ratio}: {jump}");
+        }
+        assert_eq!(s.struck(&[], &hits), s, "left in place, it is the same");
+        assert_eq!(s.struck(&[(0, 0), (78_000, 40_000)], &[]).len(), 40_000);
     }
 
     #[test]
