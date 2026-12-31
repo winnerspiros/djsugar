@@ -329,7 +329,7 @@ impl Engine {
                 if std::mem::take(&mut self.playing) {
                     self.graph.cut();
                 }
-                self.graph.all_off();
+                self.graph.quiet();
             }
             Command::Locate(t) => {
                 self.pos = self.graph.tempo.sample_at(t.max(0) as f64).round() as u64;
@@ -347,7 +347,7 @@ impl Engine {
             Command::Expression { track, key, bend, pressure, slide } => {
                 self.graph.expression(track, key, bend, pressure, slide)
             }
-            Command::Panic => self.graph.all_off(),
+            Command::Panic => self.graph.quiet(),
             Command::Graph(mut g) => {
                 // At the same beat: a new tempo moves where that beat falls.
                 let was = self.pos;
