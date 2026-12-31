@@ -136,20 +136,26 @@ impl Create {
 
     /// A tap on a marker: playing starts there, or in performance mode its section is launched.
     pub(super) fn marker_tap(&mut self, s: &mut State, i: usize) {
-        let Some((from, to)) = self.section_of(i) else { return };
+        let m = &self.project.markers;
+        let Some(at) = m.get(i).map(|x| x.at) else { return };
         if !self.launch {
-            return self.go(s, from);
+            return self.go(s, at);
         }
+        // A chord's flag launches the section it stands in.
+        let i = (0..=i).rev().find(|&k| arrange::starts_section(&m[k].name)).unwrap_or(i);
+        let Some((from, to)) = self.section_of(i) else { return };
         let now = self.stage_now();
         self.list.perf.scene(&mut self.project, (from, to), now);
         self.set_off(s, now);
     }
 
-    /// The steps from marker `i` to the next, or the song's end.
+    /// The steps from marker `i` to the next that starts a section, or the song's end. A marker that only names a
+    /// chord stands inside a section and ends none.
     pub(super) fn section_of(&self, i: usize) -> Option<(u32, u32)> {
         let m = &self.project.markers;
         let from = m.get(i)?.at;
-        let to = m.get(i + 1).map_or(self.project.song_steps(), |n| n.at);
+        let next = m[i + 1..].iter().find(|n| arrange::starts_section(&n.name));
+        let to = next.map_or(self.project.song_steps(), |n| n.at);
         Some((from, to.max(from + 1)))
     }
 
@@ -369,6 +375,7 @@ impl Create {
         let list = &mut self.list;
         list.copied.retain(|c| matches!(c.kind, Kind::Audio(_)));
         (list.hold, list.bounce, list.stems, list.target, list.touched) = (None, None, None, None, None);
+        list.hits = None;
         (list.perf, list.auto) = Default::default();
         list.unmatched.clear();
     }
@@ -448,7 +455,10 @@ impl Create {
             Mk::Go => return self.go(s, from),
             _ => self.edit(),
         }
-        let near = [i.checked_sub(1).map(|k| self.project.markers[k].at), self.section_of(i + 1).map(|x| x.1)];
+        // The sections before and after it: chords' flags between them are passed over.
+        let starts = |k: &usize| arrange::starts_section(&self.project.markers[*k].name);
+        let (before, after) = ((0..i).rev().find(starts), (i + 1..self.project.markers.len()).find(starts));
+        let near = [before.map(|k| self.project.markers[k].at), after.and_then(|k| self.section_of(k)).map(|x| x.1)];
         let lines: Vec<u32> = [from, to].into_iter().chain(near.into_iter().flatten()).collect();
         if matches!(m, Mk::Double | Mk::Earlier | Mk::Later | Mk::Cut) {
             self.pin_fills(&self.clips_over(&lines));
@@ -471,13 +481,15 @@ impl Create {
                 say(s, format!("{bpm} BPM from here: drag its point in the tempo lane"));
             }
             Mk::Metre => p.step_metre(from, &SIGS),
-            Mk::Earlier if i > 0 => {
-                let before = p.markers[i - 1].at;
-                p.move_section((from, to), before);
+            Mk::Earlier => {
+                if let Some(before) = near[0] {
+                    p.move_section((from, to), before);
+                }
             }
-            Mk::Later if i + 1 < p.markers.len() => {
-                let end = self.section_of(i + 1).map_or(to, |x| x.1);
-                self.project.move_section((from, to), end);
+            Mk::Later => {
+                if let Some(end) = near[1] {
+                    p.move_section((from, to), end);
+                }
             }
             Mk::Cut => p.delete_time(from, to),
             Mk::Remove => {

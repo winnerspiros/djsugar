@@ -475,7 +475,7 @@ fn more(t: Mo) -> Hint {
         Mo::HearChords => "Names the chords heard in the clip's song along the ruler",
         Mo::NoChords => "Takes the chords off the markers again",
         Mo::OnBar => "Starts the clip on a bar of its own song, so its beats fall on the grid",
-        Mo::Lead => "Gives the song this clip's own tempo and key",
+        Mo::Lead => "Gives the song this clip's own tempo",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => "",
     };
