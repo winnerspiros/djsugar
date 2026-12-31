@@ -20,6 +20,7 @@ use crate::state::{Key, Mods, State, Target};
 mod key;
 mod record;
 mod send;
+mod span;
 
 /// What a touch on the notes does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +90,8 @@ pub enum Menu {
     Phrases,
     View,
     Lane,
+    /// The open tool's ready-made settings, and the user's own.
+    Presets,
 }
 
 /// What a press in the piano roll touched.
@@ -153,6 +156,8 @@ pub enum Pr {
     Typing,
     /// A take clears the notes it comes to, rather than playing over them.
     Replace,
+    /// The beats the chosen notes take go round while the pattern plays.
+    LoopSpan,
     Fit,
     LaneKind(u8),
     /// Drags in the lane draw a straight line.
@@ -168,6 +173,10 @@ pub enum Pr {
     Invert,
     /// Time put in, or taken out, where the chosen notes are, or a bar of it at the marker.
     Space(bool),
+    /// A setting of the open tool's knobs taken, ready-made ones first, or taken away while FORGET is on; and
+    /// its knobs as they stand kept as one.
+    Preset(u8),
+    KeepKnobs,
     /// The chosen notes sent to another channel, and whether a copy of them stays.
     SendTo(usize),
     Copying,
@@ -406,6 +415,8 @@ pub struct Roll {
     pub phrases: Vec<(String, PathBuf)>,
     pub forget: bool,
     told: Option<String>,
+    /// The user's own settings of the open tool, as last looked for.
+    pub presets: Vec<(String, [i32; KNOBS])>,
     /// Notes sent to another channel leave a copy here.
     pub copying: bool,
     /// Asked to write a sound down, and the writing under way.
@@ -419,6 +430,9 @@ pub struct Roll {
     ticked: Option<Instant>,
     seen: bool,
     wipe: record::Wipe,
+    /// The pattern and its steps that go round while it plays, and whether what plays is to start again there.
+    span: Option<(usize, u32, u32)>,
+    replay: bool,
     /// Kept between frames so that painting one allocates nothing: which notes are chosen, where notes start
     /// in order, and a line of text.
     pub chosen: Vec<bool>,
@@ -488,6 +502,7 @@ impl Default for Roll {
             phrases: Vec::new(),
             forget: false,
             told: None,
+            presets: Vec::new(),
             copying: false,
             asked: false,
             listening: None,
@@ -495,6 +510,8 @@ impl Default for Roll {
             spread: None,
             ticked: None,
             wipe: record::Wipe::default(),
+            span: None,
+            replay: false,
             seen: true,
             chosen: Vec::new(),
             starts: Vec::new(),
@@ -577,7 +594,7 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 49] = [
+const TYPED: [(With, char, Pr); 51] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
     (With::None, 'd', Pr::Mode(Mode::Erase)),
@@ -590,6 +607,7 @@ const TYPED: [(With, char, Pr); 49] = [
     (With::None, 's', Pr::Quick(Quick::Slide)),
     (With::None, 'k', Pr::Lock),
     (With::None, 'g', Pr::Ghosts),
+    (With::None, 'l', Pr::LoopSpan),
     (With::Shift, 'q', Pr::Quick(Quick::Starts)),
     (With::Shift, 'd', Pr::Quick(Quick::Short)),
     (With::Ctrl, 'a', Pr::All),
@@ -626,6 +644,7 @@ const TYPED: [(With, char, Pr); 49] = [
     (With::Alt, 'i', Pr::Tool(Tool::Melody)),
     (With::Alt, 'b', Pr::Tool(Tool::Bass)),
     (With::Alt, 'v', Pr::Tool(Tool::Voices)),
+    (With::Alt, 'g', Pr::Tool(Tool::Groove)),
     (With::Alt, 'm', Pr::Quick(Quick::Mute)),
 ];
 
@@ -1018,6 +1037,11 @@ impl Create {
         if let Some(said) = self.roll.told.take() {
             super::say(s, said);
         }
+        // A loop taken or let go is heard at once.
+        if std::mem::take(&mut self.roll.replay) && !self.song && self.live.as_ref().is_some_and(|l| l.playing()) {
+            let plan = self.plan(false);
+            self.play_from(s, plan);
+        }
         if std::mem::take(&mut self.roll.asked) {
             let Some(ch) = self.project.channels.get(self.channel) else { return };
             let sound = match &ch.sound {
@@ -1194,6 +1218,9 @@ impl Create {
                 if m == Menu::Phrases {
                     (self.roll.phrases, self.roll.forget) = (phrases::list(), false);
                 }
+                if let Some(o) = self.roll.open.as_ref().filter(|_| m == Menu::Presets) {
+                    (self.roll.presets, self.roll.forget) = (tools::presets::kept(o.tool), false);
+                }
             }
             Pr::Away => self.roll.menu = None,
             Pr::Knob(k) => {
@@ -1241,7 +1268,10 @@ impl Create {
                 | Pr::Names
                 | Pr::Follow
                 | Pr::Replace
+                | Pr::LoopSpan
                 | Pr::Copying
+                | Pr::Preset(_)
+                | Pr::KeepKnobs
                 | Pr::Aloud
                 | Pr::Typing
                 | Pr::Fit
@@ -1418,6 +1448,7 @@ impl Create {
             }
             Pr::Typing => self.roll.typing ^= true,
             Pr::Replace => self.midi_ways(|m| m.recording.replace ^= true),
+            Pr::LoopSpan => self.roll_loop(),
             Pr::Fit => self.roll.fit = true,
             Pr::LaneKind(n) => {
                 self.roll.lane = usize::from(n) % LANES.len();
@@ -1445,6 +1476,30 @@ impl Create {
             Pr::SendTo(to) => self.roll_send(to),
             Pr::Copying => self.roll.copying ^= true,
             Pr::FindKey => self.roll_find_key(),
+            Pr::Preset(n) => {
+                let Some(tool) = self.roll.open.as_ref().map(|o| o.tool) else { return };
+                let (n, made) = (usize::from(n), tool.presets().len());
+                let mine = n.checked_sub(made).and_then(|k| self.roll.presets.get(k)).cloned();
+                match (tool.preset(n), mine) {
+                    (None, Some((name, _))) if self.roll.forget => {
+                        let gone = tools::presets::forget(tool, &name);
+                        self.roll.told = Some(gone.map_or_else(|e| e, |()| format!("{name} is gone")));
+                        self.roll.presets = tools::presets::kept(tool);
+                    }
+                    (Some(k), _) | (None, Some((_, k))) => {
+                        self.roll.knobs[tool as usize] = k;
+                        self.run_tool();
+                        self.roll.menu = None;
+                    }
+                    (None, None) => {}
+                }
+            }
+            Pr::KeepKnobs => {
+                let Some(tool) = self.roll.open.as_ref().map(|o| o.tool) else { return };
+                let kept = tools::presets::keep(tool, &self.roll.knobs[tool as usize]);
+                self.roll.told = Some(kept.map_or_else(|e| e, |name| format!("Kept as {name}")));
+                self.roll.presets = tools::presets::kept(tool);
+            }
             Pr::Space(insert) => {
                 let (snap, notes) = (ctx.snap.max(1), self.roll_notes());
                 let sel = || self.roll.sel.iter().filter_map(|&i| notes.get(i));
@@ -2124,6 +2179,9 @@ impl Create {
     /// Shuts the open tool: what it did is kept as one step for undo, or the notes are put back.
     fn shut_tool(&mut self, keep: bool) {
         let Some(o) = self.roll.open.take() else { return };
+        if self.roll.menu == Some(Menu::Presets) {
+            self.roll.menu = None;
+        }
         let whole = o.sel.is_empty();
         let done = (self.roll_notes().to_vec(), std::mem::take(&mut self.roll.sel));
         self.roll_put((o.base, o.sel));
@@ -2638,6 +2696,63 @@ mod tests {
     }
 
     #[test]
+    fn a_tools_knobs_are_set_from_ready_made_settings_and_the_users_own() {
+        let here = std::env::temp_dir().join(format!("dj-roll-presets-{}", std::process::id()));
+        crate::store::keep_in(Some(here.clone()));
+        let presets = |s: &mut State, size: (f32, f32)| {
+            paint_at(s, size.0, size.1);
+            let b = s.rect_of(Target::Create(Cr::Roll(Pr::Menu(Menu::Presets)))).expect("the panel has its presets");
+            assert!(b.h >= 47.5 && b.y + b.h <= size.1 + 0.5 && b.x + b.w <= size.0 + 0.5, "{size:?}: {b:?}");
+            swipe(s, Pr::Menu(Menu::Presets), &[(b.x + 5.0, b.y + 5.0)]);
+            paint_at(s, size.0, size.1);
+            let list = s.rect_of(Target::Create(Cr::Roll(Pr::List))).expect("the list is open");
+            assert!(list.y + list.h <= size.1 + 0.5, "{size:?}: {list:?}");
+        };
+        for size in [PHONE, DESK, UPRIGHT] {
+            let mut s = open(size, &[(0, 4, 60), (0, 4, 64), (0, 4, 67)]);
+            s.create_key(Key::Char('h'), alt());
+            assert_eq!(notes(&s).len(), 15, "five hits of the chord as it opens");
+            presets(&mut s, size);
+            swipe(&mut s, Pr::Preset(0), &[(300.0, 300.0)]);
+            assert_eq!(notes(&s).len(), 18, "three in eight, twice round");
+            assert!(s.create.roll.menu.is_none() && s.create.roll.open.is_some(), "the list shuts, the tool stays");
+            for k in 0..Tool::Euclid.knobs().len() {
+                let r = s.rect_of(Target::Create(Cr::Roll(Pr::Knob(k as u8)))).expect("each knob is drawn");
+                assert!(r.y + r.h <= size.1 + 0.5 && r.x + r.w <= size.0 + 0.5, "{size:?} knob {k}: {r:?}");
+            }
+        }
+        let mut s = open(DESK, &[(0, 4, 60), (0, 4, 64), (0, 4, 67)]);
+        s.create_key(Key::Char('h'), alt());
+        s.create.roll.knobs[Tool::Euclid as usize][0] = 2;
+        presets(&mut s, DESK);
+        swipe(&mut s, Pr::KeepKnobs, &[(300.0, 300.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(s.toast.as_ref().map(|t| t.0.as_str()), Some("Kept as My even hits 1"));
+        let mine = Pr::Preset(Tool::Euclid.presets().len() as u8);
+        assert!(s.rect_of(Target::Create(Cr::Roll(mine))).is_some(), "it is in the list at once");
+        swipe(&mut s, Pr::Preset(1), &[(300.0, 300.0)]);
+        assert_eq!(notes(&s).len(), 30, "five in eight, twice round");
+        presets(&mut s, DESK);
+        swipe(&mut s, mine, &[(300.0, 300.0)]);
+        assert_eq!((s.create.roll.knobs[Tool::Euclid as usize][0], notes(&s).len()), (2, 6), "the user's own two hits");
+        presets(&mut s, DESK);
+        swipe(&mut s, Pr::Forget, &[(300.0, 300.0)]);
+        swipe(&mut s, mine, &[(300.0, 300.0)]);
+        assert!(s.create.roll.presets.is_empty() && s.create.roll.menu.is_some() && notes(&s).len() == 6);
+        s.create_key(Key::Escape, Mods::default());
+        s.create_key(Key::Escape, Mods::default());
+        assert!(s.create.roll.open.is_none() && s.create.roll.menu.is_none() && notes(&s).len() == 3);
+        s.create_key(Key::Char('p'), alt());
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(
+            s.rect_of(Target::Create(Cr::Roll(Pr::Menu(Menu::Presets)))).is_none(),
+            "a note's own numbers have none"
+        );
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(here);
+    }
+
+    #[test]
     fn every_list_opens_on_every_screen_and_its_buttons_are_big_enough() {
         for (w, h) in [PHONE, DESK, UPRIGHT, (1200.0, 700.0)] {
             let menus = [
@@ -3043,6 +3158,41 @@ mod tests {
         let away = s.create.roll.grid.x0;
         run(&mut s, 5);
         assert_eq!(s.create.roll.grid.x0, away, "scrolled away by hand it stays");
+    }
+
+    #[test]
+    fn the_beats_of_the_chosen_notes_go_round_while_the_pattern_plays() {
+        let mut s = open(PHONE, &[(0, 1, 60), (5, 2, 62), (12, 1, 64)]);
+        assert_eq!(s.create.plan(true).region, None, "a pattern plays whole");
+        s.create.roll.sel = vec![1];
+        s.create_key(Key::Char('l'), Mods::default());
+        assert_eq!(s.create.roll_looped(), Some((4, 8)), "the beat the note is in");
+        let (mut live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
+        live.plan(s.create.plan(true));
+        live.sync(&s.create.project, s.create.what());
+        live.play();
+        s.create.live = Some(live);
+        let mut run = |s: &mut State, n: usize| {
+            for _ in 0..n {
+                let (mut l, mut r) = (vec![0.0f32; 800], vec![0.0f32; 800]);
+                voice.render(&mut l, &mut r);
+                paint_at(s, PHONE.0, PHONE.1);
+                if let Some(at) = s.create.roll_head() {
+                    assert!((4.0..8.0).contains(&at), "the playhead stays in the loop: {at}");
+                }
+            }
+        };
+        run(&mut s, 150);
+        assert!(s.create.roll_head().is_some(), "and it is playing");
+        s.create_key(Key::Char('l'), Mods::default());
+        assert_eq!((s.create.roll_looped(), s.create.plan(true).region), (None, None), "let go");
+        s.create.roll.sel.clear();
+        s.create.roll.marker = 5 * STEP;
+        s.create_key(Key::Char('l'), Mods::default());
+        let bar = s.create.project.bar_steps();
+        assert_eq!(s.create.roll_looped(), Some((0, bar)), "none chosen: the cursor's bar");
+        s.create.pattern = s.create.project.add_pattern();
+        assert_eq!(s.create.roll_looped(), None, "another pattern is not looped");
     }
 
     #[test]
