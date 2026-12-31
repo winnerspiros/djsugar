@@ -142,20 +142,31 @@ impl Project {
         }
     }
 
-    /// Adds `files` to the takes of performance `s` clip `i` is of, the last of them playing over the ticks `span`,
-    /// which may run on past its end. Gives the clip that plays it.
-    pub fn add_takes(&mut self, i: usize, s: &Stack, files: Vec<PathBuf>, span: (u32, u32)) -> usize {
-        let n = s.takes.len() + files.len();
-        let last = s.clips.iter().copied().max_by_key(|&k| self.clips[k].end_ticks()).unwrap_or(i);
-        let c = &mut self.clips[last];
-        if span.1 > c.end_ticks() {
-            let (at, offset) = (c.at_ticks(), c.offset_ticks());
-            c.set_ticks(at, span.1 - at, offset);
-        }
+    /// Adds `files` to the takes of performance `s` clip `i` is of, the last of them playing over all the ticks
+    /// `(from, to)`, which may lie between its pieces and run on past its end. Gives the clip that plays it.
+    pub fn add_takes(&mut self, i: usize, s: &Stack, files: Vec<PathBuf>, (from, to): (u32, u32)) -> usize {
+        let Some(last) = files.last().cloned() else { return i };
         for &k in &s.clips {
             self.clips[k].takes = s.takes.iter().chain(&files).cloned().collect();
         }
-        self.comp_take(i, n - 1, span)
+        let mut under = self.cut_stack(s, (from, to));
+        under.retain(|&k| self.clips[k].at_ticks() >= from && self.clips[k].end_ticks() <= to);
+        under.sort_by_key(|&k| self.clips[k].at_ticks());
+        // One piece in place of all that was there; it fades where they did, if they began or ended the performance.
+        let mut c = self.clips[under.first().copied().unwrap_or(i)].clone();
+        let ends = |k: Option<&usize>| k.map_or((0, 0), |&k| self.clips[k].fades);
+        let fades = (if c.at_ticks() == from { ends(under.first()).0 } else { 0 }, ends(under.last()).1);
+        c.set_ticks(from, to - from, from - s.origin);
+        (c.kind, c.fades) = (Kind::Audio(last), (fades.0.min(c.len), fades.1.min(c.len)));
+        let Some(&at) = under.first() else {
+            self.clips.push(c);
+            return self.clips.len() - 1;
+        };
+        self.clips[at] = c;
+        let mut gone = under[1..].to_vec();
+        gone.sort_unstable();
+        gone.iter().rev().for_each(|&k| drop(self.clips.remove(k)));
+        at - gone.iter().filter(|&&k| k < at).count()
     }
 
     /// Joins those of clips `all` that play on from the one before as if never cut.
@@ -322,6 +333,22 @@ mod tests {
         assert_eq!((comp(&p), p.clips.len()), (vec![(4, 36, 0)], 2));
         assert_eq!(p.clips[1].fades, (1, 1), "the ends fade as they did");
         assert_eq!(p.clips[0], Clip::new(0, 0, 64, Kind::Pattern(0)), "nothing else moves");
+    }
+
+    #[test]
+    fn a_new_take_plays_over_the_gaps_in_a_comp_too_and_past_its_end() {
+        let mut p = project();
+        // The first piece ends early now: nothing plays from 12 to 20.
+        p.clips[1].len = 8;
+        let s = p.stack(1).unwrap();
+        let (gap, mut all) = (p.clone(), p.clone());
+        let i = all.add_takes(2, &s, vec!["/d.opus".into()], (4 * STEP, 40 * STEP));
+        assert_eq!((comp(&all), all.clips.len()), (vec![(4, 40, 3)], 2));
+        assert_eq!((all.clips[i].take_of(), all.clips[i].fades, all.clips[i].offset), (Some((4, 4)), (1, 1), 2));
+        let mut p = gap;
+        let i = p.add_takes(2, &s, vec!["/d.opus".into()], (13 * STEP, 18 * STEP));
+        assert_eq!(comp(&p), [(4, 12, 0), (13, 18, 3), (20, 36, 1)], "in the gap, it lies there");
+        assert_eq!((p.clips[i].at, p.clips[i].fades), (13, (0, 0)));
     }
 
     #[test]

@@ -540,7 +540,7 @@ impl Create {
             let to = if self.editing() { Dest::Editor } else { Dest::Song(self.clip) };
             return if self.rec.recording() { self.rec_end(s) } else { self.rec_begin(s, to) };
         }
-        let editing = self.editing();
+        let (editing, shown) = (self.editing(), self.lanes_span().is_some());
         let r = &mut self.rec;
         match t {
             Rc::Take => {}
@@ -557,7 +557,7 @@ impl Create {
                 self.rec_kept(s, Dest::Editor, Sample { rate, left, right });
             }
             // On a low screen the takes have the recorder's place, and give it back when it is asked for.
-            Rc::Open if !editing && r.low && r.lanes.open && r.open => r.lanes.open = false,
+            Rc::Open if !editing && r.low && shown && r.open => r.lanes.open = false,
             Rc::Open => {
                 r.lanes.open &= editing || !r.low;
                 r.open ^= true;

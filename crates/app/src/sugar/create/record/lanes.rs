@@ -497,7 +497,7 @@ impl Create {
 
     /// Shuts the lanes, for Escape; false when they do not show.
     pub(in super::super) fn lanes_key(&mut self) -> bool {
-        let shut = self.section == SONG && self.rec.lanes.open && !self.rec.recording();
+        let shut = self.section == SONG && self.lanes_span().is_some() && !self.rec.recording();
         self.rec.lanes.open &= !shut;
         shut
     }
