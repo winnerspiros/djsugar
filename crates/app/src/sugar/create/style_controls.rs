@@ -115,7 +115,11 @@ pub fn tool(p: &mut Painter, s: &mut State, r: Rect, face: (Option<Icon>, &str),
 /// What a [`tool`] is drawn as, for one touched in some place of its own.
 pub fn tool_face(p: &mut Painter, s: &State, r: Rect, (mark, label): (Option<Icon>, &str), look: Look, t: Target) {
     let (d, ink) = face(p, s, r, look, t);
-    let Some(mark) = mark else { return centred(p, d, Style { colour: ink, ..LABEL }, label) };
+    let tight = r.w < 20.0 + p.text_width(LABEL, label) + S2;
+    // Too small for both, the word says more than the mark.
+    let Some(mark) = mark.filter(|_| r.h >= 40.0 || !tight) else {
+        return centred(p, d, Style { colour: ink, ..LABEL }, label);
+    };
     if r.h >= 40.0 && r.w < tool_width(p, Some(mark), label, false) {
         icon(p, (d.x + d.w * 0.5, d.y + d.h * 0.5 - 7.0), 8.5, mark, ink);
         let word = if matches!(look, Look::Main(_)) { ink } else { mix(ink, TEXT2, 0.35) };

@@ -157,6 +157,7 @@ impl Create {
                 }
             }
             List::Steps => {
+                self.automix_end();
                 if self.history.jump(i, &mut self.project) {
                     self.dirty = true;
                 }
@@ -199,9 +200,12 @@ impl Create {
 
     /// Puts `p` in place of the project open; the edit before it can still be gone back to.
     pub(super) fn put_project(&mut self, p: Project, path: Option<PathBuf>) {
+        self.automix_end();
         self.edit();
         self.song_left();
         self.project = p;
+        // A note on its way to being audio was the other project's.
+        (self.panel.keeping, self.panel.keyed) = (None, None);
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.look_for_sounds(false);
         self.clamp();
@@ -271,7 +275,7 @@ impl Create {
         {
             crate::log::note(&format!("Create could not back up {}: {e}", path.display()));
         }
-        match self.whole().save(&path) {
+        match self.settled().save(&path) {
             Ok(()) => {
                 say(s, format!("Saved {}", stem(&path)));
                 self.path = Some(path);
@@ -296,7 +300,7 @@ impl Create {
         let Some(dir) = projects_dir() else { return };
         self.dirty = false;
         self.shelf.saved = Some(crate::clock::now());
-        let p = self.whole();
+        let p = self.settled();
         self.shelf.saving = Some(std::thread::spawn(move || p.save(&dir.join(AUTOSAVE_NAME)).is_ok()));
     }
 

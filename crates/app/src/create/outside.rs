@@ -76,12 +76,13 @@ impl MidiOut {
     /// Where controller `n` stands, if it is one of its knobs: where it was turned to, or where such start.
     pub fn value(&self, n: u8) -> Option<f32> {
         let (_, v) = self.controls.iter().find(|c| c.0 == n)?;
-        Some(v.map_or(control(n).default, f32::from))
+        Some(v.unwrap_or(control(n).default))
     }
 
+    /// Turns controller `n` to `v`: between two steps too, so many small turns come to a large one.
     pub fn turn(&mut self, n: u8, v: f32) {
         if let Some(c) = self.controls.iter_mut().find(|c| c.0 == n) {
-            c.1 = Some(v.round().clamp(0.0, 127.0) as u8);
+            c.1 = Some(v.clamp(0.0, 127.0));
         }
     }
 
@@ -113,7 +114,7 @@ mod tests {
         m.turn(74, 99.6);
         m.toggle(3);
         m.turn(3, 400.0);
-        assert_eq!((m.value(74), m.value(3)), (Some(100.0), Some(127.0)));
+        assert_eq!((m.value(74), m.value(3)), (Some(99.6), Some(127.0)));
         assert!(!m.same_knobs(&MidiOut::on("Synth")));
         m.toggle(3);
         assert!(m.same_knobs(&MidiOut::on("Other")));

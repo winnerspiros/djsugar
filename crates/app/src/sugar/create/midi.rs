@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use djsugar_controllers::mmc::Transport;
 use djsugar_controllers::surface::{Profile, hello};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_SEND, Slot};
 
@@ -16,8 +18,8 @@ use crate::create::links::{Did, Links, OPEN, Pickup, Tie};
 use crate::create::live::{Heard, Live};
 use crate::create::render::What;
 use crate::create::surface::{Act, Shown, Surfaces};
-use crate::create::sync::Sync;
-use crate::create::{CHANNEL_KNOB, Clip, Kind, Note, keys, midi};
+use crate::create::sync::{Buttons, Sync};
+use crate::create::{CHANNEL_KNOB, Clip, Kind, Note, Sound, keys, midi};
 use crate::state::State;
 
 /// How a take goes into the pattern.
@@ -67,7 +69,13 @@ pub struct Desk {
     echoed: HashMap<String, f32>,
     surfaces: Surfaces,
     surfaced: Option<Receiver<Surfaced>>,
+    /// The transport buttons of the gear, and the port of each.
+    buttons: Option<Receiver<(String, Transport)>>,
     pads: PadKeys,
+    /// The gear's Pause stopped it, so its next starts it again; anything else that plays or stops it ends that.
+    pub(super) paused: bool,
+    /// The keyboards there were at the last look, and when that was.
+    keyboards: (Vec<String>, Option<Instant>),
     /// The ports greeted, to greet one plugged in anew.
     met: Vec<String>,
     pub sync: Option<Sync>,
@@ -214,7 +222,7 @@ impl Create {
         if !playing && !self.midi.fresh.is_empty() && heard.is_empty() {
             self.midi.fresh.clear();
         }
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         for &h in &heard {
             match h {
                 Heard::Down { key, vel, channel, playing, along } => {
@@ -326,6 +334,7 @@ impl Create {
         self.links();
         let ours = &self.project.ties;
         if self.midi.links.as_mut().is_some_and(|l| l.open_song(ours)) {
+            self.midi.panel.tie = None;
             self.quiet_ties();
         }
     }
@@ -366,7 +375,9 @@ impl Create {
 
     /// While learning, a touch on `t` waits for a control to tie it to; whether it was one that can be.
     pub(super) fn learn_touch(&mut self, t: Cr) -> bool {
-        if !self.learning || matches!(t, Cr::Learn | Cr::Files | Cr::More | Cr::Shield | Cr::Midi(_) | Cr::Sheet(_)) {
+        if !self.learning
+            || matches!(t, Cr::Learn | Cr::Files | Cr::More | Cr::Shield | Cr::Midi(_) | Cr::Audio(_) | Cr::Sheet(_))
+        {
             return false;
         }
         let Some(tie) = self.tie_of(t) else { return false };
@@ -391,6 +402,7 @@ impl Create {
     /// a known unit gives something to do.
     pub(super) fn take_moves(&mut self, s: &mut State) {
         self.song_ties();
+        self.take_buttons(s);
         self.finger_tick(s);
         let Some(moved) = self.live.as_ref().map(Live::moved) else { return };
         for (port, m) in moved {
@@ -406,10 +418,19 @@ impl Create {
         self.links();
         let Some(mut links) = self.midi.links.take() else { return };
         let did = links.message(&crate::create::devices::port_key(port), &m, |t| self.tied(t));
+        let told = links.told();
         self.midi.links = Some(links);
+        // Learned a moment ago and an endless one after all: kept so, as part of the same edit.
+        if told {
+            self.project.ties = self.links().song();
+            self.keep_links();
+        }
         match did {
             Did::Learned => {
                 self.learning = false;
+                // It is the last of them now, and stays the one shown.
+                let last = self.links().all().len().checked_sub(1);
+                self.midi.panel.tie = self.midi.panel.tie.and(last);
                 self.keep_links();
                 say(s, "Tied: move it to try".into());
             }
@@ -441,7 +462,14 @@ impl Create {
         let source = |c: usize, i: u8| ParamId::new(c as u16, Slot::Source, i);
         let strip = |i: usize, n: u8| ParamId::new(i as u16, Slot::Strip, n);
         let id = match goal {
-            Goal::Knob(n) => source(self.channel, CHANNEL_KNOB.saturating_add(*n)),
+            Goal::Knob(n) => match self.project.channels.get(self.channel).map(|c| &c.sound) {
+                // A hardware synth's knobs as they stand on its page.
+                Some(Sound::Midi(m)) => match m.controls.get(usize::from(*n)) {
+                    Some((cc, _)) => source(self.channel, CHANNEL_KNOB + cc),
+                    None => return,
+                },
+                _ => source(self.channel, CHANNEL_KNOB.saturating_add(*n)),
+            },
             Goal::Volume(n) => source(here(n), 0),
             Goal::Pan(n) => source(here(n), 1),
             Goal::Level => source(self.channel, 0),
@@ -574,6 +602,26 @@ impl Create {
         }
     }
 
+    /// Has the studio run once there is a keyboard to play it, so its first key sounds. Tried again only when what is
+    /// plugged in changes, as there may be no sound to run it in.
+    pub(super) fn keys_ready(&mut self, s: &mut State) {
+        const LOOK: Duration = Duration::from_millis(500);
+        let (was, looked) = &mut self.midi.keyboards;
+        if self.live.is_some() || looked.is_some_and(|t| crate::clock::elapsed(t) < LOOK) {
+            return;
+        }
+        *looked = Some(crate::clock::now());
+        let ports = s.desk.as_ref().map(crate::controllers::Desk::ports).unwrap_or_default();
+        let now: Vec<String> = ports.into_iter().filter(|p| p.1 == "Keyboard").map(|p| p.0).collect();
+        if *was != now {
+            let any = !now.is_empty();
+            *was = now;
+            if any {
+                self.start(s);
+            }
+        }
+    }
+
     /// Listens to the keyboards and surfaces plugged in, for the studio just made.
     pub(super) fn hear_gear(&mut self, s: &State) {
         let maps = self.maps();
@@ -598,6 +646,128 @@ impl Create {
             waiting.store(true, Ordering::Relaxed);
         })));
         self.midi.surfaced = Some(rx);
+        let (tx, rx) = sync_channel(64);
+        let waiting = live.waker();
+        d.set_transport_sink(Some(Arc::new(move |port: &str, button| {
+            let _ = tx.try_send((port.to_string(), button));
+            waiting.store(true, Ordering::Relaxed);
+        })));
+        self.midi.buttons = Some(rx);
+    }
+
+    /// Does what the transport buttons of the gear ask, those that are listened to.
+    fn take_buttons(&mut self, s: &mut State) {
+        let got: Vec<_> = self.midi.buttons.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for (port, b) in got {
+            self.transport_button(s, &port, b);
+        }
+    }
+
+    /// Whether a transport button of `port` is one that is listened to.
+    fn button_heard(&mut self, port: &str, b: Transport) -> bool {
+        let sync = self.midi_sync();
+        let real_time = matches!(b, Transport::Start | Transport::Continue | Transport::Halt);
+        // The clock followed is played and stopped with already.
+        let led = sync.follow.as_deref() == Some(port);
+        match sync.buttons {
+            Buttons::None => false,
+            Buttons::Mmc => !real_time,
+            Buttons::All => !(real_time && led),
+        }
+    }
+
+    /// While another view is shown: the gear still stops what plays here, and the rest it did is not kept to happen
+    /// all at once when Create is opened again.
+    pub(crate) fn gear_elsewhere(&mut self) {
+        let got: Vec<_> = self.midi.buttons.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for (port, b) in got {
+            let stops = matches!(b, Transport::Stop | Transport::Halt | Transport::Pause);
+            if stops && self.button_heard(&port, b) {
+                let stopped = self.stop_elsewhere();
+                self.midi.paused = b == Transport::Pause && (stopped || self.midi.paused);
+            }
+        }
+        let acts: Vec<Surfaced> = self.midi.surfaced.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for (port, profile, m) in acts {
+            if self.midi.surfaces.read(&port, profile, m).contains(&Act::Stop) {
+                self.stop_elsewhere();
+            }
+        }
+        let moved = self.live.as_ref().map(Live::moved).unwrap_or_default();
+        for (port, m) in moved {
+            if self.pressed(&port, m).iter().any(|name| matches!(name.as_str(), "stop" | "play")) {
+                self.stop_elsewhere();
+            }
+        }
+    }
+
+    /// Stops the song if it plays; whether it did.
+    fn stop_elsewhere(&mut self) -> bool {
+        self.midi.paused = false;
+        let Some(live) = self.live.as_ref().filter(|l| l.playing()) else { return false };
+        live.stop();
+        true
+    }
+
+    /// The names of the buttons a message presses, by a tie or by its unit's map.
+    fn pressed(&mut self, port: &str, m: [u8; 3]) -> Vec<String> {
+        if self.armed() || !self.midi.devices.of(port).knobs {
+            return Vec::new();
+        }
+        let key = crate::create::devices::port_key(port);
+        let Did::Set(set) = self.links().message(&key, &m, |_| None) else { return Vec::new() };
+        if !set.is_empty() {
+            let down = |(t, v)| if let Tie::Do(name) = t { (v >= 0.5).then_some(name) } else { None };
+            return set.into_iter().filter_map(down).collect();
+        }
+        let maps = self.maps();
+        match self.midi.devices.map(port, &maps).and_then(|x| x.message(m)) {
+            Some((Goal::Do(name), Moved::To(v))) if v >= 0.5 => vec![name.clone()],
+            _ => Vec::new(),
+        }
+    }
+
+    fn transport_button(&mut self, s: &mut State, port: &str, b: Transport) {
+        if !self.button_heard(port, b) {
+            return;
+        }
+        let playing = self.live.as_ref().is_some_and(Live::playing);
+        let paused = std::mem::take(&mut self.midi.paused);
+        match b {
+            Transport::Start if !playing => {
+                self.cursor = 0;
+                self.play(s);
+            }
+            Transport::Play | Transport::Continue if !playing => self.play(s),
+            Transport::Stop | Transport::Halt if playing => self.play(s),
+            // Pressed again it goes on, but only from a pause of its own.
+            Transport::Pause if playing || paused => {
+                // The song goes on from where it was stopped.
+                if let Some(at) = self.playhead().filter(|_| playing && self.song) {
+                    self.cursor = at as u32;
+                }
+                self.play(s);
+                self.midi.paused = playing;
+            }
+            Transport::Record | Transport::RecordOff => {
+                let on = b == Transport::Record;
+                if self.recording != on {
+                    self.act(s, port, Act::Record);
+                }
+                if on && !playing {
+                    self.play(s);
+                }
+            }
+            Transport::Back => self.do_action(s, "song back"),
+            Transport::On => self.do_action(s, "song on"),
+            Transport::Locate(to) => self.cursor = self.project.step_at(to),
+            Transport::Start
+            | Transport::Play
+            | Transport::Continue
+            | Transport::Stop
+            | Transport::Halt
+            | Transport::Pause => {}
+        }
     }
 
     /// Greets gear just plugged in: a grid is put in the mode its pads are read in, and shown everything anew.
@@ -770,7 +940,7 @@ impl Create {
 
     /// Adds a MIDI file to the open project, its first pattern opened in the piano roll.
     pub(super) fn midi_in(&mut self, s: &mut State, path: &std::path::Path) {
-        let before = self.project.clone();
+        let before = self.unmixed(self.project.clone());
         match std::fs::read(path).ok().and_then(|b| midi::import(&mut self.project, &b)) {
             Some(pat) => {
                 self.history.keep(&before);
@@ -821,6 +991,76 @@ mod tests {
             // Pressed again, a step goes off, as a tap on it would do.
             c.do_action(s, "step 2 3");
             assert_eq!(c.project.patterns[0].steps[1][2], 0);
+        });
+    }
+
+    #[test]
+    fn the_gears_transport_buttons_are_heard_as_they_are_set() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.with_create(|c, s| {
+            c.transport_button(s, "Keys", Transport::Locate(4.1 * 240.0 / f64::from(c.project.bpm)));
+            assert_eq!(c.cursor, 65, "four bars and a bit in");
+            c.transport_button(s, "Keys", Transport::Back);
+            assert_eq!(c.cursor, 64);
+            c.transport_button(s, "Box", Transport::Start);
+            assert_eq!(c.cursor, 64, "a drum machine's Start is left alone");
+            c.midi_sync().buttons = Buttons::All;
+            c.transport_button(s, "Box", Transport::Start);
+            assert_eq!(c.cursor, 0);
+            c.cursor = 9;
+            c.midi_sync().follow = Some("Box".into());
+            c.transport_button(s, "Box", Transport::Start);
+            assert_eq!(c.cursor, 9, "its clock is followed: it starts by that");
+            s.toast = None;
+            c.transport_button(s, "Keys", Transport::Pause);
+            assert!(s.toast.is_none(), "nothing plays: a pause starts nothing");
+            c.transport_button(s, "Keys", Transport::Record);
+            assert!(c.recording);
+            c.transport_button(s, "Keys", Transport::Record);
+            assert!(c.recording, "pressed again it still records");
+            c.transport_button(s, "Keys", Transport::RecordOff);
+            c.midi_sync().buttons = Buttons::None;
+            c.transport_button(s, "Keys", Transport::Record);
+            assert!(!c.recording);
+        });
+    }
+
+    #[test]
+    fn a_stop_on_the_gear_is_known_from_any_view() {
+        let mut c = Create::default();
+        assert_eq!(c.pressed("nanoKONTROL2", [0xb0, 42, 127]), ["stop"]);
+        assert!(c.pressed("nanoKONTROL2", [0xb0, 42, 0]).is_empty() && c.pressed("Keys", [0xb0, 42, 127]).is_empty());
+        c.links().arm(&Tie::Do("play".into()));
+        assert!(c.pressed("Keys", [0x90, 40, 90]).is_empty(), "not while a control waits to be learned");
+        c.links().message("Keys", &[0x90, 40, 90], |_| None);
+        assert_eq!(c.pressed("Keys", [0x90, 40, 90]), ["play"]);
+        c.midi.devices.set("Keys", |d| d.knobs = false);
+        assert!(c.pressed("Keys", [0x90, 40, 90]).is_empty());
+        c.midi.paused = true;
+        assert!(!c.stop_elsewhere() && !c.midi.paused);
+    }
+
+    #[test]
+    fn an_endless_knob_is_kept_as_one_and_the_page_stays_on_what_is_learned_again() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.with_create(|c, s| {
+            let learn = |c: &mut Create, s: &mut State, strip: usize, cc: u8, sent: &[u8]| {
+                c.learning = true;
+                c.press(s, Cr::Fader(strip));
+                sent.iter().for_each(|v| c.take_move(s, "Box", [0xb0, cc, *v]));
+            };
+            learn(c, s, 1, 40, &[1, 1, 1]);
+            assert!(c.project.ties[0].contains("relative"), "{:?}", c.project.ties);
+            let edits = c.project.clone();
+            c.history.undo(&mut c.project);
+            assert!(c.project.ties.is_empty(), "one step back forgets it");
+            c.project = edits;
+            learn(c, s, 2, 41, &[9]);
+            c.midi.panel.tie = Some(0);
+            learn(c, s, 1, 42, &[9]);
+            let at = c.midi.panel.tie.unwrap();
+            let want = Tie::Knob(ParamId::new(1, Slot::Strip, STRIP_GAIN)).key();
+            assert_eq!(c.links().all()[at].param, want);
         });
     }
 

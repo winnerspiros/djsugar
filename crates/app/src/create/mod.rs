@@ -35,6 +35,7 @@ pub mod plugins;
 pub mod presets;
 pub mod rack;
 pub mod render;
+mod ride;
 pub mod song;
 pub mod sound;
 pub mod strips;
@@ -441,6 +442,21 @@ impl Project {
         c.takes.push(path);
         self.clips.push(c);
         self.clips.len() - 1
+    }
+
+    /// The song's step `seconds` from its start, through its tempo changes.
+    pub fn step_at(&self, seconds: f64) -> u32 {
+        // Longer than any song, in case a machine asks for the end of its tape.
+        const MOST: u32 = 1 << 20;
+        let (mut at, mut step) = (0.0, 0);
+        while step < MOST {
+            at += 15.0 / f64::from(self.bpm_at(step as f32).max(1.0));
+            if at > seconds + 1e-6 {
+                break;
+            }
+            step += 1;
+        }
+        step
     }
 
     pub fn seconds_per_step(&self) -> f64 {

@@ -90,6 +90,9 @@ pub type NoteSink = Arc<dyn Fn(&str, [u8; 3]) + Send + Sync>;
 /// Where control surfaces (by [`crate::surface::profile`]) send their channel messages instead of notes.
 pub type SurfaceSink = Arc<dyn Fn(&str, crate::surface::Profile, [u8; 3]) + Send + Sync>;
 
+/// Where the transport buttons of keyboards and surfaces go (see [`crate::mmc`]).
+pub type TransportSink = Arc<dyn Fn(&str, crate::mmc::Transport) + Send + Sync>;
+
 /// What the device thread and the app share besides `connected`.
 #[derive(Default)]
 struct Shared {
@@ -99,6 +102,7 @@ struct Shared {
     /// The devices playing the instrument now.
     keyboards: Mutex<Vec<String>>,
     surfaces: Mutex<Option<SurfaceSink>>,
+    transport: Mutex<Option<TransportSink>>,
     /// What to send back to each keyboard or surface (lights, faders, displays), by port name.
     outs: Mutex<HashMap<String, mpsc::Sender<Vec<u8>>>>,
     /// Every MIDI input seen at the last scan, with the mapping file picked.
@@ -203,6 +207,11 @@ impl Controllers {
     /// Sends the messages of control surfaces to `sink`, or nowhere (they are then left unheard).
     pub fn set_surface_sink(&self, sink: Option<SurfaceSink>) {
         *self.shared.surfaces.lock().unwrap() = sink;
+    }
+
+    /// Sends the transport buttons of keyboards and surfaces to `sink`, or nowhere.
+    pub fn set_transport_sink(&self, sink: Option<TransportSink>) {
+        *self.shared.transport.lock().unwrap() = sink;
     }
 
     /// Sends `bytes` back to the keyboard or surface `port`; false when it has no output open.
@@ -814,7 +823,8 @@ fn run_keyboard(port: &str, stop: &AtomicBool, shared: &Arc<Shared>, watch: crat
     let Ok(mut input) = MidiInput::new(CLIENT) else {
         return;
     };
-    input.ignore(Ignore::All);
+    // Transport buttons come as SysEx.
+    input.ignore(Ignore::TimeAndActiveSense);
     let Some(in_port) = input.ports().into_iter().find(|p| input.port_name(p).as_deref() == Ok(port)) else {
         return;
     };
@@ -833,6 +843,11 @@ fn run_keyboard(port: &str, stop: &AtomicBool, shared: &Arc<Shared>, watch: crat
                     return;
                 }
                 let Some(data) = channel_message(msg) else {
+                    if let Some(button) = crate::mmc::read(msg)
+                        && let Some(sink) = shared_in.transport.lock().unwrap().as_ref()
+                    {
+                        sink(&name, button);
+                    }
                     return;
                 };
                 if let Some(profile) = surface {

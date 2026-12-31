@@ -144,8 +144,8 @@ impl Create {
             let b = Rect::new(at.x + col * CELL.0, at.y + row * CELL.1, CELL.0, CELL.1 - kit::S2);
             let id = ParamId::new(self.channel as u16, Slot::Source, CHANNEL_KNOB + n);
             let d = control(*n);
-            let value = v.map_or(d.default, f32::from);
-            let text = v.map_or("As it is".to_owned(), |v| v.to_string());
+            let value = v.unwrap_or(d.default);
+            let text = v.map_or("As it is".to_owned(), |v| format!("{v:.0}"));
             let knob = Dial { name: d.name, at: value / 127.0, centred: d.default == 64.0, tint, text: &text };
             // A row half under the foot is shown, to say there is more.
             if b.y >= view.y - 0.5 && b.y + kit::TOUCH <= view.y + view.h {
