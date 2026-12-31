@@ -105,7 +105,63 @@ pub(super) fn filter_name(pad: &Pad) -> &'static str {
     FILTERS.iter().find(|f| f.1 == pass).map_or("Open", |f| f.0)
 }
 
+/// What can be done to the chosen pad, or to a loop's slices.
+#[derive(Clone, Copy)]
+enum Act {
+    Swap,
+    Copy,
+    Empty,
+    Colour,
+    Open,
+    ToChannel,
+    AllToChannels,
+    Level,
+    Files,
+}
+
 impl Create {
+    /// What the chosen pad's list offers, as far as the pad has it.
+    fn pad_edits(&self) -> Vec<(Act, &'static str)> {
+        let mut v =
+            vec![(Act::Swap, "Swap with"), (Act::Copy, "Copy onto"), (Act::Empty, "Empty it"), (Act::Colour, "Colour")];
+        if self.pad_file().is_some() {
+            v.push((Act::Open, "Edit its sound"));
+        }
+        v.extend([(Act::ToChannel, "To its own channel"), (Act::AllToChannels, "All to channels")]);
+        if self.kit().is_some_and(|k| k.span().is_some()) {
+            v.extend([(Act::Level, "Slices as loud"), (Act::Files, "Slices as files")]);
+        }
+        v
+    }
+
+    fn pad_edit(&mut self, s: &mut State, act: Act) {
+        match act {
+            Act::Swap => {
+                self.pads.moving = Some(super::Moving::Swap);
+                say(s, "Now tap the pad to swap it with".into());
+            }
+            Act::Copy => {
+                self.pads.moving = Some(super::Moving::Copy);
+                say(s, "Now tap the pad to copy it onto".into());
+            }
+            Act::Empty => self.change(|p| *p = Pad::default()),
+            Act::Colour => self.pads.menu = Some((Menu::Colour, self.pads.menu_box)),
+            Act::Open => self.ed_press(s, super::super::edit::Ed::Pad),
+            Act::ToChannel => self.pad_to_channel(s),
+            Act::AllToChannels => self.all_to_channels(s),
+            Act::Level => self.level_slices(s),
+            Act::Files => self.slices_to_files(s),
+        }
+    }
+
+    /// The file the chosen pad's open layer plays, when it is one.
+    pub(in crate::sugar::create) fn pad_file(&self) -> Option<std::path::PathBuf> {
+        match &self.kit()?.pads.get(self.pads.chosen)?.layers.get(self.pads.layer)?.source {
+            Source::File(f) => Some(f.clone()),
+            _ => None,
+        }
+    }
+
     fn pad_menu_rows(&self, m: Menu) -> Vec<Item> {
         let i = self.pads.chosen;
         let empty = Pad::default();
@@ -113,14 +169,7 @@ impl Create {
         let pad = k.pads.get(i).unwrap_or(&empty);
         let plain = |words: &[&str]| words.iter().map(|w| ((*w).to_owned(), false, None)).collect::<Vec<_>>();
         match m {
-            Menu::Edit => {
-                let mut v =
-                    plain(&["Swap with", "Copy onto", "Empty it", "Colour", "To its own channel", "All to channels"]);
-                if k.cut.is_some() {
-                    v.extend(plain(&["Slices as files"]));
-                }
-                v
-            }
+            Menu::Edit => self.pad_edits().iter().map(|(_, word)| ((*word).to_owned(), false, None)).collect(),
             Menu::Choke => {
                 let none = std::iter::once(("Rings on".to_owned(), pad.choke == 0 && pad.cuts == 0, None));
                 let of = (1..=GROUPS).map(|n| (format!("Group {n}"), pad.choke == n, None));
@@ -201,17 +250,11 @@ impl Create {
     /// Row `n` of list `m` taken.
     fn pad_menu_take(&mut self, s: &mut State, m: Menu, n: usize) {
         match m {
-            Menu::Edit => match n {
-                0 | 1 => {
-                    self.pads.moving = Some(if n == 0 { super::Moving::Swap } else { super::Moving::Copy });
-                    say(s, format!("Now tap the pad to {}", if n == 0 { "swap it with" } else { "copy it onto" }));
+            Menu::Edit => {
+                if let Some((act, _)) = self.pad_edits().get(n) {
+                    self.pad_edit(s, *act);
                 }
-                2 => self.change(|p| *p = Pad::default()),
-                3 => self.pads.menu = Some((Menu::Colour, self.pads.menu_box)),
-                4 => self.pad_to_channel(s),
-                5 => self.all_to_channels(s),
-                _ => self.slices_to_files(s),
-            },
+            }
             Menu::Choke => {
                 let (choke, cuts) =
                     self.kit().and_then(|k| k.pads.get(self.pads.chosen)).map_or((0, 0), |p| (p.choke, p.cuts));

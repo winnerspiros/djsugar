@@ -1805,6 +1805,20 @@ mod tests {
     }
 
     #[test]
+    fn slices_are_brought_to_one_level() {
+        let mut s = state();
+        cut(&mut s);
+        s.create.recut(|l, span, _| l.every(span, 0.5, 120.0));
+        // Every other one is the quiet tail of a hit.
+        assert_eq!(kit(&s).sliced(), 16);
+        s.create.level_slices(&mut State::new(None, |_| None, None, 48_000));
+        let gain: Vec<f32> = kit(&s).pads.iter().map(|p| p.gain).collect();
+        assert!(gain.iter().step_by(2).all(|g| g.abs() < 1.0), "{gain:?}");
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert!(kit(&s).pads.iter().all(|p| p.gain == 0.0));
+    }
+
+    #[test]
     fn a_second_loop_and_a_drum_share_the_pads_with_the_first() {
         let dir = std::env::temp_dir().join(format!("create-two-loops-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

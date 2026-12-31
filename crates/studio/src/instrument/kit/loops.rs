@@ -207,6 +207,27 @@ impl Kit {
         (0..self.pads.len()).filter_map(one).collect()
     }
 
+    /// Has every pad that plays the file `was` play `now`, which holds the same sound changed: `longer` is how many
+    /// times as long the old one was. Slices stay at the same moments. Whether there was any.
+    pub fn play_instead(&mut self, was: &Path, now: &Path, longer: f32) -> bool {
+        let mut found = false;
+        for l in self.pads.iter_mut().flat_map(|p| &mut p.layers) {
+            if !matches!(&l.source, Source::File(f) if f == was) {
+                continue;
+            }
+            found = true;
+            l.source = Source::File(now.to_owned());
+            if l.part != (0.0, 1.0) {
+                // One past the new end is left with the last of the sound.
+                let from = (l.part.0 * longer).min(1.0 - LEAST);
+                l.part = (from, (l.part.1 * longer).clamp(from + LEAST, 1.0));
+            }
+        }
+        let loops = self.cut.iter_mut().chain(self.more.iter_mut().map(|l| &mut l.file));
+        loops.filter(|f| *f == was).for_each(|f| *f = now.to_owned());
+        found
+    }
+
     /// The keys of the pads with a sound that is no slice of the open loop.
     pub fn other_keys(&self) -> Vec<u8> {
         let other = |&i: &usize| !self.pads[i].layers.is_empty() && self.slice(i).is_none();

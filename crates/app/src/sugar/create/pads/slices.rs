@@ -199,6 +199,26 @@ impl Create {
         say(s, format!("{} notes are in {}", notes.len(), self.project.patterns[pattern].name));
     }
 
+    /// Every slice turned up to peak as the loudest does, as far as a pad's level goes.
+    pub(super) fn level_slices(&mut self, s: &mut State) {
+        let Some(k) = self.kit() else { return };
+        let Some(l) = self.loop_look() else { return };
+        let peaks: Vec<(usize, f32)> =
+            (0..k.pads.len()).filter_map(|i| k.slice(i).map(|p| (i, l.peak(p.0, p.1)))).collect();
+        let top = peaks.iter().map(|p| p.1).fold(0.0, f32::max);
+        if top < 1e-4 {
+            return say(s, "There is nothing to hear in it".into());
+        }
+        self.edit();
+        let Some(k) = self.kit_mut() else { return };
+        // What is all but silent stays so.
+        for (i, peak) in peaks.into_iter().filter(|p| p.1 > top * 0.02) {
+            k.pads[i].gain = (20.0 * (top / peak).log10()).min(12.0);
+        }
+        say(s, "Every slice is as loud as the loudest".into());
+        self.sound_pad(s);
+    }
+
     /// Every slice written as a WAV of its own, beside the screen.
     pub(super) fn slices_to_files(&mut self, s: &mut State) {
         let Some((kit, file)) = self.kit().and_then(|k| Some((k.clone(), k.cut.clone()?))) else { return };
