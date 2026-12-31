@@ -27,16 +27,18 @@ impl Create {
         };
         let len = self.project.patterns.get(self.pattern).map_or(0, |p| p.ticks()).max(1) as f32;
         let on = Some((self.pattern, self.channel));
-        let to = (head * STEP as f32 + AHEAD) % len;
+        // What goes round: the pattern, or the part of it that is looped.
+        let (a, b) = self.roll_looped().map_or((0.0, len), |(a, b)| ((a * STEP) as f32, (b * STEP) as f32));
+        let to = a + (head * STEP as f32 + AHEAD - a).rem_euclid((b - a).max(1.0));
         if self.roll.wipe.on != on {
             // From a little behind where it starts, for a note right on the first beat.
-            self.roll.wipe = Wipe { on, old: self.roll_notes().to_vec(), to: (to - 2.0 * AHEAD).max(0.0) };
+            self.roll.wipe = Wipe { on, old: self.roll_notes().to_vec(), to: (to - 2.0 * AHEAD).max(a) };
         }
         let from = std::mem::replace(&mut self.roll.wipe.to, to);
-        // Round the end of the pattern, the part passed is its end and its start.
+        // Round the end, the part passed is the end of what goes round and its start.
         let passed = |n: &Note| {
             let at = n.at as f32;
-            if from <= to { at >= from && at < to } else { at >= from || at < to }
+            if from <= to { at >= from && at < to } else { (at >= from && at < b) || (at >= a && at < to) }
         };
         if !self.roll.wipe.old.iter().any(passed) {
             return;

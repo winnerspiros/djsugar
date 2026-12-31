@@ -1,7 +1,7 @@
 //! Automation in the song: any knob of the project on a clip's line of points, each moved, eased and bent by hand,
 //! shapes and LFOs laid in at a rate, and knobs turned while the song plays with REC on written down as lines.
 
-use super::playlist::Hold;
+use super::playlist::{Hold, POINT};
 use super::playlist_menu::Menu;
 use super::*;
 use crate::create::{CHANNEL_PITCH, Point, SLOTS, level_at, of_song};
@@ -223,7 +223,7 @@ impl Create {
         let Kind::Automation { points, .. } = &self.project.clips[i].kind else { return None };
         let far = |q: &Point| (b.x + q.at * b.w - x).hypot(b.y + (1.0 - q.level) * b.h - y);
         let near = points.iter().enumerate().min_by(|a, c| far(a.1).total_cmp(&far(c.1)))?;
-        (far(near.1) < 14.0).then_some(near.0)
+        (far(near.1) < self.reach(POINT)).then_some(near.0)
     }
 
     /// A press on the open automation clip's line: the point there, the handle that bends it between two, or a
@@ -239,7 +239,8 @@ impl Create {
             return;
         }
         let handle = |k: usize| playlist_draw::bend_at(&points, k).map(|q| (b.x + q.0 * b.w, b.y + (1.0 - q.1) * b.h));
-        let bend = (0..points.len()).find(|&k| handle(k).is_some_and(|h| far(h) < 11.0));
+        let reach = self.reach(POINT) * 0.8;
+        let bend = (0..points.len()).find(|&k| handle(k).is_some_and(|h| far(h) < reach));
         if let Some(k) = bend {
             self.list.point = k;
             self.list.hold = Some(Hold::Bend { i, k, from: points[k] });
@@ -248,6 +249,20 @@ impl Create {
         self.begin();
         self.list.hold = Some(Hold::Draw(i));
         self.draw_point(i, (x, y));
+    }
+
+    /// Share `at` along clip `i` on the snap: always on one picked, near its lines on AUTO, never with the snap off.
+    fn caught(&self, i: usize, at: f32) -> f32 {
+        let c = &self.project.clips[i];
+        let (from, len) = (c.at_ticks() as f32, c.len_ticks().max(1) as f32);
+        let snap = self.move_snap() as f32;
+        if snap <= 1.0 {
+            return at;
+        }
+        let tick = from + at * len;
+        let line = (tick / snap).round() * snap;
+        let near = (line - tick).abs() / STEP as f32 * self.song_px < 6.0;
+        if near || self.list.snap != 0 { (line - from) / len } else { at }
     }
 
     pub(super) fn line_drag(&mut self, hold: Hold, (x, y): (f32, f32)) {
@@ -260,11 +275,12 @@ impl Create {
                 }
                 self.begin();
                 let b = self.line_box(i);
+                let at = self.caught(i, from.at + dx / b.w.max(1.0));
                 let Some(points) = self.points(i) else { return };
                 let lo = k.checked_sub(1).map_or(0.0, |n| points[n].at);
                 let hi = points.get(k + 1).map_or(1.0, |q| q.at);
                 let Some(q) = points.get_mut(k) else { return };
-                q.at = (from.at + dx / b.w.max(1.0)).clamp(lo, hi);
+                q.at = at.clamp(lo, hi);
                 q.level = (from.level - dy / b.h.max(1.0)).clamp(0.0, 1.0);
             }
             Hold::Bend { i, k, from } => {

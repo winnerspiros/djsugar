@@ -60,7 +60,7 @@ pub enum Br {
 
 /// What a row is.
 #[derive(Clone, Debug, PartialEq)]
-enum Pick {
+pub(super) enum Pick {
     Sound(Sound),
     /// A sound of the player's own.
     Own(PathBuf),
@@ -116,7 +116,7 @@ pub struct Browser {
     pub(super) changes: u32,
     rows: Vec<Row>,
     made: Option<Made>,
-    chosen: Option<Pick>,
+    pub(super) chosen: Option<Pick>,
     /// Not wanted: sounds are heard as they are.
     as_is: bool,
     asked: u64,
@@ -873,6 +873,10 @@ impl Create {
         )];
         if file {
             row.push(("Song", false, Cr::AddClip));
+            // Asked for from the wavetable page, that is what it is for.
+            if self.wave.asked() {
+                row = vec![("Wavetable", true, Cr::Wave(super::wave::Wt::Take)), ("Channel", false, Cr::AddChannel)];
+            }
         }
         if project {
             row.push(("Open", false, Cr::Browse(Br::Replace)));
@@ -905,7 +909,7 @@ impl Create {
                 let b = Rect::new(inner.x + i as f32 * (w + kit::S1), y + k as f32 * (h + kit::S1), w, h);
                 if b.y + b.h <= r.y + r.h + 1.0 {
                     let look = match t {
-                        Cr::AddChannel => kit::Look::Main(SUGAR),
+                        Cr::AddChannel | Cr::Wave(_) if on => kit::Look::Main(SUGAR),
                         _ if on => kit::Look::On(SUGAR),
                         _ => kit::Look::Plain,
                     };

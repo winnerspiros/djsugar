@@ -53,6 +53,78 @@ fn rework(x: &[f32], n: usize, mut work: impl FnMut(isize, &mut [Complex32])) ->
     out
 }
 
+/// The outline of a spectrum's levels (`mags`) in decibels, over what a voice's own overtones draw in it: the
+/// loudest within `reach` bins of each, evened out over half as many.
+fn outline(mags: &[f32], reach: usize, out: &mut Vec<f32>) {
+    let n = mags.len();
+    let db: Vec<f32> = mags.iter().map(|m| 20.0 * m.max(1e-7).log10()).collect();
+    // The loudest of a window that slides along, each bin put in and taken out once.
+    let mut tops: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+    let mut high = Vec::with_capacity(n);
+    for i in 0..n + reach {
+        if i < n {
+            while tops.back().is_some_and(|&k| db[k] <= db[i]) {
+                tops.pop_back();
+            }
+            tops.push_back(i);
+        }
+        if let Some(mid) = i.checked_sub(reach) {
+            while tops.front().is_some_and(|&k| k + reach < mid) {
+                tops.pop_front();
+            }
+            high.push(tops.front().map_or(-140.0, |&k| db[k]));
+        }
+    }
+    let mut sums = vec![0.0f64; n + 1];
+    for i in 0..n {
+        sums[i + 1] = sums[i] + f64::from(high[i]);
+    }
+    out.clear();
+    let even = reach / 2;
+    out.extend((0..n).map(|i| {
+        let (a, b) = (i.saturating_sub(even), (i + even + 1).min(n));
+        ((sums[b] - sums[a]) / (b - a) as f64) as f32
+    }));
+}
+
+/// The most a voice's outline is lifted or lowered, in decibels.
+const REACHES: f32 = 24.0;
+
+/// `moved`, a voice brought to other notes, with the mouth of `own` again: at each moment its spectrum is given the
+/// outline the sound had there before, so a voice sung higher does not turn small. `hz(frame)` is the higher of the
+/// note's pitch before and after, none where nothing was moved.
+pub fn same_voice(moved: &Sample, own: &Sample, hz: impl Fn(usize) -> Option<f32> + Sync) -> Sample {
+    let n = window(own.rate);
+    let bin = own.rate / n as f32;
+    sides(moved, |y, side| {
+        let x = if side == 0 { &own.left } else { &own.right };
+        let fwd = RealFftPlanner::<f32>::new().plan_fft_forward(n);
+        let (mut time, mut was, mut scratch) = (fwd.make_input_vec(), fwd.make_output_vec(), fwd.make_scratch_vec());
+        let shape = hann(n);
+        let (mut mags, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new());
+        rework(y, n, |mid, spec| {
+            let Some(hz) = usize::try_from(mid).ok().and_then(&hz) else { return };
+            let from = mid - (n / 2) as isize;
+            for (i, (t, w)) in time.iter_mut().zip(&shape).enumerate() {
+                let at = usize::try_from(from + i as isize).ok();
+                *t = at.and_then(|k| x.get(k)).copied().unwrap_or(0.0) * w;
+            }
+            let _ = fwd.process_with_scratch(&mut time, &mut was, &mut scratch);
+            // Just over half an overtone's distance, so one is always in it.
+            let reach = ((hz * 0.55 / bin).ceil() as usize).max(2);
+            mags.clear();
+            mags.extend(was.iter().map(|c| c.norm()));
+            outline(&mags, reach, &mut before);
+            mags.clear();
+            mags.extend(spec.iter().map(|c| c.norm()));
+            outline(&mags, reach, &mut after);
+            for ((c, b), a) in spec.iter_mut().zip(&before).zip(&after) {
+                *c *= 10f32.powf((b - a).clamp(-REACHES, REACHES) / 20.0);
+            }
+        })
+    })
+}
+
 /// Both sides worked at once, each on a thread of its own.
 pub fn sides(s: &Sample, f: impl Fn(&[f32], usize) -> Vec<f32> + Sync) -> Sample {
     let (left, right) = std::thread::scope(|t| {
@@ -230,46 +302,6 @@ pub fn picture(
     out
 }
 
-/// How long a new pitch must hold to be a new note, in seconds, and how far off it must be in semitones.
-const HOLDS: f64 = 0.05;
-const APART: f32 = 0.6;
-
-/// The frames where each note of a tune starts, sung or played one note at a time.
-pub fn notes(s: &Sample) -> Vec<usize> {
-    use djsugar_engine::karaoke::pitch::{frame_seconds, track};
-    let mono: Vec<f32> = s.left.iter().zip(&s.right).map(|(l, r)| (l + r) * 0.5).collect();
-    let heard = track(&mono, s.rate as u32);
-    let holds = (HOLDS / (frame_seconds(1) - frame_seconds(0))).round() as usize;
-    let mut out = Vec::new();
-    // The note sounding, and how long something else has been heard in its place.
-    let (mut now, mut other): (Option<f32>, usize) = (None, 0);
-    for (i, p) in heard.iter().enumerate() {
-        let same = match (now, p) {
-            (Some(n), Some(p)) => (n - p).abs() <= APART,
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            // The voice wanders: the note is where it is on the whole.
-            now = now.zip(*p).map(|(n, p)| n + (p - n) * 0.1);
-            other = 0;
-            continue;
-        }
-        other += 1;
-        if other < holds {
-            continue;
-        }
-        let mut since: Vec<f32> = heard[i + 1 - other..=i].iter().flatten().copied().collect();
-        since.sort_by(f32::total_cmp);
-        now = since.get(since.len() / 2).copied().filter(|_| since.len() * 2 > other);
-        if now.is_some() {
-            out.push((frame_seconds((i + 1 - other) as u64) * f64::from(s.rate)) as usize);
-        }
-        other = 0;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,17 +362,23 @@ mod tests {
     }
 
     #[test]
-    fn a_tune_is_cut_where_its_notes_change() {
-        // Four notes of 0.4 s, a rest after the second, the last two joined.
-        let mut x = Vec::new();
-        for hz in [220.0, 330.0, 0.0, 262.0, 294.0] {
-            x.extend(tone(hz, 19_200, 0.4));
-        }
-        let got = notes(&Sample::mono(RATE, x));
-        assert_eq!(got.len(), 4, "{got:?}");
-        for (g, w) in got.iter().zip([0, 19_200, 57_600, 76_800]) {
-            assert!(g.abs_diff(w) < 2_000, "{got:?}");
-        }
+    fn a_voice_moved_up_keeps_its_mouth() {
+        // Overtones of a voice loudest about 700 Hz, whatever note it sings.
+        let voice = |hz: f32, mouth: f32| -> Vec<f32> {
+            let loud = |f: f32| (-((f - mouth) / 250.0).powi(2)).exp() * 0.2 + 0.004;
+            (0..48_000)
+                .map(|i| (1..30).map(|h| (i as f32 * hz * h as f32 * TAU / RATE).sin() * loud(hz * h as f32)).sum())
+                .collect()
+        };
+        // Moved up a fifth as a tape would: the mouth went up with it.
+        let (own, moved) = (Sample::mono(RATE, voice(140.0, 700.0)), Sample::mono(RATE, voice(210.0, 1_050.0)));
+        let out = same_voice(&moved, &own, |_| Some(210.0));
+        let at = |s: &Sample, lo: f32, hi: f32| power(&band(s, (lo, hi), 1.0, 0.0).left[8_000..40_000]);
+        let lean = |s: &Sample| at(s, 500.0, 760.0) - at(s, 1_000.0, 1_300.0);
+        assert!(lean(&moved) < 0.0 && lean(&own) > 6.0, "{} {}", lean(&moved), lean(&own));
+        assert!(lean(&out) > 8.0 && lean(&out) > lean(&moved) + 15.0, "{} from {}", lean(&out), lean(&moved));
+        let left = same_voice(&moved, &own, |_| None);
+        assert!(left.left.iter().zip(&moved.left).all(|(a, b)| (a - b).abs() < 1e-4), "where nothing moved, nothing");
     }
 
     #[test]

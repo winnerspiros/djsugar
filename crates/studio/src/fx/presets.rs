@@ -77,6 +77,7 @@ impl EffectKind {
             EffectKind::Tilt => super::tilt::TILT_PRESETS,
             EffectKind::Formant => super::formant::FORMANT_PRESETS,
             EffectKind::Dehum => super::dehum::DEHUM_PRESETS,
+            EffectKind::Tame => super::tame::TAME_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }

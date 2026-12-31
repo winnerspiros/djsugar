@@ -7,6 +7,7 @@ use super::playlist_auto::{Au, EASES, RATES, SHAPES};
 use super::playlist_perf::{MOTIONS, SYNC};
 use super::*;
 use crate::create::look;
+use crate::create::{Point, level_at};
 
 /// The lists that open over the song.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -258,7 +259,7 @@ impl Create {
                 v.push(row("Clip knobs", self.clip_knobs_shown(), Sg::Look(Lk::Knobs)));
                 v.push(row("Fit audio to the tempo and key as it lands", list.matching, Sg::Look(Lk::Match)));
                 v.push(row("Crossfade audio dropped over audio", list.crossfade, Sg::Look(Lk::Crossfade)));
-                v.push(row("Stretch audio from its edge", list.stretch, Sg::Clip(Ct::Stretch)));
+                v.push(row("Stretch from the edge", list.stretch, Sg::Clip(Ct::Stretch)));
                 v
             }
             Menu::Arrangement => {
@@ -436,7 +437,8 @@ impl Create {
         let wide = rows.iter().map(|x| {
             let (label, key) = words(&x.label);
             let key = if desk { key } else { "" };
-            p.text_width(BODY, label) + if key.is_empty() { 0.0 } else { p.text_width(SMALL, key) + kit::S4 }
+            let picture = if line_of(x.act).is_some() { PICTURE + kit::S3 } else { 0.0 };
+            picture + p.text_width(BODY, label) + if key.is_empty() { 0.0 } else { p.text_width(SMALL, key) + kit::S4 }
         });
         let wide = wide.fold(0.0f32, f32::max) + 40.0;
         let cw = wide.clamp(NARROW, BROAD).min(r.w - 2.0 * kit::S3);
@@ -473,6 +475,14 @@ impl Create {
             if q.tint != 0 {
                 p.rect(tx, b.y + b.h * 0.5 - 6.0, 12.0, 12.0, 4.0, q.tint);
                 tx += 20.0;
+            }
+            if let Some(points) = line_of(q.act) {
+                let (at, w, tall) = (b.x + b.w - kit::S3 - PICTURE, PICTURE, h * 0.5);
+                let y = |f: f32| b.y + h * 0.25 + (1.0 - level_at(&points, f)) * tall;
+                for k in 0..DOTS {
+                    let (f, z) = (k as f32 / DOTS as f32, (k + 1) as f32 / DOTS as f32);
+                    p.line((at + f * w, y(f)), (at + z * w, y(z - 1e-4)), 1.5, kit::AUTO);
+                }
             }
             let (label, key) = words(&q.label);
             let ink = match () {
@@ -520,12 +530,10 @@ impl Create {
         let nw = (r.w * 0.16).clamp(70.0, 180.0);
         p.rect(r.x + 8.0, r.y + 14.0, 3.0, r.h - 28.0, 1.5, tint);
         p.text_in(r.x + 18.0, r.y + r.h * 0.5 - 2.0, nw - 24.0, Style { weight: Weight::Bold, ..BODY }, &name);
-        let (at, len) = (c.at_ticks(), c.len_ticks());
-        // Where it starts and how long it lasts, in bars, with the beats when they are not whole.
-        let bar = self.project.bar_steps().max(1) * STEP;
-        let beats = |t: u32| if t.is_multiple_of(bar) { String::new() } else { format!(".{}", t % bar / PPQ) };
-        let bars = if len / bar == 1 && len % bar == 0 { "bar" } else { "bars" };
-        let text = format!("Bar {}{}, {}{} {bars}", at / bar + 1, beats(at), len / bar, beats(len));
+        // Where it starts and how long it lasts, or where alone in a narrow strip.
+        let at = self.place_words(c.at_ticks());
+        let both = format!("{at}, {}", self.length_words(c.len_ticks()));
+        let text = if p.text_width(SMALL, &both) > nw - 24.0 { at } else { both };
         p.text_in(r.x + 18.0, r.y + r.h * 0.5 + 13.0, nw - 24.0, SMALL, &text);
         let mut x = r.x + nw;
         let y = r.y + (r.h - TOUCH) * 0.5;
@@ -585,6 +593,22 @@ impl Create {
 /// Whether `r` is a desktop's room rather than a phone's, either way up.
 pub(super) fn roomy(r: Rect) -> bool {
     r.w >= 700.0 && r.h >= 520.0
+}
+
+/// How wide the picture of a shape or an ease is at its row's end, and the strokes it is drawn in.
+const PICTURE: f32 = 44.0;
+const DOTS: usize = 30;
+
+/// The line a row lays on an automation clip, for its picture: two swings of a shape, or one rise.
+fn line_of(act: Cr) -> Option<Vec<Point>> {
+    match act {
+        Cr::Song(Sg::Auto(Au::Shape(n))) => {
+            // The random ones in more turns than two, or they say nothing.
+            Some(playlist_auto::shape(usize::from(n), 16, if matches!(n, 9 | 10) { 2 } else { 8 }))
+        }
+        Cr::Song(Sg::Auto(Au::Ease(ease))) => Some(vec![Point { ease, ..Point::new(0.0, 0.0) }, Point::new(1.0, 1.0)]),
+        _ => None,
+    }
 }
 
 /// A row's words, and the key in brackets after them that does the same.

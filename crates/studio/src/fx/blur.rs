@@ -1,14 +1,12 @@
 //! Sound held in the air: every frequency rings on after it was played, for a moment or for good.
 
-use std::sync::Arc;
-
 use realfft::num_complex::Complex32;
-use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
+use super::frames::{Frames, level};
 use super::kit::{Glide, Late, mix};
 use super::presets::Preset;
 use super::{Block, Effect, MOST, store};
-use crate::dsp::{Noise, db_to_gain, fast_exp2, fast_sin};
+use crate::dsp::{Noise, db_to_gain, fast_exp2};
 use crate::param::{Desc, desc};
 
 pub const BLUR_PARAMS: [Desc; 6] = [
@@ -29,9 +27,8 @@ pub(super) const BLUR_PRESETS: &[Preset] = &[
     Preset { name: "Short smear", knobs: &[(0, 250.0), (1, 0.0), (4, 1.0)] },
 ];
 
-/// Frames looked at together, and between two looks.
+/// Frames looked at together.
 const SIZE: usize = 2048;
-const HOP: usize = SIZE / 4;
 const BINS: usize = SIZE / 2 + 1;
 /// How many times sooner the highest frequency dies than the lowest, at Damping's most.
 const DAMPS: f32 = 6.0;
@@ -46,6 +43,18 @@ struct Held {
     /// The look before this one and how loud it was, to tell how far each frequency turned since.
     before: Vec<Complex32>,
     was: Vec<f32>,
+    /// Which frequencies are held on to in this look, not taken over.
+    kept: Vec<bool>,
+}
+
+/// What the knobs ask of a look.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    /// What is left of a frequency a look later, as a power of two, and how much sooner each next one dies.
+    falls: f32,
+    damps: f32,
+    whisper: f32,
+    frozen: bool,
 }
 
 impl Held {
@@ -57,6 +66,7 @@ impl Held {
             step: vec![one; BINS],
             before: vec![Complex32::default(); BINS],
             was: vec![0.0; BINS],
+            kept: vec![false; BINS],
         }
     }
 
@@ -65,138 +75,87 @@ impl Held {
         self.before.fill(Complex32::default());
         self.was.fill(0.0);
     }
+
+    /// One look: takes over what is louder than what is held, turns the rest on, and writes the whole to `spectrum`.
+    fn look(&mut self, spectrum: &mut [Complex32], asked: Asked, noise: &mut Noise) {
+        for (k, x) in spectrum.iter().enumerate() {
+            let now = level(*x);
+            let held = &mut self.level[k];
+            let left =
+                if asked.frozen { *held } else { *held * fast_exp2(asked.falls * (1.0 + asked.damps * k as f32)) };
+            self.kept[k] = asked.frozen || now < left;
+            if self.kept[k] {
+                *held = left;
+            } else {
+                // Louder than what is held: it is taken over, with the way it turns. The turn is evened out over
+                // two looks, so the last one before a note ends, which sees its end, does not set it alone.
+                let size = now * self.was[k];
+                if size > 1e-30 {
+                    let step = self.step[k] * size + *x * self.before[k].conj();
+                    self.step[k] = step * (1.0 / level(step).max(1e-30));
+                    self.turn[k] = *x * (1.0 / now);
+                }
+                *held = now;
+            }
+            (self.before[k], self.was[k]) = (*x, now);
+        }
+        // What is held turns on as it last did, each hill of the spectrum as one with its top: a note's
+        // frequencies stay in step and it rings as a note, not as a beating cluster.
+        let mut start = 0;
+        while start < BINS {
+            let mut end = start + 1;
+            while end < BINS && self.level[end] >= self.level[end - 1] {
+                end += 1;
+            }
+            let step = self.step[end - 1];
+            while end < BINS && self.level[end] < self.level[end - 1] {
+                end += 1;
+            }
+            for k in (start..end).filter(|k| self.kept[*k]) {
+                let mut next = self.turn[k] * step;
+                if asked.whisper > 0.0 {
+                    // A little astray each time, until the note is breath.
+                    let stray = Complex32::new(noise.white(), noise.white());
+                    next = next + (stray * next - next) * asked.whisper;
+                    next /= level(next).max(1e-9);
+                }
+                // Kept at length one without a root: it never strays far in one step.
+                self.turn[k] = next * (1.5 - 0.5 * next.norm_sqr());
+            }
+            start = end;
+        }
+        for ((x, turn), level) in spectrum.iter_mut().zip(&self.turn).zip(&self.level) {
+            *x = *turn * *level;
+        }
+    }
 }
 
 /// Holds on to every frequency after it has sounded and lets it die away over Blur time, the highs sooner with
 /// Damping: a wash that follows the music without any echo or room in it. Freeze stops listening and keeps what is
 /// there for good; Whisper scatters the held sound's phases until notes turn to breath.
+#[derive(Debug)]
 pub struct Blur {
     rate: f32,
     p: [f32; 6],
-    there: Arc<dyn RealToComplex<f32>>,
-    back: Arc<dyn ComplexToReal<f32>>,
-    window: Vec<f32>,
-    /// Each side's last sound, and what is made of it, still adding up.
-    heard: [Vec<f32>; 2],
-    made: [Vec<f32>; 2],
-    /// Frames into the hop in hand.
-    fill: usize,
-    time: Vec<f32>,
-    spectrum: Vec<Complex32>,
-    scratch: Vec<Complex32>,
+    frames: Frames,
     held: [Held; 2],
-    /// Which frequencies are held on to in this look, not taken over.
-    kept: Vec<bool>,
     noise: Noise,
     dry: Late,
     wet: Glide,
     out: Glide,
 }
 
-impl std::fmt::Debug for Blur {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Blur").field("p", &self.p).finish_non_exhaustive()
-    }
-}
-
 impl Blur {
     pub fn new(rate: f32) -> Self {
-        let mut plan = RealFftPlanner::<f32>::new();
-        let (there, back) = (plan.plan_fft_forward(SIZE), plan.plan_fft_inverse(SIZE));
-        let scratch = vec![Complex32::default(); there.get_scratch_len().max(back.get_scratch_len())];
         Self {
             rate,
             p: BLUR_PARAMS.map(|d| d.default),
-            // The root of a raised cosine, there and back; four of them over each other add up to two.
-            window: (0..SIZE).map(|i| fast_sin(0.5 * (i as f32 + 0.5) / SIZE as f32)).collect(),
-            heard: [0, 1].map(|_| vec![0.0; SIZE]),
-            made: [0, 1].map(|_| vec![0.0; SIZE]),
-            fill: 0,
-            time: there.make_input_vec(),
-            spectrum: there.make_output_vec(),
-            scratch,
+            frames: Frames::new(SIZE, false),
             held: [Held::new(), Held::new()],
-            kept: vec![false; BINS],
             noise: Noise::default(),
             dry: Late::new(SIZE),
             wet: Glide::default(),
             out: Glide::default(),
-            there,
-            back,
-        }
-    }
-
-    /// A hop of new sound is in: one look at the last [`SIZE`] frames.
-    fn look(&mut self) {
-        let [time, damping, whisper, freeze, ..] = self.p;
-        let frozen = freeze >= 0.5;
-        // What is left of a frequency a look later, as a power of two: 60 dB down after Blur time.
-        let falls = -(1000f32.log2()) * HOP as f32 / (time * 0.001 * self.rate);
-        let damps = damping * (DAMPS - 1.0) / BINS as f32;
-        let scale = 0.5 / SIZE as f32;
-        for ((heard, made), held) in self.heard.iter_mut().zip(&mut self.made).zip(&mut self.held) {
-            for ((t, x), w) in self.time.iter_mut().zip(&*heard).zip(&self.window) {
-                *t = x * w;
-            }
-            // The lengths are the plan's own, which is all it could fail on.
-            let _ = self.there.process_with_scratch(&mut self.time, &mut self.spectrum, &mut self.scratch);
-            for (k, x) in self.spectrum.iter().enumerate() {
-                // The library's own length takes care of numbers no sound has, at ten times the cost.
-                let now = x.norm_sqr().sqrt();
-                let level = &mut held.level[k];
-                let left = if frozen { *level } else { *level * fast_exp2(falls * (1.0 + damps * k as f32)) };
-                self.kept[k] = frozen || now < left;
-                if self.kept[k] {
-                    *level = left;
-                } else {
-                    // Louder than what is held: it is taken over, with the way it turns. The turn is evened out over
-                    // two looks, so the last one before a note ends, which sees its end, does not set it alone.
-                    let size = now * held.was[k];
-                    if size > 1e-30 {
-                        let step = held.step[k] * size + *x * held.before[k].conj();
-                        held.step[k] = step * (1.0 / step.norm_sqr().sqrt().max(1e-30));
-                        held.turn[k] = *x * (1.0 / now);
-                    }
-                    *level = now;
-                }
-                (held.before[k], held.was[k]) = (*x, now);
-            }
-            // What is held turns on as it last did, each hill of the spectrum as one with its top: a note's
-            // frequencies stay in step and it rings as a note, not as a beating cluster.
-            let mut start = 0;
-            while start < BINS {
-                let mut end = start + 1;
-                while end < BINS && held.level[end] >= held.level[end - 1] {
-                    end += 1;
-                }
-                let step = held.step[end - 1];
-                while end < BINS && held.level[end] < held.level[end - 1] {
-                    end += 1;
-                }
-                for k in (start..end).filter(|k| self.kept[*k]) {
-                    let mut next = held.turn[k] * step;
-                    if whisper > 0.0 {
-                        // A little astray each time, until the note is breath.
-                        let stray = Complex32::new(self.noise.white(), self.noise.white());
-                        next = next + (stray * next - next) * whisper;
-                        next /= next.norm_sqr().sqrt().max(1e-9);
-                    }
-                    // Kept at length one without a root: it never strays far in one step.
-                    held.turn[k] = next * (1.5 - 0.5 * next.norm_sqr());
-                }
-                start = end;
-            }
-            for ((x, turn), level) in self.spectrum.iter_mut().zip(&held.turn).zip(&held.level) {
-                *x = *turn * (*level * scale);
-            }
-            (self.spectrum[0].im, self.spectrum[BINS - 1].im) = (0.0, 0.0);
-            let _ = self.back.process_with_scratch(&mut self.spectrum, &mut self.time, &mut self.scratch);
-            made.copy_within(HOP.., 0);
-            made[SIZE - HOP..].fill(0.0);
-            for ((m, t), w) in made.iter_mut().zip(&self.time).zip(&self.window) {
-                *m += t * w;
-            }
-            heard.copy_within(HOP.., 0);
         }
     }
 }
@@ -207,26 +166,21 @@ impl Effect for Blur {
     }
 
     fn process(&mut self, b: Block<'_>) {
+        let [time, damping, whisper, freeze, wet, out] = self.p;
         let n = b.left.len();
         let mut dry = [[0.0; MOST]; 2];
         self.dry.run(0, b.left, &mut dry[0]);
         self.dry.run(1, b.right, &mut dry[1]);
-        let mut from = 0;
-        while from < n {
-            let m = (n - from).min(HOP - self.fill);
-            for ((x, heard), made) in [&mut *b.left, &mut *b.right].into_iter().zip(&mut self.heard).zip(&self.made) {
-                let x = &mut x[from..from + m];
-                heard[SIZE - HOP + self.fill..][..m].copy_from_slice(x);
-                x.copy_from_slice(&made[self.fill..][..m]);
-            }
-            self.fill += m;
-            from += m;
-            if self.fill == HOP {
-                self.fill = 0;
-                self.look();
-            }
-        }
-        let (wet, out) = (self.wet.to(self.p[4], n), self.out.to(db_to_gain(self.p[5]), n));
+        let asked = Asked {
+            // 60 dB down after Blur time.
+            falls: -(1000f32.log2()) * self.frames.hop() as f32 / (time * 0.001 * self.rate),
+            damps: damping * (DAMPS - 1.0) / BINS as f32,
+            whisper,
+            frozen: freeze >= 0.5,
+        };
+        let (held, noise) = (&mut self.held, &mut self.noise);
+        self.frames.run(b.left, b.right, None, |side, spectrum, _| held[side].look(spectrum, asked, noise));
+        let (wet, out) = (self.wet.to(wet, n), self.out.to(db_to_gain(out), n));
         for (x, dry) in [b.left, b.right].into_iter().zip(&dry) {
             for (i, x) in x.iter_mut().enumerate() {
                 *x = mix(dry[i], *x, wet.at(i)) * out.at(i);
@@ -235,7 +189,7 @@ impl Effect for Blur {
     }
 
     fn reset(&mut self) {
-        self.heard.iter_mut().chain(&mut self.made).for_each(|v| v.fill(0.0));
+        self.frames.clear();
         self.held.iter_mut().for_each(Held::clear);
         self.dry.clear();
     }

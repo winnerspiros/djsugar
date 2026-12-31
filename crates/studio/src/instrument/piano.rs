@@ -1,7 +1,6 @@
-//! A piano, worked out from its strings: every partial of a note rings at the pitch a stiff string gives it and
-//! falls away at its own rate, a second string a hair off makes the tone beat and linger, the hammer leaves out
-//! what it cannot reach and a soft one reaches less, and the top keys have no dampers. A grand, an upright or an
-//! old upright out of tune with itself.
+//! A piano worked out from its strings: every partial rings at a stiff string's pitch and falls away at its own rate, a
+//! second string a hair off makes the tone beat and linger, a soft hammer reaches less of them, and the top keys have
+//! no dampers. A grand, an upright or an old upright out of tune with itself.
 
 use std::f32::consts::{PI, TAU};
 
@@ -135,6 +134,8 @@ struct Voice {
     key: u8,
     on: bool,
     held: bool,
+    /// Damped whatever the pedal and the key: the music stopped.
+    hushed: bool,
     started: u64,
     velocity: f32,
     pan: f32,
@@ -212,10 +213,16 @@ impl Piano {
         if !(v.on && v.key == key && !v.cut) {
             *v = Voice::default();
         }
-        // The felt takes half of what the strings were doing; none of it is heard at this moment, so nothing jumps.
-        let was = v.main.count;
+        // What the damper had left of a key struck again is where the strings start from, so the damper lifting
+        // is not heard; and the felt takes half of what they were doing, none of it heard at this moment.
+        let (was, left) = (v.main.count, v.level);
+        if v.on && left < 1.0 {
+            let rings = v.main.re.iter_mut().chain(&mut v.main.im).chain(&mut v.twin.re).chain(&mut v.twin.im);
+            rings.for_each(|x| *x *= left);
+        }
         v.main.im.iter_mut().chain(&mut v.twin.im).for_each(|x| *x *= 0.5);
         let velocity = velocity.clamp(0.0, 1.0);
+        v.hushed = false;
         (v.key, v.on, v.held, v.started, v.velocity, v.level) = (key, true, true, self.count, velocity, 1.0);
         (v.main.count, v.twin.count) = (MAIN, TWIN);
         Self::tune(p, rate, v);
@@ -285,6 +292,12 @@ impl Instrument for Piano {
         }
     }
 
+    fn quiet(&mut self) {
+        for v in &mut self.voices {
+            (v.held, v.hushed, v.next) = (false, true, None);
+        }
+    }
+
     fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
         self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.bend = bend);
     }
@@ -326,7 +339,7 @@ impl Instrument for Piano {
                     Self::tune(&p, rate, v);
                 }
                 // The damper: slower on the long strings of the bass, and none at the top.
-                let damped = !v.held && !pedal && v.key < OPEN;
+                let damped = v.hushed || !v.held && !pedal && v.key < OPEN;
                 let slow = 1.0 + ((60.0 - f32::from(v.key)) / 30.0).clamp(0.0, 1.5);
                 let falls = match (v.cut, damped) {
                     (true, _) => cuts,
@@ -457,6 +470,19 @@ mod tests {
         x.set(PEDAL, 0.0);
         render(&mut x, 48_000);
         assert!(x.idle(), "and stops when the pedal comes up");
+        // Stopping the music lifts it, and a top key's note ends too; the next note is held as before.
+        let mut x = piano(&[&BARE[..], &[(PEDAL, 1.0)]].concat());
+        [60, 100].iter().for_each(|&k| x.note_on(k, 0.8));
+        render(&mut x, 4800);
+        x.all_off();
+        render(&mut x, 48_000);
+        assert!(!x.idle(), "round a loop the pedal stays down");
+        x.quiet();
+        render(&mut x, 48_000);
+        assert!(x.idle());
+        x.note_on(60, 0.8);
+        x.note_off(60);
+        assert!(peak(&render(&mut x, 24_000)[19_200..]) > 0.01);
         // Apart, the strings swell and sink: the loudness of the first partial is no longer one slope.
         let swell = |apart: f32| {
             let mut x = piano(&[&BARE[..], &[(DETUNE, apart), (MODEL, 2.0)]].concat());
@@ -499,6 +525,16 @@ mod tests {
         let after = render(&mut x, 960);
         assert!(jump(&[&before[4799..], &after[..]].concat()) < 1.5 * jump(&before[2400..]) + 0.01);
         assert!(x.voices.iter().any(|v| v.on && v.key == 90) && !x.voices.iter().any(|v| v.on && v.key == 30));
+        // A key let go and struck again, softly, while its damper is still falling starts from what was left.
+        let mut x = piano(&[&BARE[..], &[(RELEASE, 0.57)]].concat());
+        x.note_on(45, 1.0);
+        render(&mut x, 4800);
+        x.note_off(45);
+        let falling = render(&mut x, 24_000);
+        x.note_on(45, 0.05);
+        let again = render(&mut x, 960);
+        assert!(peak(&falling[23_000..]) < 0.5 * peak(&falling[..1000]), "the damper was falling");
+        assert!(jump(&[&falling[23_999..], &again[..]].concat()) < 3.0 * jump(&falling[23_000..]) + 0.003);
         // The same key again and again adds to what rings and takes no second voice.
         let mut x = piano(&BARE);
         for _ in 0..8 {

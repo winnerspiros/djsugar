@@ -2,9 +2,10 @@
 //! moves of an MPE one, which channel each key sounds on, and the notes a take leaves with the length they were
 //! held.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
+use super::devices::Seat;
 use super::{Channel, Note, Project, Sound};
 
 /// The first key of a pad unit's sixteen pads, and MIDI's drum channel they send on, from 0.
@@ -44,6 +45,8 @@ pub struct Hands {
     ch: [Hand; 16],
     /// Each note on a channel of its own, as an MPE instrument plays.
     mpe: bool,
+    /// Its channels are players apart, whatever they send at once.
+    pub apart: bool,
 }
 
 fn bits(mut set: u128) -> impl Iterator<Item = u8> {
@@ -89,7 +92,7 @@ impl Hands {
         match status & 0xf0 {
             0x90 if b > 0 => {
                 let others = (1..15).any(|i| i != c && self.ch[i].down != 0);
-                self.mpe |= (1..15).contains(&c) && self.ch[c].down == 0 && others;
+                self.mpe |= !self.apart && (1..15).contains(&c) && self.ch[c].down == 0 && others;
                 let h = &mut self.ch[c];
                 if h.kept & bit != 0 {
                     out(Play::Off { key: a });
@@ -141,7 +144,7 @@ impl Hands {
                 6 => match self.ch[c].rpn {
                     (0, 0) => self.ch[c].range = Some(f32::from(b)),
                     // The MPE zones set: how many channels its notes take.
-                    (0, 6) if c == 0 || c == 15 => self.mpe = b > 0,
+                    (0, 6) if c == 0 || c == 15 => self.mpe = b > 0 && !self.apart,
                     _ => {}
                 },
                 120 | 123 => {
@@ -198,8 +201,12 @@ pub struct Rules {
     pads: [AtomicU64; PADS],
     pub to_rack: AtomicBool,
     pub curve: AtomicU8,
-    /// Notes and controllers tied to something else, by status and number.
-    tied: Mutex<Vec<[u8; 2]>>,
+    /// The channel whose keys are struck again and again while held, and how many of the engine's ticks apart.
+    rolls: AtomicU64,
+    /// Notes and controllers tied to something else, by device (empty for any), status and number.
+    tied: Mutex<Vec<(String, [u8; 2])>>,
+    /// The devices that are not read or do not play as the rest.
+    seats: Mutex<Arc<Vec<Seat>>>,
 }
 
 impl Default for Rules {
@@ -209,7 +216,9 @@ impl Default for Rules {
             pads: std::array::from_fn(|_| AtomicU64::new(u64::MAX)),
             to_rack: AtomicBool::new(true),
             curve: AtomicU8::new(0),
+            rolls: AtomicU64::new(0),
             tied: Mutex::default(),
+            seats: Mutex::default(),
         }
     }
 }
@@ -224,6 +233,18 @@ fn many(c: &Channel) -> bool {
 }
 
 impl Rules {
+    /// Has `channel`'s keys struck every so many ticks while they are held; none of them at 0.
+    pub fn roll(&self, channel: usize, every: u32) {
+        let set = if every == 0 { 0 } else { (channel as u64) << 32 | u64::from(every) };
+        self.rolls.store(set, Ordering::Relaxed);
+    }
+
+    /// The ticks between strikes of a key held on `channel`, when they are.
+    pub fn rolled(&self, channel: u16) -> Option<i64> {
+        let set = self.rolls.load(Ordering::Relaxed);
+        (set != 0 && set >> 32 == u64::from(channel)).then_some((set & 0xffff_ffff) as i64)
+    }
+
     /// Keys play channel `open` of `p`; pads the first channels in order, unless `open` is a kit of its own.
     pub fn aim(&self, p: &Project, open: usize, tracks: &[Option<u16>]) {
         let at = |c: usize, key: u8| {
@@ -240,19 +261,33 @@ impl Rules {
     }
 
     /// The notes and controllers that are tied to something and so play nothing.
-    pub fn quiet(&self, tied: Vec<[u8; 2]>) {
+    pub fn quiet(&self, tied: Vec<(String, [u8; 2])>) {
         if let Ok(mut t) = self.tied.lock() {
             *t = tied;
         }
     }
 
-    /// Whether a message's note or controller is tied to something.
-    pub fn is_quiet(&self, [status, a, _]: [u8; 3]) -> bool {
+    /// Whether the note or controller of a message of `device` is tied to something.
+    pub fn is_quiet(&self, device: &str, [status, a, _]: [u8; 3]) -> bool {
         let status = if status & 0xf0 == 0x80 { status | 0x10 } else { status };
-        self.tied.lock().is_ok_and(|t| t.contains(&[status, a]))
+        self.tied.lock().is_ok_and(|t| t.iter().any(|(d, m)| *m == [status, a] && (d.is_empty() || d == device)))
     }
 
-    /// Where a note message's key sounds.
+    /// Has each of these devices play as it is set up.
+    pub fn seat(&self, seats: Vec<Seat>) {
+        if let Ok(mut s) = self.seats.lock()
+            && **s != seats
+        {
+            *s = Arc::new(seats);
+        }
+    }
+
+    /// The devices set up; the one a port is on is found by [`Seat::is`].
+    pub fn seats(&self) -> Arc<Vec<Seat>> {
+        self.seats.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Where a note message's key sounds, for a device that is not set up.
     pub fn of(&self, status: u8, key: u8) -> Option<Aim> {
         let pad = usize::from(key.wrapping_sub(PAD_KEY));
         if status & 0xf == PAD_CHANNEL
@@ -272,6 +307,8 @@ pub struct Stroke {
     pub key: u8,
     pub vel: u8,
     pub tick: f64,
+    /// Sounding along with the stroke before it, from the same key.
+    pub along: bool,
 }
 
 /// The stretch of the engine's ticks the loop plays, to place strokes in it.
@@ -399,13 +436,16 @@ mod tests {
         p.channels[4].sound = Sound::Preset(kit as u16);
         r.aim(&p, 4, &tracks);
         assert_eq!(r.of(0x99, 37), Some(Aim { channel: 4, track: 11, key: 37 }));
+        p.channels[4].sound = Sound::Kit(super::super::pads::Kit::drums());
+        r.aim(&p, 4, &tracks);
+        assert_eq!(r.of(0x99, 38), Some(Aim { channel: 4, track: 11, key: 38 }), "pads play the pads that are open");
     }
 
     #[test]
     fn a_take_keeps_how_long_keys_were_held() {
         let l = Loop { lead: 960.0, span: 3840.0, tick: 10.0, from: 96 };
         let mut t = Take::default();
-        let s = |key, vel, tick| Stroke { channel: 2, key, vel, tick };
+        let s = |key, vel, tick| Stroke { channel: 2, key, vel, tick, along: false };
         assert_eq!(t.stroke(s(60, 90, 1200.0), l), None);
         let (c, n) = t.stroke(s(60, 0, 1500.0), l).unwrap();
         assert_eq!((c, n.at, n.len, n.pitch, n.vel), (2, 96 + 24, 30, 60, 90));

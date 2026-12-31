@@ -12,6 +12,7 @@ mod eq;
 mod filter;
 mod formant;
 mod formula;
+mod frames;
 mod grain;
 mod heat;
 mod hush;
@@ -29,6 +30,7 @@ mod smear;
 mod space;
 mod stereo;
 mod strip;
+mod tame;
 #[cfg(test)]
 mod testkit;
 mod tilt;
@@ -65,6 +67,7 @@ pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use strip::*;
+pub use tame::*;
 pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
@@ -275,6 +278,7 @@ effects! {
     Tilt "Tilt" Eq TILT_PARAMS Tilt;
     Formant "Formant" Pitch FORMANT_PARAMS Formant;
     Dehum "Dehum" Eq DEHUM_PARAMS Dehum;
+    Tame "Tame" Eq TAME_PARAMS Tame;
 }
 
 impl EffectKind {
@@ -527,14 +531,14 @@ mod tests {
     use super::testkit::*;
     use super::*;
 
-    #[test]
-    fn every_effect_runs_finite_and_allocation_free() {
-        for k in EffectKind::ALL {
-            let mut fx = EffectSpec::new(k.clone()).build(RATE).unwrap();
+    /// Every [`PARTS`]th effect from `part` on. Interpreted, all of them in one test run longer than a test may.
+    fn run_finite_and_allocation_free(part: usize) {
+        for k in EffectKind::ALL.iter().skip(part).step_by(PARTS) {
             // Interpreted, making a space's answer alone takes many minutes; its arithmetic is tested elsewhere.
             if cfg!(miri) && *k == EffectKind::Space {
                 continue;
             }
+            let mut fx = EffectSpec::new(k.clone()).build(RATE).unwrap();
             // Interpreted, a few blocks are enough to look at the memory each touches.
             let n = if cfg!(miri) { 5 * MOST } else { 9600 };
             let (mut l, mut r) = (sine(220.0, 0.5, n), sine(330.0, 0.5, n));
@@ -542,6 +546,31 @@ mod tests {
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{k:?}");
             assert!(cfg!(miri) || peak(&l) > 0.01, "{k:?} went silent");
         }
+    }
+
+    const PARTS: usize = 8;
+
+    macro_rules! every_effect_runs_finite_and_allocation_free {
+        ($($test:ident $part:literal)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    run_finite_and_allocation_free($part);
+                }
+            )*
+            const _: () = assert!([$($part),*].len() == PARTS);
+        };
+    }
+
+    every_effect_runs_finite_and_allocation_free! {
+        effects_1_of_8_run_finite_and_allocation_free 0
+        effects_2_of_8_run_finite_and_allocation_free 1
+        effects_3_of_8_run_finite_and_allocation_free 2
+        effects_4_of_8_run_finite_and_allocation_free 3
+        effects_5_of_8_run_finite_and_allocation_free 4
+        effects_6_of_8_run_finite_and_allocation_free 5
+        effects_7_of_8_run_finite_and_allocation_free 6
+        effects_8_of_8_run_finite_and_allocation_free 7
     }
 
     /// Every knob at both ends, one at a time, on a loud and then a silent input.

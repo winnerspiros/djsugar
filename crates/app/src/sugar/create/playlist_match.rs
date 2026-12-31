@@ -12,6 +12,8 @@ use crate::library::meta_cache;
 
 /// Shorter than this a sound is a hit or a phrase, played as it is.
 const LOOP: f32 = 3.0;
+/// How often the project is looked over for sounds to make ready.
+const LOOK: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// A song being split: its name, where the stems will be, and the clip they take the place of.
 pub(super) type Stems = (String, Arc<Mutex<Option<Result<Vec<(String, PathBuf)>, String>>>>, Clip);
@@ -100,6 +102,40 @@ impl Create {
         };
         let name = self.clip_name(i);
         say(s, format!("{name}: {bpm:.0} BPM, in time with the song{moved}"));
+    }
+
+    /// Until the studio first plays, reads and stretches the project's sounds beside the screen, so that Play finds
+    /// them ready: looked at twice a second, and again as they come.
+    pub(super) fn ahead_tick(&mut self) {
+        if self.live.is_some() {
+            (self.list.ahead, self.list.ahead_of) = (None, Vec::new());
+            return;
+        }
+        let come = self.list.ahead.as_mut().is_some_and(render::Decoded::collect);
+        if !come && self.list.ahead_at.is_some_and(|t| crate::clock::elapsed(t) < LOOK) {
+            return;
+        }
+        self.list.ahead_at = Some(crate::clock::now());
+        let p = &self.project;
+        let clips = p.clips.iter().filter_map(|c| if let Kind::Audio(f) = &c.kind { Some(f) } else { None });
+        let mut files: Vec<PathBuf> = clips.cloned().collect();
+        files.extend(p.channels.iter().filter_map(|c| match &c.sound {
+            Sound::Sample(f, _) | Sound::Table(f) => Some(f.clone()),
+            _ => None,
+        }));
+        files.sort_unstable();
+        files.dedup();
+        if files.is_empty() || !come && files == self.list.ahead_of {
+            return;
+        }
+        let ahead = self.list.ahead.get_or_insert_with(render::Decoded::live);
+        render::to_studio(p, &render::clips(p, What::Song), 0, ahead);
+        self.list.ahead_of = files;
+    }
+
+    /// The sounds made ready so far, for the studio as it starts.
+    pub(super) fn sounds_ahead(&mut self) -> render::Decoded {
+        self.list.ahead.take().unwrap_or_else(render::Decoded::live)
     }
 
     /// Splits the chosen song into its stems off this thread: those it has beside it, else made here.

@@ -7,11 +7,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use djsugar_controllers::port::Port;
-use djsugar_studio::{Telemetry, sequence};
+use djsugar_studio::param::Slot;
+use djsugar_studio::{Telemetry, automation, sequence};
 
 use super::render::Built;
 use super::{MidiOut, Project, Sound};
 
+/// Ticks between two looks at a knob the song turns: 48 to the beat.
+const MOVES: usize = djsugar_studio::PPQ as usize / 48;
 /// How often the song's place is looked at while it plays notes out, and otherwise.
 const TICK: Duration = Duration::from_millis(1);
 const IDLE: Duration = Duration::from_millis(40);
@@ -34,7 +37,7 @@ pub struct Line {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Score {
     pub ports: Vec<String>,
-    /// Sent as it is loaded: each synth's bank and program.
+    /// Sent as it is loaded: each synth's bank, program and knobs.
     pub set: Vec<(u16, [u8; 3])>,
     pub lines: Vec<Line>,
     pub rate: f64,
@@ -42,12 +45,14 @@ pub struct Score {
     pub from: u64,
 }
 
-/// Bank and program changes that set a synth up.
+/// Bank and program changes that set a synth up, and its knobs that were turned.
 fn set_up(port: u16, m: &MidiOut) -> Vec<(u16, [u8; 3])> {
     let ch = m.channel & 0xf;
     let bank =
         m.bank.into_iter().flat_map(|b| [[0xb0 | ch, 0, (b >> 7) as u8 & 0x7f], [0xb0 | ch, 32, b as u8 & 0x7f]]);
-    bank.chain(m.program.map(|n| [0xc0 | ch, n & 0x7f, 0])).map(|b| (port, b)).collect()
+    // The sound picked first, as it brings its own knobs.
+    let knobs = m.controls.iter().filter_map(|(n, v)| Some([0xb0 | ch, *n, (*v)?]));
+    bank.chain(m.program.map(|n| [0xc0 | ch, n & 0x7f, 0])).chain(knobs).map(|b| (port, b)).collect()
 }
 
 /// What the hardware channels of `p` play in the build `b`, which starts its loop at `from` ticks, at `rate`.
@@ -75,9 +80,36 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
             };
             s.lines.push(Line { at: e.at, port, bytes });
         }
+        // Its knobs as the song turns them, looked at as often as a cable has room for.
+        let end = t.strip.automation.iter().filter_map(|l| l.points.last()).map(|p| p.tick).max().unwrap_or(-1);
+        let mut told: HashMap<u8, u8> = HashMap::new();
+        for (id, tick, v) in automation::moves(&t.strip.automation, (0..=end).step_by(MOVES)) {
+            let v = v.round().clamp(0.0, 127.0) as u8;
+            if id.slot == Slot::Source && told.insert(id.index, v) != Some(v) {
+                s.lines.push(Line { at: tempo.sample_at(tick as f64) as u64, port, bytes: [0xb0 | c, id.index, v] });
+            }
+        }
     }
-    s.lines.sort_by_key(|l| (l.at, l.bytes[0] & 0xf0));
+    // Notes are let go of before others start, and the knobs turned in between.
+    let turn = |l: &Line| [0x80, 0xb0, 0x90].iter().position(|k| *k == l.bytes[0] & 0xf0);
+    s.lines.sort_by_key(|l| (l.at, turn(l)));
     s
+}
+
+/// What sets the synths of `new` up that `old` did not say: all a synth has when its sound is another, else only the
+/// knobs that stand elsewhere, so its own are not put back by them.
+fn news<'a>(old: &'a Score, new: &'a Score) -> impl Iterator<Item = (&'a str, [u8; 3])> {
+    fn named(s: &Score) -> impl Iterator<Item = (&str, [u8; 3])> {
+        s.set.iter().map(|(p, b)| (s.ports[usize::from(*p)].as_str(), *b))
+    }
+    let sound = |b: &[u8; 3]| b[0] & 0xf0 == 0xc0 || matches!(b[1], 0 | 32);
+    let of = move |s: &'a Score, port: &str, ch: u8| -> Vec<[u8; 3]> {
+        named(s).filter(|(p, b)| *p == port && b[0] & 0xf == ch && sound(b)).map(|x| x.1).collect()
+    };
+    named(new).filter(move |(p, b)| {
+        let ch = b[0] & 0xf;
+        of(old, p, ch) != of(new, p, ch) || !named(old).any(|x| x == (*p, *b))
+    })
 }
 
 enum Say {
@@ -168,12 +200,19 @@ struct Hand {
 }
 
 impl Hand {
-    /// Goes to `frame`: every note let go of, the next line the first from there.
+    /// Goes to `frame`: every note let go of, the next line the first from there, the knobs put where the song has
+    /// them by then.
     fn seek(&mut self, s: &Score, frame: u64, mut out: impl FnMut(u16, [u8; 3])) {
         for ((port, ch, key), _) in self.down.drain() {
             out(port, [0x80 | ch, key, 64]);
         }
         self.next = s.lines.partition_point(|l| l.at < frame);
+        let mut seen = std::collections::HashSet::new();
+        for l in s.lines[..self.next].iter().rev().filter(|l| l.bytes[0] & 0xf0 == 0xb0) {
+            if seen.insert((l.port, l.bytes[0], l.bytes[1])) {
+                out(l.port, l.bytes);
+            }
+        }
     }
 
     fn play(&mut self, s: &Score, to: u64, mut out: impl FnMut(u16, [u8; 3])) {
@@ -210,6 +249,17 @@ impl Synths {
             crate::log::note(&format!("Create cannot play synths: {e}"));
         }
         Synths(tx)
+    }
+
+    /// Synths that only note what they are sent, and what tells it since it was last asked.
+    #[cfg(test)]
+    pub fn tapped() -> (Synths, impl Fn() -> Vec<(String, [u8; 3])>) {
+        let (tx, rx) = channel();
+        let sent = move || {
+            let one = |say| if let Say::Now(p, b) = say { Some((p.to_string(), b)) } else { None };
+            rx.try_iter().filter_map(one).collect()
+        };
+        (Synths(tx), sent)
     }
 
     pub fn load(&self, s: Score) {
@@ -264,9 +314,7 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
                 // The same synths go on with the edited song from where it is; notes held are let go of.
                 let was = std::mem::replace(&mut score, s);
                 hand.seek(&was, 0, |p, b| ports.send(&was.ports[usize::from(p)], b));
-                if was.set != score.set || was.ports != score.ports {
-                    score.set.iter().for_each(|(p, b)| ports.send(&score.ports[usize::from(*p)], *b));
-                }
+                news(&was, &score).for_each(|(p, b)| ports.send(p, b));
                 let from = ear.now.map_or(score.from, |p| p.frame as u64);
                 hand.next = score.lines.partition_point(|l| l.at < from);
             }
@@ -337,19 +385,61 @@ mod tests {
     fn a_hardware_channel_plays_its_pattern_out_of_its_port() {
         use super::super::render::{Decoded, What, clips, to_studio};
         let mut p = Project { bpm: 120.0, ..Project::default() };
-        let m = MidiOut { port: "Synth".into(), channel: 2, program: Some(5), bank: Some(130) };
+        let m = MidiOut {
+            port: "Synth".into(),
+            channel: 2,
+            program: Some(5),
+            bank: Some(130),
+            controls: vec![(74, Some(9)), (71, None)],
+        };
         p.set_sound(4, Sound::Midi(m));
         p.patterns[0].notes[4] = vec![super::super::Note::new(96, 48, 40, 127)];
         let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
         let s = score(&p, &b, 0, 48_000.0);
         assert_eq!((s.ports.as_slice(), s.from), (&["Synth".to_owned()][..], 0));
-        assert_eq!(s.set, [(0, [0xb2, 0, 1]), (0, [0xb2, 32, 2]), (0, [0xc2, 5, 0])]);
+        assert_eq!(s.set, [(0, [0xb2, 0, 1]), (0, [0xb2, 32, 2]), (0, [0xc2, 5, 0]), (0, [0xb2, 74, 9])]);
         // The bass is a little under full on its fader.
         assert_eq!(s.lines[0], Line { at: 24_000, port: 0, bytes: [0x92, 40, 111] });
         assert_eq!((s.lines[1].at, s.lines[1].bytes[0], s.lines.len()), (36_000, 0x82, 2));
         p.channels[4].mute = true;
         let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
         assert!(score(&p, &b, 0, 48_000.0).lines.is_empty());
+    }
+
+    #[test]
+    fn a_synths_knob_is_turned_by_the_song_and_stands_right_wherever_it_starts() {
+        use super::super::knobs::CHANNEL_KNOB;
+        use super::super::render::{Decoded, What, clips, to_studio};
+        use super::super::{Clip, Kind, Point};
+        use djsugar_studio::param::ParamId;
+        let mut p = Project { bpm: 120.0, ..Project::default() };
+        p.set_sound(4, Sound::Midi(MidiOut::on("Synth")));
+        let id = ParamId::new(4, Slot::Source, CHANNEL_KNOB + 74);
+        let points = vec![Point::new(0.0, 0.0), Point::new(1.0, 1.0)];
+        p.clips.push(Clip::new(1, 0, 16, Kind::Automation { param: id, points }));
+        let b = to_studio(&p, &clips(&p, What::Song), 0, &mut Decoded::default());
+        let s = score(&p, &b, 0, 48_000.0);
+        let turns: Vec<&Line> = s.lines.iter().filter(|l| l.bytes[0] == 0xb0).collect();
+        assert!(turns.len() > 100 && turns.len() <= 128, "each step once: {}", turns.len());
+        assert!(turns.windows(2).all(|w| w[0].bytes[2] < w[1].bytes[2] && w[0].at < w[1].at));
+        // Two seconds to a bar: half way through, it is half way up.
+        let (mut h, mut got) = (Hand::default(), Vec::new());
+        h.seek(&s, 48_000, |_, b| got.push(b));
+        assert!(matches!(got[..], [[0xb0, 74, 62..=65]]), "{got:?}");
+        // Turned by hand where the song leaves it, only that knob is told; another sound tells them all.
+        let with = |f: &dyn Fn(&mut MidiOut)| {
+            let mut q = p.clone();
+            if let Sound::Midi(m) = &mut q.channels[4].sound {
+                (m.program, m.bank) = (Some(3), None);
+                m.turn(71, 5.0);
+                f(m);
+            }
+            score(&q, &b, 0, 48_000.0)
+        };
+        let (old, knob, sound) = (with(&|_| ()), with(&|m| m.turn(74, 80.0)), with(&|m| m.program = Some(4)));
+        assert_eq!(news(&old, &knob).collect::<Vec<_>>(), [("Synth", [0xb0, 74, 80])]);
+        assert_eq!(news(&old, &sound).count(), 2);
+        assert_eq!(news(&old, &old).count(), 0);
     }
 
     #[test]
