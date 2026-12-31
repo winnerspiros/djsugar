@@ -11,6 +11,8 @@ pub const LEAN: f32 = 0.0005;
 /// enough that no note is in it.
 const WANDERS: f64 = 0.004;
 const WINDOW: f32 = 0.5;
+/// The parts a window is averaged in.
+const PARTS: usize = 50;
 
 fn mean(x: &[f32]) -> f64 {
     x.iter().map(|v| f64::from(*v)).sum::<f64>() / x.len().max(1) as f64
@@ -22,8 +24,8 @@ pub fn lean(s: &Sample) -> f32 {
     if l.abs() >= r.abs() { l } else { r }
 }
 
-/// The mean about each sample over `w` of them, fewer at the ends.
-fn smoothed(x: &[f64], w: usize) -> Vec<f64> {
+/// The mean about each part over a window of them, fewer at the ends.
+fn smoothed(x: &[f64]) -> Vec<f64> {
     let mut sums = Vec::with_capacity(x.len() + 1);
     let mut sum = 0.0;
     sums.push(0.0);
@@ -31,7 +33,7 @@ fn smoothed(x: &[f64], w: usize) -> Vec<f64> {
         sum += v;
         sum
     }));
-    let near = |i: usize| i.saturating_sub(w / 2)..(i + w / 2 + 1).min(x.len());
+    let near = |i: usize| i.saturating_sub(PARTS / 2)..(i + PARTS / 2).min(x.len());
     (0..x.len()).map(near).map(|r| (sums[r.end] - sums[r.start]) / r.len() as f64).collect()
 }
 
@@ -45,9 +47,17 @@ pub fn centred(mut s: Sample) -> Option<(Sample, f32, bool)> {
         let moves = |c: &[f32]| c.len() == w * 2 && (mean(c) - all).abs() > WANDERS;
         if side.len() >= w * 6 && side.chunks(w * 2).any(moves) {
             wandered = true;
-            // Averaged twice, so what is left of the lowest note in it is under a thousandth.
-            let slow = smoothed(&smoothed(&side.iter().map(|v| f64::from(*v)).collect::<Vec<_>>(), w), w);
-            side.iter_mut().zip(slow).for_each(|(x, m)| *x -= m as f32);
+            // Averaged twice more, so what is left of the lowest note in it is under a thousandth; straight between
+            // the middles of the parts.
+            let per = (w / PARTS).max(1);
+            let slow = smoothed(&smoothed(&side.chunks(per).map(mean).collect::<Vec<_>>()));
+            let at = |k: usize| slow[k.min(slow.len() - 1)] as f32;
+            for (i, x) in side.iter_mut().enumerate() {
+                let half = per / 2;
+                let (k, t) = ((i + half) / per, ((i + half) % per) as f32 / per as f32);
+                let (a, b) = (at(k.saturating_sub(1)), at(k));
+                *x -= a + (b - a) * t;
+            }
         } else {
             side.iter_mut().for_each(|x| *x -= all as f32);
         }

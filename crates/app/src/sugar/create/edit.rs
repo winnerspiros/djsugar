@@ -2439,6 +2439,8 @@ mod tests {
         });
         for op in [
             Op::Gain(-3.0),
+            Op::Centre,
+            Op::Even,
             Op::Denoise(None, 18.0),
             Op::Band((300.0, 900.0), 0.0, 1.0),
             Op::Declick(0.5),
@@ -2450,6 +2452,10 @@ mod tests {
         ] {
             time(op.name(), &mut || drop(op.run(&s, 0, 0)));
         }
+        let lean = |x: &[f32]| x.iter().enumerate().map(|(i, x)| x + (i as f32 * 1e-6).sin() * 0.1).collect();
+        let leant = Sample::stereo(rate, lean(&s.left), lean(&s.right));
+        time("DC offset that wanders", &mut || drop(Op::Centre.run(&leant, 0, 0)));
+        time("find gaps", &mut || drop(level::gaps(&s, 0.01, 0.5)));
         time("find hits", &mut || drop(Onsets::find(&s).at(0.6)));
         time("picture 900 by 300", &mut || {
             let read =
