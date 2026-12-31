@@ -3,8 +3,7 @@
 
 use crate::Setup;
 use crate::engine::{Command, connect};
-use crate::mixer::Tap;
-use crate::project::{Clip, ClipBody, Frozen, Project, SampleRef, TrackSource};
+use crate::project::{Clip, Frozen, Project, SampleRef, TrackSource};
 use crate::sample::{Bank, Sample};
 use crate::tempo::Tick;
 
@@ -12,32 +11,66 @@ use crate::tempo::Tick;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Master,
-    /// A track after its inserts, before its fader: what a freeze keeps.
+    /// A track or bus after its inserts, before its fader: what a freeze keeps.
     Dry(u16),
-    /// A track after its fader and pan: a stem.
+    /// A track or bus after its fader and pan: a stem.
     Stem(u16),
 }
 
 /// Renders `from..to` ticks, plus `tail` seconds for echoes and reverb to ring out.
-pub fn render(p: &Project, bank: &Bank, setup: &Setup, target: Target, (from, to): (Tick, Tick), tail: f32) -> Sample {
+pub fn render(p: &Project, bank: &Bank, setup: &Setup, target: Target, span: (Tick, Tick), tail: f32) -> Sample {
+    let one = renders(p, bank, setup, &[target], span, tail, &mut |_| true).and_then(|mut all| all.pop());
+    one.unwrap_or_else(|| Sample::stereo(setup.sample_rate, Vec::new(), Vec::new()))
+}
+
+/// Renders several targets in one pass of the song, in their order, each without the silence that late effects put
+/// before it. `step` hears the share done about every 50 ms of sound and stops the render by returning false: None.
+/// A target that is not in the project comes out silent.
+pub fn renders(
+    p: &Project,
+    bank: &Bank,
+    setup: &Setup,
+    targets: &[Target],
+    (from, to): (Tick, Tick),
+    tail: f32,
+    step: &mut dyn FnMut(f32) -> bool,
+) -> Option<Vec<Sample>> {
     let rate = setup.sample_rate;
-    let (studio, mut engine) = connect(p, bank, setup.clone());
-    let index = |id| p.tracks.iter().position(|t| t.id == id);
-    engine.graph_mut().tap = match target {
-        Target::Master => Tap::Master,
-        Target::Dry(id) => index(id).map_or(Tap::Master, Tap::PreFader),
-        Target::Stem(id) => index(id).map_or(Tap::Master, Tap::PostFader),
-    };
-    engine.graph_mut().looped = None;
+    let (studio, mut engine) = connect(p, bank, Setup { offline: true, ..setup.clone() });
+    let graph = engine.graph_mut();
+    let known: Vec<bool> = targets.iter().map(|t| graph.has(*t)).collect();
+    graph.listen(targets);
+    graph.looped = None;
     let mut tempo = p.tempo.clone();
     tempo.prepare(f64::from(rate));
     let a = tempo.sample_at(from as f64);
     let frames = (tempo.sample_at(to.max(from) as f64) - a + f64::from(tail * rate)).max(0.0) as usize;
+    let silent = || Sample { rate, left: vec![0.0; frames], right: vec![0.0; frames] };
+    let mut out: Vec<Sample> = targets.iter().map(|_| silent()).collect();
+    let all = frames + engine.graph().tapped().map(|(_, late)| late).max().unwrap_or(0);
     studio.send(Command::Locate(from));
     studio.send(Command::Play);
-    let (mut left, mut right) = (vec![0.0; frames], vec![0.0; frames]);
-    engine.process_planar(&mut left, &mut right);
-    Sample { rate, left, right }
+    let (mut done, mut told) = (0, 0);
+    while done < all {
+        let n = engine.step(all - done);
+        let heard = out.iter_mut().zip(&known).filter(|(_, known)| **known).map(|(s, _)| s);
+        for (s, (sound, late)) in heard.zip(engine.graph().tapped()) {
+            // This block's frames within the target's own time.
+            let (a, b) = (done.max(late), (done + n).min(frames + late));
+            if a < b {
+                s.left[a - late..b - late].copy_from_slice(&sound.l[a - done..b - done]);
+                s.right[a - late..b - late].copy_from_slice(&sound.r[a - done..b - done]);
+            }
+        }
+        done += n;
+        if (done - told) as f32 >= rate * 0.05 || done == all {
+            told = done;
+            if !step(done as f32 / all as f32) {
+                return None;
+            }
+        }
+    }
+    Some(out)
 }
 
 /// Replaces the track's sound with a rendering of it, keeping what made it for [`unfreeze`]. Returns the new sample id.
@@ -60,7 +93,7 @@ pub fn freeze(p: &mut Project, bank: &mut Bank, setup: &Setup, track: u16) -> Op
         inserts: std::mem::take(&mut t.strip.inserts),
     };
     t.frozen = Some(Box::new(kept));
-    t.clips.push(Clip { start: 0, len: end + tail, body: ClipBody::Audio { sample: id, offset: 0, gain_db: 0.0 } });
+    t.clips.push(Clip::audio(0, end + tail, id));
     Some(id)
 }
 
@@ -89,7 +122,7 @@ mod tests {
         let pat = p.add_pattern("Bass", 4 * PPQ, notes);
         let t = p.add_track("Bass", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
         let tr = p.track_mut(t).unwrap();
-        tr.clips.push(Clip { start: 0, len: 4 * PPQ, body: ClipBody::Pattern { id: pat, offset: 0 } });
+        tr.clips.push(Clip::pattern(0, 4 * PPQ, pat));
         tr.strip.inserts.push(EffectSpec::new(EffectKind::Distortion));
         (p, t)
     }

@@ -230,79 +230,6 @@ pub fn picture(
     out
 }
 
-/// Frames where something is struck, by how suddenly the spectrum grows: `sense` 0 only the hardest, 1 every touch.
-pub fn hits(s: &Sample, sense: f32) -> Vec<usize> {
-    let n = (window(s.rate) / 2).max(64);
-    let hop = n / 4;
-    if s.len() < n {
-        return Vec::new();
-    }
-    let fwd = RealFftPlanner::<f32>::new().plan_fft_forward(n);
-    let (mut time, mut spec, mut scratch) = (fwd.make_input_vec(), fwd.make_output_vec(), fwd.make_scratch_vec());
-    let shape = hann(n);
-    let mono: Vec<f32> = s.left.iter().zip(&s.right).map(|(l, r)| (l + r) * 0.5).collect();
-    let loudest = mono.iter().fold(0.0f32, |m, x| m.max(x.abs())).max(1e-6);
-    let mut last = vec![0.0f32; n / 2 + 1];
-    // Silence ahead, so a hit on the first frame grows out of something.
-    let lead = n - hop;
-    let grown: Vec<f32> = (0..(mono.len() + lead - n) / hop + 1)
-        .map(|i| {
-            let skip = lead.saturating_sub(i * hop);
-            time[..skip].fill(0.0);
-            let x = &mono[(i * hop).saturating_sub(lead)..];
-            time[skip..].iter_mut().zip(x).zip(&shape[skip..]).for_each(|((t, v), w)| *t = v / loudest * w);
-            let _ = fwd.process_with_scratch(&mut time, &mut spec, &mut scratch);
-            let mut sum = 0.0;
-            for (c, l) in spec.iter().zip(&mut last) {
-                let v = (1.0 + 20.0 * c.norm() / (n as f32).sqrt()).ln();
-                sum += (v - *l).max(0.0);
-                *l = v;
-            }
-            sum / last.len() as f32
-        })
-        .collect();
-    let least = 0.02 + 0.25 * (1.0 - sense.clamp(0.0, 1.0)).powi(2);
-    let gap = (s.rate * 0.05) as usize;
-    let mut near: Vec<f32> = Vec::new();
-    let mut out: Vec<usize> = Vec::new();
-    for (i, &v) in grown.iter().enumerate() {
-        let (a, b) = (i.saturating_sub(3), (i + 4).min(grown.len()));
-        if v < least || grown[a..b].iter().any(|&o| o > v) {
-            continue;
-        }
-        near.clear();
-        near.extend(&grown[i.saturating_sub(24)..(i + 24).min(grown.len())]);
-        near.sort_by(f32::total_cmp);
-        if v < near[near.len() / 2] * 1.8 + least {
-            continue;
-        }
-        let at = rise(&mono, (i * hop).saturating_sub(lead), n);
-        if out.last().is_none_or(|&l| at >= l + gap) {
-            out.push(at);
-        }
-    }
-    out
-}
-
-/// The frame in `x[from..from + n]` just before its level jumps the most.
-fn rise(x: &[f32], from: usize, n: usize) -> usize {
-    const STEP: usize = 32;
-    let level = |at: usize| {
-        let b = &x[at.min(x.len())..(at + STEP).min(x.len())];
-        b.iter().map(|v| v * v).sum::<f32>() + 1e-7
-    };
-    let from = from.saturating_sub(STEP * 4);
-    let grows = |at: usize| {
-        (level(at) + level(at + STEP)) / (level(at.saturating_sub(STEP)) + level(at.saturating_sub(STEP * 2)))
-    };
-    let steps = (from..(from + n + STEP * 4).min(x.len())).step_by(STEP);
-    // The first frames rise out of nothing at all.
-    if from == 0 && level(0) > 1e-5 {
-        return 0;
-    }
-    steps.filter(|&a| a >= STEP * 2).max_by(|&a, &b| grows(a).total_cmp(&grows(b))).unwrap_or(from)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,24 +287,6 @@ mod tests {
         assert!(power(&left) < -60.0, "only the low tone stays: {}", power(&left));
         let only = band(&s, (2000.0, 4000.0), 1.0, 0.0);
         assert!((power(&only.left[mid]) - power(&tone(3000.0, n, 0.3))).abs() < 0.1);
-    }
-
-    #[test]
-    fn hits_are_found_where_they_are_struck() {
-        let struck = [0usize, 12_000, 24_300, 30_000, 41_111];
-        let mut x = noise(60_000, 0.002);
-        for (k, &at) in struck.iter().enumerate() {
-            let hz = [80.0, 900.0, 200.0, 4000.0, 120.0][k];
-            for i in 0..6_000 {
-                x[at + i] += (i as f32 * hz * TAU / RATE).cos() * 0.6 * (-(i as f32) / 1500.0).exp();
-            }
-        }
-        let got = hits(&Sample::mono(RATE, x), 0.6);
-        assert_eq!(got.len(), struck.len(), "{got:?}");
-        for (g, w) in got.iter().zip(struck) {
-            assert!(g.abs_diff(w) <= 96, "{got:?}");
-        }
-        assert!(hits(&Sample::mono(RATE, vec![0.0; 9_000]), 1.0).is_empty(), "silence has none");
     }
 
     #[test]

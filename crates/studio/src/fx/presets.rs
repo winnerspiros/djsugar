@@ -1,0 +1,243 @@
+//! Settings to start from, for every effect that has a name for them.
+
+use super::EffectKind;
+
+/// One effect's knobs under a name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preset {
+    pub name: &'static str,
+    /// Knobs by place, in their own units; the rest stay at their defaults.
+    pub knobs: &'static [(u8, f32)],
+}
+
+const fn p(name: &'static str, knobs: &'static [(u8, f32)]) -> Preset {
+    Preset { name, knobs }
+}
+
+impl EffectKind {
+    /// Settings to start from; none for a plugin or an effect that needs none.
+    pub fn presets(&self) -> &'static [Preset] {
+        match self {
+            EffectKind::Distortion => DRIVE,
+            EffectKind::Filter => FILTER,
+            EffectKind::Delay => DELAY,
+            EffectKind::Reverb => REVERB,
+            EffectKind::Chorus => CHORUS,
+            EffectKind::Compressor => COMP,
+            EffectKind::Phaser => PHASER,
+            EffectKind::Flanger => FLANGER,
+            EffectKind::Gate => GATE,
+            EffectKind::Limiter => LIMIT,
+            EffectKind::Clipper => CLIP,
+            EffectKind::Width => WIDTH,
+            EffectKind::Transient => PUNCH,
+            EffectKind::Eq => EQ,
+            EffectKind::Duck => DUCK,
+            EffectKind::ParamEq => EQ7,
+            EffectKind::Multiband => MULTI,
+            EffectKind::DeEss => DEESS,
+            EffectKind::Air => AIR,
+            EffectKind::Bass => BASS,
+            EffectKind::Crush => CRUSH,
+            EffectKind::Tape => TAPE,
+            EffectKind::Amp => AMP,
+            EffectKind::Shaper => SHAPER,
+            EffectKind::Plugin(_) => &[],
+        }
+    }
+}
+
+const DRIVE: &[Preset] = &[
+    p("Warm", &[(0, 6.0), (2, 9000.0), (4, -2.0)]),
+    p("Bass growl", &[(0, 20.0), (2, 3500.0), (3, 0.6), (4, -8.0)]),
+    p("Hard edge", &[(0, 18.0), (1, 1.0), (2, 12_000.0), (4, -8.0)]),
+    p("Metal fold", &[(0, 14.0), (1, 2.0), (3, 0.7), (4, -9.0)]),
+    p("Lo-fi bits", &[(0, 36.0), (1, 3.0), (2, 7000.0), (4, 0.0)]),
+];
+const FILTER: &[Preset] = &[
+    p("Dark", &[(1, 500.0), (2, 0.2)]),
+    p("Thin", &[(0, 1.0), (1, 600.0)]),
+    p("Wobble", &[(1, 400.0), (2, 0.6), (3, 0.5), (4, 2.5)]),
+    p("Slow sweep", &[(1, 1200.0), (2, 0.4), (3, 16.0), (4, 3.0)]),
+    p("Telephone", &[(0, 2.0), (1, 1500.0), (2, 0.4)]),
+];
+const DELAY: &[Preset] = &[
+    p("Slapback", &[(0, 110.0), (1, 0.0), (2, 0.0), (5, 0.35)]),
+    p("Dotted eighth", &[(1, 0.75), (2, 0.45), (5, 0.3)]),
+    p("Ping-pong", &[(1, 0.5), (2, 0.5), (3, 1.0), (5, 0.35)]),
+    p("Dub", &[(1, 0.75), (2, 0.8), (4, 1800.0), (5, 0.45)]),
+    p("Quarter throw", &[(1, 1.0), (2, 0.6), (4, 4500.0), (5, 0.5)]),
+];
+const REVERB: &[Preset] = &[
+    p("Tight room", &[(0, 0.1), (1, 0.5), (3, 0.18), (4, 2.0)]),
+    p("Vocal hall", &[(0, 0.65), (1, 0.45), (3, 0.22), (4, 35.0)]),
+    p("Big hall", &[(0, 0.85), (1, 0.3), (3, 0.35), (4, 25.0)]),
+    p("Endless", &[(0, 1.0), (1, 0.2), (3, 0.5), (4, 40.0)]),
+    p("Send, all wet", &[(3, 1.0)]),
+];
+const CHORUS: &[Preset] = &[
+    p("Gentle", &[(0, 0.4), (1, 1.5), (4, 0.35)]),
+    p("Wide pad", &[(0, 0.25), (1, 5.0), (2, 18.0), (4, 0.8)]),
+    p("Vibrato", &[(0, 5.0), (1, 0.6), (2, 5.0), (3, 0.0), (4, 1.0)]),
+];
+const COMP: &[Preset] = &[
+    p("Vocal", &[(0, -22.0), (1, 3.0), (2, 5.0), (3, 90.0), (4, 5.0)]),
+    p("Bass", &[(0, -20.0), (1, 4.0), (2, 20.0), (3, 150.0), (4, 5.0)]),
+    p("Drum punch", &[(0, -18.0), (1, 4.0), (2, 25.0), (3, 60.0), (4, 4.0)]),
+    p("Mix glue", &[(0, -14.0), (1, 2.0), (2, 30.0), (3, 200.0), (4, 1.5), (7, 90.0), (8, 1.0)]),
+    p("Crushed, blended", &[(0, -40.0), (1, 12.0), (2, 1.0), (3, 60.0), (4, 18.0), (6, 0.35)]),
+];
+const PHASER: &[Preset] = &[
+    p("Slow swirl", &[(0, 0.12), (1, 0.8), (3, 0.4)]),
+    p("Fast shimmer", &[(0, 3.0), (1, 0.35), (2, 1800.0)]),
+    p("Deep", &[(0, 0.25), (1, 1.0), (2, 600.0), (3, 0.8), (4, 0.9)]),
+];
+const FLANGER: &[Preset] = &[
+    p("Jet", &[(0, 0.08), (1, 1.0), (2, 4.0), (3, 0.85), (4, 0.9)]),
+    p("Hollow", &[(0, 0.15), (3, -0.8), (4, 0.9)]),
+    p("Metal", &[(0, 0.5), (1, 0.3), (2, 0.6), (3, 0.9)]),
+];
+const GATE: &[Preset] = &[
+    p("Drums", &[(0, -30.0), (1, 0.1), (2, 40.0), (3, 80.0)]),
+    p("Vocal", &[(0, -45.0), (1, 2.0), (2, 120.0), (3, 250.0), (4, -18.0)]),
+    p("Chopped", &[(0, -20.0), (1, 0.1), (2, 10.0), (3, 15.0)]),
+];
+const LIMIT: &[Preset] = &[
+    p("Safety", &[(0, -1.0)]),
+    p("Loud", &[(0, -1.0), (1, 60.0), (2, 6.0)]),
+    p("Club", &[(0, -0.3), (1, 40.0), (2, 9.0)]),
+];
+const CLIP: &[Preset] =
+    &[p("Shave drums", &[(0, 4.0), (2, 0.2)]), p("Round", &[(0, 6.0), (2, 1.0)]), p("Hard", &[(0, 10.0), (2, 0.0)])];
+const WIDTH: &[Preset] =
+    &[p("Mono", &[(0, 0.0)]), p("Mono bass", &[(1, 130.0)]), p("Wide, mono bass", &[(0, 1.5), (1, 150.0)])];
+const PUNCH: &[Preset] = &[
+    p("Snap", &[(0, 0.6)]),
+    p("Tighten", &[(0, 0.2), (1, -0.6)]),
+    p("Soften", &[(0, -0.6), (1, 0.2)]),
+    p("Room up", &[(1, 0.7)]),
+];
+const EQ: &[Preset] = &[
+    p("Clean lows", &[(0, 35.0)]),
+    p("Vocal", &[(0, 90.0), (3, 300.0), (4, -3.0), (6, 3500.0), (7, 2.5), (9, 10_000.0), (10, 3.0)]),
+    p("Kick", &[(1, 70.0), (2, 4.0), (3, 350.0), (4, -5.0), (6, 3500.0), (7, 3.0)]),
+    p("Smile", &[(1, 90.0), (2, 4.0), (10, 4.0)]),
+    p("Telephone", &[(0, 500.0), (6, 1600.0), (7, 8.0), (9, 3500.0), (10, -24.0)]),
+];
+const DUCK: &[Preset] = &[
+    p("Gentle", &[(0, 4.0), (2, 150.0)]),
+    p("House pump", &[(0, 14.0), (2, 220.0)]),
+    p("Full mute", &[(0, 48.0), (1, 1.0), (2, 260.0)]),
+];
+const EQ7: &[Preset] = &[
+    p("Cut the ends", &[(0, 5.0), (1, 30.0), (24, 8.0), (25, 18_000.0)]),
+    p("Vocal", &[(0, 5.0), (1, 90.0), (5, 280.0), (6, -3.0), (17, 3500.0), (18, 2.5), (25, 11_000.0), (26, 3.0)]),
+    p("Kick", &[(1, 65.0), (2, 4.0), (9, 350.0), (10, -6.0), (17, 3500.0), (18, 4.0), (24, 7.0), (25, 14_000.0)]),
+    p("Air on the sides", &[(25, 9000.0), (26, 4.0), (29, 4.0)]),
+    p("Bass to the middle", &[(0, 5.0), (1, 140.0), (29, 4.0)]),
+    p("Old radio", &[(0, 5.0), (1, 450.0), (12, 1.0), (13, 1400.0), (14, 6.0), (24, 8.0), (25, 3400.0)]),
+];
+const MULTI: &[Preset] = &[
+    p("Even mix", &[(3, 2.0), (8, 1.8), (13, 2.0)]),
+    p(
+        "Loud and bright",
+        &[
+            (2, -30.0),
+            (3, 4.0),
+            (6, 5.0),
+            (7, -30.0),
+            (8, 4.0),
+            (11, 5.0),
+            (12, -32.0),
+            (13, 4.0),
+            (16, 7.0),
+            (17, 0.4),
+        ],
+    ),
+    p(
+        "Up and down",
+        &[
+            (2, -34.0),
+            (3, 8.0),
+            (6, 8.0),
+            (7, -32.0),
+            (8, 8.0),
+            (11, 7.0),
+            (12, -34.0),
+            (13, 10.0),
+            (16, 8.0),
+            (17, 0.8),
+            (19, 0.5),
+        ],
+    ),
+    p("Hold the bass", &[(2, -28.0), (3, 6.0), (6, 3.0), (8, 1.0), (13, 1.0)]),
+];
+const DEESS: &[Preset] = &[
+    p("Soft", &[(2, 5.0)]),
+    p("Firm", &[(1, -14.0), (2, 14.0)]),
+    p("Low voice", &[(0, 4200.0)]),
+    p("Cymbals", &[(0, 8000.0), (1, -12.0), (2, 8.0), (3, 90.0)]),
+];
+const AIR: &[Preset] = &[
+    p("Vocal sheen", &[(0, 7000.0), (1, 0.3), (3, 3.0)]),
+    p("Open the mix", &[(0, 10_000.0), (1, 0.15), (3, 1.5)]),
+    p("Dull sample", &[(0, 4000.0), (1, 0.9), (3, 6.0)]),
+];
+const BASS: &[Preset] = &[
+    p("Small speakers", &[(1, 0.0), (3, 0.7)]),
+    p("Sub under", &[(0, 80.0), (1, 2.0), (2, 0.6), (3, 0.0)]),
+    p("Big", &[(0, 70.0), (1, 7.0), (2, 0.25), (3, 0.3), (5, -3.0)]),
+];
+const CRUSH: &[Preset] = &[
+    p("Old sampler", &[(0, 12.0), (1, 26_040.0), (4, 1.0)]),
+    p("Game console", &[(0, 4.0), (1, 8000.0)]),
+    p("Broken clock", &[(0, 8.0), (1, 6000.0), (2, 0.8)]),
+];
+const TAPE: &[Preset] = &[
+    p("Studio reel", &[(0, 4.0), (2, 0.1), (3, 0.03), (4, 0.03)]),
+    p("Cassette", &[(0, 9.0), (2, 0.6), (3, 0.35), (4, 0.4), (5, 0.3)]),
+    p("Lo-fi beat", &[(0, 10.0), (1, 3.0), (2, 0.75), (3, 0.6), (4, 0.3), (5, 0.35)]),
+    p("Seasick", &[(2, 0.5), (3, 1.0), (4, 0.5)]),
+];
+const AMP: &[Preset] = &[
+    p("Clean keys", &[(0, 0.0), (1, 0.35), (6, 2.0)]),
+    p("Crunch", &[(1, 0.55)]),
+    p("Lead", &[(0, 2.0), (1, 0.8), (3, 3.0), (5, 0.5)]),
+    p("Bass rig", &[(0, 3.0), (1, 0.5), (2, 3.0), (6, 4.0)]),
+    p("Small and nasty", &[(1, 0.9), (3, 5.0), (6, 1.0)]),
+];
+const SHAPER: &[Preset] = &[
+    p(
+        "Loud and round",
+        &[(0, 0.35), (1, 0.6), (2, 0.75), (3, 0.85), (4, 0.91), (5, 0.95), (6, 0.98), (7, 1.0), (11, -6.0)],
+    ),
+    p("Fold", &[(3, 1.0), (4, 0.6), (5, 0.1), (6, -0.4), (7, -0.8), (9, 9.0), (11, -6.0)]),
+    p("Quiet away", &[(0, 0.0), (1, 0.05), (2, 0.2)]),
+    p("Octave up", &[(8, 0.8), (0, -0.1), (1, -0.2), (2, -0.1), (9, 6.0)]),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::super::EffectSpec;
+    use super::super::testkit::*;
+    use super::*;
+
+    #[test]
+    fn every_preset_turns_knobs_that_are_there_within_their_ranges_and_is_heard() {
+        for kind in EffectKind::ALL {
+            let descs = EffectSpec::new(kind.clone()).descs();
+            for preset in kind.presets() {
+                for &(i, v) in preset.knobs {
+                    let d = descs[usize::from(i)];
+                    assert!((d.min..=d.max).contains(&v), "{kind:?} {}: {} at {v}", preset.name, d.name);
+                }
+                let knobs: Vec<_> = preset.knobs.iter().map(|&(i, v)| (usize::from(i), v)).collect();
+                let mut fx = made(kind.clone(), &knobs);
+                let x: Vec<f32> =
+                    sine(500.0, 0.3, 4800).iter().zip(sine(70.0, 0.3, 4800)).map(|(a, b)| a + b).collect();
+                let (l, r) = through(fx.as_mut(), &x);
+                assert!(peak(&l).max(peak(&r)) > 0.001, "{kind:?} {}", preset.name);
+            }
+        }
+    }
+}

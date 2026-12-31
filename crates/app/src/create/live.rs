@@ -322,15 +322,16 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     // Clips cut where playing starts, then moved so that start falls after the count-in.
     let clips: Vec<_> = render::clips(p, what)
         .into_iter()
-        .filter(|c| c.at + c.len > from && c.at < to)
-        .map(|c| if c.at < from { c.cut_front(from - c.at) } else { c })
+        .filter(|c| c.end_ticks() > from * super::STEP && c.at < to)
+        .map(|c| match (from * super::STEP).checked_sub(c.at_ticks()).and_then(|by| c.halves(by)) {
+            Some((_, rest)) => rest,
+            None => c,
+        })
         .map(|c| super::Clip { at: c.at - from + lead, ..c })
         .collect();
-    let mut b = render::to_studio(p, &clips, decoded);
+    // Only the song starts anywhere but its beginning.
     let shift = i64::from(lead) - i64::from(from);
-    if what == What::Song {
-        b.project.tempo = render::tempo_map(p, shift);
-    }
+    let mut b = render::to_studio(p, &clips, if what == What::Song { shift } else { 0 }, decoded);
     let steps = to.saturating_sub(from).max(1);
     match (plan.click, lead) {
         (true, _) => render::click(&mut b.project, p, shift, 0, lead + steps),

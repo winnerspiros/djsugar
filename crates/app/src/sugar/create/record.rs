@@ -59,6 +59,8 @@ pub enum Dest {
 #[derive(Debug)]
 struct Clock {
     map: TempoMap,
+    /// The same tempo from the song's own start, which a clip counts its seconds by.
+    song: TempoMap,
     /// The song's step the studio starts at, after its count-in.
     start: u32,
     lead: u32,
@@ -68,12 +70,18 @@ impl Clock {
     fn new(p: &Project, start: u32, lead: u32, rate: f32) -> Clock {
         let mut map = render::tempo_map(p, i64::from(lead) - i64::from(start));
         map.prepare(f64::from(rate));
-        Clock { map, start, lead }
+        Clock { map, song: render::tempo_map(p, 0), start, lead }
     }
 
     fn frame(&self, step: f64) -> f64 {
         let ticks = (step - f64::from(self.start) + f64::from(self.lead)) * f64::from(STEP) * TICK as f64;
         self.map.sample_at(ticks.max(0.0))
+    }
+
+    /// Seconds of the song between two of its steps.
+    fn between(&self, a: f64, b: f64) -> f64 {
+        let at = |s: f64| self.song.sample_at((s * f64::from(STEP) * TICK as f64).max(0.0));
+        (at(b) - at(a)) / self.song.rate()
     }
 
     fn step(&self, frame: f64) -> f64 {
@@ -232,14 +240,13 @@ struct Laid {
 }
 
 /// Cuts the passes out of what was recorded: `x`, whose first frame the input counted as `first`. Files start at
-/// `origin`, which is the step the kept span starts in when there is none, a step being `per` seconds in a clip.
+/// `origin`, which is the step the kept span starts in when there is none.
 fn lay(
     (x, first, rate): (&[[f32; 2]], u64, u32),
     all: &[Pass],
     clock: &Clock,
     kept: (f64, f64),
     origin: Option<u32>,
-    per: f64,
 ) -> Option<Laid> {
     let rate = f64::from(rate);
     let out = clock.map.rate();
@@ -258,7 +265,7 @@ fn lay(
     let origin = origin.unwrap_or(span.0);
     let takes = cut.iter().map(|&(a, b, p)| {
         // Silence up to where the pass starts, as a clip counts its seconds, then the sound as it came.
-        let ahead = ((clock.step(a) - f64::from(origin)) * per * rate).round() as i64;
+        let ahead = (clock.between(f64::from(origin), clock.step(a)) * rate).round() as i64;
         let n = ((b - a) / out * rate).round() as i64;
         let at = (p.input + (a - p.from as f64) / out * rate).round() as i64 - first as i64;
         let mut s = super::edit::doc::silence(rate as f32, (ahead + n).max(0) as usize);
@@ -323,6 +330,8 @@ fn takes_into(c: &Clip, span: (u32, u32)) -> bool {
     matches!(c.kind, Kind::Audio(_))
         && !c.reverse
         && !c.fit
+        && c.speed == 1.0
+        && c.fine == (0, 0, 0)
         && c.offset <= c.at
         && c.at <= span.0
         && span.0 < c.at + c.len
@@ -548,8 +557,7 @@ impl Create {
         let out = self.booth.as_ref().map_or(48_000.0, |b| f64::from(b.rate));
         let round = (t.clock.frame(f64::from(t.round.0)) as u64, t.clock.frame(f64::from(t.round.1)).round() as u64);
         let all = passes(&t.beats, (out, f64::from(rate)), late, round, latest);
-        let per = self.project.seconds_per_step();
-        let laid = |origin| lay((&x, first, rate), &all, &t.clock, t.kept, origin, per);
+        let laid = |origin| lay((&x, first, rate), &all, &t.clock, t.kept, origin);
         let Some(mut made) = laid(None) else { return say(s, "Stopped before the part to record".into()) };
         let on = on.filter(|&i| self.project.clips.get(i).is_some_and(|c| takes_into(c, made.span)));
         if let Some(c) = on.and_then(|i| self.project.clips.get(i)) {
@@ -774,15 +782,15 @@ mod tests {
         x[1_000 + 192_000 - 500] = [0.9, 0.9];
         x[1_000 + 192_010 - 500] = [0.9, 0.9];
         let pass = Pass { from: 0, to: 300_000, input: 1_000.0 };
-        let made = lay((&x, 500, RATE), &[pass], &clock, (24.0, 40.0), None, p.seconds_per_step()).unwrap();
+        let made = lay((&x, 500, RATE), &[pass], &clock, (24.0, 40.0), None).unwrap();
         assert_eq!((made.origin, made.span, made.takes.len()), (24, (24, 40), 1));
         let t = &made.takes[0];
         assert_eq!(t.len(), 96_000);
         assert_eq!((t.left[48_000], t.left[48_010]), (0.9, 0.9), "eight steps in, on the beat");
         // Over a clip whose file starts at step 8, the same sound lies sixteen steps further in.
-        let made = lay((&x, 500, RATE), &[pass], &clock, (24.0, 40.0), Some(8), p.seconds_per_step()).unwrap();
+        let made = lay((&x, 500, RATE), &[pass], &clock, (24.0, 40.0), Some(8)).unwrap();
         assert_eq!(made.takes[0].left[96_000 + 48_000], 0.9);
-        assert!(lay((&x, 500, RATE), &[pass], &clock, (200.0, 240.0), None, 0.125).is_none(), "never got there");
+        assert!(lay((&x, 500, RATE), &[pass], &clock, (200.0, 240.0), None).is_none(), "never got there");
     }
 
     #[test]

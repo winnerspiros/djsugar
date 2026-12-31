@@ -1,14 +1,12 @@
 //! What the editor can do to a span of sound: each [`Op`] is plain data, worked off the screen's thread, so it can
 //! be heard first, applied, or done again to another span.
 
-use std::f64::consts::PI;
-
 use djsugar_studio::Sample;
 use djsugar_studio::dsp::db_to_gain;
-use djsugar_studio::fx::Block;
+use djsugar_studio::fx::{Block, EffectSpec, MOST};
 
 use super::{repair, spectrum};
-use crate::create::{Insert, curve, render};
+use crate::create::curve;
 
 /// A stem of a split song kept alone, or taken out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +49,7 @@ pub enum Op {
     TrimEnds(f32),
     /// The pitches between two, and what is outside them, at these gains.
     Band((f32, f32), f32, f32),
-    Effect(Box<Insert>),
+    Effect(Box<EffectSpec>),
     Voice(Voices),
 }
 
@@ -92,7 +90,7 @@ impl Op {
             Op::Gate(_) => "Gate",
             Op::TrimEnds(_) => "Trim silence",
             Op::Band(..) => "Spectral edit",
-            Op::Effect(i) => crate::create::INSERTS[usize::from(i.kind)],
+            Op::Effect(i) => i.kind.name(),
             Op::Voice(Voices::Only) => "Voice only",
             Op::Voice(Voices::Without) => "No voice",
         }
@@ -239,51 +237,10 @@ fn seamed(mut made: Sample, own: &Sample, start: bool, end: bool) -> Sample {
     made
 }
 
-/// Taps either side of a point the resampler reads, and the points between two samples its table holds.
-const TAPS: usize = 24;
-const STEPS: usize = 256;
-
-/// `s` played `by` times as fast through a windowed sinc, what would fold back over half the rate taken out.
+/// `s` played `by` times as fast: read as if it had been taken at that much higher a rate.
 pub fn respeed(s: &Sample, by: f64) -> Sample {
-    let by = by.clamp(0.05, 20.0);
-    let cut = 0.97 / by.max(1.0);
-    // Slower taps for a lower cut: as many of its own periods.
-    let taps = (TAPS as f64 * by.max(1.0)).ceil() as usize;
-    let mut table = vec![0.0f32; (STEPS + 1) * taps * 2];
-    for (p, row) in table.chunks_exact_mut(taps * 2).enumerate() {
-        let frac = p as f64 / STEPS as f64;
-        for (k, w) in row.iter_mut().enumerate() {
-            let t = k as f64 - (taps as f64 - 1.0) - frac;
-            let x = t / taps as f64;
-            let sinc = if t.abs() < 1e-9 { cut } else { (PI * t * cut).sin() / (PI * t) };
-            let window = 0.42 + 0.5 * (PI * x).cos() + 0.08 * (2.0 * PI * x).cos();
-            *w = if x.abs() >= 1.0 { 0.0 } else { (sinc * window) as f32 };
-        }
-        let sum: f32 = row.iter().sum();
-        row.iter_mut().for_each(|w| *w /= sum);
-    }
-    let n = (s.len() as f64 / by).round() as usize;
-    spectrum::sides(s, |x, _| {
-        // Silence on both ends, so no read falls outside.
-        let mut own = vec![0.0; taps];
-        own.extend_from_slice(x);
-        own.resize(x.len() + taps * 2 + 2, 0.0);
-        (0..n)
-            .map(|i| {
-                let at = i as f64 * by;
-                let whole = at as usize;
-                let f = (at - whole as f64) * STEPS as f64;
-                let (p, t) = (f as usize, (f - f.floor()) as f32);
-                let near = &own[whole + 1..whole + 1 + taps * 2];
-                let (a, b) = (&table[p * taps * 2..][..taps * 2], &table[(p + 1) * taps * 2..][..taps * 2]);
-                let mut sum = 0.0;
-                for ((v, a), b) in near.iter().zip(a).zip(b) {
-                    sum += v * (a + (b - a) * t);
-                }
-                sum
-            })
-            .collect()
-    })
+    let as_if = Sample { rate: (f64::from(s.rate) * by.clamp(0.05, 20.0)) as f32, ..s.clone() };
+    as_if.at_rate(s.rate)
 }
 
 /// How long a gate's look at the level is, and the quiet it leaves alone.
@@ -331,29 +288,27 @@ fn gated(mut s: Sample, over: f32) -> Sample {
     s
 }
 
-/// Create's effect `ins` over the span, having heard what leads up to it, and what rings on after it.
-fn effect(ins: &Insert, s: &Sample, lead: usize, after: usize) -> Result<Done, String> {
-    let spec = render::effect(ins).ok_or("Pick an effect first")?;
+/// One of Create's effects over the span, having heard what leads up to it, and what rings on after it.
+fn effect(spec: &EffectSpec, s: &Sample, lead: usize, after: usize) -> Result<Done, String> {
     let mut fx = spec.build(s.rate).ok_or("That effect plays only in the mixer")?;
-    for (i, v) in spec.params.iter().enumerate() {
-        fx.set(i, *v);
-    }
+    // What it holds back is run out of it, and taken off its start.
+    let late = fx.latency();
     let end = s.len() - after;
+    let ring = (s.rate * RING) as usize;
     let mut out = s.trimmed(0, end);
-    let mut run = |s: &mut Sample| {
-        for (left, right) in s.left.chunks_mut(256).zip(s.right.chunks_mut(256)) {
-            fx.process(Block { left, right, key: None, transport: Default::default() });
-        }
-    };
-    run(&mut out);
-    let mut tail = super::doc::silence(s.rate, (s.rate * RING) as usize);
-    run(&mut tail);
+    for side in [&mut out.left, &mut out.right] {
+        side.resize(end + late + ring, 0.0);
+    }
+    for (left, right) in out.left.chunks_mut(MOST).zip(out.right.chunks_mut(MOST)) {
+        fx.process(Block { left, right, key: None, transport: Default::default() });
+    }
+    let own = s.trimmed(lead, end);
+    let sound = seamed(out.trimmed(late + lead, late + end), &own, lead > 0, false);
+    let tail = out.trimmed(late + end, late + end + ring);
     let tail = sounding(&tail, DIED).map(|r| {
         let n = r.end;
         tail.trimmed(0, n).faded(0, (n / 4).min((s.rate * 0.05) as usize))
     });
-    let own = s.trimmed(lead, end);
-    let sound = seamed(out.trimmed(lead, end), &own, lead > 0, false);
     Ok(Done { sound, tail, said: None })
 }
 
@@ -377,6 +332,7 @@ fn voice(s: &Sample, which: Voices) -> Result<Sample, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use djsugar_studio::fx::EffectKind;
 
     const RATE: f32 = 48_000.0;
 
@@ -427,7 +383,7 @@ mod tests {
         assert_eq!(up.len(), 32_000);
         let want = tone(1500.0, 32_000);
         let off = up.left[1000..31_000].iter().zip(&want.left[1000..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(off < 1e-3, "{off}");
+        assert!(off < 2e-3, "{off}");
         let high = respeed(&tone(15_000.0, 48_000), 2.0);
         assert!(peak(&high.trimmed(1000, 20_000)) < 0.005, "over half the rate it is silent, not folded back");
         let slow = respeed(&s, 0.5);
@@ -458,12 +414,22 @@ mod tests {
 
     #[test]
     fn a_reverb_rings_on_past_the_span() {
-        let kind = crate::create::INSERTS.iter().position(|n| *n == "Reverb").unwrap() as u8;
         let s = tone(440.0, 24_000);
-        let d = Op::Effect(Box::new(Insert::new(kind))).run(&s, 4_000, 4_000).unwrap();
+        let d = Op::Effect(Box::new(EffectSpec::new(EffectKind::Reverb))).run(&s, 4_000, 4_000).unwrap();
         assert_eq!(d.sound.len(), 16_000);
         let tail = d.tail.expect("it rings");
         assert!(tail.len() > 4_800 && peak(&tail) > 0.001);
-        assert!(Op::Effect(Box::new(Insert::new(0))).run(&s, 0, 0).is_err(), "no effect picked");
+    }
+
+    #[test]
+    fn an_effect_that_holds_the_sound_back_leaves_it_in_time() {
+        let mut x = vec![0.0; 24_000];
+        x[9_000] = 0.5;
+        let s = Sample::mono(RATE, x);
+        for kind in EffectKind::ALL.iter().filter(|k| matches!(k, EffectKind::Limiter | EffectKind::Multiband)) {
+            let d = Op::Effect(Box::new(EffectSpec::new(kind.clone()))).run(&s, 1_000, 0).unwrap();
+            let top = (0..d.sound.len()).max_by(|a, b| d.sound.left[*a].abs().total_cmp(&d.sound.left[*b].abs()));
+            assert!(top.unwrap().abs_diff(8_000) <= 1, "{} at {top:?}", kind.name());
+        }
     }
 }

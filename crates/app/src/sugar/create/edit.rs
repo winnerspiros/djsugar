@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use djsugar_studio::Sample;
+use djsugar_studio::fx::EffectKind;
+use djsugar_studio::onsets::Onsets;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
@@ -16,7 +18,7 @@ use super::kit::{self, Look, TOUCH};
 use super::record::Dest;
 use super::{Cr, Create, SONG, SOUND, hit, say};
 use crate::create::sound::{Slicing, key_shift};
-use crate::create::{CURVES, INSERTS, Insert, KNOBS, Kind, Note, STEP, Sound, cue, look, render};
+use crate::create::{CURVES, Insert, KNOBS, Kind, Note, STEP, Sound, cue, insert_name, look, render};
 use crate::state::{Key, Mods, State, Target};
 use crate::sugar::fade;
 
@@ -512,7 +514,7 @@ impl Session {
             Act::Erase => boxed(0.0, 1.0)?,
             Act::Isolate => boxed(1.0, 0.0)?,
             Act::BoxGain => boxed(djsugar_studio::dsp::db_to_gain(v(Par::BoxGain)), 1.0)?,
-            Act::Effect => Op::Effect(Box::new(self.fx)),
+            Act::Effect => Op::Effect(Box::new(render::effect(song, &self.fx))),
             Act::Voice => Op::Voice(Voices::Only),
             Act::NoVoice => Op::Voice(Voices::Without),
         })
@@ -758,7 +760,7 @@ impl Create {
             }
             Ed::Curve => e.curve = (e.curve + 1) % CURVES.len() as u8,
             Ed::Effect(by) => {
-                let n = INSERTS.len() as i32 - 1;
+                let n = EffectKind::ALL.len() as i32;
                 let kind = (i32::from(e.fx.kind) - 1 + i32::from(by)).rem_euclid(n) + 1;
                 (e.fx, e.page) = (Insert::new(kind as u8), 0);
             }
@@ -849,10 +851,12 @@ impl Create {
             let first = g.first_beat - (g.first_beat / beat).floor() * beat;
             (0..).map(|k| (first + f64::from(k) * beat) as usize).take_while(|m| *m < r.end).collect()
         } else {
-            let hits = spectrum::hits(&d.read(r.clone()), e.val(Par::Sense) / 100.0);
+            let hits = Onsets::find(&d.read(r.clone())).at(e.val(Par::Sense) / 100.0);
             hits.into_iter().map(|h| h + r.start).collect()
         };
-        d.set_marks(&r, marks);
+        // The span's own start needs none: a slice of nothing would come before it.
+        let first = r.start + (d.rate * 0.01) as usize;
+        d.set_marks(&r, marks.into_iter().filter(|m| *m >= first));
         let n = d.regions(&r).len();
         e.push(if t == Ed::Beats { "Mark beats" } else { "Mark hits" }, d);
         say(s, format!("{n} slices"));
@@ -1371,7 +1375,7 @@ impl Session {
                 all
             }
             EFFECT => {
-                let name = INSERTS[usize::from(self.fx.kind)].to_uppercase();
+                let name = insert_name(self.fx.kind).to_uppercase();
                 let mut all = vec![stepper(name, ed(Ed::Effect(-1)), ed(Ed::Effect(1)))];
                 all.extend([plain("HEAR", ed(Ed::Try(Act::Effect))), act("PUT ON", Act::Effect)]);
                 all.extend([act("VOICE ONLY", Act::Voice), act("NO VOICE", Act::NoVoice)]);
@@ -1882,7 +1886,7 @@ mod tests {
         assert_eq!(n.iter().map(|n| n.pitch).collect::<Vec<_>>(), [36, 37, 38, 39]);
         assert!(n[1].at.abs_diff(96) <= 2 && n[3].at.abs_diff(288) <= 2, "a beat apart at 120: {n:?}");
         let p = s.create.project.clone();
-        let built = render::to_studio(&p, &p.clips, &mut render::Decoded::default());
+        let built = render::to_studio(&p, &p.clips, 0, &mut render::Decoded::default());
         let t = built.project.track(built.tracks[c].unwrap()).unwrap();
         let djsugar_studio::TrackSource::Instrument(i) = &t.source else { panic!() };
         let slices = matches!(&i.kind, djsugar_studio::instrument::Kind::Sampler { slices, .. } if slices.len() == 4);
@@ -2035,11 +2039,11 @@ mod tests {
             Op::Dehum,
             Op::Speed(1.1),
             Op::Stretch(1.1, 0.0),
-            Op::Effect(Box::new(Insert::new(4))),
+            Op::Effect(Box::new(djsugar_studio::fx::EffectSpec::new(EffectKind::Reverb))),
         ] {
             time(op.name(), &mut || drop(op.run(&s, 0, 0)));
         }
-        time("find hits", &mut || drop(spectrum::hits(&s, 0.6)));
+        time("find hits", &mut || drop(Onsets::find(&s).at(0.6)));
         time("picture 900 by 300", &mut || {
             let read =
                 |at: i64, n: usize| (0..n).map(|i| s.left[((at.max(0) as usize) + i).min(s.len() - 1)]).collect();
