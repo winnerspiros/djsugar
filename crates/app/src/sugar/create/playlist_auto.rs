@@ -4,7 +4,7 @@
 use super::playlist::{Hold, POINT};
 use super::playlist_menu::Menu;
 use super::*;
-use crate::create::{Point, SLOTS, TEMPO, level_at};
+use crate::create::{Point, SLOTS, STRIP_DELAY, TEMPO, level_at};
 use djsugar_studio::automation::{Ease, thinned};
 
 /// Done to the open automation clip.
@@ -108,7 +108,8 @@ pub(super) fn shape(n: usize, len: u32, rate: u32) -> Vec<Point> {
 
 /// Whether a line in the song turns knob `id`: the tempo has a lane of its own.
 fn rides(id: ParamId) -> bool {
-    id != TEMPO
+    // The engine takes the delay only in a new build.
+    id != TEMPO && (id.slot, id.index) != (Slot::Strip, STRIP_DELAY)
 }
 
 /// A knob being turned: the value it had last, and its moves as (step, level).

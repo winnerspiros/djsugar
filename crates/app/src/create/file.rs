@@ -175,6 +175,7 @@ impl Play {
             "voices": self.voices,
             "glide": self.glide, "root": self.root, "track": self.track, "track_mid": self.track_mid,
             "voicing": self.voicing.to_json(), "run": self.run.to_json(),
+            "follow": self.follow,
         })
     }
 
@@ -192,6 +193,7 @@ impl Play {
             gate: int("gate", 0, 0, 200) as u8,
             cut: int("cut", 0, 0, 99) as u8,
             mono: v.on("mono"),
+            follow: v.on("follow"),
             swing: v.num("swing", 1.0).clamp(0.0, 1.0),
             shift: int("shift", 0, -i64::from(STEP), i64::from(STEP)) as i32,
             chord: Play::CHORDS.iter().position(|c| c.0 == chord).unwrap_or(0) as u8,
@@ -655,15 +657,16 @@ impl Project {
         }
         for s in &mut self.strips {
             s.sends.retain(|x| x.to < strips);
-            s.followers.retain(|f| match f.from {
+            let there = |e: Ear| match e {
                 Ear::Channel(c) => c < channels,
                 Ear::Strip(s) => s < strips,
-            });
+            };
+            s.followers.retain(|f| there(f.from));
             if s.output != NOWHERE && s.output >= strips {
                 s.output = 0;
             }
             for ins in &mut s.inserts {
-                ins.key = ins.key.filter(|&k| k < channels);
+                ins.key = ins.key.filter(|&k| there(k));
                 ins.plugin = ins.plugin.filter(|&p| usize::from(p) < self.plugins.len());
                 ins.impulse = ins.impulse.filter(|&p| usize::from(p) < self.impulses.len());
             }
@@ -873,6 +876,7 @@ mod tests {
                 run.steps[1] = figure::Step { does: Does::Tie, level: 30, shift: -7, glide: true, hits: 3 };
                 run
             },
+            follow: true,
         };
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {
@@ -924,7 +928,8 @@ mod tests {
             under: true,
             folded: true,
         };
-        p.strips[1].inserts[0] = Insert { off: true, mix: 0.5, delta: true, key: Some(0), ..Insert::new(3) };
+        p.strips[1].inserts[0] =
+            Insert { off: true, mix: 0.5, delta: true, key: Some(Ear::Channel(0)), ..Insert::new(3) };
         p.strips[1].inserts[0].knobs[2] = 0.25;
         p.strips[1].inserts[4].plugin = Some(p.add_plugin(plugin));
         p.strips[1].inserts[5].impulse = Some(p.add_impulse("/rooms/hall.wav".into()));

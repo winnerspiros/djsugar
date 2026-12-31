@@ -65,6 +65,13 @@ pub struct TempoMap {
     changes: Vec<Change>,
     #[serde(default)]
     meters: Vec<Meter>,
+    /// The song's own tick at tick 0, where only part of it is played: what follows the beat counts from the song's
+    /// start.
+    #[serde(default)]
+    pub origin: Tick,
+    /// The song's tick a bar starts at in the time signature playing begins in: at tick 0 it may be inside a bar.
+    #[serde(default)]
+    pub bar: Tick,
     #[serde(skip)]
     spans: Vec<Span>,
     #[serde(skip)]
@@ -82,6 +89,8 @@ const COMMON: Meter = Meter { tick: 0, beats: 4, unit: 4 };
 impl TempoMap {
     pub fn new(bpm: f64) -> Self {
         let mut m = Self {
+            origin: 0,
+            bar: 0,
             changes: vec![Change { tick: 0, bpm, ramp: false }],
             meters: vec![COMMON],
             spans: Vec::new(),

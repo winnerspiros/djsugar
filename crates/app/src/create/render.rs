@@ -15,7 +15,7 @@ use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot, WHEEL, WHEEL_SON
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 
 use super::crew::{Crew, Kept};
-use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, of_song};
+use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, STRIP_DELAY, of_song};
 use super::pads::Sounds;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
@@ -86,6 +86,8 @@ pub fn tempo_map(p: &Project, shift: i64) -> studio::TempoMap {
     let start = (-shift).max(0) as u32;
     let tick = |s: u32| (i64::from(s) + shift) * i64::from(STEP) * TICK;
     let mut m = studio::TempoMap::new(f64::from(p.bpm_at(start as f32)));
+    m.origin = -shift * i64::from(STEP) * TICK;
+    m.bar = i64::from(p.bar_start(start) * STEP) * TICK;
     let sig = p.sig_at(start);
     m.set_meter(0, sig.0.into(), sig.1.into());
     // Before the song, the count-in keeps its first tempo.
@@ -515,7 +517,7 @@ fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Op
     let knob = p.knob(id).filter(|_| !of_song(id))?;
     let n = usize::from(id.strip);
     let to = match (id.slot, id.index) {
-        (Slot::Source, CHANNEL_PITCH) => return None,
+        (Slot::Source, CHANNEL_PITCH) | (Slot::Strip, STRIP_DELAY) => return None,
         (Slot::Source, k) => {
             let track = tracks.get(n).copied().flatten()?;
             match k {
@@ -725,12 +727,15 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         }
     }
     // An effect listens to its key's track, known only now, and so does a knob that follows one.
+    let ear = |e: Ear| {
+        Some(match e {
+            Ear::Channel(c) => (tracks.get(c).copied().flatten()?, KeyTap::PreFx),
+            Ear::Strip(s) => (*strips.get(s)?, KeyTap::PostFader),
+        })
+    };
     for (i, (st, &id)) in p.strips.iter().zip(&strips).enumerate() {
         let follows = |f: &Follow| {
-            let (from, tap) = match f.from {
-                Ear::Channel(c) => (tracks.get(c).copied().flatten()?, KeyTap::PreFx),
-                Ear::Strip(s) => (*strips.get(s)?, KeyTap::PostFader),
-            };
+            let (from, tap) = ear(f.from)?;
             let knob = |place| engine_knob(p, &tracks, &strips, ParamId::new(i as u16, f.slot, f.index), place);
             let ((to, low), (_, high)) = (knob(f.low)?, knob(f.high)?);
             Some(studio::project::Follower {
@@ -748,7 +753,9 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let Some(s) = sp.strip_mut(id) else { continue };
         s.followers = followers;
         for (e, ins) in s.inserts.iter_mut().zip(&st.inserts) {
-            e.sidechain = ins.key.and_then(|c| tracks.get(c).copied().flatten());
+            if let Some((from, tap)) = ins.key.and_then(ear) {
+                (e.sidechain, e.key_tap) = (Some(from), tap);
+            }
         }
     }
     for c in clips.iter().filter(|c| !c.mute) {
@@ -939,6 +946,18 @@ mod tests {
         assert!(frames.abs_diff(bar + (TAIL * RATE as f32) as usize) < 4, "{frames} frames");
         let peak = out[..8000].iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.01, "the kick on the one is heard: {peak}");
+    }
+
+    #[test]
+    fn a_song_played_from_inside_a_bar_knows_its_own_beat_and_bar() {
+        let p = Project::default();
+        // From the 26th step, two into its third beat, with no count-in and with a bar of one.
+        for (shift, start) in [(-26i64, 26i64), (16 - 26, 10)] {
+            let m = tempo_map(&p, shift);
+            let step = i64::from(STEP) * TICK;
+            assert_eq!((m.origin, m.bar), (start * step, start / 16 * 16 * step), "{shift}");
+        }
+        assert_eq!((tempo_map(&p, 16).origin, tempo_map(&p, 16).bar), (-16 * i64::from(STEP) * TICK, 0));
     }
 
     #[test]

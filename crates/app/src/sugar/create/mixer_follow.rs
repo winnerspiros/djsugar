@@ -221,7 +221,8 @@ impl Create {
         }
     }
 
-    fn ear_name(&self, e: Ear) -> &str {
+    /// What `e` is called.
+    pub(super) fn ear_name(&self, e: Ear) -> &str {
         match e {
             Ear::Channel(c) => self.project.channels.get(c).map_or("nothing", |c| c.name.as_str()),
             Ear::Strip(k) => self.project.strips.get(k).map_or("nothing", |s| s.name.as_str()),

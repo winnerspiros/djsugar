@@ -896,7 +896,7 @@ impl Create {
     }
 
     fn press_now(&mut self, s: &mut State, t: Cr) {
-        (self.grab, self.touch.lane_edit) = (None, false);
+        (self.grab, self.fx.grip, self.touch.lane_edit, self.midi.edited) = (None, None, false, false);
         // A touch anywhere takes the name typed so far.
         // (The words that find an action are no name: a touch picks from the list, it does not press Enter.)
         if let Some(what) = self.naming.as_ref().map(|n| n.0) {
@@ -948,6 +948,7 @@ impl Create {
                 let lanes = self.lanes_mark();
                 self.dirty |= self.history.undo(&mut self.project);
                 self.lanes_find(lanes);
+                self.panel.keeping = None;
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
@@ -956,6 +957,7 @@ impl Create {
                 let lanes = self.lanes_mark();
                 self.dirty |= self.history.redo(&mut self.project);
                 self.lanes_find(lanes);
+                self.panel.keeping = None;
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);

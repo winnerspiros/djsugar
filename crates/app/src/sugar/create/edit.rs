@@ -41,6 +41,7 @@ mod slices;
 mod spectrum;
 mod tune;
 mod view;
+mod whence;
 
 use doc::{Doc, History, Peak, Piece};
 pub use ops::Lane;
@@ -48,6 +49,7 @@ use ops::{Done, Drawn, Op, Time, Voices};
 use paint::{How, Mask, Scale, Sight, Stroke};
 pub use pick::Pick;
 use view::{EFFECT, KNOB, LEAST, OVER, PAINT, RULER, SLICE, TOLD};
+use whence::{Followed, Played};
 
 /// What a press in the editor touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -354,9 +356,8 @@ const TABS: [(Icon, &str); 8] = [
 #[derive(Clone, Debug, PartialEq)]
 enum Home {
     Channel(PathBuf),
-    /// The pads that played part of this file, which the document's pins follow, and how much slower than at first it
-    /// was then.
-    Pads(PathBuf, Vec<super::pads::Part>, f64),
+    /// The pads that played this; none known yet while it is being opened.
+    Pads(PathBuf, Option<Box<Played>>),
     /// The arrangement's clip that played this file from this step.
     Clip(PathBuf, u32),
     Nowhere,
@@ -677,20 +678,8 @@ fn write(path: &Path, d: &Doc, r: Range<usize>) -> Result<(), String> {
     cue::write(path, &own.cues()).map_err(err)
 }
 
-/// The parts of `d` its pins are, as shares of it.
-fn pinned(d: &Doc) -> Vec<(f32, f32)> {
-    let share = |p: usize| (p as f64 / d.len().max(1) as f64) as f32;
-    d.pins.iter().map(|p| (share(p.start), share(p.end))).collect()
-}
-
 impl Session {
     fn new(home: Home, name: String, doc: Doc) -> Session {
-        let mut doc = doc;
-        if let Home::Pads(_, parts, _) = &home {
-            let n = doc.len();
-            let frame = |share: f32| ((f64::from(share) * n as f64).round() as usize).min(n);
-            doc.pins = parts.iter().map(|p| frame(p.part.0)..frame(p.part.1)).collect();
-        }
         let long = doc.len();
         let sight = Sight::new(if doc.rate > 0.0 { doc.rate } else { 48_000.0 });
         Session {
@@ -1270,8 +1259,7 @@ impl Create {
             }
             Ed::Pad => {
                 if let Some(path) = self.pad_file() {
-                    let parts = self.parts_of(&path);
-                    self.ed_open(Home::Pads(path.clone(), parts, 1.0), super::stem(&path), path);
+                    self.ed_open(Home::Pads(path.clone(), None), super::stem(&path), path);
                 }
                 return;
             }
@@ -1851,6 +1839,7 @@ impl Create {
         let d = e.doc().clone();
         let (d, name, home) = (if cut { d.sliced(span) } else { d }, e.name.clone(), e.home.clone());
         let Some(path) = files.first().cloned() else { return };
+        let mut parts = Vec::new();
         if to == Where::File {
             let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             s.scan();
@@ -1864,7 +1853,7 @@ impl Create {
         let per = self.project.seconds_per_step();
         let ticks = |frames: usize| (d.secs(frames) / per * f64::from(STEP)).round() as u32;
         let told = match to {
-            Where::Home => match self.ed_home(&home, &d, &path) {
+            Where::Home => match self.ed_home(&home, &d, &path, &mut parts) {
                 true => format!("{name} is kept"),
                 false => {
                     self.channel = self.project.add_channel(&name, Sound::Sample(path.clone(), Default::default()));
@@ -1959,10 +1948,7 @@ impl Create {
             e.kept = of;
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
-                Home::Pads(_, parts, _) => {
-                    let now = parts.iter().zip(pinned(&d)).map(|(p, part)| super::pads::Part { part, ..*p }).collect();
-                    Home::Pads(path, now, d.slower)
-                }
+                Home::Pads(..) => Home::Pads(path.clone(), Some(Box::new(Played::kept(path, &d, parts)))),
                 _ => Home::Channel(path),
             };
         }
@@ -1971,7 +1957,7 @@ impl Create {
     }
 
     /// The channel or clip that played the file the document was read from plays `path` now; false when it is gone.
-    fn ed_home(&mut self, home: &Home, d: &Doc, path: &Path) -> bool {
+    fn ed_home(&mut self, home: &Home, d: &Doc, path: &Path, parts: &mut Vec<Followed>) -> bool {
         let secs = d.secs(d.len());
         let same = |was: &Path| sugar_decode::seconds(was).is_some_and(|w| (w - secs).abs() < 0.01);
         match home {
@@ -1992,22 +1978,12 @@ impl Create {
                 }
                 found
             }
-            Home::Pads(was, parts, at) => {
-                let (now, slower) = (pinned(d), (d.slower / at) as f32);
+            Home::Pads(_, None) => false,
+            Home::Pads(_, Some(played)) => {
                 let ids = self.project.engine_ids().0;
-                let kits = self.project.channels.iter_mut().zip(ids).filter_map(|(c, id)| match &mut c.sound {
-                    Sound::Kit(k) => Some((k, id)),
+                let all = self.project.channels.iter_mut().zip(ids).filter_map(|(c, id)| match &mut c.sound {
+                    Sound::Kit(k) => played.put(k, id, d, path, parts).then_some(()),
                     _ => None,
-                });
-                let all = kits.filter_map(|(k, id)| {
-                    // One new since the sound was opened goes by another that plays the same part.
-                    let moved = |pad, layer, part| {
-                        let same = |p: &super::pads::Part| p.part == part;
-                        let own = |p: &super::pads::Part| same(p) && (p.channel, p.pad, p.layer) == (id, pad, layer);
-                        let at = parts.iter().position(own).or_else(|| parts.iter().position(same))?;
-                        now.get(at).copied()
-                    };
-                    k.play_instead(was, path, moved, slower).then_some(())
                 });
                 all.count() > 0
             }
@@ -2036,7 +2012,16 @@ impl Create {
     pub(super) fn ed_tick(&mut self, s: &mut State) {
         if let Some((home, name, slot)) = self.editor.opening.take() {
             match taken(&slot) {
-                Some(Ok(d)) => self.editor.open = Some(Box::new(Session::new(home, name, d))),
+                Some(Ok(d)) => {
+                    let home = match home {
+                        Home::Pads(path, _) => {
+                            let played = Played::new(path.clone(), self.parts_of(&path), &d);
+                            Home::Pads(path, Some(Box::new(played)))
+                        }
+                        home => home,
+                    };
+                    self.editor.open = Some(Box::new(Session::new(home, name, d)));
+                }
                 Some(Err(e)) => say(s, e),
                 None => self.editor.opening = Some((home, name, slot)),
             }
@@ -2093,12 +2078,8 @@ impl Create {
             (Ok(Got::Work(done)), _) => {
                 let mut d = e.doc().clone();
                 let n = done.sound.len();
-                // All of it, or all but its ends, slower is the loop at another tempo.
-                if job.span.len() * 10 >= d.len() * 9 {
-                    d.slower *= done.slower;
-                }
                 e.remember();
-                let way = d.rework(job.span.clone(), doc::whole(done.sound), &done.moved);
+                let way = d.rework(job.span.clone(), doc::whole(done.sound), &done.moved, done.slower);
                 // A name being typed stays with its marker.
                 e.named = e.named.take().and_then(|span| way.span(&span));
                 if let Some(t) = &done.tail {
@@ -2622,6 +2603,17 @@ mod tests {
             press(s, Ed::Delete);
         });
         assert_eq!((k.bpm, k.slice(3)), (Some(120.0), Some((1.0, 1.0))), "cut short, it is no faster");
+        // Cut anew while it is open, a slice still goes along with those beside it; a pad that plays all of it does.
+        let k = edited("pad-moved", &|s| {
+            if let Sound::Kit(k) = &mut s.create.project.channels[s.create.channel].sound {
+                k.move_cut(2, 0.625);
+                *k.pad_mut(5) = crate::create::pads::Pad::of("All", k.pads[0].layers[0].source.clone());
+            }
+            drag(s, 0.0, 0.25);
+            press(s, Ed::Delete);
+        });
+        near(&k, [(0.0, 0.0), (0.0, 0.5), (0.5, 2.0 * t), (2.0 * t, 1.0)]);
+        assert_eq!(k.pads[5].layers[0].part, (0.0, 1.0));
         // Twice as long: the same shares, at half the tempo.
         let k = edited("pad-stretch", &|s| {
             ed(s).vals[Par::Length as usize] = 200.0;

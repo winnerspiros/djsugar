@@ -188,6 +188,7 @@ fn a_shape_blended_with_a_sample_sounds_on_after_it() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn a_note_let_go_ends_and_many_make_no_steps() {
     let mut s = synth(None, &[(at::SHAPE_A, 3.0)]);
     let mut all = Vec::new();

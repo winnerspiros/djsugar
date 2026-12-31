@@ -9,7 +9,7 @@ use djsugar_studio::fx::{Block, EffectSpec, MOST};
 use djsugar_studio::loudness::{BANDS, match_eq, measure};
 use djsugar_studio::warp::{Kind, Warp};
 
-use super::doc::Moved;
+use super::whence::Moved;
 use super::fades::Fade;
 use super::paint::{self, How, Mask};
 use super::{esses, level, repair, slices, spectrum, tune};

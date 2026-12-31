@@ -213,6 +213,7 @@ impl Create {
             }
             List::Steps => {
                 if self.history.jump(i, &mut self.project) {
+                    self.panel.keeping = None;
                     self.dirty = true;
                 }
             }
@@ -266,6 +267,7 @@ impl Create {
         }
         self.edit();
         self.song_left();
+        self.history.another();
         self.project = p;
         // A note on its way to being audio was the other project's.
         self.panel.keeping = None;

@@ -1419,7 +1419,8 @@ impl Create {
 
     /// Lets go of what is held and undoes what the touch did so far.
     fn undo_touch(&mut self) {
-        if self.touch.lane_edit {
+        // With an edit of the gear's on top of the touch's own, that is not the one to take back.
+        if self.touch.lane_edit && !self.midi.edited {
             self.history.undo(&mut self.project);
             (self.clip, self.list.sel) = (None, Vec::new());
         }

@@ -14,10 +14,11 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::fxui_pics::drawn;
 use super::kit::{self, S1, S2, S3, S4};
+use super::mixer::keys::listens;
 use super::mixer::{SAFE, TINY, VALUE, cut, tint_of, toggle};
 use super::{Cr, Create, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::look;
-use crate::create::{Insert, KNOBS, SLOTS, effect_kind};
+use crate::create::{Ear, Insert, KNOBS, SLOTS, effect_kind};
 use crate::state::{State, Target};
 
 /// How far a finger goes, in points, to turn a knob all the way; and how much finer with Shift held.
@@ -63,7 +64,7 @@ pub enum Fx {
     Forget(u16),
     /// The list of channels to key it from, and one of them.
     Keys,
-    Key(Option<usize>),
+    Key(Option<Ear>),
     /// The band whose knobs are shown, and one dragged on the picture.
     Band(u8),
     Node(u8),
@@ -689,7 +690,9 @@ impl Create {
                 self.draw_columns(None, self.tap);
             }
             Fx::KeepChain => {
-                let fx = self.project.strips[self.desk.strip].inserts.to_vec();
+                let mut fx = self.project.strips[self.desk.strip].inserts.to_vec();
+                // A strip of this project's means nothing to the next.
+                fx.iter_mut().for_each(|x| x.key = x.key.filter(|k| k.strip().is_none()));
                 self.keep(s, CHAIN, fx);
             }
             Fx::Chains => self.show(Over::Chains),
@@ -700,6 +703,7 @@ impl Create {
                 for (slot, x) in st.inserts.iter_mut().zip(fx.into_iter().chain(std::iter::repeat(Insert::new(0)))) {
                     *slot = x;
                 }
+                self.project.settle_keys(self.desk.strip);
                 self.fx.over = Over::None;
             }
             Fx::Menu(d) => self.menu_press(s, d),
@@ -723,6 +727,7 @@ impl Create {
                 if let Some(ins) = self.open_fx() {
                     *ins = other;
                 }
+                self.project.settle_keys(at.0);
             }
             None => say(s, "Kept: turn the knobs, then A/B swaps the two".into()),
         }
@@ -823,7 +828,7 @@ impl Create {
         let body = Rect::new(body.x, body.y + used, body.w, body.h - used);
         match self.fx.over {
             Over::Presets => return self.preset_list(p, s, body, ins.kind),
-            Over::Keys => return self.key_list(p, s, body, ins.key),
+            Over::Keys => return self.key_list(p, s, body, i, ins.key),
             Over::Places(id) => return self.place_list(p, s, body, id, kind_places(kind, id)),
             _ => {}
         }
@@ -879,8 +884,8 @@ impl Create {
         chip(p, s, Rect::new(x, r.y, TOUCH + S2, TOUCH), "Delta", ins.delta, Cr::Fx(Fx::Delta));
         x += TOUCH + S2 + S1;
         let left = r.x + r.w - x;
-        if effect_kind(ins.kind).is_some_and(EffectKind::keyed) && left >= TOUCH {
-            let from = ins.key.and_then(|c| self.project.channels.get(c)).map_or("Key", |c| c.name.as_str());
+        if listens(ins.kind) && left >= TOUCH {
+            let from = ins.key.map_or("Key", |k| self.ear_name(k));
             let b = Rect::new(x, r.y, left.min(120.0), TOUCH);
             chip(p, s, b, from, ins.key.is_some(), Cr::Fx(Fx::Keys));
         }
@@ -1171,10 +1176,9 @@ impl Create {
         self.list_rows(p, s, r, &rows);
     }
 
-    fn key_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, now: Option<usize>) {
+    fn key_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, i: usize, now: Option<Ear>) {
         let mut rows = vec![("Its own sound".to_owned(), now.is_none(), Fx::Key(None), None)];
-        let all = self.project.channels.iter().enumerate();
-        rows.extend(all.map(|(n, c)| (c.name.clone(), now == Some(n), Fx::Key(Some(n)), None)));
+        rows.extend(self.ears(i).into_iter().map(|(name, e)| (name, now == Some(e), Fx::Key(Some(e)), None)));
         self.list_rows(p, s, r, &rows);
     }
 
@@ -1350,8 +1354,8 @@ mod tests {
         assert_eq!(slot(&s).knobs, first.knobs);
         // A key makes it listen to another channel.
         tap(&mut s, Cr::Fx(Fx::Keys));
-        tap(&mut s, Cr::Fx(Fx::Key(Some(0))));
-        assert_eq!(slot(&s).key, Some(0));
+        tap(&mut s, Cr::Fx(Fx::Key(Some(Ear::Channel(0)))));
+        assert_eq!(slot(&s).key, Some(Ear::Channel(0)));
     }
 
     #[test]
@@ -1368,6 +1372,30 @@ mod tests {
             assert_eq!((&x.of, &x.name, &x.fx), (&y.of, &y.name, &y.fx));
         }
         assert!(kept_read("not json").is_empty());
+    }
+
+    #[test]
+    fn a_warps_two_curves_and_a_replays_steps_are_drawn_by_finger() {
+        let t = Cr::Fx(Fx::Draw);
+        let mut s = open("Warp");
+        let r = s.rect_of(Target::Create(t)).expect("its curves are drawn over");
+        let before = slot(&s).knobs;
+        // Down the level's curve from end to end, wandering into the other's half.
+        s.create_press(t, (r.x + 9.0, r.y + 9.0));
+        s.create_drag(t, r.x + r.w - 9.0, r.y + r.h);
+        s.create_release(t, (r.x + r.w - 9.0, r.y + r.h));
+        let k = slot(&s).knobs;
+        assert!(k[0] > 0.95 && k[8] == 0.0 && k[..9].windows(2).all(|w| w[1] <= w[0]), "{:?}", &k[..9]);
+        assert_eq!(k[9..18], before[9..18], "the other curve stays");
+        s.create_press(t, (r.x + 9.0, r.y + r.h * 0.6));
+        s.create_release(t, (r.x + 9.0, r.y + r.h * 0.6));
+        assert!(slot(&s).knobs[9] > 0.5 && slot(&s).knobs[10] == before[10], "a tap sets one point");
+        let mut s = open("Replay");
+        let r = s.rect_of(Target::Create(t)).expect("its steps are drawn over");
+        let at = (r.x + r.w * 2.5 / 16.0, r.y + r.h * (1.0 - 5.2 / 16.0));
+        s.create_press(t, at);
+        s.create_release(t, at);
+        assert_eq!(slot(&s).knobs[2], 5.0 / 16.0, "a whole five steps back");
     }
 
     #[test]

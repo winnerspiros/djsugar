@@ -47,6 +47,8 @@ pub(super) struct Auto {
     jobs: Jobs,
     /// The mix heard is the one after it: the project it was last put on, and with it.
     after: bool,
+    /// The song it is for, as the history tells them apart.
+    song: u64,
     heard: Option<(Project, Project)>,
     asking: Option<usize>,
 }
@@ -162,6 +164,7 @@ impl Create {
             said: Vec::new(),
             jobs: Jobs { levels: true, pan: true, room: true },
             after: true,
+            song: self.history.song(),
             heard: None,
             asking: None,
         }));
@@ -169,12 +172,16 @@ impl Create {
 
     /// Takes the parts once heard and mixes them.
     pub(super) fn automix_tick(&mut self, s: &mut State) {
-        let Some(a) = &mut self.desk.auto else { return };
-        // Undo can bring back another song, and a part may be gone or play something else by now.
-        if a.parts.iter().any(|x| x.now(&self.project).is_none()) {
-            self.desk.auto = None;
+        let Some(a) = &self.desk.auto else { return };
+        // Another song may be open by now, by undo too, and a part be gone or play something else.
+        if a.song != self.history.song() {
+            return self.automix_end();
+        }
+        if balance::found(&a.parts, &self.project).is_none() {
+            self.automix_end();
             return say(s, "The song's parts changed. Start Auto mix again".into());
         }
+        let Some(a) = &mut self.desk.auto else { return };
         let Some((_, slot)) = &a.job else { return };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         a.job = None;
@@ -407,6 +414,12 @@ mod tests {
         // Another song opened while the first is listened to is left alone.
         tap(&mut s, am(Am::Go));
         s.with_create(|c, _| c.put_project(crate::create::template(3), None));
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.desk.auto.is_none() && s.create.project == crate::create::template(3));
+        // Nor is one that Undo brings back, however like it is.
+        s.with_create(|c, _| c.put_project(Project::default(), None));
+        tap(&mut s, am(Am::Go));
+        tap(&mut s, Cr::Undo);
         paint_at(&mut s, 890.0, 411.0);
         assert!(s.create.desk.auto.is_none() && s.create.project == crate::create::template(3));
     }

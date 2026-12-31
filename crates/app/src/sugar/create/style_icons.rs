@@ -93,6 +93,7 @@ pub enum Icon {
     Prev,
     Start,
     End,
+    Duck,
 }
 
 /// One stroke or shape of a mark.
@@ -328,6 +329,7 @@ fn parts(mark: Icon) -> &'static [Part] {
         Icon::Bell => {
             &[Path(&[(-9, 6), (-6, 2), (-6, -3), (-3, -8), (3, -8), (6, -3), (6, 2), (9, 6), (-9, 6)]), Dot(0, 9, 2)]
         }
+        Icon::Duck => &[Path(&[(-11, -6), (-6, -6), (-4, 7), (2, 0), (7, -5), (11, -6)]), Line(-11, 10, 11, 10)],
         Icon::Note => &[Dot(-5, 7, 4), Dot(6, 5, 4), Line(-2, 7, -2, -8), Line(9, 5, 9, -10), Line(-2, -8, 9, -10)],
         Icon::FadeOut => &[Path(&[(-10, -8), (-3, -5), (3, 6), (10, 8)]), Line(-10, 8, 10, 8)],
         Icon::Peak => &[Line(-10, -9, 10, -9), Line(-6, 10, -6, -1), Line(0, 10, 0, -5), Line(6, 10, 6, 3)],

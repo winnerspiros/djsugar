@@ -239,7 +239,7 @@ fn rack(t: Rk) -> Option<(Icon, u8)> {
 }
 
 fn mix(t: Mx) -> Option<(Icon, u8)> {
-    use super::mixer::Tool;
+    use super::mixer::{Ask, Tool, groups::Gp};
     Some(match t {
         Mx::Auto(_) => (Icon::Wand, 0),
         Mx::Add => (Icon::Plus, 0),
@@ -247,6 +247,10 @@ fn mix(t: Mx) -> Option<(Icon, u8)> {
         Mx::Link => (Icon::Link, 0),
         Mx::Compare => (Icon::Ghost, 0),
         Mx::Shut => (Icon::Left, 0),
+        Mx::Map => (Icon::Eye, 0),
+        Mx::Hold => (Icon::Fade, 3),
+        Mx::Group(Gp::Make | Gp::Part) => (Icon::Stems, 0),
+        Mx::Ask(Ask::Duck) => (Icon::Duck, 1),
         Mx::Ask(_) => (Icon::Route, 1),
         Mx::Do(Tool::Clone | Tool::Copy) => (Icon::Clone, 1),
         Mx::Do(Tool::Remove) => (Icon::Delete, 1),
@@ -264,7 +268,7 @@ fn fx(t: Fx) -> Option<(Icon, u8)> {
         Fx::On => (Icon::Power, 0),
         Fx::Keep | Fx::KeepChain => (Icon::Save, 1),
         Fx::Presets | Fx::Chains => (Icon::Browse, 1),
-        Fx::Keys => (Icon::Route, 1),
+        Fx::Keys => (Icon::Duck, 1),
         Fx::Knobs => (Icon::Tools, 1),
         Fx::Step(by) => (if by < 0 { Icon::Left } else { Icon::Right }, 1),
         Fx::Page => (Icon::Next, 1),

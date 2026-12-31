@@ -388,6 +388,19 @@ mod tests {
     }
 
     #[test]
+    fn undone_while_it_is_held_a_point_is_let_go() {
+        let mut s = open(Kind::Boom);
+        paint_at(&mut s, 1920.0, 1080.0);
+        let (t, from, plain) = (Cr::Fx(Fx::Grip), point(s.create.fx.graph, &grips(&now(&s))[1]), now(&s));
+        s.create_press(t, from);
+        s.create_drag(t, from.0 + 30.0, from.1 - 30.0);
+        assert_ne!(now(&s), plain);
+        s.with_create(|c, s| c.press(s, Cr::Undo));
+        s.create_drag(t, from.0 + 60.0, from.1 - 60.0);
+        assert_eq!(now(&s), plain, "nothing turns that could not be undone");
+    }
+
+    #[test]
     fn what_is_past_the_edge_stays_until_the_finger_leaves_it() {
         let mut s = open(Kind::Boom);
         let c = s.create.channel;

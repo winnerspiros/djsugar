@@ -7,7 +7,7 @@ use djsugar_studio::Sample;
 use djsugar_studio::warp::{Kind, Warp};
 
 use super::super::{Cr, kit};
-use super::doc::Moved;
+use super::whence::Moved;
 use super::ops::{Done, Op};
 use super::row::{Item, button, plain, stepper};
 use super::{Act, Ed, Par, Session, doc};
