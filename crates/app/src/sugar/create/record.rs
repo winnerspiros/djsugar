@@ -372,11 +372,16 @@ fn put(p: &mut Project, on: Option<usize>, files: Vec<PathBuf>, origin: u32, (fr
 
 /// What is said of takes that could not be written: why, first, as a phone cuts the end off; then which, and whether
 /// others were.
-fn lost(why: &str, (strip, input): (bool, bool), kept: bool) -> String {
-    let which = match (strip, input) {
-        (true, true) => "a strip's take and the input's are lost",
-        (true, false) => "a strip's take is lost",
-        _ => "the input's take is lost",
+fn lost(why: &str, (strips, input): (usize, bool), kept: bool) -> String {
+    let theirs = match strips {
+        0 => None,
+        1 => Some("a strip's take".to_owned()),
+        n => Some(format!("{n} strips' takes")),
+    };
+    let which = match (theirs, input) {
+        (Some(s), true) => format!("{s} and the input's are lost"),
+        (Some(s), false) => format!("{s} {} lost", if strips == 1 { "is" } else { "are" }),
+        (None, _) => "the input's take is lost".to_owned(),
     };
     format!("{why}: {which}{}", if kept { ", the rest is on the song" } else { "" })
 }
@@ -513,14 +518,15 @@ impl Create {
         p.track_mut(track).strip = strip;
     }
 
-    /// What the armed strips put out, each on the song as a clip: how many, and why one of them could not be kept.
-    fn lay_strips(&mut self, t: &Taking) -> (usize, Option<String>) {
+    /// What the armed strips put out, each on the song as a clip: how many, and how many could not be
+    /// kept with why.
+    fn lay_strips(&mut self, t: &Taking) -> (usize, Option<(usize, String)>) {
         let Some(keeper) = self.rec.keeper.take() else { return (0, None) };
         if let Some(live) = &self.live {
             live.capture(&[]);
         }
         let rate = self.booth.as_ref().map_or(48_000.0, |b| b.rate);
-        let (mut done, mut failed) = (0, None);
+        let (mut done, mut failed) = (0, None::<(usize, String)>);
         for k in keeper.finish() {
             let Some(strip) = self.live.as_ref().and_then(|l| l.strip_of(k.strip())) else { continue };
             let (Some(st), passes) = (self.project.strips.get(strip), k.passes()) else { continue };
@@ -533,7 +539,7 @@ impl Create {
             let files = match keep_takes(&made.takes, &format!("strip{strip}")) {
                 Ok(files) => files,
                 Err(e) => {
-                    failed = Some(e);
+                    failed = Some((failed.map_or(1, |f| f.0 + 1), e));
                     continue;
                 }
             };
@@ -754,7 +760,7 @@ impl Create {
         let (strips, failed) = self.lay_strips(&t);
         // A strip's take that is lost is told with whatever else there is to say.
         let tell = |s: &mut State, text: String| match &failed {
-            Some(why) => say(s, format!("{}. {text}", lost(why, (true, false), strips > 0))),
+            Some((n, why)) => say(s, format!("{}. {text}", lost(why, (*n, false), false))),
             None => say(s, text),
         };
         if strips > 0 {
@@ -801,7 +807,7 @@ impl Create {
         }
         let files = match keep_takes(&made.takes, "take") {
             Ok(files) => files,
-            Err(e) => return say(s, lost(&e, (failed.is_some(), true), strips > 0)),
+            Err(e) => return say(s, lost(&e, (failed.as_ref().map_or(0, |f| f.0), true), strips > 0)),
         };
         // One take of strips and input together is one step to undo.
         if strips == 0 {
@@ -1224,11 +1230,12 @@ mod tests {
         let why = keep_takes(&[Sample::mono(48_000.0, vec![0.1; 4_800])], "take").unwrap_err();
         assert!(!why.contains("takes") && !why.contains("error") && why.len() < 40, "{why}");
         let full = "No space left on device";
-        assert_eq!(lost(full, (true, true), false), "No space left on device: a strip's take and the input's are lost");
+        assert_eq!(lost(full, (1, true), false), "No space left on device: a strip's take and the input's are lost");
         assert_eq!(
-            lost(full, (false, true), true),
+            lost(full, (0, true), true),
             "No space left on device: the input's take is lost, the rest is on the song"
         );
+        assert_eq!(lost(full, (3, false), false), "No space left on device: 3 strips' takes are lost");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }
