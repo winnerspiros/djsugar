@@ -170,7 +170,13 @@ impl Waves {
     /// `path` as if this had been heard in it.
     #[cfg(test)]
     pub fn tell(&mut self, path: &Path, heard: Heard) {
-        self.kept.entry(path.to_owned()).or_default().heard = Some(heard);
+        // What is still being listened to would take its place.
+        while self.busy() {
+            self.collect();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let k = self.kept.entry(path.to_owned()).or_default();
+        (k.listened, k.heard) = (true, Some(heard));
     }
 
     fn ask(&mut self, path: &Path, tempo: bool) {
