@@ -180,7 +180,7 @@ impl Project {
             sound: Sound::Kit(alone),
             colour: pad.colour,
             mute: ch.mute || pad.mute || (kit.pads.iter().any(|p| p.solo) && !pad.solo),
-            layers: Vec::new(),
+            // What it is layered over plays along as before.
             ..ch.clone()
         };
         for p in &mut self.patterns {

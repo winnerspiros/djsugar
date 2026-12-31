@@ -220,6 +220,8 @@ pub struct Graph {
     /// Tasks whose sound nobody listens to are passed over.
     needed: Vec<bool>,
     pub(crate) looped: Option<(u64, u64)>,
+    /// See [`Project::origin`].
+    pub(crate) origin: crate::tempo::Tick,
     taps: Vec<(From, usize)>,
 }
 
@@ -482,6 +484,7 @@ impl Graph {
             sources,
             nodes,
             looped: None,
+            origin: p.origin,
             taps: Vec::new(),
             tempo,
         };

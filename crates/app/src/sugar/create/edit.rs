@@ -198,9 +198,8 @@ const TABS: [&str; 7] = ["Edit", "Level", "Time", "Clean", "Effect", "Slice", "K
 #[derive(Clone, Debug, PartialEq)]
 enum Home {
     Channel(PathBuf),
-    /// The pads that played this file, the parts of it they did, whose ends the document's pins follow, and its
-    /// length in frames.
-    Pads(PathBuf, Vec<(f32, f32)>, usize),
+    /// The pads that played this file, whose parts' ends the document's pins follow, and its length in frames.
+    Pads(PathBuf, Vec<super::pads::Part>, usize),
     /// The arrangement's clip that played this file from this step.
     Clip(PathBuf, u32),
     Nowhere,
@@ -435,7 +434,7 @@ impl Session {
             *frames = doc.len();
             let n = doc.len() as f64;
             let frame = |share: f32| ((f64::from(share) * n).round() as usize).min(doc.len());
-            doc.pins = parts.iter().flat_map(|p| [frame(p.0), frame(p.1)]).collect();
+            doc.pins = parts.iter().flat_map(|p| [frame(p.part.0), frame(p.part.1)]).collect();
         }
         Session {
             home,
@@ -1254,7 +1253,10 @@ impl Create {
             e.kept = e.hist.id();
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
-                Home::Pads(..) => Home::Pads(path, pinned(&d), d.len()),
+                Home::Pads(_, parts, _) => {
+                    let now = parts.iter().zip(pinned(&d)).map(|(p, part)| super::pads::Part { part, ..*p }).collect();
+                    Home::Pads(path, now, d.len())
+                }
                 _ => Home::Channel(path),
             };
         }
@@ -1291,17 +1293,25 @@ impl Create {
                     .iter()
                     .zip(&now)
                     .map(|(a, b)| {
-                        f64::from(b.1 - b.0) * d.len() as f64 / (f64::from(a.1 - a.0) * *frames as f64).max(1.0)
+                        f64::from(b.1 - b.0) * d.len() as f64
+                            / (f64::from(a.part.1 - a.part.0) * *frames as f64).max(1.0)
                     })
                     .collect();
                 times.sort_unstable_by(f64::total_cmp);
                 let slower = times.get(times.len() / 2).copied().filter(|t| *t > 0.05).unwrap_or(1.0) as f32;
-                let moved: Vec<_> = parts.iter().copied().zip(now).collect();
-                let kits = self.project.channels.iter_mut().filter_map(|c| match &mut c.sound {
-                    Sound::Kit(k) => Some(k),
+                let ids = self.project.engine_ids().0;
+                let kits = self.project.channels.iter_mut().zip(ids).filter_map(|(c, id)| match &mut c.sound {
+                    Sound::Kit(k) => Some((k, id)),
                     _ => None,
                 });
-                kits.filter_map(|k| k.play_instead(was, path, &moved, slower).then_some(())).count() > 0
+                let all = kits.filter_map(|(k, id)| {
+                    let moved = |pad, layer| {
+                        let at = parts.iter().position(|p| (p.channel, p.pad, p.layer) == (id, pad, layer))?;
+                        now.get(at).copied()
+                    };
+                    k.play_instead(was, path, moved, slower).then_some(())
+                });
+                all.count() > 0
             }
             Home::Clip(was, at) => {
                 let steps = |secs: f64| (secs / self.project.seconds_per_step()).ceil().max(1.0) as u32;
@@ -1743,6 +1753,15 @@ mod tests {
         let t = 1.0 / 3.0;
         near(&k, [(0.0, 0.0), (0.0, t), (t, 2.0 * t), (2.0 * t, 1.0)]);
         assert_eq!(k.bpm, Some(120.0));
+        // Half taken out and kept, put back and kept again: each pad has its own slice back.
+        let k = edited("pad-back", &|s| {
+            drag(s, 0.0, 0.5);
+            press(s, Ed::Delete);
+            press(s, Ed::Keep);
+            settle(s);
+            s.create_press(Cr::Undo, (0.0, 0.0));
+        });
+        near(&k, parts);
         // Twice as long: the same shares, at half the tempo.
         let k = edited("pad-stretch", &|s| {
             let e = ed(s);

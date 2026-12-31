@@ -217,19 +217,26 @@ impl Create {
                     }
                 }
                 Heard::Note(channel, n) if self.recording => self.keep_take(channel, n),
-                Heard::Note(..) => {}
+                // A roll has lines of its own, finer than the grid may be.
+                Heard::Rolled(channel, n) if self.recording => self.keep_on(channel, n, 1),
+                Heard::Note(..) | Heard::Rolled(..) => {}
             }
         }
     }
 
-    /// Puts one note of a take down.
+    /// Puts one note of a take down, on the grid when takes go there.
     fn keep_take(&mut self, channel: usize, n: Note) {
+        let grid = if self.midi.recording.on_grid { self.snap_ticks().max(1) } else { 1 };
+        self.keep_on(channel, n, grid);
+    }
+
+    /// Puts one note down on the lines `grid` ticks apart.
+    fn keep_on(&mut self, channel: usize, n: Note, grid: u32) {
         self.roll_records();
         if self.midi.fresh.is_empty() {
             self.edit();
         }
         self.dirty = true;
-        let grid = if self.midi.recording.on_grid { self.snap_ticks().max(1) } else { 1 };
         let ticks = self.project.patterns[self.pattern].ticks().max(1);
         let n = match self.what() {
             What::Song => {

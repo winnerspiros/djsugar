@@ -85,6 +85,15 @@ pub enum Pd {
     Keys,
 }
 
+/// A part of a file a pad plays: the channel by its id in the engine, the pad and its layer, and the part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Part {
+    pub channel: u16,
+    pub pad: usize,
+    pub layer: usize,
+    pub part: (f32, f32),
+}
+
 /// A pad held in a roll: which was pressed, the channel and key it strikes, and how hard, from the height `y` it was
 /// touched at.
 #[derive(Clone, Copy, Debug)]
@@ -95,6 +104,8 @@ struct Rolling {
     from: f32,
     vel: f32,
     y: f32,
+    /// The engine's ticks between its strikes.
+    every: i64,
 }
 
 /// What the next pad tapped does with the chosen one: trades places with it, or takes a copy.
@@ -559,7 +570,7 @@ impl Create {
                 let Some(r) = self.pads.rolling.iter_mut().find(|r| r.pad == n) else { return };
                 r.vel = (r.from - (y - r.y) / TURN).clamp(0.05, 1.0);
                 if let Some(live) = &self.live {
-                    live.roll(r.channel, r.key, r.vel, i64::from(self.pads.roll));
+                    live.roll(r.channel, r.key, r.vel, r.every);
                 }
             }
             Pd::File(_) => self.pads.scroll[0] = (self.pads.from - dy).max(0.0),
@@ -749,7 +760,7 @@ impl Create {
         let Some(at) = self.pads.rolling.iter().position(|r| r.pad == n) else { return };
         let r = self.pads.rolling.remove(at);
         let other = self.pads.rolling.iter().rev().find(|o| (o.channel, o.key) == (r.channel, r.key));
-        let (vel, every) = other.map_or((0.0, 0), |o| (o.vel, i64::from(self.pads.roll)));
+        let (vel, every) = other.map_or((0.0, 0), |o| (o.vel, o.every));
         if let Some(live) = &self.live {
             live.roll(r.channel, r.key, vel, every);
         }
@@ -763,10 +774,10 @@ impl Create {
         self.start(s);
         if let (Some(live), Some(k)) = (&self.live, self.kit()) {
             let key = k.key_of(i);
-            live.roll(self.channel, key, velocity, i64::from(self.pads.roll));
-            let (channel, y) = (self.channel, self.tap.1);
+            let (channel, y, every) = (self.channel, self.tap.1, i64::from(self.pads.roll));
+            live.roll(channel, key, velocity, every);
             self.pads.rolling.retain(|r| usize::from(r.pad) != n);
-            self.pads.rolling.push(Rolling { pad: n as u8, channel, key, from: velocity, vel: velocity, y });
+            self.pads.rolling.push(Rolling { pad: n as u8, channel, key, from: velocity, vel: velocity, y, every });
         }
     }
 
@@ -1639,7 +1650,7 @@ mod tests {
             .heard()
             .iter()
             .filter_map(|h| match h {
-                Heard::Note(c, n) if *c == s.create.channel => Some((n.at, n.pitch, n.vel)),
+                Heard::Rolled(c, n) if *c == s.create.channel => Some((n.at, n.pitch, n.vel)),
                 _ => None,
             })
             .collect();

@@ -277,9 +277,26 @@ fn heard_on(p: &Project, c: usize) -> Vec<usize> {
     };
     on.sort_unstable();
     on.dedup();
-    let soloed = p.channels.iter().any(|x| x.solo) || p.strips.iter().any(|x| x.solo);
-    on.retain(|&s| !soloed || ch.solo || p.strips[s].solo);
+    // The master alone is all there is.
+    let soloed = p.channels.iter().any(|x| x.solo) || p.strips.iter().skip(1).any(|x| x.solo);
+    on.retain(|&s| !soloed || ch.solo || leads_to_solo(p, s));
     on
+}
+
+/// Whether strip `s` is soloed or feeds one that is, by its output or a send, through others or straight.
+fn leads_to_solo(p: &Project, s: usize) -> bool {
+    let (mut seen, mut open) = (vec![false; p.strips.len()], vec![s]);
+    while let Some(i) = open.pop() {
+        if i == 0 || i >= seen.len() || std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        if p.strips[i].solo {
+            return true;
+        }
+        open.push(p.strips[i].output);
+        open.extend(p.strips[i].sends.iter().map(|x| x.to));
+    }
+    false
 }
 
 /// Whether pattern `i` has anything in it.
@@ -389,8 +406,12 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
                     if let Sound::Kit(kit) = &mut ch.sound {
                         let on = heard_on(p, c);
                         let ours = |s: usize| x.strip.map_or(on.contains(&s), |only| only == s);
-                        let away = |q: &&mut Pad| !ours(q.strip.unwrap_or(own));
+                        let away = |q: &&mut Pad| q.strip.is_some_and(|s| !ours(s));
                         kit.pads.iter_mut().filter(away).for_each(|q| q.strip = Some(nowhere));
+                        // The rest stay the channel's own sound, which is what a compressor hears of it.
+                        if !ours(own) {
+                            ch.strip = nowhere;
+                        }
                     }
                     continue;
                 }
@@ -854,6 +875,8 @@ mod tests {
         p.patterns[0].notes[c] =
             [(36, 200), (38, 240), (46, 96), (42, 120)].map(|(k, at)| super::super::Note::new(at, 24, k, 100)).to_vec();
         assert_eq!(heard_on(&p, c), [1, 3]);
+        // Its kick ducks the snare's strip, there in a stem too.
+        p.strips[3].inserts[0] = super::super::Insert { key: Some(c), ..super::super::Insert::new(6) };
         let wav = |parts, sub: &str| {
             let o = Options {
                 parts,
@@ -877,6 +900,10 @@ mod tests {
         }
         p.strips[3].solo = true;
         assert_eq!(heard_on(&p, c), [3], "with its strip alone heard, so is the snare");
+        (p.strips[3].solo, p.strips[2].solo, p.strips[1].output) = (false, true, 2);
+        assert_eq!(heard_on(&p, c), [1], "a strip is heard through the one it feeds");
+        (p.strips[2].solo, p.strips[0].solo) = (false, true);
+        assert_eq!(heard_on(&p, c), [1, 3], "the master alone is everything");
         let _ = std::fs::remove_dir_all(d);
     }
 

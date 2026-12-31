@@ -154,18 +154,19 @@ impl Create {
         }
     }
 
-    /// The parts of the file at `path` that pads anywhere play, each once.
-    pub(in crate::sugar::create) fn parts_of(&self, path: &std::path::Path) -> Vec<(f32, f32)> {
-        let kits = self.project.channels.iter().filter_map(|c| match &c.sound {
-            Sound::Kit(k) => Some(k),
-            _ => None,
-        });
-        let layers = kits.flat_map(|k| &k.pads).flat_map(|p| &p.layers);
-        let mut parts: Vec<(f32, f32)> =
-            layers.filter(|l| matches!(&l.source, Source::File(f) if f == path)).map(|l| l.part).collect();
-        parts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        parts.dedup();
-        parts
+    /// Where pads of any channel play the file at `path`, and which part of it.
+    pub(in crate::sugar::create) fn parts_of(&self, path: &std::path::Path) -> Vec<super::Part> {
+        let mut out = Vec::new();
+        for (c, channel) in self.project.channels.iter().zip(self.project.engine_ids().0) {
+            let Sound::Kit(k) = &c.sound else { continue };
+            for (pad, p) in k.pads.iter().enumerate() {
+                let plays =
+                    |l: &(usize, &crate::create::pads::Layer)| matches!(&l.1.source, Source::File(f) if f == path);
+                let layers = p.layers.iter().enumerate().filter(plays);
+                out.extend(layers.map(|(layer, l)| super::Part { channel, pad, layer, part: l.part }));
+            }
+        }
+        out
     }
 
     /// The file the chosen pad's open layer plays, when it is one.

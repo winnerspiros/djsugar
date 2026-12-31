@@ -90,8 +90,8 @@ impl Create {
         let share = seen.0 + (x - w.x) / w.w.max(1.0) * (seen.1 - seen.0);
         let Some(k) = self.kit() else { return };
         let parts: Vec<(usize, (f32, f32))> = (0..k.pads.len()).filter_map(|n| Some((n, k.slice(n)?))).collect();
-        let last = parts.last().map_or(0, |l| l.0);
-        let ends = parts.last().map(|(_, l)| (Edge::Tail, (place(l.1) - x).abs()));
+        let last = k.last_slice().unwrap_or(0);
+        let ends = k.span().map(|l| (Edge::Tail, (place(l.1) - x).abs()));
         let starts = parts.iter().map(|(n, part)| (Edge::Cut(*n), (place(part.0) - x).abs()));
         let near = starts.chain(ends).filter(|c| c.1 < NEAR).min_by(|a, b| a.1.total_cmp(&b.1));
         let under = parts.iter().find(|(_, part)| (part.0..part.1).contains(&share)).copied();

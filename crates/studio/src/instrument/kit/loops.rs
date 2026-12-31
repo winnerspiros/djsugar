@@ -8,9 +8,6 @@ use super::{BANK, Kit, Layer, Loop, PADS, Pad, Played, Source};
 /// The least a slice is, as a share of its file.
 const LEAST: f32 = 1e-3;
 
-/// A part of a file, and where it is once the file is changed.
-pub type Moved = ((f32, f32), (f32, f32));
-
 impl Kit {
     /// The loop in `file` cut into `parts` (shares of its length), one a pad; `bpm` is its tempo when known.
     pub fn slices(file: &Path, parts: &[(f32, f32)], bpm: Option<f32>) -> Self {
@@ -34,11 +31,10 @@ impl Kit {
         (0..self.pads.len()).filter(|&i| self.slice(i).is_some()).count()
     }
 
-    /// The part of its file the open loop is.
+    /// The part of its file the open loop is, whichever pads its slices are on.
     pub fn span(&self) -> Option<(f32, f32)> {
-        let mut parts = (0..self.pads.len()).filter_map(|i| self.slice(i));
-        let first = parts.next()?;
-        Some((first.0, parts.next_back().unwrap_or(first).1))
+        let parts = (0..self.pads.len()).filter_map(|i| self.slice(i));
+        parts.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
     /// The tempo `source` was played at when it is a loop that follows the song's.
@@ -185,11 +181,6 @@ impl Kit {
         }
     }
 
-    /// The slice before slice `i`.
-    fn before(&self, i: usize) -> Option<usize> {
-        (0..i).rev().find(|&k| self.slice(k).is_some())
-    }
-
     /// Cuts the slice under share `at` in two there; the pad that starts there, unless no pad is free or a cut is
     /// there already. The slices after it move up; other pads stay.
     pub fn cut_at(&mut self, at: f32) -> Option<usize> {
@@ -212,32 +203,47 @@ impl Kit {
         let on = self.places();
         let n = on.iter().position(|&k| k == i)?.checked_sub(1)?;
         let mut all: Vec<Pad> = on.iter().map(|&i| self.pads[i].clone()).collect();
-        all[n].layers[0].part.1 = part.1;
+        // In the loop's order or not, it is all from the first of the two to the last.
+        let own = &mut all[n].layers[0].part;
+        *own = (own.0.min(part.0), own.1.max(part.1));
         all.remove(n + 1);
         self.lay(all).then_some(on[n])
     }
 
-    /// Moves the cut slice `i` starts at, kept between its neighbours.
+    /// Moves the cut slice `i` starts at, kept between its neighbours: the one before it in the loop ends there too,
+    /// unless there is a gap between the two.
     pub fn move_cut(&mut self, i: usize, at: f32) {
         let Some(part) = self.slice(i) else { return };
-        let before = self.before(i);
-        let low = before.and_then(|k| self.slice(k)).map_or(0.0, |p| p.0 + LEAST);
+        let earlier = self.places().into_iter().filter_map(|k| Some((k, self.slice(k)?))).filter(|k| k.1.0 < part.0);
+        let before = earlier.max_by(|a, b| a.1.0.total_cmp(&b.1.0));
+        let touches = before.filter(|(_, p)| (p.1 - part.0).abs() < 1e-5);
+        let low = match (touches, before) {
+            (Some((_, p)), _) => p.0 + LEAST,
+            (None, Some((_, p))) => p.1.min(part.0),
+            _ => 0.0,
+        };
         let at = at.clamp(low, (part.1 - LEAST).max(low));
         self.pads[i].layers[0].part.0 = at;
-        if let Some(k) = before {
+        if let Some((k, _)) = touches {
             self.pads[k].layers[0].part.1 = at;
         }
     }
 
+    /// The pad of the loop's last slice.
+    pub fn last_slice(&self) -> Option<usize> {
+        let end = |i: usize| self.slice(i).map_or(0.0, |p| p.1);
+        self.places().into_iter().max_by(|a, b| end(*a).total_cmp(&end(*b)))
+    }
+
     /// Moves the end of the last slice, kept after its start.
     pub fn move_end(&mut self, at: f32) {
-        if let Some(i) = self.before(self.pads.len()) {
+        if let Some(i) = self.last_slice() {
             let part = &mut self.pads[i].layers[0].part;
             part.1 = at.min(1.0).max((part.0 + LEAST).min(1.0));
         }
     }
 
-    /// The slices as the open loop played them, its file being `seconds` long, at its own tempo or else at `bpm`.
+    /// The slices in the order the open loop played them, its file being `seconds` long, at its own tempo or else at `bpm`.
     pub fn played(&self, seconds: f64, bpm: f64) -> Vec<Played> {
         let beats = seconds * self.bpm.map_or(bpm, f64::from) / 60.0;
         let start = self.span().map_or(0.0, |s| s.0);
@@ -246,18 +252,29 @@ impl Kit {
             let at = |share: f32| f64::from(share - start) * beats;
             Some(Played { beat: at(a), beats: at(b) - at(a), key: self.key_of(i) })
         };
-        (0..self.pads.len()).filter_map(one).collect()
+        let mut all: Vec<Played> = (0..self.pads.len()).filter_map(one).collect();
+        all.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        all
     }
 
-    /// Has every pad that plays the file `was` play `now`, which holds the same sound changed: `moved` says for the
-    /// parts played where each is now, and `slower` how many times as long the loop lasts. Whether there was any.
-    pub fn play_instead(&mut self, was: &Path, now: &Path, moved: &[Moved], slower: f32) -> bool {
+    /// Has every pad that plays the file `was` play `now`, which holds the same sound changed: `moved` says for a pad
+    /// and its layer which part it plays now, none for the one it had, and `slower` how many times as long the loop
+    /// lasts. Whether there was any.
+    pub fn play_instead(
+        &mut self,
+        was: &Path,
+        now: &Path,
+        moved: impl Fn(usize, usize) -> Option<(f32, f32)>,
+        slower: f32,
+    ) -> bool {
         let mut found = false;
-        for l in self.pads.iter_mut().flat_map(|p| &mut p.layers) {
-            if matches!(&l.source, Source::File(f) if f == was) {
-                found = true;
-                l.source = Source::File(now.to_owned());
-                l.part = moved.iter().find(|m| m.0 == l.part).map_or(l.part, |m| m.1);
+        for (i, p) in self.pads.iter_mut().enumerate() {
+            for (k, l) in p.layers.iter_mut().enumerate() {
+                if matches!(&l.source, Source::File(f) if f == was) {
+                    found = true;
+                    l.source = Source::File(now.to_owned());
+                    l.part = moved(i, k).unwrap_or(l.part);
+                }
             }
         }
         let slower = slower.max(0.01);
@@ -320,6 +337,28 @@ mod tests {
     }
 
     #[test]
+    fn slices_out_of_order_or_with_one_gone_are_still_one_loop() {
+        let four = [(0.0, 0.25), (0.25, 0.5), (0.5, 0.75), (0.75, 1.0)];
+        let mut k = Kit::slices(Path::new("a.wav"), &four, Some(120.0));
+        k.swap(0, 3);
+        assert_eq!((k.span(), k.last_slice()), (Some((0.0, 1.0)), Some(0)));
+        let p = k.played(2.0, 120.0);
+        assert_eq!((p[0].beat, p[0].key, p[3].key), (0.0, 39, 36), "told in the loop's order");
+        k.move_cut(1, 0.3);
+        assert_eq!((k.slice(3), k.slice(1)), (Some((0.0, 0.3)), Some((0.3, 0.5))));
+        k.move_end(0.9);
+        assert_eq!(k.slice(0), Some((0.75, 0.9)));
+        assert_eq!((k.join(1), k.slice(0)), (Some(0), Some((0.3, 0.9))));
+        // The slice before an emptied pad keeps its end, and the one after goes no further back than that.
+        let mut k = Kit::slices(Path::new("a.wav"), &four, None);
+        k.pads[2] = Pad::default();
+        k.move_cut(3, 0.7);
+        assert_eq!((k.slice(1), k.slice(3)), (Some((0.25, 0.5)), Some((0.7, 1.0))));
+        k.move_cut(3, 0.1);
+        assert_eq!(k.slice(3), Some((0.5, 1.0)));
+    }
+
+    #[test]
     fn drums_and_another_loop_stay_beside_a_loop_cut_anew() {
         let eight = |file: &str, bpm| {
             let parts: Vec<_> = (0..8).map(|i| (i as f32 / 8.0, (i + 1) as f32 / 8.0)).collect();
@@ -372,9 +411,8 @@ mod tests {
         assert_eq!(k.add_loop(eight("a.wav", 90.0)).map(|x| x.1), Some(8));
         assert_eq!((k.bpm, k.more.len()), (Some(90.0), 1));
         // The file changed: the parts go where they are told, and a loop twice as long is half as fast.
-        let half = |p: (f32, f32)| (p.0 * 0.5, p.1 * 0.5);
-        let moved: Vec<Moved> = (0..8).map(|i| (i as f32 / 8.0, (i + 1) as f32 / 8.0)).map(|p| (p, half(p))).collect();
-        assert!(k.play_instead(Path::new("a.wav"), Path::new("c.wav"), &moved, 2.0));
+        let of = |i: usize, _| (i < 8).then(|| (i as f32 / 16.0, (i + 1) as f32 / 16.0));
+        assert!(k.play_instead(Path::new("a.wav"), Path::new("c.wav"), of, 2.0));
         assert_eq!((k.bpm, k.span()), (Some(45.0), Some((0.0, 0.5))));
     }
 }

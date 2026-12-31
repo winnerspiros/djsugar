@@ -184,6 +184,8 @@ pub enum Heard {
     Down { channel: usize, key: u8, vel: u8, playing: bool },
     /// A note let go of, placed in the music as it plays.
     Note(usize, Note),
+    /// A strike of a roll, on its line already.
+    Rolled(usize, Note),
 }
 
 /// One port's hands, and where each key it holds sounds: the pads' channel apart from the rest.
@@ -622,7 +624,7 @@ impl Live {
             if playing {
                 self.take.stroke(on, here);
                 let off = Stroke { vel: 0, tick: r.tick + r.every as f64 * 0.5, ..on };
-                out.extend(self.take.stroke(off, here).map(|(c, n)| Heard::Note(c, n)));
+                out.extend(self.take.stroke(off, here).map(|(c, n)| Heard::Rolled(c, n)));
             }
         }
         for mut s in self.heard.try_iter() {
@@ -854,6 +856,7 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let span = i64::from(steps * super::STEP) * TICK;
     let start = i64::from(lead * super::STEP) * TICK;
     b.project.looped = Some((start, start + span));
+    b.project.origin = shift * i64::from(super::STEP) * TICK;
     (b, span)
 }
 
