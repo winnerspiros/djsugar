@@ -95,9 +95,9 @@ pub struct Picks {
     /// The keys held as a name was pressed.
     mods: Mods,
     pub(super) show: Show,
-    /// The pattern open while what plays in it is shown, and the channels listed since, by id: one whose last step
-    /// goes stays until another is asked for, so that no row moves away under a finger.
-    stay: (usize, Vec<u16>),
+    /// The channels listed since `show` was asked for with this pattern open, by id: one that is no longer of them
+    /// stays until it is asked again, so that no row moves away under a finger.
+    stay: (Show, usize, Vec<u16>),
     /// Where the chosen channels' same knob stood when one of them was taken, by id.
     from: Vec<(u16, f32)>,
     /// The strip a channel's route is dragged from, and whether it was changed yet.
@@ -105,6 +105,11 @@ pub struct Picks {
 }
 
 impl Picks {
+    /// The list of what is shown is made afresh: the patterns changed places.
+    pub(super) fn list_again(&mut self) {
+        self.stay.2.clear();
+    }
+
     /// Only the open channel is chosen again.
     pub(super) fn leave(&mut self) {
         self.also.clear();
@@ -122,22 +127,20 @@ impl Create {
     pub(super) fn channels_shown(&mut self, out: &mut Vec<usize>) {
         out.clear();
         let all = 0..self.project.channels.len();
-        let playing = self.rack.picks.show == Show::Playing;
-        if !playing || self.rack.picks.stay.0 != self.pattern {
-            self.rack.picks.stay = (self.pattern, Vec::new());
+        let picks = &mut self.rack.picks;
+        if picks.stay.0 != picks.show || picks.stay.1 != self.pattern {
+            picks.stay = (picks.show.clone(), self.pattern, Vec::new());
         }
-        let stay = &self.rack.picks.stay.1;
+        let stay = &self.rack.picks.stay.2;
         let has = |c: &usize| {
             stay.contains(&self.project.channels[*c].id) || self.rack.picks.show.has(&self.project, self.pattern, *c)
         };
         // The open channel is always there to be seen, whatever is done to it.
-        if all.clone().any(|c| has(&c)) {
+        if all.clone().any(|c| self.rack.picks.show.has(&self.project, self.pattern, c)) {
             out.extend(all.filter(|c| *c == self.channel || has(c)));
-            if playing {
-                let ids = out.iter().map(|&c| self.project.channels[c].id);
-                self.rack.picks.stay.1.clear();
-                self.rack.picks.stay.1.extend(ids);
-            }
+            let ids = out.iter().map(|&c| self.project.channels[c].id);
+            self.rack.picks.stay.2.clear();
+            self.rack.picks.stay.2.extend(ids);
             return;
         }
         // A pattern still empty plays none, and is there to be filled; a group gone is no filter.
@@ -266,7 +269,7 @@ impl Create {
                 if let Some((show, _)) = self.shows().into_iter().nth(usize::from(n)) {
                     self.rack.picks.show = show;
                     self.rack.picks.also.clear();
-                    self.rack.picks.stay.1.clear();
+                    self.rack.picks.stay.2.clear();
                     self.scroll[0] = 0.0;
                     let has = |c: &usize| self.rack.picks.show.has(&self.project, self.pattern, *c);
                     if !has(&self.channel) {
@@ -935,5 +938,11 @@ mod tests {
         let n = at(&s);
         rk(&mut s, Rk::Show(n));
         assert_eq!(s.create.rack.shown, [1, 2]);
+        // Another pattern at the same place has its own.
+        let b = s.create.project.add_pattern();
+        s.create.project.patterns[b].steps[3][0] = 90;
+        s.create.rack_open(Page::Pattern);
+        rk(&mut s, Rk::PatternRemove);
+        assert_eq!(s.create.rack.shown, [1, 3], "the clap, and the snare as it is open");
     }
 }

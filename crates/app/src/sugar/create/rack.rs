@@ -608,6 +608,9 @@ impl Create {
                 }
             }
             _ if self.card_press(s, t) => {}
+            Rk::Longer(by) if by > 0 && whole(&self.project.patterns[self.pattern]) >= MOST_STEPS => {
+                say(s, format!("A pattern has {MOST_STEPS} steps at most"));
+            }
             Rk::Paste if self.rack.copied.is_none() => say(s, "Copy a channel's steps first".into()),
             Rk::PasteLine if !self.rack.plot.kept() => say(s, "Copy a line first".into()),
             _ => {
@@ -630,13 +633,17 @@ impl Create {
                 let to = i.saturating_add_signed(isize::from(by)).min(self.project.patterns.len() - 1);
                 self.project.move_pattern(i, to);
                 self.pattern = to;
+                self.rack.picks.list_again();
             }
             Rk::PatternSplit => match self.project.split_pattern(i) {
                 0 => say(s, "Only one channel plays in this pattern".into()),
                 n => say(s, format!("{n} patterns more, one a channel")),
             },
             Rk::PatternColour(n) => self.pat().colour = n,
-            Rk::PatternRemove => self.project.remove_pattern(i),
+            Rk::PatternRemove => {
+                self.project.remove_pattern(i);
+                self.rack.picks.list_again();
+            }
             Rk::Longer(by) => {
                 let pat = self.pat();
                 cut_to(pat, whole(pat).saturating_add_signed(i32::from(by)).clamp(1, MOST_STEPS));

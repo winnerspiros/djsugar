@@ -159,6 +159,8 @@ impl Create {
         } else {
             (((from as f32 + dx / PER_STEP) / by).round() * by).clamp(1.0, MOST_STEPS as f32) as u32
         };
+        // Notes can run on past the most steps there are: such a pattern is only made shorter by a drag that way.
+        let to = if dx > 0.0 { to.max(from) } else { to };
         let differs = to != whole(&self.project.patterns[self.pattern]);
         if differs {
             if !changed {
@@ -492,5 +494,33 @@ mod tests {
         rk(&mut s, Rk::LongAs(1));
         let p = &s.create.project.patterns[0];
         assert_eq!((p.ticks(), p.notes[4].len()), (16 * STEP, 1), "one bar asked for is one bar");
+    }
+
+    #[test]
+    fn a_pattern_longer_than_the_most_steps_is_never_cut_by_making_it_longer() {
+        let mut s = state(DESK);
+        s.create.project.patterns[0].notes[4] = vec![Note::new(0, STEP, 40, 90), Note::new(630 * STEP, STEP, 43, 90)];
+        let was = s.create.project.patterns.clone();
+        s.create.rack_open(Page::Pattern);
+        rk(&mut s, Rk::Longer(16));
+        let at = mid(&s, Cr::Rack(Rk::Length));
+        drag(&mut s, at, &[(at.0 + 90.0, at.1)]);
+        assert_eq!(s.create.project.patterns, was);
+    }
+
+    #[test]
+    fn a_finger_resting_on_a_step_as_another_opens_the_next_pattern_puts_nothing_on() {
+        let mut s = state(DESK);
+        s.create.project.add_pattern();
+        paint_at(&mut s, DESK.0, DESK.1);
+        let (at, next) = (mid(&s, Cr::Step(0, 4)), mid(&s, Cr::Pattern(1)));
+        s.pointer_down(1, at.0, at.1);
+        s.pointer_down(2, next.0, next.1);
+        s.pointer_up(2, next.1);
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        s.holds();
+        s.pointer_up(1, at.1);
+        assert_eq!((s.create.pattern, s.create.rack.card.step), (1, None));
+        assert!(s.create.project.patterns[1].is_empty(0) && s.create.project.patterns[0].steps[0][4] == 100);
     }
 }

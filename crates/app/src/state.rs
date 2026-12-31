@@ -10366,7 +10366,7 @@ impl State {
     }
 
     /// What a finger held still, or a right click, opens, with one buzz for each hold that did something.
-    fn holds(&mut self) {
+    pub(crate) fn holds(&mut self) {
         let before = self.held_marks();
         self.held_actions();
         let after = self.held_marks();

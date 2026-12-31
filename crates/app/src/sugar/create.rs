@@ -785,6 +785,12 @@ impl Create {
         if self.gone(t) {
             return;
         }
+        // Another finger resting on a row meant the row as it was before this.
+        if !matches!(t, Cr::Channel(_) | Cr::Mute(_) | Cr::Route(_) | Cr::Step(..)) {
+            s.fingers_spent(|t| {
+                matches!(t, Target::Create(Cr::Channel(_) | Cr::Mute(_) | Cr::Route(_) | Cr::Step(..)))
+            });
+        }
         // A touch anywhere takes the name typed so far.
         if self.naming.is_some() {
             self.typed_end(true);
