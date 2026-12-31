@@ -33,6 +33,8 @@ pub(super) struct Keeping {
     rings: bool,
     /// A new hit cuts the one before.
     cuts: bool,
+    /// How much of a note's velocity is heard in how loud it is.
+    velocity: f32,
     key: u8,
     file: Slot<Result<PathBuf, String>>,
 }
@@ -190,6 +192,8 @@ impl Create {
             Kind::Boom => true,
             _ => false,
         };
+        let named = spec.descs().iter().position(|d| d.name == "Velocity");
+        let velocity = named.map_or(1.0, |i| spec.value(i).clamp(0.0, 1.0));
         // One that rings on is let go at once, to end as it does after a step.
         let held = if rings { 0.0 } else { HELD };
         // At a key that plays as it stands, as high as a step on the channel sounds: the notes under it are then
@@ -208,7 +212,7 @@ impl Create {
             key
         };
         let file = aside("create-keep", move || written(&dir, &note(&spec, key, held)));
-        self.panel.keeping = Some(Keeping { id, name, pitch, rings, cuts, key, file });
+        self.panel.keeping = Some(Keeping { id, name, pitch, rings, cuts, velocity, key, file });
     }
 
     /// Puts the note kept as audio on a new channel once it is written, in tune on every key. That one is opened if
@@ -218,14 +222,33 @@ impl Create {
         if self.grab.is_some() || self.fx.grip.is_some() {
             return;
         }
-        let Some(done) = self.panel.keeping.as_ref().and_then(|k| answer(&k.file)) else { return };
-        let Some(Keeping { id, name, pitch, rings, cuts, key, .. }) = self.panel.keeping.take() else { return };
+        let Some(file) = self.panel.keeping.as_ref().map(|k| &k.file) else { return };
+        // Nobody else holds the slot: whoever was to fill it is done, or never came to it.
+        let over = std::sync::Arc::strong_count(file) == 1;
+        let done = match answer(file) {
+            Some(done) => done,
+            None if over => Err("The sound could not be kept".to_owned()),
+            None => return,
+        };
+        let Some(Keeping { id, name, pitch, rings, cuts, velocity, key, .. }) = self.panel.keeping.take() else {
+            return;
+        };
         match done {
             Ok(path) => {
                 self.edit();
                 let c = self.project.add_channel(&format!("{name} audio"), Sound::Sample(path, Edit::default()));
                 self.project.channels[c].turn(knob::ROOT, f32::from(key));
                 self.project.channels[c].turn(knob::ONE_SHOT, f32::from(rings));
+                self.project.channels[c].turn(knob::VELOCITY_VOLUME, velocity);
+                // It takes the place in the mix of the channel it came from.
+                if let Some(of) = self.project.channels.iter().position(|x| x.id == id) {
+                    let (volume, pan, strip) = {
+                        let of = &self.project.channels[of];
+                        (of.volume, of.pan, of.strip)
+                    };
+                    let new = &mut self.project.channels[c];
+                    (new.volume, new.pan, new.strip) = (volume, pan, strip);
+                }
                 if cuts {
                     self.project.channels[c].turn(knob::VOICES, 1.0);
                 }
@@ -371,12 +394,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let from = s.create.channel;
         s.create.project.channels[from].pitch = -3.0;
+        (s.create.project.channels[from].volume, s.create.project.channels[from].strip) = (0.4, 2);
         s.create.keep_note_in(dir.clone());
         wait(&mut s);
         let c = s.create.channel;
         assert_eq!((c, s.create.project.channels.len()), (was, was + 1));
         let ch = &s.create.project.channels[c];
-        assert_eq!(ch.pitch, -3.0, "played as the channel it came from is");
+        assert_eq!((ch.pitch, ch.volume, ch.strip), (-3.0, 0.4, 2), "played as the channel it came from is");
+        assert_eq!(ch.spec().unwrap().value(knob::VELOCITY_VOLUME), 0.7);
         let Sound::Sample(path, _) = &ch.sound else { panic!("a sample") };
         assert_eq!(ch.step_key(), 36, "its own key");
         let sounds = |path: &Path| {
@@ -427,6 +452,19 @@ mod tests {
         assert_eq!(ch.step_key(), 60);
         assert!((sounds(path) - 36.0).abs() < 0.3, "{}", sounds(path));
         let was = was + 7;
+        // One whose work ended with nothing says so and can be tried again.
+        s.create.panel.keeping = Some(Keeping {
+            id: 0,
+            name: String::new(),
+            pitch: 0.0,
+            rings: false,
+            cuts: false,
+            velocity: 1.0,
+            key: 60,
+            file: Slot::default(),
+        });
+        s.with_create(|c, s| c.keep_tick(s));
+        assert!(s.create.panel.keeping.is_none() && s.create.project.channels.len() == was + 1);
         // Whoever has gone on to another channel stays there, and another project gets nothing of this one's.
         s.create.channel = from;
         s.create.keep_note_in(dir.clone());

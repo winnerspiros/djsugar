@@ -41,6 +41,20 @@ fn up(semitones: f32) -> f32 {
     ((semitones - LOWEST) / (HIGHEST - LOWEST)).clamp(0.0, 1.0)
 }
 
+/// A finger is dragging, not tapping, once it is this far from where it came down.
+const STILL: f32 = 6.0;
+
+/// The grip a finger holds: which, where it stood and the finger with it, and whether it is dragged and has turned
+/// a knob.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Held {
+    n: usize,
+    from: (f32, f32),
+    tap: (f32, f32),
+    dragged: bool,
+    turned: bool,
+}
+
 /// What a finger takes on the picture: where it stands (0 to 1 across, and up its lane) and the knobs that move it.
 #[derive(Clone, Copy, Debug)]
 struct Grip {
@@ -184,27 +198,32 @@ impl Create {
         };
         let all = grips(&spec);
         let n = (0..all.len()).min_by(|&a, &b| near(&all[a]).total_cmp(&near(&all[b])));
-        self.fx.grip = n.filter(|&n| near(&all[n]) <= REACH).map(|n| (n, point(g, &all[n])));
-        self.fx.gripped = false;
+        let held = |n: usize| Held { n, from: point(g, &all[n]), tap, dragged: false, turned: false };
+        self.fx.grip = n.filter(|&n| near(&all[n]) <= REACH).map(held);
     }
 
     /// The grip taken goes along with the finger.
     pub(super) fn grip_drag(&mut self, (x, y): (f32, f32)) {
-        let Some((n, from)) = self.fx.grip else { return };
+        let Some(held) = &mut self.fx.grip else { return };
+        held.dragged |= (x - held.tap.0).hypot(y - held.tap.1) > STILL;
+        let Held { n, from, tap, dragged, .. } = *held;
+        if !dragged {
+            return;
+        }
         let fine = self.fine();
         let Some(mut spec) = self.project.channels[self.channel].spec().filter(|s| drawn(&s.kind)) else { return };
         let Some(&Grip { loud, turns, .. }) = grips(&spec).get(n) else { return };
         let r = lanes(self.fx.graph)[usize::from(loud)];
         let to = (
-            (from.0 + (x - self.tap.0) * fine - r.x) / r.w.max(1.0),
-            1.0 - (from.1 + (y - self.tap.1) * fine - r.y) / r.h.max(1.0),
+            (from.0 + (x - tap.0) * fine - r.x) / r.w.max(1.0),
+            1.0 - (from.1 + (y - tap.1) * fine - r.y) / r.h.max(1.0),
         );
         for (k, tall, to) in [(turns.0, false, to.0), (turns.1, true, to.1)] {
             let Some(k) = k else { continue };
             let Some(v) = found(&spec, n, k, tall, to.clamp(0.0, 1.0)) else { continue };
             if let Some((id, knob)) = self.knob_of_sound(k).and_then(|id| Some((id, self.project.knob(id)?))) {
                 // A tap to hear it changes nothing: what was undone can still be put in again.
-                if !std::mem::replace(&mut self.fx.gripped, true) {
+                if self.fx.grip.as_mut().is_some_and(|h| !std::mem::replace(&mut h.turned, true)) {
                     self.edit();
                 }
                 self.project.set_learned(id, knob.place(v));
@@ -295,7 +314,7 @@ impl Create {
         }
         trace(p, low, n, |k| floor - low.h * at(k).1, tint, floor, 0);
         let all = grips(spec);
-        let held = self.fx.grip.map(|h| h.0).filter(|_| s.pressed(Target::Create(Cr::Fx(Fx::Grip))));
+        let held = self.fx.grip.map(|h| h.n).filter(|_| s.pressed(Target::Create(Cr::Fx(Fx::Grip))));
         for (n, x) in all.iter().enumerate() {
             let ((cx, cy), on) = (point(g, x), held == Some(n));
             if on {
@@ -358,6 +377,10 @@ mod tests {
         s.with_create(|c, s| c.press(s, Cr::Undo));
         let (r, plain) = (point(s.create.fx.graph, &grips(&now(&s))[1]), now(&s));
         s.create_press(t, r);
+        // A finger is never quite still, and another may be down elsewhere.
+        s.create_drag(t, r.0 + 2.0, r.1 - 2.0);
+        s.create.tap = (10.0, 10.0);
+        s.create_drag(t, r.0 + 1.0, r.1);
         s.create_release(t, r);
         assert_eq!(now(&s), plain);
         s.with_create(|c, s| c.press(s, Cr::Redo));
@@ -407,7 +430,7 @@ mod tests {
                     let down = x.at.1 > 0.5 && !name.ends_with("curve");
                     let by = (if from.0 > g.x + g.w * 0.5 { -9.0 } else { 9.0 }, if down { 7.0 } else { -7.0 });
                     s.create_press(t, from);
-                    assert_eq!(s.create.fx.grip.map(|g| g.1), Some(from), "{} is the one taken", name);
+                    assert_eq!(s.create.fx.grip.map(|g| g.from), Some(from), "{} is the one taken", name);
                     s.create_drag(t, from.0 + by.0, from.1 + by.1);
                     let after = now(&s);
                     let there = point(g, &grips(&after)[n]);
