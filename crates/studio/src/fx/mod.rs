@@ -191,6 +191,8 @@ effects! {
     Shaper "Shaper" Drive SHAPER_PARAMS Shaper;
     Plate "Plate" Reverb PLATE_PARAMS Plate;
     Shimmer "Shimmer" Reverb SHIMMER_PARAMS Shimmer;
+    Taps "Taps" Delay TAPS_PARAMS Taps;
+    Bands "Bands" Delay BANDS_PARAMS Bands;
 }
 
 impl EffectKind {

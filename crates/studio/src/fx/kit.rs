@@ -51,6 +51,16 @@ impl Ramp {
     pub fn at(&self, i: usize) -> f32 {
         self.from + self.step * (i + 1) as f32
     }
+
+    /// Nothing from end to end.
+    pub fn is_silent(&self) -> bool {
+        self.from == 0.0 && self.step == 0.0
+    }
+
+    /// The same way `by` times as far.
+    pub fn times(&self, by: f32) -> Ramp {
+        Ramp { from: self.from * by, step: self.step * by }
+    }
 }
 
 /// Blends the dry sound back over the wet: `out` holds the wet and takes the blend.
