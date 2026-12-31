@@ -1035,6 +1035,7 @@ pub fn load(id: &str, sample_rate: u32, max_frames: usize, picks: &[(usize, u32)
                 params: params.into_iter().map(|(_, p)| p).collect(),
                 all: listed,
                 latency: (latency * sample_rate as f64).round() as u32,
+                sidechain: false,
             },
         })
     }

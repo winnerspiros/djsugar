@@ -9,20 +9,24 @@ pub mod fx;
 pub mod graph;
 pub mod instrument;
 pub mod loudness;
+pub mod meters;
 pub mod mixer;
+pub mod onsets;
 pub mod param;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod plugin;
+mod pool;
 pub mod project;
 pub mod render;
 pub mod sample;
 pub mod sequence;
+mod sinc;
 pub mod tempo;
 
 pub use engine::{Command, Engine, Notes, Studio, Telemetry, connect};
 pub use param::{ParamId, ParamInfo, Slot};
 pub use project::{Bus, Clip, ClipBody, Note, Pattern, Project, Strip, Track, TrackSource};
-pub use render::{Target, freeze, render, unfreeze};
+pub use render::{Target, freeze, render, renders, unfreeze};
 pub use sample::{Bank, Sample};
 pub use tempo::{PPQ, TempoMap, Tick};
 
@@ -32,11 +36,28 @@ pub struct Setup {
     pub sample_rate: f32,
     /// The plugin helper binary, where plugins run (desktop).
     pub plugin_helper: Option<std::path::PathBuf>,
+    /// Rendering to a file: a plugin that is late is waited for, and nothing is measured for a screen.
+    pub offline: bool,
+    /// Threads that help the audio thread when a song is heavy; none given picks by the processor's cores.
+    pub helpers: Option<usize>,
+    /// Called first on each helper, to give it the audio thread's priority.
+    pub helper_start: Option<fn()>,
+    /// The plugins that run; every studio [`connect`] makes has its own.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub plugins: std::sync::Arc<plugin::Plugins>,
 }
 
 impl Setup {
     pub fn new(sample_rate: f32) -> Self {
-        Self { sample_rate, plugin_helper: None }
+        Self {
+            sample_rate,
+            plugin_helper: None,
+            offline: false,
+            helpers: None,
+            helper_start: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            plugins: std::sync::Arc::default(),
+        }
     }
 }
 

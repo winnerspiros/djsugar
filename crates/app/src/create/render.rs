@@ -11,7 +11,7 @@ use studio::fx::{EffectKind, EffectSpec};
 use studio::instrument::presets::PRESETS;
 use studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use studio::param::{Desc, ParamId, STRIP_GAIN, Slot};
-use studio::project::{Output, SampleRef, Send};
+use studio::project::{AudioClip, Output, SampleRef, Send};
 
 use super::sound::{Edit, Heard, Slicing, hear};
 use super::{Channel, Clip, Insert, Kind, Project, STEP, Sound};
@@ -76,7 +76,7 @@ pub fn click(sp: &mut studio::Project, p: &Project, shift: i64, at: u32, steps: 
     let id = sp.add_track("Click", studio::TrackSource::Instrument(InstrumentSpec::new(Inst::Drums)));
     if let Some(t) = sp.track_mut(id) {
         let body = studio::ClipBody::Pattern { id: pat, offset: 0 };
-        t.clips.push(studio::Clip { start: ticks(at), len: ticks(steps), body });
+        t.clips.push(studio::Clip::new(ticks(at), ticks(steps), body));
     }
 }
 
@@ -85,7 +85,8 @@ pub fn click(sp: &mut studio::Project, p: &Project, shift: i64, at: u32, steps: 
 pub fn tempo_map(p: &Project, shift: i64) -> studio::TempoMap {
     let start = (-shift).max(0) as u32;
     let mut m = studio::TempoMap::new(f64::from(p.bpm_at(start as f32)));
-    m.meter = u32::from(p.sig_at(start).0);
+    let (beats, unit) = p.sig_at(start);
+    m.set_meter(0, u32::from(beats), u32::from(unit));
     let end = p.tempo.last().map_or(0, |q| q.0);
     let beats = (0..=end).step_by(4).chain(p.tempo.iter().map(|q| q.0));
     let mut at: Vec<u32> = beats.filter(|&s| i64::from(s) + shift > 0).collect();
@@ -318,7 +319,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
         let Some(s) = sp.strip_mut(id) else { continue };
         let mut lane = Lane::new(ParamId::new(id, Slot::Strip, STRIP_GAIN));
         let (at, len) = (ticks(c.at), ticks(c.len));
-        lane.points = points.iter().map(|q| Point { tick: at + (q.0 * len as f32) as i64, value: db(q.1) }).collect();
+        lane.points = points.iter().map(|q| Point::new(at + (q.0 * len as f32) as i64, db(q.1))).collect();
         s.automation.push(lane);
     }
     for (ci, ch) in p.channels.iter().enumerate() {
@@ -386,7 +387,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
             let Kind::Pattern(pi) = c.kind else { continue };
             if let Some(&pid) = ids.get(&pi) {
                 let body = studio::ClipBody::Pattern { id: pid, offset: ticks(c.offset) };
-                t.clips.push(studio::Clip { start: ticks(c.at), len: ticks(c.len), body });
+                t.clips.push(studio::Clip::new(ticks(c.at), ticks(c.len), body));
             }
         }
     }
@@ -400,8 +401,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
         if let Some((sid, _)) = sample(&mut sp, &mut bank, path, &Edit::default()) {
             let rate = bank.get(sid).map_or(RATE as f32, |s| s.rate);
             let offset = (f64::from(c.offset) * p.seconds_per_step() * f64::from(rate)) as u64;
-            let body = studio::ClipBody::Audio { sample: sid, offset, gain_db: 0.0 };
-            put.push(studio::Clip { start: ticks(c.at), len: ticks(c.len), body });
+            let body = studio::ClipBody::Audio(AudioClip { offset, ..AudioClip::new(sid) });
+            put.push(studio::Clip::new(ticks(c.at), ticks(c.len), body));
         }
     }
     // Faded, reversed or fitted clips are made as they play, each a sample of its own.
@@ -414,8 +415,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
         let sid = bank.free_id().max(sp.samples.iter().map(|s| s.id + 1).max().unwrap_or(1));
         bank.put(sid, made);
         sp.samples.push(SampleRef { id: sid, name: format!("Clip {sid}"), path: None });
-        let body = studio::ClipBody::Audio { sample: sid, offset: 0, gain_db: 0.0 };
-        put.push(studio::Clip { start: ticks(c.at), len: ticks(c.len), body });
+        put.push(studio::Clip::audio(ticks(c.at), ticks(c.len), sid));
     }
     if !put.is_empty() {
         let id = sp.add_track("Audio", studio::TrackSource::Audio);
@@ -427,12 +427,17 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     Built { project: sp, bank, tracks, strips }
 }
 
+/// The studio at `rate`, with the helper its plugins run in.
+pub fn setup(rate: f32) -> studio::Setup {
+    studio::Setup { plugin_helper: djsugar_engine::plugin_helper(), ..studio::Setup::new(rate) }
+}
+
 /// The project played into interleaved stereo at `rate`.
 pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     let clips = clips(p, what);
     let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
     let b = to_studio(p, &clips, &mut Decoded::default());
-    let setup = studio::Setup::new(rate as f32);
+    let setup = setup(rate as f32);
     let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (0, ticks(end)), TAIL);
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
@@ -482,7 +487,7 @@ pub fn export_parts(p: &Project, stems: bool, dir: &Path, format: Format) -> Res
         let clips = clips(p, What::Song);
         let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
         let b = to_studio(p, &clips, &mut Decoded::default());
-        let setup = studio::Setup::new(rate as f32);
+        let setup = setup(rate as f32);
         for t in &b.project.tracks {
             let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Stem(t.id), (0, ticks(end)), TAIL);
             parts.push((t.name.clone(), out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()));
@@ -693,7 +698,10 @@ mod tests {
         p.clips = vec![c];
         let sp = to_studio(&p, &p.clips, &mut d).project;
         let audio = sp.tracks.iter().find(|t| t.name == "Audio").unwrap();
-        assert!(matches!(audio.clips[0].body, studio::ClipBody::Audio { offset: 0, .. }), "made as it plays");
+        assert!(
+            matches!(audio.clips[0].body, studio::ClipBody::Audio(AudioClip { offset: 0, .. })),
+            "made as it plays"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

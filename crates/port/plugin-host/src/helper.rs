@@ -115,6 +115,9 @@ fn main() {
     let info = &loaded.info;
     say(&format!("name\t{}", clean(&info.name)));
     say(&format!("latency\t{}", info.latency));
+    if info.sidechain {
+        say("sidechain");
+    }
     for (i, p) in info.params.iter().enumerate() {
         shm::store_f32(&h.params[i], p.value as f32);
         say(&format!("param\t{}\t{}\t{}\t{}\t{}\t{}", p.min, p.max, p.default, p.value, p.id, clean(&p.name)));
@@ -315,6 +318,7 @@ fn run_audio(shm: &Shm, mut fx: Box<dyn Effect>) {
     // All buffers up front: nothing allocates per block.
     let mut input = vec![vec![0.0f32; max]; CHANNELS];
     let mut output = vec![vec![0.0f32; max]; CHANNELS];
+    let mut side = vec![vec![0.0f32; max]; CHANNELS];
     let mut params = [0.0f32; MAX_PARAMS];
     let mut events = Vec::with_capacity(MAX_EVENTS);
     let mut stdin = std::io::stdin().lock();
@@ -341,6 +345,12 @@ fn run_audio(shm: &Shm, mut fx: Box<dyn Effect>) {
         }
         for (ch, buf) in input.iter_mut().enumerate() {
             shm.read(false, ch, &mut buf[..frames]);
+        }
+        if h.side.load(Ordering::Relaxed) != 0 {
+            for (ch, buf) in side.iter_mut().enumerate() {
+                shm.read(false, CHANNELS + ch, &mut buf[..frames]);
+            }
+            fx.sidechain([&side[0][..frames], &side[1][..frames]]);
         }
         for (p, a) in params.iter_mut().zip(&h.params) {
             *p = shm::load_f32(a);

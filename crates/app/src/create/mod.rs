@@ -6,6 +6,7 @@ pub mod ideas;
 pub mod live;
 pub mod look;
 pub mod midi;
+pub mod plugins;
 pub mod render;
 pub mod sound;
 pub mod surface;

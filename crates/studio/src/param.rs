@@ -17,8 +17,18 @@ pub enum Slot {
 pub const STRIP_GAIN: u8 = 0;
 pub const STRIP_PAN: u8 = 1;
 pub const STRIP_MUTE: u8 = 2;
-/// Send `n`'s level is `STRIP_SEND + n`.
+/// Send `n`'s level is `STRIP_SEND + n`, up to [`STRIP_FX`].
 pub const STRIP_SEND: u8 = 3;
+/// The strip's inserts as a whole: 1 on, 0 passed by.
+pub const STRIP_FX: u8 = 251;
+pub const STRIP_SWAP: u8 = 252;
+pub const STRIP_FLIP: u8 = 253;
+pub const STRIP_TRIM: u8 = 254;
+pub const STRIP_WIDTH: u8 = 255;
+
+/// An insert's knobs are its effect's, from 0; these two are the slot's own.
+pub const INSERT_ON: u8 = 254;
+pub const INSERT_MIX: u8 = 255;
 
 /// A parameter: strip id (a track's or bus's id, 0 for the master), slot, index within the slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -85,8 +95,20 @@ pub struct ParamInfo {
     pub desc: Desc,
 }
 
-pub const STRIP_PARAMS: [Desc; 3] =
-    [desc("Volume", -60.0, 6.0, 0.0), desc("Pan", -1.0, 1.0, 0.0), desc("Mute", 0.0, 1.0, 0.0)];
+/// A strip's own knobs, by index.
+pub const STRIP_PARAMS: [(u8, Desc); 8] = [
+    (STRIP_GAIN, desc("Volume", -60.0, 6.0, 0.0)),
+    (STRIP_PAN, desc("Pan", -1.0, 1.0, 0.0)),
+    (STRIP_MUTE, desc("Mute", 0.0, 1.0, 0.0)),
+    (STRIP_WIDTH, desc("Width", 0.0, 2.0, 1.0)),
+    (STRIP_TRIM, desc("Trim", -24.0, 24.0, 0.0)),
+    (STRIP_FLIP, desc("Flip polarity", 0.0, 1.0, 0.0)),
+    (STRIP_SWAP, desc("Swap sides", 0.0, 1.0, 0.0)),
+    (STRIP_FX, desc("Effects on", 0.0, 1.0, 1.0)),
+];
+/// A slot's own knobs, by index.
+pub const INSERT_PARAMS: [(u8, Desc); 2] =
+    [(INSERT_MIX, desc("Mix", 0.0, 1.0, 1.0)), (INSERT_ON, desc("On", 0.0, 1.0, 1.0))];
 pub const SEND_PARAM: Desc = desc("Send", -60.0, 6.0, -60.0);
 
 #[cfg(test)]
