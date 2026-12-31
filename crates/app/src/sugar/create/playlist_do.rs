@@ -171,7 +171,7 @@ impl Create {
             Ct::Copy | Ct::Cut => {
                 self.list.copied =
                     v.iter().map(|&i| Clip { launched: false, ..self.project.clips[i].clone() }).collect();
-                let plays = self.list.copied.iter().filter_map(|c| pattern_of(c));
+                let plays = self.list.copied.iter().filter_map(pattern_of);
                 self.list.copied_of = plays.map(|n| (n, self.project.patterns[n].clone())).collect();
                 if c == Ct::Cut {
                     self.delete();
