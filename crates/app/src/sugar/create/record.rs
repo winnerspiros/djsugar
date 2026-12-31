@@ -128,12 +128,16 @@ struct Taking {
 const ON: u32 = 14_400;
 /// The level's strip over the recorder's buttons.
 const METER: f32 = 6.0;
+/// The most inputs recorded at once, each to a track of its own.
+const LANES: usize = 8;
 /// The least height the song keeps over the takes.
 const SONG_LEAST: f32 = 150.0;
 /// From this height the takes and the recorder both have room.
 const ROOMY: f32 = 520.0;
 /// How long a probe is listened for.
 const PROBED: std::time::Duration = std::time::Duration::from_millis(1_300);
+/// An input that never gets over this has nothing in it: 60 dB under full.
+const SILENT: f32 = 1e-3;
 /// The least of a pass worth a take, in steps.
 const LEAST: f64 = 2.0;
 
@@ -144,8 +148,9 @@ pub struct Recorder {
     /// The inputs offered, by name; the last is all that plays.
     inputs: Vec<String>,
     input: usize,
-    picks: Vec<Pick>,
-    pick: Option<Pick>,
+    /// The ways its channels can be taken: a pair, one, or each on its own at once; and the one chosen.
+    ways: Vec<Vec<Pick>>,
+    way: usize,
     /// Decibels.
     gain: f32,
     hear: bool,
@@ -176,8 +181,8 @@ impl Default for Recorder {
             list: None,
             inputs: Vec::new(),
             input: 0,
-            picks: Vec::new(),
-            pick: None,
+            ways: Vec::new(),
+            way: 0,
             gain: 0.0,
             hear: false,
             punch: (false, false),
@@ -414,12 +419,16 @@ impl Create {
                 say(s, "Allow DJ Sugar to use the microphone, then tap Rec".into());
                 return false;
             }
-            Line::open(&r.inputs[r.input], r.pick).map(|(l, heard)| (Input::Line(l), Some(heard)))
+            Line::open(&r.inputs[r.input], r.ways.get(r.way).map_or(&[][..], |w| w))
+                .map(|(l, heard)| (Input::Line(l), Some(heard)))
         };
         let made = opened.and_then(|(input, heard)| Ok((Tape::new(input, s.out_rate)?, heard)));
         match made {
             Ok((tape, heard)) => {
-                r.picks = Pick::all(tape.channels);
+                r.ways = Pick::all(tape.channels).into_iter().map(|p| vec![p]).collect();
+                if tape.channels > 1 {
+                    r.ways.push((0..tape.channels.min(LANES)).map(Pick::One).collect());
+                }
                 tape.gain(djsugar_studio::dsp::db_to_gain(r.gain));
                 let step = f64::from(tape.rate) / f64::from(s.out_rate.max(1));
                 r.tape = Some(tape);
@@ -519,14 +528,13 @@ impl Create {
             Rc::Input(i) => {
                 r.list = None;
                 r.input = usize::from(i).min(r.inputs.len().saturating_sub(1));
-                r.pick = None;
+                (r.ways, r.way) = (Vec::new(), 0);
                 r.save();
                 self.line_down();
                 self.line_up(s);
             }
             Rc::Channels => {
-                let at = r.pick.and_then(|p| r.picks.iter().position(|q| *q == p)).unwrap_or(0);
-                r.pick = r.picks.get((at + 1) % r.picks.len().max(1)).copied();
+                r.way = (r.way + 1) % r.ways.len().max(1);
                 self.line_down();
                 self.line_up(s);
             }
@@ -634,11 +642,12 @@ impl Create {
         let Some((probe, _)) = self.rec.probing.take_if(|p| p.1.elapsed() > PROBED) else { return };
         let (Some(desk), Some(tape)) = (&mut self.booth, &self.rec.tape) else { return };
         let (x, first) = tape.cut();
+        let x = x.first().map_or(&[][..], |x| x);
         let mut beats = Vec::new();
         desk.beats(&mut beats);
         desk.note(None);
         let rates = (f64::from(desk.rate), f64::from(tape.rate));
-        let Some(late) = delay(&probe, desk.began(), &beats, (&x, first), rates) else {
+        let Some(late) = delay(&probe, desk.began(), &beats, (x, first), rates) else {
             return say(s, "The input did not hear it: turn the speakers up, or set Earlier by ear".into());
         };
         let r = &mut self.rec;
@@ -714,43 +723,69 @@ impl Create {
         if !self.rec.open {
             self.line_down();
         }
-        if x.len() < rate as usize / 10 {
+        // Of several inputs, only those with something in them.
+        let loud = |x: &Vec<[f32; 2]>| x.iter().any(|f| f[0].abs().max(f[1].abs()) > SILENT);
+        let mut lanes = x;
+        if lanes.len() > 1 {
+            lanes.retain(loud);
+        }
+        if lanes.first().is_none_or(|x| x.len() < rate as usize / 10) {
             return say(s, "Nothing was heard".into());
         }
         let Dest::Song(on) = t.dest else {
-            let (left, right) = x.into_iter().map(|f| (f[0], f[1])).unzip();
-            return self.rec_kept(s, t.dest, Sample { rate: rate as f32, left, right });
+            // The editor holds one sound: all of them together.
+            if t.dest == Dest::Editor && lanes.len() > 1 {
+                let n = lanes.iter().map(Vec::len).min().unwrap_or(0);
+                let sum = |i: usize| lanes.iter().fold([0.0f32; 2], |a, x| [a[0] + x[i][0], a[1] + x[i][1]]);
+                lanes = vec![(0..n).map(sum).collect()];
+            }
+            for x in lanes {
+                let (left, right) = x.into_iter().map(|f| (f[0], f[1])).unzip();
+                self.rec_kept(s, t.dest, Sample { rate: rate as f32, left, right });
+            }
+            return;
         };
         let out = self.booth.as_ref().map_or(48_000.0, |b| f64::from(b.rate));
         let round = (t.clock.frame(f64::from(t.round.0)) as u64, t.clock.frame(f64::from(t.round.1)).round() as u64);
         let all = passes(&t.beats, (out, f64::from(rate)), late, round, latest);
-        let laid = |origin| lay((&x, first, rate), &all, &t.clock, t.kept, origin);
-        let Some(mut made) = laid(None) else { return say(s, "Stopped before the part to record".into()) };
-        let on = on.filter(|&i| self.project.clips.get(i).is_some_and(|c| takes_into(c, made.span)));
-        if let Some(c) = on.and_then(|i| self.project.clips.get(i)) {
-            // In a clip's stack every take starts where the first does, so a cut piece can play any of them.
-            made = laid(Some(c.at - c.offset)).unwrap_or(made);
-        }
         let Some(dir) = super::sound::own_dir("takes") else { return say(s, "No room to keep the take".into()) };
         let stamp = super::sound::stamp();
-        let mut files = Vec::new();
-        for (k, take) in made.takes.iter().enumerate() {
-            let path = dir.join(format!("take-{stamp}-{}.opus", k + 1));
-            if let Err(e) = super::sound::write_audio(&path, take) {
-                return say(s, e);
+        let mut ready = Vec::new();
+        for (lane, x) in lanes.iter().enumerate() {
+            let laid = |origin| lay((x, first, rate), &all, &t.clock, t.kept, origin);
+            let Some(mut made) = laid(None) else { return say(s, "Stopped before the part to record".into()) };
+            // The first input goes into the clip chosen, the others on tracks of their own.
+            let into = |i: &usize| self.project.clips.get(*i).is_some_and(|c| takes_into(c, made.span));
+            let on = on.filter(|_| lane == 0).filter(into);
+            if let Some(c) = on.and_then(|i| self.project.clips.get(i)) {
+                // In a clip's stack every take starts where the first does, so a cut piece can play any of them.
+                made = laid(Some(c.at - c.offset)).unwrap_or(made);
             }
-            files.push(path);
+            let mut files = Vec::new();
+            for (k, take) in made.takes.iter().enumerate() {
+                let path = dir.join(format!("take-{stamp}-{}-{}.opus", lane + 1, k + 1));
+                if let Err(e) = super::sound::write_audio(&path, take) {
+                    return say(s, e);
+                }
+                files.push(path);
+            }
+            ready.push((on, files, made.origin, made.span));
         }
         self.edit();
-        let n = files.len();
-        self.clip = Some(put(&mut self.project, on, files, made.origin, made.span));
+        let (n, tracks) = (ready.iter().map(|r| r.1.len()).max().unwrap_or(0), ready.len());
+        let mut chosen = None;
+        for (on, files, origin, span) in ready {
+            let i = put(&mut self.project, on, files, origin, span);
+            chosen = chosen.or(Some(i));
+        }
+        self.clip = chosen;
         self.section = SONG;
         // Several at once are there to be chosen from.
         (self.rec.takes, self.rec.page) = (self.rec.takes || n > 1, 0);
-        let told = if n > 1 {
-            format!("{n} takes are on the song: drag along one to play that part of it")
-        } else {
-            "The take is on the song".into()
+        let told = match (n, tracks) {
+            (2.., _) => format!("{n} takes are on the song: drag along one to play that part of it"),
+            (_, 2..) => format!("{tracks} inputs are on the song, each on its own track"),
+            _ => "The take is on the song".into(),
         };
         say(s, told);
     }
@@ -761,12 +796,12 @@ impl Create {
             return self.ed_take(s, x);
         }
         let Some(dir) = super::sound::own_dir("takes") else { return say(s, "No room to keep the take".into()) };
-        let path = dir.join(format!("take-{}.opus", super::sound::stamp()));
+        let n = self.project.channels.iter().filter(|c| c.name.starts_with("Take")).count() + 1;
+        let path = dir.join(format!("take-{}-{n}.opus", super::sound::stamp()));
         if let Err(e) = super::sound::write_audio(&path, &x) {
             return say(s, e);
         }
         self.edit();
-        let n = self.project.channels.iter().filter(|c| c.name.starts_with("Take")).count() + 1;
         self.channel = self.project.add_channel(&format!("Take {n}"), Sound::Sample(path, Edit::default()));
         say(s, format!("Take {n} is a channel"));
     }
@@ -937,9 +972,10 @@ impl Create {
         let label = if rec { format!("Stop {:.1}s", c.seconds()) } else { "Record".into() };
         let name = c.inputs.get(c.input).map_or("Input", String::as_str);
         let name: String = name.chars().take(22).collect();
-        let pick = match c.pick.or(c.picks.first().copied()) {
-            Some(Pick::Two(i)) => format!("In {}+{}", i + 1, i + 2),
-            Some(Pick::One(i)) => format!("In {}", i + 1),
+        let pick = match c.ways.get(c.way).map(Vec::as_slice) {
+            Some([Pick::Two(i)]) => format!("In {}+{}", i + 1, i + 2),
+            Some([Pick::One(i)]) => format!("In {}", i + 1),
+            Some(all) => format!("In 1 to {}, each", all.len()),
             None => "In".into(),
         };
         let gain = format!("Gain {:+.0}", c.gain);
@@ -949,7 +985,7 @@ impl Create {
             row::button(label, if rec { Look::Main(kit::REC) } else { Look::On(kit::REC) }, cr(Rc::Take)),
             row::button(name, on(c.list == Some(List::Inputs), kit::AUDIO), cr(Rc::Inputs)),
         ];
-        if c.picks.len() > 1 && !c.all_that_plays() {
+        if c.ways.len() > 1 && !c.all_that_plays() {
             items.push(row::plain(pick, cr(Rc::Channels)));
         }
         if !c.all_that_plays() {
@@ -1100,9 +1136,14 @@ mod tests {
         feed: Feed,
         behind: std::collections::VecDeque<[f32; 2]>,
         heard: Vec<f32>,
+        lanes: usize,
     }
 
     fn rig(p: Project, late: usize) -> Rig {
+        lanes(p, late, 1)
+    }
+
+    fn lanes(p: Project, late: usize, lanes: usize) -> Rig {
         let mut s = State::new(None, |_| None, None, RATE);
         s.view = crate::state::View::Create;
         let c = &mut s.create;
@@ -1110,11 +1151,11 @@ mod tests {
         let (live, voice) = crate::create::live::Live::start(&c.project, c.what(), RATE as f32);
         let (desk, voice) = booth::open(voice, live.telemetry().clone(), RATE as f32);
         (c.live, c.booth) = (Some(live), Some(desk));
-        let (line, feed) = Line::fed(RATE);
+        let (line, feed) = Line::fed(RATE, lanes);
         c.rec.tape = Some(Tape::new(Input::Line(line), RATE).unwrap());
         c.rec.open = true;
-        let behind = std::iter::repeat_n([0.0; 2], late).collect();
-        Rig { s, voice, feed: Box::new(feed), behind, heard: Vec::new() }
+        let behind = std::iter::repeat_n([0.0; 2], late * lanes).collect();
+        Rig { lanes, s, voice, feed: Box::new(feed), behind, heard: Vec::new() }
     }
 
     impl Rig {
@@ -1124,8 +1165,12 @@ mod tests {
                 let (mut l, mut r) = ([0.0; 480], [0.0; 480]);
                 self.voice.render(&mut l, &mut r);
                 self.heard.extend(l);
-                self.behind.extend(l.iter().zip(&r).map(|(l, r)| [*l, *r]));
-                let now: Vec<[f32; 2]> = self.behind.drain(..480).collect();
+                // Every lane but the second hears the song, each later one quieter.
+                for (l, r) in l.iter().zip(&r) {
+                    let g = |n: usize| if n == 1 { 0.0 } else { 1.0 / (n + 1) as f32 };
+                    self.behind.extend((0..self.lanes).map(|n| [*l * g(n), *r * g(n)]));
+                }
+                let now: Vec<[f32; 2]> = self.behind.drain(..480 * self.lanes).collect();
                 (self.feed)(&now);
                 if k % 20 == 0 {
                     self.s.with_create(|c, s| c.refresh(s));
@@ -1202,6 +1247,30 @@ mod tests {
         assert_eq!((c.at, c.len, c.take_of()), (16, 16, Some((1, 4))));
         let _ = std::fs::remove_dir_all(dir);
         crate::store::keep_in(None);
+    }
+
+    #[test]
+    fn each_input_with_something_in_it_gets_a_track_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("create-lanes-{}", std::process::id()));
+        crate::store::keep_in(Some(dir.clone()));
+        let mut p = project();
+        p.clips.push(Clip::new(0, 0, 32, Kind::Pattern(0)));
+        let mut r = lanes(p, 0, 3);
+        r.press(Rc::Take);
+        r.run(150);
+        r.press(Rc::Take);
+        r.run(1);
+        let made: Vec<_> = r.s.create.project.clips[1..].iter().map(|c| (c.track, c.at, c.kind.clone())).collect();
+        assert_eq!(made.len(), 2, "the silent one is left out: {made:?}");
+        assert_eq!((made[0].0, made[0].1, made[1].0, made[1].1), (1, 0, 2, 0));
+        let top = |k: &Kind| {
+            let Kind::Audio(path) = k else { panic!() };
+            sugar_decode::file(path).unwrap().frames.iter().fold(0.0f32, |m, f| m.max(f[0].abs()))
+        };
+        let (a, b) = (top(&made[0].2), top(&made[1].2));
+        assert!((a / b - 3.0).abs() < 0.3, "the first and the third: {a} and {b}");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -120,6 +120,8 @@ pub struct Line {
     pub name: String,
     /// How many channels the device has.
     pub channels: usize,
+    /// Picks taken at once: each frame's come one after another.
+    pub lanes: usize,
     /// Frames that have come since it opened, those lost to a full queue too.
     pub came: Arc<AtomicU64>,
     /// Set when the device goes away.
@@ -129,57 +131,65 @@ pub struct Line {
     thread: Option<JoinHandle<()>>,
 }
 
-type Opened = (cpal::Stream, u32, String, usize);
+type Opened = (cpal::Stream, u32, String, usize, usize);
 
 fn open_line(
     wanted: &str,
-    pick: Option<Pick>,
+    picks: &[Pick],
     (came, lost): (Arc<AtomicU64>, Arc<AtomicBool>),
-    make: impl FnOnce(u32) -> [rtrb::Producer<[f32; 2]>; 2],
+    make: impl FnOnce(u32, usize) -> [rtrb::Producer<[f32; 2]>; 2],
 ) -> Result<Opened, String> {
     let device = if no_audio() { None } else { find_input(wanted) }.ok_or("No microphone found")?;
     let name = crate::output::device_name(&device);
     let config = device.default_input_config().map_err(|e| format!("Could not open {name}: {e}"))?;
     let (channels, rate) = (usize::from(config.channels()).max(1), config.sample_rate());
-    let pick = pick.unwrap_or(if channels == 2 { Pick::Two(0) } else { Pick::One(0) });
-    let mut to = make(rate);
+    let own = if channels >= 2 { Pick::Two(0) } else { Pick::One(0) };
+    let picks = if picks.is_empty() { vec![own] } else { picks.to_vec() };
+    let lanes = picks.len();
+    let [mut kept, mut heard] = make(rate, lanes);
     let stream = input_stream(&device, &config, None, &lost, move |data: &[f32]| {
         let frames = data.chunks_exact(channels);
         let n = frames.len() as u64;
         for f in frames {
-            let x = pick.of(f);
-            for tx in &mut to {
-                let _ = tx.push(x);
+            // All of a frame or none of it, so the lanes never slip.
+            if kept.slots() >= lanes {
+                for p in &picks {
+                    let _ = kept.push(p.of(f));
+                }
             }
+            // What is heard back is all of them together.
+            let sum = picks.iter().map(|p| p.of(f)).fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+            let _ = heard.push(sum);
         }
         came.fetch_add(n, Ordering::Release);
     })
     .map_err(|e| format!("Could not open {name}: {e}"))?;
-    Ok((stream, rate, name, channels))
+    Ok((stream, rate, name, channels, lanes))
 }
 
 impl Line {
-    /// Opens the input device of this name (empty for the default one) and starts taking `pick` from it. Beside
-    /// it comes the same sound again for the audio thread to play back as it is sung or played.
-    pub fn open(device: &str, pick: Option<Pick>) -> Result<(Line, rtrb::Consumer<[f32; 2]>), String> {
+    /// Opens the input device of this name (empty for the default one) and starts taking `picks` from it (none for its
+    /// first or its pair). Beside it comes the same sound again for the audio thread to play back as it is sung or played.
+    pub fn open(device: &str, picks: &[Pick]) -> Result<(Line, rtrb::Consumer<[f32; 2]>), String> {
         let (stop, lost) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let came = Arc::new(AtomicU64::new(0));
         let (tell, told) = channel();
         let thread = std::thread::Builder::new()
             .name("line-in".into())
             .spawn({
-                let (stop, lost, came, wanted) = (stop.clone(), lost.clone(), came.clone(), device.to_string());
+                let (stop, lost, came) = (stop.clone(), lost.clone(), came.clone());
+                let (wanted, picks) = (device.to_string(), picks.to_vec());
                 move || {
                     let mut ends = None;
-                    let opened = open_line(&wanted, pick, (came, lost), |rate| {
-                        let (tx, rx) = rtrb::RingBuffer::new(rate as usize * QUEUE);
+                    let opened = open_line(&wanted, &picks, (came, lost), |rate, lanes| {
+                        let (tx, rx) = rtrb::RingBuffer::new(rate as usize * QUEUE * lanes);
                         let (hear, heard) = rtrb::RingBuffer::new(rate as usize / 4);
                         ends = Some((rx, heard));
                         [tx, hear]
                     });
                     let stream = match (opened, ends) {
-                        (Ok((stream, rate, name, channels)), Some(ends)) => {
-                            let _ = tell.send(Ok((ends, rate, name, channels)));
+                        (Ok((stream, rate, name, channels, lanes)), Some(ends)) => {
+                            let _ = tell.send(Ok((ends, rate, name, channels, lanes)));
                             stream
                         }
                         (Err(why), _) => return drop(tell.send(Err(why))),
@@ -192,19 +202,21 @@ impl Line {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let ((rx, heard), rate, name, channels) =
+        let ((rx, heard), rate, name, channels, lanes) =
             told.recv().map_err(|_| "Could not open the microphone".to_string())??;
-        Ok((Line { rate, name, channels, came, lost, rx, stop, thread: Some(thread) }, heard))
+        Ok((Line { rate, name, channels, lanes, came, lost, rx, stop, thread: Some(thread) }, heard))
     }
 
-    /// A line fed by hand at `rate`, for trying a recording without a device; its sound and count go in at once.
-    pub fn fed(rate: u32) -> (Line, impl FnMut(&[[f32; 2]])) {
-        let (mut tx, rx) = rtrb::RingBuffer::new(rate as usize * QUEUE);
+    /// A line of `lanes` fed by hand at `rate`, for trying a recording without a device; its sound and count go in
+    /// at once.
+    pub fn fed(rate: u32, lanes: usize) -> (Line, impl FnMut(&[[f32; 2]])) {
+        let (mut tx, rx) = rtrb::RingBuffer::new(rate as usize * QUEUE * lanes);
         let came = Arc::new(AtomicU64::new(0));
         let line = Line {
             rate,
             name: "fed".into(),
             channels: 2,
+            lanes,
             came: came.clone(),
             lost: Arc::default(),
             rx,
@@ -215,14 +227,14 @@ impl Line {
             for f in x {
                 let _ = tx.push(*f);
             }
-            came.fetch_add(x.len() as u64, Ordering::Release);
+            came.fetch_add((x.len() / lanes) as u64, Ordering::Release);
         };
         (line, feed)
     }
 
-    /// Everything that came since the last call.
+    /// Every whole frame that came since the last call, its lanes one after another.
     pub fn take(&mut self, out: &mut Vec<[f32; 2]>) {
-        let n = self.rx.slots();
+        let n = self.rx.slots() / self.lanes * self.lanes;
         if let Ok(chunk) = self.rx.read_chunk(n) {
             let (a, b) = chunk.as_slices();
             out.extend_from_slice(a);
@@ -256,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_line_hands_over_what_came_and_counts_it() {
-        let (mut line, mut feed) = Line::fed(8_000);
+        let (mut line, mut feed) = Line::fed(8_000, 1);
         feed(&[[0.5, -0.5]; 100]);
         let mut got = Vec::new();
         line.take(&mut got);
