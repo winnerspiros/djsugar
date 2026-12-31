@@ -4,7 +4,7 @@
 use super::audio_panel::Au;
 use super::browser::Br;
 use super::browser_files::{self, Sh as File};
-use super::edit::{Act, Ed};
+use super::edit::{Act, Ed, Lane};
 use super::export::Ex;
 use super::files::{Fl, List};
 use super::files_kept::Do;
@@ -194,6 +194,7 @@ fn sheet(t: File) -> Hint {
         File::Tab(browser_files::EXPORT) => ("The song, its stems or its strips as sound files", "Ctrl R"),
         File::Tab(browser_files::DEVICES) => ("Keyboards, pads and synths Create works with", ""),
         File::Tab(browser_files::TIED) => ("Which control of your gear turns what", ""),
+        File::Tab(browser_files::AUDIO) => ("What you hear Create from, and how quickly it answers", ""),
         File::Tab(_) => ("In time with other gear and apps", ""),
         File::Body => ("Drag to scroll", ""),
         File::Close => ("Back to the song", "Escape"),
@@ -242,14 +243,27 @@ fn midi(t: Md) -> Hint {
         Md::Port(_) => "The output the synth is on",
         Md::Channel(..) => "The synth's MIDI channel",
         Md::Program(..) => "The sound the synth is told to play",
-        Md::Mode(_) => "How the control sends its turns",
-        Md::Flip(_) => "Turns the other way round",
         Md::Forget(_) => "Unties the control",
         Md::ClockTo(_) => "Sends the tempo to this output",
         Md::Nudge(..) => "The clock sent a little earlier or later",
         Md::FollowIn(_) => "Plays in time with this input's clock",
         Md::TimeCode => "Sends where the song is as MIDI time code",
         Md::KeepsOn => "The clock goes on while the song stands",
+        Md::Tie(_) => "How the tied control turns its knob",
+        Md::Mmc => "Tells tape machines and recorders to start and stop along",
+        Md::Buttons(_) => "Which of your gear's own play and record buttons are heard",
+        Md::Watch => "Shows the last messages that came in",
+        Md::Open(_) => "The device's own page",
+        Md::Shut => "Back to the list",
+        Md::Only(_) => "The one MIDI channel it is heard on, or all",
+        Md::Touch(_) => "How hard this device is played for how loud",
+        Md::Knobs(_) => "Its knobs work, or are left alone",
+        Md::Zone(_) => "A stretch of its keys that plays a channel of its own",
+        Md::Template(_) => "Which gear it is taken for",
+        Md::KeepTies => "Keeps what its knobs turn, for another song",
+        Md::PutTies(_) => "Its knobs turn what they did when this was kept",
+        Md::DropTies(_) => "Lets this set of ties go",
+        Md::Hard(_) => "What is sent to the hardware synth",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => "",
     };
@@ -267,6 +281,7 @@ fn browse(t: Br) -> Hint {
         Br::InTime => "Sounds are heard in the song's tempo and key, on its beat",
         Br::Keep => "Keeps the open channel's sound among your own",
         Br::Beat => "Takes the drum pattern out of the picked song",
+        Br::SongBeat => "Takes the drum pattern out of the song you picked last",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => "",
     };
@@ -326,6 +341,22 @@ fn roll(t: Pr) -> Hint {
         Pr::Delete => ("Takes the chosen notes away", "Delete"),
         Pr::All => ("Chooses every note", "Ctrl A"),
         Pr::Invert => ("Chooses the others instead", ""),
+        Pr::Next(_) => ("A chord that goes well after the one at the marker", ""),
+        Pr::WholeTune => ("Chords, a bass and a melody, each on a channel", ""),
+        Pr::KeepMidi => ("Keeps the notes as a MIDI file", ""),
+        Pr::Another => ("The tool's next idea", ""),
+        Pr::Names => ("The chords' names along the ruler", ""),
+        Pr::Backdrop => ("The picked sound drawn behind the notes", ""),
+        Pr::Replace => ("A take clears the notes it comes to", ""),
+        Pr::LoopSpan => ("Goes round the chosen notes while it plays", ""),
+        Pr::Space(_) => ("Puts time in, or takes it out", ""),
+        Pr::MarkHere | Pr::Mark(_) => ("A named place in the pattern", ""),
+        Pr::Preset(_) => ("The tool's knobs as this was kept", ""),
+        Pr::KeepKnobs => ("Keeps the tool's knobs as they stand", ""),
+        Pr::SendTo(_) => ("Moves the chosen notes to this channel", ""),
+        Pr::Copying => ("A copy of the notes stays behind", ""),
+        Pr::FindKey => ("Tells the song's key from its notes", ""),
+        Pr::Rekey => ("Notes go along when the key is changed", ""),
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => ("", ""),
     }
@@ -378,6 +409,10 @@ fn song(t: Sg) -> Hint {
             playlist_more::Page::Place => ("Lines the chosen clips up, or fills the song with them", ""),
             playlist_more::Page::Patterns => ("Another pattern for the chosen clips", ""),
             playlist_more::Page::Sources => ("Everything the song plays, and how often", ""),
+            playlist_more::Page::Loops => ("The best loops in the clip's song", ""),
+            playlist_more::Page::Bars => ("How many bars long the clip's sound is", ""),
+            playlist_more::Page::Find => ("Type what you want to do to the song; Enter does the first", "Alt K"),
+            playlist_more::Page::Chords => ("Chords written along the song, and played", ""),
         },
         Sg::Menu(_) | Sg::Row(_) => ("Tap to pick; drag to scroll", ""),
         Sg::Shut => ("", ""),
@@ -400,7 +435,10 @@ fn song(t: Sg) -> Hint {
             Lk::Knobs => ("The chosen clips' knobs under the song", ""),
             Lk::Crossfade => ("Audio clips laid over one another fade into each other", ""),
             Lk::Match => ("Songs put in are fitted to the tempo and key", ""),
-            #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
+            Sg::Type(_) => ("Type the number", ""),
+        Sg::Jump(_) => ("The tempo changes at once here, or little by little", ""),
+        Sg::Untempo(_) => ("Takes this tempo away", ""),
+        #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
             _ => ("", ""),
         },
         Sg::Pattern(_) => ("The next touch puts this pattern in", ""),
@@ -512,6 +550,20 @@ fn more(t: Mo) -> Hint {
         Mo::Sound => "The chosen clips play the picked sound",
         Mo::Level => "As loud as the sound goes before it clips",
         Mo::Close => "Deletes the clips and closes the gap",
+        Mo::Only => "Hears the chosen clips alone",
+        Mo::Unmute => "Hears every clip again",
+        Mo::Strip => "Cuts the silences out of the chosen clips",
+        Mo::Whole => "The chosen clips as long as their patterns",
+        Mo::Row(_) => "Lays the chosen clips end to end",
+        Mo::Follow => "Draws the clip's loudness as a line for a knob to follow",
+        Mo::Marks => "Names the song's sections along the ruler",
+        Mo::Loop(_) => "Trims the clip to this loop",
+        Mo::Bars(_) => "Fits the sound to the song by this length",
+        Mo::Find | Mo::FindOn => "Type what you want to do to the song; Enter does the first",
+        Mo::Chords(_) => "Writes these chords along the song, a bar each",
+        Mo::PlayChords => "Plays the song's chords on the open channel",
+        Mo::PlayBass => "Plays a bass under the song's chords on the open channel",
+        Mo::ReadChords => "Names the chords the clip plays along the song",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => "",
     };
@@ -520,6 +572,7 @@ fn more(t: Mo) -> Hint {
 
 fn in_rack(t: Rk) -> Hint {
     use rack::Page;
+    use rack_arp::Fg;
     match t {
         Rk::Sheet(Page::Pattern) => ("The patterns: pick, move, split, colour", ""),
         Rk::Sheet(Page::Steps) => ("Works on the open channel's steps", ""),
@@ -563,7 +616,13 @@ fn in_rack(t: Rk) -> Hint {
         Rk::ToNotes => ("Makes the steps notes, for the piano roll", ""),
         Rk::ToSteps => ("Makes the notes steps", ""),
         Rk::Knob(_) => ("Drag to change how the channel plays", ""),
-        Rk::Arp(_) => ("The order the held notes are played in", ""),
+        Rk::Glide => ("Every note slides from the one before", ""),
+        Rk::Figure(Fg::Write) => ("Writes the chord and arpeggio out as notes", ""),
+        Rk::Figure(Fg::Copy) => ("Copies the chord and arpeggio, for another channel", ""),
+        Rk::Figure(Fg::Clear) => ("Takes the chord and arpeggio off", ""),
+        Rk::Figure(Fg::Keys) => ("The keys of the chord: tap one in or out", ""),
+        Rk::Figure(Fg::Steps) => ("Draw the arpeggio's own pattern", ""),
+        Rk::Figure(_) => ("The chord and arpeggio one key plays", ""),
         Rk::Mono => ("One note at a time", ""),
         Rk::Layer(_) => ("This channel plays along with the open one", ""),
         Rk::Colour(_) => ("Colours the channel", ""),
@@ -610,6 +669,8 @@ fn mix(t: Mx) -> Hint {
         Mx::Cross(..) => ("Joins the row to the column, or parts them", ""),
         Mx::Ground(_) => ("Drag to scroll", ""),
         Mx::Loud(_) => ("Measures the master and makes it as loud as it should be", ""),
+        Mx::Follow(_) => ("Knobs that follow a sound, and the strip's time", ""),
+        Mx::Auto(_) => ("Sets levels, sides and room for every part, to hear before you keep it", ""),
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => ("", ""),
     }
@@ -654,6 +715,10 @@ fn fx(t: Fx) -> Hint {
         Fx::Ground => "Drag to scroll",
         Fx::Grip => "Drag a point to shape the hit, with Shift finely; tap to hear it",
         Fx::Bars(_) => "Puts all nine drawbars at once",
+        Fx::Env(..) => "Drag the corner: across for how long, up for how much",
+        Fx::Columns => "Draw over the knobs as columns",
+        Fx::Parts => "The sound's knobs, part by part",
+        Fx::Fm(_) => "The FM synth: what each operator does to the others",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => "",
     };
@@ -688,6 +753,14 @@ fn sound(t: Sp) -> Hint {
         Sp::InKey => "Puts the drum on the song's root note, or back",
         Sp::ToAudio => "Keeps the note as a sample on a new channel, to cut and stretch",
         Sp::Stems => "Splits the picked song into channels",
+        Sp::Keep => "Keeps the sound among your own",
+        Sp::Own(_) => "Tap to play the channel with your own sound",
+        Sp::Forget(_) => "Lets your own sound go",
+        Sp::Tags | Sp::Tag(_) | Sp::Mine(_) => "Lists the presets that have this tag",
+        Sp::Clear => "Lists everything again",
+        Sp::Untag(_) => "Takes your tag off the preset",
+        Sp::Partials => "Plays the sound at any speed on any key",
+        Sp::Grains => "Plays the sound as a cloud of small grains",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => "",
     };
@@ -758,8 +831,9 @@ fn edit(t: Ed) -> Hint {
         Ed::Knob(_) => ("Drag to turn the effect's knob", ""),
         Ed::KnobPage => ("More of its knobs", ""),
         Ed::Preset(_) => ("The effect's ready-made settings", ""),
-        Ed::Draw(false) => ("Draw the volume over the sound", ""),
-        Ed::Draw(true) => ("Draw left and right over the sound", ""),
+        Ed::Draw(Lane::Volume) => ("Draw the volume over the sound", ""),
+        Ed::Draw(Lane::Pan) => ("Draw left and right over the sound", ""),
+        Ed::Draw(Lane::Pitch) => ("Draw higher and lower over the sound", ""),
         Ed::Each => ("Works on each slice by itself", ""),
         Ed::Again => ("The last thing done, once more here", ""),
         Ed::More => ("More of these tools", ""),
@@ -777,6 +851,19 @@ fn edit(t: Ed) -> Hint {
         Ed::NewChannel => ("The sound on a channel of its own", ""),
         Ed::ToSong => ("The sound on the song, at the cursor", ""),
         Ed::ToFile => ("Writes the sound to a file", ""),
+        Ed::Kind(_) => ("What the sound is, so stretching suits it", ""),
+        Ed::Vowels => ("A voice moved in pitch keeps its own character", ""),
+        Ed::Pad => ("Opens the chosen pad's sound", ""),
+        Ed::Quantize => ("Pulls the marked hits onto the grid", ""),
+        Ed::Warp => ("Dragging a marker moves the sound under it in time", ""),
+        Ed::Tune => ("The notes of the tune, to drag to other keys", ""),
+        Ed::InKey => ("Every note to the nearest of the key", ""),
+        Ed::InTune => ("Every note right in tune", ""),
+        Ed::Region => ("Names what is selected as a part", ""),
+        Ed::Flags | Ed::FlagPage => ("The markers and parts, as a list", ""),
+        Ed::Flag(_) => ("Goes there", ""),
+        Ed::Unflag(_) => ("Takes the marker away", ""),
+        Ed::Files => ("Each part a file of its own", ""),
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => ("", ""),
     }
@@ -835,6 +922,12 @@ fn rec(t: Rc) -> Hint {
         Rc::Nudge(_) => "Takes land earlier or later",
         Rc::Measure => "Listens how late the input comes, and makes up for it",
         Rc::Catch => "Keeps what came in before you pressed Record",
+        Rc::Throughs | Rc::Through(_) => "The strip whose effects you hear yourself through",
+        Rc::Takes => "The takes under the song, to pick the best of each part",
+        Rc::Lane(_) => "Drag over the part this take plays",
+        Rc::Whole(_) => "The whole of this take",
+        Rc::LanePage => "The next takes",
+        Rc::KeepPlayed => "Lets go of takes nothing plays",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => "",
     };

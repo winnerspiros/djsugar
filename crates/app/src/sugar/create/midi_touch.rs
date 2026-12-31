@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
-use super::{Cr, Create, edit, fxui, kit, mixer, pads, pans, pianoroll, playlist, rack, say, shell, sound};
+use super::{Cr, Create, edit, fxui, kit, mixer, pads, pans, pianoroll, playlist, rack, say, sound};
 use crate::create::links::{Tie, source_name};
 use crate::state::{State, Target};
 use crate::sugar::fade;
@@ -42,13 +42,16 @@ pub struct Touches {
 
 /// Grounds, pictures and grids: where a finger comes down on them is what counts, so no button can stand for one.
 fn place(t: Cr) -> bool {
-    use {edit::Ed, fxui::Fx, mixer::Mx, pads::Pd, pianoroll::Pr, rack::Rk, sound::Sp, windows::Wn};
+    use {edit::Ed, fxui::Fx, mixer::Mx, pads::Pd, pianoroll::Pr, rack::Rk, sound::Sp, super::windows::Wn};
     pans(t)
         || matches!(t, Cr::Learn | Cr::Files | Cr::More | Cr::Shield | Cr::Midi(_) | Cr::Sheet(_) | Cr::Rename(_))
         || matches!(t, Cr::Rack(Rk::Ground | Rk::Bars | Rk::Cells) | Cr::Mix(Mx::Ground(_)))
         || matches!(t, Cr::Fx(Fx::Ground | Fx::Draw | Fx::Node(_) | Fx::Pad(..) | Fx::Menu(_)))
         || matches!(t, Cr::Roll(Pr::Overview | Pr::Lane | Pr::Seam | Pr::Away | Pr::List))
-        || matches!(t, Cr::Win(Wn::Seam(_) | Wn::Edge | Wn::Corner(_)) | Cr::Song(playlist::Sg::Overview | playlist::Sg::Shut))
+        || matches!(
+            t,
+            Cr::Win(Wn::Seam(_) | Wn::Edge | Wn::Corner(_)) | Cr::Song(playlist::Sg::Overview | playlist::Sg::Shut)
+        )
         || matches!(t, Cr::Edit(Ed::Overview | Ed::Scrub) | Cr::Pads(Pd::Wave | Pd::Keys) | Cr::Sound(Sp::Wave))
 }
 

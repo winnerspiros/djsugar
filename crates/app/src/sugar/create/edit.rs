@@ -31,7 +31,8 @@ mod view;
 mod warp;
 
 use doc::{Doc, History, Peak, Piece};
-use ops::{Done, Drawn, Lane, Op, Time, Voices};
+pub use ops::Lane;
+use ops::{Done, Drawn, Op, Time, Voices};
 use view::{EFFECT, KNOB, LEAST, OVER, RULER, TOLD};
 
 /// What a press in the editor touched.
