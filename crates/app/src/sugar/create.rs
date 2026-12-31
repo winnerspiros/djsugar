@@ -265,6 +265,8 @@ pub enum Named {
     /// Words the presets are searched for, and a tag of the player's own for preset `n`.
     Presets,
     Tag(usize),
+    /// A mix kept in the mixer.
+    Mix(usize),
     /// The kept song, or template, of a row in the file panel.
     File(files::List, usize),
 }
@@ -694,6 +696,7 @@ impl Create {
             }
             Named::Flag(_) => None,
             Named::Presets | Named::Tag(_) => None,
+            Named::Mix(i) => self.project.mixes.get_mut(i).map(|m| &mut m.name),
             Named::File(..) => None,
         };
         if let Some(slot) = slot {
@@ -728,6 +731,7 @@ impl Create {
             Named::Flag(i) => self.ed_flag_name(i),
             Named::Presets => Some(self.panel.shelf.words.clone()),
             Named::Tag(_) => Some(String::new()),
+            Named::Mix(i) => self.project.mixes.get(i).map(|m| m.name.clone()),
             Named::File(list, i) => self.file_called(list, i),
         };
         let Some(old) = old else { return };
