@@ -715,15 +715,17 @@ impl Create {
             p.rect(x, r.y, 1.0, r.h, 0.0, kit::LINE_SOFT);
             p.text(x + 3.0, r.y + r.h - 4.0, SMALL, &key_name(octave * 12));
         }
-        let chosen = self.zones.chosen;
+        let (chosen, hue) = (self.zones.chosen, look::hue(self.channel));
         let Some(m) = self.zone_map() else { return };
         let order = (0..m.zones.len()).filter(|i| *i != chosen).chain((chosen < m.zones.len()).then_some(chosen));
         for i in order {
             let z = &m.zones[i];
             let b = zone_rect(r, &z.region);
             let on = i == chosen;
-            let ink = if on { fade(SUGAR, 0x90) } else { fade(kit::NOTE, 0x48) };
-            p.outlined(b.x, b.y, b.w, b.h, 2.0, ink, 1.0, if on { SUGAR } else { fade(kit::NOTE, 0xa0) });
+            // The channel's colour as a clip has it; the chosen one stronger, with the white ring of what is held.
+            let body = look::mix(kit::INK2, hue, if on { 0.42 } else { 0.27 });
+            let edge = if on { look::HEAD } else { look::mix(kit::INK2, hue, 0.55) };
+            p.outlined(b.x, b.y, b.w, b.h, 2.0, body, if on { 2.0 } else { 1.0 }, edge);
             if let Some(root) = z.region.root.filter(|k| (z.region.keys.0..=z.region.keys.1).contains(k)) {
                 let x = r.x + (f32::from(root) + 0.5) / 128.0 * r.w;
                 p.rect(x - 1.0, b.y + b.h - 8.0, 2.0, 6.0, 1.0, TEXT);
@@ -901,6 +903,28 @@ mod tests {
         paint_at(&mut s, 772.0, 360.0);
         let r = s.rect_of(Target::Create(Cr::Zones(Zn::Record))).expect("a synth can be recorded");
         assert!(r.w >= TOUCH);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The zones as pictures at a phone's landscape size and a desktop's, written where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn zones_shots() {
+        let Ok(out) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&out).unwrap();
+        let dir = folder("zones-shots");
+        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+            let mut s = state();
+            for name in ["Bell C2", "Bell G2", "Bell C3", "Bell C4", "Bell C3 loud"] {
+                let file = dir.join(format!("{name}.wav"));
+                note(&file);
+                s.create.add_zone(name.to_owned(), file, None);
+                wait(&mut s);
+            }
+            press(&mut s, Zn::Find);
+            wait(&mut s);
+            super::super::tests::shot(&mut s, (w, h, scale), &format!("{out}/zones-{tag}.png"));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
