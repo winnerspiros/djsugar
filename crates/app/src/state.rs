@@ -9881,7 +9881,7 @@ impl State {
             'o' => self.load_pick(usize::from(m.shift)),
             n @ '0'..='9' if m.alt => {
                 let pages = crate::settings::BINDS.iter().find(|g| g.0 == "PAGES").map_or(&[][..], |g| g.1);
-                if let Some(p) = pages.get((n as usize + 9 - '1' as usize) % 10) {
+                if let Some(p) = pages.get((n as usize + 10 - '1' as usize) % 10) {
                     self.app_key(p.0);
                 }
             }
