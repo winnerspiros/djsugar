@@ -53,6 +53,8 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn all_off(&mut self);
     /// A sounding note bent (semitones), pressed and slid (0 to 1); instruments without expression ignore it.
     fn expression(&mut self, _key: u8, _bend: f32, _pressure: f32, _slide: f32) {}
+    /// The MIDI channel, 0 to 15, the next note of `key` goes out on; only plugins have more than one.
+    fn channel(&mut self, _key: u8, _channel: u8) {}
     /// A sounding note placed left (-1) to right (1); instruments without voices of their own ignore it.
     fn pan(&mut self, _key: u8, _pan: f32) {}
     /// Where the song is, told before each step's notes; instruments with nothing in time with it ignore it.

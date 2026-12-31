@@ -32,6 +32,7 @@ mod mixer;
 mod pads;
 mod pianoroll;
 mod pianoroll_chords;
+mod pianoroll_lanes;
 mod pianoroll_listen;
 mod pianoroll_phrases;
 mod pianoroll_play;

@@ -8,13 +8,15 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::kit::{self, Look, S1, S2, S3, TOUCH};
 use super::pianoroll::{
-    FOLDS, Hold, LANES, MODES, Menu, Mode, NOTES_SNAP, Pr, Roll, SNAPS, drum, keys_of, level, rest, unit,
+    COLOUR_LANE, FOLDS, Hold, LANE_NAMES, LANES, MODES, Menu, Mode, NOTES_SNAP, Pr, Roll, SNAPS, drum, keys_of, level,
+    rest, unit,
 };
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
-use super::pianoroll_tools::{self as tools, CHOOSE, MORE, QUICK, Quick, Tool};
+use super::pianoroll_lanes as lanes;
+use super::pianoroll_tools::{self as tools, CHOOSE, HUES, MORE, QUICK, Quick, Tool};
 use super::pianoroll_touch::ZOOMS;
 use super::{Cr, Create, WIDE};
-use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
+use crate::create::{NAMES, NOTE_COLOURS, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 
@@ -55,10 +57,10 @@ fn panel(body: &mut Rect, n: usize) -> (Rect, usize) {
 type Entry = (String, bool, Pr);
 
 /// A note's colour: its own, else the channel's.
-fn hue(n: &Note, tint: u32) -> u32 {
+pub(super) fn hue(n: &Note, tint: u32) -> u32 {
     match usize::from(n.colour) {
         0 => tint,
-        c => rgb(COLOURS[c % COLOURS.len()]),
+        c => rgb(NOTE_COLOURS[c % NOTE_COLOURS.len()]),
     }
 }
 
@@ -132,7 +134,9 @@ impl Create {
         let over = if r.h > 460.0 { OVER } else { 0.0 };
         let top = r.y + over + RULER;
         let room = r.y + r.h - top - SEAM;
-        let lane = if self.roll.lane_size < 0.05 { 0.0 } else { (room * self.roll.lane_size).max(56.0) };
+        // Room for the palette over the colours.
+        let least = if self.roll.lane == COLOUR_LANE { TOUCH * 1.75 } else { 56.0 };
+        let lane = if self.roll.lane_size < 0.05 { 0.0 } else { (room * self.roll.lane_size).max(least) };
         let g = Rect::new(r.x + KEYS, top, r.w - KEYS, (room - lane).max(TOUCH));
         let v = Rect::new(g.x, g.y + g.h + SEAM, g.w, lane);
         let (pat, ch) = (&self.project.patterns[self.pattern], self.channel);
@@ -175,8 +179,12 @@ impl Create {
         hit(s, Rect::new(r.x, g.y, KEYS - 2.0, g.h), t(Pr::Keys));
         hit(s, g, t(Pr::Grid));
         if lane > 0.0 {
-            levels(p, roll, open, look::hue(ch), v);
-            hit(s, v, t(Pr::Lane));
+            if roll.lane == COLOUR_LANE {
+                lanes::colours(p, s, roll, open, look::hue(ch));
+            } else {
+                levels(p, roll, open, look::hue(ch), v);
+            }
+            hit(s, roll.lane_r, t(Pr::Lane));
             let b = Rect::new(r.x + 1.0, v.y, KEYS - 4.0, v.h.min(TOUCH));
             kit::button(p, s, b, LANES[roll.lane], Look::Plain, t(Pr::Menu(Menu::Lane)));
         }
@@ -312,7 +320,11 @@ impl Create {
                 let b = Rect::new(b.x, b.y + by, b.w, b.h);
                 if shown(b.y, b.h) {
                     let look = match *pr {
-                        Pr::Colour(n) if n > 0 => Look::On(rgb(COLOURS[usize::from(n)])),
+                        // The one new notes take is solid.
+                        Pr::Colour(n) if n > 0 => {
+                            let tint = rgb(NOTE_COLOURS[usize::from(n)]);
+                            if *on { Look::Main(tint) } else { Look::On(tint) }
+                        }
                         _ if *on => Look::On(kit::SUGAR),
                         _ => Look::Plain,
                     };
@@ -335,6 +347,15 @@ impl Create {
             of.iter().enumerate().map(|(k, l)| ((*l).to_owned(), k == on, pr(k as u8))).collect()
         };
         let one = |l: &str, on: bool, pr: Pr| (l.to_owned(), on, pr);
+        const COLOUR: &str = "Colour, and MIDI channel";
+        let colours = || {
+            let mark = |k: usize| if k == 0 { HUES[0].to_owned() } else { k.to_string() };
+            let mut all: Vec<Entry> = (0..NOTE_COLOURS.len())
+                .map(|k| (mark(k), usize::from(roll.last.colour) == k, Pr::Colour(k as u8)))
+                .collect();
+            all.push(one("Choose all of it", false, Pr::SameColour));
+            all
+        };
         match menu {
             Menu::Mode | Menu::Notes => {
                 let modes = MODES.iter().map(|m| one(m.0, m.1 == roll.mode, Pr::Mode(m.1))).collect();
@@ -349,12 +370,7 @@ impl Create {
                     one("Properties", false, Pr::Tool(Tool::Props)),
                 ];
                 let among = CHOOSE.iter().map(|m| one(m.0, false, Pr::Quick(Quick::More(m.1)))).collect();
-                // The one new notes take has a mark.
-                let mark = |k: usize| if usize::from(roll.last.colour) == k { "*" } else { "" };
-                let mut colours = vec![one("Channel's", roll.last.colour == 0, Pr::Colour(0))];
-                colours.extend((1..COLOURS.len()).map(|k| one(mark(k), false, Pr::Colour(k as u8))));
-                colours.push(one("Choose all of it", false, Pr::SameColour));
-                let mut parts = vec![("Chosen notes", chosen), ("Of them, choose", among), ("Colour", colours)];
+                let mut parts = vec![("Chosen notes", chosen), ("Of them, choose", among), (COLOUR, colours())];
                 if menu == Menu::Mode {
                     parts.insert(0, ("A touch", modes));
                 }
@@ -458,12 +474,18 @@ impl Create {
                     ],
                 ),
             ],
+            Menu::Lane if roll.lane == COLOUR_LANE => vec![
+                ("Lane", names(&LANE_NAMES, roll.lane, Pr::LaneKind)),
+                ("A drag along the lane gives notes", colours()),
+                ("Draw", vec![one("Lane size", false, Pr::LaneSize)]),
+            ],
             Menu::Lane => vec![
-                ("Lane", names(&LANES, roll.lane, Pr::LaneKind)),
+                ("Lane", names(&LANE_NAMES, roll.lane, Pr::LaneKind)),
                 (
                     "Draw",
                     vec![
                         one("Straight lines", roll.line, Pr::Line),
+                        one("Move together", roll.together, Pr::Together),
                         one("Lane size", false, Pr::LaneSize),
                         one("Levels", false, Pr::Tool(Tool::Levels)),
                         one("LFO", false, Pr::Tool(Tool::Lfo)),

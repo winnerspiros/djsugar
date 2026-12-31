@@ -115,6 +115,7 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Delete => (Icon::Delete, 1),
         Pr::All | Pr::Invert => (Icon::Select, 1),
         Pr::Line => (Icon::Fade, 3),
+        Pr::Together => (Icon::Link, 3),
         Pr::Listen => (Icon::Mic, 2),
         Pr::Done(true) => (Icon::Check, 0),
         Pr::Done(false) => (Icon::Close, 0),

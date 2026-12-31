@@ -15,7 +15,7 @@ use super::pianoroll_tools::{self as tools, Ctx, KNOBS, More, Quick, Say, Tool};
 use super::pianoroll_touch::{ZOOM_BACK, ZOOM_CHOSEN};
 use super::{Cr, Create, LONG_PRESS, PIANO};
 use crate::create::render::What;
-use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
+use crate::create::{Kind, NAMES, NOTE_COLOURS, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
 use crate::state::{Key, Mods, State, Target};
 
 /// What a touch on the notes does.
@@ -73,8 +73,10 @@ const BAR_SNAP: usize = 1;
 const SIXTEENTHS: usize = 5;
 pub(super) const NOTES_SNAP: usize = SNAPS.len() - 2;
 
-/// The lane under the notes: which of their levels it shows and sets.
-pub const LANES: [&str; 6] = ["Vel", "Pan", "Mod", "Pitch", "Chance", "Rel"];
+/// The lane under the notes: which of their levels it shows and sets, short for its button and in full.
+pub const LANES: [&str; 7] = ["Vel", "Pan", "Mod X", "Pitch", "Chance", "Rel", "Colour"];
+pub const LANE_NAMES: [&str; 7] = ["Velocity", "Pan", "Mod X", "Fine pitch", "Chance", "Release", "Colour"];
+pub const COLOUR_LANE: usize = 6;
 
 /// Which rows are shown: every key, the scale's, or those with notes.
 pub const FOLDS: [&str; 3] = ["All keys", "Scale keys", "Used keys, drums"];
@@ -155,6 +157,7 @@ pub enum Pr {
     LaneKind(u8),
     /// Drags in the lane draw a straight line; or move every level by as much.
     Line,
+    Together,
     /// The lane tall, short or away.
     LaneSize,
     Copy,
@@ -361,6 +364,8 @@ pub struct Roll {
     pub part: Option<(u32, u32)>,
     /// When the ruler was last tapped, for a second tap to play from there.
     pub(super) ruled: Option<Instant>,
+    /// The place in time whose levels the wheel last turned, and when.
+    pub(super) wheeled: Option<(u32, Instant)>,
     /// The tick the pattern is asked to play from.
     pub(super) cue: Option<u32>,
     copied: Vec<Note>,
@@ -376,6 +381,7 @@ pub struct Roll {
     pub typing: bool,
     pub lane: usize,
     pub line: bool,
+    pub together: bool,
     /// The lane's share of the height; 0 is away.
     pub lane_size: f32,
     /// The list open, and where along the tool row its button is.
@@ -453,6 +459,7 @@ impl Default for Roll {
             marker: 0,
             part: None,
             ruled: None,
+            wheeled: None,
             cue: None,
             copied: Vec::new(),
             chord: 0,
@@ -465,6 +472,7 @@ impl Default for Roll {
             typing: false,
             lane: 0,
             line: false,
+            together: false,
             lane_size: 0.2,
             menu: None,
             menu_x: 0.0,
@@ -526,6 +534,7 @@ pub fn level(n: &Note, lane: usize) -> (f32, i32) {
         3 => ((f32::from(n.fine) + 100.0) / 200.0, n.fine.into()),
         4 => (f32::from(n.chance) / 100.0, n.chance.into()),
         5 => (f32::from(n.release) / 127.0, n.release.into()),
+        COLOUR_LANE => (f32::from(n.colour) / (NOTE_COLOURS.len() - 1) as f32, n.colour.into()),
         _ => (f32::from(n.vel) / 127.0, n.vel.into()),
     }
 }
@@ -547,6 +556,7 @@ pub fn set_level(n: &mut Note, lane: usize, u: f32) {
         3 => n.fine = (u * 200.0 - 100.0).round().clamp(-100.0, 100.0) as i8,
         4 => n.chance = (u * 100.0).round().clamp(1.0, 100.0) as u8,
         5 => n.release = (u * 127.0).round() as u8,
+        COLOUR_LANE => n.colour = (u * (NOTE_COLOURS.len() - 1) as f32).round() as u8,
         _ => n.vel = (u * 127.0).round().clamp(1.0, 127.0) as u8,
     }
 }
@@ -826,7 +836,7 @@ impl Create {
     }
 
     /// The open channel's notes become `notes`, of them `sel` chosen.
-    fn roll_put(&mut self, (notes, sel): tools::Picked) {
+    pub(super) fn roll_put(&mut self, (notes, sel): tools::Picked) {
         if let Some(n) = self.notes() {
             *n = notes;
             self.roll.sel = sel;
@@ -1233,6 +1243,7 @@ impl Create {
                 | Pr::LaneKind(_)
                 | Pr::LaneSize
                 | Pr::Line
+                | Pr::Together
                 | Pr::Forget
         );
         if !beside {
@@ -1294,7 +1305,7 @@ impl Create {
                 }
             }
             Pr::Colour(n) => {
-                let colour = n % COLOURS.len() as u8;
+                let colour = n % NOTE_COLOURS.len() as u8;
                 self.roll.last.colour = colour;
                 if self.roll.sel.is_empty() {
                     return;
@@ -1400,7 +1411,8 @@ impl Create {
                 self.roll.lane_size = self.roll.lane_size.max(0.2);
                 self.run_tool();
             }
-            Pr::Line => self.roll.line ^= true,
+            Pr::Line => (self.roll.line, self.roll.together) = (!self.roll.line, false),
+            Pr::Together => (self.roll.together, self.roll.line) = (!self.roll.together, false),
             Pr::LaneSize => {
                 self.roll.lane_size = match self.roll.lane_size {
                     s if s < 0.1 => 0.2,
@@ -1755,13 +1767,19 @@ impl Create {
         (len as f32).max(g.x0 + g.r.w / g.px)
     }
 
-    fn lane_u(&self, y: f32) -> f32 {
+    pub(super) fn lane_u(&self, y: f32) -> f32 {
         let r = self.roll.lane_r;
         (1.0 - (y - r.y - 6.0) / (r.h - 10.0).max(1.0)).clamp(0.0, 1.0)
     }
 
     /// A touch in the lane sets the notes that start nearest it; with notes chosen, only of them.
     fn lane_down(&mut self, (x, y): (f32, f32)) {
+        if self.roll.lane == COLOUR_LANE {
+            return self.colour_to(x, x);
+        }
+        if self.moves_together() {
+            return;
+        }
         let g = self.roll.grid;
         let far = |n: &Note| (g.x_of(n.at as f32) - x).abs();
         let mine = |i: usize| self.roll.sel.is_empty() || self.roll.sel.binary_search(&i).is_ok();
@@ -1773,6 +1791,12 @@ impl Create {
     }
 
     fn lane_drag(&mut self, from: (f32, f32), was: (f32, f32), at: (f32, f32)) {
+        if self.roll.lane == COLOUR_LANE {
+            return self.colour_to(was.0, at.0);
+        }
+        if self.moves_together() {
+            return self.lane_shift(self.lane_u(at.1) - self.lane_u(from.1));
+        }
         let straight = self.roll.line || self.roll.mods.shift;
         let a = if straight {
             // The line is drawn afresh from where it began over the notes as they were.
@@ -1793,7 +1817,7 @@ impl Create {
     }
 
     /// Sets the open lane's level of each note (of the chosen, when there are any) that `to` gives one for.
-    fn set_levels(&mut self, to: impl Fn(&Note) -> Option<f32>) {
+    pub(super) fn set_levels(&mut self, to: impl Fn(&Note) -> Option<f32>) {
         let lane = self.roll.lane;
         let sel = std::mem::take(&mut self.roll.sel);
         let mine = |i: usize| sel.is_empty() || sel.binary_search(&i).is_ok();
@@ -1984,6 +2008,9 @@ impl Create {
         if self.roll.menu.is_some() {
             return self.roll.list_scroll(self.roll.list_y - dy);
         }
+        if self.roll.lane_r.hit(x, y) && self.roll.lane_size >= 0.05 && !m.ctrl && !m.shift {
+            return self.lane_wheel(x, if dy > 0.0 { 1.0 } else { -1.0 }, m.alt);
+        }
         let by = 1.1f32.powf((dy / 44.0).clamp(-3.0, 3.0));
         let g = self.roll.grid;
         match (m.ctrl, m.alt, m.shift) {
@@ -2091,7 +2118,7 @@ impl Create {
     }
 
     /// Shuts the open tool: what it did is kept as one step for undo, or the notes are put back.
-    fn shut_tool(&mut self, keep: bool) {
+    pub(super) fn shut_tool(&mut self, keep: bool) {
         let Some(o) = self.roll.open.take() else { return };
         let whole = o.sel.is_empty();
         let done = (self.roll_notes().to_vec(), std::mem::take(&mut self.roll.sel));
@@ -3180,6 +3207,13 @@ pub(super) mod tests {
                 let g = c.roll.grid;
                 c.roll.hold = Some(Hold::Slice { from: (3.0 * STEP as f32, 50.0) });
                 c.roll.at = (g.x_of(6.0 * STEP as f32), g.y_of(70.0));
+            });
+            shoot("colours", &|c| {
+                (c.roll.lane, c.roll.lane_size) = (COLOUR_LANE, 0.3);
+                c.roll.last.colour = 5;
+                for (i, n) in c.project.patterns[0].notes[4].iter_mut().enumerate() {
+                    n.colour = [0, 1, 5, 6, 10, 3, 14][i % 7];
+                }
             });
         }
     }

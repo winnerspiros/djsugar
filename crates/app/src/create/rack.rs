@@ -340,7 +340,7 @@ pub struct Note {
     pub modulation: u8,
     /// How fast its key is let go, 0 to 127; 64 plain.
     pub release: u8,
-    /// Of [`super::COLOURS`]; 0 takes the channel's.
+    /// Of [`super::NOTE_COLOURS`], and the MIDI channel it goes out on; 0 takes the channel's own of both.
     pub colour: u8,
 }
 

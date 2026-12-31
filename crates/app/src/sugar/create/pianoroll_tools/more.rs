@@ -5,11 +5,29 @@ use std::ops::Range;
 
 use super::super::pianoroll_chords::along;
 use super::{Ctx, KNOBS, Knob, OFF_ON, Picked, RATES, Say, int, join, list, pc, rate, share, split, times};
-use crate::create::{COLOURS, Note, STEP};
+use crate::create::{NOTE_COLOURS, Note, STEP};
 
-/// The note colours by name, as [`COLOURS`] has them.
-const HUES: &[&str] = &["Channel's", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Violet", "Pink"];
-const _: () = assert!(HUES.len() == COLOURS.len());
+/// The note colours by name, as [`NOTE_COLOURS`] has them.
+pub const HUES: &[&str] = &[
+    "Channel's",
+    "Red",
+    "Orange",
+    "Yellow",
+    "Green",
+    "Teal",
+    "Blue",
+    "Violet",
+    "Pink",
+    "Blush",
+    "Peach",
+    "Cream",
+    "Mint",
+    "Ice",
+    "Sky",
+    "Lilac",
+    "Rose",
+];
+const _: () = assert!(HUES.len() == NOTE_COLOURS.len());
 
 /// PROPERTIES: where a note starts (bar, step in it, ticks past that), how long it is (steps and ticks), its key
 /// and every level it has.
@@ -121,7 +139,7 @@ pub fn props(part: &mut [Note], k: &[i32; KNOBS], c: &Ctx) {
             n.release = k[11].clamp(0, 127) as u8;
         }
         if turned(12) {
-            n.colour = k[12].clamp(0, COLOURS.len() as i32 - 1) as u8;
+            n.colour = k[12].clamp(0, NOTE_COLOURS.len() as i32 - 1) as u8;
         }
         if turned(13) {
             n.slide = k[13] > 0;
@@ -367,8 +385,8 @@ mod tests {
         let set = run(&[("Steps long", 4), ("And longer", 0), ("Velocity", 127), ("Pan", 63), ("Mod", 127)]);
         assert!(set.iter().all(|n| (n.len, n.vel, n.pan, n.modulation) == (STEP * 4, 127, 63, 127)));
         assert_eq!((set[1].chance, set[1].colour, set[0].fine), (50, 0, 15), "the rest are their own");
-        let set = run(&[("Fine pitch", -100), ("Chance", 1), ("Release", 127), ("Colour", 8), ("Slide", 0)]);
-        assert!(set.iter().all(|n| (n.fine, n.chance, n.release, n.colour, n.slide) == (-100, 1, 127, 8, false)));
+        let set = run(&[("Fine pitch", -100), ("Chance", 1), ("Release", 127), ("Colour", 16), ("Slide", 0)]);
+        assert!(set.iter().all(|n| (n.fine, n.chance, n.release, n.colour, n.slide) == (-100, 1, 127, 16, false)));
         let one = Tool::Props.run(&notes, &[0], &knobs(Tool::Props, &[("Key", 127)], props_of(&b, &C)), &C);
         assert_eq!((one.0[0], one.0[1].pitch, one.1), (a, 127, vec![1]), "only the chosen note");
         assert!(props_start(&[], &[], &C).is_none());

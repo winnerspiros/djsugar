@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
-use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound};
+use super::{Arrangement, COLOURS, Marker, NOTE_COLOURS, PPQ, Project, SCALES, STEP, pads, sound};
 
 /// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
 pub const VERSION: u64 = 2;
@@ -243,7 +243,7 @@ impl Note {
             fine: item(v, 8, 0, (-100, 100)) as i8,
             modulation: item(v, 9, 0, (0, 127)) as u8,
             release: item(v, 10, 64, (0, 127)) as u8,
-            colour: item(v, 11, 0, (0, COLOURS.len() as i64 - 1)) as u8,
+            colour: item(v, 11, 0, (0, NOTE_COLOURS.len() as i64 - 1)) as u8,
             ..Note::new(
                 item(v, 0, 0, (0, ticks)) as u32,
                 item(v, 1, 1, (1, ticks)) as u32,
