@@ -352,6 +352,7 @@ mod tests {
                 for z in [Zn::Add(false), Zn::Add(false), Zn::To(0, -1), Zn::Shift(0, -12)] {
                     c.midi_press(s, Md::Zone(z));
                 }
+                c.midi_press(s, Md::Template(4));
                 c.key_shown("Keystation 61 MK3", [0x90, 64, 90]);
             });
             picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-device.ppm"));

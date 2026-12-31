@@ -329,6 +329,12 @@ impl Create {
         }
     }
 
+    /// Has the gear shown and lit anew, as what its controls do changed.
+    pub(super) fn greet_again(&mut self) {
+        self.midi.met.clear();
+        self.midi.echoed.clear();
+    }
+
     pub(super) fn maps(&mut self) -> Arc<Vec<Map>> {
         self.midi.maps.get_or_insert_with(|| Arc::new(read_maps())).clone()
     }

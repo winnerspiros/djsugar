@@ -113,3 +113,57 @@ name APC mini
 port apc mini
 cc 48-55 volume
 cc 56 master
+
+name nanoKONTROL
+port nanokontrol
+cc 2,3,5,6,8,12,13 volume
+cc 14-22 knob
+
+name LPD8
+port lpd8
+cc 1-8 knob
+cc 70-77 knob
+
+name BeatStep
+port beatstep
+cc 10,74,71,76,77,93,73,75 knob
+cc 114,18,19,16,17,91,79,72 knob 9
+
+name BCR2000
+port bcr2000
+cc 1-8 volume
+cc 33-40 select
+cc 65-72 mute
+cc 73-80 solo
+cc 81-88 pan
+cc 89-96 send
+cc 97-104 knob
+
+name X-TOUCH COMPACT
+port x-touch compact
+cc 1-8 volume
+cc 9 master
+
+name MIDI Fighter Twister
+port midi fighter twister
+cc ch 1 0-15 knob
+cc ch 2 0-7 select
+cc ch 2 8-15 mute
+
+name SMK-25 II
+port smk-25 ii
+port smk25ii
+cc 30-37 knob
+
+# For any unit, picked by hand: no port finds these.
+name Knobs on CC 1 to 8
+cc 1-8 knob
+
+name Knobs on CC 20 to 27
+cc 20-27 knob
+
+name Knobs on CC 70 to 77
+cc 70-77 knob
+
+name Faders on CC 20 to 27
+cc 20-27 volume

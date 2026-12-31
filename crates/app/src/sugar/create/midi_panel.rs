@@ -52,6 +52,12 @@ pub enum Md {
     Touch(Option<u8>),
     Knobs(bool),
     Zone(super::midi_device::Zn),
+    /// Its template: the one its name finds, none, then each there is.
+    Template(u8),
+    /// Its ties kept for another day, those kept put on it, and one of them forgotten.
+    KeepTies,
+    PutTies(u8),
+    DropTies(u8),
 }
 
 /// How long a light stays on after a message.
@@ -153,6 +159,7 @@ impl Create {
             }
             Md::Shut => self.show_device(None),
             Md::Zone(z) => self.zone_press(z),
+            Md::Template(_) | Md::KeepTies | Md::PutTies(_) | Md::DropTies(_) => self.template_press(s, t),
             Md::Only(_) | Md::Touch(_) | Md::Knobs(_) => {
                 let Some(port) = self.midi.panel.device.port.clone() else { return };
                 self.midi.devices.set(&port, |d| match t {
