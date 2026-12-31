@@ -246,7 +246,7 @@ pub(super) fn toggle(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: b
 
 /// A strip's meter: a bar a side in a dark well, the peak in green, amber over -12 dB and red over -3, the RMS
 /// brighter inside it, the held peak as a line, and a light over it once it went over.
-fn meter(p: &mut Painter, r: Rect, m: Meter) {
+pub(super) fn meter(p: &mut Painter, r: Rect, m: Meter) {
     let db = |g: f32| if g <= 1e-5 { -120.0 } else { 20.0 * g.log10() };
     let w = (r.w - 1.0) * 0.5;
     for side in 0..2 {
@@ -829,7 +829,7 @@ impl Create {
         } else {
             kit::LINE_SOFT
         };
-        let ground = look::mix(kit::INK2, tint, if chosen { 0.13 } else { 0.0 });
+        let ground = look::mix(kit::INK2, tint, if chosen { 0.09 } else { 0.0 });
         p.outlined(r.x, r.y, r.w, r.h, kit::R3, ground, 1.0, edge);
         // Its colour as its lid; a muted strip's goes out.
         let lid = if st.mute { kit::LINE } else { tint };

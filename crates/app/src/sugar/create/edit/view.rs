@@ -60,7 +60,7 @@ impl Session {
                 all.extend([act("Silence", Act::Silence), act("Reverse", Act::Reverse)]);
                 all.extend([act("Fade in", Act::FadeIn), act("Fade out", Act::FadeOut), plain("Mark", ed(Ed::Mark))]);
                 if let Some(op) = &self.last {
-                    all.push(plain(format!("Again: {}", op.name().to_uppercase()), ed(Ed::Again)));
+                    all.push(plain(format!("Again: {}", op.name()), ed(Ed::Again)));
                 }
                 all
             }
@@ -129,12 +129,12 @@ impl Session {
                 all
             }
             EFFECT => {
-                let name = insert_name(self.fx.kind).to_uppercase();
+                let name = insert_name(self.fx.kind);
                 let mut all = vec![stepper(name, ed(Ed::Effect(-1)), ed(Ed::Effect(1)))];
                 let ready = effect_kind(self.fx.kind).map_or(&[][..], |k| k.presets());
                 if !ready.is_empty() {
                     let name = self.preset.checked_sub(1).and_then(|k| ready.get(k)).map_or("Plain", |p| p.name);
-                    all.push(stepper(name.to_uppercase(), ed(Ed::Preset(-1)), ed(Ed::Preset(1))));
+                    all.push(stepper(name, ed(Ed::Preset(-1)), ed(Ed::Preset(1))));
                 }
                 all.extend([plain("Hear", ed(Ed::Try(Act::Effect))), act("Put on", Act::Effect)]);
                 all.extend([act("Voice only", Act::Voice), act("No voice", Act::NoVoice)]);

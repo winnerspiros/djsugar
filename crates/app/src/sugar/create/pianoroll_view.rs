@@ -537,9 +537,9 @@ fn ghosts(p: &mut Painter, roll: &Roll, pat: &Pattern, ch: usize, (key, pitched)
         let tint = look::hue(c);
         for b in notes.iter().filter(|n| !n.mute).filter_map(|n| place(roll, n)) {
             if b.w > 6.0 {
-                p.rect(b.x, b.y, b.w, b.h, 3.0, look::mix(look::ROW_OUT, tint, 0.24));
+                p.rect(b.x, b.y, b.w, b.h, 3.0, look::mix(look::ROW_OUT, tint, 0.38));
             } else {
-                p.rect(b.x, b.y, b.w, b.h, 0.0, look::mix(look::ROW_OUT, tint, 0.24));
+                p.rect(b.x, b.y, b.w, b.h, 0.0, look::mix(look::ROW_OUT, tint, 0.38));
             }
         }
     }

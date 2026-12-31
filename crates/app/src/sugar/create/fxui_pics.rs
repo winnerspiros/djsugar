@@ -350,6 +350,9 @@ impl Ear {
     pub fn wave(&self, p: &mut Painter, g: Rect, colour: u32) {
         let (l, r) = (&self.left, &self.right);
         let n = l.len() / 2;
+        if n == 0 {
+            return;
+        }
         let mid = |i: usize| (l[i] + r[i]) * 0.5;
         let from = (1..n).find(|&i| mid(i - 1) <= 0.0 && mid(i) > 0.0).unwrap_or(0);
         let y = |k: usize| g.y + g.h * 0.5 - mid((from + k * n / 160).min(l.len() - 1)).clamp(-1.0, 1.0) * g.h * 0.48;

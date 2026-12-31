@@ -46,6 +46,7 @@ pub enum Icon {
     Solo,
     Delete,
     Split,
+    Views,
     Wand,
     Next,
     Mark,
@@ -208,6 +209,7 @@ fn parts(mark: Icon) -> &'static [Part] {
             Line(-2, -1, -2, 5),
             Line(2, -1, 2, 5),
         ],
+        Icon::Views => &[Box(-10, -9, 20, 18, 3), Line(-9, 1, 9, 1), Fill(-10, 1, 20, 8, 3)],
         Icon::Split => &[
             Line(0, -10, 0, -5),
             Line(0, -2, 0, 2),

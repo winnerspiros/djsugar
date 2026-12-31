@@ -104,7 +104,12 @@ pub fn dial(p: &mut Painter, (cx, cy): (f32, f32), rad: f32, (from, u): (f32, f3
 
 /// A small knob lit from its lowest, its name under it.
 pub fn knob(p: &mut Painter, cx: f32, cy: f32, rad: f32, u: f32, hue: u32, label: &str) {
-    dial(p, (cx, cy), rad, (0.0, u), hue, 0.0);
+    small_dial(p, (cx, cy), rad, (0.0, u), hue, label);
+}
+
+/// A small [`dial`] with its name under it.
+pub fn small_dial(p: &mut Painter, (cx, cy): (f32, f32), rad: f32, at: (f32, f32), hue: u32, label: &str) {
+    dial(p, (cx, cy), rad, at, hue, 0.0);
     let st = Style::new(9.0, Weight::Semibold, TEXT3);
     let w = p.text_width(st, label);
     p.text(cx - w * 0.5, cy + rad + 9.0, st, label);

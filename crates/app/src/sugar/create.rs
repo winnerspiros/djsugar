@@ -48,6 +48,7 @@ mod rack_drop;
 mod rack_steps;
 mod rack_tracker;
 mod record;
+mod shell;
 mod sound;
 mod style;
 pub(crate) mod style_canvas;
@@ -80,6 +81,8 @@ const BROWSE: u8 = 5;
 const WIDE: f32 = 1000.0;
 /// From this wide, the transport has room for the view switcher too, so it takes no row of its own.
 const ONE_BAR: f32 = 1500.0;
+/// The tempo's number in the display.
+const TEMPO_W: f32 = 48.0;
 const ROW: f32 = 48.0;
 /// From this wide, each rack row has its own volume knob and route.
 const RACK_WIDE: f32 = 1100.0;
@@ -199,6 +202,8 @@ pub enum Cr {
     /// The audio editor, and the recorder.
     Edit(edit::Ed),
     Rec(record::Rc),
+    /// The shell's own: the tempo tapped, two views, the master's picture, the keys.
+    Shell(shell::Sh),
 }
 
 /// What a new name is typed for.
@@ -333,6 +338,7 @@ pub struct Create {
     beat: usize,
     capture: ideas::Capture,
     desk: Box<mixer::Desk>,
+    shell: Box<shell::Shell>,
     /// The effect panel, the watched strip's sound, and what the open effect was heard to do.
     fx: Box<fxui::Panel>,
     ear: Box<fxui_pics::Ear>,
@@ -432,6 +438,7 @@ impl Default for Create {
             beat: 0,
             capture: ideas::Capture::default(),
             desk: Box::default(),
+            shell: Box::default(),
             fx: Box::default(),
             ear: Box::default(),
             past: Default::default(),
@@ -503,6 +510,7 @@ impl Create {
             || self.list.bounce.is_some()
             || self.list.stems.is_some()
             || self.panel.busy()
+            || self.shell_moves()
             || self.pads.busy()
             || self.desk.busy()
             || self.rec.busy()
@@ -992,6 +1000,7 @@ impl Create {
             Cr::Pads(t) => self.pads_press(s, t),
             Cr::Edit(t) => self.ed_press(s, t),
             Cr::Rec(t) => self.rec_press(s, t),
+            Cr::Shell(t) => self.shell_press(t),
             Cr::Play => self.play(s),
             Cr::Record => {
                 self.recording = !self.recording;
@@ -1277,6 +1286,7 @@ impl Create {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
         match (t, self.grab) {
             (Cr::Roll(_), _) => self.roll_drag(x, y),
+            (Cr::Shell(t), _) => self.shell_drag(t, dy),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
@@ -1346,6 +1356,30 @@ impl Create {
     }
 
     fn key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        // The views first, wherever keys go, as no view has a use for these.
+        let view = match key {
+            Key::F(5) => Some(SONG),
+            Key::F(6) => Some(RACK),
+            Key::F(7) => Some(PIANO),
+            Key::F(8) => Some(SOUND),
+            Key::F(9) => Some(MIXER),
+            _ => None,
+        };
+        if let Some(n) = view {
+            (self.section, self.files) = (n, false);
+            return true;
+        }
+        match key {
+            Key::F(1) => self.shell_press(shell::Sh::Keys),
+            Key::Escape if self.shell.keys => self.shell_press(shell::Sh::Keys),
+            Key::F(10) => self.shell_press(shell::Sh::Split),
+            Key::Char('t') if m.ctrl && m.shift => self.shell_press(shell::Sh::Tap),
+            _ => return self.view_key(s, key, m),
+        }
+        true
+    }
+
+    fn view_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         if self.ed_key(s, key, m) {
             return true;
         }
@@ -1366,6 +1400,7 @@ impl Create {
             Key::Char('s') if m.ctrl && m.shift => self.save_version(s),
             Key::Char('s') if m.ctrl => self.save(s),
             Key::Escape if self.files => self.files = false,
+            Key::Char('l') if !m.ctrl => self.press(s, Cr::Mode),
             Key::Escape if self.fx_back(s) => {}
             _ if self.section == MIXER && self.mix_key(s, key, m) => {}
             Key::Delete | Key::Backspace => self.delete(),
@@ -1423,16 +1458,7 @@ impl Create {
             let k = self.bars.files_at.map_or(1.0, |at| kit::ease(at, kit::OPEN));
             p.fade_since(mark, (0.0, (1.0 - k) * kit::S4), k);
         } else {
-            match self.section {
-                RACK => self.rack(p, s, body),
-                PIANO => self.piano_roll(p, s, body),
-                SONG => self.song(p, s, body),
-                MIXER => self.mixer(p, s, body),
-                SOUND if self.editing() => self.ed_paint(p, s, body),
-                SOUND if self.pads_open() && !self.knobs_shown() => self.pads_section(p, s, body),
-                SOUND => self.sound_section(p, s, body),
-                _ => self.browser(p, s, body),
-            }
+            self.views(p, s, body);
         }
         // A new section slides in from the side it lies on as it fades up.
         if let Some((from, k)) = slide {
@@ -1447,6 +1473,21 @@ impl Create {
         }
         self.draw_knob_menu(p, s, r);
         self.carried(p, s);
+        self.keys_sheet(p, s, r);
+    }
+
+    /// The open section in `body`.
+    fn view(&mut self, p: &mut Painter, s: &mut State, body: Rect) {
+        match self.section {
+            RACK => self.rack(p, s, body),
+            PIANO => self.piano_roll(p, s, body),
+            SONG => self.song(p, s, body),
+            MIXER => self.mixer(p, s, body),
+            SOUND if self.editing() => self.ed_paint(p, s, body),
+            SOUND if self.pads_open() && !self.knobs_shown() => self.pads_section(p, s, body),
+            SOUND => self.sound_section(p, s, body),
+            _ => self.browser(p, s, body),
+        }
     }
 
     /// A desktop's bars: the transport, the docked browser, and the view switcher where the transport has no room
@@ -1454,6 +1495,13 @@ impl Create {
     fn desk_bar(&mut self, p: &mut Painter, s: &mut State, r: Rect, glide: f32) -> Rect {
         let mut y = r.y + self.transport(p, s, r, glide);
         let bw = (r.w * 0.17).clamp(240.0, 300.0);
+        let r = if r.h >= 640.0 {
+            let foot = Rect::new(r.x, r.y + r.h - shell::FOOT, r.w, shell::FOOT);
+            self.foot(p, s, foot);
+            Rect::new(r.x, r.y, r.w, r.h - shell::FOOT)
+        } else {
+            r
+        };
         let dock = Rect::new(r.x, y, bw, r.y + r.h - y);
         p.rect(dock.x, dock.y, dock.w, dock.h, 0.0, kit::INK2);
         p.rect(dock.x + bw - 1.0, dock.y, 1.0, dock.h, 0.0, kit::INK0);
@@ -1523,7 +1571,7 @@ impl Create {
 
     /// The transport's less used switches and the project's buttons, as each stands now: `f` is given its word,
     /// how it is drawn and what it does. Counting in, the beats to go stand on the count-in.
-    fn actions(&self, s: &State) -> [(Cow<'static, str>, Look, Cr); 8] {
+    fn actions(&self, s: &State) -> [(Cow<'static, str>, Look, Cr); 9] {
         let lit = |on: bool, tint: u32| if on { Look::On(tint) } else { Look::Quiet };
         let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat).kind();
         let mut format = format.to_owned();
@@ -1539,6 +1587,7 @@ impl Create {
             (count, lit(self.count_in, SUGAR), Cr::CountIn),
             (if armed { "Move it" } else { "Learn" }.into(), lit(self.learning, kit::NOTE), Cr::Learn),
             (if self.song { "Song" } else { "Pattern" }.into(), Look::Quiet, Cr::Mode),
+            ("Tap".into(), Look::Quiet, Cr::Shell(shell::Sh::Tap)),
             ("Save".into(), Look::Quiet, Cr::Save),
             ("Files".into(), Look::Quiet, Cr::Files),
             (format.into(), Look::Quiet, Cr::Format),
@@ -1550,15 +1599,12 @@ impl Create {
     fn tempo_set(&self, p: &mut Painter, s: &mut State, r: Rect, gap: f32) -> f32 {
         let step = |x: f32| Rect::new(x, r.y, TOUCH, r.h);
         kit::icon_button(p, s, step(r.x), Icon::Minus, Look::Quiet, Target::Create(Cr::Tempo(-1)));
-        let w = 40.0;
+        let w = TEMPO_W;
         let x = r.x + TOUCH;
-        let mut line = String::with_capacity(8);
-        let _ = write!(line, "{:.0}", self.project.bpm);
-        kit::centred(p, Rect::new(x - 4.0, r.y + 4.0, w + 8.0, 24.0), kit::TITLE, &line);
-        kit::centred(p, Rect::new(x, r.y + 28.0, w, 12.0), kit::CAPTION, "BPM");
+        self.tempo_number(p, s, Rect::new(x, r.y, w, r.h));
         kit::icon_button(p, s, step(x + w), Icon::Plus, Look::Quiet, Target::Create(Cr::Tempo(1)));
         let sig = step(x + w + TOUCH + gap);
-        line.clear();
+        let mut line = String::with_capacity(8);
         let _ = write!(line, "{}/{}", self.project.sig.0, self.project.sig.1);
         let (d, _) = kit::face(p, s, sig, Look::Quiet, Target::Create(Cr::Sig));
         kit::centred(p, Rect::new(d.x, r.y + 4.0, d.w, 24.0), kit::TITLE, &line);
@@ -1642,9 +1688,9 @@ impl Create {
         let wide = |p: &Painter, of: &[(Cow<'static, str>, Look, Cr)]| -> f32 {
             of.iter().map(|(l, _, t)| word(p, *t, l) + 2.0).sum()
         };
-        let (left, own) = actions.split_at(4);
+        let (left, own) = actions.split_at(5);
         // The display gives way first: the position, then the air between the groups.
-        let set = 4.0 * TOUCH + kit::S1 + 40.0 - TOUCH;
+        let set = 3.0 * TOUCH + kit::S1 + TEMPO_W;
         let fixed = 2.0 * TOUCH + kit::S1 + wide(p, left) + set + 2.0 * TOUCH + wide(p, own) + 2.0 * kit::S2;
         let spare = r.w - fixed;
         let clock = if spare >= 3.0 * kit::S2 + 110.0 { 110.0 } else { 0.0 };
@@ -1673,10 +1719,16 @@ impl Create {
         let mut bx = r.x + r.w - kit::S2 - 2.0 * (TOUCH + 2.0) - wide(p, own) + 2.0;
         if r.w >= ONE_BAR {
             let tw = 5.0 * 92.0;
-            // In the middle of the bar when nothing is in its way, else in the middle of the room left.
-            let at = r.x + (r.w - tw) * 0.5;
-            let at = if at >= x + group && at + tw + group <= bx { at } else { x + (bx - x - tw) * 0.5 };
+            let split = TOUCH + kit::S1;
+            // In the middle of the bar when nothing is in its way, else next to the display.
+            let mid = r.x + (r.w - tw) * 0.5;
+            let at = if mid >= x + group && mid + tw + split + group <= bx { mid } else { x + group };
             self.switcher(p, s, Rect::new(at, y + 4.0, tw, 40.0), SECTIONS.len() - 1, glide);
+            let two = Target::Create(Cr::Shell(shell::Sh::Split));
+            let look = if self.shell_split() { Look::On(SUGAR) } else { Look::Quiet };
+            kit::icon_button(p, s, Rect::new(at + tw + kit::S1, y, TOUCH, TOUCH), Icon::Views, look, two);
+            let from = at + tw + split + group;
+            self.master_well(p, s, from, y, bx - group - from);
         }
         for (label, t) in [("Undo", Cr::Undo), ("Redo", Cr::Redo)] {
             tool(p, s, &mut bx, &(label.into(), Look::Quiet, t));
@@ -1965,6 +2017,7 @@ impl State {
 
     pub(crate) fn create_press(&mut self, t: Cr, at: (f32, f32)) {
         self.create.tap = at;
+        self.create.work_at(at);
         self.create.fine_drag = self.wheel_mods.shift;
         self.create.roll.mouse = !self.fingered;
         // A second finger on the song zooms and moves it with the first, which then edits nothing.
@@ -2083,6 +2136,7 @@ impl State {
             return false;
         }
         let m = self.wheel_mods;
+        self.create.work_at((x, y));
         // Over a knob the wheel turns it, finer with Shift; over a fader only with Ctrl, as there it scrolls.
         let over = match self.over(x, y) {
             Some(Target::Create(t)) => Some(t),

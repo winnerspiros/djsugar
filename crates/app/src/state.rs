@@ -12271,6 +12271,11 @@ impl State {
         self.drags.iter().find(|d| d.target == Some(t)).map(|d| d.at)
     }
 
+    /// What is held, or under a pen or mouse with nothing held.
+    pub fn over_now(&self) -> Option<Target> {
+        self.drags.first().map_or(self.hovered, |d| d.target)
+    }
+
     /// Whether `t` is to be drawn lit: pressed, or under a pen or mouse hovering with nothing held down.
     pub fn lit(&self, t: Target) -> bool {
         self.pressed(t) || (self.drags.is_empty() && self.hovered == Some(t))

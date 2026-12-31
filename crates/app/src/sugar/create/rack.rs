@@ -1027,7 +1027,14 @@ impl Create {
             let tint = self.tint(c);
             let on = c == self.channel;
             if on {
-                p.rect(r.x, y + 1.0, left + cell * seen.len() as f32, ROW - 2.0, 4.0, fade(tint, 0x12));
+                p.rect(
+                    r.x,
+                    y + 1.0,
+                    left + cell * seen.len() as f32,
+                    ROW - 2.0,
+                    kit::R2,
+                    look::mix(kit::INK1, tint, 0.1),
+                );
             }
             self.row_head(p, s, Rect::new(r.x, y, left, ROW), (c, name_w, wide), &mut line);
             self.row_steps(p, s, (x0, y, cell), c, seen.clone(), playing);
@@ -1098,7 +1105,8 @@ impl Create {
             return;
         }
         let pan = Rect::new(mb.x + mb.w, r.y, TOUCH, ROW);
-        look::knob(p, pan.x + pan.w * 0.5, pan.y + pan.h * 0.5 - 4.0, 14.0, (ch.pan + 1.0) * 0.5, tint, "Pan");
+        let at = (pan.x + pan.w * 0.5, pan.y + pan.h * 0.5 - 4.0);
+        look::small_dial(p, at, 14.0, (0.5, (ch.pan + 1.0) * 0.5), tint, "Pan");
         hit(s, pan, knob_of(c, CHANNEL_PAN));
         self.volume_knob(p, s, Rect::new(pan.x + TOUCH, r.y, TOUCH, ROW), c);
         line.clear();

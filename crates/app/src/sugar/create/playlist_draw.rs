@@ -155,7 +155,7 @@ impl Create {
         let shown: Vec<(usize, (f32, f32))> = shown.take_while(|b| b.1.0 < floor - 0.5).collect();
         for &(t, (y, h)) in &shown {
             if picked == Some(t) {
-                p.rect(g.x, y, g.w, h.min(floor - y), 0.0, fade(TEXT, 0x06));
+                p.rect(g.x, y, g.w, h.min(floor - y), 0.0, fade(TEXT, 0x02));
             }
             if y + h < floor {
                 p.rect(r.x, y + h - 1.0, r.w, 1.0, 0.0, look::SIXTEENTH);
@@ -166,7 +166,6 @@ impl Create {
             let (x0, x1) = (sx(a as f32).max(g.x), sx(b as f32).min(g.x + g.w));
             if x1 > x0 {
                 p.rect(x0, ruler.y + 17.0, x1 - x0, 3.0, 1.5, LOOP);
-                p.rect(x0, g.y, x1 - x0, g.h, 0.0, fade(LOOP, 0x03));
                 for e in [sx(a as f32), sx(b as f32)] {
                     if e >= g.x && e <= g.x + g.w {
                         p.rect(e - 2.0, ruler.y + 14.0, 4.0, 9.0, 2.0, LOOP);
