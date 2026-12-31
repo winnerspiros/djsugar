@@ -23,6 +23,7 @@ mod imager;
 mod kit;
 mod linear;
 mod looper;
+mod master;
 mod modulation;
 mod opto;
 mod pitch;
@@ -68,6 +69,7 @@ pub use hush::*;
 pub use imager::*;
 pub use linear::*;
 pub use looper::*;
+pub use master::*;
 pub use modulation::*;
 pub use opto::*;
 pub use pitch::*;
@@ -306,6 +308,7 @@ effects! {
     Rise "Rise" Beat RISE_PARAMS Rise;
     Voice "Voice" Chain VOICE_PARAMS Voice;
     Drums "Drums" Chain DRUMS_PARAMS Drums;
+    Master "Master" Chain MASTER_PARAMS Master;
 }
 
 impl EffectKind {
@@ -448,6 +451,7 @@ impl EffectSpec {
             (EffectKind::Harmony, 2 | 4) => &INTERVALS,
             (EffectKind::Looper, 0) => &LOOP_DOES,
             (EffectKind::Sweep, 2) => &SLOPES,
+            (EffectKind::Master, 5) => &LOUD_STYLES,
             _ => return None,
         })
     }
