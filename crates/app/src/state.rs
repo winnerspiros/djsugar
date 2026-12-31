@@ -21382,7 +21382,16 @@ pub(crate) mod tests {
         for view in View::ALL.into_iter().filter(|&v| v != View::Lib && v != View::Prepare) {
             assert!(idle(view, false).1, "{view:?}");
         }
-        let (s, still) = idle(View::Prepare, true);
+        // Estimates and downloads of models are the whole process's: those of a test beside this one are waited for.
+        let others = || crate::estimate::pending() || crate::models::getting().is_some();
+        let (s, still) = (0..200)
+            .find_map(|_| {
+                let got = idle(View::Prepare, true);
+                let busy = others();
+                std::thread::sleep(std::time::Duration::from_millis(if busy { 20 } else { 0 }));
+                (!busy).then_some(got)
+            })
+            .expect("a moment with nothing under way");
         assert!(still && !s.animating(), "Prepare under Calm holds its frame");
         assert_eq!(s.pace().uncapped().0, std::time::Duration::from_millis(100), "and rests");
         let (s, still) = idle(View::Prepare, false);
