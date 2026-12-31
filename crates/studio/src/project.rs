@@ -123,8 +123,8 @@ pub struct Track {
     #[serde(default)]
     pub clips: Vec<Clip>,
     pub strip: Strip,
-    /// For a plugin with several outputs: the strip each one past the first goes to, by id. Outputs beyond the list
-    /// go with the first.
+    /// For an instrument with several outputs (a plugin, pads): the strip each one past the first goes to, by id,
+    /// after this track's own fader. Outputs beyond the list go with the first.
     #[serde(default)]
     pub outputs: Vec<u16>,
     /// What a freeze replaced, kept to thaw it.
