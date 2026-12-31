@@ -55,6 +55,8 @@ pub enum Pd {
     ToNotes,
     Step(u8),
     StepPage,
+    /// The chosen pad's name typed anew.
+    Rename,
     /// Of the multi-samples found: one opened, one of its presets, its keys played.
     File(u16),
     Preset(u16),
@@ -400,6 +402,9 @@ impl Create {
             Pd::Choke => self.change(|p| p.choke = (p.choke + 1) % 9),
             Pd::Swap | Pd::Copy => self.pads.moving = (self.pads.moving != Some(t)).then_some(t),
             Pd::Clear => self.change(|p| *p = Pad::default()),
+            // A pad with no sound shows no name to type over.
+            Pd::Rename if pad_layers(self.kit(), i) > 0 => self.rename(s, super::Named::Pad(i)),
+            Pd::Rename => {}
             Pd::Wave => self.take_edge(s),
             Pd::Order => self.change(|p| {
                 let at = Order::ALL.iter().position(|o| *o == p.order).unwrap_or(0);
@@ -932,7 +937,8 @@ impl Create {
                 TEXT
             };
             if let Some(q) = pad {
-                p.text_in(b.x + 6.0, b.y + b.h * 0.5 + 4.0, b.w - 12.0, Style { colour: ink, ..LABEL }, &q.name);
+                let name = self.named(super::Named::Pad(i), &q.name);
+                p.text_in(b.x + 6.0, b.y + b.h * 0.5 + 4.0, b.w - 12.0, Style { colour: ink, ..LABEL }, &name);
                 // A dot for each layer past the first.
                 for d in 1..q.layers.len() {
                     p.disc(b.x + b.w - 4.0 - 6.0 * d as f32, b.y + 8.0, 2.0, ink, ink);
@@ -1002,6 +1008,7 @@ impl Create {
         let Some(pad) = self.kit().map(|k| k.pads.get(i).cloned().unwrap_or_default()) else { return };
         let choke = if pad.choke == 0 { "Choke off".to_owned() } else { format!("Choke {}", pad.choke) };
         let moving = self.pads.moving;
+        let renaming = matches!(&self.naming, Some((super::Named::Pad(n), _)) if *n == i);
         let items = [
             ("Mute", pad.mute, Pd::Mute),
             ("Solo", pad.solo, Pd::Solo),
@@ -1010,6 +1017,7 @@ impl Create {
             (&choke, pad.choke > 0, Pd::Choke),
             ("Swap", moving == Some(Pd::Swap), Pd::Swap),
             ("Copy", moving == Some(Pd::Copy), Pd::Copy),
+            ("Rename", renaming, Pd::Rename),
             ("Clear", false, Pd::Clear),
         ];
         let mut y = r.y + self.dials(p, s, r, &PAD_DIALS) + S1;
@@ -1271,6 +1279,27 @@ mod tests {
 
     fn kit(s: &State) -> &Kit {
         s.create.kit().expect("pads")
+    }
+
+    #[test]
+    fn a_pad_is_renamed_by_typing_and_an_empty_one_has_no_name_to_type() {
+        use crate::state::{Key, Mods};
+        let mut s = state();
+        press(&mut s, Pd::Hit(2));
+        press(&mut s, Pd::Rename);
+        assert!(s.typing(), "keys go to the name");
+        for c in "Clap 2".chars() {
+            s.key(Key::Char(c), Mods::default());
+        }
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        s.key(Key::Enter, Mods::default());
+        assert_eq!((kit(&s).pads[2].name.as_str(), s.typing()), ("Clap 2", false));
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert_eq!(kit(&s).pads[2].name, "Snare");
+        press(&mut s, Pd::Hit(20));
+        assert_eq!(pad_layers(Some(kit(&s)), 20), 0);
+        press(&mut s, Pd::Rename);
+        assert!(!s.typing());
     }
 
     #[test]
