@@ -5,9 +5,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::arp::Riff;
 use crate::automation::{Ease, Lane};
 use crate::fx::{EffectSpec, KeyTap, PluginRef};
-use crate::instrument::InstrumentSpec;
+use crate::instrument::{InstrumentSpec, shape};
 use crate::param::{
     Desc, INSERT_MIX, INSERT_ON, INSERT_PARAMS, ParamId, ParamInfo, SEND_PARAM, STRIP_FLIP, STRIP_FX, STRIP_GAIN,
     STRIP_MUTE, STRIP_PAN, STRIP_PARAMS, STRIP_SEND, STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot,
@@ -157,6 +158,9 @@ pub struct Track {
     /// What a freeze replaced, kept to thaw it.
     #[serde(default)]
     pub frozen: Option<Box<Frozen>>,
+    /// What is made of keys played on it live.
+    #[serde(default)]
+    pub riff: Option<Riff>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -462,6 +466,7 @@ impl Project {
             strip: Strip::default(),
             outputs: Vec::new(),
             frozen: None,
+            riff: None,
         });
         id
     }
@@ -562,6 +567,10 @@ impl Project {
                 for (i, d) in inst.descs().iter().enumerate() {
                     push(Slot::Source, i, name, *d);
                 }
+                if !inst.shape.is_empty() {
+                    let owner = format!("{name} shape");
+                    shape::PARAMS.iter().enumerate().for_each(|(i, d)| push(Slot::Shape, i, &owner, *d));
+                }
             }
             for (n, fx) in strip.inserts.iter().enumerate() {
                 let owner = format!("{name} {}", fx.kind.name());
@@ -607,6 +616,10 @@ impl Project {
                 }
                 _ => None,
             },
+            Slot::Shape => match &self.track(id.strip)?.source {
+                TrackSource::Instrument(i) => i.shaped(usize::from(id.index)),
+                _ => None,
+            },
         }
     }
 
@@ -645,6 +658,13 @@ impl Project {
                 if let Some(TrackSource::Instrument(inst)) = self.track_mut(id.strip).map(|t| &mut t.source) {
                     let d = inst.descs();
                     put(&mut inst.params, d, id.index, value);
+                }
+            }
+            Slot::Shape => {
+                if let Some(TrackSource::Instrument(inst)) = self.track_mut(id.strip).map(|t| &mut t.source)
+                    && !inst.shape.is_empty()
+                {
+                    put(&mut inst.shape, &shape::PARAMS, id.index, value);
                 }
             }
         }
@@ -697,7 +717,8 @@ mod tests {
     fn a_knob_set_is_the_knob_read() {
         let mut p = Project::new("K");
         let bus = p.add_bus("B");
-        let t = p.add_track("T", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        let shaped = InstrumentSpec { shape: vec![4.0], ..InstrumentSpec::new(Kind::Synth) };
+        let t = p.add_track("T", TrackSource::Instrument(shaped));
         let s = &mut p.track_mut(t).unwrap().strip;
         s.inserts.push(EffectSpec::new(EffectKind::Delay));
         s.sends.push(Send { bus, level_db: -6.0, pre_fader: false });
@@ -707,7 +728,7 @@ mod tests {
             let switch = match i.id.slot {
                 Slot::Strip => [STRIP_MUTE, STRIP_FLIP, STRIP_SWAP, STRIP_FX].contains(&i.id.index),
                 Slot::Insert(_) => i.id.index == INSERT_ON,
-                Slot::Source => false,
+                Slot::Source | Slot::Shape => false,
             };
             let want = if switch { 1.0 } else { v };
             assert_eq!(p.value_of(i.id), Some(want), "{}", i.label);

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
+use crate::arp::Player;
 use crate::automation::{self, Compiled};
 use crate::fx::{KeyTap, Transport};
 use crate::instrument::{Instrument, Kind};
@@ -97,8 +98,9 @@ impl Mend {
 /// What an instrument is, to tell whether an edit left it the same one.
 #[derive(Debug, PartialEq)]
 enum Same {
-    /// Its kind, and the samples it plays by address: a kept instrument holds them, so no other can be there.
-    BuiltIn(Kind, Vec<usize>),
+    /// Its kind, the samples it plays by address (a kept instrument holds them, so no other can be there), and
+    /// how many of it a shape is around, 0 for none.
+    BuiltIn(Kind, Vec<usize>, usize),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Plugin(crate::fx::PluginRef),
 }
@@ -110,6 +112,8 @@ struct Source {
     play: Option<(Box<dyn Instrument>, Same)>,
     /// The instrument's knobs as they stand.
     values: Vec<f32>,
+    /// Its shape's, while it has one.
+    shape: Vec<f32>,
     late: usize,
     events: Arc<[Event]>,
     cursor: usize,
@@ -124,6 +128,8 @@ struct Source {
     quiet: bool,
     /// The clips' own cuts: a stop, a jump, or an edit of the one that sounds.
     mend: Mend,
+    /// Takes the keys played on it, where they are made more of.
+    player: Option<Box<Player>>,
 }
 
 /// Where on another strip an input or a sidechain listens.
@@ -264,7 +270,10 @@ fn instrument(t: &Track, bank: &Bank, setup: &crate::Setup) -> Option<(Box<dyn I
     match &t.source {
         TrackSource::Instrument(spec) => {
             let samples = spec.kind.samples().into_iter().filter_map(|s| bank.get(s)).map(|s| Arc::as_ptr(s).addr());
-            Some((spec.build(bank, setup.sample_rate), Same::BuiltIn(spec.kind.clone(), samples.collect())))
+            Some((
+                spec.build(bank, setup.sample_rate),
+                Same::BuiltIn(spec.kind.clone(), samples.collect(), crate::instrument::shape::made(&spec.shape)),
+            ))
         }
         TrackSource::Audio => None,
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -397,15 +406,19 @@ impl Graph {
             .iter()
             .map(|t| {
                 let play = instrument(t, bank, setup);
-                let values = match &t.source {
-                    TrackSource::Instrument(spec) => (0..spec.descs().len()).map(|i| spec.value(i)).collect(),
-                    _ => Vec::new(),
+                let (values, shape) = match &t.source {
+                    TrackSource::Instrument(spec) => (
+                        (0..spec.descs().len()).map(|i| spec.value(i)).collect(),
+                        (0..).map_while(|i| spec.shaped(i)).collect(),
+                    ),
+                    _ => (Vec::new(), Vec::new()),
                 };
                 Source {
                     id: t.id,
                     late: play.as_ref().filter(|_| p.compensate).map_or(0, |(i, _)| i.latency()),
                     play,
                     values,
+                    shape,
                     events: laid.events(t, &p.patterns, &tempo),
                     cursor: 0,
                     held: 0,
@@ -415,6 +428,7 @@ impl Graph {
                     extras: t.outputs.iter().map(|_| Stereo::new(BLOCK)).collect(),
                     quiet: true,
                     mend: Mend::default(),
+                    player: t.riff.map(|r| Box::new(Player::new(r))),
                 }
             })
             .collect();
@@ -545,7 +559,7 @@ impl Graph {
     fn automate(&mut self, lanes: Vec<Compiled>) {
         for lane in lanes {
             let id = lane.param;
-            if id.slot == Slot::Source {
+            if matches!(id.slot, Slot::Source | Slot::Shape) {
                 if let Some(s) = self.sources.iter_mut().find(|s| s.id == id.strip) {
                     s.lanes.push(lane);
                 }
@@ -661,19 +675,28 @@ impl Graph {
         self.sources.iter_mut().for_each(|s| s.chase(pos));
     }
 
-    fn source_mut(&mut self, track: u16) -> Option<&mut Box<dyn Instrument>> {
-        self.sources.iter_mut().find(|s| s.id == track)?.play.as_mut().map(|p| &mut p.0)
+    /// What plays the keys struck on `track`, and its instrument.
+    fn played(&mut self, track: u16) -> Option<(&mut dyn Instrument, Option<&mut Player>)> {
+        let s = self.sources.iter_mut().find(|s| s.id == track)?;
+        Some((s.play.as_mut()?.0.as_mut(), s.player.as_deref_mut()))
     }
 
-    pub fn note(&mut self, track: u16, key: u8, velocity: f32) {
-        if let Some(s) = self.source_mut(track) {
-            if velocity > 0.0 { s.note_on(key, velocity) } else { s.note_off(key) }
+    /// A key struck on `track`, or let go at velocity 0, with the song at sample `pos`.
+    pub fn note(&mut self, track: u16, key: u8, velocity: f32, pos: u64) {
+        let tick = frames_a_tick(&self.tempo, pos);
+        match self.played(track) {
+            Some((i, Some(p))) => p.key(i, key, velocity, tick),
+            Some((i, None)) if velocity > 0.0 => i.note_on(key, velocity),
+            Some((i, None)) => i.note_off(key),
+            None => {}
         }
     }
 
     pub fn expression(&mut self, track: u16, key: u8, bend: f32, pressure: f32, slide: f32) {
-        if let Some(s) = self.source_mut(track) {
-            s.expression(key, bend, pressure, slide);
+        match self.played(track) {
+            Some((i, Some(p))) => p.expression(i, key, bend, pressure, slide),
+            Some((i, None)) => i.expression(key, bend, pressure, slide),
+            None => {}
         }
     }
 
@@ -683,14 +706,17 @@ impl Graph {
             if let Some((i, _)) = &mut s.play {
                 i.all_off();
             }
+            if let Some(p) = &mut s.player {
+                p.clear();
+            }
         }
     }
 
     pub fn set_param(&mut self, id: ParamId, v: f32) {
         match id.slot {
-            Slot::Source => {
+            Slot::Source | Slot::Shape => {
                 if let Some(s) = self.sources.iter_mut().find(|s| s.id == id.strip) {
-                    s.set(id.index, v);
+                    s.set(id, v);
                 }
             }
             _ => {
@@ -878,13 +904,18 @@ fn turn(strip: &mut StripNode, id: ParamId, v: f32) {
     match id.slot {
         Slot::Strip => strip.set(id.index, v),
         Slot::Insert(n) => strip.set_insert(usize::from(n), id.index, v),
-        Slot::Source => {}
+        Slot::Source | Slot::Shape => {}
     }
 }
 
 fn transport(tempo: &TempoMap, clock: Clock, offset: usize, late: usize) -> Transport {
     let tick = tempo.tick_at(clock.heard(offset, late) as f64);
     Transport { bpm: tempo.bpm_at(tick as i64), beat: tick / PPQ as f64, playing: clock.playing }
+}
+
+/// The frames a tick of the song lasts at sample `pos`.
+fn frames_a_tick(tempo: &TempoMap, pos: u64) -> f64 {
+    tempo.rate() * 60.0 / (tempo.bpm_at(tempo.tick_at(pos as f64) as i64) * PPQ as f64)
 }
 
 /// Plays the note `e` starts, with its own bend, modulations and pan, on its own channel.
@@ -908,12 +939,19 @@ fn slide(src: &mut dyn Instrument, e: &Event) {
 }
 
 impl Source {
-    fn set(&mut self, index: u8, v: f32) {
-        if let Some((i, _)) = &mut self.play {
-            i.set(usize::from(index), v);
-            if let Some(kept) = self.values.get_mut(usize::from(index)) {
-                *kept = v;
-            }
+    /// Turns a knob of its instrument, or of the shape around that.
+    fn set(&mut self, id: ParamId, v: f32) {
+        let Some((i, _)) = &mut self.play else { return };
+        let k = usize::from(id.index);
+        let kept = if id.slot == Slot::Shape {
+            i.shape(k, v);
+            self.shape.get_mut(k)
+        } else {
+            i.set(k, v);
+            self.values.get_mut(k)
+        };
+        if let Some(kept) = kept {
+            *kept = v;
         }
     }
 
@@ -923,6 +961,7 @@ impl Source {
         let from = clock.heard(0, self.late);
         !self.mend.still()
             || self.play.as_ref().is_some_and(|(i, _)| !i.idle())
+            || self.player.as_ref().is_some_and(|p| p.busy())
             || clock.playing
                 && (self.events.get(self.cursor).is_some_and(|e| e.at < end)
                     || self.spans.iter().take_while(|s| s.start < end).any(|s| s.end > from))
@@ -943,12 +982,15 @@ impl Source {
                 let tick = tempo.tick_at(clock.heard(from, 0) as f64);
                 for i in 0..self.lanes.len() {
                     if let Some(v) = self.lanes[i].step(tick) {
-                        self.set(self.lanes[i].param.index, v);
+                        self.set(self.lanes[i].param, v);
                     }
                 }
             }
             if let Some((i, _)) = &mut self.play {
                 i.transport(transport(tempo, clock, from, 0));
+                if let Some(p) = &mut self.player {
+                    p.run(i.as_mut(), to - from, frames_a_tick(tempo, clock.heard(from, 0)));
+                }
             }
             self.notes(clock, from, to);
             if clock.playing {
@@ -1054,7 +1096,12 @@ impl Source {
         }
         for i in 0..self.values.len() {
             if self.values[i] != old.values[i] {
-                self.set(i as u8, self.values[i]);
+                self.set(ParamId::new(self.id, Slot::Source, i as u8), self.values[i]);
+            }
+        }
+        for i in 0..self.shape.len() {
+            if self.shape[i] != old.shape[i] {
+                self.set(ParamId::new(self.id, Slot::Shape, i as u8), self.shape[i]);
             }
         }
         // Notes the edit took away or moved are let go; for the others the next event of their key ends them.
@@ -1072,6 +1119,11 @@ impl Source {
         if let Some((i, _)) = &mut self.play {
             for key in (0..128u8).filter(|k| old.held & !keep & (1 << k) != 0) {
                 i.note_off(key);
+            }
+            match (&mut self.player, &mut old.player) {
+                (Some(p), Some(o)) => p.adopt(o, i.as_mut()),
+                (None, Some(o)) => o.hush(i.as_mut()),
+                _ => {}
             }
         }
         self.held = keep;
@@ -1219,6 +1271,7 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arp::{Arp, Riff};
     use crate::automation::{Ease, Lane};
     use crate::fx::{EffectKind, EffectSpec};
     use crate::instrument::InstrumentSpec;
@@ -1532,6 +1585,41 @@ mod tests {
         s.load(&q, &bank);
         play(&mut e, 96_000);
         assert!(quiet(&e, t), "and with no notes left, all is let go");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn keys_held_are_arpeggiated_with_the_song_stopped_and_through_an_edit() {
+        let mut p = Project::new("Keys");
+        let bank = bank();
+        let t = p.add_track("Lead", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        let riff = Riff {
+            arp: Arp::Up,
+            step: PPQ / 4,
+            gate: 0.5,
+            repeat: 1,
+            octaves: 2,
+            slide: false,
+            echoes: 0,
+            echo_step: PPQ,
+            echo_fall: 0.5,
+            echo_pitch: 0,
+            pitched: true,
+        };
+        p.track_mut(t).unwrap().riff = Some(riff);
+        let (s, mut e) = connect(&p, &bank, Setup { helpers: Some(0), ..Setup::new(RATE) });
+        s.note(t, 60, 0.8);
+        let loud = |b: &[f32]| b.iter().map(|x| x.abs()).fold(0.0, f32::max);
+        // A sixteenth at 120 is 6,000 frames: half of each sounds, whether the song runs or not.
+        let step = (60.0 / p.tempo.bpm_at(0) / 4.0 * f64::from(RATE)) as usize;
+        let first = play(&mut e, step);
+        assert!(loud(&first[..step]) > 0.01, "{}", loud(&first[..step]));
+        p.track_mut(t).unwrap().riff = Some(Riff { repeat: 2, ..riff });
+        assert!(s.load(&p, &bank));
+        assert!(loud(&play(&mut e, step)) > 0.01, "it goes on after an edit");
+        s.note(t, 60, 0.0);
+        play(&mut e, RATE as usize * 4);
+        assert!(quiet(&e, t), "and stops when the key is let go");
     }
 
     #[test]

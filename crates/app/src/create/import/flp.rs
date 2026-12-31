@@ -744,7 +744,7 @@ fn clip(
 
 /// The knob as our project names it.
 fn ours_of(id: ParamId, place: &HashMap<usize, usize>, strips: &HashMap<usize, usize>) -> Option<ParamId> {
-    let from = if id.slot == Slot::Source { place } else { strips };
+    let from = if crate::create::knobs::of_channel(id) { place } else { strips };
     from.get(&usize::from(id.strip)).map(|&n| ParamId { strip: n as u16, ..id })
 }
 

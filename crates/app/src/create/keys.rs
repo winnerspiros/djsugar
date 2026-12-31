@@ -5,6 +5,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
+use super::strike::{Reaches, Strike, Turns};
 use super::{Channel, Note, Project, Sound};
 
 /// The first key of a pad unit's sixteen pads, and MIDI's drum channel they send on, from 0.
@@ -200,6 +201,9 @@ pub struct Rules {
     pub curve: AtomicU8,
     /// Notes and controllers tied to something else, by status and number.
     tied: Mutex<Vec<[u8; 2]>>,
+    /// What each channel's keys reach.
+    reaches: Mutex<Vec<Reaches>>,
+    turns: Turns,
 }
 
 impl Default for Rules {
@@ -210,6 +214,8 @@ impl Default for Rules {
             to_rack: AtomicBool::new(true),
             curve: AtomicU8::new(0),
             tied: Mutex::default(),
+            reaches: Mutex::default(),
+            turns: Turns::default(),
         }
     }
 }
@@ -237,6 +243,22 @@ impl Rules {
             let to = c.and_then(|c| at(n, c.step_key()));
             pad.store(Aim::pack(to), Ordering::Relaxed);
         }
+    }
+
+    /// Learns what the keys of each channel of `p` reach, once a graph is made of it.
+    pub fn reach(&self, p: &Project, tracks: &[Option<u16>]) {
+        let reaches: Vec<Reaches> = (0..p.channels.len()).map(|c| Reaches::of(p, c, tracks)).collect();
+        if let Ok(mut r) = self.reaches.lock() {
+            *r = reaches;
+        }
+    }
+
+    /// The notes the engine plays for `a`'s key struck at `velocity`.
+    pub fn strikes(&self, a: Aim, velocity: f32) -> Vec<Strike> {
+        let turn = self.turns.next();
+        let reaches = self.reaches.lock().ok();
+        let at = reaches.as_ref().and_then(|r| r.get(usize::from(a.channel)));
+        at.map(|r| r.strikes(a.key, velocity, turn)).unwrap_or_default()
     }
 
     /// The notes and controllers that are tied to something and so play nothing.

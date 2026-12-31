@@ -113,6 +113,12 @@ impl Instrument for DrumMachine {
         self.hits[part] = Hit { on: true, velocity, amp: 1.0, noise_amp: 1.0, drop: 1.0, filter, ..Hit::default() };
     }
 
+    fn beside(&mut self, key: u8, _velocity: f32) {
+        if key == KEYS[4] {
+            self.hits[5].on = false;
+        }
+    }
+
     fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
         let Some(part) = KEYS.iter().position(|&k| k == key) else { return };
         let h = &mut self.hits[part];
@@ -219,7 +225,12 @@ pub struct Bass808 {
     pressure: f32,
     asked: [f32; 2],
     now: [f32; 2],
+    /// Nothing of the note is heard yet.
+    new: bool,
 }
+
+/// Its glide knob.
+pub(super) const BASS_GLIDE: usize = 3;
 
 impl Bass808 {
     pub fn new(rate: f32) -> Self {
@@ -237,6 +248,7 @@ impl Bass808 {
             pressure: 0.0,
             asked: [0.0; 2],
             now: [0.0; 2],
+            new: false,
         }
     }
 }
@@ -244,7 +256,9 @@ impl Bass808 {
 impl Instrument for Bass808 {
     fn note_on(&mut self, key: u8, velocity: f32) {
         self.target = f32::from(key);
-        (self.bend, self.pressure, self.asked) = (0.0, 0.0, [0.0; 2]);
+        // It goes on from the pitch heard, bent or not.
+        self.pitch += self.bend;
+        (self.bend, self.pressure, self.asked, self.new) = (0.0, 0.0, [0.0; 2], true);
         if self.key.is_none() || self.amp < 1e-3 {
             self.pitch = self.target;
             self.phase = 0.0;
@@ -265,10 +279,11 @@ impl Instrument for Bass808 {
     fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
         if self.key == Some(key) {
             (self.asked[1], self.pressure) = (slide.clamp(0.0, 1.0), pressure.clamp(0.0, 1.0));
-            // A note that starts bent starts there; one bent as it sounds glides.
             if self.punch == 1.0 {
-                self.pitch += bend - self.bend;
                 self.now[1] = self.asked[1];
+            } else if self.new {
+                // Taken over from another note it glides to its bend as well as to its key.
+                self.pitch -= bend - self.bend;
             }
             self.bend = bend;
         }
@@ -304,7 +319,7 @@ impl Instrument for Bass808 {
         }
         let [tune, decay, drive, glide, punch, volume] = self.p;
         let (glide, fall, punch_fall) = (coef(glide, self.rate), coef(decay, self.rate), coef(8.0, self.rate));
-        let target = self.target + self.bend;
+        self.new = false;
         // Leant on, it rings up to three times as long.
         let fall = fall.powf(1.0 / (1.0 + 2.0 * self.pressure));
         // Held notes ring their full decay; a released one fades in 60 ms.
@@ -317,8 +332,8 @@ impl Instrument for Bass808 {
             }
             let [pan, slide] = self.now;
             let k = 1.0 + 8.0 * drive + 12.0 * slide;
-            self.pitch = target + (self.pitch - target) * glide;
-            let hz = 440.0 * fast_exp2((self.pitch + tune + punch * self.punch - 69.0) * (1.0 / 12.0));
+            self.pitch = self.target + (self.pitch - self.target) * glide;
+            let hz = 440.0 * fast_exp2((self.pitch + self.bend + tune + punch * self.punch - 69.0) * (1.0 / 12.0));
             self.phase = wrapped(self.phase + hz / self.rate);
             let y = fast_tanh(fast_sin(self.phase) * k) / fast_tanh(k) * self.amp * g;
             *l += y * (1.0 - pan).min(1.0);

@@ -2,10 +2,11 @@
 //! chords, arpeggio, gate, echoes, one voice, cutting and being cut by its group, swing and shift.
 
 use djsugar_studio as studio;
+use studio::arp::Riff;
 use studio::instrument::Kind as Inst;
 use studio::tempo::swing;
 
-use super::rack::{Arp, Channel, Hit, Note, Pattern, Sound};
+use super::rack::{Arp, Channel, Hit, Note, Pattern, Play, Sound};
 use super::render::TICK;
 use super::{NOTE_COLOURS, Project, STEP};
 
@@ -48,11 +49,17 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
         (raised(studio::Note { start: at, len: held, ..engine(&n) }, i32::from(h.pitch), pitched), false)
     });
     let written = pat.notes[from].iter().filter(|n| !n.mute && n.at < round).map(|n| (engine(n), n.slide));
-    let mut all: Vec<(studio::Note, bool)> = steps.chain(written).collect();
+    let (lo, hi) = ch.play.keys;
+    // A slide goes where it likes: it is the note it carries that is in the channel's range or not.
+    let mine = |n: &studio::Note| n.carry || (lo..=hi).contains(&n.key);
+    let mut all: Vec<(studio::Note, bool)> = steps.chain(written).filter(|(n, _)| mine(n)).collect();
     // Slides are heard only through the notes they carry: nothing that is done to those is done to them but what
     // moves them in time or pitch.
     let mut slides: Vec<(studio::Note, bool)> = all.extract_if(.., |n| n.0.carry).collect();
     all.sort_by_key(|n| (n.0.start, n.0.key));
+    if from != on {
+        layered(&p.channels[from], on, &mut all);
+    }
     // A slide holds the note before into this one, for a legato join.
     for k in 1..all.len() {
         if all[k].1 {
@@ -74,7 +81,7 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
         }
     }
     if play.arp != Arp::Off {
-        all = arpeggio(&all, play.arp, i64::from(play.arp_step.max(1)) * TICK, play.octaves.max(1), pitched);
+        all = arpeggio(&all, play, pitched);
     }
     if play.gate > 0 {
         all.iter_mut().for_each(|n| n.0.len = (n.0.len * i64::from(play.gate) / 100).max(1));
@@ -117,7 +124,11 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
         n.start += shift;
     }
     // The song's pitch moves tunes; drums stay the drums they are.
-    tune(ch, ch.pitch + if pitched { p.pitch } else { 0.0 }, pitched, &mut all);
+    let (keys, bend) = moved(p, on, pitched);
+    for (n, _) in &mut all {
+        n.key = n.key.saturating_add_signed(keys).min(127);
+        n.bend += bend;
+    }
     (all.into_iter().map(|n| n.0).collect(), len)
 }
 
@@ -150,45 +161,84 @@ fn raised(n: studio::Note, by: i32, pitched: bool) -> studio::Note {
     }
 }
 
-/// Notes that start together taken one at a time in `order`, every `step`, for as long as they were held.
-fn arpeggio(
-    all: &[(studio::Note, bool)],
-    order: Arp,
-    step: i64,
-    octaves: u8,
-    pitched: bool,
-) -> Vec<(studio::Note, bool)> {
+/// What the engine makes of keys played live on `ch`, as [`notes`] does of a pattern's.
+pub fn riff(ch: &Channel) -> Option<Riff> {
+    let play = &ch.play;
+    (play.arp != Arp::Off || play.echoes > 0).then(|| Riff {
+        arp: play.arp,
+        step: i64::from(play.arp_step.max(1)) * TICK,
+        gate: f32::from(play.arp_gate) / 100.0,
+        repeat: play.arp_repeat,
+        octaves: play.octaves,
+        slide: play.arp_slide,
+        echoes: play.echoes,
+        echo_step: i64::from(play.echo_step.max(1)) * TICK,
+        echo_fall: play.echo_fall,
+        echo_pitch: play.echo_pitch,
+        pitched: ch.pitched(),
+    })
+}
+
+/// What of `over`'s notes channel `on`, one of those layered under it, plays. Notes struck together stay together.
+fn layered(over: &Channel, on: usize, all: &mut Vec<(studio::Note, bool)>) {
+    let Some(i) = over.layers.iter().position(|&l| l == on) else { return };
+    let (mut turn, mut last) = (0, None);
+    all.retain_mut(|(n, _)| {
+        if last.replace(n.start).is_some_and(|l| l != n.start) {
+            turn += 1;
+        }
+        let luck = shuffled(n.start as u64, 0);
+        let share = over.play.layering.share((i, over.layers.len()), n.velocity, turn, luck);
+        n.velocity *= share;
+        share > 0.0
+    });
+}
+
+/// Notes that start together taken one at a time in `play`'s order, a step each, for as long as they were held.
+fn arpeggio(all: &[(studio::Note, bool)], play: &Play, pitched: bool) -> Vec<(studio::Note, bool)> {
+    let (order, octaves) = (play.arp, play.octaves.max(1));
+    let step = i64::from(play.arp_step.max(1)) * TICK;
     let mut out = Vec::new();
     for chord in all.chunk_by(|a, b| a.0.start == b.0.start) {
         let up = (0..i32::from(octaves)).flat_map(|o| chord.iter().map(move |n| (o * 12, n.0)));
         let fits = |&(by, n): &(i32, studio::Note)| !pitched || i32::from(n.key) + by < 128;
-        let mut run: Vec<studio::Note> = up.filter(fits).map(|(by, n)| raised(n, by, pitched)).collect();
-        match order {
-            Arp::Down => run.reverse(),
-            Arp::UpDown if run.len() > 2 => {
-                let back: Vec<_> = run[1..run.len() - 1].iter().rev().copied().collect();
-                run.extend(back);
-            }
-            _ => {}
-        }
+        let notes: Vec<studio::Note> = up.filter(fits).map(|(by, n)| raised(n, by, pitched)).collect();
         let start = chord[0].0.start;
         let end = chord.iter().map(|n| n.0.start + n.0.len).max().unwrap_or(start);
         // The next chord takes over.
         let next = all.iter().map(|n| n.0.start).find(|&s| s > start).unwrap_or(i64::MAX);
         let end = end.min(next);
         for (k, at) in (start..end).step_by(step as usize).enumerate() {
-            let i = match order {
-                Arp::Random => shuffled(start as u64, k as u64) as usize % run.len(),
-                _ => k % run.len(),
-            };
-            out.push((studio::Note { start: at, len: step.min(end - at), ..run[i] }, false));
+            let k = k / usize::from(play.arp_repeat.max(1));
+            let held = (step.min(end - at) * i64::from(play.arp_gate) / 100).max(1);
+            // One that glides on is held a little into the next.
+            let slides = play.arp_slide && k > 0;
+            let len = if play.arp_slide && at + step < end { held.max(step + TICK * 4) } else { held };
+            let play = |n: studio::Note| (studio::Note { start: at, len, ..n }, slides);
+            match order {
+                Arp::Together => {
+                    let one = chord.len().min(notes.len());
+                    out.extend(
+                        notes
+                            .chunks(one.max(1))
+                            .cycle()
+                            .nth(k % usize::from(octaves))
+                            .into_iter()
+                            .flatten()
+                            .copied()
+                            .map(play),
+                    );
+                }
+                Arp::Random => out.push(play(notes[shuffled(start as u64, k as u64) as usize % notes.len()])),
+                _ => out.push(play(notes[order.at(notes.len(), k)])),
+            }
         }
     }
     out
 }
 
 /// The same scattered number each time for a place in a run.
-fn shuffled(a: u64, b: u64) -> u64 {
+pub fn shuffled(a: u64, b: u64) -> u64 {
     let z = (a.wrapping_mul(31).wrapping_add(b).wrapping_add(1)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let z = (z ^ (z >> 32)).wrapping_mul(0xD6E8_FEB8_6659_FD93);
     (z ^ (z >> 32)) >> 8
@@ -224,21 +274,22 @@ fn cut(
     }
 }
 
-/// Channel `ch` moved by `pitch` semitones, put on its notes: whole semitones as other keys where keys are pitches, else as a bend.
-fn tune(ch: &Channel, pitch: f32, pitched: bool, all: &mut [(studio::Note, bool)]) {
-    if pitch == 0.0 || matches!(ch.sound, Sound::Drum(_)) {
-        return;
+/// How far channel `on`'s own pitch and root key, and the song's pitch, move what it plays: in keys where those are
+/// pitches, and the rest, or all, as a bend.
+pub fn moved(p: &Project, on: usize, pitched: bool) -> (i8, f32) {
+    let ch = &p.channels[on];
+    if matches!(ch.sound, Sound::Drum(_)) {
+        return (0, 0.0);
     }
-    let whole = if pitched { pitch.round() } else { 0.0 };
-    for (n, _) in all {
-        n.key = n.key.saturating_add_signed(whole as i8).min(127);
-        n.bend += pitch - whole;
-    }
+    let root = 60.0 - f32::from(ch.play.root);
+    let by = ch.pitch + root + if pitched { p.pitch } else { 0.0 };
+    let whole = if pitched { by.round() } else { 0.0 };
+    (whole as i8, by - whole)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{PPQ, Play, SCALES};
+    use super::super::{Layering, PPQ, Play, SCALES};
     use super::*;
 
     fn bass(notes: &[Note]) -> Project {
@@ -297,6 +348,51 @@ mod tests {
         assert_eq!(keys, [60, 64, 72, 76, 50]);
         p.channels[4].play.arp = Arp::Random;
         assert_eq!(heard(&p, 4), heard(&p, 4));
+    }
+
+    #[test]
+    fn an_arpeggio_repeats_holds_and_glides() {
+        let mut p = bass(&[Note::new(0, 96, 60, 100), Note::new(0, 96, 64, 100)]);
+        assert_eq!(riff(&p.channels[4]), None, "keys play as they are");
+        let play = &mut p.channels[4].play;
+        (play.arp, play.arp_step, play.arp_repeat, play.arp_gate) = (Arp::Up, 24, 2, 50);
+        assert_eq!(heard(&p, 4), [(0, 12, 60), (24, 12, 60), (48, 12, 64), (72, 12, 64)]);
+        let live = riff(&p.channels[4]).expect("keys played live go the same way");
+        assert_eq!((live.arp, live.step, live.repeat, live.gate), (Arp::Up, 24 * TICK, 2, 0.5));
+        let play = &mut p.channels[4].play;
+        (play.arp, play.arp_repeat, play.octaves, play.arp_gate) = (Arp::Together, 1, 2, 100);
+        assert_eq!(heard(&p, 4)[..4], [(0, 24, 60), (0, 24, 64), (24, 24, 72), (24, 24, 76)]);
+        // One that glides is held into the next, all but the last.
+        let play = &mut p.channels[4].play;
+        (play.arp, play.octaves, play.arp_slide) = (Arp::Up, 1, true);
+        assert_eq!(heard(&p, 4), [(0, 28, 60), (24, 28, 64), (48, 28, 60), (72, 24, 64)]);
+    }
+
+    #[test]
+    fn a_root_moves_the_keys_a_range_picks_them_and_layers_share_them() {
+        let at = |k: u32| k * 24;
+        let mut p = bass(&[Note::new(0, 24, 48, 20), Note::new(at(1), 24, 60, 120), Note::new(at(2), 24, 72, 120)]);
+        (p.channels[4].play.root, p.channels[4].play.keys) = (48, (50, 72));
+        assert_eq!(heard(&p, 4), [(24, 24, 72), (48, 24, 84)], "the lowest is left out, the rest an octave up");
+        p.channels[4].play = Play::default();
+        // Two more layered under it: what channel 4 plays, as each of them does.
+        for c in 0..2 {
+            p.set_sound(c, Sound::Preset(0));
+        }
+        p.channels[4].layers = vec![0, 1];
+        let under = |p: &Project, on: usize| {
+            let all = notes(p, &p.patterns[0], 4, on, None).0;
+            all.iter().map(|n| n.start / TICK / 24).collect::<Vec<_>>()
+        };
+        assert_eq!((under(&p, 0), under(&p, 1)), (vec![0, 1, 2], vec![0, 1, 2]));
+        p.channels[4].play.layering = Layering::Turns;
+        assert_eq!((under(&p, 0), under(&p, 1)), (vec![0, 2], vec![1]));
+        p.channels[4].play.layering = Layering::Random;
+        let (a, b) = (under(&p, 0), under(&p, 1));
+        assert_eq!((a.len() + b.len(), under(&p, 0)), (3, a), "each on one of them, the same every time");
+        p.channels[4].play.layering = Layering::Touch;
+        let loud = |on: usize| notes(&p, &p.patterns[0], 4, on, None).0.iter().map(|n| n.velocity).collect::<Vec<_>>();
+        assert!(loud(0)[0] > loud(1)[0] && loud(0)[1] < loud(1)[1], "{:?} {:?}", loud(0), loud(1));
     }
 
     #[test]

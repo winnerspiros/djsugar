@@ -17,7 +17,7 @@ use super::kit::{self, S1, S2, S3, S4};
 use super::mixer::{SAFE, TINY, VALUE, cut, tint_of, toggle};
 use super::{Cr, Create, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::look;
-use crate::create::{Insert, KNOBS, SLOTS, effect_kind};
+use crate::create::{CHANNEL_PITCH, Insert, KNOBS, SLOTS, effect_kind};
 use crate::state::{State, Target};
 
 /// How far a finger goes, in points, to turn a knob all the way; and how much finer with Shift held.
@@ -332,7 +332,16 @@ impl Create {
 
     /// Up and right turn a knob up; one that steps goes from place to place.
     pub(super) fn turn_drag(&mut self, id: ParamId, from: f32, (dx, dy): (f32, f32)) {
-        self.dial_to(id, from + (dx - dy) / TURN * self.fine());
+        let at = from + (dx - dy) / TURN * self.fine();
+        let channel = self.project.channels.get_mut(usize::from(id.strip));
+        match channel.filter(|_| (id.slot, id.index) == (Slot::Source, CHANNEL_PITCH) && !self.fine_drag) {
+            // A channel's pitch goes by whole semitones, its cents left as they are; with Shift it goes freely.
+            Some(ch) => {
+                let cents = ch.pitch - ch.pitch.round();
+                ch.pitch = ((at * 48.0).round() - 24.0 + cents).clamp(-24.0, 24.0);
+            }
+            None => self.dial_to(id, at),
+        }
     }
 
     /// A knob put back where it starts.

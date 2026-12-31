@@ -75,6 +75,7 @@ fn track(id: u16, name: &str, source: studio::TrackSource) -> studio::Track {
         strip: studio::Strip::default(),
         outputs: Vec::new(),
         frozen,
+        riff: None,
     }
 }
 
@@ -300,6 +301,9 @@ pub fn engine_knob(
     Some((to, if scale == Scale::Level { db(v) } else { v }))
 }
 
+/// The shape's knob for how many voices it has.
+const VOICES: u8 = studio::instrument::shape::at::VOICES as u8;
+
 /// Reads a place on a knob as a value for the engine.
 type Reads = Box<dyn Fn(f32) -> f32>;
 
@@ -308,6 +312,9 @@ fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Op
     let n = usize::from(id.strip);
     let to = match (id.slot, id.index) {
         (Slot::Source, CHANNEL_PITCH) => return None,
+        // How many voices there are is settled as they are made.
+        (Slot::Shape, VOICES) => return None,
+        (Slot::Shape, _) => ParamId { strip: tracks.get(n).copied().flatten()?, ..id },
         (Slot::Source, k) => {
             let track = tracks.get(n).copied().flatten()?;
             match k {
@@ -402,10 +409,13 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             Some((frames as f64 / f64::from(s.rate) * bpm / 60.0 * studio::PPQ as f64).ceil() as i64)
         });
         // Its own notes and those of the channels it is layered under.
-        let from =
-            (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
+        let from = (0..p.channels.len()).filter(|&c| match c == ci {
+            true => ch.sounds(),
+            false => p.channels[c].layers.contains(&ci) && !p.channels[c].mute,
+        });
         let from: Vec<usize> = from.collect();
-        let slides = p.patterns.iter().any(|pat| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide)));
+        let glides = ch.play.arp != super::Arp::Off && ch.play.arp_slide;
+        let slides = glides || p.patterns.iter().any(|pat| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide)));
         let made = match (&ch.sound, file) {
             (Sound::Table(path), _) => {
                 (decoded.raw(path)).map(|s| Inst::Deep { table: Some(put(&mut sp, &mut bank, path, s)) })
@@ -418,8 +428,11 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         tracks[ci] = Some(id);
         let mut t = track(id, &ch.name, source);
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
-        t.strip.solo = ch.solo || alone(ch.strip);
+        // Heard alone, a channel is heard with those that play its notes for it.
+        let over = p.channels.iter().any(|o| o.solo && o.layers.contains(&ci));
+        t.strip.solo = ch.solo || over || alone(ch.strip);
         t.strip.output = into(ch.strip);
+        t.riff = play::riff(ch);
         let voice = play::Voice::new(p, ci, ring);
         t.outputs = ch.outputs.iter().map(|&o| strips.get(o).copied().unwrap_or(0)).collect();
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
