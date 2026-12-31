@@ -51,6 +51,7 @@ fn snr(want: &[f32], got: &[f32]) -> f32 {
     10.0 * (s / n.max(1e-12f32)).log10()
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
 #[test]
 fn tones_come_back_the_same_length_and_close_at_every_rate_and_bitrate() {
     for (rate, kbits) in [(44_100, 128), (48_000, 192), (44_100, 320), (32_000, 256)] {
@@ -67,6 +68,7 @@ fn tones_come_back_the_same_length_and_close_at_every_rate_and_bitrate() {
     }
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
 #[test]
 fn silence_and_full_scale_noise_both_encode() {
     let mut seed = 1u32;
