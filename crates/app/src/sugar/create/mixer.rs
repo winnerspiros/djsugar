@@ -17,6 +17,7 @@ use super::fxui_pics::correlation_ink;
 use super::kit::{self, S1, S2, S3, S4};
 use super::mixer_auto::{Am, Auto};
 use super::mixer_follow::Fo;
+use super::playlist::Home;
 use super::{Cr, Create, DIM, Grab, Named, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::live::Live;
 use crate::create::render::{self, What};
@@ -86,8 +87,9 @@ enum Done {
     /// The master's new chain and fader, and the song through them.
     Mastered(Vec<Insert>, f32, Report),
     Reference(String, Report),
-    /// What the strip of this id put out, as a file with the gain it needs, and how many steps it is of.
-    Bounced(u16, (PathBuf, f32), u32, super::playlist::Home),
+    /// What the strip of this id put out, as a file with the gain it needs, how many steps it is of and of which
+    /// arrangement.
+    Bounced(u16, (PathBuf, f32), (u32, Home)),
     Failed(String),
 }
 
@@ -390,7 +392,7 @@ impl Create {
                 say(s, format!("{name}: {:.1} LUFS. Auto master now aims for its sound", report.integrated));
                 self.desk.reference = Some((name, report));
             }
-            Done::Bounced(id, made, len, home) => self.put_bounce(s, id, made, len, home),
+            Done::Bounced(id, made, of) => self.put_bounce(s, id, made, of),
             Done::Failed(why) => say(s, why),
         }
     }
@@ -779,31 +781,25 @@ impl Create {
         let Some(dir) = crate::create::projects_dir().map(|d| d.join("bounces")) else { return };
         // A bar past the song's end, for echoes to ring out.
         let len = self.project.song_steps() + self.project.bar_steps();
+        let of = (len, self.arrangement_open());
         let mut p = self.whole();
-        // Played for itself, whatever is soloed or muted.
+        // Played for itself, whichever strip is soloed and were it muted.
         p.strips[i].mute = false;
-        p.clips.retain(|c| !c.mute);
-        let (id, name, home) = (p.engine_ids().1[i], p.strips[i].name.clone(), self.arrangement_open());
+        p.strips.iter_mut().for_each(|st| st.solo = false);
+        p.clips = p.clips.iter().filter(|c| p.plays(c)).cloned().collect();
+        let (id, name) = (p.engine_ids().1[i], p.strips[i].name.clone());
         say(s, format!("Making {name} into audio..."));
         self.start_task(Task::Bounce, move || {
             match super::playlist_do::render_bounce(&p, Some(i), (0, len), &dir, &name) {
-                Ok(made) => Done::Bounced(id, made, len, home),
+                Ok(made) => Done::Bounced(id, made, of),
                 Err(why) => Done::Failed(why),
             }
         });
     }
 
     /// Puts what strip `id` put out on the song, through a strip that stands in for it: the mix stays as it was.
-    fn put_bounce(
-        &mut self,
-        s: &mut State,
-        id: u16,
-        (path, gain): (PathBuf, f32),
-        len: u32,
-        home: super::playlist::Home,
-    ) {
+    fn put_bounce(&mut self, s: &mut State, id: u16, (path, gain): (PathBuf, f32), (len, home): (u32, Home)) {
         let strip = self.project.engine_ids().1.iter().position(|&n| n == id);
-        // The song, the arrangement or the strip may be another by now.
         let (Some(i), Some(arrangement)) = (strip, self.arrangement_at(home)) else {
             return say(s, format!("What it was made for is gone: the sound is {}", path.display()));
         };
@@ -2173,7 +2169,13 @@ pub(super) mod tests {
             sound.iter().map(|v| v * v).sum::<f32>().sqrt()
         };
         let before = energy(&s);
+        // Another strip soloed keeps nothing of it out, and a track that is muted stays out.
+        s.create.project.strips[2].solo = true;
+        let p = &mut s.create.project;
+        p.clips.push(Clip { track: 9, ..p.clips[0].clone() });
+        p.track_mut(9).mute = true;
         s.with_create(|c, s| c.strip_tool(s, 1, Tool::Bounce));
+        s.create.project.strips[2].solo = false;
         for _ in 0..2000 {
             if !s.create.desk.busy() {
                 break;
