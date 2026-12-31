@@ -1,7 +1,7 @@
 //! A sample channel's edits: trim, fades, reverse, gain, pitch, fitting to the song's tempo and key,
 //! and cutting into slices on its beats or hits. Applied offline when the project is built.
 
-use djsugar_studio::Sample;
+use djsugar_studio::{Sample, pitch};
 use serde_json::{Value, json};
 
 /// How a sample is cut into slices, one per key from C1 (36) up.
@@ -16,10 +16,12 @@ pub enum Slicing {
     Hits,
     /// A slice from each marker in its file to the next, as the audio editor put them.
     Marks,
+    /// A slice per note of the tune heard in it, cut where the note changes even with no hit there.
+    Notes,
 }
 
 impl Slicing {
-    pub const ALL: [Slicing; 4] = [Slicing::Whole, Slicing::Beats, Slicing::Hits, Slicing::Marks];
+    pub const ALL: [Slicing; 5] = [Slicing::Whole, Slicing::Beats, Slicing::Hits, Slicing::Marks, Slicing::Notes];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -27,6 +29,7 @@ impl Slicing {
             Slicing::Beats => "Beats",
             Slicing::Hits => "Hits",
             Slicing::Marks => "Marks",
+            Slicing::Notes => "Notes",
         }
     }
 }
@@ -100,6 +103,15 @@ pub fn key_shift((tonic, minor): (u8, bool), root: u8, song_minor: bool) -> i8 {
     if d > 5 { d - 12 } else { d }
 }
 
+/// A slice from where each note of the tune in `s` starts to where the next does, the last to the end; the
+/// whole of a sound with no tune in it.
+fn note_slices(s: &Sample) -> Vec<(usize, usize)> {
+    let starts: Vec<usize> = pitch::tune(s).iter().map(|n| n.from).collect();
+    let ends = starts.iter().skip(1).copied().chain([s.len()]);
+    let cut: Vec<(usize, usize)> = starts.iter().copied().zip(ends).filter(|(a, b)| b > a).collect();
+    if cut.is_empty() { vec![(0, s.len())] } else { cut }
+}
+
 impl Edit {
     pub fn is_plain(&self) -> bool {
         *self == Edit::default()
@@ -132,6 +144,7 @@ impl Edit {
             Slicing::Whole | Slicing::Marks => Vec::new(),
             Slicing::Beats => out.beat_slices(f64::from(out.rate) * 60.0 / beat_bpm.max(20.0), 1.0),
             Slicing::Hits => out.onset_slices(0.6),
+            Slicing::Notes => note_slices(&out),
         };
         (out, slices)
     }
@@ -227,6 +240,29 @@ mod tests {
         let back = Edit { reverse: true, ..Edit::default() };
         assert_eq!(back.marked(&[250], 1000, 1000), [(0, 750), (750, 1000)]);
         assert_eq!(back.marked(&[], 1000, 1000), [(0, 1000)]);
+        assert_eq!(Edit::from_json(&e.to_json()), e);
+    }
+
+    #[test]
+    fn a_tune_is_sliced_where_its_notes_change() {
+        let rate = 48_000.0;
+        // Three notes run together with no hit between them, after a little silence.
+        let mut phase = 0.0f32;
+        let tune = (0..3 * 14_400).map(|i| {
+            let key = [57.0f32, 60.0, 64.0][i / 14_400];
+            phase += 440.0 * 2f32.powf((key - 69.0) / 12.0) / rate;
+            0.4 * (std::f32::consts::TAU * phase).sin()
+        });
+        let s = Sample::mono(rate, std::iter::repeat_n(0.0, 4800).chain(tune).collect());
+        let e = Edit { slicing: Slicing::Notes, ..Edit::default() };
+        let (out, slices) = e.apply(&s, Heard::default(), 120.0, 0, false);
+        assert_eq!(slices.len(), 3, "{slices:?}");
+        for (k, (from, to)) in slices.iter().enumerate() {
+            assert!(from.abs_diff(4800 + k * 14_400) < 1500, "{slices:?}");
+            assert_eq!(*to, slices.get(k + 1).map_or(out.len(), |next| next.0), "each runs to the next");
+        }
+        let hush = Sample::mono(rate, vec![0.0; 4800]);
+        assert_eq!(e.apply(&hush, Heard::default(), 120.0, 0, false).1, [(0, 4800)], "no tune: the whole");
         assert_eq!(Edit::from_json(&e.to_json()), e);
     }
 

@@ -43,6 +43,9 @@ struct Strip {
     rms: [Cell; 2],
     reduction: [Cell; SLOTS],
     pitch: [Cell; SLOTS],
+    /// Frames its slots hold it back by, and frames late what it hears is.
+    held: AtomicU32,
+    late: AtomicU32,
 }
 
 /// The mixer's readings, shared by the engine and the app.
@@ -91,6 +94,12 @@ impl Meters {
         self.strips.get(usize::from(id)).and_then(|s| s.pitch.get(slot)).map_or(0.0, Cell::get)
     }
 
+    /// The frames strip `id`'s own effects hold its sound back by, and how many late what it hears already is.
+    pub fn delay(&self, id: u16) -> (u32, u32) {
+        let read = |s: &Strip| (s.held.load(Ordering::Relaxed), s.late.load(Ordering::Relaxed));
+        self.strips.get(usize::from(id)).map_or((0, 0), read)
+    }
+
     /// The master's loudness now.
     pub fn loudness(&self) -> Live {
         let [momentary, short, integrated, range, true_peak, correlation] =
@@ -125,8 +134,10 @@ impl Meters {
         written
     }
 
-    pub(crate) fn put_strip(&self, strip: &mut StripNode) {
+    pub(crate) fn put_strip(&self, strip: &mut StripNode, late: usize) {
         let Some(cells) = self.strips.get(usize::from(strip.id)) else { return };
+        cells.held.store(strip.held() as u32, Ordering::Relaxed);
+        cells.late.store(late as u32, Ordering::Relaxed);
         let level = strip.take_level();
         for side in 0..2 {
             cells.peak[side].raise(level.peak[side]);

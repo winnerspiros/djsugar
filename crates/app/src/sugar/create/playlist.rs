@@ -432,6 +432,8 @@ pub struct List {
     /// The song gliding on along after a finger let go of it, in points, and when it was last moved on.
     pub(super) pan: crate::listen::motion::Scroll,
     panned: Option<std::time::Instant>,
+    /// The leading clip's song as Flow read its sections.
+    pub(super) form: playlist_more::Form,
 }
 
 impl Default for List {
@@ -478,6 +480,7 @@ impl Default for List {
             hits: None,
             pan: Default::default(),
             panned: None,
+            form: None,
         }
     }
 }
@@ -1430,7 +1433,7 @@ impl Create {
         self.bounced(s);
         self.match_tick(s);
         self.stems_tick(s);
-        self.hits_tick(s);
+        self.more_tick(s);
         self.ahead_tick();
         // Shown beside another view it goes with the playhead as well.
         if self.section != SONG && self.shell.other != Some(SONG) {
