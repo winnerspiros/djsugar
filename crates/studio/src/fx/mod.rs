@@ -463,15 +463,18 @@ mod tests {
     fn every_effect_runs_finite_and_allocation_free() {
         for k in EffectKind::ALL {
             let mut fx = EffectSpec::new(k.clone()).build(RATE).unwrap();
-            let (mut l, mut r) = (sine(220.0, 0.5, 9600), sine(330.0, 0.5, 9600));
+            // Interpreted, a few blocks are enough to look at the memory each touches.
+            let n = if cfg!(miri) { 5 * MOST } else { 9600 };
+            let (mut l, mut r) = (sine(220.0, 0.5, n), sine(330.0, 0.5, n));
             run(fx.as_mut(), &mut l, &mut r, None);
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{k:?}");
-            assert!(peak(&l) > 0.01, "{k:?} went silent");
+            assert!(cfg!(miri) || peak(&l) > 0.01, "{k:?} went silent");
         }
     }
 
     /// Every knob at both ends, one at a time, on a loud and then a silent input.
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn every_knob_at_its_ends_stays_finite_and_bounded() {
         for k in EffectKind::ALL {
             let spec = EffectSpec::new(k.clone());
@@ -491,6 +494,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn every_knob_has_a_unit_and_every_step_a_name() {
         for k in EffectKind::ALL {
             let spec = EffectSpec::new(k.clone());
@@ -550,6 +554,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn with_no_mix_every_effect_gives_the_sound_back_as_late_as_it_says() {
         let (x, y) = music(9600);
         // The bands of a multiband add back up to the same sound, but turned in phase.

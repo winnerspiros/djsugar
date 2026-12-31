@@ -905,6 +905,7 @@ mod tests {
     use crate::fx::testkit::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_clipper_never_passes_its_ceiling() {
         let mut fx = EffectSpec::new(EffectKind::Clipper).build(RATE).unwrap();
         fx.set(0, 18.0);
@@ -920,6 +921,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn hard_shapes_do_not_fold_back() {
         for kind in [EffectKind::Distortion, EffectKind::Clipper] {
             let knobs: &[(usize, f32)] =
@@ -932,6 +934,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_dry_part_lines_up_with_the_wet() {
         for (kind, wet) in [
             (EffectKind::Distortion, 3),
@@ -951,6 +954,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_straight_curve_and_an_idle_tape_change_little() {
         let mut fx = made(EffectKind::Shaper, &[]);
         let x = sine(440.0, 0.5, 4800);
@@ -972,6 +976,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn air_adds_overtones_at_any_level_and_leaves_the_lows() {
         for amp in [0.5, 0.02] {
             let mut fx = made(EffectKind::Air, &[(1, 1.0), (2, 1.0), (3, 0.0)]);
@@ -984,6 +989,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn bass_adds_the_octave_under_and_overtones_over() {
         let mut fx = made(EffectKind::Bass, &[(0, 90.0), (1, 0.0), (2, 1.0), (3, 0.0)]);
         let out = through(fx.as_mut(), &sine(80.0, 0.4, 48_000)).0;
@@ -994,6 +1000,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn crush_holds_samples_and_rounds_to_its_bits() {
         let mut fx = made(EffectKind::Crush, &[(0, 3.0), (1, 6000.0)]);
         let out = through(fx.as_mut(), &sine(200.0, 0.9, 4800)).0;
@@ -1003,6 +1010,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_amp_speaker_ends_the_highs_and_more_gain_more_overtones() {
         let top = |speaker: f32, gain: f32, hz: f32| {
             let mut fx = made(EffectKind::Amp, &[(1, gain), (6, speaker)]);
