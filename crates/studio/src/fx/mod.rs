@@ -23,6 +23,7 @@ mod imager;
 mod kit;
 mod linear;
 mod looper;
+mod lows;
 mod master;
 mod modulation;
 mod opto;
@@ -69,6 +70,7 @@ pub use hush::*;
 pub use imager::*;
 pub use linear::*;
 pub use looper::*;
+pub use lows::*;
 pub use master::*;
 pub use modulation::*;
 pub use opto::*;
@@ -309,6 +311,7 @@ effects! {
     Voice "Voice" Chain VOICE_PARAMS Voice;
     Drums "Drums" Chain DRUMS_PARAMS Drums;
     Master "Master" Chain MASTER_PARAMS Master;
+    Lows "Low end" Chain LOWS_PARAMS Lows;
 }
 
 impl EffectKind {

@@ -87,6 +87,7 @@ impl EffectKind {
             EffectKind::Voice => super::voice::VOICE_PRESETS,
             EffectKind::Drums => super::drums::DRUMS_PRESETS,
             EffectKind::Master => super::master::MASTER_PRESETS,
+            EffectKind::Lows => super::lows::LOWS_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
