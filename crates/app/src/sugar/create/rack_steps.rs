@@ -258,7 +258,8 @@ pub fn to_steps(p: &mut Pattern, c: usize, key: u8, pitched: bool) {
         std::mem::take(&mut p.notes[c]).into_iter().partition(|n| pitched || n.pitch == key);
     p.notes[c] = stay;
     for n in go.into_iter().filter(|n| !n.mute) {
-        let k = (n.at + STEP / 2) / STEP;
+        // The last half step belongs to the last step: there is none after it.
+        let k = ((n.at + STEP / 2) / STEP).min(n.at / STEP + u32::from(n.at / STEP + 1 < p.len));
         let shift = (i64::from(n.at) - i64::from(k * STEP)) as i8;
         let k = k as usize;
         if p.steps[c].get(k).is_none_or(|&v| v >= n.vel.max(1)) {

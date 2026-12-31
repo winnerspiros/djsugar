@@ -585,6 +585,10 @@ impl Create {
 
     /// Starts typing a new name over the old one.
     fn rename(&mut self, s: &mut State, what: Named) {
+        // Another name typed so far is taken first.
+        if self.naming.is_some() {
+            self.typed_end(true);
+        }
         let old = match what {
             Named::Strip(i) => self.project.strips.get(i).map(|s| s.name.clone()),
             Named::Track(i) => Some(self.project.track(i).name),
@@ -771,6 +775,13 @@ impl Create {
 
     fn press_now(&mut self, s: &mut State, t: Cr) {
         (self.grab, self.touch.lane_edit) = (None, false);
+        self.rack_let_go();
+        // A touch between a channel's going and the next picture finds nothing where it stood.
+        if let Cr::Channel(c) | Cr::Mute(c) | Cr::Route(c) | Cr::Step(c, _) = t
+            && c >= self.project.channels.len()
+        {
+            return;
+        }
         // A touch anywhere takes the name typed so far.
         if self.naming.is_some() {
             self.typed_end(true);
@@ -1064,7 +1075,7 @@ impl Create {
             return grab.is_some();
         }
         match (t, grab) {
-            (Cr::Mute(c), Some(_)) => {
+            (Cr::Mute(c), Some(_)) if c < self.project.channels.len() => {
                 self.edit();
                 self.project.channels[c].mute ^= true;
             }
@@ -1846,7 +1857,14 @@ impl State {
 
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves; the piano roll has its own.
     pub(crate) fn create_key(&mut self, key: Key, m: Mods) -> bool {
-        self.view == View::Create && self.with_create(|c, s| c.key(s, key, m))
+        self.view == View::Create
+            && self.with_create(|c, s| {
+                let done = c.key(s, key, m);
+                if done {
+                    c.rack_let_go();
+                }
+                done
+            })
     }
 }
 

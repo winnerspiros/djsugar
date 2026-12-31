@@ -7,7 +7,7 @@ use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
-use super::rack_card::{Card, wipe};
+use super::rack_card::{Card, cut_to, wipe};
 use super::rack_dice::{DICE, Dice, Thrown};
 use super::rack_graph::Graph;
 use super::rack_pick::{Picks, groups};
@@ -608,6 +608,8 @@ impl Create {
                 }
             }
             _ if self.card_press(s, t) => {}
+            Rk::Paste if self.rack.copied.is_none() => say(s, "Copy a channel's steps first".into()),
+            Rk::PasteLine if !self.rack.plot.kept() => say(s, "Copy a line first".into()),
             _ => {
                 self.edit();
                 if !self.pick_edit(s, t) {
@@ -637,7 +639,7 @@ impl Create {
             Rk::PatternRemove => self.project.remove_pattern(i),
             Rk::Longer(by) => {
                 let pat = self.pat();
-                pat.resize(pat.len.saturating_add_signed(i32::from(by)).clamp(1, MOST_STEPS));
+                cut_to(pat, pat.len.saturating_add_signed(i32::from(by)).clamp(1, MOST_STEPS));
             }
             Rk::Turn(by) => self.work(Work::Turn(by)),
             Rk::Hits(by) => {
@@ -673,10 +675,11 @@ impl Create {
                 Row { span: row.span, ..Row::default() }.put(pat, c);
                 self.rack.copied = Some(row);
             }
-            Rk::Paste => match &self.rack.copied {
-                Some(row) => row.put(&mut self.project.patterns[i], c),
-                None => say(s, "Copy a channel's steps first".into()),
-            },
+            Rk::Paste => {
+                if let Some(row) = &self.rack.copied {
+                    row.put(&mut self.project.patterns[i], c);
+                }
+            }
             Rk::Loop(by) => {
                 let pat = &mut self.project.patterns[i];
                 let n = (steps::span(pat, c) as i32 + i32::from(by)).clamp(1, pat.len as i32);
@@ -831,6 +834,14 @@ impl Create {
         (((x - self.rack.x0) / self.rack.cell.max(1.0)).max(0.0) as usize).clamp(from, to.max(from + 1) - 1)
     }
 
+    /// A key or another touch may take away what a finger holds in the rack, so it holds nothing from then on.
+    pub(super) fn rack_let_go(&mut self) {
+        self.rack.hold = None;
+        self.rack.card.let_go();
+        self.rack.picks.let_go();
+        self.tracker_release();
+    }
+
     /// A drag of what a press in the rack took; false when it took nothing.
     pub(super) fn rack_drag(&mut self, t: Cr, x: f32, y: f32) -> bool {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
@@ -902,7 +913,7 @@ impl Create {
             }
             // A name tapped is heard.
             (Cr::Channel(c), None) if still && self.grab.take().is_some() => {
-                if !self.pick_tap(c) {
+                if c < self.project.channels.len() && !self.pick_tap(c) {
                     self.start(s);
                     self.audition();
                 }
