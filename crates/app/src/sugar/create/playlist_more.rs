@@ -657,6 +657,8 @@ mod tests {
                 let lead = if name == "patterns" { 0 } else { 1 };
                 s.create.choose(vec![lead, 2], Some(lead));
                 s.create.open_menu(menu, (size.0 * 0.3, size.1 * 0.25));
+                // As it stands once it has faded in.
+                s.create.list.menu_since = None;
                 paint_at(&mut s, size.0, size.1);
                 super::super::tests::shot(&mut s, (w, h, scale), &format!("{dir}/more_{name}_{tag}.ppm"));
             }
