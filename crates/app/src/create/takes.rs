@@ -14,6 +14,7 @@ pub const CROSS: f64 = 0.008;
 /// The clips of one performance and the takes they choose from. Ticks count from the song's start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stack {
+    pub track: usize,
     /// By where they start.
     pub clips: Vec<usize>,
     pub takes: Vec<PathBuf>,
@@ -86,7 +87,7 @@ impl Project {
         }
         clips.sort_by_key(|&k| self.clips[k].at_ticks());
         let to = clips.iter().map(|&k| self.clips[k].end_ticks()).max()?;
-        Some(Stack { from: self.clips[clips[0]].at_ticks(), to, origin: origin(c)?, clips, takes })
+        Some(Stack { track: c.track, from: self.clips[clips[0]].at_ticks(), to, origin: origin(c)?, clips, takes })
     }
 
     /// What plays in `s`, part after part.
@@ -114,10 +115,9 @@ impl Project {
                 c.kind = Kind::Audio(path.clone());
             }
         }
-        let track = self.clips[i].track;
         self.join_takes(all);
         let at = from.max(s.from);
-        let here = |c: &Clip| c.track == track && origin(c) == Some(s.origin) && c.takes == s.takes;
+        let here = |c: &Clip| c.track == s.track && origin(c) == Some(s.origin) && c.takes == s.takes;
         self.clips.iter().position(|c| here(c) && (c.at_ticks()..c.end_ticks()).contains(&at)).unwrap_or(0)
     }
 
@@ -214,7 +214,8 @@ impl Project {
         let zero = at(s.origin);
         let heard = s.clips.iter().map(|&k| &self.clips[k]).filter(|c| !c.mute);
         let part = |c: &Clip| {
-            let span = (at(c.at_ticks()) - zero, at(c.end_ticks()) - zero);
+            let into = |tick: u32| (at(tick) - zero) * f64::from(c.speed);
+            let span = (into(c.at_ticks()), into(c.end_ticks()));
             Some((file(c)?.clone(), span, c.gain))
         };
         heard.filter_map(part).collect()
@@ -340,6 +341,9 @@ mod tests {
         let parts = p.parts(&s);
         // An eighth of a second a step, counted from step 2.
         assert_eq!(parts.iter().map(|q| q.1).collect::<Vec<_>>(), [(0.25, 2.25), (2.25, 4.25)]);
+        let mut fast = p.clone();
+        fast.clips[1..].iter_mut().for_each(|c| c.speed = 2.0);
+        assert_eq!(fast.parts(&s)[1].1, (4.5, 8.5), "twice as fast, twice as much of the file");
         let read = |f: &Path| -> Result<Sample, String> {
             Ok(Sample::mono(8_000.0, vec![if f == Path::new("/a.opus") { 0.4 } else { -0.4 }; 8_000 * 5]))
         };

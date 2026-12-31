@@ -794,13 +794,17 @@ impl Create {
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
+                let lanes = self.lanes_mark();
                 self.history.undo(&mut self.project);
+                self.lanes_find(lanes);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
             }
             Cr::Redo => {
+                let lanes = self.lanes_mark();
                 self.history.redo(&mut self.project);
+                self.lanes_find(lanes);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
@@ -1083,8 +1087,8 @@ impl Create {
         }
         match key {
             Key::F(1) => self.shell_press(shell::Sh::Keys),
-            Key::Escape if self.list.menu.is_none() && self.lanes_key() => {}
             Key::Escape if self.shell.keys => self.shell_press(shell::Sh::Keys),
+            Key::Escape if self.list.menu.is_none() && !self.files && self.lanes_key() => {}
             Key::F(10) => self.shell_press(shell::Sh::Split),
             Key::Char('t') if m.ctrl && m.shift => self.shell_press(shell::Sh::Tap),
             _ => return self.view_key(s, key, m),

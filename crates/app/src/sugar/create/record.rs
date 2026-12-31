@@ -200,6 +200,8 @@ pub struct Recorder {
     level: f32,
     columns: Vec<f32>,
     pub lanes: lanes::Lanes,
+    /// The song has no room for the recorder and the takes at once.
+    low: bool,
     /// The song as it was, with the clip chosen, and as it is heard with one take alone.
     alone: Option<Box<Alone>>,
 }
@@ -231,6 +233,7 @@ impl Default for Recorder {
             level: 0.0,
             columns: Vec::new(),
             lanes: lanes::Lanes::default(),
+            low: false,
             alone: None,
         }
     }
@@ -442,11 +445,11 @@ fn put(p: &mut Project, on: Option<usize>, files: Vec<PathBuf>, origin: u32, (fr
     p.clips.len() - 1
 }
 
-/// The performance clip `i` is of, when takes from step `from` can go into it: played as it is, from a step of the
-/// song, and not over yet.
+/// The performance clip `i` is of, when takes from step `from` can go into it: played at the pitch and speed it was
+/// recorded, from a step of the song, and not over yet.
 fn takes_into(p: &Project, i: usize, from: u32) -> Option<Stack> {
     let s = p.stack(i)?;
-    let plain = p.clips[i].speed == 1.0 && s.origin.is_multiple_of(STEP);
+    let plain = (p.clips[i].speed, p.clips[i].pitch) == (1.0, 0.0) && s.origin.is_multiple_of(STEP);
     Some(s).filter(|s| plain && (s.from..s.to).contains(&(from * STEP)))
 }
 
@@ -553,7 +556,10 @@ impl Create {
                 let (left, right) = x.into_iter().map(|f| (f[0], f[1])).unzip();
                 self.rec_kept(s, Dest::Editor, Sample { rate, left, right });
             }
+            // On a low screen the takes have the recorder's place, and give it back when it is asked for.
+            Rc::Open if !editing && r.low && r.lanes.open && r.open => r.lanes.open = false,
             Rc::Open => {
+                r.lanes.open &= editing || !r.low;
                 r.open ^= true;
                 r.list = None;
                 if r.open {
@@ -883,8 +889,9 @@ impl Create {
     /// The song in `r`, with the recorder under it while that is open.
     pub(super) fn song(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         // Room for both on a tall screen; on a low one the takes have the recorder's place.
-        let lanes = self.lanes_high(r.h).filter(|_| self.rec.lanes.open);
-        let strip = self.rec.open && (lanes.is_none() || r.h >= BOTH);
+        self.rec.low = r.h < BOTH;
+        let lanes = self.lanes_high(r.h);
+        let strip = self.rec.open && (lanes.is_none() || !self.rec.low);
         let strip = strip.then(|| self.rec_strip(p, r, false));
         let room = strip.as_ref().map_or(r, |s| s.room);
         let lanes = lanes.and_then(|_| self.lanes_high(room.h));
@@ -1118,6 +1125,8 @@ mod tests {
         assert!(q.is_none(), "a take from before the clip becomes a clip of its own");
         let q = without(&p, 0, (8.0, f64::MAX)).unwrap();
         assert!(q.clips.len() == 2 && q.clips[0].mute, "all of it");
+        p.clips[0].pitch = 2.0;
+        assert!(without(&p, 0, (16.0, 24.0)).is_none(), "nor into one it would be heard in at another pitch");
         let mut r = Recorder::default();
         assert!(std::ptr::eq(r.heard(&p, None), &p), "nothing recorded, the song as it is");
     }

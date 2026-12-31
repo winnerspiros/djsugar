@@ -121,10 +121,13 @@ impl Create {
     }
 
     pub(super) fn lanes_press(&mut self, s: &mut State, t: Ln) {
-        let lanes = &mut self.rec.lanes;
-        let sure = lanes.sure.take();
+        let sure = self.rec.lanes.sure.take();
         let Some(stack) = self.clip.and_then(|i| self.project.stack(i)) else { return };
         let Some(i) = self.clip else { return };
+        if !matches!(t, Ln::Hear(_) | Ln::More) && !self.free(self.project.clips[i].track) {
+            return say(s, "That track is locked".into());
+        }
+        let lanes = &mut self.rec.lanes;
         match t {
             Ln::Sweep(k) => {
                 let (take, at) = (usize::from(k), self.tick_at(self.tap.0));
@@ -185,7 +188,10 @@ impl Create {
         let here = |c: &Clip| {
             let starts = c.at_ticks().checked_sub(c.offset_ticks()) == Some(s.origin);
             let known = |f: &Path| s.takes.iter().any(|t| t == f);
-            starts && (c.at_ticks()..c.end_ticks()).contains(&tick) && matches!(&c.kind, Kind::Audio(f) if known(f))
+            starts
+                && c.track == s.track
+                && (c.at_ticks()..c.end_ticks()).contains(&tick)
+                && matches!(&c.kind, Kind::Audio(f) if known(f))
         };
         let i = self.project.clips.iter().position(here);
         self.choose(i.into_iter().collect(), i);
@@ -476,6 +482,19 @@ impl Create {
         }
     }
 
+    /// The performance the lanes show, to be found again once undo has changed the clips.
+    pub(in super::super) fn lanes_mark(&self) -> Option<(Stack, u32)> {
+        let i = self.clip.filter(|_| self.rec.lanes.open)?;
+        Some((self.project.stack(i)?, self.project.clips[i].at_ticks()))
+    }
+
+    pub(in super::super) fn lanes_find(&mut self, was: Option<(Stack, u32)>) {
+        if let Some((stack, at)) = was {
+            self.rec.lanes.alone = None;
+            self.comp_chosen(&stack, at);
+        }
+    }
+
     /// Shuts the lanes, for Escape; false when they do not show.
     pub(in super::super) fn lanes_key(&mut self) -> bool {
         let shut = self.section == SONG && self.rec.lanes.open && !self.rec.recording();
@@ -555,10 +574,29 @@ mod tests {
         assert_eq!(comp(&s), [(16, 24, 2), (24, 28, 0), (28, 48, 1)]);
         s.create_press(Cr::Undo, (0.0, 0.0));
         s.create_press(Cr::Undo, (0.0, 0.0));
-        s.create.clip = Some(s.create.project.clips.iter().position(|c| c.track == 1).unwrap());
         assert_eq!(comp(&s), [(16, 24, 2), (24, 32, 0), (32, 48, 1)], "a step each");
         s.create_press(lane(Ln::All(0)), (0.0, 0.0));
         assert_eq!(comp(&s), [(16, 48, 0)], "its name: all of it");
+        s.create.project.track_mut(1).fixed = true;
+        s.create_press(lane(Ln::All(1)), (0.0, 0.0));
+        assert_eq!(s.create.project.clips[s.create.clip.unwrap()].take_of(), Some((1, 3)), "locked, it stays");
+    }
+
+    #[test]
+    fn on_a_low_screen_the_recorder_and_the_takes_give_each_other_their_place() {
+        let mut s = opened(PHONE);
+        let shown = |s: &mut State| {
+            paint_at(s, PHONE.0, PHONE.1);
+            let at = |t| s.rect_of(Target::Create(Cr::Rec(t))).is_some();
+            (at(Rc::PunchIn), at(Rc::Lane(Ln::Sweep(0))))
+        };
+        assert_eq!(shown(&mut s), (false, true));
+        s.create.rec.open = true;
+        assert_eq!(shown(&mut s), (false, true));
+        s.create_press(Cr::Rec(Rc::Open), (0.0, 0.0));
+        assert_eq!(shown(&mut s), (true, false));
+        s.create_press(Cr::Rec(Rc::Takes), (0.0, 0.0));
+        assert_eq!(shown(&mut s), (false, true));
     }
 
     #[test]
