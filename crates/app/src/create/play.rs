@@ -103,7 +103,8 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
         n.len = (end - n.start).max(1);
         n.start += shift;
     }
-    tune(ch, pitched, &mut all);
+    // The song's pitch moves tunes; drums stay the drums they are.
+    tune(ch, ch.pitch + if pitched { p.pitch } else { 0.0 }, pitched, &mut all);
     (all.into_iter().map(|n| n.0).collect(), len)
 }
 
@@ -201,15 +202,15 @@ fn cut(
     }
 }
 
-/// The channel's pitch put on its notes: whole semitones as other keys where keys are pitches, else as a bend.
-fn tune(ch: &Channel, pitched: bool, all: &mut [(studio::Note, bool)]) {
-    if ch.pitch == 0.0 || matches!(ch.sound, Sound::Drum(_)) {
+/// Channel `ch` moved by `pitch` semitones, put on its notes: whole semitones as other keys where keys are pitches, else as a bend.
+fn tune(ch: &Channel, pitch: f32, pitched: bool, all: &mut [(studio::Note, bool)]) {
+    if pitch == 0.0 || matches!(ch.sound, Sound::Drum(_)) {
         return;
     }
-    let whole = if pitched { ch.pitch.round() } else { 0.0 };
+    let whole = if pitched { pitch.round() } else { 0.0 };
     for (n, _) in all {
         n.key = n.key.saturating_add_signed(whole as i8).min(127);
-        n.bend += ch.pitch - whole;
+        n.bend += pitch - whole;
     }
 }
 
@@ -343,6 +344,12 @@ mod tests {
         p.channels[4].pitch = -1.75;
         let n = notes(&p, &p.patterns[0], 4, 4, None).0[0];
         assert_eq!((n.key, n.bend), (58, 0.25));
+        // The song's own pitch moves it too, and no drum.
+        let drum = notes(&p, &p.patterns[0], 0, 0, None).0[0];
+        p.pitch = -2.25;
+        let n = notes(&p, &p.patterns[0], 4, 4, None).0[0];
+        assert_eq!((n.key, n.bend), (56, 0.0));
+        assert_eq!(notes(&p, &p.patterns[0], 0, 0, None).0[0], drum);
         p.patterns[0].hit_mut(0, 0).shift = -3;
         assert_eq!(notes(&p, &p.patterns[0], 0, 0, None).0[0].start, -3 * TICK);
     }

@@ -129,6 +129,7 @@ impl Kept {
         let what = [
             (a.bpm != b.bpm || a.tempo != b.tempo, "Tempo"),
             (a.sig != b.sig || a.metre != b.metre, "Time signature"),
+            (a.pitch != b.pitch, "Song pitch"),
             (a.swing != b.swing, "Swing"),
             (a.compensate != b.compensate, "Delay compensation"),
             (a.plugins != b.plugins, "Plugin sound"),

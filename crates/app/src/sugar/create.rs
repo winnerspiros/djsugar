@@ -851,9 +851,12 @@ impl Create {
             }
             Cr::Loop => {
                 self.edit();
-                let clip = self.clip.and_then(|i| self.project.clips.get(i));
-                self.project.looped = match (self.project.looped, clip) {
-                    (None, Some(c)) => Some((c.at, c.at + c.len)),
+                // Round all the chosen clips.
+                let v = self.chosen_clips();
+                let clips = v.iter().filter_map(|&i| self.project.clips.get(i));
+                let ends = clips.clone().map(|c| c.at).min().zip(clips.map(|c| c.end_ticks().div_ceil(STEP)).max());
+                self.project.looped = match (self.project.looped, ends) {
+                    (None, Some(ends)) => Some(ends),
                     _ => None,
                 };
             }
@@ -986,7 +989,7 @@ impl Create {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
         match (t, self.grab) {
             (Cr::Roll(t), _) => self.roll_drag(t, x, y),
-            (Cr::Shell(t), _) => self.shell_drag(t, dy),
+            (Cr::Shell(t), _) => self.shell_drag(t, (dx, dy)),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_) | sound::Sp::Own(_)), Some(Grab::Level(from))) => {
@@ -1494,6 +1497,15 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }
+}
+
+/// `word` with its first letter a capital.
+fn capital(word: &str) -> String {
+    let mut word = word.to_owned();
+    if let Some(first) = word.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    word
 }
 
 /// A file's name without its folder or ending.

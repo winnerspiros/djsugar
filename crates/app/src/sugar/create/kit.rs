@@ -10,7 +10,22 @@ use crate::sugar::hit;
 /// A button touched just where it is drawn: one of a row set close, or for a pointer alone.
 pub fn small(p: &mut Painter, s: &mut State, r: Rect, label: &str, look: Look, t: Target) {
     let (d, ink) = face(p, s, r, look, t);
-    centred(p, d, Style { colour: ink, ..LABEL }, label);
+    // A step up or down has its sign drawn.
+    let sign = match label {
+        "-" => Some(Icon::Minus),
+        "+" => Some(Icon::Plus),
+        _ => None,
+    };
+    match sign {
+        Some(mark) => icon(p, (d.x + d.w * 0.5, d.y + d.h * 0.5), 7.0, mark, ink),
+        None => centred(p, d, Style { colour: ink, ..LABEL }, label),
+    }
+    hit(s, r, t);
+}
+
+/// A [`tool`] touched just where it is drawn.
+pub fn small_tool(p: &mut Painter, s: &mut State, r: Rect, of: (Option<Icon>, &str), look: Look, t: Target) {
+    tool_face(p, s, r, of, look, t);
     hit(s, r, t);
 }
 

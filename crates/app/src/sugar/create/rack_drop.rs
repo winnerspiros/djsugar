@@ -231,6 +231,8 @@ mod tests {
         assert_eq!(s.create.project.patterns[0].steps[1], steps, "its steps stay");
         let a = s.create.bars.areas[0];
         paint_at(&mut s, 1600.0, 1000.0);
+        // The first drag moved the list a little on its way out.
+        let from = at(&s, Cr::Item(2));
         carry(&mut s, from, (a.x + a.w * 0.5, a.y + a.h - 40.0));
         assert_eq!(s.create.project.channels.len(), n + 1, "let go under the rows, it is a channel of its own");
         assert_eq!(s.create.channel, n);
