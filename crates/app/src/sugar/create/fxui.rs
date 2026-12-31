@@ -117,6 +117,9 @@ pub(super) enum Over {
     Parameters,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Instruments,
+    /// The strips one of an instrument's further outputs can go to.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Output(u8),
     /// The places of this stepped knob.
     Places(ParamId),
 }

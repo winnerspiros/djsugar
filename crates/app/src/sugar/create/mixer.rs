@@ -1073,8 +1073,8 @@ impl Create {
         p.rect(r.x, r.y, 1.0, r.h, 0.0, kit::LINE_SOFT);
         let r = Rect::new(r.x + S2, r.y, r.w - S4, r.h);
         let two = r.h >= TWO;
-        let names = ["Effects", "Routes", "Strip", "Level"];
-        let names = &names[..if two { 3 } else { 4 }];
+        let names = ["Effects", "Routes", "Strip", "Follow", "Level"];
+        let names = &names[..if two { 4 } else { 5 }];
         self.desk.tab = self.desk.tab.min(names.len() as u8 - 1);
         let loud = if two { 380.0 } else { 0.0 };
         // The room under the tabs is drawn first: what scrolls slides under them.
@@ -1089,10 +1089,8 @@ impl Create {
             (Some(what), _) => self.pick_strip(p, s, at, room, i, what),
             (None, 0) => self.slots(p, s, at, room, i),
             (None, 1) => self.routes(p, s, at, room, i),
-            (None, 2) => {
-                let y = self.strip_page(p, s, at, room, i);
-                self.follow_page(p, s, Rect::new(at.x, y, at.w, 0.0), room, i)
-            }
+            (None, 2) => self.strip_page(p, s, at, room, i),
+            (None, 3) => self.follow_page(p, s, at, room, i),
             _ => {
                 self.loudness_panel(p, s, Rect::new(room.x, room.y + S1, room.w, room.h - S2));
                 room.y
@@ -1123,17 +1121,16 @@ impl Create {
         }
     }
 
-    /// Shows strip `i`'s own page.
-    pub(super) fn show_strip_page(&mut self, i: usize) {
+    /// Shows what strip `i` follows.
+    pub(super) fn show_follow_page(&mut self, i: usize) {
         (self.section, self.insert) = (super::MIXER, None);
-        (self.desk.strip, self.desk.tab, self.desk.open, self.desk.ask) = (i, 2, true, None);
-        // What was just made stands at the page's end.
-        self.desk.at[usize::from(SIDE)].1 = f32::MAX;
+        (self.desk.strip, self.desk.tab, self.desk.open, self.desk.ask) = (i, 3, true, None);
+        self.desk.at[usize::from(SIDE)].1 = 0.0;
     }
 
     #[cfg(test)]
     pub(super) fn scroll_column(&mut self, to: f32) {
-        (self.desk.tab, self.desk.open) = (2, true);
+        (self.desk.tab, self.desk.open) = (3, true);
         self.desk.at[usize::from(SIDE)].1 = to;
     }
 
@@ -1539,7 +1536,7 @@ mod tests {
             })
             .find(|h| h.rect.w < TOUCH - 0.5 || h.rect.h < TOUCH - 0.5);
         assert!(small.is_none(), "every strip control is at least a touch: {small:?}");
-        s.create.desk.tab = 3;
+        s.create.desk.tab = 4;
         paint_at(&mut s, 890.0, 411.0);
         assert!(s.rect_of(Target::Create(Cr::Mix(Mx::Loud(1)))).is_some(), "auto-master is beside the strips");
         s.create.project.strips[0].inserts[0] = Insert::new(of("EQ"));
@@ -1762,10 +1759,11 @@ mod tests {
                     s.with_create(|c, s| c.follow_press(s, 1, Fo::From(0)));
                 }),
             ),
+            ("follow_none".into(), Box::new(|s| s.create.desk.tab = 3)),
             (
                 "level".into(),
                 Box::new(|s| {
-                    (s.create.desk.tab, s.create.desk.strip) = (3, 0);
+                    (s.create.desk.tab, s.create.desk.strip) = (4, 0);
                     s.create.desk.report = Some(report.clone());
                 }),
             ),

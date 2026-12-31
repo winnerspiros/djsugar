@@ -1,5 +1,5 @@
-//! The strip page's lower part: when the strip plays against the others, and its knobs that follow how loud a channel
-//! or a strip is, or a formula. A knob's menu makes one.
+//! The mixer column's Follow page: when the strip plays against the others, and its knobs that follow how loud a
+//! channel or a strip is, or a formula. A knob's menu makes one.
 
 use djsugar_studio::automation::Scale;
 use djsugar_studio::fx::{EffectKind, Formula};
@@ -135,7 +135,7 @@ impl Create {
         let all = &mut self.project.strips[i].followers;
         all.push(Follow::new(from, id.slot, id.index, now, there));
         self.desk.follow = Page { open: Some(all.len() as u8 - 1), picking: true };
-        self.show_strip_page(i);
+        self.show_follow_page(i);
     }
 
     pub(super) fn follow_press(&mut self, s: &mut State, i: usize, t: Fo) {
@@ -230,7 +230,7 @@ impl Create {
 
     /// The page from `r` on; where it ends.
     pub(super) fn follow_page(&mut self, p: &mut Painter, s: &mut State, r: Rect, room: Rect, i: usize) -> f32 {
-        let mut y = r.y + S2;
+        let mut y = r.y;
         let tint = tint_of(i, &self.project.strips[i]);
         let ms = self.project.strips[i].delay;
         let said = match ms {
@@ -256,8 +256,8 @@ impl Create {
         y += S2;
         let all = self.project.strips[i].followers.clone();
         if all.is_empty() {
-            line(p, &mut y, "Hold any knob here, then Follow: it moves with a", SMALL);
-            line(p, &mut y, "channel's loudness, as a bass that ducks the kick", SMALL);
+            line(p, &mut y, "Hold any mixer knob, then Follow: it moves with", SMALL);
+            line(p, &mut y, "a channel's loudness, as a bass under the kick", SMALL);
         }
         for (n, f) in all.iter().enumerate() {
             let k = n as u8;
@@ -265,7 +265,13 @@ impl Create {
             let what = if f.formula.trim().is_empty() { self.ear_name(f.from) } else { "a formula" };
             let label = format!("{} follows {what}", self.follows(i, f));
             let b = Rect::new(r.x, y, r.w, TOUCH);
-            toggle_in(p, s, b, room, &label, open, tint, Cr::Mix(Mx::Follow(Fo::Open(k))));
+            if cut(b, room).is_some() {
+                let t = Cr::Mix(Mx::Follow(Fo::Open(k)));
+                let ground = if open || s.pressed(Target::Create(t)) { fade(tint, 0x48) } else { kit::INK3 };
+                p.outlined(b.x, b.y, b.w, b.h, kit::R2, ground, 1.0, if open { tint } else { kit::LINE });
+                p.text_in(b.x + S3, b.y + 29.0, b.w - S3 * 2.0, NAME, &label);
+                touch(s, b, room, t);
+            }
             y += TOUCH + S1;
             if open {
                 y = self.follower(p, s, Rect::new(r.x, y, r.w, 0.0), room, (i, k), f);
