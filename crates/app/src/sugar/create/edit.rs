@@ -2568,7 +2568,7 @@ impl Create {
             Key::Tab => Ed::Pick(Pick::Part(if m.shift { -1 } else { 1 })),
             Key::Char('a') if m.ctrl => Ed::All,
             Key::Char('t') if m.ctrl => Ed::Crop,
-            Key::Char('s') if m.ctrl => Ed::Keep,
+            Key::Char('s') if m.ctrl && !m.shift => Ed::Keep,
             Key::Delete | Key::Backspace if m.shift => Ed::Do(Act::Silence),
             Key::Delete | Key::Backspace => Ed::Delete,
             Key::Char('m') if !m.ctrl => Ed::Mark,
@@ -2766,6 +2766,9 @@ mod tests {
         s.create.path = None;
         super::super::keys::tests::at_command(&mut s, "Save");
         assert!(s.create.editing() && s.create.path.as_ref().is_some_and(|p| p.is_file()), "{:?}", s.create.path);
+        s.create.path = None;
+        assert!(s.create_key(Key::Char('s'), Mods { ctrl: true, shift: true, ..Mods::default() }));
+        assert!(s.create.path.is_some() && ed(&mut s).job.is_none(), "a version of the song, not the sound");
         // So do its keys, once the editor's own command is taken off them.
         s.create.path = None;
         s.create.shelf.choices.keys.push(("Sound editor/Keep the sound".into(), String::new()));
