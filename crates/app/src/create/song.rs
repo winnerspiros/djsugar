@@ -180,17 +180,6 @@ impl Clip {
         self.fine = (a.1, l.1, o.1);
     }
 
-    /// The take after the one playing, round to the first; true when there was another.
-    pub fn next_take(&mut self) -> bool {
-        let Kind::Audio(path) = &mut self.kind else { return false };
-        let Some(i) = self.takes.iter().position(|t| t == path) else { return false };
-        if self.takes.len() < 2 {
-            return false;
-        }
-        *path = self.takes[(i + 1) % self.takes.len()].clone();
-        true
-    }
-
     /// Which take plays, from 1, and how many there are.
     pub fn take_of(&self) -> Option<(usize, usize)> {
         let Kind::Audio(path) = &self.kind else { return None };
@@ -365,7 +354,7 @@ impl Project {
             let (key, round) = (channel.step_key(), (pat.loop_of(ch) * STEP).max(1));
             // Where in the clip tick `t` of the pattern's pass `rep` falls, when it does.
             let place = |rep: u32, t: u32| (rep * round + t).checked_sub(offset).filter(|&x| x < len);
-            let steps: Vec<Note> = pat.step_notes(ch, key).collect();
+            let steps: Vec<Note> = pat.step_notes(ch, key, channel.pitched()).collect();
             let hits = pat.steps[ch].iter().enumerate().filter(|(_, v)| **v > 0);
             for rep in offset / round..=(offset + len) / round {
                 for ((k, &vel), as_note) in hits.clone().zip(&steps) {

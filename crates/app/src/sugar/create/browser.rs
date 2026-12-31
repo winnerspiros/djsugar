@@ -11,11 +11,11 @@ use djsugar_studio::instrument::presets::PRESETS;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
-use super::{BODY, Cr, Create, Grab, ROW, SMALL, SONG, SUGAR, TEXT, fade, hit, kit, say, sound, sounds};
+use super::rack_drop::Browsed;
+use super::{BODY, Cr, Create, ROW, SMALL, SONG, SUGAR, TEXT, fade, hit, kit, say, sound, sounds};
 use crate::create::browse::{self, Found, Index, KINDS, Kept, What};
 use crate::create::listen::{self, Look, Setting, Subject};
 use crate::create::presets;
-use crate::create::sound::Edit;
 use crate::create::{SCALES, Sound};
 use crate::state::{Key, State, Target};
 
@@ -52,13 +52,6 @@ pub enum Br {
     InTime,
     /// The open channel's sound kept among the player's own.
     Keep,
-}
-
-/// What a row can be dragged or added as.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Browsed {
-    Sound(Sound),
-    File(PathBuf),
 }
 
 /// What a row is.
@@ -254,7 +247,7 @@ impl Create {
         if self.browser.made.as_ref() == Some(&now) {
             return;
         }
-        let mut rows = self.rows_of(s, &now);
+        let mut rows = self.browsed_rows(s, &now);
         let kept = self.browser.kept();
         rows.truncate(MOST);
         for r in &mut rows {
@@ -264,7 +257,7 @@ impl Create {
         self.browser.made = Some(now);
     }
 
-    fn rows_of(&mut self, s: &State, m: &Made) -> Vec<Row> {
+    fn browsed_rows(&mut self, s: &State, m: &Made) -> Vec<Row> {
         let has = |n: &str| {
             let n = n.to_lowercase();
             m.words.split_whitespace().all(|w| n.contains(w))
@@ -354,10 +347,14 @@ impl Create {
     }
 
     /// The name of row `i`, as `Cr::Item(i)` counts them, and what it is added as; none for a folder, a MIDI file or a project.
-    #[cfg_attr(not(test), allow(dead_code, reason = "a row dragged out to the rack or the song is taken by it"))]
     pub(super) fn browsed(&self, s: &State, i: usize) -> Option<(String, Browsed)> {
         let r = self.browser.rows.get(i)?;
         self.taken(s, &r.pick).map(|b| (r.name.clone(), b))
+    }
+
+    /// Whether `f` is a loop as heard, or a stem, to follow the song's tempo.
+    pub(super) fn browsed_loops(&self, f: &Path) -> bool {
+        self.browse == STEMS || self.browser.looks.get(f).is_some_and(|l| l.loops)
     }
 
     fn taken(&self, s: &State, p: &Pick) -> Option<Browsed> {
@@ -396,9 +393,9 @@ impl Create {
             }
             _ => {
                 let again = self.browser.chosen.as_ref() == Some(&r.pick);
-                self.choose(s, &r);
+                self.pick_row(s, &r);
                 let playing = self.live.as_ref().is_some_and(|l| l.listen().at().is_some());
-                if again && playing { self.hush() } else { self.hear(s) }
+                if again && playing { self.hush_pick() } else { self.hear_pick(s) }
             }
         }
     }
@@ -408,7 +405,7 @@ impl Create {
         self.scroll[3] = 0.0;
     }
 
-    fn choose(&mut self, s: &State, r: &Row) {
+    fn pick_row(&mut self, s: &State, r: &Row) {
         self.picked = match self.taken(s, &r.pick) {
             Some(Browsed::File(f)) => Some((r.name.clone(), f)),
             _ => None,
@@ -418,7 +415,7 @@ impl Create {
     }
 
     /// Stops what the browser plays.
-    pub(super) fn hush(&mut self) {
+    pub(super) fn hush_pick(&mut self) {
         if let Some(l) = &self.live {
             l.listen().play(None);
         }
@@ -430,7 +427,7 @@ impl Create {
     }
 
     /// Makes the sound picked ready to hear, off this thread.
-    fn hear(&mut self, s: &mut State) {
+    fn hear_pick(&mut self, s: &mut State) {
         let Some(pick) = self.browser.chosen.clone() else { return };
         let what = match (&pick, &self.picked) {
             (Pick::Midi(f), _) => Subject::Midi(f.clone()),
@@ -512,11 +509,11 @@ impl Create {
             }
             Br::Hear => {
                 let playing = self.live.as_ref().is_some_and(|l| l.listen().at().is_some());
-                if playing { self.hush() } else { self.hear(s) }
+                if playing { self.hush_pick() } else { self.hear_pick(s) }
             }
             Br::InTime => {
                 self.browser.as_is ^= true;
-                self.hear(s);
+                self.hear_pick(s);
             }
             Br::Replace => self.take(s, true),
             Br::Keep => {
@@ -540,7 +537,7 @@ impl Create {
             self.browser.kept().used(&k);
             self.browser.keep();
         }
-        self.hush();
+        self.hush_pick();
         match &pick {
             Pick::Midi(f) if onto => return self.midi_onto(s, f),
             Pick::Midi(f) => return self.midi_in(s, f),
@@ -558,20 +555,12 @@ impl Create {
             },
         };
         let Some(what) = self.taken(s, &pick) else { return };
-        let sound = match what {
-            Browsed::Sound(k) => k,
-            // A stem or a loop follows the song's tempo; a hit or a whole song is kept as it is.
-            Browsed::File(f) => {
-                let loops = self.browse == STEMS || self.browser.look.as_ref().is_some_and(|l| l.loops);
-                Sound::Sample(f, Edit { fit_tempo: loops, ..Edit::default() })
-            }
-        };
-        self.edit();
         if onto {
-            self.project.set_sound(self.channel, sound);
-            self.project.channels[self.channel].name = name;
+            self.edit();
+            let sound = self.channel_sound(what);
+            self.put_sound(self.channel, &name, sound);
         } else {
-            self.channel = self.project.add_channel(&name, sound);
+            self.new_channel(&name, what);
         }
         if let Some(own) = own {
             let ch = &mut self.project.channels[self.channel];
@@ -581,6 +570,9 @@ impl Create {
         self.clamp();
         self.start(s);
         self.audition();
+        if self.section == super::BROWSE {
+            self.section = super::RACK;
+        }
     }
 
     /// Up and Down walk the list with the pointer over it or its search open, hearing each; Right hears again,
@@ -595,7 +587,7 @@ impl Create {
             Key::Down => at.map_or(0, |i| (i + 1).min(last)),
             Key::Up => at.map_or(last, |i| i.saturating_sub(1)),
             Key::Right => {
-                self.hear(s);
+                self.hear_pick(s);
                 return true;
             }
             Key::Left if self.browse == FILES && self.browser.dir.is_some() => {
@@ -614,12 +606,12 @@ impl Create {
             _ => return false,
         };
         let r = self.browser.rows[to].clone();
-        self.choose(s, &r);
+        self.pick_row(s, &r);
         // Kept in sight.
         let (top, h) = (to as f32 * ROW, self.browser.list.h.max(ROW));
         self.scroll[3] = self.scroll[3].clamp((top + ROW - h).max(0.0), top);
         if !matches!(r.pick, Pick::Folder(_) | Pick::Up) {
-            self.hear(s);
+            self.hear_pick(s);
         }
         true
     }
@@ -852,17 +844,12 @@ impl Create {
         }
     }
 
-    /// Opens a list by dragging it: where it was scrolled when the finger came down.
-    pub(super) fn item_press(&mut self) {
-        self.grab = Some(Grab::Level(self.scroll[3]));
-    }
-
     /// The sound picked is put on the song where it is next tapped.
     pub(super) fn add_clip(&mut self, s: &mut State) {
         if self.picked.is_none() {
             return say(s, "Pick a sound first".into());
         }
-        self.hush();
+        self.hush_pick();
         self.place = 1;
         self.section = SONG;
     }
@@ -989,7 +976,7 @@ mod tests {
                 s.with_create(|c, s| {
                     c.browser_rows(s);
                     if let Some(r) = c.browser.rows.iter().find(|r| !matches!(r.pick, Pick::Folder(_))).cloned() {
-                        c.choose(s, &r);
+                        c.pick_row(s, &r);
                     }
                 });
                 paint_at(&mut s, w, h);

@@ -1,9 +1,7 @@
 //! Synthesised drums: a kit of eight parts on the General MIDI keys, and a gliding, overdriven 808 bass.
 
-use std::f32::consts::TAU;
-
 use super::Instrument;
-use crate::dsp::{Biquad, Noise, Shape, coef, db_to_gain, key_to_hz};
+use crate::dsp::{Biquad, Noise, Shape, coef, db_to_gain, fast_exp2, fast_sin, fast_tanh, wrapped};
 use crate::param::{Desc, desc};
 use crate::sample::Sample;
 
@@ -21,6 +19,18 @@ macro_rules! part {
         ]
     };
 }
+
+/// The filter each part's noise goes through: shape, frequency and Q.
+const NOISE: [(Shape, f32, f32); 8] = [
+    (Shape::LowPass, 8000.0, 0.7),
+    (Shape::BandPass, 1700.0, 4.0),
+    (Shape::HighPass, 1500.0, 0.7),
+    (Shape::BandPass, 1200.0, 2.0),
+    (Shape::HighPass, 7000.0, 0.7),
+    (Shape::HighPass, 7000.0, 0.7),
+    (Shape::LowPass, 8000.0, 0.7),
+    (Shape::LowPass, 8000.0, 0.7),
+];
 
 const fn flat(parts: [[Desc; 3]; 8]) -> [Desc; 24] {
     let mut out = [parts[0][0]; 24];
@@ -55,6 +65,8 @@ struct Hit {
     /// How much of the tone's drop in pitch is left.
     drop: f32,
     filter: Biquad,
+    /// Semitones this hit is bent by.
+    bend: f32,
 }
 
 #[derive(Debug)]
@@ -91,16 +103,20 @@ impl Instrument for DrumMachine {
         if part == 4 {
             self.hits[5].on = false;
         }
-        let (shape, hz, q) = match part {
-            1 => (Shape::BandPass, 1700.0, 4.0),
-            2 => (Shape::HighPass, 1500.0, 0.7),
-            3 => (Shape::BandPass, 1200.0, 2.0),
-            4 | 5 => (Shape::HighPass, 7000.0, 0.7),
-            _ => (Shape::LowPass, 8000.0, 0.7),
-        };
+        let (shape, hz, q) = NOISE[part];
         let mut filter = Biquad::default();
         filter.set(shape, hz, q, 0.0, self.rate);
-        self.hits[part] = Hit { on: true, t: 0, velocity, phase: 0.0, amp: 1.0, noise_amp: 1.0, drop: 1.0, filter };
+        self.hits[part] =
+            Hit { on: true, t: 0, velocity, phase: 0.0, amp: 1.0, noise_amp: 1.0, drop: 1.0, filter, bend: 0.0 };
+    }
+
+    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
+        let Some(part) = KEYS.iter().position(|&k| k == key) else { return };
+        let h = &mut self.hits[part];
+        // Noise has no pitch of its own: its filter moves instead.
+        let (shape, hz, q) = NOISE[part];
+        h.filter.set(shape, (hz * (bend / 12.0).exp2()).min(self.rate * 0.45), q, 0.0, self.rate);
+        h.bend = bend;
     }
 
     fn note_off(&mut self, _key: u8) {}
@@ -126,7 +142,7 @@ impl Instrument for DrumMachine {
         for (part, h) in self.hits.iter_mut().enumerate().filter(|h| h.1.on) {
             let [level, tune, decay] = [self.p[3 * part], self.p[3 * part + 1], self.p[3 * part + 2]];
             let g = db_to_gain(level) * h.velocity;
-            let tune = (tune / 12.0).exp2();
+            let tune = ((tune + h.bend) / 12.0).exp2();
             // Tone base and drop, tone decay, noise decay, tone share (ms and Hz).
             let (base, drop, tone_ms, noise_ms, tone_mix) = match part {
                 0 => (50.0, 100.0, 300.0, 4.0, 1.0),
@@ -144,8 +160,8 @@ impl Instrument for DrumMachine {
                 let ms = h.t as f32 * 1000.0 / rate;
                 let hz = (base + drop * h.drop) * tune;
                 h.drop *= sweep;
-                h.phase = (h.phase + hz / rate).fract();
-                let tone = (TAU * h.phase).sin() * h.amp;
+                h.phase = wrapped(h.phase + hz / rate);
+                let tone = fast_sin(h.phase) * h.amp;
                 // The clap's three quick bursts before its tail.
                 let burst = if part == 3 && ms < 30.0 { 1.0 - (ms % 10.0) / 10.0 } else { 1.0 };
                 let n = h.filter.run(0, self.noise.white()) * h.noise_amp * burst;
@@ -222,8 +238,8 @@ impl Instrument for Bass808 {
     }
 
     fn all_off(&mut self) {
+        // It fades as any released note does: cut dead, every pass of a loop would click.
         self.key = None;
-        self.amp = 0.0;
     }
 
     fn idle(&self) -> bool {
@@ -244,12 +260,13 @@ impl Instrument for Bass808 {
         let (glide, fall, punch_fall) = (coef(glide, self.rate), coef(decay, self.rate), coef(8.0, self.rate));
         // Held notes ring their full decay; a released one fades in 60 ms.
         let fall = if self.key.is_some() { fall } else { fall.min(coef(60.0, self.rate)) };
-        let (g, k) = (db_to_gain(volume) * self.velocity, 1.0 + 8.0 * drive);
+        let k = 1.0 + 8.0 * drive;
+        let g = db_to_gain(volume) * self.velocity / k.tanh();
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             self.pitch = self.target + (self.pitch - self.target) * glide;
-            let hz = key_to_hz(self.pitch + tune + punch * self.punch);
-            self.phase = (self.phase + hz / self.rate).fract();
-            let y = ((TAU * self.phase).sin() * k).tanh() / k.tanh() * self.amp * g;
+            let hz = 440.0 * fast_exp2((self.pitch + tune + punch * self.punch - 69.0) * (1.0 / 12.0));
+            self.phase = wrapped(self.phase + hz / self.rate);
+            let y = fast_tanh(fast_sin(self.phase) * k) * self.amp * g;
             *l += y;
             *r += y;
             self.amp *= fall;
@@ -261,6 +278,23 @@ impl Instrument for Bass808 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bent_hit_is_higher_and_only_that_one() {
+        // Upward crossings of zero in the first tenth of a second.
+        let turns = |bend: f32| {
+            let mut kit = DrumMachine::new(48_000.0);
+            kit.note_on(KEYS[7], 1.0);
+            kit.expression(KEYS[7], bend, 0.0, 0.0);
+            let (mut l, mut r) = (vec![0.0; 4800], vec![0.0; 4800]);
+            kit.render(&mut l, &mut r);
+            kit.note_on(KEYS[7], 1.0);
+            assert_eq!(kit.hits[7].bend, 0.0, "the next hit is plain again");
+            l.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32
+        };
+        let (plain, up) = (turns(0.0), turns(12.0));
+        assert!((up / plain - 2.0).abs() < 0.25, "an octave up: {plain} turns, then {up}");
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]

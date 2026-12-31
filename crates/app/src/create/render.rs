@@ -28,7 +28,7 @@ pub const TICK: i64 = studio::PPQ / super::PPQ as i64;
 const CLICK: u16 = 1023;
 pub(super) const AUDIO: u16 = 900;
 
-/// What to play: the whole playlist, one pattern, or the clips launched, each looped from the bar.
+/// What to play: the whole playlist, one pattern, or what the launcher has laid on its timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum What {
     Song,
@@ -36,27 +36,12 @@ pub enum What {
     Launched,
 }
 
-/// The steps the launcher's clips last: to the end of the last one, at least a bar.
-pub fn launch_steps(p: &Project) -> u32 {
-    launched(p).iter().map(|c| c.end_ticks().div_ceil(STEP)).max().unwrap_or(0).max(p.bar_steps())
-}
-
-/// The launcher's own line of clips; until it has one, each launched clip repeated from the start over the longest.
-fn launched(p: &Project) -> Vec<Clip> {
-    if !p.stage.is_empty() {
-        return p.stage.clone();
-    }
-    let on = || p.clips.iter().filter(|c| c.launched && c.len > 0);
-    let span = on().map(|c| c.len).max().unwrap_or(0).max(p.bar_steps());
-    on().flat_map(|c| (0..span.div_ceil(c.len)).map(|k| Clip { at: k * c.len, ..c.clone() })).collect()
-}
-
 /// The clips played: the song's that are heard, the pattern alone, or the launcher's.
 pub fn clips(p: &Project, what: What) -> Vec<Clip> {
     match what {
         What::Song => p.clips.iter().filter(|c| p.plays(c)).cloned().collect(),
         What::Pattern(i) => vec![Clip::new(0, 0, p.patterns[i].ticks() / STEP, Kind::Pattern(i))],
-        What::Launched => launched(p).into_iter().filter(|c| p.plays(c)).collect(),
+        What::Launched => p.stage.iter().filter(|c| p.plays(c)).cloned().collect(),
     }
 }
 
@@ -80,7 +65,15 @@ pub fn click(sp: &mut studio::Project, p: &Project, shift: i64, at: u32, steps: 
 
 fn track(id: u16, name: &str, source: studio::TrackSource) -> studio::Track {
     let frozen: Option<Box<Frozen>> = None;
-    studio::Track { id, name: name.to_owned(), source, clips: Vec::new(), strip: studio::Strip::default(), frozen }
+    studio::Track {
+        id,
+        name: name.to_owned(),
+        source,
+        clips: Vec::new(),
+        strip: studio::Strip::default(),
+        outputs: Vec::new(),
+        frozen,
+    }
 }
 
 /// The engine's tempo map for the tempo and metre lanes, the song's step `shift` before the engine's.
@@ -351,6 +344,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     }
     let into =
         |strip: usize| if strip == 0 { Output::Master } else { Output::Bus(strips[strip.min(strips.len() - 1)]) };
+    let whole: Vec<u32> = p.patterns.iter().map(|q| q.ticks() / STEP).collect();
     let alone = |strip: usize| p.strips.get(strip).is_some_and(|s| s.solo);
     let mut tracks = vec![None; p.channels.len()];
     for (ci, ch) in p.channels.iter().enumerate() {
@@ -376,12 +370,14 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
         t.strip.solo = ch.solo || alone(ch.strip);
         t.strip.output = into(ch.strip);
+        let voice = play::Voice::new(p, ci, ring);
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
             let Some(pat) = p.patterns.get(pi) else { continue };
             let ids = made.entry(pi).or_insert_with(|| {
-                let parts = from.iter().filter(|&&c| !pat.is_empty(c)).map(|&c| play::notes(p, pat, c, ci, ring));
+                let used = from.iter().filter(|&&c| !pat.is_empty(c));
+                let parts = used.map(|&c| play::notes(p, pat, whole[pi], c, voice));
                 parts.map(|(notes, len)| sp.add_pattern(&pat.name, len, notes)).collect()
             });
             for &id in ids.iter() {
@@ -446,6 +442,15 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     Built { project: sp, bank, tracks, strips }
 }
 
+/// The studio at `rate`, with the helper its plugins run in. A render's threads stay behind the decks' sound.
+pub fn setup(rate: f32) -> studio::Setup {
+    studio::Setup {
+        plugin_helper: djsugar_engine::plugin_helper(),
+        helper_start: Some(djsugar_engine::background::lower_priority),
+        ..studio::Setup::new(rate)
+    }
+}
+
 /// Below any fader: the engine takes it as nothing at all.
 const SILENCE: f32 = -60.0;
 
@@ -472,12 +477,12 @@ pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     let clips = clips(p, what);
     let end = clips.iter().map(Clip::end_ticks).max().unwrap_or(0);
     let b = to_studio(p, &clips, 0, &mut Decoded::default());
-    let setup = studio::Setup::new(rate as f32);
+    let setup = setup(rate as f32);
     let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (0, fine(end)), TAIL);
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
 
-pub use djsugar_engine::audio_out::OPUS_RATE;
+pub use djsugar_engine::audio_out::{AudioFormat as Format, OPUS_RATE};
 
 /// Interleaved stereo `frames` at `rate` written to `path` as Opus at `kbits`.
 pub fn write_opus(path: &Path, rate: u32, kbits: u32, frames: &[f32]) -> Result<(), String> {
@@ -622,16 +627,6 @@ mod tests {
         let body = &sp.tracks[0].clips[0].body;
         assert_eq!(*body, studio::ClipBody::Pattern { id: sp.patterns[0].id, offset: ticks(8) });
         assert!(sp.tracks[1].strip.solo && !sp.tracks[0].strip.solo);
-    }
-
-    #[test]
-    fn launched_clips_loop_over_the_longest() {
-        let mut p = Project::default();
-        p.clips[0].launched = true;
-        p.clips.push(Clip { launched: true, ..Clip::new(1, 40, 64, Kind::Pattern(0)) });
-        let c = clips(&p, What::Launched);
-        assert_eq!(launch_steps(&p), 64);
-        assert_eq!(c.iter().map(|c| (c.track, c.at)).collect::<Vec<_>>(), [(0, 0), (0, 16), (0, 32), (0, 48), (1, 0)]);
     }
 
     #[test]

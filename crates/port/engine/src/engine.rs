@@ -628,8 +628,9 @@ impl Deck {
                 bpm: self.effective_bpm(),
                 beat: (self.seconds() - t.first_beat) / t.beat_length(),
                 playing,
+                ..Default::default()
             },
-            _ => djsugar_plugin_host::Transport { bpm: 120.0, beat: 0.0, playing },
+            _ => djsugar_plugin_host::Transport { bpm: 120.0, playing, ..Default::default() },
         }
     }
 

@@ -10,6 +10,7 @@ pub mod file;
 pub mod gear;
 pub mod history;
 pub mod ideas;
+pub mod import;
 pub mod join;
 pub mod keys;
 pub mod knobs;
@@ -19,6 +20,7 @@ pub mod live;
 pub mod look;
 pub mod midi;
 mod play;
+pub mod plugins;
 pub mod presets;
 pub mod rack;
 pub mod render;
@@ -86,17 +88,6 @@ pub const SCALES: [(&str, &[u8]); 21] = [
     ("Hirajoshi", &[0, 2, 3, 7, 8]),
     ("In sen", &[0, 1, 5, 7, 10]),
     ("Bebop", &[0, 2, 4, 5, 7, 9, 10, 11]),
-];
-
-/// The chords a tap stamps, as semitones over the note tapped.
-pub const CHORDS: [(&str, &[u8]); 7] = [
-    ("Note", &[0]),
-    ("Major", &[0, 4, 7]),
-    ("Minor", &[0, 3, 7]),
-    ("7th", &[0, 4, 7, 10]),
-    ("Maj7", &[0, 4, 7, 11]),
-    ("Min7", &[0, 3, 7, 10]),
-    ("Sus4", &[0, 5, 7]),
 ];
 
 pub const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -472,8 +463,7 @@ mod tests {
         assert_eq!(p.add_take(Some(c), "/t/2.opus".into(), 0, 0), c);
         assert_eq!(p.clips[c].take_of(), Some((2, 2)), "the new take plays");
         assert!(p.cut_clip(c, 32 * STEP));
-        assert!(p.clips[c].next_take());
-        assert_eq!(p.clips[c].kind, Kind::Audio("/t/1.opus".into()));
+        p.clips[c].kind = Kind::Audio(p.clips[c].takes[0].clone());
         assert_eq!(p.clips.last().unwrap().kind, Kind::Audio("/t/2.opus".into()), "comped: each piece its take");
     }
 

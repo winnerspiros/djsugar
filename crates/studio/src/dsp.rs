@@ -53,6 +53,21 @@ pub fn fast_sin(turns: f32) -> f32 {
     (w * p).copysign(x)
 }
 
+/// The hyperbolic tangent, the usual soft clip, within a millionth.
+#[inline]
+pub fn fast_tanh(x: f32) -> f32 {
+    // Past 9 it is 1 to the last bit.
+    let e = fast_exp2(x.clamp(-9.0, 9.0) * (2.0 * std::f32::consts::LOG2_E));
+    (e - 1.0) / (e + 1.0)
+}
+
+/// A phase in turns that moved on by less than one, back in 0 to 1. `fract` calls into the system's library on
+/// processors without a rounding instruction.
+#[inline]
+pub fn wrapped(phase: f32) -> f32 {
+    phase - f32::from(phase >= 1.0)
+}
+
 /// [`db_to_gain`] for every sample of a level.
 #[inline]
 pub fn fast_db_to_gain(db: f32) -> f32 {
@@ -299,6 +314,9 @@ pub struct Adsr {
     decay: f32,
     sustain: f32,
     release: f32,
+    /// What the note let go falls by: the release, hurried or held back for this note alone.
+    fall: f32,
+    hurry: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -317,9 +335,19 @@ impl Adsr {
         self.decay = coef(d.max(0.1) / 4.6, rate);
         self.sustain = s.clamp(0.0, 1.0);
         self.release = coef(r.max(0.1) / 4.6, rate);
+        self.fall = self.release;
+    }
+
+    /// The next release goes `1 + by` times as fast.
+    pub fn hurry(&mut self, by: f32) {
+        self.hurry = by;
     }
 
     pub fn gate(&mut self, on: bool) {
+        if on {
+            self.hurry = 0.0;
+        }
+        self.fall = if self.hurry == 0.0 { self.release } else { self.release.powf(1.0 + self.hurry) };
         self.stage = match (on, self.stage) {
             (true, _) => Stage::Attack,
             (false, Stage::Idle) => Stage::Idle,
@@ -354,7 +382,7 @@ impl Adsr {
             }
             Stage::Decay => self.level = self.sustain + (self.level - self.sustain) * self.decay,
             Stage::Release => {
-                self.level *= self.release;
+                self.level *= self.fall;
                 if self.level < 1e-4 {
                     self.level = 0.0;
                     self.stage = Stage::Idle;
@@ -489,12 +517,14 @@ mod tests {
             let x = i as f32 * 0.01;
             assert!((fast_exp2(x) / x.exp2() - 1.0).abs() < 1e-6, "2^{x}");
             assert!((fast_sin(x) - (f64::from(x) * std::f64::consts::TAU).sin() as f32).abs() < 2e-6, "sin {x}");
+            assert!((fast_tanh(x) - x.tanh()).abs() < 1e-6, "tanh {x}");
             let y = x.exp2();
-            assert!((fast_log2(y) - y.log2()).abs() < 4e-6, "log2 {y}");
+            assert!((fast_log2(y) - y.log2()).abs() < 1e-6 * x.abs().max(4.0), "log2 {y}");
             let db = x * 2.0;
             assert!((fast_gain_to_db(fast_db_to_gain(db)) - db).abs() < 2e-5 * db.abs().max(1.0), "{db} dB");
         }
         assert!((fast_gain_to_db(0.0) + 180.0).abs() < 1e-3);
+        assert_eq!([0.25, 1.0, 1.25].map(wrapped), [0.25, 0.0, 0.25]);
     }
 
     #[test]

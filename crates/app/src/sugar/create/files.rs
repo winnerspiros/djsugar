@@ -11,7 +11,7 @@ use sugar_ui::{Painter, Style};
 use super::browser_files::Sh;
 use super::kit::{self, BODY, CAPTION, S1, S2, S3, SMALL, SUGAR, TEXT3, TOUCH};
 use super::{Cr, Create, Grab, RACK, ROW, say, stem};
-use crate::create::{Project, TEMPLATES, bundle, file, file_name, next_version, projects_dir, template};
+use crate::create::{Project, TEMPLATES, bundle, file, file_name, import, next_version, projects_dir, template};
 use crate::state::{State, Target};
 use crate::sugar::hit;
 
@@ -208,9 +208,14 @@ impl Create {
     /// Opens a kept project; one kept with its sounds is unpacked first.
     pub(super) fn open_file(&mut self, s: &mut State, path: PathBuf) {
         let zip = path.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip"));
+        let mut lost = Vec::new();
         let got = match projects_dir().filter(|_| zip) {
             Some(dir) => bundle::open(&path, &dir.join("unpacked")).map(|(p, file)| (p, Some(file))),
             // The autosave opens as itself, to be saved under its own name.
+            None if import::reads(&path) => import::open(&path).map(|r| {
+                lost = r.lost;
+                (r.project, None)
+            }),
             None => Project::load(&path).map_err(|e| e.to_string()).map(|p| {
                 let own = path.file_name() != Some(AUTOSAVE_NAME.as_ref());
                 (p, own.then(|| path.clone()))
@@ -219,7 +224,16 @@ impl Create {
         match got {
             Ok((p, file)) => {
                 self.put_project(p, file);
-                say(s, format!("Opened {}", self.project.name));
+                for l in &lost {
+                    crate::log::note(&format!("{}: {l}", path.display()));
+                }
+                say(
+                    s,
+                    match lost.first() {
+                        Some(l) => format!("Opened {}, but not all of it: {l}", self.project.name),
+                        None => format!("Opened {}", self.project.name),
+                    },
+                );
             }
             Err(e) => say(s, format!("Could not open {}: {e}", stem(&path))),
         }
@@ -255,7 +269,7 @@ impl Create {
         {
             crate::log::note(&format!("Create could not back up {}: {e}", path.display()));
         }
-        match self.project.save(&path) {
+        match self.whole().save(&path) {
             Ok(()) => {
                 say(s, format!("Saved {}", stem(&path)));
                 self.path = Some(path);
@@ -280,7 +294,7 @@ impl Create {
         let Some(dir) = projects_dir() else { return };
         self.dirty = false;
         self.shelf.saved = Some(crate::clock::now());
-        let p = self.project.clone();
+        let p = self.whole();
         self.shelf.saving = Some(std::thread::spawn(move || p.save(&dir.join(AUTOSAVE_NAME)).is_ok()));
     }
 

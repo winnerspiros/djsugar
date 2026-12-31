@@ -1,6 +1,6 @@
-//! How fast the studio's engine runs: `cargo run --release -p djsugar-studio --example speed [seconds]`.
-//! Each song is played live in 256-frame buffers (its share of real time, and its worst buffer against the
-//! buffer's length) and rendered offline (times faster than real time).
+//! How fast the studio's engine runs: `cargo run --release -p djsugar-studio --example speed [seconds]`. Each song is
+//! played in 256-frame buffers, alone on the audio thread and spread over helpers (the share of real time it takes, and
+//! its worst buffer's), and rendered on one core and on several (times faster than real time).
 
 use std::time::Instant;
 
@@ -14,37 +14,47 @@ const BUFFER: usize = 256;
 
 fn main() {
     let seconds: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(20);
-    println!("{:<26} {:>8} {:>10} {:>10}", "song", "live %", "worst %", "offline x");
+    println!(
+        "{:<18} {:>7} {:>8} {:>8} {:>8} {:>9} {:>9}",
+        "song", "alone %", "worst %", "spread %", "worst %", "render x", "spread x"
+    );
     for (name, p, bank) in songs() {
-        measure(name, &p, &bank, seconds);
+        let one = Setup { helpers: Some(0), ..Setup::new(RATE) };
+        let many = Setup::new(RATE);
+        let ((a, aw), (b, bw)) = (live(&p, &bank, &one, seconds), live(&p, &bank, &many, seconds));
+        let (c, d) = (offline(&p, &bank, &one, seconds), offline(&p, &bank, &many, seconds));
+        println!("{name:<18} {a:>7.2} {aw:>8.1} {b:>8.2} {bw:>8.1} {c:>9.1} {d:>9.1}");
     }
 }
 
-fn measure(name: &str, p: &Project, bank: &Bank, seconds: usize) {
-    let setup = Setup::new(RATE);
+/// The share of real time a song takes to play, and its worst buffer's, in percent.
+fn live(p: &Project, bank: &Bank, setup: &Setup, seconds: usize) -> (f64, f64) {
     let (studio, mut engine) = connect(p, bank, setup.clone());
     studio.play();
     let mut out = vec![0.0; BUFFER * 2];
     let buffers = seconds * RATE as usize / BUFFER;
+    let length = BUFFER as f64 / f64::from(RATE);
     let (mut total, mut worst) = (0.0f64, 0.0f64);
     for i in 0..buffers {
         let t = Instant::now();
         engine.process(&mut out, 2);
         let took = t.elapsed().as_secs_f64();
+        std::hint::black_box(&out);
         total += took;
         // The first buffers fill the caches.
         if i > 20 {
             worst = worst.max(took);
         }
-        std::hint::black_box(&out);
+        // As a sound card would ask, though sooner: helpers fall asleep in between.
+        std::thread::sleep(std::time::Duration::from_micros(200));
     }
-    let length = BUFFER as f64 / f64::from(RATE);
-    let bars = (seconds as i64 * 2) * PPQ;
+    (100.0 * total / (buffers as f64 * length), 100.0 * worst / length)
+}
+
+fn offline(p: &Project, bank: &Bank, setup: &Setup, seconds: usize) -> f64 {
     let t = Instant::now();
-    std::hint::black_box(render(p, bank, &setup, Target::Master, (0, bars), 0.0));
-    let offline = seconds as f64 / t.elapsed().as_secs_f64();
-    let live = 100.0 * total / (buffers as f64 * length);
-    println!("{name:<26} {live:>8.2} {:>10.1} {offline:>10.1}", 100.0 * worst / length);
+    std::hint::black_box(render(p, bank, setup, Target::Master, (0, seconds as i64 * 2 * PPQ), 0.0));
+    seconds as f64 / t.elapsed().as_secs_f64()
 }
 
 /// Four bars of `step`-long notes looped over the whole song.
@@ -67,11 +77,10 @@ fn insert(p: &mut Project, strip: u16, kinds: &[EffectKind]) {
 }
 
 fn songs() -> Vec<(&'static str, Project, Bank)> {
-    use EffectKind::{Chorus, Compressor, Delay, Eq, Limiter, Reverb};
+    use EffectKind::{Compressor, Eq, Limiter};
     let mut bank = Bank::default();
     let tone = (0..RATE as usize * 4).map(|i| (i as f32 * 0.03).sin() * (-(i as f32) / RATE).exp()).collect();
     bank.insert(1, Sample::mono(RATE, tone));
-    let sampler = || Kind::Sampler { sample: 1, slices: Vec::new() };
 
     let mut small = Project::new("Beat");
     part(&mut small, "Drums", Kind::Drums, &[36, 42], PPQ / 2, PPQ / 4);
@@ -79,12 +88,34 @@ fn songs() -> Vec<(&'static str, Project, Bank)> {
     part(&mut small, "Lead", Kind::Synth, &[60], PPQ / 2, PPQ / 4);
     small.master.inserts.push(EffectSpec::new(Limiter));
 
+    let mut big = band(32);
+    insert(&mut big, 0, &[Eq, Compressor, Limiter]);
+    let mut huge = band(128);
+    insert(&mut huge, 0, &[Eq, Compressor, Limiter]);
+
+    // The same song with one channel in thirty-two playing: what sleeping saves.
+    let mut idle = big.clone();
+    for p in idle.patterns.iter_mut().skip(1) {
+        p.notes.clear();
+    }
+    vec![
+        ("beat, 3 tracks", small, bank.clone()),
+        ("big, 32 tracks", big, bank.clone()),
+        ("big, 31 silent", idle, bank.clone()),
+        ("huge, 128 tracks", huge, bank),
+    ]
+}
+
+/// Synths, samplers, drums and basses in turn, each through an EQ and a compressor and into a room and an echo.
+fn band(tracks: usize) -> Project {
+    use EffectKind::{Chorus, Compressor, Delay, Eq, Reverb};
+    let sampler = || Kind::Sampler { sample: 1, slices: Vec::new() };
     let mut big = Project::new("Big");
     let room = big.add_bus("Room");
     let echo = big.add_bus("Echo");
     insert(&mut big, room, &[Reverb, Eq]);
     insert(&mut big, echo, &[Delay, Eq]);
-    for i in 0..32 {
+    for i in 0..tracks {
         let (kind, keys): (_, &[u8]) = match i % 4 {
             0 => (Kind::Synth, &[48, 52, 55, 59]),
             1 => (sampler(), &[60, 64, 67]),
@@ -101,12 +132,5 @@ fn songs() -> Vec<(&'static str, Project, Bank)> {
             t.strip.sends.push(Send { bus: echo, level_db: -18.0, pre_fader: false });
         }
     }
-    insert(&mut big, 0, &[Eq, Compressor, Limiter]);
-
-    // Thirty-two channels that play a bar in every sixteen: what sleeping saves.
-    let mut idle = big.clone();
-    for p in idle.patterns.iter_mut().skip(1) {
-        p.notes.clear();
-    }
-    vec![("beat, 3 tracks", small, bank.clone()), ("big, 32 tracks", big, bank.clone()), ("big, 31 silent", idle, bank)]
+    big
 }

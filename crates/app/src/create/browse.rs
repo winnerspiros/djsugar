@@ -27,6 +27,9 @@ pub fn what(path: &Path) -> Option<What> {
     if crate::library::is_audio(path) {
         return Some(What::Sound);
     }
+    if super::import::reads(path) {
+        return Some(What::Project);
+    }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "mid" | "midi" | "rmi" => What::Midi,

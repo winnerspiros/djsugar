@@ -104,7 +104,7 @@ impl Desk {
 }
 
 /// Buttons MIDI learn and the maps of known gear can press, by name.
-const ACTIONS: [(&str, Cr); 27] = [
+const ACTIONS: [(&str, Cr); 25] = [
     ("play", Cr::Play),
     ("record", Cr::Record),
     ("click", Cr::Click),
@@ -124,9 +124,7 @@ const ACTIONS: [(&str, Cr); 27] = [
     ("tempo down", Cr::Tempo(-1)),
     ("tempo up", Cr::Tempo(1)),
     ("solo", Cr::Solo),
-    ("catch", Cr::Capture),
-    ("melody", Cr::Melody),
-    ("progression", Cr::Progression),
+    ("catch", Cr::Roll(super::pianoroll::Pr::Catch)),
     ("show rack", Cr::Section(super::RACK)),
     ("show piano", Cr::Section(super::PIANO)),
     ("show song", Cr::Section(super::SONG)),
@@ -211,8 +209,8 @@ impl Create {
                     self.capture.hear(now, key, vel);
                     if self.recording && !playing {
                         self.edit();
-                        self.project.record(self.pattern, channel, key, vel, self.rec_at);
-                        self.rec_at += self.snap_ticks().max(1);
+                        self.project.record(self.pattern, channel, key, vel, self.roll.marker);
+                        self.roll.marker += self.snap_ticks().max(1);
                     }
                 }
                 Heard::Note(channel, n) if self.recording => self.keep_take(channel, n),
@@ -366,8 +364,7 @@ impl Create {
                     for (t, v) in set {
                         match t {
                             Tie::Knob(id) => {
-                                self.dirty = true;
-                                self.project.set_learned(Tie::at(id, self.channel, self.open_strip()), v);
+                                self.gear_turns(Tie::at(id, self.channel, self.open_strip()), v);
                             }
                             Tie::Do(name) if v >= 0.5 => self.do_action(s, &name),
                             Tie::Do(_) => {}
@@ -424,7 +421,13 @@ impl Create {
                 v
             }
         };
+        self.gear_turns(id, to);
+    }
+
+    /// A knob turned by the gear: kept as the last one touched, and written as automation while recording.
+    fn gear_turns(&mut self, id: ParamId, to: f32) {
         self.dirty = true;
+        self.turned(id);
         self.project.set_learned(id, to);
     }
 
@@ -512,7 +515,7 @@ impl Create {
     }
 
     /// Listens to the keyboards and surfaces plugged in, for the studio just made.
-    pub(super) fn listen(&mut self, s: &State) {
+    pub(super) fn hear_gear(&mut self, s: &State) {
         let maps = self.maps();
         self.quiet_ties();
         let (Some(live), Some(d)) = (&self.live, &s.desk) else { return };
@@ -613,8 +616,7 @@ impl Create {
     fn turn_channel(&mut self, c: usize, i: u8, to: impl Fn(f32) -> f32) {
         let id = ParamId::new(c as u16, Slot::Source, i);
         if let Some(v) = self.project.learned(id) {
-            self.project.set_learned(id, to(v).clamp(0.0, 1.0));
-            self.dirty = true;
+            self.gear_turns(id, to(v).clamp(0.0, 1.0));
         }
     }
 
@@ -626,10 +628,7 @@ impl Create {
             Act::Volume(c, v) => self.turn_channel(c, 0, |_| v),
             Act::Pan(c, by) => self.turn_channel(c, 1, |v| v + by),
             Act::Centre(c) => self.turn_channel(c, 1, |_| 0.5),
-            Act::Master(v) => {
-                self.project.set_learned(ParamId::new(0, Slot::Strip, STRIP_GAIN), v);
-                self.dirty = true;
-            }
+            Act::Master(v) => self.gear_turns(ParamId::new(0, Slot::Strip, STRIP_GAIN), v),
             Act::Mute(c) if there(c) => {
                 self.edit();
                 self.project.channels[c].mute ^= true;
@@ -640,8 +639,7 @@ impl Create {
             }
             Act::Select(c) if there(c) => {
                 self.channel = c;
-                self.note = None;
-                self.sel.clear();
+                self.roll.sel.clear();
             }
             Act::Mute(_) | Act::Solo(_) | Act::Select(_) => {}
             Act::Play if !playing => self.play(s),
@@ -655,12 +653,7 @@ impl Create {
                 else {
                     return;
                 };
-                self.launch = true;
-                let on = !self.project.clips[i].launched;
-                for c in self.project.clips.iter_mut().filter(|c| c.track == track) {
-                    c.launched = false;
-                }
-                self.project.clips[i].launched = on;
+                self.launch_clip(s, i);
             }
             Act::Step(c, k) => {
                 let c = c.unwrap_or(self.channel);
@@ -702,7 +695,7 @@ impl Create {
         match midi::into_channel(&mut self.project, self.pattern, self.channel, 0, &b) {
             Some(n) => {
                 self.section = PIANO;
-                self.centre_notes();
+                self.roll.centre = true;
                 say(s, format!("{n} notes on {}", self.project.channels[self.channel].name));
             }
             None => say(s, format!("{} is not a MIDI file", path.display())),
@@ -724,7 +717,7 @@ impl Create {
                 }
                 self.files = false;
                 self.section = PIANO;
-                self.centre_notes();
+                self.roll.centre = true;
                 say(s, format!("Read {} into {}", path.display(), self.project.patterns[pat].name));
             }
             None => say(s, format!("{} is not a MIDI file", path.display())),

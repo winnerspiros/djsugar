@@ -2280,7 +2280,7 @@ pub struct State {
     /// The pad last right clicked, and when, for a left press following as both buttons.
     xy_right: Option<(Target, std::time::Instant)>,
     /// Whether the last touch was a finger's.
-    fingered: bool,
+    pub(crate) fingered: bool,
     /// The Beat FX unit under the mixer, and whether its effect list is open.
     pub beat_fx: BeatFx,
     pub beat_menu: bool,
@@ -2321,7 +2321,7 @@ pub struct State {
     pub wave_zoom: f32,
     /// The zoom as last written to disk.
     zoom_kept: f32,
-    /// The modifiers held as the last wheel step came, and whether it came in pixels from a trackpad.
+    /// The modifiers held, and whether the last wheel step came in pixels from a trackpad.
     pub wheel_mods: Mods,
     pub wheel_pixels: bool,
     /// Where the last wheel step went and when, so a wheel keeps to it.
@@ -9469,7 +9469,7 @@ impl State {
             Field::Query => &mut self.query,
             Field::Prep => self.prepare.typed_text(),
             Field::Light => &mut self.lights.text,
-            Field::Create => &mut self.create.find,
+            Field::Create => self.create.typed_mut(),
             Field::Binds => &mut self.capture.find,
         }
     }
@@ -9510,10 +9510,10 @@ impl State {
             Field::Query => &self.query,
             Field::Prep => self.prepare.find.text(),
             Field::Light => &self.lights.text,
-            Field::Create => &self.create.find,
+            Field::Create => self.create.typed(),
             Field::Binds => &self.capture.find,
         };
-        (text.clone(), self.caret.anchor, self.caret.at)
+        (text.to_owned(), self.caret.anchor, self.caret.at)
     }
 
     /// The words and caret as the phone's keyboard left them.
@@ -9808,10 +9808,10 @@ impl State {
         if self.create_typing() {
             match key {
                 Key::Backspace => {
-                    self.create.find.pop();
-                    self.caret = crate::edit::Caret::end(&self.create.find);
+                    self.create.typed_mut().pop();
+                    self.caret = crate::edit::Caret::end(self.create.typed());
                 }
-                Key::Enter => self.create.finding = false,
+                Key::Enter => self.create.typed_end(true),
                 _ => {}
             }
             return;
@@ -10623,6 +10623,16 @@ impl State {
                 self.listen.held = Some((row, g.last.1));
                 self.listen.row_swipe = None;
             }
+        }
+        if let Some(g) = self
+            .drags
+            .iter_mut()
+            .find(|g| long(g) && matches!(g.target, Some(Target::Create(t)) if Self::create_holds(t)))
+            && let Some(Target::Create(t)) = g.target
+        {
+            g.moved = true;
+            let at = g.start;
+            self.create_hold(t, at);
         }
         if self.picker.is_none()
             && let Some(g) =
@@ -12306,6 +12316,11 @@ impl State {
         self.drags.iter().find(|d| matches!(d.target, Some(Target::ListenTab(_))) && d.moved).map(|d| d.last.0)
     }
 
+    /// What a touch at a point would land on.
+    pub(crate) fn over(&self, x: f32, y: f32) -> Option<Target> {
+        self.hit(x, y)
+    }
+
     fn hit(&self, x: f32, y: f32) -> Option<Target> {
         self.hits.iter().rev().find(|h| h.rect.hit(x, y)).map(|h| h.target)
     }
@@ -12446,6 +12461,7 @@ impl State {
     fn reset(&mut self, t: Target) {
         match t {
             Target::Eq(crate::listen::equalizer::Tap::Knob(n)) => self.listen.eq.reset_knob(n),
+            Target::Create(t) => self.create_reset(t),
             Target::Knob(d, k) => {
                 self.decks[d].knobs[k] = 0.5;
                 if k == 3 {

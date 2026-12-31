@@ -106,10 +106,11 @@ struct Told {
 /// repeated to fill their clips and cut at their ends, no two of a key overlapping.
 fn notes_of(p: &Project, clips: &[Clip], c: usize) -> Vec<Told> {
     let mut out: Vec<Told> = Vec::new();
+    let voice = super::play::Voice::new(p, c, None);
     for clip in clips.iter().filter(|x| !x.mute) {
         let Kind::Pattern(i) = clip.kind else { continue };
         let Some(pat) = p.patterns.get(i).filter(|x| !x.is_empty(c)) else { continue };
-        let (notes, round) = super::play::notes(p, pat, c, c, None);
+        let (notes, round) = super::play::notes(p, pat, pat.ticks() / STEP, c, voice);
         let fine = |t: u32| i64::from(t) * TICK;
         let (from, to, skip) = (fine(clip.at_ticks()), fine(clip.end_ticks()), fine(clip.offset_ticks()));
         let round = round.max(1);

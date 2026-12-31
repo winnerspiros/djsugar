@@ -148,7 +148,12 @@ impl Create {
 
     /// Adds a kept project's channels, strips and patterns to this one, its song after this one's end.
     pub(super) fn add_project(&mut self, s: &mut State, path: &Path) {
-        let from = match Project::load(path) {
+        let read = if crate::create::import::reads(path) {
+            crate::create::import::open(path).map(|r| r.project)
+        } else {
+            Project::load(path).map_err(|e| e.to_string())
+        };
+        let from = match read {
             Ok(p) => p,
             Err(e) => return say(s, format!("Could not open {}: {e}", stem(path))),
         };

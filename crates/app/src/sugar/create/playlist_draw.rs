@@ -1,0 +1,708 @@
+//! The SONG section drawn: its few buttons, the overview, the ruler and tempo lane, the tracks, and the clips with
+//! what is inside them.
+
+use super::playlist::{CLIP_TITLE, Hold, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG};
+use super::playlist_menu::{Menu, roomy, tint};
+use super::*;
+use crate::create::look;
+use crate::create::{Pattern, Point};
+use djsugar_studio::automation::Ease;
+
+/// The overview strip's height, and the strip of the chosen clip's knobs under the song.
+const OVERVIEW: f32 = 22.0;
+const KNOBS_ROW: f32 = 60.0;
+
+/// Where a clip drawn in `r` draws its line: under its title.
+pub(super) fn inside(r: Rect) -> Rect {
+    Rect::new(r.x, r.y + CLIP_TITLE + 3.0, r.w, (r.h - CLIP_TITLE - 6.0).max(4.0))
+}
+
+/// The handle that bends the line after point `k`: its share along the clip and its level, half way to the next.
+pub(super) fn bend_at(points: &[Point], k: usize) -> Option<(f32, f32)> {
+    let (a, b) = (points.get(k)?, points.get(k + 1)?);
+    if a.ease == Ease::Hold || b.at - a.at < 1e-4 || a.level == b.level {
+        return None;
+    }
+    Some(((a.at + b.at) * 0.5, a.level + (b.level - a.level) * a.ease.at(0.5)))
+}
+
+impl Create {
+    /// The song's buttons: the tool, the snap and what is placed first, then the lists behind the rest.
+    fn song_bar(&mut self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
+        let menu = |m: Menu| Cr::Song(Sg::Menu(m));
+        let tool = TOOLS_OF_SONG.iter().find(|t| t.1 == self.list.tool).map_or("DRAW", |t| t.0);
+        let snap = format!("SNAP {}", SNAPS_OF_SONG[self.list.snap].0);
+        let place = match self.place {
+            0 => self.project.patterns[self.pattern].name.clone(),
+            1 => self.picked.as_ref().map_or("PICK A SOUND".into(), |p| p.0.clone()),
+            2 => self.knob_name(self.target()),
+            _ => s.lights.sfx.engine.devices().get(self.cue).map_or("NO FX DEVICE".into(), |d| d.name.clone()),
+        };
+        let place: String = place.chars().take(16).collect();
+        let arr = match &self.naming {
+            Some((Named::Arrangement(_), text)) => format!("{text}|"),
+            _ => self.project.arrangements[self.project.arrangement].name.clone(),
+        };
+        let open = self.list.menu;
+        let lit = |m: Menu| open == Some(m);
+        let mut items: Vec<(&str, bool, Cr)> =
+            vec![(tool, true, menu(Menu::Tool)), (&snap, lit(Menu::Snap), menu(Menu::Snap))];
+        items.push((&place, lit(Menu::Place), menu(Menu::Place)));
+        if self.clip.is_some() {
+            items.push(("CLIP", lit(Menu::Clip), menu(Menu::Clip)));
+        }
+        items.push(("LAUNCH", self.launch, Cr::Launch));
+        if self.launch {
+            items.push(("SYNC", lit(Menu::Launch), menu(Menu::Launch)));
+        }
+        items.push(("LOOP", self.project.looped.is_some(), Cr::Loop));
+        if self.place == 1 || self.clip.is_some_and(|i| matches!(self.project.clips[i].kind, Kind::Audio(_))) {
+            let on = self.panel.recording();
+            items.push((if on { "STOP TAKE" } else { "REC TAKE" }, on, Cr::Sound(sound::Sp::Record)));
+        }
+        items.extend([
+            ("TIME", lit(Menu::Time), menu(Menu::Time)),
+            ("VIEW", lit(Menu::Look), menu(Menu::Look)),
+            (&arr, lit(Menu::Arrangement), menu(Menu::Arrangement)),
+            ("BUILD", lit(Menu::Build), menu(Menu::Build)),
+        ]);
+        self.tool_row(p, s, r, &items).1
+    }
+
+    pub(super) fn playlist(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let top = self.song_bar(p, s, r);
+        let room = roomy(r);
+        (self.list.roomy, self.list.tall) = (room, r.h >= 520.0);
+        let over = if room { OVERVIEW } else { 0.0 };
+        let head = RULER;
+        let lane = TEMPO_ROW;
+        let low = if self.clip_knobs_shown() && self.clip.is_some() { KNOBS_ROW } else { 0.0 };
+        // Track names down the left, as wide as the screen can spare.
+        let names_w = if room { 136.0 } else { 92.0 };
+        let above = top + over + head + lane;
+        let g = Rect::new(r.x + names_w, r.y + above, r.w - names_w, (r.h - above - low).max(self.list.row));
+        self.bars.areas[2] = Rect::new(r.x, g.y, r.w, g.h);
+        // The tracks scroll a whole one at a time and a whole number of them fills the view, each a little taller
+        // or lower than picked, so none is ever drawn half over the ruler or off the end.
+        let fit = (g.h / self.list.row).round().max(1.0);
+        let row = g.h / fit;
+        let used = self.project.clips.iter().map(|c| c.track + 2).max().unwrap_or(0);
+        let tracks = used.max(self.project.tracks.len() + 1).max(fit as usize);
+        self.scroll[2] = self.scroll[2].min((tracks as f32 - fit) * self.list.row);
+        let y0 = (self.scroll[2] / self.list.row).round();
+        let grid = Grid { r: g, px: self.song_px, x0: self.song_x, y0, row };
+        self.lanes = grid;
+        let (song_x, song_px) = (self.song_x, self.song_px);
+        let sx = move |step: f32| g.x + (step - song_x) * song_px;
+        let ty = move |t: usize| g.y + (t as f32 - y0) * row;
+        let ruler = Rect::new(g.x, g.y - head - lane, g.w, head);
+        self.ruler = ruler;
+        let floor = g.y + g.h;
+        p.rect(r.x, ruler.y, r.w, floor - ruler.y, 0.0, SONG_BED);
+        if room {
+            self.overview(p, s, Rect::new(g.x, r.y + top, g.w - 4.0, over - 4.0));
+        }
+        // Bars as the metre lane has them: every other a shade lighter, beats faint, every fourth strongest.
+        let end = (self.song_x + g.w / self.song_px).ceil() as i64 + 1;
+        let beats = self.project.beats(0, end.max(1));
+        let mut bars = std::mem::take(&mut self.bars.starts);
+        bars.clear();
+        bars.extend(beats.iter().filter(|b| b.1).map(|b| b.0));
+        let mut line = std::mem::take(&mut self.bars.line);
+        let size = |k: usize| bars.get(k + 1).map_or(i64::from(self.project.bar_steps()), |z| z - bars[k]) as f32;
+        // Far out, only every 4th, 16th, 64th bar has room for its line and number.
+        let mut every = 1;
+        while self.song_px * size(0) * (every as f32) < 28.0 {
+            every *= 4;
+        }
+        for (k, &a) in bars.iter().enumerate() {
+            let (x0, x1) = (sx(a as f32).max(g.x), sx(a as f32 + size(k)).min(g.x + g.w));
+            if x1 <= g.x {
+                continue;
+            }
+            if every <= 4 && k % 2 == 1 && x1 > x0 {
+                p.rect(x0, g.y, x1 - x0, g.h, 0.0, SONG_ALT);
+            }
+            let lx = sx(a as f32);
+            if lx >= g.x && k % every == 0 {
+                let strong = k % (4 * every) == 0 || every == 1 && k % 4 == 0;
+                p.rect(lx, g.y, 1.0, g.h, 0.0, if strong { theme::BORDER } else { theme::SEPARATOR });
+                p.rect(lx, ruler.y + head - 11.0, 1.0, 11.0, 0.0, if strong { DIM } else { FAINT });
+                let st = Style { colour: if strong { TEXT } else { DIM }, ..SMALL };
+                p.text(lx + 4.0, ruler.y + head - 4.0, st, number(&mut line, k + 1));
+            }
+        }
+        let beat = 16.0 / f32::from(self.project.sig_at(self.song_x as u32).1.max(1));
+        if self.song_px * beat >= 10.0 {
+            for &(b, bar) in &beats {
+                let bx = sx(b as f32);
+                if !bar && bx > g.x && bx < g.x + g.w {
+                    p.rect(bx, g.y, 1.0, g.h, 0.0, SONG_BEAT);
+                    p.rect(bx, ruler.y + head - 5.0, 1.0, 5.0, 0.0, FAINT);
+                }
+                // Close in, the steps between them.
+                if self.song_px >= 14.0 {
+                    for k in 1..beat as i64 {
+                        let kx = sx((b + k) as f32);
+                        if kx > g.x && kx < g.x + g.w {
+                            p.rect(kx, g.y, 1.0, g.h, 0.0, fade(SONG_BEAT, 0x90));
+                        }
+                    }
+                }
+            }
+        }
+        self.tempo_lane(p, s, Rect::new(r.x, g.y - lane, r.w, lane), g.x);
+        // Rows: a hairline under each, the chosen clip's track lit.
+        let picked = self.clip.and_then(|i| self.project.clips.get(i)).map(|c| c.track);
+        let shown = y0 as usize..tracks.min((y0 + (g.h / row).ceil()) as usize);
+        for t in shown.clone() {
+            let (y, h) = (ty(t), row.min(floor - ty(t)));
+            if picked == Some(t) {
+                p.rect(g.x, y, g.w, h, 0.0, fade(TEXT, 0x06));
+            }
+            if y + row < floor {
+                p.rect(r.x, y + row - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+            }
+        }
+        // The loop region: a bar across the ruler with a handle at each end and a line down from each.
+        if let Some((a, b)) = self.project.looped {
+            let (x0, x1) = (sx(a as f32).max(g.x), sx(b as f32).min(g.x + g.w));
+            if x1 > x0 {
+                p.rect(x0, ruler.y + 15.0, x1 - x0, 5.0, 2.5, fade(LOOP, 0xc0));
+                for e in [sx(a as f32), sx(b as f32)] {
+                    if e >= g.x && e <= g.x + g.w {
+                        p.rect(e - 1.5, ruler.y + 11.0, 3.0, 13.0, 1.5, LOOP);
+                        p.rect(e - 0.5, g.y, 1.0, g.h, 0.0, fade(LOOP, 0x60));
+                    }
+                }
+            }
+        }
+        hit(s, g, Target::Create(Cr::Lane));
+        for t in shown {
+            self.track_head(
+                p,
+                s,
+                Rect::new(r.x, ty(t), names_w - 1.0, (row - 1.0).min(floor - ty(t))),
+                t,
+                picked == Some(t),
+            );
+        }
+        p.rect(g.x - 1.0, ruler.y, 1.0, floor - ruler.y, 0.0, theme::BORDER);
+        (self.bars.starts, self.bars.line) = (bars, line);
+        let solo = self.project.tracks.iter().any(|t| t.solo);
+        let now = self.playhead().filter(|_| self.what() == What::Launched);
+        // The chosen clips last, over what they lie on. Out of the project while they are drawn, so none is copied.
+        let clips = std::mem::take(&mut self.project.clips);
+        for front in [false, true] {
+            for (i, c) in clips.iter().enumerate() {
+                let chosen = self.clip == Some(i) || self.list.sel.binary_search(&i).is_ok();
+                let (cx, cw) = (sx(c.at_ticks() as f32 / STEP as f32), c.len_ticks() as f32 / STEP as f32 * song_px);
+                let cy = ty(c.track);
+                if chosen != front || cx + cw < g.x || cx > g.x + g.w || cy < g.y - 0.5 || cy + 1.0 >= floor {
+                    continue;
+                }
+                let track = self.project.tracks.get(c.track);
+                let off = track.is_some_and(|t| t.mute) || solo && !track.is_some_and(|t| t.solo);
+                let quiet = c.mute || off || self.launch && !c.launched;
+                self.clip_face(p, s, (i, c), (cx, cw, cy), (chosen, quiet), now);
+            }
+        }
+        self.project.clips = clips;
+        self.hold_look(p, g);
+        // Section markers: a flag in the ruler and a faint line down the song; in performance mode each is a button.
+        for (i, m) in self.project.markers.iter().enumerate() {
+            let mx = sx(m.at as f32);
+            if mx >= g.x && mx < g.x + g.w {
+                let name = match &self.naming {
+                    Some((Named::Marker(n), text)) if *n == i => format!("{text}|"),
+                    _ => m.name.clone(),
+                };
+                p.rect(mx, g.y, 1.0, g.h, 0.0, fade(MARK, 0x50));
+                let play = if self.launch { 10.0 } else { 0.0 };
+                let w = p.text_width(CLIP_NAME, &name).min(110.0) + 10.0 + play;
+                p.rect(mx, ruler.y + 1.0, w, 13.0, 3.0, MARK);
+                p.rect(mx, ruler.y + 1.0, 2.0, head - 1.0, 0.0, MARK);
+                if self.launch {
+                    let y = ruler.y + 3.5;
+                    p.tri([(mx + 5.0, y), (mx + 5.0, y + 8.0), (mx + 12.0, y + 4.0)], 0.5, ON_SUGAR);
+                }
+                p.text_in(
+                    mx + 5.0 + play,
+                    ruler.y + 10.5,
+                    w - 8.0 - play,
+                    Style { colour: ON_SUGAR, ..CLIP_NAME },
+                    &name,
+                );
+            }
+        }
+        let cx = sx(self.cursor as f32);
+        if cx >= g.x && cx < g.x + g.w {
+            p.tri([(cx - 5.0, ruler.y + head - 8.0), (cx + 5.0, ruler.y + head - 8.0), (cx, ruler.y + head)], 0.5, DIM);
+        }
+        hit(s, ruler, Target::Create(Cr::Ruler));
+        if let Some(at) = self.playhead().filter(|_| self.what() == What::Song) {
+            let lx = sx(at);
+            if lx >= g.x && lx <= g.x + g.w {
+                p.glow(lx - 1.0, g.y, 3.0, g.h, 0.0, 6.0, fade(SUGAR, 0x60));
+                p.rect(lx - 0.5, ruler.y, 2.0, floor - ruler.y, 0.0, SUGAR);
+                p.tri([(lx - 6.0, ruler.y), (lx + 7.0, ruler.y), (lx + 0.5, ruler.y + 8.0)], 0.5, SUGAR);
+            }
+        }
+        if low > 0.0 {
+            self.draw_knobs(p, s, Rect::new(r.x, floor, r.w, low));
+        }
+        self.draw_menu(p, s, r);
+    }
+
+    /// The whole song in a strip, a line a clip, with the part on the screen framed; dragged, it moves there.
+    fn overview(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        self.list.overview = r;
+        p.rect(r.x, r.y, r.w, r.h, 4.0, kit::INK0);
+        let per = r.w / self.song_end();
+        let tracks = self.project.clips.iter().map(|c| c.track + 1).max().unwrap_or(1).max(4) as f32;
+        let h = (r.h - 4.0) / tracks;
+        for c in &self.project.clips {
+            let own = tint(c.colour);
+            let ink = if own == 0 { kind_ink(&c.kind) } else { own };
+            let w = (c.len as f32 * per - 0.5).max(1.0);
+            let ink = fade(ink, if c.mute { 0x40 } else { 0xb0 });
+            p.rect(r.x + c.at as f32 * per, r.y + 2.0 + c.track as f32 * h, w, (h - 0.5).max(1.0), 0.5, ink);
+        }
+        let (a, w) = (self.song_x * per, self.lanes.r.w / self.song_px * per);
+        let a = a.min(r.w - 4.0);
+        p.outlined(r.x + a, r.y, w.clamp(4.0, r.w - a), r.h, 4.0, fade(TEXT, 0x12), 1.0, fade(TEXT, 0x80));
+        if let Some(at) = self.playhead().filter(|_| self.what() == What::Song) {
+            p.rect(r.x + (at * per).min(r.w - 1.0), r.y, 1.5, r.h, 0.0, SUGAR);
+        }
+        hit(s, r, Target::Create(Cr::Song(Sg::Overview)));
+    }
+
+    /// Track `t`'s name, number and light at the left; an unnamed one goes by its first clip.
+    fn track_head(&self, p: &mut Painter, s: &mut State, r: Rect, t: usize, lit: bool) {
+        let track = self.project.track(t);
+        let first = self.project.clips.iter().filter(|c| c.track == t).min_by_key(|c| c.at);
+        let look = first.map(|c| self.clip_look(s, c));
+        let own = tint(track.colour);
+        let ink = if own != 0 { own } else { look.as_ref().map_or(FAINT, |l| l.1) };
+        let name = match (&self.naming, look) {
+            (Some((Named::Track(n), text)), _) if *n == t => Cow::Owned(format!("{text}|")),
+            _ if !track.name.is_empty() => Cow::Borrowed(track.name.as_str()),
+            (_, Some(l)) => l.0,
+            _ => Cow::Owned(format!("Track {}", t + 1)),
+        };
+        p.rect(r.x, r.y, r.w, r.h, 0.0, if lit { theme::RAISED } else { theme::PANEL });
+        if r.h < 24.0 {
+            return;
+        }
+        p.rect(r.x + 5.0, r.y + 8.0, 3.0, r.h - 16.0, 1.5, ink);
+        let named = first.is_some() || !track.name.is_empty();
+        let st = Style { colour: if named && !track.mute { TEXT } else { FAINT }, ..BODY };
+        let mid = r.y + r.h * 0.5;
+        p.text_in(r.x + 13.0, if r.h > 36.0 { mid - 2.0 } else { mid + 4.0 }, r.w - 42.0, st, &name);
+        if r.h > 36.0 {
+            let strip = self.project.strips.get(track.strip).filter(|_| track.strip > 0);
+            let sub = strip.map_or_else(|| format!("{}", t + 1), |x| format!("{} to {}", t + 1, x.name));
+            p.text_in(r.x + 13.0, mid + 12.0, r.w - 42.0, SMALL, &sub);
+        }
+        look::light(p, r.x + r.w - 16.0, mid, if own != 0 { own } else { kit::PLAY }, !track.mute, track.solo);
+        hit(s, r, Target::Create(Cr::Song(Sg::Header(t as u16))));
+        let light = Rect::new(r.x + r.w - 34.0, r.y, 34.0, r.h);
+        hit(s, light, Target::Create(Cr::Song(Sg::Light(t as u16))));
+    }
+
+    /// A clip: a tinted body with what is inside drawn in it, a solid title bar, a lit edge when chosen.
+    fn clip_face(
+        &mut self,
+        p: &mut Painter,
+        s: &State,
+        (i, c): (usize, &Clip),
+        (cx, cw, cy): (f32, f32, f32),
+        (chosen, quiet): (bool, bool),
+        now: Option<f32>,
+    ) {
+        let (g, row) = (self.lanes.r, self.lanes.row);
+        let (name, colour) = self.clip_look(s, c);
+        let name = name.into_owned();
+        let left = cx.max(g.x);
+        let right = (cx + cw).min(g.x + g.w);
+        let b = Rect::new(left + 0.5, cy + 2.0, (right - left - 1.5).max(1.0), (row - 5.0).min(g.y + g.h - cy - 2.0));
+        if chosen {
+            p.glow(b.x, b.y, b.w, b.h, 4.0, 8.0, fade(colour, 0x70));
+        }
+        let (hi, lo) = if quiet { (0x22, 0x14) } else { (0x48, 0x30) };
+        p.gradient(b.x, b.y, b.w, b.h, 4.0, fade(colour, hi), fade(colour, lo), 1.0, fade(colour, 0x90));
+        let bar = fade(colour, if quiet { 0x60 } else { 0xd8 });
+        // Far out there is room for neither a name nor what is inside.
+        if b.w < 5.0 || b.h < CLIP_TITLE + 6.0 {
+            p.rect(b.x, b.y, b.w, b.h.min(CLIP_TITLE), 2.0, bar);
+            return;
+        }
+        p.rect(b.x, b.y, b.w, CLIP_TITLE, 4.0, bar);
+        p.rect(b.x, b.y + CLIP_TITLE - 4.0, b.w, 4.0, 0.0, bar);
+        let whole = inside(Rect::new(cx, cy + 2.0, cw, row - 5.0));
+        let body = Rect::new(b.x + 1.0, whole.y, b.w - 2.0, whole.h);
+        if whole.y + whole.h <= g.y + g.h {
+            let ink = if quiet { fade(colour, 0x70) } else { colour };
+            match &c.kind {
+                Kind::Pattern(n) => {
+                    let (looks, pat) = (&mut self.list.looks, &self.project.patterns[*n]);
+                    if looks.get(n).is_none_or(|l| l.of != *pat) {
+                        looks.insert(*n, Look::new(pat));
+                    }
+                    if let Some(l) = looks.get(n) {
+                        l.draw(p, body, (cx, self.song_px), c, ink);
+                    }
+                }
+                Kind::Automation { points, .. } => {
+                    let point = (chosen && self.list.sel.is_empty()).then_some(self.list.point);
+                    line_look(p, (whole, body), points, if point.is_some() { TEXT } else { ink }, point);
+                }
+                Kind::Audio(path) => {
+                    let (peaks, bpm) = self.list.waves.get(path, c.fit);
+                    if let Some(w) = peaks {
+                        let per = playlist_wave::frames_per_step(&self.project, c, &w, bpm);
+                        playlist_wave::draw(p, body, (cx, self.song_px), c, &w, per, ink);
+                    }
+                    self.audio_look(p, b, body, (cx, cw), c, ink, chosen);
+                }
+                Kind::Cue(_) => p.rect(body.x, body.y + body.h * 0.5, body.w, 1.0, 0.0, fade(colour, 0xa0)),
+            }
+        }
+        if chosen {
+            let lead = self.clip == Some(i);
+            p.outlined(
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                4.0,
+                0,
+                if lead { 1.5 } else { 1.0 },
+                if lead { TEXT } else { fade(TEXT, 0xb0) },
+            );
+        }
+        let mut nx = b.x + 5.0;
+        if c.launched {
+            p.tri([(nx, b.y + 3.0), (nx, b.y + 11.0), (nx + 7.0, b.y + 7.0)], 0.5, ON_SUGAR);
+            nx += 10.0;
+            match now.and_then(|t| self.list.perf.since(c.track, t)) {
+                // Waiting for its bar it blinks with the beat, then fills as it plays round.
+                Some(t) if t < 0.0 && t.rem_euclid(4.0) < 2.0 => p.outlined(b.x, b.y, b.w, b.h, 4.0, 0, 2.0, TEXT),
+                Some(t) if t >= 0.0 => {
+                    let f = (t % c.len.max(1) as f32) / c.len.max(1) as f32;
+                    p.rect(b.x, b.y + b.h - 3.0, b.w * f, 3.0, 1.5, TEXT);
+                }
+                _ => {}
+            }
+        }
+        if c.group > 0 {
+            let dot = tint((c.group % (COLOURS.len() as u32 - 1)) as u8 + 1);
+            p.rect(b.x + b.w - 9.0, b.y + 4.0, 6.0, 6.0, 3.0, dot);
+        }
+        let st = Style { colour: if quiet { DIM } else { ON_SUGAR }, ..CLIP_NAME };
+        p.text_in(nx, b.y + 10.5, b.w - (nx - b.x) - if c.group > 0 { 12.0 } else { 4.0 }, st, &name);
+    }
+
+    /// What the finger is drawing over the song: a box of clips, or the line a cut will fall on.
+    fn hold_look(&self, p: &mut Painter, g: Rect) {
+        let grid = self.lanes;
+        let x = |tick: f32| (g.x + (tick / STEP as f32 - grid.x0) * grid.px).clamp(g.x, g.x + g.w);
+        let y = |row: f32| (g.y + (row - grid.y0) * grid.row).clamp(g.y, g.y + g.h);
+        match self.list.hold {
+            Some(Hold::Lasso { from, to, .. }) => {
+                let (x0, x1) = (x(from.0.min(to.0)), x(from.0.max(to.0)));
+                let (y0, y1) = (y(from.1.min(to.1)), y(from.1.max(to.1)));
+                p.outlined(x0, y0, x1 - x0, y1 - y0, 3.0, fade(SUGAR, 0x20), 1.0, SUGAR);
+            }
+            Some(Hold::Slice { tick, from, to }) => {
+                let (y0, y1) = (y(from.min(to) as f32), y(from.max(to) as f32 + 1.0));
+                p.rect(x(tick as f32) - 0.75, y0, 1.5, y1 - y0, 0.0, kit::REC);
+                for e in [y0, y1 - 4.0] {
+                    p.rect(x(tick as f32) - 3.0, e, 6.0, 4.0, 1.0, kit::REC);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The song's tempo lane in `r` (the song from `x`): its curve, points and metre changes, named at the left.
+    fn tempo_lane(&mut self, p: &mut Painter, s: &mut State, r: Rect, x: f32) {
+        let (pr, px, x0) = (&self.project, self.song_px, self.song_x);
+        let lane = Rect::new(x, r.y, r.w - (x - r.x), r.h);
+        self.touch.tempo_lane = lane;
+        p.rect(lane.x, lane.y, lane.w, lane.h, 0.0, fade(TEMPO, 0x0a));
+        p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+        let y = |bpm: f32| lane.y + lane.h - 3.0 - (bpm - TEMPO_LO) / (TEMPO_HI - TEMPO_LO) * (lane.h - 6.0);
+        let y = |bpm: f32| y(bpm).clamp(lane.y + 2.0, lane.y + lane.h - 2.0);
+        // Ramps are straight between the points, so the curve is a line from each to the next.
+        let right = x0 + lane.w / px;
+        let mut knots: Vec<f32> = pr.tempo.iter().map(|q| q.0 as f32).filter(|&t| t > x0 && t < right).collect();
+        knots.insert(0, x0);
+        knots.push(right);
+        let at = |t: f32| (lane.x + (t - x0) * px, y(pr.bpm_at(t)));
+        for w in knots.windows(2) {
+            p.line(at(w[0]), at(w[1]), 1.5, fade(TEMPO, 0xc0));
+        }
+        for &(step, bpm) in &pr.tempo {
+            let qx = lane.x + (step as f32 - x0) * px;
+            if qx >= lane.x - 4.0 && qx <= lane.x + lane.w {
+                p.rect(qx - 4.0, y(bpm) - 4.0, 8.0, 8.0, 4.0, TEMPO);
+                p.text(qx + 6.0, lane.y + 10.0, Style { colour: TEMPO, ..SMALL }, &format!("{bpm:.0}"));
+            }
+        }
+        for &(step, (n, d)) in &pr.metre {
+            let mx = lane.x + (step as f32 - x0) * px;
+            if mx >= lane.x && mx < lane.x + lane.w {
+                p.rect(mx, lane.y, 2.0, lane.h, 0.0, MARK);
+                p.text(mx + 4.0, lane.y + lane.h - 4.0, Style { colour: MARK, ..CLIP_NAME }, &format!("{n}/{d}"));
+            }
+        }
+        let (bpm, sig) = (pr.bpm_at(self.cursor as f32), pr.sig_at(self.cursor));
+        p.text(r.x + 15.0, r.y + 12.0, LABEL, "TEMPO");
+        p.text(r.x + 15.0, r.y + 24.0, SMALL, &format!("{bpm:.0}  {}/{}", sig.0, sig.1));
+        hit(s, lane, Target::Create(Cr::TempoLane));
+    }
+
+    /// An audio clip's takes as lanes along its floor, its fades on their curve, and their handles when chosen.
+    #[allow(clippy::too_many_arguments)]
+    fn audio_look(
+        &self,
+        p: &mut Painter,
+        b: Rect,
+        body: Rect,
+        (cx, cw): (f32, f32),
+        c: &Clip,
+        colour: u32,
+        chosen: bool,
+    ) {
+        if let Some((k, n)) = c.take_of().filter(|t| t.1 > 1) {
+            let h = (body.h * 0.4 / n as f32).min(5.0);
+            for t in 0..n {
+                let ink = if t + 1 == k { TEXT } else { fade(colour, 0x60) };
+                p.rect(body.x, body.y + body.h - (n - t) as f32 * h, body.w, (h - 1.0).max(1.0), 0.5, ink);
+            }
+        }
+        let px = self.song_px;
+        let (fi, fo) = (c.fades.0 as f32 * px, c.fades.1 as f32 * px);
+        let curve = |t: f32| crate::create::curve(c.curve, t);
+        // Each fade drawn from the floor up its curve.
+        for (from, w, out) in [(cx, fi, false), (cx + cw - fo, fo, true)] {
+            if w < 2.0 {
+                continue;
+            }
+            let at = |k: f32| {
+                let t = if out { 1.0 - k } else { k };
+                (from + k * w, body.y + body.h - curve(t) * body.h)
+            };
+            for k in 0..12 {
+                let (a, z) = (at(k as f32 / 12.0), at((k + 1) as f32 / 12.0));
+                if a.0 >= body.x - 1.0 && z.0 <= body.x + body.w + 1.0 {
+                    p.line(a, z, 1.5, TEXT);
+                }
+            }
+        }
+        if chosen {
+            for hx in [cx + fi, cx + cw - fo] {
+                if hx >= b.x - 1.0 && hx <= b.x + b.w + 1.0 {
+                    p.rect(hx - 5.0, b.y + 2.0, 10.0, 10.0, 5.0, TEXT);
+                }
+            }
+        }
+    }
+
+    /// What a clip is called and the colour it is drawn in.
+    pub(super) fn clip_look(&self, s: &State, c: &Clip) -> (Cow<'_, str>, u32) {
+        let name = match &c.kind {
+            Kind::Pattern(n) => Cow::Borrowed(self.project.patterns[*n].name.as_str()),
+            Kind::Audio(path) => Cow::Owned(stem(path)),
+            Kind::Automation { param, .. } => Cow::Owned(self.knob_name(*param)),
+            Kind::Cue(d) => {
+                let name = s.lights.sfx.engine.devices().get(*d).map_or("FX", |d| d.name.as_str());
+                Cow::Owned(format!("Cue {name}"))
+            }
+        };
+        let of = match &c.kind {
+            Kind::Pattern(n) if c.colour == 0 => self.project.patterns[*n].colour,
+            _ => c.colour,
+        };
+        let own = tint(of);
+        (name, if own == 0 { kind_ink(&c.kind) } else { own })
+    }
+}
+
+/// A step or note as a clip draws it: where it starts and how long it is in steps (0 for a step), the row it stands
+/// on and how loud it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Mark {
+    at: f32,
+    len: f32,
+    row: u8,
+    vel: u8,
+}
+
+/// A pattern as its clips draw it, made again only when the pattern changes.
+#[derive(Debug)]
+pub struct Look {
+    of: Pattern,
+    /// In order of where they start, and the longest of them.
+    marks: Vec<Mark>,
+    longest: f32,
+    rows: usize,
+    span: f32,
+}
+
+impl Look {
+    fn new(pat: &Pattern) -> Self {
+        let mut marks = Vec::new();
+        let span = (pat.ticks() / STEP).max(1);
+        let mut rows = 0;
+        for (k, steps) in pat.steps.iter().enumerate().filter(|(k, _)| !pat.is_empty(*k)) {
+            let row = rows as u8;
+            rows = (rows + 1).min(usize::from(u8::MAX));
+            // A channel with a loop of its own comes round within the pattern.
+            let round = pat.loop_of(k).max(1);
+            for from in (0..span).step_by(round as usize) {
+                let on = steps.iter().take(round as usize).enumerate().filter(|(_, v)| **v > 0);
+                marks.extend(on.map(|(i, &vel)| Mark { at: (from + i as u32) as f32, len: 0.0, row, vel }));
+                let notes = pat.notes[k].iter().filter(|n| n.at < round * STEP);
+                let steps = |t: u32| t as f32 / STEP as f32;
+                marks.extend(notes.map(|n| Mark {
+                    at: from as f32 + steps(n.at),
+                    len: steps(n.len).max(0.01),
+                    row,
+                    vel: n.vel,
+                }));
+            }
+        }
+        marks.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let longest = marks.iter().fold(0.0f32, |m, x| m.max(x.len));
+        Look { of: pat.clone(), marks, longest, rows, span: span as f32 }
+    }
+
+    /// The pattern repeated along clip `c` in `body`, the clip starting at `cx` with `px` points to a step: steps as
+    /// ticks, the louder the taller, notes as bars. Zoomed out, those that share a point are drawn once.
+    fn draw(&self, p: &mut Painter, body: Rect, (cx, px): (f32, f32), c: &Clip, colour: u32) {
+        if self.rows == 0 || body.h < 6.0 {
+            return;
+        }
+        let lane = body.h / self.rows as f32;
+        let ink = fade(TEXT, 0xb0);
+        let right = body.x + body.w;
+        let start = cx - c.offset_ticks() as f32 / STEP as f32 * px;
+        let wide = self.span * px;
+        // The last point drawn at in each row, steps and notes apart.
+        let mut drawn = [[f32::MIN; 2]; 256];
+        let mut base = start + ((body.x - start) / wide).floor().max(0.0) * wide;
+        while base < right {
+            let from = (body.x - base) / px - self.longest.max(2.5 / px);
+            for m in &self.marks[self.marks.partition_point(|m| m.at < from)..] {
+                let x = base + m.at * px;
+                if x >= right - 1.0 {
+                    break;
+                }
+                let last = &mut drawn[usize::from(m.row)][usize::from(m.len > 0.0)];
+                let left = x.max(body.x);
+                if left - *last < 1.5 {
+                    continue;
+                }
+                let y = body.y + f32::from(m.row) * lane;
+                if m.len == 0.0 {
+                    let h = (lane * 0.8 * (0.35 + 0.65 * f32::from(m.vel.min(127)) / 127.0)).max(1.0);
+                    p.rect(left, y + lane * 0.9 - h, (px - 1.0).clamp(1.0, 4.0), h, 0.5, ink);
+                } else {
+                    let end = (x + (m.len * px - 1.0).max(1.0)).min(right);
+                    if end <= left {
+                        continue;
+                    }
+                    p.rect(left, y + lane * 0.2, end - left, (lane * 0.6).max(1.0), 0.5, colour);
+                }
+                *last = left;
+            }
+            base += wide;
+        }
+    }
+}
+
+/// The colour a clip of this kind has when it is given none.
+fn kind_ink(k: &Kind) -> u32 {
+    match k {
+        Kind::Pattern(_) => SUGAR,
+        Kind::Audio(_) => MARK,
+        Kind::Automation { .. } => kit::AUTO,
+        Kind::Cue(_) => CUE,
+    }
+}
+
+/// An automation line over the whole clip, drawn where `body` shows it: each stretch on its ease with the ground
+/// under it tinted, its points, and, open (with the `point` last touched), the handles that bend it.
+fn line_look(p: &mut Painter, (whole, body): (Rect, Rect), points: &[Point], ink: u32, point: Option<usize>) {
+    let y = |level: f32| whole.y + (1.0 - level) * whole.h;
+    let x = |at: f32| whole.x + at * whole.w;
+    let right = body.x + body.w;
+    let mut part = |a: (f32, f32), b: (f32, f32)| {
+        // Cut to what is on the screen, on the line itself.
+        let on = |f: f32| if b.0 > a.0 { a.1 + (b.1 - a.1) * (f - a.0) / (b.0 - a.0) } else { b.1 };
+        let (x0, x1) = (a.0.max(body.x), b.0.min(right));
+        if x1 < x0 {
+            return;
+        }
+        let (a, b) = if b.0 > a.0 { ((x0, on(x0)), (x1, on(x1))) } else { (a, b) };
+        p.line(a, b, 2.0, ink);
+    };
+    let ends = (points.first(), points.last());
+    if let (Some(a), Some(z)) = ends {
+        part((x(0.0), y(a.level)), (x(a.at), y(a.level)));
+        part((x(z.at), y(z.level)), (x(1.0), y(z.level)));
+    }
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (xa, xb) = (x(a.at), x(b.at));
+        if xb < body.x || xa > right {
+            continue;
+        }
+        let at = |t: f32| (xa + (xb - xa) * t, y(a.level + (b.level - a.level) * a.ease.at(t)));
+        match a.ease {
+            Ease::Hold => {
+                part(at(0.0), (xb, y(a.level)));
+                part((xb, y(a.level)), at(1.0));
+            }
+            Ease::Curve(t) if t.abs() < 0.01 => part(at(0.0), at(1.0)),
+            _ => {
+                let n = ((xb - xa) / 3.0).clamp(6.0, 160.0) as usize;
+                for k in 0..n {
+                    part(at(k as f32 / n as f32), at((k + 1) as f32 / n as f32));
+                }
+            }
+        }
+    }
+    let seen = |x: f32| x >= body.x - 1.0 && x <= right + 1.0;
+    let size = if point.is_some() { 4.0 } else { 2.0 };
+    for (k, q) in points.iter().enumerate() {
+        if seen(x(q.at)) && (point.is_some() || points.len() < 64) {
+            let r = if point == Some(k) { 5.5 } else { size };
+            let ink = if point == Some(k) { SUGAR } else { TEXT };
+            p.rect(x(q.at) - r, y(q.level) - r, 2.0 * r, 2.0 * r, r, ink);
+        }
+        if point.is_some()
+            && let Some((at, level)) = bend_at(points, k).filter(|q| seen(x(q.0)))
+        {
+            p.outlined(x(at) - 3.5, y(level) - 3.5, 7.0, 7.0, 3.5, kit::INK1, 1.0, ink);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pattern_is_drawn_from_its_marks_in_order_and_each_channel_by_its_row() {
+        let mut p = crate::create::Project::default();
+        p.patterns[0].notes[4] = vec![Note::new(6 * STEP, 48, 40, 90), Note::new(0, STEP, 36, 90)];
+        let l = Look::new(&p.patterns[0]);
+        assert_eq!((l.rows, l.span, l.longest), (4, 16.0, 2.0), "the kick, snare, hat and bass");
+        assert!(l.marks.windows(2).all(|w| w[0].at <= w[1].at));
+        assert_eq!(l.marks.iter().filter(|m| m.row == 0).count(), 4, "the kick's four");
+        assert_eq!(l.marks.iter().filter(|m| m.len > 0.0 && m.row == 3).count(), 2);
+    }
+}

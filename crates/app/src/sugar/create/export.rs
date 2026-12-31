@@ -80,7 +80,7 @@ impl Create {
         }
         self.out.made.clear();
         let dir = crate::prepare::mix::export::default_dir();
-        self.out.job = Some(export::start(self.project.clone(), o, self.pattern, dir));
+        self.out.job = Some(export::start(self.whole(), o, self.pattern, dir));
     }
 
     pub(super) fn export_press(&mut self, s: &mut State, t: Ex) {

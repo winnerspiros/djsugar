@@ -9,6 +9,8 @@ use std::sync::Arc;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
+use crate::fx::{EffectKind, EffectSpec, PARAM_EQ_BAND, PARAM_EQ_BANDS, param_eq_curve};
+
 /// Third-octave band centres from 25 Hz to 16 kHz.
 pub const BANDS: [f32; 29] = [
     25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0, 500.0, 630.0, 800.0, 1000.0,
@@ -322,7 +324,7 @@ impl TruePeak {
 }
 
 /// The loudest sample.
-fn peak_of(x: &[f32]) -> f32 {
+pub(crate) fn peak_of(x: &[f32]) -> f32 {
     let mut lanes = [0.0f32; 8];
     let (chunks, rest) = x.as_chunks::<8>();
     for c in chunks {
@@ -589,6 +591,113 @@ pub fn suggest(spectrum: &[f32; BANDS.len()]) -> Vec<Move> {
     moves
 }
 
+/// Where [`match_eq`] puts its bells, in Hz, and how wide they are.
+const BELLS: [f32; PARAM_EQ_BANDS] = [60.0, 150.0, 400.0, 1000.0, 2500.0, 6000.0, 12_000.0];
+const BELL_Q: f32 = 0.9;
+/// The most a bell lifts or cuts, in dB.
+const REACH: f32 = 9.0;
+
+/// An EQ that brings one spectrum (of a [`Report`]) to another's shape, `strength` of the way (0 to 1).
+pub fn match_eq(from: &[f32; BANDS.len()], to: &[f32; BANDS.len()], strength: f32) -> EffectSpec {
+    // Bands either song has nothing in say nothing about its sound; level is not the EQ's to change.
+    let heard: Vec<usize> = (0..BANDS.len()).filter(|&b| from[b] > -60.0 && to[b] > -60.0).collect();
+    let mean = heard.iter().map(|&b| to[b] - from[b]).sum::<f32>() / heard.len().max(1) as f32;
+    let mut left = [0.0f32; BANDS.len()];
+    for &b in &heard {
+        left[b] = (to[b] - from[b] - mean) * strength.clamp(0.0, 1.0);
+    }
+    let mut eq = EffectSpec::new(EffectKind::ParamEq);
+    eq.params = (0..eq.descs().len()).map(|i| eq.value(i)).collect();
+    for (band, freq) in eq.params.as_chunks_mut::<PARAM_EQ_BAND>().0.iter_mut().zip(BELLS) {
+        band.copy_from_slice(&[1.0, freq, 0.0, BELL_Q]);
+    }
+    // What a decibel of each bell does to each band; decibels of bells in a row add up, near enough.
+    let does: [[f32; BANDS.len()]; PARAM_EQ_BANDS] = std::array::from_fn(|k| {
+        let mut p = eq.params.clone();
+        p[k * PARAM_EQ_BAND + 2] = 6.0;
+        let mut db = [0.0; BANDS.len()];
+        param_eq_curve(&p, Some(k), &BANDS, &mut db);
+        db.map(|v| v / 6.0)
+    });
+    let mut gains = [0.0f32; PARAM_EQ_BANDS];
+    for _ in 0..60 {
+        for (gain, does) in gains.iter_mut().zip(&does) {
+            let (mut fits, mut size) = (0.0, 0.05);
+            for &b in &heard {
+                fits += does[b] * left[b];
+                size += does[b] * does[b];
+            }
+            let to = (*gain + fits / size).clamp(-REACH, REACH);
+            let by = to - std::mem::replace(gain, to);
+            for (l, d) in left.iter_mut().zip(does) {
+                *l -= by * d;
+            }
+        }
+    }
+    for (band, gain) in eq.params.as_chunks_mut::<PARAM_EQ_BAND>().0.iter_mut().zip(gains) {
+        band[2] = gain;
+    }
+    eq
+}
+
+/// What auto-master puts on the master strip: its slots in order, and its fader.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mastering {
+    pub inserts: Vec<EffectSpec>,
+    pub gain_db: f32,
+}
+
+impl Mastering {
+    /// A chain for the mix `report` measured, without anything on its master: an EQ toward the sound of `reference`
+    /// (another song's report; without one, toward an even balance), a compressor when loud and quiet are far apart,
+    /// and a limiter that holds the true peak under [`CEILING`] at `target` LUFS.
+    pub fn new(report: &Report, reference: Option<&Report>, target: f32) -> Self {
+        let mut inserts = Vec::new();
+        let eq = match reference {
+            Some(r) => match_eq(&report.spectrum, &r.spectrum, 0.8),
+            None => match_eq(&report.spectrum, &even(&report.spectrum), 0.4),
+        };
+        if eq.params.as_chunks::<PARAM_EQ_BAND>().0.iter().take(PARAM_EQ_BANDS).any(|band| band[2].abs() > 0.5) {
+            inserts.push(eq);
+        }
+        let wanted = reference.map_or(8.0, |r| r.range.max(4.0));
+        if report.range > wanted + 1.0 {
+            let mut comp = EffectSpec::new(EffectKind::Compressor);
+            // From about the middle of the loud parts up, slowly enough to leave the hits alone.
+            let ratio = (1.0 + (report.range - wanted) / 6.0).min(3.0);
+            comp.params = vec![(report.short_max + 3.0).clamp(-60.0, 0.0), ratio, 30.0, 200.0, 0.0, 12.0];
+            inserts.push(comp);
+        }
+        let mut limiter = EffectSpec::new(EffectKind::Limiter);
+        limiter.params = vec![CEILING - 0.2];
+        inserts.push(limiter);
+        let mut m = Self { inserts, gain_db: 0.0 };
+        m.settle(report, target);
+        m
+    }
+
+    /// Corrects the level after `report`, a measurement through this chain, came out off `target`. Twice is enough.
+    pub fn settle(&mut self, report: &Report, target: f32) {
+        let Some(limiter) = self.inserts.last_mut() else { return };
+        const DRIVE: usize = 2;
+        let total = limiter.value(DRIVE) + self.gain_db + gain_to(report, target);
+        let release = limiter.value(1);
+        limiter.params.resize(DRIVE + 1, release);
+        limiter.params[DRIVE] = total.clamp(0.0, 24.0);
+        self.gain_db = total.clamp(-24.0, 0.0);
+    }
+}
+
+/// The even balance nearest to `spectrum`: a straight fall of 3 to 5 dB an octave.
+fn even(spectrum: &[f32; BANDS.len()]) -> [f32; BANDS.len()] {
+    let used = || BANDS.iter().zip(spectrum).filter(|(_, db)| **db > -60.0).map(|(f, db)| (f.log2(), *db));
+    let n = used().count().max(1) as f32;
+    let (mx, my) = used().fold((0.0, 0.0), |(x, y), u| (x + u.0 / n, y + u.1 / n));
+    let (xy, xx) = used().fold((0.0, 1e-6), |(a, b), (x, y)| (a + (x - mx) * (y - my), b + (x - mx).powi(2)));
+    let slope = (xy / xx).clamp(-5.0, -3.0);
+    BANDS.map(|f| my + slope * (f.log2() - mx))
+}
+
 /// The gain in dB that brings `report` to `target` LUFS; the limiter after it holds the true peak.
 pub fn gain_to(report: &Report, target: f32) -> f32 {
     if report.integrated.is_finite() { (target - report.integrated).clamp(-24.0, 24.0) } else { 0.0 }
@@ -729,5 +838,69 @@ mod tests {
         assert!(levels[10] < -60.0);
         let quiet = vec![0.0; Analyser::FRAMES];
         assert!((a.read(&quiet, &quiet, 6.0)[top] - (levels[top] - 6.0)).abs() < 1e-3);
+    }
+
+    /// `x` through a master strip with `chain` on it.
+    fn mastered(x: &[Vec<f32>; 2], chain: &Mastering, rate: f32) -> [Vec<f32>; 2] {
+        use crate::{Bank, Clip, Project, Sample, Setup, Target, TrackSource, render};
+        let mut bank = Bank::default();
+        bank.insert(1, Sample::stereo(rate, x[0].clone(), x[1].clone()));
+        let mut p = Project::new("M");
+        let t = p.add_track("Mix", TrackSource::Audio);
+        let len = p.tempo.tick_at(x[0].len() as f64) as i64;
+        p.track_mut(t).unwrap().clips.push(Clip::audio(0, len, 1));
+        p.master.inserts.clone_from(&chain.inserts);
+        p.master.gain_db = chain.gain_db;
+        let out = render(&p, &bank, &Setup::new(rate), Target::Master, (0, len), 0.0);
+        [out.left, out.right]
+    }
+
+    /// How far two spectra are apart in shape, in dB (their mean difference is level, not shape).
+    fn apart(a: &Report, b: &Report) -> f32 {
+        let d: Vec<f32> = (3..26).map(|i| a.spectrum[i] - b.spectrum[i]).collect();
+        let mean = d.iter().sum::<f32>() / d.len() as f32;
+        (d.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / d.len() as f32).sqrt()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn mastering_brings_a_mix_to_a_reference_songs_sound_and_loudness() {
+        let rate = 48_000.0;
+        // The same noise, once dull and boomy, once bright.
+        let mut noise = crate::dsp::Noise::default();
+        let mut make = |shapes: &[(f32, f32)], level: f32| -> [Vec<f32>; 2] {
+            [0, 1].map(|_| {
+                let mut x: Vec<f32> = (0..480_000).map(|_| noise.white() * level).collect();
+                for &(hz, db) in shapes {
+                    let mut f = crate::dsp::Biquad::default();
+                    f.set(crate::dsp::Shape::Peak, hz, 0.7, db, rate);
+                    x.iter_mut().for_each(|v| *v = f.run(0, *v));
+                }
+                x
+            })
+        };
+        let mix = make(&[(120.0, 8.0), (5000.0, -6.0)], 0.05);
+        let song = make(&[(3000.0, 4.0)], 0.2);
+        let (before, reference) = (measure(&mix[0], &mix[1], rate), measure(&song[0], &song[1], rate));
+        for target in [STREAMING, -30.0] {
+            let mut chain = Mastering::new(&before, Some(&reference), target);
+            let mut after = before.clone();
+            for _ in 0..3 {
+                let [l, r] = mastered(&mix, &chain, rate);
+                after = measure(&l, &r, rate);
+                chain.settle(&after, target);
+            }
+            assert!((after.integrated - target).abs() < 0.3, "{} for {target}", after.integrated);
+            assert!(after.true_peak <= CEILING + 0.1, "{}", after.true_peak);
+            let (was, is) = (apart(&before, &reference), apart(&after, &reference));
+            assert!(is < was * 0.4, "{was} dB apart, then {is}");
+        }
+    }
+
+    #[test]
+    fn matching_a_song_to_itself_changes_nothing() {
+        let spectrum = BANDS.map(|f| -3.0 * (f / 100.0).log2().abs());
+        let eq = match_eq(&spectrum, &spectrum, 1.0);
+        assert!(eq.params.as_chunks::<PARAM_EQ_BAND>().0.iter().take(PARAM_EQ_BANDS).all(|band| band[2] == 0.0));
     }
 }

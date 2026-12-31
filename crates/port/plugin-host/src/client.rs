@@ -35,6 +35,8 @@ pub struct Options {
     /// Knobs the DJ picked a parameter for: (slot, the parameter's id, as
     /// [`Param::id`] and [`Info::all`] give it).
     pub picks: Vec<(usize, u32)>,
+    /// The sound goes to a file: the plugin may use slower, better ways.
+    pub offline: bool,
 }
 
 /// How long the helper has to save or load the plugin's state.
@@ -44,8 +46,27 @@ pub const STATE_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Transport {
     pub bpm: f64,
+    /// Quarter notes from the start.
     pub beat: f64,
     pub playing: bool,
+    /// None for four quarters to a bar from beat 0 on.
+    pub meter: Option<Meter>,
+}
+
+/// The time signature and where its bar started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Meter {
+    pub beats: u32,
+    /// The note a beat is: 4 a quarter, 8 an eighth.
+    pub unit: u32,
+    /// The bar's first quarter note, as [`Transport::beat`] counts.
+    pub bar: f64,
+}
+
+impl Transport {
+    pub fn meter(&self) -> Meter {
+        self.meter.unwrap_or(Meter { beats: 4, unit: 4, bar: (self.beat / 4.0).floor() * 4.0 })
+    }
 }
 
 /// A plugin's own window, as the helper reports it.
@@ -126,6 +147,7 @@ fn read_info(info: &mut Info, line: &str) {
         Some("name") => info.name = f.next().unwrap_or_default().to_string(),
         Some("latency") => info.latency = f.next().and_then(|v| v.parse().ok()).unwrap_or(0),
         Some("sidechain") => info.sidechain = true,
+        Some("output") => info.outputs.push(f.next().unwrap_or_default().to_string()),
         Some("param") => {
             let mut num = || f.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
             let (min, max, default, value) = (num(), num(), num(), num());
@@ -231,8 +253,7 @@ fn scan_with(helper: &Path, args: &[std::ffi::OsString], timeout: Duration) -> R
 /// Runs a throwaway helper with `args` and gives the lines it wrote before
 /// `done`, killing it after `timeout`.
 fn lines(helper: &Path, args: &[std::ffi::OsString], timeout: Duration) -> Result<Vec<String>, ScanError> {
-    let start =
-        || Command::new(helper).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let start = || command(helper).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     // A helper just written can't start while another thread's fork still holds it
     // open for writing ("text file busy"); that clears within milliseconds.
     let mut tries = 0;
@@ -302,6 +323,20 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// A helper to start; on Windows without the console window it would open.
+fn command(helper: &Path) -> Command {
+    let cmd = Command::new(helper);
+    #[cfg(windows)]
+    let cmd = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = cmd;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    };
+    cmd
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Where the shared block for a new helper goes: memory-backed `/dev/shm`
@@ -333,7 +368,8 @@ pub fn spawn(opts: &Options) -> io::Result<(Connection, Helper)> {
         std::fs::write(&state_path, state)?;
     }
     let shm = Arc::new(Shm::create(&path, opts.max_frames, opts.sample_rate)?);
-    let child = Command::new(&opts.helper)
+    shm.header().offline.store(opts.offline as u32, Ordering::Relaxed);
+    let child = command(&opts.helper)
         .arg("--shm")
         .arg(&path)
         .arg("--state")
@@ -493,6 +529,9 @@ impl Connection {
         shm::store_f64(&h.bpm, transport.bpm);
         shm::store_f64(&h.beat, transport.beat);
         h.playing.store(transport.playing as u32, Ordering::Relaxed);
+        let meter = transport.meter.map_or(0, |m| m.beats.min(0xFFFF) << 16 | m.unit.min(0xFFFF));
+        h.meter.store(meter, Ordering::Relaxed);
+        shm::store_f64(&h.bar, transport.meter.map_or(0.0, |m| m.bar));
         let n = events.len().min(MAX_EVENTS);
         for (slot, e) in h.events.iter().zip(&events[..n]) {
             slot.store(e.pack(), Ordering::Relaxed);
@@ -517,6 +556,13 @@ impl Connection {
     /// leaves `output` as it was (the caller plays the block dry). Real-time safe.
     pub fn collect(&mut self, mut output: [&mut [f32]; CHANNELS], deadline: Duration) -> Outcome {
         self.collect_until(&mut output, Instant::now() + deadline)
+    }
+
+    /// Extra output `n` of the block just collected ([`Outcome::Wet`]), before the next is sent. Real-time safe.
+    pub fn extra(&self, n: usize, output: [&mut [f32]; CHANNELS]) {
+        for (ch, data) in output.into_iter().enumerate() {
+            self.shm.read(true, (1 + n) * CHANNELS + ch, data);
+        }
     }
 
     fn collect_until(&mut self, output: &mut [&mut [f32]; CHANNELS], end: Instant) -> Outcome {
@@ -710,7 +756,36 @@ impl Helper {
         (seq, (0..n).map(|i| shm::load_f32(&h.values[i])).collect())
     }
 
-    /// The plugin's name, parameters and latency, as it reported them.
+    /// [`Helper::param_values`] as the plugin words them ("2.4 kHz"); empty where it has no words.
+    pub fn param_texts(&self) -> Vec<String> {
+        let n = self.info.params.len().min(MAX_PARAMS);
+        let text = |t: &[AtomicU64; shm::TEXT / 8]| {
+            let bytes: Vec<u8> = t.iter().flat_map(|w| w.load(Ordering::Relaxed).to_le_bytes()).collect();
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            String::from_utf8_lossy(&bytes[..end]).into_owned()
+        };
+        self.shm.header().texts[..n].iter().map(text).collect()
+    }
+
+    /// The parameter last moved in the plugin's own window, by its id, and a number that changes with every move
+    /// (0 before the first).
+    pub fn touched(&self) -> (u32, u32) {
+        let h = self.shm.header();
+        let count = h.touches.load(Ordering::Acquire);
+        (count, h.touched.load(Ordering::Relaxed))
+    }
+
+    /// Frames the plugin holds the sound back by now: some change it as they play (a look-ahead switched on).
+    pub fn latency(&self) -> u32 {
+        self.shm.header().latency.load(Ordering::Relaxed)
+    }
+
+    /// Frames it may ring for once its input stops, `u32::MAX` for ever; `None` when it does not say.
+    pub fn tail(&self) -> Option<u32> {
+        Some(self.shm.header().tail.load(Ordering::Relaxed)).filter(|&t| t != shm::TAIL_UNKNOWN)
+    }
+
+    /// The plugin's name, parameters and latency, as it reported them when it loaded.
     pub fn info(&self) -> &Info {
         &self.info
     }

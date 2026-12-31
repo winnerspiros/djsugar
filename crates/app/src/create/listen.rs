@@ -190,6 +190,9 @@ pub fn make(what: &Subject, on: Setting) -> Option<(Sample, Look)> {
 
 /// A project to hear; a bundle is left be, as it would have to be unpacked.
 fn load(path: &Path) -> Option<Project> {
+    if super::import::reads(path) {
+        return super::import::open(path).ok().map(|r| r.project);
+    }
     path.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")).then(|| Project::load(path).ok())?
 }
 

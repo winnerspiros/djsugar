@@ -320,11 +320,18 @@ struct Task {
 
 fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
     let mut decoded = Decoded::default();
-    let mut one = |p: &Project, what: What, range: Range, name: String, clips: &[Clip], stem: bool| {
+    // `still` channels are given nothing to play, so a stem costs little more than its own part.
+    let mut one = |p: &Project, what: What, range: Range, name: String, clips: &[Clip], still: &[usize]| {
         let (from, to) = span(p, what, range);
         let mut built = render::to_studio(p, clips, 0, &mut decoded);
         built.project.tempo = tempo(p, what);
         let tick = |s: u32| i64::from(s * STEP) * TICK;
+        for id in still.iter().filter_map(|&c| built.tracks.get(c).copied().flatten()) {
+            if let Some(t) = built.project.track_mut(id) {
+                t.clips.clear();
+            }
+        }
+        let stem = !still.is_empty() || o.parts == Parts::Channels || o.parts == Parts::Strips;
         let bpm = f64::from(if what == What::Song { p.bpm_at(from as f32) } else { p.bpm });
         let beats = f64::from(to - from) * f64::from(STEP) / f64::from(PPQ);
         Task { name, built, ticks: (tick(from), tick(to)), beats, bpm, stem }
@@ -335,7 +342,7 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
             .into_iter()
             .map(|i| {
                 let what = What::Pattern(i);
-                one(p, what, Range::Pattern, p.patterns[i].name.clone(), &render::clips(p, what), false)
+                one(p, what, Range::Pattern, p.patterns[i].name.clone(), &render::clips(p, what), &[])
             })
             .collect();
     }
@@ -344,7 +351,7 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
     let mut pieces = o.pieces(p, what);
     if o.parts == Parts::Mix {
         let name = std::mem::take(&mut pieces[0].name);
-        return vec![one(p, what, o.range, name, &clips, false)];
+        return vec![one(p, what, o.range, name, &clips, &[])];
     }
     pieces
         .into_iter()
@@ -352,14 +359,18 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
             // The part alone, through its strips and sends.
             let mut q = p.clone();
             let keys: Vec<usize> = q.strips.iter().flat_map(|s| &s.inserts).filter_map(|i| i.key).collect();
+            let mut still = Vec::new();
             for (c, ch) in q.channels.iter_mut().enumerate() {
                 ch.solo = false;
                 if x.channels.contains(&c) {
                     continue;
                 }
                 // Turned down where another channel plays its notes or a compressor hears it, else gone.
-                let needed = keys.contains(&c) || ch.layers.iter().any(|l| x.channels.contains(l));
-                if needed { ch.volume = 0.0 } else { ch.mute = true }
+                if keys.contains(&c) || ch.layers.iter().any(|l| x.channels.contains(l)) {
+                    ch.volume = 0.0;
+                } else {
+                    still.push(c);
+                }
             }
             for s in &mut q.strips {
                 s.solo = false;
@@ -369,7 +380,7 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
             }
             let ours = |c: &&Clip| !matches!(c.kind, Kind::Audio(_)) || x.tracks.contains(&c.track);
             let clips: Vec<Clip> = clips.iter().filter(ours).cloned().collect();
-            one(&q, what, o.range, x.name, &clips, true)
+            one(&q, what, o.range, x.name, &clips, &still)
         })
         .collect()
 }
@@ -551,7 +562,7 @@ impl Bar<'_> {
 /// Renders and writes one task in every format; its files. `alone` renders have the processor to themselves.
 fn write_one(p: &Project, o: &Options, t: &Task, dir: &Path, bar: &Bar, alone: bool) -> Result<Vec<PathBuf>, String> {
     let helpers = if alone { None } else { Some(0) };
-    let setup = studio::Setup { helpers, ..studio::Setup::new(o.rate as f32) };
+    let setup = studio::Setup { helpers, ..render::setup(o.rate as f32) };
     let ring = if o.tail == Tail::Cut { 0.05 } else { RING };
     let mut map = t.built.project.tempo.clone();
     map.prepare(f64::from(o.rate));
@@ -868,8 +879,14 @@ mod tests {
         };
         time("mix, Opus", Options { tail: Tail::Cut, ..Options::default() });
         time("mix, four formats", Options { tail: Tail::Cut, formats: only(&[0, 1, 2, 3]), ..Options::default() });
-        time("stems, WAV", Options { tail: Tail::Cut, parts: Parts::Channels, formats: only(&[3]), ..Options::default() });
-        time("strips, WAV", Options { tail: Tail::Cut, parts: Parts::Strips, formats: only(&[3]), ..Options::default() });
+        time(
+            "stems, WAV",
+            Options { tail: Tail::Cut, parts: Parts::Channels, formats: only(&[3]), ..Options::default() },
+        );
+        time(
+            "strips, WAV",
+            Options { tail: Tail::Cut, parts: Parts::Strips, formats: only(&[3]), ..Options::default() },
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 
