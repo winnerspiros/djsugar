@@ -296,6 +296,9 @@ impl Graph {
         }
         for (t, key) in self.tracks.iter_mut().zip(&mut self.keys) {
             t.strip.buf.clear(n);
+            if let Some(s) = &mut t.source {
+                s.transport(transport);
+            }
             play_source(t, pos, n, playing);
             key.l[..n].copy_from_slice(&t.strip.buf.l[..n]);
             key.r[..n].copy_from_slice(&t.strip.buf.r[..n]);
