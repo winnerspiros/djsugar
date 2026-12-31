@@ -731,6 +731,7 @@ impl Graph {
     pub fn quiet(&mut self) {
         for s in &mut self.sources {
             s.held = 0;
+            s.keys.clear();
             if let Some((i, _)) = &mut s.play {
                 i.quiet();
             }
