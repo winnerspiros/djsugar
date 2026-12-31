@@ -411,6 +411,7 @@ fn rec(t: Rc) -> Option<(Icon, u8)> {
         Rc::Catch => (Icon::Undo, 2),
         Rc::Bounce => (Icon::Sound, 2),
         Rc::Way => (Icon::Route, 1),
+        Rc::Lost => (Icon::Undo, 0),
         Rc::Wait => (Icon::Count, 1),
         _ => return None,
     })
