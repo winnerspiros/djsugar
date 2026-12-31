@@ -31,6 +31,7 @@ pub mod rack;
 pub mod render;
 pub mod song;
 pub mod sound;
+mod starts;
 pub mod strips;
 pub mod surface;
 pub mod sync;
@@ -198,7 +199,8 @@ impl Default for Project {
 }
 
 /// The projects a new one starts from, by name.
-pub const TEMPLATES: [&str; 4] = ["Empty", "Beat", "Trap", "House"];
+pub const TEMPLATES: [&str; 9] =
+    ["Empty", "Beat", "Trap", "House", "Drum and bass", "Boom bap", "Techno", "Reggaeton", "Whole song"];
 
 /// A new project from template `n` of [`TEMPLATES`]: the beat's kick, snare, hat, clap and bass set apart.
 pub fn template(n: usize) -> Project {
@@ -234,7 +236,8 @@ pub fn template(n: usize) -> Project {
             pat.steps[3][4] = 100;
             pat.steps[3][12] = 100;
         }
-        _ => p.name = "New project".into(),
+        0 => p.name = "New project".into(),
+        _ => starts::dress(&mut p, n),
     }
     p
 }
