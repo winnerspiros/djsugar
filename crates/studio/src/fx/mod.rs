@@ -631,7 +631,7 @@ mod tests {
     /// As automation and a hand on the panel do it: any knob to any place at any moment, while the sound plays.
     #[test]
     #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
-    fn knobs_turned_at_random_while_playing_stay_finite_and_bounded() {
+    fn knobs_turned_at_random_while_playing_stay_finite_bounded_and_ask_for_no_memory() {
         let (x, y) = music(48_000);
         let mut loud = Vec::new();
         for k in EffectKind::ALL {
@@ -639,25 +639,28 @@ mod tests {
             let (descs, mut fx) = (spec.descs(), spec.build(RATE).unwrap());
             let mut dice = crate::dsp::Noise::default();
             let (mut l, mut r) = (x.clone(), y.clone());
-            for (n, (l, r)) in l.chunks_mut(MOST).zip(r.chunks_mut(MOST)).enumerate() {
-                // Three blocks in four a knob jumps: often to an end, where the edges of its range are.
-                if n % 4 != 0 {
-                    let i = ((0.5 + 0.5 * dice.white()) * descs.len() as f32) as usize % descs.len();
-                    let d = descs[i];
-                    let at = (0.5 + 0.75 * dice.white()).clamp(0.0, 1.0);
-                    fx.set(i, d.min + (d.max - d.min) * at);
+            // Knobs are turned on the audio thread too: none of it may ask for memory.
+            crate::rt_guard::assert_no_alloc(|| {
+                for (n, (l, r)) in l.chunks_mut(MOST).zip(r.chunks_mut(MOST)).enumerate() {
+                    // Three blocks in four a knob jumps: often to an end, where the edges of its range are.
+                    if n % 4 != 0 {
+                        let i = ((0.5 + 0.5 * dice.white()) * descs.len() as f32) as usize % descs.len();
+                        let d = descs[i];
+                        let at = (0.5 + 0.75 * dice.white()).clamp(0.0, 1.0);
+                        fx.set(i, d.min + (d.max - d.min) * at);
+                    }
+                    // Now and then the song is stopped and started somewhere else, and for a while has no sidechain.
+                    if n % 97 == 96 {
+                        fx.reset();
+                    }
+                    let playing = n % 300 < 250;
+                    let beat = if n % 194 < 97 { (n * MOST) as f64 / 24_000.0 } else { 3.0 };
+                    let transport = Transport { bpm: 120.0, beat, playing };
+                    let m = l.len();
+                    let key = (n % 50 < 40).then_some((&y[n * MOST..][..m], &x[n * MOST..][..m]));
+                    fx.process(Block { left: l, right: r, key, transport });
                 }
-                // Now and then the song is stopped and started somewhere else, and for a while has no sidechain.
-                if n % 97 == 96 {
-                    fx.reset();
-                }
-                let playing = n % 300 < 250;
-                let beat = if n % 194 < 97 { (n * MOST) as f64 / 24_000.0 } else { 3.0 };
-                let transport = Transport { bpm: 120.0, beat, playing };
-                let m = l.len();
-                let key = (n % 50 < 40).then_some((&y[n * MOST..][..m], &x[n * MOST..][..m]));
-                fx.process(Block { left: l, right: r, key, transport });
-            }
+            });
             // What it gives with its knobs standing at their ends, all at the top, all at the bottom and six ways
             // at random, is as loud as it may be asked to be; nothing a knob does in a moment may come out far over
             // that, or over what went in.
