@@ -9,14 +9,15 @@ use sugar_ui::{Painter, Style};
 use super::super::{Cr, hit, kit};
 use super::doc::Peak;
 use super::row::{self, Item};
-use super::{Act, Ed, Grab, Lane, NEAR, PICKS, Par, Session, Snap, clock, ops, spectrum};
+use super::{Act, Ed, Grab, Lane, NEAR, PICKS, Par, Session, Snap, clock, ops, paint_view};
 use crate::create::{CURVES, KNOBS, effect_kind, insert_name, look, render};
 use crate::state::{State, Target};
 use crate::sugar::fade;
 use kit::{Look, TOUCH};
 
 const TIME: usize = 2;
-pub(super) const EFFECT: usize = 4;
+pub(super) const PAINT: usize = 4;
+pub(super) const EFFECT: usize = 5;
 /// A knob's cell.
 pub(super) const KNOB: f32 = 60.0;
 /// The overview, the ruler and the line of readouts round the waveform.
@@ -122,18 +123,8 @@ impl Session {
                 ]);
                 all
             }
-            3 => {
-                let mut all = self.clean_tools();
-                if self.spectral {
-                    all.extend([
-                        act("Erase box", Act::Erase),
-                        act("Only box", Act::Isolate),
-                        step(format!("Box {:+.0} dB", v(Par::BoxGain)), Par::BoxGain),
-                        act("Set box", Act::BoxGain),
-                    ]);
-                }
-                all
-            }
+            3 => self.clean_tools(),
+            PAINT => self.paint_tools(),
             EFFECT => {
                 let name = insert_name(self.fx.kind);
                 let mut all = vec![stepper(name, ed(Ed::Effect(-1)), ed(Ed::Effect(1)))];
@@ -151,7 +142,7 @@ impl Session {
                 }
                 all
             }
-            5 => vec![
+            6 => vec![
                 plain("Mark", ed(Ed::Mark)),
                 plain("Region", ed(Ed::Region)),
                 button("Markers", lit(self.flagging), ed(Ed::Flags)),
@@ -228,6 +219,9 @@ impl Session {
             self.grab = Some(Grab::Point(i, new));
             return;
         }
+        if self.painting() {
+            return self.brush_down(x, y);
+        }
         let near = |f: usize| (self.x_of(f) - x).abs();
         if let Some(r) = self.sel.clone() {
             let (a, b) = (near(r.start), near(r.end));
@@ -240,7 +234,7 @@ impl Session {
     }
 
     /// How high in the waveform `y` is, 0 its foot and 1 its top.
-    fn height_at(&self, y: f32) -> f32 {
+    pub(super) fn height_at(&self, y: f32) -> f32 {
         (1.0 - (y - self.wave.y) / self.wave.h.max(1.0)).clamp(0.0, 1.0)
     }
 
@@ -258,12 +252,12 @@ impl Session {
                     self.cursor = r.start;
                 }
                 if self.spectral {
-                    let hz =
-                        |y: f32| spectrum::pitch_at(1.0 - ((y - self.wave.y) / self.wave.h.max(1.0)).clamp(0.0, 1.0));
+                    let hz = |y: f32| self.sight.at(self.height_at(y));
                     let (a, b) = (hz(y0.max(y)), hz(y0.min(y)));
                     self.band = ((y - y0).abs() >= PICKS).then_some((a, b));
                 }
             }
+            Some(Grab::Brush) => self.brush_on(x, y),
             Some(Grab::Point(i, _)) => {
                 let (at, high) = (self.frame_at(x), self.height_at(y));
                 let n = self.doc().len();
@@ -318,7 +312,9 @@ impl Session {
         }
         let seen = self.spectral && self.picture(p);
         if seen {
+            self.veiled(p, wave);
             p.layer();
+            self.pitches(p, wave);
         }
         if !seen || self.both {
             self.waveform(p, wave, seen);
@@ -339,7 +335,7 @@ impl Session {
         match (&self.sel, self.band.filter(|_| self.spectral)) {
             (Some(q), Some((lo, hi))) => {
                 let (a, b) = (inside(self.x_of(q.start)), inside(self.x_of(q.end)));
-                let y = |hz: f32| wave.y + (1.0 - spectrum::height_of(hz).clamp(0.0, 1.0)) * wave.h;
+                let y = |hz: f32| wave.y + (1.0 - self.sight.shown(hz).clamp(0.0, 1.0)) * wave.h;
                 p.outlined(
                     a,
                     y(hi),
@@ -572,6 +568,9 @@ impl Session {
         }
         if let Some((lo, hi)) = self.band {
             and(format!("{lo:.0} to {hi:.0} Hz").into());
+        } else if let Some((hz, db)) = self.probe.filter(|_| self.spectral) {
+            and(paint_view::pitch_of(hz).into());
+            and(format!("{db:.0} dB there").into());
         }
         if let Some(h) = self.heard {
             if let Some(g) = h.grid {

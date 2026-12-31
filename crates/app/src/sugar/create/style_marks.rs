@@ -253,6 +253,7 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
         Ed::History => (Icon::Undo, 3),
         Ed::Cut => (Icon::Split, 1),
         Ed::Copy => (Icon::Clone, 1),
+        Ed::Brush(_) => (Icon::Brush, 1),
         Ed::Paste | Ed::PasteMix => (Icon::Paste, 1),
         Ed::Delete => (Icon::Delete, 1),
         Ed::Crop => (Icon::Fit, 1),

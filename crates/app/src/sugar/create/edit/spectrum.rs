@@ -1,8 +1,9 @@
-//! The editor's work on the spectrum: the picture of it, taking noise out by a print of it, lowering or keeping a
-//! box of time and pitch, and hearing where the hits are.
+//! The editor's work on the spectrum: the picture of it, taking noise and a room's ring out of it, and hearing where a
+//! tune's notes change.
 
 use std::f32::consts::TAU;
 
+use super::paint::Sight;
 use djsugar_studio::Sample;
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex32;
@@ -20,7 +21,7 @@ fn hann(n: usize) -> Vec<f32> {
 
 /// `x` taken apart into overlapping spectra, each handed to `work` in order with the frame at its middle (before
 /// the start for the first ones), and put together again.
-fn rework(x: &[f32], n: usize, mut work: impl FnMut(isize, &mut [Complex32])) -> Vec<f32> {
+pub fn rework(x: &[f32], n: usize, mut work: impl FnMut(isize, &mut [Complex32])) -> Vec<f32> {
     let hop = n / DEEP;
     let mut plan = RealFftPlanner::<f32>::new();
     let (fwd, inv) = (plan.plan_fft_forward(n), plan.plan_fft_inverse(n));
@@ -251,33 +252,9 @@ pub fn deroom(s: &Sample, share: f32, secs: f32) -> Sample {
     })
 }
 
-/// `s` with the pitches `lo..hi` (in Hz) at `inside` gain and all others at `outside`.
-pub fn band(s: &Sample, (lo, hi): (f32, f32), inside: f32, outside: f32) -> Sample {
-    let n = window(s.rate);
-    let bin = s.rate / n as f32;
-    // Two bins of slope each side, so the edge does not ring.
-    let gains: Vec<f32> = (0..=n / 2)
-        .map(|k| {
-            let hz = k as f32 * bin;
-            let t = ((hz - lo) / (2.0 * bin) + 1.0).min((hi - hz) / (2.0 * bin) + 1.0).clamp(0.0, 1.0);
-            outside + (inside - outside) * t
-        })
-        .collect();
-    sides(s, |x, _| rework(x, n, |_, spec| spec.iter_mut().zip(&gains).for_each(|(c, g)| *c *= *g)))
-}
-
 /// The lowest and highest pitch the picture shows.
 pub const LOW: f32 = 30.0;
 pub const HIGH: f32 = 20_000.0;
-
-/// The pitch at height `u` of the picture, 0 its bottom and 1 its top; and the way back.
-pub fn pitch_at(u: f32) -> f32 {
-    LOW * (HIGH / LOW).powf(u)
-}
-
-pub fn height_of(hz: f32) -> f32 {
-    (hz.max(1.0) / LOW).ln() / (HIGH / LOW).ln()
-}
 
 /// A colour of the picture for a level 0 to 1: dark, blue, amber, white.
 fn heat(v: f32) -> [u8; 4] {
@@ -289,32 +266,30 @@ fn heat(v: f32) -> [u8; 4] {
     [mix(0), mix(1), mix(2), 255]
 }
 
-/// Decibels under full scale the picture's darkest stands for.
-const DARK: f32 = 96.0;
-
 /// A picture `w` by `h` of the spectrum of `read(from, len)`'s sound (both sides summed), its first column at frame
-/// `from` and each `per` frames on. High pitches on top.
+/// `from` and each `per` frames on. High pitches on top, as `sight` shows them.
 pub fn picture(
     read: impl Fn(i64, usize) -> Vec<f32>,
     rate: f32,
     (from, per): (f64, f64),
+    sight: &Sight,
     w: usize,
     h: usize,
 ) -> Vec<u8> {
-    let n = window(rate);
+    let n = looks(rate, sight);
     let fwd = RealFftPlanner::<f32>::new().plan_fft_forward(n);
     let (mut time, mut spec, mut scratch) = (fwd.make_input_vec(), fwd.make_output_vec(), fwd.make_scratch_vec());
     let shape = hann(n);
     // Each row's bins: between two when it is narrower than one, the loudest of them when wider.
-    let bin = |row: f32| pitch_at(1.0 - row / h as f32) * n as f32 / rate;
+    let bin = |row: f32| sight.at(1.0 - row / h as f32) * n as f32 / rate;
     let rows: Vec<(f32, f32)> = (0..h).map(|y| (bin(y as f32 + 1.0), bin(y as f32))).collect();
     let mut out = vec![0; w * h * 4];
-    let looks = ((per / n as f64).ceil() as usize).clamp(1, 3);
+    let times = ((per / n as f64).ceil() as usize).clamp(1, 3);
     let mut db = vec![0.0f32; n / 2 + 2];
     for x in 0..w {
         db.fill(0.0);
-        for k in 0..looks {
-            let mid = from + (x as f64 + (k as f64 + 0.5) / looks as f64) * per;
+        for k in 0..times {
+            let mid = from + (x as f64 + (k as f64 + 0.5) / times as f64) * per;
             let got = read(mid as i64 - n as i64 / 2, n);
             time.iter_mut().zip(&got).zip(&shape).for_each(|((t, v), w)| *t = v * w);
             let _ = fwd.process_with_scratch(&mut time, &mut spec, &mut scratch);
@@ -322,7 +297,7 @@ pub fn picture(
         }
         for d in &mut db {
             // A full-scale sine reads 0 dB through the window.
-            *d = 1.0 + 10.0 * (*d * 16.0 / (n * n) as f32).max(1e-12).log10() / DARK;
+            *d = 1.0 + 10.0 * (*d * 16.0 / (n * n) as f32).max(1e-12).log10() / sight.deep;
         }
         for (y, &(a, b)) in rows.iter().enumerate() {
             let last = (n / 2) as f32;
@@ -338,6 +313,23 @@ pub fn picture(
         }
     }
     out
+}
+
+/// A window's length for the picture.
+fn looks(rate: f32, sight: &Sight) -> usize {
+    ((window(rate) as f32 * f32::from(sight.long).exp2()) as usize).max(64)
+}
+
+/// How loud `read`'s sound is at a pitch about frame `at`, in decibels under a full-scale sine there.
+pub fn level(read: impl Fn(i64, usize) -> Vec<f32>, rate: f32, at: i64, hz: f32) -> f32 {
+    let n = window(rate);
+    let fwd = RealFftPlanner::<f32>::new().plan_fft_forward(n);
+    let mut spec = fwd.make_output_vec();
+    let mut time: Vec<f32> = read(at - n as i64 / 2, n).iter().zip(hann(n)).map(|(v, w)| v * w).collect();
+    let _ = fwd.process(&mut time, &mut spec);
+    let k = (hz * n as f32 / rate).round() as usize;
+    let near = spec.iter().take(k + 2).skip(k.saturating_sub(1)).map(Complex32::norm_sqr).fold(0.0, f32::max);
+    10.0 * (near * 16.0 / (n * n) as f32).max(1e-12).log10()
 }
 
 /// How long a new pitch must hold to be a new note, in seconds, and how far off it must be in semitones.
@@ -476,20 +468,6 @@ mod tests {
     }
 
     #[test]
-    fn a_band_is_erased_or_kept_alone() {
-        let n = 48_000;
-        let both: Vec<f32> = tone(300.0, n, 0.3).iter().zip(tone(3000.0, n, 0.3)).map(|(a, b)| a + b).collect();
-        let s = Sample::mono(RATE, both);
-        let mid = 8_000..40_000;
-        let without = band(&s, (2000.0, 4000.0), 0.0, 1.0);
-        let left: Vec<f32> =
-            without.left[mid.clone()].iter().zip(&tone(300.0, n, 0.3)[mid.clone()]).map(|(a, b)| a - b).collect();
-        assert!(power(&left) < -60.0, "only the low tone stays: {}", power(&left));
-        let only = band(&s, (2000.0, 4000.0), 1.0, 0.0);
-        assert!((power(&only.left[mid]) - power(&tone(3000.0, n, 0.3))).abs() < 0.1);
-    }
-
-    #[test]
     fn a_tune_is_cut_where_its_notes_change() {
         // Four notes of 0.4 s, a rest after the second, the last two joined.
         let mut x = Vec::new();
@@ -508,11 +486,13 @@ mod tests {
         let x = tone(1000.0, 48_000, 0.8);
         let (w, h) = (16, 100);
         let read = |at: i64, n: usize| (at..at + n as i64).map(|i| x.get(i as usize).copied().unwrap_or(0.0)).collect();
-        let px = picture(read, RATE, (0.0, 3000.0), w, h);
+        let sight = Sight::new(RATE);
+        let px = picture(read, RATE, (0.0, 3000.0), &sight, w, h);
         let bright = |y: usize| px[(y * w + 8) * 4..][..3].iter().map(|&v| u32::from(v)).sum::<u32>();
         let top = (0..h).max_by_key(|&y| bright(y)).unwrap();
-        let want = ((1.0 - height_of(1000.0)) * h as f32) as usize;
+        let want = ((1.0 - sight.shown(1000.0)) * h as f32) as usize;
         assert!(top.abs_diff(want) <= 2, "row {top}, wanted {want}");
-        assert!((pitch_at(height_of(440.0)) - 440.0).abs() < 0.1);
+        let told = level(read, RATE, 24_000, 1000.0);
+        assert!((told + 1.9).abs() < 1.6, "0.8 of full scale: {told} dB");
     }
 }

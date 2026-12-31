@@ -25,6 +25,8 @@ mod clean;
 pub mod doc;
 mod flags;
 mod ops;
+mod paint;
+mod paint_view;
 mod repair;
 pub mod row;
 mod spectrum;
@@ -32,7 +34,8 @@ mod view;
 
 use doc::{Doc, History, Peak, Piece};
 use ops::{Done, Drawn, Lane, Op, Time, Voices};
-use view::{EFFECT, KNOB, LEAST, OVER, RULER, TOLD};
+use paint::{How, Mask, Scale, Sight, Stroke};
+use view::{EFFECT, KNOB, LEAST, OVER, PAINT, RULER, TOLD};
 
 /// What a press in the editor touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +78,13 @@ pub enum Ed {
     /// What the sound is, for how it is stretched; and whether its vowels stay when its pitch moves.
     Kind(i8),
     Vowels,
+    /// Touches on the spectrum paint with a brush, or pick a box; what is painted let go.
+    Brush(bool),
+    Unpaint,
+    /// What is picked of the spectrum picked at its overtones too.
+    Overtones,
+    /// How pitches stand over the picture's height.
+    Scale(i8),
     /// Whether work is done to each slice of the selection by itself.
     Each,
     /// The last work done once more, here.
@@ -157,6 +167,7 @@ pub enum Act {
     Erase,
     Isolate,
     BoxGain,
+    Blend,
     Effect,
     Match,
     Round,
@@ -199,10 +210,15 @@ pub enum Par {
     /// Percent of a room's ring taken out, and the seconds it takes to die away.
     Room,
     Rings,
+    /// How far the brush reaches, in points of the screen; how long the picture's looks are; and its decibels from
+    /// brightest to darkest.
+    Brush,
+    Look,
+    Depth,
 }
 
 /// Each value's start, step and ends.
-const PARS: [(f32, f32, f32, f32); 22] = [
+const PARS: [(f32, f32, f32, f32); 25] = [
     (-3.0, 1.0, -48.0, 48.0),
     (-1.0, 1.0, -24.0, 0.0),
     (-14.0, 1.0, -40.0, -6.0),
@@ -225,6 +241,9 @@ const PARS: [(f32, f32, f32, f32); 22] = [
     (12.0, 2.0, 4.0, 30.0),
     (60.0, 10.0, 10.0, 100.0),
     (0.6, 0.1, 0.1, 4.0),
+    (20.0, 4.0, 4.0, 80.0),
+    (0.0, 1.0, -2.0, 3.0),
+    (96.0, 12.0, 36.0, 144.0),
 ];
 
 /// Where an edge or the cursor goes when it is let near something.
@@ -238,7 +257,7 @@ enum Snap {
     Marks,
 }
 
-const TABS: [&str; 7] = ["Edit", "Level", "Time", "Clean", "Effect", "Slice", "Keep"];
+const TABS: [&str; 8] = ["Edit", "Level", "Time", "Clean", "Paint", "Effect", "Slice", "Keep"];
 
 /// Where the sound came from, and goes back to.
 #[derive(Clone, Debug, PartialEq)]
@@ -312,6 +331,8 @@ enum Grab {
     Flag(usize, Option<usize>),
     /// The effect's knob, and where it stood.
     Knob(u8, f32),
+    /// The brush, on the last stroke.
+    Brush,
     /// A point of the levels drawn, and whether it was only just put down.
     Point(usize, bool),
 }
@@ -319,7 +340,7 @@ enum Grab {
 /// The spectrum's picture: which, of what (the document's step, the view and size), and its pixels until drawn.
 struct Picture {
     key: u64,
-    of: (u64, f64, f64),
+    of: (u64, f64, f64, Sight),
     size: (usize, usize),
     px: Option<Vec<u8>>,
 }
@@ -342,6 +363,17 @@ pub struct Session {
     spectral: bool,
     /// The waveform over the spectrum.
     both: bool,
+    /// Whether the spectrum shows only for the Paint tab.
+    lent: bool,
+    sight: Sight,
+    /// Whether touches on the spectrum paint, what they have painted, and whether overtones go with what is picked.
+    brush: bool,
+    strokes: Vec<Stroke>,
+    overtones: bool,
+    /// What is picked as it was last drawn, and of what view.
+    veil: Option<(Mask, Range<usize>, f64, f64, Sight)>,
+    /// The pitch under the last touch, and how loud it is there.
+    probe: Option<(f32, f32)>,
     snap: Snap,
     tab: usize,
     /// The page of the tab's buttons, on a low screen.
@@ -372,6 +404,8 @@ pub struct Session {
     was: Option<Range<usize>>,
     tapped: Option<(Instant, f32)>,
     pinch: Option<(f64, f64, f32)>,
+    /// Two fingers one over the other: the height under their middle, the heights seen and the gap between them.
+    tall: Option<(f32, f32, f32)>,
     list: bool,
     /// Whether the markers' list shows, and its page.
     flagging: bool,
@@ -482,6 +516,7 @@ fn write(path: &Path, d: &Doc, r: Range<usize>) -> Result<(), String> {
 
 impl Session {
     fn new(home: Home, name: String, doc: Doc) -> Session {
+        let sight = Sight::new(if doc.rate > 0.0 { doc.rate } else { 48_000.0 });
         Session {
             home,
             name,
@@ -496,6 +531,13 @@ impl Session {
             looped: false,
             spectral: false,
             both: false,
+            lent: false,
+            sight,
+            brush: false,
+            strokes: Vec::new(),
+            overtones: false,
+            veil: None,
+            probe: None,
             snap: Snap::default(),
             tab: 0,
             rows: 0,
@@ -521,6 +563,7 @@ impl Session {
             was: None,
             tapped: None,
             pinch: None,
+            tall: None,
             list: false,
             flagging: false,
             flag_page: 0,
@@ -624,8 +667,11 @@ impl Session {
             return Ok(op);
         }
         let v = |p| self.val(p);
-        let nothing = "Pick a part in the spectrum first";
-        let boxed = |inside, outside| self.band.map(|b| Op::Band(b, inside, outside)).ok_or(nothing.to_owned());
+        let part = |how| {
+            let mask = self.mask().ok_or("Pick a part of the spectrum first")?;
+            let from = self.painted().map_or(0, |r| r.start);
+            Ok::<_, String>(Op::Paint(Box::new(mask.moved(-(from as f64))), how))
+        };
         Ok(match a {
             Act::Gain => Op::Gain(v(Par::Gain)),
             Act::Normalize => Op::Normalize(v(Par::Peak)),
@@ -656,9 +702,10 @@ impl Session {
                 let minor = crate::create::SCALES[song.scale.min(crate::create::SCALES.len() - 1)].1.contains(&3);
                 Op::Stretch(self.time(1.0, f32::from(key_shift(k, song.root % 12, minor))))
             }
-            Act::Erase => boxed(0.0, 1.0)?,
-            Act::Isolate => boxed(1.0, 0.0)?,
-            Act::BoxGain => boxed(djsugar_studio::dsp::db_to_gain(v(Par::BoxGain)), 1.0)?,
+            Act::Erase => part(How::Level(0.0, 1.0))?,
+            Act::Isolate => part(How::Level(1.0, 0.0))?,
+            Act::BoxGain => part(How::Level(djsugar_studio::dsp::db_to_gain(v(Par::BoxGain)), 1.0))?,
+            Act::Blend => part(How::Blend)?,
             Act::Effect => Op::Effect(Box::new(render::effect(song, &self.fx))),
             Act::Round => Op::Round,
             // It needs the tone kept outside the document: see [`Create::ed_op`].
@@ -689,14 +736,17 @@ impl Session {
         let d = self.doc().clone();
         let span = match (&op, &d.looped) {
             (Op::Shape(_), _) => 0..d.len(),
+            (Op::Paint(m, _), _) if !m.strokes.is_empty() => self.painted().unwrap_or_else(|| self.span()),
             (Op::Round, Some(l)) if self.sel.is_none() => l.span.clone(),
             _ => self.span(),
         };
         let label = op.name().to_owned();
-        if want == Want::Apply && !matches!(op, Op::Shape(_)) {
+        // What was drawn or painted lies where it was put: only the rest can be done elsewhere.
+        let placed = matches!(&op, Op::Shape(_)) || matches!(&op, Op::Paint(m, _) if !m.strokes.is_empty());
+        if want == Want::Apply && !placed {
             self.last = Some(op.clone());
         }
-        let parts = if self.each && !matches!(op, Op::Shape(_) | Op::Round) { d.regions(&span) } else { Vec::new() };
+        let parts = if self.each && !placed && op != Op::Round { d.regions(&span) } else { Vec::new() };
         let own = span.clone();
         let slot = away("create-edit", move || {
             let done = if parts.len() > 1 {
@@ -758,7 +808,9 @@ impl Session {
         if let Some(p) = self.drawing.as_ref().and_then(taken) {
             (self.pic, self.drawing) = (Some(p), None);
         }
-        let of = (self.hist.id(), self.from, self.per);
+        let mut sight = self.sight;
+        (sight.long, sight.deep) = (self.val(Par::Look) as i8, self.val(Par::Depth));
+        let of = (self.hist.id(), self.from, self.per, sight);
         if !self.spectral || self.drawing.is_some() || self.pic.as_ref().is_some_and(|p| p.of == of) {
             return;
         }
@@ -776,7 +828,7 @@ impl Session {
                 x[skip.min(n)..].iter_mut().zip(s.left.iter().zip(&s.right)).for_each(|(x, (l, r))| *x = (l + r) * 0.5);
                 x
             };
-            let px = spectrum::picture(read, d.rate, (of.1, per), size.0, size.1);
+            let px = spectrum::picture(read, d.rate, (of.1, per), &sight, size.0, size.1);
             Picture { key, of, size, px: Some(px) }
         }));
     }
@@ -971,8 +1023,9 @@ impl Create {
             }
             Ed::Spectrum => {
                 // The wave, the spectrum, the wave over the spectrum, and round.
-                (e.spectral, e.both) = (!e.both, e.spectral && !e.both);
-                e.band = None;
+                (e.spectral, e.both, e.lent) = (!e.both, e.spectral && !e.both, false);
+                (e.band, e.probe) = (None, None);
+                e.strokes.clear();
             }
             Ed::Snap => {
                 e.snap = match e.snap {
@@ -982,10 +1035,7 @@ impl Create {
                     Snap::Marks => Snap::Off,
                 }
             }
-            Ed::Zoom => match e.sel.clone() {
-                Some(r) => e.zoom_to(&r),
-                None => e.view(0.0, 0.0),
-            },
+            Ed::Zoom => e.closer(),
             Ed::All => {
                 e.sel = Some(0..e.doc().len()).filter(|r| !r.is_empty());
                 e.band = None;
@@ -1012,7 +1062,30 @@ impl Create {
                     e.settle();
                 }
             }
-            Ed::Tab(n) => (e.tab, e.rows) = (usize::from(n), 0),
+            Ed::Tab(n) => {
+                (e.tab, e.rows) = (usize::from(n), 0);
+                // Painting is done on the spectrum, which goes again with the tab if it came with it.
+                if e.tab == PAINT && !e.spectral {
+                    (e.spectral, e.lent) = (true, true);
+                } else if e.tab != PAINT && e.lent {
+                    (e.spectral, e.both, e.lent, e.band) = (false, false, false, None);
+                    e.strokes.clear();
+                }
+            }
+            Ed::Brush(on) => {
+                (e.brush, e.band) = (on, None);
+                e.strokes.clear();
+            }
+            Ed::Unpaint => {
+                (e.sel, e.band) = (None, None);
+                e.strokes.clear();
+            }
+            Ed::Overtones => e.overtones ^= true,
+            Ed::Scale(by) => {
+                let n = Scale::ALL.len() as i32;
+                e.sight.scale = Scale::ALL[(e.sight.scale as i32 + i32::from(by)).rem_euclid(n) as usize];
+                e.sight.seen = (0.0, 1.0);
+            }
             Ed::More => e.rows += 1,
             Ed::Wave => e.press(tap),
             Ed::Overview => {
@@ -1493,6 +1566,7 @@ impl Create {
                     let to = job.span.start;
                     d.place_marks(&(to..to + n), &done.starts[1..].iter().map(|m| to + m).collect::<Vec<_>>());
                 }
+                e.strokes.clear();
                 if job.label == Op::Shape(Box::default()).name() {
                     (e.drawn, e.drawing_level) = (Drawn::default(), None);
                 }
@@ -1557,6 +1631,7 @@ impl Create {
             }
             return;
         }
+        e.tall = None;
         if let Some(Grab::Flag(i, to)) = grab {
             match to {
                 Some(to) if e.job.is_none() => {
@@ -1604,6 +1679,7 @@ impl Create {
         } else {
             (e.sel, e.band) = (None, None);
             e.cursor = e.snapped(here);
+            e.listen_at(at);
             e.tapped = Some((crate::clock::now(), at.0));
         }
     }
@@ -1616,14 +1692,28 @@ impl Create {
             Some(p) => p,
             None => {
                 // What the first finger began to pick is taken back.
-                if let Some(Grab::Pick(..) | Grab::Edge(_)) = e.grab.take() {
-                    e.sel = e.was.take();
+                match e.grab.take() {
+                    Some(Grab::Pick(..) | Grab::Edge(_)) => e.sel = e.was.take(),
+                    Some(Grab::Brush) => drop(e.strokes.pop()),
+                    _ => {}
+                }
+                let (dx, dy) = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
+                if e.spectral && dy > dx * 1.3 {
+                    let mid = e.height_at((a.1 + b.1) * 0.5);
+                    let (lo, hi) = e.sight.seen;
+                    e.tall = Some((lo + mid * (hi - lo), hi - lo, dy.max(20.0)));
                 }
                 let p = (e.from + f64::from(mid - e.wave.x) * e.per, e.per, gap);
                 e.pinch = Some(p);
                 p
             }
         };
+        // One over the other, they stretch the pitches and leave the time.
+        if let Some((held, seen, was)) = e.tall {
+            let wide = (seen * was / (a.1 - b.1).abs().max(20.0)).clamp(0.01, 1.0);
+            let lo = held - e.height_at((a.1 + b.1) * 0.5) * wide;
+            return e.sight.show(lo, lo + wide);
+        }
         e.view(e.from, per * f64::from(was / gap));
         e.view(at - f64::from(mid - e.wave.x) * e.per, e.per);
     }
@@ -1684,7 +1774,11 @@ impl Create {
             Key::Char('r') if !m.ctrl => Ed::Rec,
             Key::Char('s') if !m.ctrl => Ed::Spectrum,
             Key::Char('z') if !m.ctrl => Ed::Zoom,
-            Key::Char(c @ '1'..='7') if !m.ctrl => Ed::Tab(c as u8 - b'1'),
+            Key::Char('b') if !m.ctrl => {
+                let on = self.editor.open.as_deref().is_some_and(|e| e.brush);
+                Ed::Brush(!on)
+            }
+            Key::Char(c @ '1'..='8') if !m.ctrl => Ed::Tab(c as u8 - b'1'),
             Key::Char('g') if m.ctrl => Ed::Again,
             Key::Escape | Key::Home | Key::End | Key::Left | Key::Right => {
                 let Some(e) = self.editor.open.as_deref_mut() else { return false };
@@ -1899,6 +1993,67 @@ mod tests {
         assert!(s.create.editing(), "asked first");
         press(&mut s, Ed::Done);
         assert!(!s.create.editing());
+        done(dir);
+    }
+
+    #[test]
+    fn a_brush_over_the_spectrum_takes_a_note_out_where_it_went() {
+        let low = |i: usize| (i as f32 * 300.0 * std::f32::consts::TAU / RATE as f32).sin() * 0.3;
+        let high = |i: usize| (i as f32 * 2_000.0 * std::f32::consts::TAU / RATE as f32).sin() * 0.3;
+        let (mut s, dir) = opened("brush", (0..RATE * 4).map(|i| low(i) + high(i)).collect());
+        press(&mut s, Ed::Tab(PAINT as u8));
+        press(&mut s, Ed::Brush(true));
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        settle(&mut s);
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        let w = ed(&mut s).wave;
+        let y = w.y + (1.0 - ed(&mut s).sight.shown(2_000.0)) * w.h;
+        s.create_press(Cr::Edit(Ed::Wave), (w.x + w.w * 0.4, y));
+        s.create_drag(Cr::Edit(Ed::Wave), w.x + w.w * 0.6, y);
+        s.create_release(Cr::Edit(Ed::Wave), (w.x + w.w * 0.6, y));
+        assert!(ed(&mut s).sel.is_none() && ed(&mut s).strokes[0].points.len() > 1);
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        press(&mut s, Ed::Do(Act::Erase));
+        settle(&mut s);
+        assert!(ed(&mut s).strokes.is_empty() && ed(&mut s).doc().len() == RATE * 4);
+        let x = ed(&mut s).doc().read(0..RATE * 4).left;
+        let off = |r: Range<usize>, f: &dyn Fn(usize) -> f32| r.map(|i| (x[i] - f(i)).abs()).fold(0.0, f32::max);
+        assert!(off(15_000..17_000, &low) < 0.02, "gone under it: {}", off(15_000..17_000, &low));
+        assert!(off(1_000..9_000, &|i| low(i) + high(i)) < 0.01, "and there before it");
+        // Its tab left, the wave shows again.
+        press(&mut s, Ed::Tab(0));
+        assert!(!ed(&mut s).spectral);
+        done(dir);
+    }
+
+    #[test]
+    fn a_box_picked_is_looked_at_closely_and_two_fingers_stretch_the_pitches() {
+        let (mut s, dir) = opened("sight", (0..RATE * 4).map(|i| (i as f32 * 0.9).sin() * 0.4).collect());
+        press(&mut s, Ed::Tab(PAINT as u8));
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        let w = ed(&mut s).wave;
+        s.create_press(Cr::Edit(Ed::Wave), (w.x + w.w * 0.4, w.y + w.h * 0.2));
+        s.create_drag(Cr::Edit(Ed::Wave), w.x + w.w * 0.6, w.y + w.h * 0.4);
+        s.create_release(Cr::Edit(Ed::Wave), (w.x + w.w * 0.6, w.y + w.h * 0.4));
+        let (lo, hi) = ed(&mut s).band.expect("a box");
+        press(&mut s, Ed::Zoom);
+        let sight = ed(&mut s).sight;
+        assert!(sight.at(0.0) < lo && sight.at(1.0) > hi && sight.seen.1 - sight.seen.0 < 0.4, "{sight:?}");
+        press(&mut s, Ed::Unpaint);
+        press(&mut s, Ed::Zoom);
+        assert_eq!(ed(&mut s).sight.seen, (0.0, 1.0));
+        let mid = (w.x + w.w * 0.5, w.y + w.h * 0.5);
+        s.create.ed_pinch((mid.0, mid.1 - 20.0), (mid.0, mid.1 + 20.0));
+        s.create.ed_pinch((mid.0, mid.1 - 40.0), (mid.0, mid.1 + 40.0));
+        let seen = ed(&mut s).sight.seen;
+        assert!((seen.0 - 0.25).abs() < 0.01 && (seen.1 - 0.75).abs() < 0.01, "{seen:?}");
+        s.create_release(Cr::Edit(Ed::Wave), mid);
+        // A tap tells the pitch there and how loud it is.
+        let y = w.y + (1.0 - ed(&mut s).sight.shown(0.9 * RATE as f32 / std::f32::consts::TAU)) * w.h;
+        s.create_press(Cr::Edit(Ed::Wave), (mid.0, y));
+        s.create_release(Cr::Edit(Ed::Wave), (mid.0, y));
+        let (hz, db) = ed(&mut s).probe.expect("told");
+        assert!((hz - 1_146.0).abs() < 10.0 && (db + 8.0).abs() < 2.0, "{hz} Hz at {db} dB");
         done(dir);
     }
 
@@ -2235,19 +2390,36 @@ mod tests {
         for (tag, w, h, scale) in
             [("phone", 2316u32, 1080u32, 2.6f32), ("tall", 1080, 2316, 2.6), ("desktop", 1920, 1080, 1.0)]
         {
+            let size = (w, h, scale);
             for (tab, name) in TABS.iter().enumerate() {
-                (ed(&mut s).tab, ed(&mut s).spectral, ed(&mut s).rows) = (tab, tab == 3, 0);
+                (ed(&mut s).tab, ed(&mut s).spectral, ed(&mut s).rows) = (tab, tab == PAINT, 0);
                 let (lw, lh) = (w as f32 / scale, h as f32 / scale);
                 super::super::tests::paint_at(&mut s, lw, lh);
                 drag(&mut s, 0.2, 0.45);
-                ed(&mut s).band = (tab == 3).then_some((300.0, 900.0));
+                ed(&mut s).band = (tab == PAINT).then_some((300.0, 900.0));
                 settle(&mut s);
                 super::super::tests::shot(
                     &mut s,
                     (w, h, scale),
                     &format!("{out}/{tag}-edit-{}.ppm", name.to_lowercase()),
                 );
-                if tab == 5 {
+                if tab == PAINT {
+                    press(&mut s, Ed::Brush(true));
+                    let w = ed(&mut s).wave;
+                    ed(&mut s).vals[Par::Brush as usize] = 12.0;
+                    s.create_press(Cr::Edit(Ed::Wave), (w.x + w.w * 0.3, w.y + w.h * 0.4));
+                    for (x, y) in [(0.4, 0.3), (0.5, 0.35), (0.6, 0.6), (0.7, 0.62)] {
+                        s.create_drag(Cr::Edit(Ed::Wave), w.x + w.w * x, w.y + w.h * y);
+                    }
+                    s.create_release(Cr::Edit(Ed::Wave), (w.x + w.w * 0.7, w.y + w.h * 0.62));
+                    // Each picture is drawn by a painter of its own, which has none of the last one's.
+                    ed(&mut s).pic = None;
+                    settle(&mut s);
+                    let to = format!("{out}/{tag}-edit-brush.ppm");
+                    super::super::tests::shot(&mut s, size, &to);
+                    press(&mut s, Ed::Brush(false));
+                }
+                if tab == 6 {
                     press(&mut s, Ed::Flags);
                     let to = format!("{out}/{tag}-edit-markers.ppm");
                     super::super::tests::shot(&mut s, (w, h, scale), &to);
@@ -2289,7 +2461,8 @@ mod tests {
             Op::Denoise(spectrum::Hiss::Changing, 18.0, 0.0),
             Op::Deroom(0.6, 0.6),
             Op::Depop(12.0),
-            Op::Band((300.0, 900.0), 0.0, 1.0),
+            Op::Paint(Box::new(Mask { band: Some((300.0, 900.0)), ..Mask::default() }), How::Level(0.0, 1.0)),
+            Op::Paint(Box::new(Mask { band: Some((300.0, 900.0)), ..Mask::default() }), How::Blend),
             Op::Declick(0.5, repair::Tick::Click),
             Op::Declick(0.5, repair::Tick::Crackle),
             Op::Declip,
@@ -2305,7 +2478,7 @@ mod tests {
         time("picture 900 by 300", &mut || {
             let read =
                 |at: i64, n: usize| (0..n).map(|i| s.left[((at.max(0) as usize) + i).min(s.len() - 1)]).collect();
-            drop(spectrum::picture(read, rate, (0.0, 16_000.0), 900, 300));
+            drop(spectrum::picture(read, rate, (0.0, 16_000.0), &Sight::new(rate), 900, 300));
         });
     }
 }

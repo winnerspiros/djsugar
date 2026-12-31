@@ -182,7 +182,9 @@ impl Session {
             }
             let hue = look::hue(k);
             let y = wave.y + wave.h - BAR - 5.0;
-            p.rect(a, y, b - a, BAR, kit::R1, look::mix(kit::INK2, hue, 0.4));
+            // Over the spectrum it is seen through.
+            let ground = look::mix(kit::INK2, hue, 0.4);
+            p.rect(a, y, b - a, BAR, kit::R1, if self.spectral { fade(ground, 0x90) } else { ground });
             p.rect(a, y, 2.5, BAR, 1.25, hue);
             if b - a > 24.0 {
                 p.text_in(a + 7.0, y + 11.5, b - a - 10.0, look::CLIP_NAME, &part.name);

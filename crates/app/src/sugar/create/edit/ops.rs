@@ -7,6 +7,7 @@ use djsugar_studio::fx::{Block, EffectSpec, MOST};
 use djsugar_studio::loudness::{BANDS, match_eq, measure};
 use djsugar_studio::warp::{Kind, Warp};
 
+use super::paint::{self, How, Mask};
 use super::{repair, spectrum};
 use crate::create::curve;
 
@@ -133,8 +134,8 @@ pub enum Op {
     Gate(f32),
     /// The silence at both ends taken off, under so many decibels.
     TrimEnds(f32),
-    /// The pitches between two, and what is outside them, at these gains.
-    Band((f32, f32), f32, f32),
+    /// What is picked of the spectrum, its strokes counted from the span's start, and what is done to it.
+    Paint(Box<Mask>, How),
     Effect(Box<EffectSpec>),
     /// Its tone brought so much of the way (0 to 1) to a sound with this spectrum.
     Match(Box<[f32; BANDS.len()]>, f32),
@@ -206,7 +207,8 @@ impl Op {
             Op::Dehum => "Remove hum",
             Op::Gate(_) => "Gate",
             Op::TrimEnds(_) => "Trim silence",
-            Op::Band(..) => "Spectral edit",
+            Op::Paint(_, How::Blend) => "Blend in",
+            Op::Paint(..) => "Paint",
             Op::Effect(i) => i.kind.name(),
             Op::Match(..) => "Match",
             Op::Round => "Smooth loop",
@@ -222,7 +224,8 @@ impl Op {
             Op::Denoise(..) | Op::Dehum | Op::Depop(_) | Op::Deroom(..) | Op::Effect(_) | Op::Match(..) => 0.5,
             Op::Redraw => 2.0,
             Op::Round => ROUND,
-            Op::Band(..) | Op::Declick(..) | Op::Declip => 0.1,
+            Op::Declick(..) | Op::Declip => 0.1,
+            Op::Paint(..) => 0.25,
             Op::Stretch(_) => 0.01,
             _ => 0.0,
         }
@@ -242,6 +245,13 @@ impl Op {
                 let own = s.trimmed(lead, lead + n);
                 let made = self.work(own.clone())?;
                 return Ok(Done { sound: seamed(made.sound, &own, lead > 0, after > 0), ..made });
+            }
+            Op::Paint(mask, how) => {
+                if *how == How::Blend && n as f32 > paint::MOST * s.rate {
+                    return Err(format!("Pick up to {:.0} minutes of it", paint::MOST / 60.0));
+                }
+                let made = paint::paint(s, mask, *how, lead, n).trimmed(lead, lead + n);
+                return Ok(Done::new(seamed(made, &s.trimmed(lead, lead + n), lead > 0, after > 0)));
             }
             Op::Redraw => {
                 let most = repair::HOLE;
@@ -360,6 +370,8 @@ impl Op {
                 out
             }
             Op::Deroom(share, secs) => spectrum::deroom(&s, *share, *secs),
+            Op::Paint(mask, how @ How::Level(..)) => paint::paint(&s, mask, *how, 0, n),
+            Op::Paint(_, How::Blend) => return Err("There is nothing beside it to blend into".into()),
             Op::Redraw => return Err("There is nothing beside it to go by".into()),
             Op::Close(db) => {
                 let (out, secs) = closed(&s, db_to_gain(*db));
@@ -388,7 +400,6 @@ impl Op {
                 let r = sounding(&s, db_to_gain(*db)).ok_or("All of it is under that level")?;
                 s.trimmed(r.start, r.end)
             }
-            Op::Band(hz, inside, outside) => spectrum::band(&s, *hz, *inside, *outside),
             Op::Effect(i) => return effect(i, &s, 0, 0),
             Op::Match(to, share) => return effect(&matched(&s, to, *share), &s, 0, 0),
             Op::Round => return round(&s, 0, 0),
@@ -699,7 +710,8 @@ mod tests {
     #[test]
     fn what_goes_is_what_was_there_less_what_stays() {
         let s = tone(440.0, 48_000);
-        let op = Op::Band((300.0, 600.0), 0.0, 1.0);
+        let mask = Mask { band: Some((300.0, 600.0)), ..Mask::default() };
+        let op = Op::Paint(Box::new(mask), How::Level(0.0, 1.0));
         let (own, made) = (s.trimmed(9_000, 39_000), op.run(&s, 9_000, 9_000).unwrap());
         let gone = made.less(&own).unwrap();
         assert!((gone.sound.left[15_000] + made_at(&op, &s, 15_000) - own.left[15_000]).abs() < 1e-6);
@@ -713,7 +725,8 @@ mod tests {
     #[test]
     fn a_span_reworked_joins_what_is_beside_it() {
         let s = tone(440.0, 48_000);
-        let out = Op::Band((100.0, 1000.0), 0.0, 1.0).run(&s, 10_000, 10_000).unwrap().sound;
+        let mask = Mask { band: Some((100.0, 1000.0)), ..Mask::default() };
+        let out = Op::Paint(Box::new(mask), How::Level(0.0, 1.0)).run(&s, 10_000, 10_000).unwrap().sound;
         assert_eq!(out.len(), 28_000);
         assert!((out.left[0] - s.left[10_000]).abs() < 1e-4 && (out.left[27_999] - s.left[37_999]).abs() < 1e-3);
         assert!(peak(&out.trimmed(2_000, 26_000)) < 0.005, "and its middle is worked");
