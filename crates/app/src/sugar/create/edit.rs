@@ -2189,16 +2189,23 @@ impl Create {
                     None => off * here,
                 };
                 let shown = fit.map_or_else(|| place(at + len) - place(at), |per| len * per);
-                let to_off = |frames: f64| match fit {
+                // Stretched, its own tempo is another; it is told from now on, not heard again.
+                let slower = d.whence.slower(&base, &(0.0..long as f64));
+                let fitted = own.filter(|_| c.fit).map(|bpm| bpm / slower);
+                c.tempo = fitted.map_or(c.tempo, |bpm| bpm as f32);
+                let fitted = fitted.map(beat);
+                let to_off = |frames: f64| match fitted {
                     Some(per) => frames / per,
                     None if frames <= place(at) => at - tick(place(at) - frames),
                     None => frames / here,
                 };
-                let to_len = |frames: f64| fit.map_or_else(|| tick(place(at) + frames) - at, |per| frames / per);
+                let to_len = |frames: f64, fit: Option<f64>| {
+                    fit.map_or_else(|| tick(place(at) + frames) - at, |per| frames / per)
+                };
                 let long = long as f64;
-                if off == 0.0 && (to_len(long / fast) - len).abs() <= f64::from(STEP) {
+                if off == 0.0 && (to_len(long / fast, fit) - len).abs() <= f64::from(STEP) {
                     // One that showed all of the sound shows all of it still.
-                    let steps = (to_len(n / fast) / f64::from(STEP) - 1e-6).ceil() as u32;
+                    let steps = (to_len(n / fast, fitted) / f64::from(STEP) - 1e-6).ceil() as u32;
                     c.set_ticks(c.at_ticks(), (steps * STEP).max(STEP), 0);
                 } else {
                     let (a, b) = (skipped * fast, (skipped + shown) * fast);
@@ -2209,7 +2216,11 @@ impl Create {
                         let more = (now.end - now.start) - (was.end - was.start);
                         let off = to_off((skipped + by / fast).max(0.0)).round() as u32;
                         let shifted = off != c.offset_ticks();
-                        c.set_ticks(c.at_ticks(), to_len((shown + more / fast).max(0.0)).round().max(1.0) as u32, off);
+                        c.set_ticks(
+                            c.at_ticks(),
+                            to_len((shown + more / fast).max(0.0), fitted).round().max(1.0) as u32,
+                            off,
+                        );
                         if shifted && c.takes.len() > 1 {
                             // Its other takes begin where it did, so they would be out of step with it.
                             c.takes = vec![path.to_owned()];
@@ -3087,6 +3098,16 @@ mod tests {
         (c.fit, c.tempo) = (true, 120.0);
         c.set_ticks(48 * STEP, 8 * STEP, 32 * STEP);
         assert_eq!(cut(&mut s, 0..RATE), (24 * STEP, 8 * STEP), "by its own beats");
+        // Slower by a quarter it is at another tempo, and the same beats of it play.
+        ed(&mut s).sel = None;
+        ed(&mut s).vals[Par::Length as usize] = 125.0;
+        press(&mut s, Ed::Do(Act::Stretch));
+        settle(&mut s);
+        press(&mut s, Ed::Keep);
+        settle(&mut s);
+        let c = &s.create.project.clips[0];
+        assert!((c.tempo - 96.0).abs() < 0.01, "{}", c.tempo);
+        assert!(c.offset_ticks().abs_diff(24 * STEP) <= 1 && c.len_ticks().abs_diff(8 * STEP) <= 1, "{c:?}");
         done(dir);
     }
 
