@@ -87,6 +87,7 @@ impl Hands {
 
     /// What one channel message does to the notes, told to `out`.
     pub fn message(&mut self, [status, a, b]: [u8; 3], mut out: impl FnMut(Play)) {
+        self.mpe &= !self.apart;
         let (c, a, b) = (usize::from(status & 0xf), a & 0x7f, b & 0x7f);
         let (bit, unit) = (1u128 << a, f32::from(b) / 127.0);
         match status & 0xf0 {

@@ -203,8 +203,10 @@ struct Player {
     /// Its device, as the seats name it.
     key: String,
     hands: Hands,
-    /// The notes held: the part they are of, the key down and where each sounds.
+    /// The notes held: the MIDI channel and key down, and where each sounds.
     sounding: Vec<(u8, u8, Aim)>,
+    /// The hardware synths a pedal, wheel or pressure is held on, by channel of the rack, and which of them.
+    leaning: Vec<(u16, [u8; 2])>,
     /// What its other controls do, by its name.
     map: Option<Map>,
 }
@@ -335,7 +337,7 @@ impl Live {
             {
                 let cc = id.index - CHANNEL_KNOB;
                 let v = m.controls.iter().find(|c| c.0 == cc)?.1?;
-                controls(&self.gear, id.strip, [0xb0, cc, v]);
+                controls(&self.gear, id.strip, [0xb0, cc, v.round() as u8]);
                 return Some(());
             }
             let (id, v) = render::engine_knob(p, &self.tracks, &self.strips, id, p.learned(id)?)?;
@@ -495,6 +497,14 @@ impl Live {
     /// Every note let go of, whatever holds it.
     pub fn panic(&self) {
         self.studio.send(Command::Panic);
+        let synths: Vec<u16> =
+            self.gear.lock().ok().and_then(|g| Some(g.as_ref()?.1.keys().copied().collect())).unwrap_or_default();
+        // Pedal up, wheel in the middle, and every note off.
+        for ch in synths {
+            for m in [[0xb0, 64, 0], [0xe0, 0, 64], [0xb0, 123, 0]] {
+                controls(&self.gear, ch, m);
+            }
+        }
     }
 
     pub fn playing(&self) -> bool {
@@ -570,11 +580,12 @@ impl Live {
                     key: super::devices::port_key(port),
                     hands: Hands::default(),
                     sounding: Vec::new(),
+                    leaning: Vec::new(),
                     map: super::gear::find(maps.iter(), port).cloned(),
                 });
                 players.len() - 1
             });
-            let Player { key: device, hands, sounding, map, .. } = &mut players[n];
+            let Player { key: device, hands, sounding, leaning, map, .. } = &mut players[n];
             let seats = rules.seats();
             let seat = seats.iter().find(|s| s.is(device));
             let map = match seat.and_then(|s| s.map.as_ref()) {
@@ -597,10 +608,32 @@ impl Live {
                 let open = |key| rules.of(m[0], key);
                 let to = seat.map_or_else(|| open(0).into_iter().collect(), |s| s.all(c, open));
                 to.iter().for_each(|a| controls(&gear, a.channel, m));
+                // Let go of, it is let go of on every synth it was held on, whatever is open by then.
+                let (which, up) = match m[0] & 0xf0 {
+                    0xb0 => ([0xb0, m[1]], m[2] == 0),
+                    0xd0 => ([0xd0, 0], m[1] == 0),
+                    k => ([k, 0], m[1..] == [0, 64]),
+                };
+                if up {
+                    leaning.retain(|(ch, w)| {
+                        if *w == which && to.iter().all(|a| a.channel != *ch) {
+                            controls(&gear, *ch, m);
+                        }
+                        *w != which
+                    });
+                } else {
+                    for a in to.iter().filter(|_| m[0] & 0xf0 != 0xb0 || matches!(m[1], 1 | 2 | 64..=69)) {
+                        if !leaning.contains(&(a.channel, which)) {
+                            leaning.push((a.channel, which));
+                        }
+                    }
+                }
             }
-            // Pads are held apart from keys, and every channel from the others where each is a player.
+            // Pads are held apart from keys, and every channel from the others where each is a player. What is held
+            // tells its own channel, so it is let go of whichever way the keyboard was read meanwhile.
             hands.apart = seat.is_some_and(Seat::parts);
-            let part = if hands.apart { c } else { u8::from(c == 9) };
+            let apart = hands.apart;
+            let same = |of: u8| of == c || !apart && (of == 9) == (c == 9);
             hands.message(m, |p| match p {
                 Play::On { key, vel } => {
                     let aims = match seat {
@@ -610,7 +643,7 @@ impl Live {
                     let touch = seat.and_then(|s| s.curve).unwrap_or_else(|| rules.curve.load(Ordering::Relaxed));
                     let vel = super::keys::curve(touch, vel);
                     for (n, a) in aims.into_iter().enumerate() {
-                        sounding.push((part, key, a));
+                        sounding.push((c, key, a));
                         notes.note(a.track, a.key, f32::from(vel) / 127.0);
                         out(&gear, a, vel);
                         let tick = notes.telemetry().tick();
@@ -619,7 +652,7 @@ impl Live {
                 }
                 Play::Off { key } => {
                     sounding.retain(|&(p, k, a)| {
-                        if (p, k) != (part, key) {
+                        if k != key || !same(p) {
                             return true;
                         }
                         notes.note(a.track, a.key, 0.0);
@@ -630,7 +663,7 @@ impl Live {
                     });
                 }
                 Play::Move { key, bend, pressure, slide } => {
-                    for &(_, _, a) in sounding.iter().filter(|s| (s.0, s.1) == (part, key)) {
+                    for &(_, _, a) in sounding.iter().filter(|s| s.1 == key && same(s.0)) {
                         notes.expression(a.track, a.key, bend, pressure, slide);
                     }
                 }
@@ -1037,6 +1070,26 @@ mod tests {
     }
 
     #[test]
+    fn a_held_key_is_let_go_of_whichever_way_its_keyboard_is_read_by_then() {
+        use super::super::devices::To;
+        let mut p = Project::default();
+        p.add_zone("Keys", false);
+        let (mut live, _voice) = Live::start(&p, What::Pattern(0), 48_000.0);
+        live.aim(4);
+        let sink = live.sink(Arc::default());
+        for to in [To::Each, To::Open] {
+            live.seat(&Devices::default(), &[]);
+            sink("Keys", [0x92, 60, 100]);
+            p.zones[0].to = to;
+            live.sync(&p, What::Pattern(0));
+            live.seat(&Devices::default(), &[]);
+            sink("Keys", [0x82, 60, 0]);
+            let strokes: Vec<_> = live.heard.try_iter().map(|s| (s.channel, s.vel > 0)).collect();
+            assert!(matches!(strokes[..], [(a, true), (b, false)] if a == b), "{to:?}: {strokes:?}");
+        }
+    }
+
+    #[test]
     fn a_hardware_synths_knob_and_wheels_reach_it_without_another_graph() {
         let mut p = Project::default();
         p.set_sound(4, Sound::Midi(super::super::MidiOut { channel: 2, ..super::super::MidiOut::on("Synth") }));
@@ -1058,8 +1111,17 @@ mod tests {
         let want = [[0xb2, 74, 127], [0xe2, 0, 80], [0xb2, 64, 127], [0x92, 60, 100], [0xd2, 9, 0]].map(to);
         assert_eq!(sent(), want);
         live.aim(0);
-        sink("Keys", [0xe0, 0, 64]);
+        sink("Keys", [0xe0, 0, 90]);
         assert!(sent().is_empty(), "a channel of the studio's own");
+        // The pedal and wheel come up with another channel open: the synth is let go of all the same.
+        for m in [[0xb0, 64, 0], [0xe0, 0, 64], [0xe0, 0, 64], [0x80, 60, 0]] {
+            sink("Keys", m);
+        }
+        let got: Vec<_> = sent().into_iter().map(|x| x.1).collect();
+        assert_eq!(got[..2], [[0xb2, 64, 0], [0xe2, 0, 64]]);
+        assert_eq!((got.len(), got[2][0]), (3, 0x82), "{got:?}");
+        live.panic();
+        assert_eq!(sent().len(), 3);
     }
 
     /// What a turned knob costs the screen's thread, against making the graph anew.

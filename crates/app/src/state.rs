@@ -3504,6 +3504,9 @@ impl State {
         laps.lap("the editor");
         self.games_tick();
         laps.lap("the games");
+        if self.view != View::Create {
+            self.create.gear_elsewhere();
+        }
         self.light_tick();
         laps.lap("the lights");
         crate::flow::audience::sense(

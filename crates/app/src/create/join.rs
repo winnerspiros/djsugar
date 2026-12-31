@@ -1,7 +1,10 @@
 //! One project added to another: its channels, strips and patterns after those there, its song after the end.
 
+use djsugar_controllers::learn::Binding;
 use djsugar_studio::param::Slot;
 
+use super::devices::To;
+use super::links::Tie;
 use super::{Kind, NOWHERE, Pattern, Project, TEMPO, Track};
 
 /// Adds `from` to `p`. Its master's strip plays into nothing here, so channels on it play into a strip of their own.
@@ -12,6 +15,7 @@ pub fn add(p: &mut Project, from: Project) {
     let end = if p.clips.is_empty() { 0 } else { p.song_steps().div_ceil(bar) * bar };
     let theirs = from.channels.len();
     let plugins = p.plugins.len() as u16;
+    let ids: Vec<u16> = from.channels.iter().map(|c| c.id).collect();
     p.plugins.extend(from.plugins);
     // Their sounds and strips are new here, whatever they were known by there.
     p.strips.extend(from.strips.into_iter().map(|mut s| {
@@ -34,6 +38,23 @@ pub fn add(p: &mut Project, from: Project) {
         c
     }));
     p.give_ids();
+    // Keyboards and controls set up there are here, but for those this song has a use of its own for.
+    let ours: Vec<String> = p.zones.iter().map(|z| z.device.clone()).collect();
+    for mut z in from.zones.into_iter().filter(|z| !ours.contains(&z.device)) {
+        if let To::Channel(id) = z.to {
+            let at = ids.iter().position(|x| *x == id);
+            z.to = at.map_or(To::Open, |c| To::Channel(p.channels[channels + c].id));
+        }
+        p.zones.push(z);
+    }
+    for line in from.ties {
+        let Some(mut b) = Binding::parse(&line) else { continue };
+        let taken = p.ties.iter().filter_map(|l| Binding::parse(l)).any(|x| (x.source, &x.port) == (b.source, &b.port));
+        let Some(Tie::Knob(mut id)) = Tie::parse(&b.param).filter(|t| !taken && t.of_one_song()) else { continue };
+        id.strip += if id.slot == Slot::Source { channels } else { strips } as u16;
+        b.param = Tie::Knob(id).key();
+        p.ties.push(b.line());
+    }
     // Every pattern has a row for every channel, there and here.
     for x in &mut p.patterns {
         let n = channels + theirs;
@@ -73,6 +94,7 @@ pub fn add(p: &mut Project, from: Project) {
 mod tests {
     use djsugar_studio::param::{ParamId, STRIP_GAIN};
 
+    use super::super::devices::Zone;
     use super::super::{Clip, Insert, Point, SendTo};
     use super::*;
 
@@ -86,7 +108,15 @@ mod tests {
         let ride = |param| Kind::Automation { param, points: vec![Point::new(0.0, 1.0)] };
         q.clips.push(Clip::new(1, 0, 16, ride(ParamId::new(2, Slot::Strip, STRIP_GAIN))));
         q.clips.push(Clip::new(2, 0, 16, ride(TEMPO)));
+        let tie = |id: ParamId, cc: u8| format!("{}\tcc 0 {cc}\tabsolute\t0\t1\t0\tBox", id.pack());
+        q.ties = vec![tie(ParamId::new(4, Slot::Source, 9), 1), tie(ParamId::new(2, Slot::Strip, 0), 2)];
+        p.ties = vec![tie(ParamId::new(1, Slot::Strip, 0), 2)];
+        q.zones = vec![Zone { to: To::Channel(q.channels[4].id), ..Zone::new("Keys") }, Zone::new("Pads")];
+        p.zones = vec![Zone::new("Pads")];
         add(&mut p, q);
+        let theirs = tie(ParamId::new(9, Slot::Source, 9), 1);
+        assert_eq!(p.ties[1..], [theirs], "a control this song has a use for keeps it");
+        assert_eq!((p.zones.len(), p.zones[1].to), (2, To::Channel(p.channels[9].id)));
         assert_eq!((p.channels.len(), p.patterns.len(), p.strips.len(), p.clips.len()), (10, 2, 8, 3));
         assert!(p.patterns.iter().all(|x| x.steps.len() == 10 && x.notes.len() == 10));
         assert!(p.patterns[1].steps[5][0] > 0 && p.patterns[1].steps[0][0] == 0, "their kick is their own channel");

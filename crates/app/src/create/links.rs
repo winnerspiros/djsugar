@@ -44,7 +44,7 @@ impl Tie {
     }
 
     /// Whether it names a knob only this song has there: not the song's own, the master's or whichever is open.
-    fn of_one_song(&self) -> bool {
+    pub fn of_one_song(&self) -> bool {
         let Tie::Knob(id) = self else { return false };
         id.strip != OPEN && !of_song(*id) && (id.strip, id.slot) != (0, Slot::Strip)
     }
@@ -128,6 +128,11 @@ fn key_of(line: &str) -> &str {
     line.split('\t').next().unwrap_or_default()
 }
 
+/// The middle of a tie's stretch.
+fn middle(b: &Binding) -> f32 {
+    (b.low + b.high) / 2.0
+}
+
 /// What a message did.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Did {
@@ -156,6 +161,9 @@ impl Links {
         self.song.retain(|l| key_of(l) != b.param);
         if on {
             self.song.push(b.line());
+        } else {
+            // The one of every song that stood aside for it is this one now.
+            self.aside.retain(|a| a.param != b.param);
         }
     }
 
@@ -244,9 +252,15 @@ impl Links {
         self.learn.armed() == Some(key)
     }
 
-    /// Whether `key` is turned by an endless knob.
-    pub fn endless(&self, key: &str) -> bool {
-        self.all().iter().any(|b| b.param == key && b.mode.turn(0).is_some())
+    /// The place an endless knob's steps are told about, if `key` is turned by one.
+    pub fn endless(&self, key: &str) -> Option<f32> {
+        let b = self.all().iter().find(|b| b.param == key && b.mode.turn(0).is_some())?;
+        Some(middle(b))
+    }
+
+    /// Whether a tie changed by what its control sent, and so is to be kept anew.
+    pub fn told(&mut self) -> bool {
+        self.learn.told()
     }
 
     pub fn all(&self) -> &[Binding] {
@@ -289,7 +303,7 @@ impl Links {
             .filter_map(|b| {
                 let t = Tie::parse(&b.param)?;
                 // What is turned by steps alone has them told about its middle.
-                let at = if matches!(t, Tie::Turn(_)) { Some((b.low + b.high) / 2.0) } else { now(&t) };
+                let at = if matches!(t, Tie::Turn(_)) { Some(middle(b)) } else { now(&t) };
                 Some((b.param.clone(), at?))
             })
             .collect();
@@ -383,6 +397,13 @@ mod tests {
         assert_eq!((l.all().len(), l.song().len()), (4, 1));
         l.set_in_song(3, false);
         assert!(l.song().is_empty() && l.save().lines().count() == 4);
+        // One made every song's takes the place of the one that stood aside for it.
+        l.open_song(&theirs);
+        let n = l.all().iter().position(|b| b.param == knob(0).key()).unwrap();
+        l.set_in_song(n, false);
+        l.open_song(&[]);
+        let of = |l: &Links| l.all().iter().filter(|b| b.param == knob(0).key()).map(|b| b.source).collect::<Vec<_>>();
+        assert_eq!(of(&l), [Source::Control { channel: 0, number: 9 }]);
         assert_eq!(Tie::parse(&Tie::Knob(TEMPO).key()), Some(Tie::Knob(TEMPO)));
         assert_eq!(Tie::at(TEMPO, 4, 1), TEMPO, "the song's tempo is on no strip");
         let old = ParamId::new(u16::MAX, Slot::Source, 9).pack().to_string();

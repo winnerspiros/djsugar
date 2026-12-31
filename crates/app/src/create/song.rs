@@ -294,7 +294,12 @@ impl Project {
         self.ties.retain_mut(|line| {
             let Some((key, rest)) = line.split_once('\t') else { return false };
             let Ok(id) = key.parse::<u32>() else { return true };
-            let Some(id) = at(ParamId::unpack(id)) else { return false };
+            // Whichever is open is no channel or strip of its own.
+            let id = ParamId::unpack(id);
+            if id.strip == super::links::OPEN {
+                return true;
+            }
+            let Some(id) = at(id) else { return false };
             *line = format!("{}\t{rest}", id.pack());
             true
         });

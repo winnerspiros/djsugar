@@ -157,6 +157,14 @@ impl Binding {
     }
 }
 
+#[derive(Clone, Debug)]
+struct First {
+    param: String,
+    port: String,
+    source: Source,
+    value: u8,
+}
+
 /// The bindings, the one being learned, and each parameter's last value (for relative and toggle modes).
 #[derive(Debug, Default)]
 pub struct Learn {
@@ -168,8 +176,11 @@ pub struct Learn {
     high_bytes: HashMap<(u8, u8), u8>,
     /// By channel the numbered parameter spoken of (its high and low byte) and its value's high byte.
     numbered: HashMap<u8, [u8; 3]>,
-    /// What the control just learned sent then, until its next message tells an endless one.
-    first: Option<(Source, u8)>,
+    /// The parameter just learned, by which control of which device, and what that sent then: its next message tells
+    /// an endless one.
+    first: Option<First>,
+    /// An endless one was told since [`Learn::told`] was last asked.
+    told: bool,
     /// One control may drive several parameters: learning it again adds to what it does.
     pub several: bool,
 }
@@ -236,9 +247,9 @@ impl Learn {
     }
 
     /// An endless knob sends the same few steps again and again, which no other knob does: tells which kind it is.
-    fn tell_endless(&mut self, source: Source, v: u8) {
-        let Some((_, first)) = self.first.take_if(|f| f.0 == source) else { return };
-        if v != first {
+    fn tell_endless(&mut self, port: &str, source: Source, v: u8) {
+        let Some(first) = self.first.take_if(|f| f.source == source && f.port == port) else { return };
+        if v != first.value {
             return;
         }
         let mode = match v {
@@ -246,9 +257,14 @@ impl Learn {
             57..=63 | 65..=71 => Mode::Offset,
             _ => return,
         };
-        for b in self.bindings.iter_mut().filter(|b| b.source == source && b.mode == Mode::Absolute) {
-            b.mode = mode;
+        for b in self.bindings.iter_mut().filter(|b| b.param == first.param && b.mode == Mode::Absolute) {
+            (b.mode, self.told) = (mode, true);
         }
+    }
+
+    /// Whether a control learned was told for an endless one since this was last asked: it is to be saved anew.
+    pub fn told(&mut self) -> bool {
+        std::mem::take(&mut self.told)
     }
 
     /// Takes one whole MIDI message from the device `port`: learns from it while armed, else gives each bound
@@ -267,7 +283,7 @@ impl Learn {
         }
         let numbered = if status & 0xF0 == 0xB0 { self.number(channel, d1, d2) } else { None };
         if status & 0xF0 == 0xB0 {
-            self.tell_endless(Source::Control { channel, number: d1 }, d2);
+            self.tell_endless(port, Source::Control { channel, number: d1 }, d2);
         }
         if let Some(param) = self.armed.take() {
             let (source, mode) = match status & 0xF0 {
@@ -290,7 +306,8 @@ impl Learn {
             };
             let several = self.several;
             self.bindings.retain(|b| b.param != param && (several || b.source != source || b.port != port));
-            self.first = matches!(source, Source::Control { .. }).then_some((source, d2));
+            let first = || First { param: param.clone(), port: port.to_owned(), source, value: d2 };
+            self.first = matches!(source, Source::Control { .. }).then(first);
             self.fresh =
                 (matches!(source, Source::Control { number, .. } if number < 32)).then_some(self.bindings.len());
             let port = port.to_owned();
@@ -527,6 +544,14 @@ mod tests {
             bytes.iter().for_each(|b| drop(l.message(&[0xB0, 40, *b])));
             l.bindings()[0].mode
         };
+        // A fader sending the same on another device stays one.
+        let mut l = Learn::default();
+        for (port, param, sent) in [("a", "fader", &[9][..]), ("b", "knob", &[1, 1][..])] {
+            l.arm(param);
+            sent.iter().for_each(|b| drop(l.from(port, &[0xB0, 7, *b])));
+        }
+        assert_eq!([l.bindings()[0].mode, l.bindings()[1].mode], [Mode::Absolute, Mode::Relative]);
+        assert!(l.told() && !l.told());
         assert_eq!(learned(&[1, 1]), Mode::Relative);
         assert_eq!(learned(&[127, 127]), Mode::Relative);
         assert_eq!(learned(&[65, 65]), Mode::Offset);

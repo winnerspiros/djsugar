@@ -51,7 +51,7 @@ fn set_up(port: u16, m: &MidiOut) -> Vec<(u16, [u8; 3])> {
     let bank =
         m.bank.into_iter().flat_map(|b| [[0xb0 | ch, 0, (b >> 7) as u8 & 0x7f], [0xb0 | ch, 32, b as u8 & 0x7f]]);
     // The sound picked first, as it brings its own knobs.
-    let knobs = m.controls.iter().filter_map(|(n, v)| Some([0xb0 | ch, *n, (*v)?]));
+    let knobs = m.controls.iter().filter_map(|(n, v)| Some([0xb0 | ch, *n, (*v)?.round() as u8]));
     bank.chain(m.program.map(|n| [0xc0 | ch, n & 0x7f, 0])).chain(knobs).map(|b| (port, b)).collect()
 }
 
@@ -82,8 +82,10 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
         }
         // Its knobs as the song turns them, looked at as often as a cable has room for.
         let end = t.strip.automation.iter().filter_map(|l| l.points.last()).map(|p| p.tick).max().unwrap_or(-1);
+        // The end itself too, wherever it falls between two looks.
+        let looks = (0..=end).step_by(MOVES).chain((end >= 0).then_some(end));
         let mut told: HashMap<u8, u8> = HashMap::new();
-        for (id, tick, v) in automation::moves(&t.strip.automation, (0..=end).step_by(MOVES)) {
+        for (id, tick, v) in automation::moves(&t.strip.automation, looks) {
             let v = v.round().clamp(0.0, 127.0) as u8;
             if id.slot == Slot::Source && told.insert(id.index, v) != Some(v) {
                 s.lines.push(Line { at: tempo.sample_at(tick as f64) as u64, port, bytes: [0xb0 | c, id.index, v] });
@@ -211,6 +213,15 @@ impl Hand {
         for l in s.lines[..self.next].iter().rev().filter(|l| l.bytes[0] & 0xf0 == 0xb0) {
             if seen.insert((l.port, l.bytes[0], l.bytes[1])) {
                 out(l.port, l.bytes);
+            }
+        }
+        // One the song turns only later stands where it was put by hand.
+        for l in s.lines[self.next..].iter().filter(|l| l.bytes[0] & 0xf0 == 0xb0) {
+            let same = |(p, b): &&(u16, [u8; 3])| *p == l.port && b[..2] == l.bytes[..2];
+            if seen.insert((l.port, l.bytes[0], l.bytes[1]))
+                && let Some((p, b)) = s.set.iter().find(same)
+            {
+                out(*p, *b);
             }
         }
     }
@@ -390,7 +401,7 @@ mod tests {
             channel: 2,
             program: Some(5),
             bank: Some(130),
-            controls: vec![(74, Some(9)), (71, None)],
+            controls: vec![(74, Some(9.4)), (71, None)],
         };
         p.set_sound(4, Sound::Midi(m));
         p.patterns[0].notes[4] = vec![super::super::Note::new(96, 48, 40, 127)];
@@ -426,6 +437,21 @@ mod tests {
         let (mut h, mut got) = (Hand::default(), Vec::new());
         h.seek(&s, 48_000, |_, b| got.push(b));
         assert!(matches!(got[..], [[0xb0, 74, 62..=65]]), "{got:?}");
+        // Turned by hand before the song turns it from the second bar on, from the start it is as it was put.
+        let mut q = p.clone();
+        if let Sound::Midi(m) = &mut q.channels[4].sound {
+            m.turn(74, 90.0);
+        }
+        q.clips.last_mut().unwrap().at = 16;
+        if let Kind::Automation { points, .. } = &mut q.clips.last_mut().unwrap().kind {
+            *points = vec![Point::new(0.0, 1.0), Point::new(0.9973, 0.5), Point::new(0.9973, 0.0)];
+        }
+        let b2 = to_studio(&q, &clips(&q, What::Song), 0, &mut Decoded::default());
+        let late = score(&q, &b2, 0, 48_000.0);
+        got.clear();
+        h.seek(&late, 0, |_, b| got.push(b));
+        assert_eq!(got, [[0xb0, 74, 90]]);
+        assert_eq!(late.lines.iter().rev().find(|l| l.bytes[0] == 0xb0).unwrap().bytes[2], 0, "its last point is told");
         // Turned by hand where the song leaves it, only that knob is told; another sound tells them all.
         let with = |f: &dyn Fn(&mut MidiOut)| {
             let mut q = p.clone();

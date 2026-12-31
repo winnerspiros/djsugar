@@ -308,9 +308,9 @@ impl Pattern {
 }
 
 /// One of a hardware synth's knobs as it is kept: its controller and where it stands, if it was turned.
-fn control(v: &Value) -> Option<(u8, Option<u8>)> {
+fn control(v: &Value) -> Option<(u8, Option<f32>)> {
     let n = u8::try_from(v.get(0)?.as_u64()?).ok().filter(|n| *n < super::outside::CONTROLS)?;
-    Some((n, v.get(1).and_then(Value::as_u64).map(|x| x.min(127) as u8)))
+    Some((n, v.get(1).and_then(Value::as_f64).map(|x| (x as f32).clamp(0.0, 127.0))))
 }
 
 impl Zone {
@@ -691,7 +691,7 @@ mod tests {
             channel: 3,
             program: Some(7),
             bank: Some(130),
-            controls: vec![(74, Some(90)), (1, None)],
+            controls: vec![(74, Some(90.25)), (1, None)],
         };
         p.add_channel("Hard", Sound::Midi(midi));
         let plugin = PluginRef {
