@@ -158,8 +158,8 @@ impl Create {
         rows(p, roll, &self.project, sound, r.x, open);
         lines(p, roll, &self.project, pat);
         ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
-        notes(p, roll, open, look::hue(ch));
         steps::draw(p, roll);
+        notes(p, roll, open, look::hue(ch));
         held(p, roll);
         let head = head.map(|at| roll.grid.x_of(at * STEP as f32)).filter(|x| *x >= g.x && *x < g.x + g.w);
         if let Some(x) = head {
@@ -386,7 +386,8 @@ impl Create {
             }
             Menu::Tools => {
                 let more = MORE.iter().map(|m| (m.0, Quick::More(m.1)));
-                let quicks = QUICK.iter().copied().chain(more).map(|q| one(q.0, false, Pr::Quick(q.1))).collect();
+                let on = |q| q == Quick::Carry && roll.carry || q == Quick::Slide && roll.slide;
+                let quicks = QUICK.iter().copied().chain(more).map(|q| one(q.0, on(q.1), Pr::Quick(q.1))).collect();
                 let tools = Tool::ALL.iter().map(|&l| one(l.name(), false, Pr::Tool(l))).collect();
                 let feels: Vec<&str> = ideas::FEELS.iter().map(|f| f.0).collect();
                 let catch = vec![

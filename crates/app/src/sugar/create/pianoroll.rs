@@ -645,6 +645,11 @@ impl Roll {
         self.push() != (0.0, 0.0)
     }
 
+    /// Every key heard is let go at the next frame.
+    pub(super) fn still(&mut self) {
+        self.want.clear();
+    }
+
     /// The keys sounding, a bit each.
     pub fn ringing(&self) -> u128 {
         self.want.iter().fold(0, |m, k| m | 1 << (k & 127))
@@ -2195,11 +2200,15 @@ impl Create {
 
     /// A letter let go: the note it held ends.
     pub(super) fn roll_key_up(&mut self, c: char) {
-        let low = LOW_KEYS.find(c).map(|k| 60 + k as u8);
-        let Some(key) = low.or_else(|| HIGH_KEYS.find(c).map(|k| 72 + k as u8)) else { return };
+        if LOW_KEYS.find(c).or_else(|| HIGH_KEYS.find(c)).is_none() {
+            return;
+        }
+        let ours = self.roll.steps.on || self.roll.steps.holds(Hand::Typed(c));
         self.key_up(Hand::Typed(c));
-        let keys = self.stamped(key);
-        self.roll.want.retain(|k| !keys.contains(k));
+        if ours {
+            let Roll { want, steps, .. } = &mut *self.roll;
+            want.retain(|&k| steps.sounds(k));
+        }
     }
 
     /// Moves the chosen notes, or all, by `by` ticks, as far as the first can go.
@@ -2711,6 +2720,12 @@ mod tests {
         assert_eq!((notes(&s).len(), s.create.roll.marker), (3, STEP));
         s.create_key(Key::Backspace, plain);
         assert_eq!((notes(&s).len(), s.create.roll.marker), (0, 0));
+        // Taken back while it is held, it falls silent as it is let go.
+        s.create_key(Key::Char('z'), plain);
+        assert_eq!(s.create.roll.want, [60]);
+        s.create_key(Key::Backspace, plain);
+        s.create_key_up(Key::Char('z'));
+        assert_eq!((notes(&s).len(), s.create.roll.want.len()), (0, 0));
         // A chord is one step to undo.
         s.create.step_down(Typed('a'), ch, 60, 90);
         s.create.step_down(Typed('b'), ch, 64, 90);
@@ -3188,6 +3203,18 @@ mod tests {
                 c.open_tool(Tool::Props);
             });
             shoot("notes", &|c| c.roll.menu = Some(Menu::Notes));
+            shoot("slides", &|c| {
+                let slide = |at: u32, len, key| Note { carry: true, ..Note::new(at * STEP, len * STEP, key, 100) };
+                let v = &mut c.project.patterns[0].notes[4];
+                v.extend([slide(4, 2, 65), slide(10, 4, 80), slide(11, 1, 58)]);
+                c.roll.carry = true;
+            });
+            shoot("step", &|c| {
+                c.step_do(St::On);
+                c.step_do(St::Dot);
+                c.roll.marker = 6 * STEP;
+            });
+            shoot("quantize", &|c| c.open_tool(Tool::Quantize));
         }
     }
 
