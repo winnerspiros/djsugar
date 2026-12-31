@@ -180,17 +180,6 @@ impl Clip {
         self.fine = (a.1, l.1, o.1);
     }
 
-    /// The take after the one playing, round to the first; true when there was another.
-    pub fn next_take(&mut self) -> bool {
-        let Kind::Audio(path) = &mut self.kind else { return false };
-        let Some(i) = self.takes.iter().position(|t| t == path) else { return false };
-        if self.takes.len() < 2 {
-            return false;
-        }
-        *path = self.takes[(i + 1) % self.takes.len()].clone();
-        true
-    }
-
     /// Which take plays, from 1, and how many there are.
     pub fn take_of(&self) -> Option<(usize, usize)> {
         let Kind::Audio(path) = &self.kind else { return None };

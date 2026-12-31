@@ -452,8 +452,7 @@ mod tests {
         assert_eq!(p.add_take(Some(c), "/t/2.opus".into(), 0, 0), c);
         assert_eq!(p.clips[c].take_of(), Some((2, 2)), "the new take plays");
         assert!(p.cut_clip(c, 32 * STEP));
-        assert!(p.clips[c].next_take());
-        assert_eq!(p.clips[c].kind, Kind::Audio("/t/1.opus".into()));
+        p.clips[c].kind = Kind::Audio(p.clips[c].takes[0].clone());
         assert_eq!(p.clips.last().unwrap().kind, Kind::Audio("/t/2.opus".into()), "comped: each piece its take");
     }
 

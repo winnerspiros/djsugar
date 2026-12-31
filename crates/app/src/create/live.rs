@@ -66,6 +66,9 @@ impl Place {
     }
 }
 
+/// The launcher's timeline, in steps: past any set played on it, so it never comes round to its start.
+const STAGE: u32 = 1 << 20;
+
 /// A clock followed from this far (beats) off is caught up with a jump.
 const DRIFT: f64 = 0.125;
 
@@ -382,6 +385,16 @@ impl Live {
         self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().meters.pitch(id, slot))
     }
 
+    /// The outside plugins running, and where one is by our numbers: a strip's slot, or a channel's instrument.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn plugin(&self, n: usize, slot: Option<u8>) -> Option<(&studio::plugin::Plugins, studio::plugin::Place)> {
+        let (strip, slot) = match slot {
+            Some(k) => (*self.strips.get(n)?, Slot::Insert(k)),
+            None => (self.tracks.get(n).copied().flatten()?, Slot::Source),
+        };
+        Some((self.studio.plugins(), studio::plugin::Place { strip, slot }))
+    }
+
     /// Picks the strip [`Live::scope`] hears.
     pub fn watch(&self, strip: usize) {
         if let Some(&id) = self.strips.get(strip) {
@@ -503,7 +516,7 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let (from, to) = match what {
         What::Song => plan.region.unwrap_or((plan.from.min(p.song_steps().saturating_sub(1)), p.song_steps())),
         What::Pattern(i) => (0, p.patterns[i.min(p.patterns.len() - 1)].ticks() / super::STEP),
-        What::Launched => (0, render::launch_steps(p)),
+        What::Launched => (0, STAGE),
     };
     let lead = plan.lead;
     // Clips cut where playing starts, then moved so that start falls after the count-in.
@@ -521,6 +534,7 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let mut b = render::to_studio(p, &clips, if what == What::Song { shift } else { 0 }, decoded);
     let steps = to.saturating_sub(from).max(1);
     match (plan.click, lead) {
+        (true, _) if what == What::Launched => stage_click(&mut b.project, p),
         (true, _) => render::click(&mut b.project, p, shift, 0, lead + steps),
         (false, 1..) => render::click(&mut b.project, p, shift, 0, lead),
         _ => {}
@@ -529,6 +543,16 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let start = i64::from(lead * super::STEP) * TICK;
     b.project.looped = Some((start, start + span));
     (b, span)
+}
+
+/// The metronome under the launcher's timeline: a bar of clicks, looped, as launches count in the song's metre.
+fn stage_click(sp: &mut studio::Project, p: &Project) {
+    let bar = p.bar_steps().max(1);
+    let plain = Project { sig: p.sig, ..Project::default() };
+    render::click(sp, &plain, 0, 0, bar);
+    if let Some(c) = sp.tracks.last_mut().and_then(|t| t.clips.last_mut()) {
+        c.len = i64::from(STAGE * super::STEP) * TICK;
+    }
 }
 
 #[cfg(test)]
