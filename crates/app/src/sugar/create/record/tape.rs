@@ -1,6 +1,7 @@
 //! An input kept as it comes by a thread of its own, so a take goes on while the screen is busy or away, and laid
 //! in time: which part of it was played along with which part of the song.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,18 +25,35 @@ struct Kept {
     /// Whether what comes is kept, or only its level told.
     on: bool,
     gain: f32,
+    /// Lanes to a frame, one after another in all that is held.
+    lanes: usize,
     frames: Vec<[f32; 2]>,
     /// The input's count at the first frame kept.
     from: u64,
     peaks: Vec<f32>,
+    /// What came lately while nothing was kept, for what was played before Record was pressed.
+    before: VecDeque<[f32; 2]>,
+    /// The most of it held, in frames.
+    most: usize,
     level: f32,
     /// When the screen last asked for the level.
     looked: Instant,
 }
 
 impl Kept {
-    fn new(on: bool, gain: f32) -> Kept {
-        Kept { on, gain, frames: Vec::new(), from: 0, peaks: Vec::new(), level: 0.0, looked: Instant::now() }
+    fn new(on: bool, gain: f32, most: usize, lanes: usize) -> Kept {
+        Kept {
+            on,
+            gain,
+            lanes,
+            frames: Vec::new(),
+            from: 0,
+            peaks: Vec::new(),
+            before: VecDeque::new(),
+            most,
+            level: 0.0,
+            looked: Instant::now(),
+        }
     }
 }
 
@@ -44,17 +62,23 @@ impl Kept {
         let top = |x: &[[f32; 2]]| x.iter().fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
         self.level = self.level.max(top(x) * self.gain);
         if !self.on {
+            self.before.extend(x.iter().map(|f| f.map(|v| v * self.gain)));
+            self.before.drain(..self.before.len().saturating_sub(self.most));
             return;
         }
         if self.frames.is_empty() {
             self.from = came;
         }
-        let first = self.frames.len() / PEAK;
+        let block = PEAK * self.lanes;
+        let first = self.frames.len() / block;
         self.frames.extend(x.iter().map(|f| f.map(|v| v * self.gain)));
         self.peaks.truncate(first);
-        self.peaks.extend(self.frames[first * PEAK..].chunks(PEAK).map(top));
+        self.peaks.extend(self.frames[first * block..].chunks(block).map(top));
     }
 }
+
+/// Seconds held of what came before Record was pressed.
+pub const BEFORE: usize = 60;
 
 /// How often the thread looks for more.
 const LOOK: Duration = Duration::from_millis(10);
@@ -71,6 +95,8 @@ pub struct Tape {
     pub rate: u32,
     pub name: String,
     pub channels: usize,
+    /// Picks of the input's channels taken at once.
+    pub lanes: usize,
     /// Whether the count is only brought up to date at each look, so its latest is nearest the truth.
     pub looked: bool,
     thread: Option<std::thread::JoinHandle<Option<MasterFeed>>>,
@@ -85,12 +111,16 @@ impl std::fmt::Debug for Tape {
 impl Tape {
     /// Runs `input`, the main mix at `rate`.
     pub fn new(mut input: Input, rate: u32) -> Result<Tape, String> {
-        let kept = Arc::new(Mutex::new(Kept::new(false, 1.0)));
+        let kept = Arc::new(Mutex::new(Kept::new(false, 1.0, 0, 1)));
         let (stop, away) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (came, lost, rate, name, channels, looked) = match &input {
             Input::Line(l) => (l.came.clone(), l.lost.clone(), l.rate, l.name.clone(), l.channels, false),
             Input::Mix(_) => (Arc::default(), Arc::default(), rate, "All that plays".into(), 2, true),
         };
+        let lanes = if let Input::Line(l) = &input { l.lanes } else { 1 };
+        if let Ok(mut k) = kept.lock() {
+            (k.most, k.lanes) = (BEFORE * rate as usize * lanes, lanes);
+        }
         let thread = std::thread::Builder::new().name("tape".into()).spawn({
             let (kept, stop, came, away) = (kept.clone(), stop.clone(), came.clone(), away.clone());
             move || {
@@ -117,7 +147,7 @@ impl Tape {
                             last = true;
                         }
                     }
-                    total += x.len() as u64;
+                    total += (x.len() / lanes) as u64;
                     if last {
                         break;
                     }
@@ -134,23 +164,33 @@ impl Tape {
             }
         });
         let thread = Some(thread.map_err(|e| e.to_string())?);
-        Ok(Tape { kept, stop, lost, away, came, rate, name, channels, looked, thread })
+        Ok(Tape { kept, stop, lost, away, came, rate, name, channels, lanes, looked, thread })
     }
 
     /// Keeps what comes from now on, starting anew.
     pub fn keep(&self) {
         if let Ok(mut k) = self.kept.lock() {
-            *k = Kept::new(true, k.gain);
+            *k = Kept::new(true, k.gain, k.most, k.lanes);
         }
     }
 
     /// Stops keeping, and hands over what was: the sound, and the input's count at its first frame.
-    pub fn cut(&self) -> (Vec<[f32; 2]>, u64) {
+    pub fn cut(&self) -> (Vec<Vec<[f32; 2]>>, u64) {
         // What has come but was not looked for yet belongs to the take.
         std::thread::sleep(LOOK * 2);
-        let Ok(mut k) = self.kept.lock() else { return (Vec::new(), 0) };
+        let Ok(mut k) = self.kept.lock() else { return (vec![Vec::new()], 0) };
         k.on = false;
-        (std::mem::take(&mut k.frames), k.from)
+        let all = std::mem::take(&mut k.frames);
+        if self.lanes == 1 {
+            return (vec![all], k.from);
+        }
+        ((0..self.lanes).map(|n| all.iter().skip(n).step_by(self.lanes).copied().collect()).collect(), k.from)
+    }
+
+    /// Hands over what came in the last [`BEFORE`] seconds while nothing was kept, all lanes together.
+    pub fn before(&self) -> Vec<[f32; 2]> {
+        let all: Vec<[f32; 2]> = self.kept.lock().map_or(Vec::new(), |mut k| std::mem::take(&mut k.before).into());
+        together(&all, self.lanes)
     }
 
     pub fn gain(&self, g: f32) {
@@ -169,7 +209,7 @@ impl Tape {
 
     /// Seconds kept so far.
     pub fn seconds(&self) -> f32 {
-        self.kept.lock().map_or(0.0, |k| k.frames.len() as f32 / self.rate as f32)
+        self.kept.lock().map_or(0.0, |k| (k.frames.len() / k.lanes) as f32 / self.rate as f32)
     }
 
     /// The loudest sample of each of `n` spans of `per` input frames from count `from`, for drawing.
@@ -256,6 +296,36 @@ pub fn passes(beats: &[Beat], (out, rate): (f64, f64), late: f64, looped: (u64, 
     made.filter(|p| p.to > p.from).collect()
 }
 
+/// The lanes of each frame summed.
+pub fn together(x: &[[f32; 2]], lanes: usize) -> Vec<[f32; 2]> {
+    x.chunks_exact(lanes).map(|f| f.iter().fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]])).collect()
+}
+
+/// Seconds the input lies behind the mix's count, by the middle of many buffers.
+fn apart(beats: &[Beat], (out, rate): (f64, f64)) -> f64 {
+    let mut d: Vec<f64> = beats.iter().map(|b| b.came as f64 / rate - b.out as f64 / out).collect();
+    d.sort_by(f64::total_cmp);
+    d.get(d.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// Seconds from a probe's start in the mix, at its frame `began`, to its coming in: `x` is what was recorded, whose
+/// first frame the input counted as `first`. None when it was not heard clearly.
+pub fn delay(
+    probe: &[f32],
+    began: u64,
+    beats: &[Beat],
+    (x, first): (&[[f32; 2]], u64),
+    (out, rate): (f64, f64),
+) -> Option<f64> {
+    let mono = x.iter().map(|f| (f[0] + f[1]) * 0.5).collect();
+    let heard = djsugar_studio::Sample::mono(rate as f32, mono).at_rate(out as f32);
+    // Where in the recording the mix played the probe, had it come at once.
+    let from = (began as f64 / out + apart(beats, (out, rate))) * out - first as f64 / rate * out;
+    let at = from.max(0.0) as usize;
+    let d = djsugar_engine::round_trip::delay_fine(probe, heard.left.get(at..)?)?;
+    Some((d + at as f64 - from) / out).filter(|d| (0.0..0.9).contains(d))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +346,20 @@ mod tests {
                 Beat { at, ..b }
             })
             .collect()
+    }
+
+    #[test]
+    fn several_inputs_at_once_are_told_apart() {
+        let (line, mut feed) = Line::fed(8_000, 3);
+        let tape = Tape::new(Input::Line(line), 48_000).unwrap();
+        tape.keep();
+        let x: Vec<[f32; 2]> = (0..3_000).map(|i| [(i % 3) as f32 * 0.1, 0.0]).collect();
+        feed(&x);
+        let (all, _) = tape.cut();
+        assert_eq!(all.iter().map(Vec::len).collect::<Vec<_>>(), [1_000; 3]);
+        assert!(all.iter().enumerate().all(|(n, l)| l.iter().all(|f| f[0] == n as f32 * 0.1)));
+        assert_eq!(tape.came.load(Ordering::Acquire), 1_000);
+        assert!((together(&x, 3)[0][0] - 0.3).abs() < 1e-6);
     }
 
     #[test]
@@ -314,11 +398,12 @@ mod tests {
 
     #[test]
     fn a_tape_keeps_what_comes_only_when_told_and_tells_its_level() {
-        let (line, mut feed) = Line::fed(8_000);
+        let (line, mut feed) = Line::fed(8_000, 1);
         let tape = Tape::new(Input::Line(line), 48_000).unwrap();
         feed(&[[0.5, -0.8]; 1_000]);
         std::thread::sleep(LOOK * 4);
         assert_eq!(tape.level(), 0.8);
+        assert_eq!((tape.before().len(), tape.before().len()), (1_000, 0), "what came before is handed over once");
         tape.gain(0.5);
         tape.keep();
         feed(&[[0.25, 0.4]; 2_000]);
@@ -326,7 +411,8 @@ mod tests {
         std::thread::sleep(LOOK * 4);
         tape.columns(1_000.0, 1_000.0, 4, &mut cols);
         assert_eq!(cols, [0.2, 0.2, 0.2, 0.0]);
-        let (x, from) = tape.cut();
+        let (mut x, from) = tape.cut();
+        let x = x.remove(0);
         assert_eq!((x.len(), x[0], from), (2_000, [0.125, 0.2], 1_000));
         assert!(!tape.is_away());
         std::thread::sleep(AWAY + LOOK * 10);

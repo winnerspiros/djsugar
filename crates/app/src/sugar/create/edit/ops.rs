@@ -4,8 +4,9 @@
 use djsugar_studio::Sample;
 use djsugar_studio::dsp::db_to_gain;
 use djsugar_studio::fx::{Block, EffectSpec, MOST};
+use djsugar_studio::loudness::{BANDS, match_eq, measure};
 
-use super::{repair, spectrum};
+use super::{repair, spectrum, warp};
 use crate::create::curve;
 
 /// A stem of a split song kept alone, or taken out.
@@ -90,6 +91,18 @@ pub enum Op {
     /// The pitches between two, and what is outside them, at these gains.
     Band((f32, f32), f32, f32),
     Effect(Box<EffectSpec>),
+    /// Its tone brought so much of the way (0 to 1) to a sound with this spectrum.
+    Match(Box<[f32; BANDS.len()]>, f32),
+    /// Its end led into its start by what comes before the start, so it goes round without a click.
+    Round,
+    /// Each place pulled to another, all of it so many frames long after; drums keep their attacks.
+    Warp {
+        pulls: Vec<warp::Pull>,
+        end: usize,
+        drums: bool,
+    },
+    /// Notes moved to other keys.
+    Tune(Vec<warp::Shift>),
     /// The volume and pan drawn over the whole sound.
     Shape(Box<Drawn>),
     Voice(Voices),
@@ -141,6 +154,10 @@ impl Op {
             Op::TrimEnds(_) => "Trim silence",
             Op::Band(..) => "Spectral edit",
             Op::Effect(i) => i.kind.name(),
+            Op::Match(..) => "Match",
+            Op::Round => "Smooth loop",
+            Op::Warp { .. } => "Warp",
+            Op::Tune(_) => "Tune notes",
             Op::Shape(_) => "Drawn levels",
             Op::Voice(Voices::Only) => "Voice only",
             Op::Voice(Voices::Without) => "No voice",
@@ -150,7 +167,8 @@ impl Op {
     /// Seconds of the sound on either side it wants to hear, for its edges to come out as its middle does.
     pub fn margin(&self) -> f32 {
         match self {
-            Op::Denoise(..) | Op::Dehum | Op::Effect(_) => 0.5,
+            Op::Denoise(..) | Op::Dehum | Op::Effect(_) | Op::Match(..) => 0.5,
+            Op::Round => ROUND,
             Op::Band(..) | Op::Declick(_) | Op::Declip => 0.1,
             _ => 0.0,
         }
@@ -163,8 +181,11 @@ impl Op {
         if lead + after == 0 {
             return self.work(s.clone());
         }
-        if let Op::Effect(i) = self {
-            return effect(i, s, lead, after);
+        match self {
+            Op::Effect(i) => return effect(i, s, lead, after),
+            Op::Match(to, share) => return effect(&matched(&s.trimmed(lead, lead + n), to, *share), s, lead, after),
+            Op::Round => return round(s, lead, after),
+            _ => {}
         }
         let own = s.trimmed(lead, lead + n);
         let made = self.work(s.clone())?;
@@ -223,7 +244,7 @@ impl Op {
                 if top > 1e-6 { s.gained(db_to_gain(*db) / top, false) } else { s }
             }
             Op::Loudness(lufs) => {
-                let r = djsugar_studio::loudness::measure(&s.left, &s.right, s.rate);
+                let r = measure(&s.left, &s.right, s.rate);
                 if !r.integrated.is_finite() {
                     return Err("Too short or too quiet to tell its loudness".into());
                 }
@@ -280,6 +301,14 @@ impl Op {
             }
             Op::Band(hz, inside, outside) => spectrum::band(&s, *hz, *inside, *outside),
             Op::Effect(i) => return effect(i, &s, 0, 0),
+            Op::Match(to, share) => return effect(&matched(&s, to, *share), &s, 0, 0),
+            Op::Round => return round(&s, 0, 0),
+            Op::Warp { pulls, end, drums } => {
+                let sound = if *drums { warp::drums(&s, *end, pulls) } else { warp::bend(&s, *end, pulls, &[]) };
+                let starts = std::iter::once(0).chain(pulls.iter().map(|p| p.1)).collect();
+                return Ok(Done { starts, ..Done::new(sound) });
+            }
+            Op::Tune(notes) => warp::bend(&s, n, &[], notes),
             Op::Shape(d) => {
                 d.put_on(&mut s);
                 s
@@ -402,6 +431,31 @@ fn effect(spec: &EffectSpec, s: &Sample, lead: usize, after: usize) -> Result<Do
     Ok(Done { tail, ..Done::new(sound) })
 }
 
+/// The EQ that brings `s` to a spectrum.
+fn matched(s: &Sample, to: &[f32; BANDS.len()], share: f32) -> EffectSpec {
+    match_eq(&measure(&s.left, &s.right, s.rate).spectrum, to, share)
+}
+
+/// The most of a loop's end that leads into its start, in seconds.
+const ROUND: f32 = 0.05;
+
+fn round(s: &Sample, lead: usize, after: usize) -> Result<Done, String> {
+    let n = s.len() - lead - after;
+    let span = lead.min(n / 2);
+    if span < 16 {
+        return Err("There is no sound before it to lead into its start: pick a part further in".into());
+    }
+    let mut out = s.trimmed(lead, lead + n);
+    for i in 0..span {
+        // Equal power: the two are seldom in step.
+        let (b, a) = (std::f32::consts::FRAC_PI_2 * (i + 1) as f32 / span as f32).sin_cos();
+        let (to, from) = (n - span + i, lead - span + i);
+        out.left[to] = out.left[to] * a + s.left[from] * b;
+        out.right[to] = out.right[to] * a + s.right[from] * b;
+    }
+    Ok(Done::new(out))
+}
+
 /// The singing of `s`, or all but it, split on the chip.
 fn voice(s: &Sample, which: Voices) -> Result<Sample, String> {
     let frames: Vec<[f32; 2]> = s.left.iter().zip(&s.right).map(|(l, r)| [*l, *r]).collect();
@@ -500,6 +554,34 @@ mod tests {
         assert_eq!(out.len(), 28_000);
         assert!((out.left[0] - s.left[10_000]).abs() < 1e-4 && (out.left[27_999] - s.left[37_999]).abs() < 1e-3);
         assert!(peak(&out.trimmed(2_000, 26_000)) < 0.005, "and its middle is worked");
+    }
+
+    #[test]
+    fn a_loop_smoothed_ends_where_its_start_begins() {
+        let s = Sample::mono(RATE, (0..48_000).map(|i| (i as f32 * 0.0313).sin() * 0.5).collect());
+        let jump = |x: &Sample| (x.left[x.len() - 1] - x.left[0]).abs();
+        let own = s.trimmed(10_000, 30_100);
+        let out = Op::Round.run(&s.trimmed(7_600, 30_100), 2_400, 0).unwrap().sound;
+        assert!(out.len() == own.len() && jump(&own) > 0.1 && jump(&out) < 0.02, "{} to {}", jump(&own), jump(&out));
+        assert!(Op::Round.run(&own, 0, 0).is_err(), "nothing leads into it");
+    }
+
+    #[test]
+    fn a_dull_sound_is_matched_to_a_bright_one() {
+        let mut n = djsugar_studio::dsp::Noise::default();
+        let bright = Sample::mono(RATE, (0..96_000).map(|_| n.white() * 0.2).collect());
+        let mut low = 0.0;
+        let dull = |x: &f32| {
+            low += (x - low) * 0.15;
+            low
+        };
+        let dull = Sample::mono(RATE, bright.left.iter().map(dull).collect());
+        let tone = |s: &Sample| measure(&s.left, &s.right, RATE).spectrum;
+        let top = |t: &[f32; BANDS.len()]| t[25] - t[12];
+        let to = tone(&bright);
+        let out = run(Op::Match(Box::new(to), 1.0), &dull).sound;
+        let (before, after, want) = (top(&tone(&dull)), top(&tone(&out)), top(&to));
+        assert!((after - want).abs() < (before - want).abs() * 0.5, "{before} to {after}, wanted {want}");
     }
 
     #[test]

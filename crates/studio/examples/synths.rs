@@ -40,6 +40,7 @@ fn main() {
         ("Struck, vibraphone", Kind::Struck, vec![(0, 6.0)]),
         ("Organ, three drawbars", Kind::Organ, Vec::new()),
         ("Electric piano, tines", Kind::Epiano, vec![(5, 1.0)]),
+        ("Piano, sixteen keys from the bass up", Kind::Piano, vec![(3, 1.0)]),
         ("Electric piano, reeds, tremolo, chorus", Kind::Epiano, vec![(0, 1.0), (5, 1.0), (9, 0.5), (12, 0.5)]),
         (
             "Drum, a snare with metal, four ringing",

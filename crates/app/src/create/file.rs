@@ -154,12 +154,14 @@ impl Play {
         json!({
             "arp": self.arp.name(), "arp_step": self.arp_step, "octaves": self.octaves, "echoes": self.echoes,
             "echo_step": self.echo_step, "echo_fall": self.echo_fall, "echo_pitch": self.echo_pitch, "gate": self.gate,
-            "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift,
+            "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift, "chord": self.chord_name(),
+            "voices": self.voices,
+            "glide": self.glide, "root": self.root, "track": self.track, "track_mid": self.track_mid,
         })
     }
 
     fn from_json(v: &Value) -> Self {
-        let (d, arp) = (Play::default(), v.text("arp"));
+        let (d, arp, chord) = (Play::default(), v.text("arp"), v.text("chord"));
         let int = |k: &str, or: i64, a: i64, b: i64| v.get(k).and_then(Value::as_i64).unwrap_or(or).clamp(a, b);
         Play {
             arp: Arp::ALL.into_iter().find(|a| a.name() == arp).unwrap_or_default(),
@@ -169,11 +171,20 @@ impl Play {
             echo_step: int("echo_step", d.echo_step.into(), 1, i64::from(PPQ) * 4) as u32,
             echo_fall: v.num("echo_fall", d.echo_fall).clamp(0.0, 1.0),
             echo_pitch: int("echo_pitch", 0, -24, 24) as i8,
-            gate: int("gate", 0, 0, 100) as u8,
+            gate: int("gate", 0, 0, 200) as u8,
             cut: int("cut", 0, 0, 99) as u8,
             mono: v.on("mono"),
             swing: v.num("swing", 1.0).clamp(0.0, 1.0),
             shift: int("shift", 0, -i64::from(STEP), i64::from(STEP)) as i32,
+            chord: Play::CHORDS.iter().position(|c| c.0 == chord).unwrap_or(0) as u8,
+            voices: int("voices", 0, 0, 64) as u8,
+            glide: v.on("glide"),
+            root: int("root", 60, 0, 127) as u8,
+            track: std::array::from_fn(|i| {
+                let by = v.get("track").and_then(|t| t.get(i)).and_then(Value::as_f64).unwrap_or(0.0);
+                (by as f32).clamp(-1.0, 1.0)
+            }),
+            track_mid: int("track_mid", 60, 0, 127) as u8,
         }
     }
 }
@@ -255,11 +266,12 @@ impl Note {
 
 impl Pattern {
     fn to_json(&self) -> Value {
-        // Only the steps that have something besides velocity: [step, pan, fine, pitch, shift, modulation, chance].
+        // Only the steps that have something besides velocity: [step, pan, fine, pitch, shift, modulation, chance, release].
         let hits = |row: &Vec<Hit>| {
             let odd = row.iter().enumerate().filter(|(_, h)| **h != Hit::default());
             Value::Array(
-                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance])).collect(),
+                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.release]))
+                    .collect(),
             )
         };
         json!({
@@ -293,6 +305,7 @@ impl Pattern {
                     shift: item(h, 4, 0, (-i64::from(STEP), i64::from(STEP))) as i8,
                     modulation: item(h, 5, 0, (0, 127)) as u8,
                     chance: item(h, 6, 100, (1, 100)) as u8,
+                    release: item(h, 7, 64, (0, 127)) as u8,
                 };
             }
         }
@@ -406,7 +419,7 @@ impl Project {
             false => arrangement(&a.name, &a.clips, &a.markers, a.looped),
         });
         json!({
-            "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "sig": self.sig,
+            "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "pitch": self.pitch, "sig": self.sig,
             "swing": self.swing, "root": self.root, "scale": self.scale, "compensate": self.compensate,
             "channels": list(&self.channels, Channel::to_json), "patterns": list(&self.patterns, Pattern::to_json),
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
@@ -476,6 +489,7 @@ impl Project {
             name: v.text("name"),
             about: v.text("about"),
             bpm: v.num("bpm", 124.0).clamp(20.0, 300.0),
+            pitch: v.num("pitch", 0.0).clamp(-12.0, 12.0),
             sig: v.get("sig").map_or((4, 4), |s| sig(s, 0)),
             swing: v.num("swing", 0.0).clamp(0.0, 1.0),
             channels,
@@ -675,6 +689,12 @@ mod tests {
             mono: true,
             swing: 0.25,
             shift: -5,
+            chord: 11,
+            voices: 3,
+            glide: true,
+            root: 48,
+            track: [0.5, -1.0, 0.25],
+            track_mid: 64,
         };
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {
@@ -688,7 +708,7 @@ mod tests {
             colour: 4,
             ..pat.notes[4][0]
         };
-        *pat.hit_mut(1, 4) = Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, chance: 44 };
+        *pat.hit_mut(1, 4) = Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, chance: 44, release: 100 };
         (pat.loops[2], pat.colour) = (12, 5);
         p.clips.push(Clip { offset: 3, colour: 2, ..Clip::new(1, 16, 16, Kind::Audio("/music/b.flac".into())) });
         let points = vec![Point { ease: Ease::Steps(3), ..Point::new(0.0, 0.2) }, Point::new(1.0, 0.9)];

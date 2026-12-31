@@ -4,7 +4,7 @@
 use super::playlist::Hold;
 use super::playlist_menu::Menu;
 use super::*;
-use crate::create::{CHANNEL_PITCH, Point, SLOTS, TEMPO, level_at};
+use crate::create::{CHANNEL_PITCH, Point, SLOTS, level_at, of_song};
 use djsugar_studio::automation::{Ease, thinned};
 
 /// Done to the open automation clip.
@@ -74,7 +74,8 @@ pub(super) fn shape(n: usize, len: u32, rate: u32) -> Vec<Point> {
         seed ^= seed << 5;
         (seed >> 8) as f32 / (1 << 24) as f32
     };
-    let (line, s) = (Ease::LINE, Ease::Smooth(0.35));
+    // Half a turn of a cosine from one point to the next: round at the top and the bottom.
+    let (line, s) = (Ease::LINE, Ease::Wave(1));
     let mut out = Vec::new();
     for k in 0..count {
         let a = k as f32 * each;
@@ -105,10 +106,10 @@ pub(super) fn shape(n: usize, len: u32, rate: u32) -> Vec<Point> {
     out
 }
 
-/// Whether a line in the song turns knob `id`: the tempo has a lane of its own, and a channel's pitch is set as its
-/// notes are laid out.
+/// Whether a line in the song turns knob `id`: the tempo has a lane of its own, and pitches are set as notes
+/// are laid out.
 fn rides(id: ParamId) -> bool {
-    id != TEMPO && (id.slot, id.index) != (Slot::Source, CHANNEL_PITCH)
+    !of_song(id) && (id.slot, id.index) != (Slot::Source, CHANNEL_PITCH)
 }
 
 /// A knob being turned: the value it had last, and its moves as (step, level).
@@ -470,6 +471,7 @@ mod tests {
         }
         let sine = shape(4, 64, 16);
         let at = |f: f32| level_at(&sine, f);
+        assert!((at(0.0625) - 0.5).abs() < 0.01 && at(0.115) > 0.97, "round at the top: {sine:?}");
         assert!(at(0.0) < 0.01 && at(0.125) > 0.99 && at(0.25) < 0.01 && at(0.375) > 0.99, "four swings: {sine:?}");
     }
 

@@ -107,7 +107,7 @@ impl Vinyl {
     }
 
     /// Adds the record's own noises to a block, as loud as the needle is down.
-    fn noises(&mut self, left: &mut [f32], right: &mut [f32], playing: bool, turned: bool) {
+    fn noises(&mut self, left: &mut [f32], right: &mut [f32], playing: bool, scratch_at: Option<usize>) {
         let [crackle, dust, hum, mains, ..] = self.p;
         let (ticks, pops) =
             ((1.0 + 40.0 * crackle * crackle) / self.rate, (0.15 + 1.5 * crackle * crackle) / self.rate);
@@ -126,16 +126,19 @@ impl Vinyl {
             let mut add = [0.0; 2];
             if crackle > 0.0 {
                 let chance = 0.5 + 0.5 * self.noise.white();
-                // The same scratch comes round once a turn.
-                let scratch = if turned && i == 0 { 0.4 * crackle } else { 0.0 };
                 let mut hit = [[0.0; 2]; 2];
-                if chance < ticks + pops || scratch > 0.0 {
+                if chance < ticks + pops {
                     let (size, side) = (self.noise.white(), self.noise.white());
-                    let kind = usize::from(chance >= ticks && scratch == 0.0);
+                    let kind = usize::from(chance >= ticks);
                     // Many small ones and a few that jump out.
-                    let size = scratch + crackle * size.powi(if kind == 0 { 5 } else { 3 }) * [1.5, 8.0][kind];
+                    let size = crackle * size.powi(if kind == 0 { 5 } else { 3 }) * [1.5, 8.0][kind];
                     hit[kind] = [size * (1.0 - side.max(0.0)), size * (1.0 + side.min(0.0))];
                     self.ringing[kind] = rings[kind];
+                }
+                if scratch_at == Some(i) {
+                    // The same scratch comes round once a turn, in the same place.
+                    hit[0] = [hit[0][0] + 0.4 * crackle, hit[0][1] + 0.25 * crackle];
+                    self.ringing[0] = rings[0];
                 }
                 for (kind, filter) in [&mut self.tick, &mut self.pop].into_iter().enumerate() {
                     if self.ringing[kind] > 0 {
@@ -180,7 +183,8 @@ impl Effect for Vinyl {
         self.dry.run(1, b.right, &mut dry[1]);
         // A warped record comes nearer and goes away once a turn, and a little twice.
         let turn = self.turn + TURNS * n as f32 / self.rate;
-        let turned = turn >= 1.0;
+        // The frame at which the record has turned once more.
+        let turned = (turn >= 1.0).then(|| (((1.0 - self.turn) * self.rate / TURNS) as usize).min(n.saturating_sub(1)));
         self.turn = wrapped(turn);
         let sway =
             warp * SWAY * 0.001 * self.rate * (0.8 * fast_sin(self.turn) + 0.2 * fast_sin(2.0 * self.turn + 0.1));
@@ -271,6 +275,20 @@ mod tests {
             let (there, away) = (level_at(&hum[48_000..], hz), level_at(&hum[48_000..], not));
             assert!((there - 0.03).abs() < 0.002 && away < 1e-4 && fx.tail() == usize::MAX, "{there} {away}");
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn one_scratch_comes_round_every_turn() {
+        // A turn at 33 1/3 is 1.8 s. With hardly any crackle the scratch is the loudest tick there is.
+        let out = through(with(&[(0, 0.1)]).as_mut(), &vec![0.0; 310_000]).0;
+        let turn = (RATE * 1.8) as usize;
+        let top = |from: usize| (from..from + turn).max_by(|a, b| out[*a].abs().total_cmp(&out[*b].abs())).unwrap();
+        let (first, second) = (top(turn / 2), top(turn / 2 + turn));
+        assert!(second.abs_diff(first + turn) <= 3 && out[first].abs() > 0.005, "{first} {second} {}", out[first]);
+        // The same tick each time, and again a turn on, where a chance one happens to be louder nearby.
+        let third = peak(&out[second + turn - 3..second + turn + 3]);
+        assert!((out[first] - out[second]).abs() < 0.2 * out[first].abs() && third > 0.8 * out[first].abs());
     }
 
     #[test]

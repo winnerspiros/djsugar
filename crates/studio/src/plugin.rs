@@ -1,6 +1,6 @@
-//! Outside plugins (CLAP, VST3, Audio Units) as inserts and instruments, each in a helper process of its own, so a
-//! crash or a stall costs only that slot. [`Plugins`] keeps the helpers across edits; a [`Hosted`] is one graph's hold.
-//! A block is handed over and taken up a block later ([`LATE`]); one that is not back in time plays dry.
+//! Outside plugins (CLAP, VST3, Audio Units), each in a helper process so that a crash or a stall costs one slot only.
+//! [`Plugins`] keeps the helpers across edits; a [`Hosted`] is one graph's hold on one. Blocks go to helpers as the
+//! ones before come back, [`LATE`] frames late, which the graph makes up for; one not back in time plays dry.
 
 use std::collections::HashMap;
 use std::ops::Range;

@@ -1,9 +1,9 @@
-//! The organ's presets, the designed drums and the electric pianos.
+//! The organ's presets, the designed drums, the electric pianos and the pianos.
 
 use super::{Engine, Family, Preset};
 use crate::instrument::drum::{
-    self, AGAIN, BODY, CLAPS, COLOUR, DECAY, DROP, DROP_TIME, FILTER, KEY_UP, METAL, METAL_PITCH, NOISE, NOISE_DECAY,
-    OVERTONE, PITCH, PUSH, RATIO, SHAPE, SHARP,
+    self, AGAIN, BODY, CLAPS, COLOUR, DECAY, DROP, DROP_TIME, FILTER, METAL, METAL_PITCH, NOISE, NOISE_DECAY, OVERTONE,
+    PITCH, PUSH, RATIO, SHAPE, SHARP,
 };
 use crate::instrument::organ::{
     ATTACK, CLICK, DEPTH, DRIVE, LEAK, MODEL, PERC, PERC_DECAY, PERC_LEVEL, RELEASE, ROTARY, TONE, VIBRATO,
@@ -158,7 +158,7 @@ pub const DRUM: [Preset; 28] = [
     one("Clap tight", 4.0, k!(NONE 0 NOISE 1 NOISE_DECAY 0.22 BAND 0 COLOUR 90 SHARP 0.3 CLAPS 3 HIT 0)),
     one("Snap", -1.0, k!(NONE 0 NOISE 1 NOISE_DECAY 0.15 BAND 0 COLOUR 96 SHARP 0.6 CLAPS 2 HIT 0.3)),
     one("Hat closed", -4.0, k!(NONE 0 NOISE 1 METAL 1 NOISE_DECAY 0.16 COLOUR 118 HIT 0)),
-    one("Hat open", -6.0, k!(NONE 0 NOISE 1 METAL 1 NOISE_DECAY 0.48 COLOUR 118 HIT 0 KEY_UP 1)),
+    one("Hat open", -6.0, k!(NONE 0 NOISE 1 METAL 1 NOISE_DECAY 0.48 COLOUR 118 HIT 0)),
     one("Hat noise", -7.5, k!(NONE 0 NOISE 1 NOISE_DECAY 0.14 COLOUR 121 HIT 0)),
     one("Shaker", -4.0, k!(NONE 0 NOISE 1 NOISE_DECAY 0.2 BAND 0 COLOUR 115 CLAPS 2 HIT 0)),
     one("Crash", -5.5, k!(NONE 0 NOISE 1 METAL 0.5 NOISE_DECAY 0.8 COLOUR 108 HIT 0.1 AGAIN 1)),
@@ -197,4 +197,21 @@ pub const EPIANO: [Preset; 12] = [
     keys("Funk clavinet", -12.0, &[(0, 2.0), (1, 0.6), (6, 0.1), (7, 0.5), (14, 0.4)]),
     keys("Muted clavinet", -7.0, &[(0, 2.0), (1, 0.45), (5, 0.15), (6, 0.08), (7, 0.6), (14, -0.2)]),
     keys("Night keys", -8.5, &[(1, 0.25), (3, 0.5), (5, 0.8), (6, 0.5), (9, 0.3), (10, 1.0), (12, 0.6), (14, -0.2)]),
+];
+
+const fn piano(name: &'static str, volume: f32, knobs: &'static [(usize, f32)]) -> Preset {
+    Preset { name, family: Family::Keys, engine: Engine::Piano, knobs, rows: &[], volume: Some(volume) }
+}
+
+// The piano's knobs: 0 model (0 grand, 1 upright, 2 honky-tonk), 1 hammer hardness, 2 brightness, 3 decay,
+// 4 release, 5 strings apart, 6 stiffness, 7 hammer knock, 8 where it is hit, 9 width, 10 pedal.
+pub const PIANO: [Preset; 8] = [
+    piano("Grand piano", -6.0, &[]),
+    piano("Soft grand", -5.5, &[(1, 0.4), (2, 0.3), (7, 0.15), (4, 0.35)]),
+    piano("Bright grand", -6.0, &[(1, 0.8), (2, 0.8), (5, 0.35), (7, 0.4)]),
+    piano("Upright piano", -4.0, &[(0, 1.0)]),
+    piano("Felt piano", -2.0, &[(0, 1.0), (1, 0.2), (2, 0.15), (7, 0.8), (5, 0.4), (4, 0.4)]),
+    piano("Honky-tonk", -3.0, &[(0, 2.0), (2, 0.65), (5, 0.6)]),
+    piano("Pedal piano", -6.5, &[(2, 0.4), (3, 0.65), (10, 1.0), (9, 0.9)]),
+    piano("Toy piano", 0.0, &[(0, 1.0), (1, 1.0), (2, 0.9), (3, 0.2), (6, 1.0), (8, 0.05), (11, 12.0), (5, 0.8)]),
 ];

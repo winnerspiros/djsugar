@@ -15,6 +15,8 @@ use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound,
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 
+mod names;
+
 /// The keyboard's width, the ruler's height, the overview's, and the seam's between notes and lane.
 const KEYS: f32 = TOUCH + 4.0;
 const RULER: f32 = 24.0;
@@ -148,6 +150,9 @@ impl Create {
         }
         rows(p, roll, &self.project, sound, r.x, open);
         lines(p, roll, &self.project, pat);
+        if roll.names {
+            names::names(p, roll, &self.project, pat);
+        }
         ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
         notes(p, roll, open, look::hue(ch));
         held(p, roll);
@@ -329,7 +334,16 @@ impl Create {
                 let mut colours = vec![one("Channel's", roll.last.colour == 0, Pr::Colour(0))];
                 colours.extend((1..COLOURS.len()).map(|k| one(mark(k), false, Pr::Colour(k as u8))));
                 colours.push(one("Choose all of it", false, Pr::SameColour));
-                let mut parts = vec![("Chosen notes", chosen), ("Of them, choose", among), ("Colour", colours)];
+                // Every other channel, to send the chosen notes to.
+                let others = self.project.channels.iter().enumerate().filter(|(k, _)| *k != self.channel);
+                let mut send = vec![one("Leave a copy", roll.copying, Pr::Copying)];
+                send.extend(others.map(|(k, c)| (c.name.clone(), false, Pr::SendTo(k))));
+                let mut parts = vec![
+                    ("Chosen notes", chosen),
+                    ("Of them, choose", among),
+                    ("Send them to", send),
+                    ("Colour", colours),
+                ];
                 if menu == Menu::Mode {
                     parts.insert(0, ("A touch", modes));
                 }
@@ -345,8 +359,11 @@ impl Create {
             }
             Menu::Key => {
                 let scales: Vec<&str> = SCALES.iter().map(|s| s.0).collect();
-                let on =
-                    [one("Lock to scale", roll.lock, Pr::Lock), one("Fit notes", false, Pr::Quick(Quick::ToScale))];
+                let on = [
+                    one("Lock to scale", roll.lock, Pr::Lock),
+                    one("Fit notes", false, Pr::Quick(Quick::ToScale)),
+                    one("Find the key", false, Pr::FindKey),
+                ];
                 vec![
                     ("Key", names(&NAMES, self.project.root.into(), Pr::Root)),
                     ("Scale", names(&scales, self.project.scale, Pr::Scale)),
@@ -386,6 +403,10 @@ impl Create {
                     ("At once", quicks),
                     ("Feel", names(&feels, usize::MAX, Pr::Feel)),
                     ("Make notes", catch),
+                    (
+                        "Time",
+                        vec![one("Insert space", false, Pr::Space(true)), one("Delete space", false, Pr::Space(false))],
+                    ),
                 ]
             }
             Menu::Phrases => {
@@ -396,7 +417,8 @@ impl Create {
                     (_, true) => "A tap takes it away for good",
                     _ => "A tap puts it in at the marker",
                 };
-                let mut acts = vec![one("Keep these notes", false, Pr::Keep)];
+                let mut acts =
+                    vec![one("Keep these notes", false, Pr::Keep), one("Keep as a MIDI file", false, Pr::KeepMidi)];
                 if !kept.is_empty() {
                     acts.push(one("Forget", roll.forget, Pr::Forget));
                 }
@@ -409,11 +431,19 @@ impl Create {
                     vec![
                         one("Fit", false, Pr::Fit),
                         one("Ghost notes", roll.ghosts, Pr::Ghosts),
+                        one("Chord names", roll.names, Pr::Names),
                         one("Follow", roll.follow, Pr::Follow),
                         one("Lane size", roll.lane_size > 0.0, Pr::LaneSize),
                     ],
                 ),
-                ("Play", vec![one("Hear notes", roll.aloud, Pr::Aloud), one("Type notes", roll.typing, Pr::Typing)]),
+                (
+                    "Play",
+                    vec![
+                        one("Hear notes", roll.aloud, Pr::Aloud),
+                        one("Type notes", roll.typing, Pr::Typing),
+                        one("Record replaces", self.midi.recording.replace, Pr::Replace),
+                    ],
+                ),
             ],
             Menu::Lane => vec![
                 ("Lane", names(&LANES, roll.lane, Pr::LaneKind)),

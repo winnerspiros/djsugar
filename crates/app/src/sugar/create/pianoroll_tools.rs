@@ -6,7 +6,7 @@ use super::pianoroll_chords::nearest;
 use crate::create::{NAMES, Note, STEP};
 
 mod more;
-pub use more::{CHOOSE, MORE, More, props_start};
+pub use more::{CHOOSE, MORE, More, props_start, space};
 
 /// What the tools know of the song.
 #[derive(Clone, Copy, Debug)]
@@ -58,8 +58,8 @@ pub const QUICK: [(&str, Quick); 16] = [
     ("Glue", Quick::Glue),
     ("Short", Quick::Short),
     ("Reverse", Quick::Flip),
-    ("x2 Long", Quick::Double),
-    ("/2 Long", Quick::Half),
+    ("Longer", Quick::Double),
+    ("Shorter", Quick::Half),
     ("-Oct", Quick::Up(-12)),
     ("-1", Quick::Up(-1)),
     ("+1", Quick::Up(1)),
@@ -88,6 +88,8 @@ pub enum Tool {
     Props,
     Echo,
     Euclid,
+    Stretch,
+    Harmony,
 }
 
 /// How a knob's value reads.
@@ -138,7 +140,7 @@ const SHAPES: &[&str] = &["Sine", "Triangle", "Saw up", "Saw down", "Square", "S
 pub const KNOBS: usize = 14;
 
 impl Tool {
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 18] = [
         Tool::Quantize,
         Tool::Chop,
         Tool::Strum,
@@ -155,6 +157,8 @@ impl Tool {
         Tool::Props,
         Tool::Echo,
         Tool::Euclid,
+        Tool::Stretch,
+        Tool::Harmony,
     ];
 
     pub fn name(self) -> &'static str {
@@ -175,6 +179,8 @@ impl Tool {
             Tool::Props => "Properties",
             Tool::Echo => "Echo",
             Tool::Euclid => "Even hits",
+            Tool::Stretch => "Stretch",
+            Tool::Harmony => "Harmony",
         }
     }
 
@@ -273,6 +279,8 @@ impl Tool {
             Tool::Props => more::PROPS,
             Tool::Echo => more::ECHO,
             Tool::Euclid => more::EUCLID,
+            Tool::Stretch => more::STRETCH,
+            Tool::Harmony => more::HARMONY,
         }
     }
 
@@ -305,6 +313,8 @@ impl Tool {
             Tool::Props => more::props(&mut part, k, c),
             Tool::Echo => part = more::echo(&part, k, c),
             Tool::Euclid => part = more::euclid(&part, k, c),
+            Tool::Stretch => more::stretch(&mut part, k, c),
+            Tool::Harmony => more::harmony(&mut part, k, c),
         }
         // A riff is new: what was there stays beside it.
         join(if self == Tool::Riff { notes.to_vec() } else { rest }, part)

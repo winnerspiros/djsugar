@@ -905,7 +905,9 @@ impl Create {
         let mut y = r.y + HEAD;
         if list > 0.0 {
             let b = Rect::new(r.x + S2, y, r.w - S4, list - S1);
-            p.rect(b.x, b.y, b.w, b.h, kit::R1, kit::INK0);
+            if self.filled(i).next().is_some() {
+                p.rect(b.x, b.y, b.w, b.h, kit::R1, kit::INK0);
+            }
             for (n, k) in self.filled(i).enumerate() {
                 let ins = &st.inserts[k];
                 let on = !ins.off && !st.fx_off;

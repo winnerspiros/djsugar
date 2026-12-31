@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use djsugar_controllers::surface::{Profile, hello};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_SEND, Slot};
 
-use super::{Cr, Create, PIANO, say};
+use super::{Cr, Create, PIANO, edit::Ed, record::Rc, say};
 use crate::create::gear::{self, Goal, Map, Moved};
 use crate::create::links::{Did, Links, OPEN, Pickup, Tie};
 use crate::create::live::{Heard, Live};
@@ -104,7 +104,7 @@ impl Desk {
 }
 
 /// Buttons MIDI learn and the maps of known gear can press, by name.
-const ACTIONS: [(&str, Cr); 25] = [
+const ACTIONS: [(&str, Cr); 32] = [
     ("play", Cr::Play),
     ("record", Cr::Record),
     ("click", Cr::Click),
@@ -125,6 +125,13 @@ const ACTIONS: [(&str, Cr); 25] = [
     ("tempo up", Cr::Tempo(1)),
     ("solo", Cr::Solo),
     ("catch", Cr::Roll(super::pianoroll::Pr::Catch)),
+    ("record a take", Cr::Rec(Rc::Take)),
+    ("punch in", Cr::Rec(Rc::PunchIn)),
+    ("punch out", Cr::Rec(Rc::PunchOut)),
+    ("catch the input", Cr::Rec(Rc::Catch)),
+    ("play in the editor", Cr::Edit(Ed::Play)),
+    ("record in the editor", Cr::Edit(Ed::Rec)),
+    ("mark in the editor", Cr::Edit(Ed::Mark)),
     ("show rack", Cr::Section(super::RACK)),
     ("show piano", Cr::Section(super::PIANO)),
     ("show song", Cr::Section(super::SONG)),
@@ -586,6 +593,7 @@ impl Create {
         let at = self.playhead().unwrap_or(self.cursor as f32);
         let step = self.playhead().filter(|_| !self.song).map(|at| (at % len) as usize);
         let bar = self.project.bar_steps().max(1) as f32;
+        let peaks: Vec<f32> = self.desk.meters.iter().map(super::mixer::Meter::level).collect();
         let now = Shown {
             project: &self.project,
             pattern: self.pattern,
@@ -596,7 +604,7 @@ impl Create {
             click: self.click,
             step,
             at: ((at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1, (at % 4.0) as u32 + 1),
-            peaks: &[],
+            peaks: &peaks,
         };
         let mut played = Vec::new();
         for (port, profile) in outs {
@@ -632,6 +640,11 @@ impl Create {
             Act::Volume(c, v) => self.turn_channel(c, 0, |_| v),
             Act::Pan(c, by) => self.turn_channel(c, 1, |v| v + by),
             Act::Centre(c) => self.turn_channel(c, 1, |_| 0.5),
+            Act::Turn(id, by) => {
+                let now = self.project.learned(id).unwrap_or(0.0);
+                let to = by.map_or_else(|| self.project.start(id), |by| (now + by).clamp(0.0, 1.0));
+                self.gear_turns(id, to);
+            }
             Act::Master(v) => self.gear_turns(ParamId::new(0, Slot::Strip, STRIP_GAIN), v),
             Act::Mute(c) if there(c) => {
                 self.edit();
