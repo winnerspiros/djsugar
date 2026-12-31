@@ -124,8 +124,10 @@ impl Whence {
                 run.slower *= slower;
             }
         }
+        // What is put in is taken to be as slow as what it is put among.
         if r.is_empty() && n > 0 {
-            self.0.push(Run::new(from, n));
+            let how: Vec<_> = self.0.iter().filter(|r| long(&r.now) > NEAR).map(|r| (long(&r.now), r.slower)).collect();
+            self.0.push(Run { slower: slowness(&how).unwrap_or(1.0), ..Run::new(from, n) });
         }
     }
 
@@ -153,9 +155,10 @@ impl Whence {
         Whence(if most.is_empty() { cut(0.0) } else { most })
     }
 
-    /// Where the stretches `of` are in this document, from the first of them to the last, and how much slower than at
-    /// first each is, with how much of it that is so of. Where none of them is left, the place they were at.
-    fn find(&self, of: &Whence) -> (Range<f64>, Vec<(f64, f64)>) {
+    /// Where the stretches `of` are in this document, from the first of them to the last, and for each how long it is,
+    /// how much slower than at first, and how much slower it was in the document `before`. Where none of them is
+    /// left, the place they were at.
+    fn find(&self, of: &Whence, before: &Whence) -> (Range<f64>, Vec<(f64, f64, f64)>) {
         let mut out: Option<Range<f64>> = None;
         let (mut gone, mut how) = (None, Vec::new());
         for want in &of.0 {
@@ -169,7 +172,9 @@ impl Whence {
                     gone.get_or_insert(now.start);
                     continue;
                 }
-                how.push((long(&was), r.slower));
+                let mid = (was.start + was.end) * 0.5;
+                let then = before.0.iter().find(|b| b.of == r.of && b.was.contains(&mid));
+                how.push((long(&was), r.slower, then.map_or(r.slower, |b| b.slower)));
                 out = Some(out.map_or(now.clone(), |o| o.start.min(now.start)..o.end.max(now.end)));
             }
         }
@@ -202,8 +207,17 @@ pub struct Played {
     whence: Whence,
     /// The parts played then, each with what it is of: one whose sound was cut out would not say itself.
     parts: Vec<Followed>,
-    /// For the channels that played it, how much slower than at first the tempo of their loop is for.
-    slower: Vec<(u16, f64)>,
+    tempos: Vec<Tempo>,
+}
+
+/// The tempo a channel's loop has, and how much slower than at first the loop was that it is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tempo {
+    channel: u16,
+    bpm: Option<f32>,
+    slower: f64,
+    /// It was set by hand since, so it says nothing of how slow the loop was at first.
+    by_hand: bool,
 }
 
 impl Played {
@@ -214,7 +228,7 @@ impl Played {
             long: d.len(),
             whence: d.whence.clone(),
             parts: parts.into_iter().map(of).collect(),
-            slower: Vec::new(),
+            tempos: Vec::new(),
         }
     }
 
@@ -223,37 +237,48 @@ impl Played {
         self.parts.iter().find(|p| p.0 == of)
     }
 
-    /// What the part `of` the file is made of.
-    fn made(&self, of: Part) -> Whence {
+    /// What the part `of` the file, which `kit` plays, is made of.
+    fn made(&self, kit: &Kit, of: Part) -> Whence {
         if let Some(own) = self.own(of) {
             return own.1.clone();
         }
-        // On another pad now, it goes by its part, when that is only one sound's; all of the file says too little.
-        let mut same = self.parts.iter().filter(|p| p.0.part == of.part && of.part != (0.0, 1.0));
-        match same.next() {
-            Some(first) if same.all(|p| p.1.is(&first.1)) => first.1.clone(),
-            _ => self.whence.part(of.part, self.long),
-        }
+        // On another pad now, it goes by its part: one that its own pad has no more, or else one all are the same as.
+        // All of the file says too little for that.
+        let same: Vec<&Followed> = self.parts.iter().filter(|p| p.0.part == of.part && of.part != (0.0, 1.0)).collect();
+        let still = |p: &Part| {
+            let layer = kit.pads.get(p.pad).and_then(|x| x.layers.get(p.layer));
+            p.channel == of.channel && layer.is_some_and(|l| l.part == p.part)
+        };
+        let left = same.iter().find(|p| p.0.channel == of.channel && !still(&p.0));
+        let alike = same.first().filter(|first| of.part.0 == of.part.1 || same.iter().all(|p| p.1.is(&first.1)));
+        left.or(alike).map_or_else(|| self.whence.part(of.part, self.long), |p| p.1.clone())
+    }
+
+    /// The tempo of the loop in `channel`, or in the one it is a copy of, by the parts `of` it plays.
+    fn tempo(&self, channel: u16, of: &[(f32, f32)]) -> Option<Tempo> {
+        let by = |c: u16| self.tempos.iter().find(|t| t.channel == c).copied();
+        by(channel).or_else(|| self.parts.iter().find(|p| of.contains(&p.0.part)).and_then(|p| by(p.0.channel)))
     }
 
     /// What is played of `d` once that is kept in `file`: nothing yet, until it is [`Played::put`] on the pads.
     pub fn next(file: PathBuf, d: &Doc) -> Played {
-        Played { file, long: d.len(), whence: d.whence.clone(), parts: Vec::new(), slower: Vec::new() }
+        Played { file, long: d.len(), whence: d.whence.clone(), parts: Vec::new(), tempos: Vec::new() }
     }
 
     /// Has the pads of `kit`, the channel's by its id, play `next`, where `d` is kept, in place of what they did; what
     /// they play of it is put down there. Whether any played this.
     pub fn put(&self, kit: &mut Kit, channel: u16, d: &Doc, next: &mut Played) -> bool {
         let n = d.len().max(1) as f64;
-        let (mut how, mut parts) = (Vec::new(), Vec::new());
+        let (mut how, mut parts, mut had) = (Vec::new(), Vec::new(), Vec::new());
         for (pad, p) in kit.pads.iter().enumerate() {
             for (layer, l) in p.layers.iter().enumerate() {
                 if !matches!(&l.source, Source::File(f) if *f == self.file) {
                     continue;
                 }
                 let of = Part { channel, pad, layer, part: l.part };
-                let made = self.made(of);
-                let (at, slower) = d.whence.find(&made);
+                let made = self.made(kit, of);
+                had.push(l.part);
+                let (at, slower) = d.whence.find(&made, &self.whence);
                 how.extend(slower);
                 // One that plays all of the file still does, unless it was a part of it when it was opened.
                 if l.part != (0.0, 1.0) || self.own(of).is_some() {
@@ -265,13 +290,21 @@ impl Played {
             let own = |p: &&Followed| (p.0.pad, p.0.layer) == (pad, layer);
             parts.iter().find(own).map(|p| p.0.part)
         };
-        // A channel new since goes by one it may be a copy of. A loop that is slower only in part keeps its tempo.
-        let known = self.slower.iter().find(|x| x.0 == channel).or(self.slower.first());
-        let was = known.map_or(1.0, |x| x.1);
-        let now = slowness(&how).unwrap_or(was);
-        let found = kit.play_instead(&self.file, &next.file, moved, (now / was) as f32);
+        let bpm = |kit: &Kit, file: &PathBuf| kit.loops().iter().find(|l| l.file == *file).and_then(|l| l.bpm);
+        let had = self.tempo(channel, &had).unwrap_or(Tempo { channel, bpm: None, slower: 1.0, by_hand: false });
+        let by_hand = had.by_hand || (had.bpm.is_some() && had.bpm != bpm(kit, &self.file));
+        // The tempo is for the loop as slow as most of it is, or else, or once it is the player's own, it changes by
+        // what most of it was slowed since. A loop slower only in part keeps it.
+        let all: Vec<_> = how.iter().map(|h| (h.0, h.1)).collect();
+        let since: Vec<_> = how.iter().map(|h| (h.0, h.1 / h.2)).collect();
+        let by = match slowness(&all).filter(|_| !by_hand) {
+            Some(slower) => slower / had.slower,
+            None => slowness(&since).unwrap_or(1.0),
+        };
+        let found = kit.play_instead(&self.file, &next.file, moved, by as f32);
         if found {
-            next.slower.push((channel, now));
+            let bpm = bpm(kit, &next.file);
+            next.tempos.push(Tempo { channel, bpm, slower: had.slower * by, by_hand });
             next.parts.extend(parts);
         }
         found
@@ -474,6 +507,52 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_uneven_already_copied_in_or_at_a_tempo_set_by_hand_changes_by_what_is_done_since() {
+        let two = [(0.0, 0.5), (0.5, 1.0)];
+        let (mut k, first, mut d) = played(&two);
+        slow(&mut d, 0..500);
+        let second = again(&mut k, &first, &d, "b.wav");
+        slow(&mut d, 0..1500);
+        let mut other = k.clone();
+        again(&mut k, &second, &d, "c.wav");
+        assert_eq!(k.bpm, Some(60.0), "all of it twice as long again");
+        // Put right by hand after the first, it is not touched by what makes the rest match it.
+        let mut e = d.clone();
+        e.whence = second.whence.clone();
+        slow(&mut e, 1000..1500);
+        other.bpm = Some(60.0);
+        let third = again(&mut other, &second, &e, "c.wav");
+        assert_eq!(other.bpm, Some(60.0));
+        slow(&mut e, 0..2000);
+        again(&mut other, &third, &e, "d.wav");
+        assert_eq!(other.bpm, Some(30.0));
+        // A copy of the slowed loop put in and played in place of it is as slow.
+        let (mut k, first, mut d) = played(&two);
+        slow(&mut d, 0..1000);
+        let second = again(&mut k, &first, &d, "b.wav");
+        d.replace(2000..2000, sound(2000));
+        d.replace(0..2000, Vec::new());
+        let third = again(&mut k, &second, &d, "c.wav");
+        k.pads[0].layers[0].part = two[0];
+        k.pads[1].layers[0].part = two[1];
+        again(&mut k, &third, &d, "d.wav");
+        assert_eq!(k.bpm, Some(60.0));
+    }
+
+    #[test]
+    fn a_copied_channel_has_the_tempo_of_the_one_it_is_a_copy_of() {
+        let (mut a, first, mut d) = played(&[(0.0, 0.5)]);
+        let mut b = Kit::slices(Path::new("a.wav"), &[(0.5, 1.0)], Some(120.0));
+        slow(&mut d, 0..500);
+        let mut second = Played::next("b.wav".into(), &d);
+        assert!(first.put(&mut a, 1, &d, &mut second) && first.put(&mut b, 2, &d, &mut second));
+        assert_eq!((a.bpm, b.bpm), (Some(60.0), Some(120.0)));
+        let (mut copy, mut third) = (b.clone(), Played::next("c.wav".into(), &d));
+        assert!(second.put(&mut b, 2, &d, &mut third) && second.put(&mut copy, 3, &d, &mut third));
+        assert_eq!((b.bpm, copy.bpm), (Some(120.0), Some(120.0)));
+    }
+
+    #[test]
     fn two_slices_that_have_the_same_left_are_not_taken_for_each_other() {
         let (mut k, first, at_first) = played(&[(0.0, 0.25), (0.125, 0.25)]);
         let mut d = at_first.clone();
@@ -531,5 +610,13 @@ mod tests {
         k.swap(0, 3);
         again(&mut k, &second, &at_first, "c.wav");
         near(&k, &[FOUR[3], FOUR[1], FOUR[2], FOUR[0]]);
+        // Two cut out whole, one of them on another pad since: each has its own back.
+        let (mut k, first, at_first) = played(&FOUR);
+        let mut d = at_first.clone();
+        d.replace(0..500, Vec::new());
+        let second = again(&mut k, &first, &d, "b.wav");
+        k.swap(1, 5);
+        again(&mut k, &second, &at_first, "c.wav");
+        near(&k, &[FOUR[0], FOUR[2], FOUR[3], FOUR[1]]);
     }
 }

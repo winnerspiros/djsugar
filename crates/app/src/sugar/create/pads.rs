@@ -1591,6 +1591,14 @@ mod tests {
         take(&mut s, Menu::Fill, 1);
         assert_eq!((hits(&s).0.len(), hits(&s).1), (4, 16 * STEP));
         s.create.project.patterns[pattern].notes[c].clear();
+        // Two bars in a pattern of one: filled and moved as two, the rack's last step going on into the second.
+        s.create.project.patterns[pattern].notes[c] = vec![note(0), note(31 * STEP)];
+        s.create.project.patterns[pattern].steps[c][15] = 80;
+        take(&mut s, Menu::Fill, 4);
+        assert_eq!((hits(&s).0, s.create.project.patterns[pattern].steps[c][15]), (vec![0, STEP, 16 * STEP], 0));
+        take(&mut s, Menu::Fill, 1);
+        assert_eq!(hits(&s).0.len(), 8);
+        s.create.project.patterns[pattern].notes[c].clear();
         // In a pattern made shorter, notes past its end are heard and so are on its next page.
         let far = 20 * STEP;
         s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(far, STEP, 36, 77));
