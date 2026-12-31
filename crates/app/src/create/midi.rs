@@ -86,6 +86,8 @@ fn program(s: &Sound) -> Option<u8> {
             Family::Bell => 9,
             Family::Strings => 48,
             Family::Fx => 96,
+            // A designed drum played by key: the synth drum.
+            Family::Drum => 118,
             Family::Kit => return None,
         }),
         _ => None,
