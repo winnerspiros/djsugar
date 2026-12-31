@@ -188,7 +188,11 @@ mod tests {
             let (says, key) = hint(t);
             assert!(says.len() > 8 && says.len() < 90 && !says.ends_with('.'), "{t:?}: {says}");
             if !key.is_empty() && key != "Delete" {
-                assert_eq!(keys_of(t).map(|k| k.replace('+', " ")).as_deref(), Some(key), "{t:?} is said to be on {key}");
+                assert_eq!(
+                    keys_of(t).map(|k| k.replace('+', " ")).as_deref(),
+                    Some(key),
+                    "{t:?} is said to be on {key}"
+                );
             }
         }
         assert_eq!(hint(Pr::Done(true)).1, "Enter");
