@@ -22,10 +22,12 @@ pub enum Family {
     Strings,
     /// Risers, hits and noises.
     Fx,
+    /// One drum a channel.
+    Drum,
 }
 
 impl Family {
-    pub const ALL: [Family; 9] = [
+    pub const ALL: [Family; 10] = [
         Family::Bass,
         Family::Lead,
         Family::Keys,
@@ -35,6 +37,7 @@ impl Family {
         Family::Kit,
         Family::Strings,
         Family::Fx,
+        Family::Drum,
     ];
 
     pub fn name(self) -> &'static str {
@@ -48,6 +51,7 @@ impl Family {
             Family::Kit => "KIT",
             Family::Strings => "STRINGS",
             Family::Fx => "FX",
+            Family::Drum => "DRUM",
         }
     }
 }
@@ -63,6 +67,7 @@ pub enum Engine {
     Bass,
     Struck,
     Organ,
+    Drum,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +94,7 @@ impl Preset {
             Engine::Bass => Kind::Bass,
             Engine::Struck => Kind::Struck,
             Engine::Organ => Kind::Organ,
+            Engine::Drum => Kind::Drum,
         });
         let descs = spec.descs();
         spec.params = descs.iter().map(|d| d.default).collect();
@@ -110,7 +116,7 @@ impl Preset {
         match self.family {
             Family::Bass => 36,
             Family::Kit => 36,
-            Family::Pad | Family::Keys | Family::Strings | Family::Fx => 60,
+            Family::Pad | Family::Keys | Family::Strings | Family::Fx | Family::Drum => 60,
             _ => 72,
         }
     }
@@ -172,13 +178,23 @@ const FIRST: [Preset; 32] = [
     ),
 ];
 
-const COUNT: usize =
-    FIRST.len() + deep::PRESETS.len() + quick::TRIO.len() + quick::BASS.len() + quick::STRUCK.len() + more::ORGAN.len();
+/// The presets as they came, set by set.
+const PARTS: [&[Preset]; 7] =
+    [&FIRST, &deep::PRESETS, &quick::TRIO, &quick::BASS, &quick::STRUCK, &more::ORGAN, &more::DRUM];
+
+const COUNT: usize = {
+    let (mut part, mut n) = (0, 0);
+    while part < PARTS.len() {
+        n += PARTS[part].len();
+        part += 1;
+    }
+    n
+};
 
 /// Every preset. A song keeps them by name and the app by place, so new ones go at the end and none is renamed.
 pub static PRESETS: [Preset; COUNT] = {
     let mut out = [FIRST[0]; COUNT];
-    let parts: [&[Preset]; 6] = [&FIRST, &deep::PRESETS, &quick::TRIO, &quick::BASS, &quick::STRUCK, &more::ORGAN];
+    let parts = PARTS;
     let (mut part, mut n) = (0, 0);
     while part < parts.len() {
         let mut i = 0;
