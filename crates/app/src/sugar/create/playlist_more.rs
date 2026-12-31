@@ -116,6 +116,8 @@ pub enum Mo {
     Snap(bool),
     /// The chosen clips moved so the first of them starts at the cursor.
     Here,
+    /// The chosen pattern clips as long as their patterns are now, played from their start.
+    Whole,
     /// The chosen clips of each track laid end to end from where the first starts.
     Row(Order),
     /// The chosen clips again and again, to the end of the loop region or of the song.
@@ -156,6 +158,7 @@ impl Create {
             Mo::Strip => return self.cut_silences(s, &v),
             Mo::Snap(ends) => return self.clips_on_snap(s, &v, ends),
             Mo::Here => return self.clips_at_cursor(s, &v),
+            Mo::Whole => return self.whole_patterns(s, &v),
             Mo::Row(order) => return self.clips_in_a_row(s, &v, order),
             Mo::Fill => return self.fill_with_clips(s, &v),
             Mo::Play(n) => return self.swap_source(s, &v, &Kind::Pattern(usize::from(n))),
@@ -554,6 +557,30 @@ impl Create {
         }
     }
 
+    /// Gives the pattern clips among `v` the length their patterns have now, from the pattern's start: a pattern
+    /// made longer or shorter since its clips were put down is heard whole again.
+    fn whole_patterns(&mut self, s: &mut State, v: &[usize]) {
+        let p = &self.project;
+        let whole = |i: &usize| match p.clips[*i].kind {
+            Kind::Pattern(n) => Some((*i, p.patterns.get(n)?.ticks())),
+            _ => None,
+        };
+        let odd: Vec<(usize, u32)> = v
+            .iter()
+            .filter_map(whole)
+            .filter(|&(i, len)| (p.clips[i].len_ticks(), p.clips[i].offset_ticks()) != (len, 0))
+            .collect();
+        if odd.is_empty() {
+            return say(s, "As long as its pattern already".into());
+        }
+        self.edit();
+        for &(i, len) in &odd {
+            let c = &mut self.project.clips[i];
+            c.set_ticks(c.at_ticks(), len, 0);
+        }
+        say(s, clips_of(odd.len()) + " as long as the pattern");
+    }
+
     /// Lays clips `v` end to end on each of their tracks, from where the first of them starts: as they come, the
     /// last first, or shuffled. The slices of a break become another break; pieces left apart close up.
     fn clips_in_a_row(&mut self, s: &mut State, v: &[usize], order: Order) {
@@ -808,6 +835,9 @@ impl Create {
                     ),
                     row("Delete and close the gap  (Shift+Del)", false, Sg::More(Mo::Close)),
                 ];
+                if lead.is_some_and(|c| matches!(c.kind, Kind::Pattern(_))) {
+                    v.push(row("As long as its pattern", false, Sg::More(Mo::Whole)));
+                }
                 if self.list.sel.len() > 1 {
                     v.extend([
                         row("End to end", false, Sg::More(Mo::Row(Order::Kept))),
@@ -1728,6 +1758,19 @@ mod tests {
         assert_eq!(places(&s), [(0, 100, 400), (1, 40, 300), (2, 384, 384)]);
         s.create_key(Key::Char('y'), CTRL);
         s.create_key(Key::Char('y'), CTRL);
+
+        // A pattern made longer since: its clips take its length, each from the pattern's start.
+        s.create.project.patterns[0].resize(32);
+        s.create.project.clips[2].offset = 4;
+        s.create.choose(vec![1, 2], Some(2));
+        pick(&mut s, Menu::More(Page::Place), Mo::Whole);
+        assert_eq!(places(&s), [(0, 96, 384), (1, 0, 768), (2, 384, 768)]);
+        assert_eq!(s.create.project.clips[2].offset, 0);
+        pick(&mut s, Menu::More(Page::Place), Mo::Whole);
+        s.create_key(Key::Char('z'), CTRL);
+        s.create.project.patterns[0].resize(16);
+        s.create.project.clips[2].offset = 0;
+        assert_eq!(places(&s), [(0, 96, 384), (1, 0, 288), (2, 384, 384)], "asked twice, one step to take back");
 
         // To the cursor, together: the earliest starts there and the others keep their distance from it.
         s.create.cursor = 64;
