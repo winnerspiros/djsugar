@@ -58,6 +58,7 @@ impl Late {
         self.l.len()
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn clear(&mut self) {
         self.l.fill(0.0);
         self.r.fill(0.0);
@@ -700,6 +701,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn levels_read_each_side_and_fall_while_the_strip_rests() {
         let mut s = strip(&Strip::default());
         run(&mut s, 750 * 2, |i| if i % 2 == 0 { (0.5, 0.25) } else { (-0.5, -0.25) });
@@ -732,6 +734,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn an_echo_rings_on_through_an_edit() {
         let mut p = Project::new("Edit");
         let mut bank = Bank::default();
