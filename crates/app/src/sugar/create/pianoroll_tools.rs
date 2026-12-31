@@ -203,7 +203,7 @@ impl Tool {
             Tool::Chords => "Chords",
             Tool::Melody => "Melody",
             Tool::Bass => "Bass line",
-            Tool::Voices => "Harmony",
+            Tool::Voices => "Voices",
         }
     }
 

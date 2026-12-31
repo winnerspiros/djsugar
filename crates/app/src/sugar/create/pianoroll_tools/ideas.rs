@@ -1,5 +1,7 @@
 //! The tools that suggest notes: chords, a melody, a bass line and voices, made to fit what the song plays already.
 
+use std::collections::HashSet;
+
 use super::{Ctx, KNOBS, Knob, OFF_ON, Picked, Tool, int, join, list, pc, share, split};
 use crate::create::suggest::{self, Changes, Home, Setting, Taste, Tune};
 use crate::create::{Note, PPQ, STEP};
@@ -157,7 +159,8 @@ pub fn run(t: Tool, notes: &[Note], sel: &[usize], k: &[i32; KNOBS], c: &Ctx, ar
     };
     let stays = if replaced { rest } else { notes.to_vec() };
     // A key already struck there is not struck twice.
-    let made = made.into_iter().filter(|n| !stays.iter().any(|o| o.at == n.at && o.pitch == n.pitch)).collect();
+    let struck: HashSet<(u32, u8)> = stays.iter().map(|n| (n.at, n.pitch)).collect();
+    let made = made.into_iter().filter(|n| !struck.contains(&(n.at, n.pitch))).collect();
     join(stays, made)
 }
 

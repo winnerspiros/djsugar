@@ -71,17 +71,19 @@ impl Create {
     pub(super) fn roll_next(&self) -> (Option<Chord>, Vec<Chord>) {
         let (at, bar) = (self.roll.marker, (self.project.bar_steps() * STEP).max(1));
         let (all, home) = (self.roll_all(), self.home());
-        let near = |n: &&Note| n.at < at && n.at + n.len + bar > at;
-        let before = all.iter().any(|n| near(&n)).then(|| {
-            let past: Vec<Note> = all.iter().filter(|n| n.at < at).copied().collect();
-            Changes::hear(&past, &home, bar, at).at(at - 1)
-        });
-        let from = |n: &Note| {
-            let (start, end) = (n.at.max(at), n.at + n.len);
-            (end > start).then(|| Note { at: start - at, len: end - start, ..*n })
+        let cut = |from: u32, to: u32| -> Vec<Note> {
+            let part = |n: &Note| {
+                let (start, end) = (n.at.max(from), (n.at + n.len).min(to));
+                (end > start).then(|| Note { at: start - from, len: end - start, ..*n })
+            };
+            all.iter().filter_map(part).collect()
         };
-        let later: Vec<Note> = all.iter().filter_map(from).collect();
-        let heard = suggest::listen(&later, bar, 1)[0];
+        // The last bars tell what the chord is as well as the whole song does.
+        let start = at.next_multiple_of(bar).saturating_sub(4 * bar);
+        let near = |n: &Note| n.at < at && n.at + n.len + bar > at;
+        let before =
+            all.iter().any(near).then(|| Changes::hear(&cut(start, at), &home, bar, at - start).at(at - 1 - start));
+        let heard = suggest::listen(&cut(at, at + bar), bar, 1)[0];
         (before, suggest::next(before, &heard, &home, NEXT))
     }
 
@@ -272,6 +274,24 @@ mod tests {
         assert!(new.iter().all(|n| (n.at, n.len) == (BAR, BAR) && [0, 3, 7].contains(&(n.pitch % 12))), "{new:?}");
         assert_eq!((new.len(), s.create.roll.marker), (3, 2 * BAR));
         assert_eq!(s.create.roll.menu, Some(Menu::Ideas), "the list stays for the one after");
+    }
+
+    #[test]
+    fn a_long_song_is_heard_for_its_last_bars() {
+        let mut s = open(PHONE);
+        let bars = 120;
+        // C, F, G and A minor, round and round.
+        let round = [[60u8, 64, 67], [60, 65, 69], [59, 62, 67], [57, 60, 64]];
+        let song = (0..bars).flat_map(|b| chord(b * BAR, round[b as usize % 4]));
+        s.create.project.patterns[0].notes[4].extend(song);
+        (s.create.project.root, s.create.project.scale) = (0, 1);
+        s.create.roll.marker = bars * BAR;
+        let (before, offers) = s.create.roll_next();
+        assert_eq!(before, Some(Chord { root: 9, third: 3, fifth: 7 }));
+        assert_eq!(offers.len(), NEXT);
+        s.create.roll.marker = 2 * BAR + BAR / 2;
+        let (before, _) = s.create.roll_next();
+        assert_eq!(before, Some(Chord { root: 7, third: 4, fifth: 7 }), "within G's bar");
     }
 
     #[test]

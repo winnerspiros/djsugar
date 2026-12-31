@@ -594,7 +594,7 @@ const TYPED: [(With, char, Pr); 47] = [
     (With::Alt, 'd', Pr::Tool(Tool::Echo)),
     (With::Alt, 'h', Pr::Tool(Tool::Euclid)),
     (With::Alt, 'c', Pr::Tool(Tool::Chords)),
-    (With::Alt, 'n', Pr::Tool(Tool::Melody)),
+    (With::Alt, 'i', Pr::Tool(Tool::Melody)),
     (With::Alt, 'b', Pr::Tool(Tool::Bass)),
     (With::Alt, 'v', Pr::Tool(Tool::Voices)),
     (With::Alt, 'm', Pr::Quick(Quick::Mute)),
@@ -1987,7 +1987,7 @@ impl Create {
         let base = self.roll_notes().to_vec();
         if base.is_empty() && (!tool.adds() || tool == Tool::Voices) {
             if tool == Tool::Voices {
-                self.roll.told = Some("Put a tune in first: harmony goes with its notes".into());
+                self.roll.told = Some("Put a tune in first: voices go with its notes".into());
             }
             return;
         }
