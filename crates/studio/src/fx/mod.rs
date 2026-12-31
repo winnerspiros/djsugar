@@ -1,6 +1,7 @@
 //! Insert effects, a file per group: equalizers, dynamics, distortion, filters, echoes, reverbs, modulation and the
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
+mod blur;
 mod convolve;
 mod delay;
 mod double;
@@ -30,6 +31,7 @@ mod vocoder;
 
 use serde::{Deserialize, Serialize};
 
+pub use blur::*;
 pub use convolve::*;
 pub use delay::*;
 pub use double::*;
@@ -254,6 +256,7 @@ effects! {
     Double "Double" Modulation DOUBLE_PARAMS Double;
     Strip "Strip" Dynamics STRIP_PARAMS Strip;
     Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
+    Blur "Blur" Reverb BLUR_PARAMS Blur;
 }
 
 impl EffectKind {
@@ -386,6 +389,7 @@ impl EffectSpec {
             (EffectKind::Double, 0) => &VOICES,
             (EffectKind::Strip, 15) => &STRIP_ORDERS,
             (EffectKind::Vinyl, 3) => &MAINS,
+            (EffectKind::Blur, 3) => &SWITCH,
             _ => return None,
         })
     }

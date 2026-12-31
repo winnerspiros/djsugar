@@ -70,6 +70,7 @@ impl EffectKind {
             EffectKind::Double => super::double::DOUBLE_PRESETS,
             EffectKind::Strip => super::strip::STRIP_PRESETS,
             EffectKind::Vinyl => super::vinyl::VINYL_PRESETS,
+            EffectKind::Blur => super::blur::BLUR_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
