@@ -195,7 +195,14 @@ impl Create {
             }
             Menu::TrackSize(n) => {
                 let now = p.track(usize::from(n)).size;
-                let sizes = [(50, "Half"), (75, "Three quarters"), (100, "As the others"), (150, "Half again"), (200, "Twice"), (250, "The tallest")];
+                let sizes = [
+                    (50, "Half"),
+                    (75, "Three quarters"),
+                    (100, "As the others"),
+                    (150, "Half again"),
+                    (200, "Twice"),
+                    (250, "The tallest"),
+                ];
                 sizes.iter().map(|&(z, l)| row(l, z == now, Sg::Track(n, Tr::Size(z)))).collect()
             }
             Menu::TrackStrip(n) => {

@@ -148,7 +148,11 @@ impl Create {
             // Drums have no key to move to another.
             let pitch = if part.eq_ignore_ascii_case("drums") { 0.0 } else { song.pitch };
             let track = top + 1 + k;
-            insert_track(&mut self.project, track, Track { name: part, under: true, strip: head.strip, ..Track::default() });
+            insert_track(
+                &mut self.project,
+                track,
+                Track { name: part, under: true, strip: head.strip, ..Track::default() },
+            );
             let kind = Kind::Audio(path.clone());
             self.project.clips.push(Clip { track, kind, pitch, takes: Vec::new(), ..song.clone() });
         }

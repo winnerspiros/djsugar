@@ -256,7 +256,6 @@ impl Grid {
     fn step_at(&self, x: f32) -> f32 {
         (x - self.r.x) / self.px + self.x0
     }
-
 }
 
 type Job = Arc<Mutex<Option<Result<PathBuf, String>>>>;

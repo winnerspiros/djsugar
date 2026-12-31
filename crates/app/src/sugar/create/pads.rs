@@ -878,7 +878,7 @@ impl Create {
             0 => self.pad_page(p, s, body),
             1 => self.layers_page(p, s, body),
             2 => self.cuts_page(p, s, body),
-            _ => self.steps_page(p, s, body),
+            _ => self.pad_steps(p, s, body),
         }
     }
 
@@ -1136,7 +1136,7 @@ impl Create {
     }
 
     /// Sixteen steps of the open pattern for the chosen pad, two rows of eight.
-    fn steps_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+    fn pad_steps(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let Some(pat) = self.project.patterns.get(self.pattern) else { return };
         let pages = pat.len.div_ceil(BANK as u32).max(1);
         self.pads.step_page = self.pads.step_page.min(pages - 1);
