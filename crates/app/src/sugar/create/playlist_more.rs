@@ -1436,6 +1436,119 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The same for what the song's own lists do to clips, tracks, markers and time: whatever changes the song is
+    /// one step of undo, and nothing is left chosen that is not there.
+    #[test]
+    fn the_songs_own_lists_keep_to_one_step_of_undo_on_songs_made_by_chance() {
+        use super::super::playlist::Mk;
+        let mut s = song(Vec::new());
+        s.create.project.add_pattern();
+        s.create.project.add_pattern();
+        s.create.list.matching = false;
+        let mut dice = Dice(0x0dd5_eed5_7777_0001);
+        let mut roll = |n: u64| (dice.next() >> 11) % n;
+        let (mut changed, mut idle) = (0, Vec::new());
+        for round in 0..1500 {
+            let kind = |k: u64, n: u64| match k {
+                0 | 1 => Kind::Pattern(n as usize % 3),
+                2 => Kind::Audio(if n % 2 == 0 { "nowhere/a.wav" } else { "nowhere/b.wav" }.into()),
+                _ => Kind::Automation {
+                    param: ParamId::new(n as u16 % 2, Slot::Strip, STRIP_GAIN),
+                    points: (0..n % 4).map(|q| crate::create::Point::new(q as f32 / 4.0, 0.5)).collect(),
+                },
+            };
+            let clips: Vec<Clip> = (0..roll(12))
+                .map(|_| {
+                    let mut c = Clip::new(roll(5) as usize, 0, 1, kind(roll(4), roll(8)));
+                    c.set_ticks(roll(96 * 24) as u32, 1 + roll(48 * 24) as u32, roll(8 * 24) as u32);
+                    (c.group, c.mute, c.fit, c.tempo) =
+                        (roll(3) as u32, roll(4) == 0, roll(3) == 0, [0.0, 87.0][roll(2) as usize]);
+                    c.fades = (roll(3) as u32, roll(3) as u32);
+                    c
+                })
+                .collect();
+            let p = &mut s.create.project;
+            p.clips = clips;
+            p.tracks.clear();
+            for t in 0..roll(5) as usize {
+                let track = p.track_mut(t);
+                (track.fixed, track.under, track.folded) = (roll(5) == 0, t > 0 && roll(3) == 0, roll(4) == 0);
+            }
+            p.looped = (roll(2) == 0).then(|| (roll(40) as u32, 40 + roll(80) as u32));
+            p.markers = (0..roll(4)).map(|k| Marker { at: 8 + 24 * k as u32, name: "Part".into() }).collect();
+            p.metre = if roll(3) == 0 { vec![(32, (3, 4))] } else { Vec::new() };
+            p.tempo = if roll(3) == 0 { vec![(16, 140.0)] } else { Vec::new() };
+            s.create.history = crate::create::History::default();
+            (s.create.cursor, s.create.list.snap) = (roll(120) as u32, roll(8) as usize);
+            let all = s.create.project.clips.len();
+            let chosen: Vec<usize> = (0..all).filter(|_| roll(2) == 0).collect();
+            let lead = chosen.first().copied();
+            s.create.choose(chosen, lead);
+            s.create.list.copied = s.create.project.clips.iter().take(roll(3) as usize).cloned().collect();
+            let n = roll(6) as u16;
+            let g = match roll(49) {
+                0 => Sg::Clip(Ct::All),
+                1 => Sg::Clip(Ct::Cut),
+                2 => Sg::Clip(Ct::Copy),
+                3 | 4 => Sg::Clip(Ct::Paste),
+                5 | 6 => Sg::Clip(Ct::Double),
+                7 => Sg::Clip(Ct::Delete),
+                8 => Sg::Clip(Ct::Mute),
+                9 => Sg::Clip(Ct::Group),
+                10 | 11 => Sg::Clip(Ct::Split),
+                12 | 13 => Sg::Clip(Ct::SplitHere),
+                14 => Sg::Clip(Ct::Unique),
+                15 | 16 => Sg::Clip(Ct::Merge),
+                17 | 18 => Sg::Clip(Ct::Parts),
+                19 => Sg::Clip(Ct::Reverse),
+                20 => Sg::Clip(Ct::Fit),
+                21 => Sg::Clip(Ct::Halve),
+                22 => Sg::Clip(Ct::Twice),
+                23 => Sg::Clip(Ct::Curve(roll(4) as u8)),
+                24 => Sg::Clip(Ct::Colour(roll(9) as u8)),
+                25 => Sg::Clip(Ct::Plain),
+                26 => Sg::Track(n, Tr::Mute),
+                27 => Sg::Track(n, Tr::Solo),
+                28 => Sg::Track(n, Tr::Colour(roll(9) as u8)),
+                29 => Sg::Track(n, Tr::Choose),
+                30 | 31 => Sg::Track(n, Tr::Insert),
+                32 | 33 => Sg::Track(n, Tr::Clone),
+                34 | 35 => Sg::Track(n, Tr::Remove),
+                36 => Sg::Track(n, Tr::Up),
+                37 => Sg::Track(n, Tr::Down),
+                38 => Sg::Track(n, Tr::Size(50 + roll(200) as u8)),
+                39 => Sg::Track(n, [Tr::Lock, Tr::Content, Tr::Under, Tr::Fold][roll(4) as usize]),
+                40 => Sg::Marker(n % 4, [Mk::Loop, Mk::Double, Mk::Earlier, Mk::Later][roll(4) as usize]),
+                41 => Sg::Marker(n % 4, [Mk::Mute, Mk::Tempo, Mk::Metre, Mk::Cut][roll(4) as usize]),
+                42 => Sg::Marker(n % 4, Mk::Remove),
+                43 | 44 => Sg::Time(Tm::Insert),
+                45 | 46 => Sg::Time(Tm::Delete),
+                47 => Sg::Time(Tm::Double),
+                _ => Sg::Time(Tm::Choose),
+            };
+            let before = s.create.project.clone();
+            s.with_create(|c, s| c.song_do(s, g));
+            let after = s.create.project.clone();
+            let what = format!("round {round}: {g:?}");
+            assert!(after.clips.iter().all(|c| c.len_ticks() >= 1), "{what} left a clip of no length");
+            assert!(
+                s.create.chosen_clips().iter().all(|&i| i < after.clips.len()),
+                "{what} chose a clip that is not there"
+            );
+            s.create_key(Key::Char('z'), CTRL);
+            if after != before {
+                changed += 1;
+                assert!(s.create.project == before, "{what}: one undo did not bring the song back");
+                s.create_key(Key::Char('y'), CTRL);
+                assert!(s.create.project == after, "{what}: redo did not do it again");
+            } else if s.create.project != before {
+                idle.push(what);
+            }
+        }
+        assert!(changed > 400, "only {changed} of the rounds did anything");
+        assert!(idle.is_empty(), "undo after these changed a song they had left alone: {idle:?}");
+    }
+
     #[test]
     fn deleted_clips_leave_no_gap_and_nothing_lands_on_a_clip_that_lay_under_them() {
         assert_eq!(apart(vec![(10, 20), (20, 30), (50, 60)], &[]), [(10, 30), (50, 60)]);
