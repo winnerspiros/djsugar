@@ -2321,7 +2321,7 @@ pub struct State {
     pub wave_zoom: f32,
     /// The zoom as last written to disk.
     zoom_kept: f32,
-    /// The modifiers held as the last wheel step came, and whether it came in pixels from a trackpad.
+    /// The modifiers held, and whether the last wheel step came in pixels from a trackpad.
     pub wheel_mods: Mods,
     pub wheel_pixels: bool,
     /// Where the last wheel step went and when, so a wheel keeps to it.
@@ -10611,6 +10611,16 @@ impl State {
                 self.listen.held = Some((row, g.last.1));
                 self.listen.row_swipe = None;
             }
+        }
+        if let Some(g) = self
+            .drags
+            .iter_mut()
+            .find(|g| long(g) && matches!(g.target, Some(Target::Create(t)) if Self::create_holds(t)))
+            && let Some(Target::Create(t)) = g.target
+        {
+            g.moved = true;
+            let at = g.start;
+            self.create_hold(t, at);
         }
         if self.picker.is_none()
             && let Some(g) =
