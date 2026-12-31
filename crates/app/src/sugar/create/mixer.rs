@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use djsugar_studio::fx::{EffectKind, EffectSpec};
 use djsugar_studio::loudness::{self, BANDS, CEILING, Mastering, Report};
 use djsugar_studio::mixer::Level;
-use djsugar_studio::param::{INSERT_MIX, ParamId, STRIP_PAN, STRIP_SEND, STRIP_TRIM, STRIP_WIDTH, Slot};
+use djsugar_studio::param::{ParamId, STRIP_PAN, STRIP_SEND, STRIP_TRIM, STRIP_WIDTH, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
@@ -16,6 +16,8 @@ use super::fxui_pics::correlation_ink;
 use super::kit::{self, S1, S2, S3, S4};
 use super::mixer_auto::{Am, Auto};
 use super::mixer_follow::Fo;
+use super::mixer_many::{Many, dim};
+use super::mixer_slots::{Act, Hand, light_of};
 use super::{Cr, Create, DIM, Grab, Named, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::live::Live;
 use crate::create::render::{self, What};
@@ -27,7 +29,7 @@ pub(super) mod keys;
 mod map;
 mod time;
 
-const STRIP_W: f32 = 120.0;
+pub(super) const STRIP_W: f32 = 120.0;
 /// A strip's head: its colour, name and which slots are filled.
 const HEAD: f32 = 48.0;
 /// The column beside the strips, shown when there is room for it and still a few strips.
@@ -35,7 +37,6 @@ const SIDE_W: f32 = 320.0;
 const SIDE_MIN: f32 = 700.0;
 /// From this height on, strips list their effects over the fader and show the chosen strip's cables under it.
 const TALL: f32 = 560.0;
-const FX_ROW: f32 = 17.0;
 const CABLES: f32 = 44.0;
 /// From this height on, the column keeps the loudness under its tabs.
 const TWO: f32 = 800.0;
@@ -97,6 +98,10 @@ pub enum Mx {
     Feed(usize),
     /// The section's own tools.
     Add,
+    /// Up to 125 inserts at once, those nothing uses taken away, and the map of them all.
+    All,
+    Tidy,
+    Overview,
     Routes,
     Link,
     Compare,
@@ -108,6 +113,13 @@ pub enum Mx {
     SlotOn(u8),
     /// The first empty slot, to pick an effect for.
     Fill,
+    /// The same on any strip: a slot's row, its light, and the place after the last.
+    Row(usize, u8),
+    Lamp(usize, u8),
+    Plus(usize),
+    /// Something done with the slot whose menu is open, and the menu shut.
+    Act(Act),
+    ActShut,
     /// A send tapped before or after the fader, and taken away.
     Pre(u8),
     Unsend(u8),
@@ -148,6 +160,8 @@ pub enum Ask {
     Send,
     /// To make way for this one.
     Duck,
+    /// Where the effect in this slot goes.
+    Effect(u8),
 }
 
 /// What can be done to the whole strip.
@@ -163,7 +177,7 @@ pub enum Tool {
 
 /// Panes that scroll: the strips, the routing grid, the column, the auto mix's list.
 const PANES: usize = 4;
-const STRIPS: u8 = 0;
+pub(super) const STRIPS: u8 = 0;
 const GRID_PANE: u8 = 1;
 const SIDE: u8 = 2;
 pub(super) const AUTO_PANE: u8 = 3;
@@ -182,6 +196,12 @@ pub(super) struct Meter {
 }
 
 impl Meter {
+    /// How high the held peak stands on a meter, 0 to 1.
+    pub fn shown(&self) -> f32 {
+        let held = self.held[0].max(self.held[1]);
+        if held <= 1e-3 { 0.0 } else { meter_at(20.0 * held.log10()) }
+    }
+
     /// The louder side now.
     pub fn level(&self) -> f32 {
         self.peak[0].max(self.peak[1])
@@ -222,23 +242,24 @@ pub struct Desk {
     hold: usize,
     /// The strip chosen, whose column stands beside the strips, or over them once `open` where they are narrow.
     pub(super) strip: usize,
-    open: bool,
-    tab: u8,
-    routes: bool,
+    pub(super) open: bool,
+    pub(super) tab: u8,
+    pub(super) routes: bool,
     /// The routing drawn as a map, the strips on it, and the wire in hand: the place it comes from and its end.
     map: bool,
     nodes: Vec<(Rect, usize)>,
     wire: Option<(usize, (f32, f32))>,
     /// Strips whose faders move together, whether heads touched join them, and their levels as one was taken.
-    linked: Vec<usize>,
+    pub(super) linked: Vec<usize>,
     linking: bool,
     taken: Vec<(usize, f32)>,
     /// The other mix COMPARE swaps in.
     other: Option<Vec<Strip>>,
     copied: Option<[Insert; SLOTS]>,
-    ask: Option<Ask>,
-    /// The slot carried to another place, and how far down it is.
-    carried: Option<(u8, f32)>,
+    pub(super) ask: Option<Ask>,
+    /// The slots by hand, and the strips where there are many.
+    pub(super) hand: Hand,
+    pub(super) many: Many,
     /// How far each pane is scrolled, where it was when a finger took it, and where it was drawn.
     pub(super) at: [(f32, f32); PANES],
     was: (f32, f32),
@@ -255,8 +276,10 @@ pub struct Desk {
 }
 
 impl Desk {
+    /// Whether it moves by itself: something worked out, or something carried that scrolls what it is over.
     pub fn busy(&self) -> bool {
-        self.job.is_some() || self.auto.as_ref().is_some_and(|a| a.listening())
+        let listens = self.auto.as_ref().is_some_and(|a| a.listening());
+        self.job.is_some() || listens || self.hand.carrying() || self.many.carrying()
     }
 }
 
@@ -410,12 +433,10 @@ impl Create {
                     self.grab = Some(Grab::Level(self.project.strips[i].sends[k].level));
                 }
             }
-            Mx::Add => {
-                self.edit();
-                let n = self.project.strips.len();
-                self.desk.strip = self.project.add_strip(&format!("Bus {n}"));
-                self.desk.at[usize::from(STRIPS)].0 = f32::MAX;
-            }
+            Mx::Add => self.strip_added(),
+            Mx::All => self.strips_all(s),
+            Mx::Tidy => self.strips_tidy(s),
+            Mx::Overview => self.map_go(self.tap.0),
             Mx::Routes => self.desk.routes ^= true,
             Mx::Map => {
                 self.desk.map ^= true;
@@ -432,12 +453,12 @@ impl Create {
             Mx::Compare => {
                 let now = self.project.strips.clone();
                 match self.desk.other.take() {
-                    Some(other) if other.len() == now.len() => {
+                    Some(other) if other.iter().map(|x| x.id).eq(now.iter().map(|x| x.id)) => {
                         self.edit();
                         self.project.strips = other;
                         say(s, "The other mix".into());
                     }
-                    // A strip added or removed since: the two no longer match, so the comparison starts again.
+                    // A strip added, moved or removed since: the two no longer match, so the comparison starts again.
                     _ => say(s, "This mix kept: change it, then Compare swaps the two".into()),
                 }
                 self.desk.other = Some(now);
@@ -447,18 +468,18 @@ impl Create {
                 (self.desk.tab, self.desk.ask) = (n, None);
                 self.desk.at[usize::from(SIDE)].1 = 0.0;
             }
-            Mx::Slot(_) => self.desk.carried = None,
-            Mx::SlotOn(k) => {
-                self.edit();
-                self.project.strips[i].inserts[usize::from(k)].off ^= true;
+            Mx::Slot(_) | Mx::Row(..) => {
+                self.desk.was = self.desk.at[usize::from(SIDE)];
+                self.slot_press();
             }
-            Mx::Fill => match self.project.strips[i].inserts.iter().position(Insert::is_empty) {
-                Some(k) => {
-                    self.insert = Some((i, k as u8));
-                    self.fx_press(s, Fx::Pick);
-                }
-                None => say(s, format!("All {SLOTS} slots are filled")),
-            },
+            Mx::SlotOn(k) => self.slot_switch(i, k),
+            Mx::Lamp(i, k) => self.slot_switch(i, k),
+            Mx::Fill => self.slot_add(s, i),
+            Mx::Plus(i) => self.slot_add(s, i),
+            Mx::Act(a) => self.slot_act(s, a),
+            Mx::ActShut => {
+                self.slot_menu_shut();
+            }
             Mx::Pre(k) => {
                 self.edit();
                 if let Some(x) = self.project.strips[i].sends.get_mut(usize::from(k)) {
@@ -485,6 +506,7 @@ impl Create {
                 }
                 Some(Ask::Send) => self.send_to(i, to),
                 Some(Ask::Duck) => self.duck_under(s, i, to),
+                Some(Ask::Effect(k)) => self.slot_send(s, (i, k), to),
                 None => {}
             },
             Mx::Keys(t) => self.keys_press(t),
@@ -548,10 +570,13 @@ impl Create {
         }
     }
 
-    fn shift_strip(&mut self, from: usize, to: usize) {
+    pub(super) fn shift_strip(&mut self, from: usize, to: usize) {
         self.edit();
+        let id = |&k: &usize| self.project.strips.get(k).map(|s| s.id);
+        let linked: Vec<u16> = self.desk.linked.iter().filter_map(id).collect();
         self.project.move_strip(from, to);
-        self.desk.linked.clear();
+        let strips = &self.project.strips;
+        self.desk.linked = linked.iter().filter_map(|id| strips.iter().position(|s| s.id == *id)).collect();
         self.desk.strip = to;
     }
 
@@ -597,7 +622,8 @@ impl Create {
         self.edit();
         let mut all = vec![i];
         if self.desk.linked.contains(&i) {
-            all.extend(self.desk.linked.iter().copied().filter(|&k| k != i));
+            let there = 0..self.project.strips.len();
+            all.extend(self.desk.linked.iter().copied().filter(|k| *k != i && there.contains(k)));
         }
         self.desk.taken = all.into_iter().map(|k| (k, self.project.strips[k].volume)).collect();
         self.grab = Some(Grab::Level(self.project.strips[i].volume));
@@ -615,7 +641,14 @@ impl Create {
     pub(super) fn mix_drag(&mut self, m: Mx, x: f32, y: f32) {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
         let pane = match m {
-            Mx::Pick(_) => Some(STRIPS),
+            Mx::Pick(k) => (!self.strip_drag(k, (x, y))).then_some(STRIPS),
+            Mx::Slot(k) => (!self.slot_drag((self.chosen(), k), (x, y))).then_some(SIDE),
+            // On its strip only a pointer has it, which carries it.
+            Mx::Row(i, k) => {
+                self.slot_drag((i, k), (x, y));
+                return;
+            }
+            Mx::Overview => return self.map_go(x),
             Mx::Ground(n) => Some(n),
             _ => None,
         };
@@ -628,7 +661,6 @@ impl Create {
         }
         let i = self.chosen();
         match (m, self.grab) {
-            (Mx::Slot(k), _) if dy.abs() > 12.0 || self.desk.carried.is_some() => self.desk.carried = Some((k, dy)),
             (Mx::Follow(t), Some(Grab::Level(v))) => self.follow_drag(i, t, v, dx),
             (Mx::Feed(to), Some(Grab::Level(v))) => self.send_level(i, to, v - dy / 120.0),
             (Mx::Cross(row, to), Some(Grab::Level(v))) => {
@@ -644,11 +676,37 @@ impl Create {
         }
     }
 
-    /// A finger lifted off `m`; `still` when it never moved.
-    pub(super) fn mix_release(&mut self, m: Mx, still: bool) {
+    /// Whether holding `m`, or a right click on it, does something of its own.
+    pub(super) fn mix_holds(m: Mx) -> bool {
+        matches!(m, Mx::Pick(_) | Mx::Slot(_) | Mx::Row(..) | Mx::SlotOn(_) | Mx::Lamp(..))
+    }
+
+    pub(super) fn mix_hold(&mut self, s: &State, m: Mx, at: (f32, f32)) {
         self.grab = None;
         let i = self.chosen();
         match m {
+            Mx::Pick(k) => self.strip_hold(s, k, at),
+            Mx::Slot(k) => self.slot_hold(s, (i, k), m, at),
+            Mx::Row(i, k) => self.slot_hold(s, (i, k), m, at),
+            // Pressed, the light was switched: held, it is as it was, and its knob's menu opens.
+            Mx::SlotOn(k) | Mx::Lamp(_, k) => {
+                let i = if let Mx::Lamp(i, _) = m { i } else { i };
+                self.slot_switch(i, k);
+                self.knob_menu(s, Cr::Mix(m), light_of(i, k));
+            }
+            _ => {}
+        }
+    }
+
+    /// A finger lifted off `m`; `still` when it never moved.
+    pub(super) fn mix_release(&mut self, s: &mut State, m: Mx, still: bool) {
+        self.grab = None;
+        let i = self.chosen();
+        match m {
+            Mx::Pick(k) if self.strip_release(k) => {}
+            Mx::Slot(k) => self.slot_release(s, (i, k), m, still),
+            Mx::Row(i, k) => self.slot_release(s, (i, k), m, still),
+            Mx::Overview if still => self.map_pick(self.tap.0),
             Mx::Pick(k) if still => {
                 if self.desk.linking {
                     match self.desk.linked.iter().position(|&x| x == k) {
@@ -668,28 +726,8 @@ impl Create {
             },
             Mx::Cross(row, to) if still => self.cross(row, to),
             Mx::Node(n) => self.wire_drop(n),
-            Mx::Slot(k) => match self.desk.carried.take() {
-                Some((k, dy)) => {
-                    // Rows show only the filled slots: carried by whole rows, it takes that row's slot.
-                    let filled: Vec<usize> = self.filled(i).collect();
-                    let Some(row) = filled.iter().position(|&x| x == usize::from(k)) else { return };
-                    let to = (row as f32 + (dy / (TOUCH + S1)).round()).clamp(0.0, filled.len() as f32 - 1.0);
-                    let to = filled[to as usize];
-                    if to != usize::from(k) {
-                        self.edit();
-                        self.project.move_insert(i, usize::from(k), to);
-                    }
-                }
-                None if still => self.insert = Some((i, k)),
-                None => {}
-            },
             _ => {}
         }
-    }
-
-    /// The slots of strip `i` with an effect in them.
-    fn filled(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
-        self.project.strips[i].inserts.iter().enumerate().filter(|x| !x.1.is_empty()).map(|x| x.0)
     }
 
     /// A wheel over the mixer: turns what it stands over with Ctrl, else scrolls the pane there.
@@ -732,7 +770,8 @@ impl Create {
             Key::Char('d') if m.ctrl => self.strip_tool(s, i, Tool::Clone),
             Key::Delete => self.strip_tool(s, i, Tool::Remove),
             Key::Enter => self.mix_press(s, Mx::Fill),
-            _ => return false,
+            Key::Escape => return self.slot_menu_shut(),
+            _ => return self.far_key(key),
         }
         true
     }
@@ -838,7 +877,7 @@ impl Create {
         match n {
             2 => self.desk.target = (self.desk.target + 1) % TARGETS.len(),
             5 => self.desk.view = (self.desk.view + 1) % 3,
-            _ if self.desk.busy() => {}
+            _ if self.desk.job.is_some() => {}
             0 => self.analyze(),
             1 => {
                 self.master();
@@ -853,12 +892,13 @@ impl Create {
         if let Some((i, k)) = self.insert.filter(|&(i, _)| i < self.project.strips.len()) {
             return self.fx_panel(p, s, r, i, k);
         }
-        self.desk.panes = [Rect::new(0.0, 0.0, 0.0, 0.0); PANES];
+        self.desk.panes = [Rect::default(); PANES];
+        self.desk.hand.start();
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         let together = self.desk.linking && self.desk.linked.iter().any(|&i| i > 0);
         let mut tools = vec![
             ("Auto mix", self.desk.auto.is_some(), Cr::Mix(Mx::Auto(Am::Go))),
-            ("New bus", false, Cr::Mix(Mx::Add)),
+            ("Add insert", false, Cr::Mix(Mx::Add)),
             ("Routing", self.desk.routes, Cr::Mix(Mx::Routes)),
             ("Link", self.desk.linking, Cr::Mix(Mx::Link)),
             ("Compare", self.desk.other.is_some(), Cr::Mix(Mx::Compare)),
@@ -882,6 +922,13 @@ impl Create {
             self.desk.auto = Some(auto);
             return;
         }
+        self.panes(p, s, r);
+        self.strip_over(p, s, r);
+        self.slot_over(p, s, r);
+    }
+
+    /// The strips or the routing grid, and the chosen strip's column beside or over them.
+    fn panes(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let wide = r.w >= SIDE_MIN;
         if !wide && self.desk.open {
             return self.column(p, s, r, true);
@@ -902,16 +949,14 @@ impl Create {
 
     /// The strips: the master docked at the left, the rest scrolled beside it.
     fn strips(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let shown = self.in_sight();
-        let area = Rect::new(r.x + STRIP_W + S1, r.y, r.w - STRIP_W - S1, r.h);
         self.desk.panes[usize::from(STRIPS)] = r;
         hit(s, r, Target::Create(Cr::Mix(Mx::Ground(STRIPS))));
-        let at = &mut self.desk.at[usize::from(STRIPS)].0;
-        *at = at.min((shown.len() as f32 * STRIP_W - area.w + S2).max(0.0));
-        let at = *at;
+        let r = self.strips_room(p, s, r);
+        let area = Rect::new(r.x + STRIP_W + S1, r.y, r.w - STRIP_W - S1, r.h);
+        let at = self.desk.at[usize::from(STRIPS)].0;
+        let shown = self.desk.many.shown.clone();
         let tall = r.h >= TALL;
-        let most = self.project.strips.iter().map(|t| t.inserts.iter().filter(|x| !x.is_empty()).count()).max();
-        let list = if tall { most.unwrap_or(0).max(3) as f32 * FX_ROW + S2 } else { 0.0 };
+        let list = if tall { self.list_height() } else { 0.0 };
         let h = r.h - S2 - if tall { CABLES } else { 0.0 };
         self.group_grounds(p, Rect::new(area.x, r.y, area.w, h + S2), &shown, |k| area.x + k as f32 * STRIP_W - at);
         for (k, &i) in shown.iter().enumerate() {
@@ -920,6 +965,8 @@ impl Create {
                 self.strip(p, s, Rect::new(x, r.y + S1, STRIP_W - S1, h), area, i, list);
             }
         }
+        let end = area.x + shown.len() as f32 * STRIP_W - at;
+        self.after_last(p, s, Rect::new(end, r.y + S1, STRIP_W - S1, h), area);
         if tall {
             self.cables(p, (r, area), at, r.y + S1 + h, &shown);
         }
@@ -961,7 +1008,8 @@ impl Create {
         let ink = if st.mute { kit::TEXT3 } else { TEXT };
         let group = st.group;
         let folds = if group == Group::No { 0.0 } else { TOUCH - S2 };
-        p.text_in(r.x + S2, r.y + 22.0, r.w - S4 - folds, Style { colour: ink, ..NAME }, &name);
+        let nw = self.strip_number(p, (r.x + S2, r.y + 22.0), i);
+        p.text_in(r.x + S2 + nw, r.y + 22.0, r.w - S4 - nw - folds, Style { colour: ink, ..NAME }, &name);
         // Which of its slots are filled, dim where switched off.
         for (k, ins) in st.inserts.iter().enumerate() {
             let c = match (!ins.is_empty(), ins.off || st.fx_off) {
@@ -983,24 +1031,16 @@ impl Create {
             }
         }
         let mut y = r.y + HEAD;
+        if let Some(shown) = cut(r, room) {
+            self.strip_rows(i, shown, (list > 0.0).then_some(y));
+        }
         if list > 0.0 {
-            let b = Rect::new(r.x + S2, y, r.w - S4, list - S1);
-            if self.filled(i).next().is_some() {
-                p.rect(b.x, b.y, b.w, b.h, kit::R1, kit::INK0);
-            }
-            for (n, k) in self.filled(i).enumerate() {
-                let ins = &st.inserts[k];
-                let on = !ins.off && !st.fx_off;
-                let ty = b.y + (n + 1) as f32 * FX_ROW - 3.0;
-                p.rect(b.x + S1, ty - 7.0, 3.0, 8.0, 1.5, if on { tint } else { kit::LINE });
-                let ink = if on { TEXT } else { kit::TEXT3 };
-                p.text_in(b.x + S3, ty, b.w - S4, Style { colour: ink, ..VALUE }, &self.slot_name(ins));
-            }
-            touch(s, b, room, Cr::Mix(Mx::Pick(i)));
+            self.strip_slots(p, s, Rect::new(r.x + S2, y, r.w - S4, list - S1), room, i);
             y += list;
         }
         // The fader with its meter on the left; pan, mute, solo and the chosen strip's way here on the right.
         let bottom = r.y + r.h - S2;
+        let st = &self.project.strips[i];
         let (volume, pan, mute, solo) = (st.volume, st.pan, st.mute, st.solo);
         let col = Rect::new(r.x + S2, y + S1, TOUCH, bottom - y - S1 - 18.0);
         let rx = r.x + r.w - S2 - TOUCH;
@@ -1029,6 +1069,9 @@ impl Create {
             let ink = if most >= 1.0 { OVER } else { kit::TEXT3 };
             let text = format!("{:+.1}", 20.0 * most.log10());
             kit::centred(p, Rect::new(rx, bottom - 16.0, TOUCH, 16.0), Style { colour: ink, ..kit::CAPTION }, &text);
+        }
+        if self.desk.many.lifts(i) {
+            dim(p, r);
         }
     }
 
@@ -1284,50 +1327,6 @@ impl Create {
         self.desk.at[usize::from(SIDE)].1 = to;
     }
 
-    /// The chosen strip's filled slots, each with its light, its name (opened by a tap, carried by a drag) and how
-    /// much of it is mixed in, and a way to add another. Returns where they end.
-    fn slots(&mut self, p: &mut Painter, s: &mut State, r: Rect, room: Rect, i: usize) -> f32 {
-        let st = &self.project.strips[i];
-        let tint = tint_of(i, st);
-        let filled: Vec<usize> = self.filled(i).collect();
-        let mut y = r.y;
-        for &k in &filled {
-            let ins = &st.inserts[k];
-            let carried = self.desk.carried.filter(|c| usize::from(c.0) == k);
-            let b = Rect::new(r.x, y + carried.map_or(0.0, |c| c.1), r.w, TOUCH);
-            y += TOUCH + S1;
-            if b.y + b.h <= room.y || b.y >= room.y + room.h {
-                continue;
-            }
-            let on = !ins.off && !st.fx_off;
-            let t = Cr::Mix(Mx::Slot(k as u8));
-            let ground = if s.pressed(Target::Create(t)) || carried.is_some() { kit::INK4 } else { kit::INK0 };
-            p.outlined(b.x, b.y, b.w, b.h, kit::R2, ground, 1.0, kit::LINE_SOFT);
-            let lamp = if on { tint } else { kit::LINE };
-            if on {
-                p.glow(b.x + 18.0, b.y + 18.0, 12.0, 12.0, 6.0, 6.0, fade(tint, 0x70));
-            }
-            p.rect(b.x + 18.0, b.y + 18.0, 12.0, 12.0, 6.0, lamp);
-            let ink = if on { TEXT } else { kit::TEXT3 };
-            let mw = 84.0;
-            let name = self.slot_name(ins);
-            p.text_in(b.x + TOUCH, b.y + 29.0, b.w - TOUCH - mw, Style { colour: ink, ..NAME }, &name);
-            // How much of it is mixed in, dragged across.
-            let bar = Rect::new(b.x + b.w - mw, b.y + 21.0, mw - S3, 6.0);
-            p.rect(bar.x, bar.y, bar.w, bar.h, 3.0, kit::INK3);
-            p.rect(bar.x, bar.y, bar.w * ins.mix, bar.h, 3.0, if on { fade(tint, 0xc0) } else { kit::TEXT3 });
-            touch(s, Rect::new(b.x, b.y, TOUCH, TOUCH), room, Cr::Mix(Mx::SlotOn(k as u8)));
-            touch(s, Rect::new(b.x + TOUCH, b.y, b.w - TOUCH - mw, TOUCH), room, t);
-            let id = ParamId::new(i as u16, Slot::Insert(k as u8), INSERT_MIX);
-            touch(s, Rect::new(b.x + b.w - mw, b.y, mw, TOUCH), room, Cr::Turn(id));
-        }
-        if filled.len() < SLOTS {
-            self.wide_button(p, s, Rect::new(r.x, y, r.w, TOUCH), room, "Add effect", Cr::Mix(Mx::Fill));
-            y += TOUCH + S1;
-        }
-        y
-    }
-
     /// A button that scrolls with its pane: drawn while any of it shows.
     pub(super) fn wide_button(&self, p: &mut Painter, s: &mut State, b: Rect, room: Rect, label: &str, t: Cr) {
         if cut(b, room).is_none() {
@@ -1414,6 +1413,7 @@ impl Create {
                 Ask::Output => self.project.strips[i].output == k || self.project.can_route(i, k),
                 Ask::Duck => self.project.can_route(i, k),
                 Ask::Send => self.project.can_route(i, k) && !self.project.strips[i].sends.iter().any(|x| x.to == k),
+                Ask::Effect(_) => self.project.filled(k).count() < SLOTS,
             };
             if k == i || !open {
                 continue;
@@ -1488,7 +1488,7 @@ impl Create {
             ("Move", Cr::Mix(Mx::Do(Tool::Right)), i > 0 && i + 1 < self.project.strips.len()),
             ("Copy FX", Cr::Mix(Mx::Do(Tool::Copy)), true),
             ("Paste FX", Cr::Mix(Mx::Do(Tool::Paste)), self.desk.copied.is_some()),
-            ("Keep chain", Cr::Fx(Fx::KeepChain), self.filled(i).next().is_some()),
+            ("Keep chain", Cr::Fx(Fx::KeepChain), self.project.filled(i).next().is_some()),
             ("Chains", Cr::Fx(Fx::Chains), true),
         ];
         // Only what can be done now is offered.
@@ -1603,7 +1603,7 @@ impl Create {
             return;
         }
         let Some(rep) = &self.desk.report else {
-            let hint = if self.desk.busy() { "Listening..." } else { "Play, or Analyze to see the spectrum" };
+            let hint = if self.desk.job.is_some() { "Listening..." } else { "Play, or Analyze to see the spectrum" };
             return kit::centred(p, r, Style { colour: kit::TEXT3, ..SMALL }, hint);
         };
         let w = g.w / BANDS.len() as f32;
@@ -2014,6 +2014,34 @@ pub(super) mod tests {
                 }),
             ),
         ];
+        for (name, k) in [("desk_full", None), ("desk_slot", Some(false)), ("desk_carry", Some(true))] {
+            let set = move |s: &mut State| {
+                s.create.project.fill_strips();
+                for (i, n) in [(1, 10), (2, 6), (3, 3), (11, 4), (60, 7), (124, 2)] {
+                    for (k, x) in s.create.project.strips[i].inserts.iter_mut().take(n).enumerate() {
+                        let kind = ((i + k * 7) % EffectKind::ALL.len()) as u8 + 1;
+                        *x = Insert { off: k % 4 == 3, mix: 1.0 - k as f32 * 0.08, ..Insert::new(kind) };
+                    }
+                }
+                let Some(moved) = k else { return };
+                let at = |s: &State, m| {
+                    let r = s.rect_of(Target::Create(Cr::Mix(m))).expect("on the screen");
+                    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+                };
+                let (w, h) = super::super::tests::SIZE.get();
+                paint_at(s, w, h);
+                let (a, b) = (at(s, Mx::Slot(1)), at(s, Mx::Pick(2)));
+                s.pointer_down(1, a.0, a.1);
+                crate::clock::pass(std::time::Duration::from_millis(crate::state::LONG_PRESS_MS as u64));
+                s.tick();
+                if moved {
+                    s.pointer_move(1, b.0, b.1);
+                } else {
+                    s.pointer_up(1, a.1);
+                }
+            };
+            all.push((name.into(), Box::new(set)));
+        }
         for (name, kind) in [("deep", Kind::Deep { table: None }), ("trio", Kind::Trio), ("synth", Kind::Synth)] {
             let set = move |s: &mut State| {
                 s.create.section = super::super::SOUND;
@@ -2043,6 +2071,7 @@ pub(super) mod tests {
         for (size, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
             for (name, set) in all.iter().filter(|x| x.0.contains(&only)) {
                 let mut s = mix();
+                paint_at(&mut s, w as f32 / scale, h as f32 / scale);
                 set(&mut s);
                 let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
                 p.begin(scale);

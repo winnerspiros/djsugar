@@ -11,12 +11,14 @@ use serde_json::{Value, json};
 
 use super::knobs::{STRIP_DELAY, of_song};
 use super::rack::carried;
-use super::{COLOURS, Group, Project, render};
+use super::{COLOURS, Group, Kind, Project, render};
 
 /// The most knobs an insert has.
 pub const KNOBS: usize = 32;
 /// The insert slots of a strip.
 pub const SLOTS: usize = 10;
+/// The strips beside the master that a full desk has.
+pub const INSERTS: usize = 125;
 
 /// Effect `kind` by its place in the studio's list, 1 for the first; none for an empty slot.
 pub fn effect_kind(kind: u8) -> Option<&'static EffectKind> {
@@ -328,6 +330,17 @@ impl Strip {
     }
 }
 
+/// What the strip at place `n` is called until it is given a name.
+pub fn plain_name(n: usize) -> String {
+    format!("Insert {n}")
+}
+
+/// Whether `s` is as it was added: nothing on it turned and no name given.
+fn is_plain(s: &Strip) -> bool {
+    let numbered = s.name.strip_prefix("Insert ").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+    numbered && *s == Strip { id: s.id, name: s.name.clone(), ..Strip::new("") }
+}
+
 /// The mixer as it once stood, kept with the project under a name.
 #[derive(Clone, Debug)]
 pub struct Mix {
@@ -458,6 +471,80 @@ impl Project {
         self.strips.len() - 1
     }
 
+    /// Plain strips after the last until there are [`INSERTS`] beside the master; how many were added.
+    pub fn fill_strips(&mut self) -> usize {
+        let had = self.strips.len();
+        self.strips.extend((had..=INSERTS).map(|n| Strip::new(&plain_name(n))));
+        self.give_ids();
+        self.strips.len() - had
+    }
+
+    /// A strip for `name` alone: the first plain one nothing uses, which takes the name, or a new one; its place.
+    pub fn free_strip(&mut self, name: &str) -> usize {
+        let used = self.used_strips();
+        let free = (1..self.strips.len()).find(|&i| !used[i] && is_plain(&self.strips[i]));
+        match free {
+            Some(i) => {
+                self.strips[i].name = name.to_owned();
+                i
+            }
+            None => self.add_strip(name),
+        }
+    }
+
+    /// Which strips something goes into or hangs on: sound from a channel, a track or another strip, a knob or an
+    /// effect that hears one, a line in the song. The master always is.
+    fn used_strips(&self) -> Vec<bool> {
+        let mut used = vec![false; self.strips.len()];
+        let mut mark = |i: usize| used.get_mut(i).into_iter().for_each(|u| *u = true);
+        mark(0);
+        self.channels.iter().for_each(|c| c.outputs.iter().chain([&c.strip]).for_each(|&i| mark(i)));
+        self.tracks.iter().for_each(|t| mark(t.strip));
+        for s in &self.strips {
+            s.sends.iter().map(|x| x.to).chain([s.output]).for_each(&mut mark);
+            let ears = s.followers.iter().map(|f| f.from).chain(s.inserts.iter().filter_map(|x| x.key));
+            ears.filter_map(Ear::strip).for_each(&mut mark);
+        }
+        let songs = self.clips.iter().chain(self.arrangements.iter().flat_map(|a| &a.clips));
+        for c in songs {
+            if let Kind::Automation { param, .. } = c.kind
+                && param.slot != Slot::Source
+                && !of_song(param)
+            {
+                mark(usize::from(param.strip));
+            }
+        }
+        used
+    }
+
+    /// Whether each strip stays when it is tidied: used by something, or not as it was added.
+    fn kept_strips(&self) -> Vec<bool> {
+        self.strips.iter().zip(self.used_strips()).map(|(s, used)| used || !is_plain(s)).collect()
+    }
+
+    /// How many strips are as they were added and used by nothing.
+    pub fn unused_strips(&self) -> usize {
+        self.kept_strips().iter().filter(|k| !**k).count()
+    }
+
+    /// Takes away the strips that are as they were added and nothing uses; how many went.
+    pub fn tidy_strips(&mut self) -> usize {
+        let keep = self.kept_strips();
+        let gone = keep.iter().filter(|k| !**k).count();
+        if gone > 0 {
+            let mut kept = keep.iter();
+            self.strips.retain(|_| kept.next().copied().unwrap_or(true));
+            let to: Vec<Option<usize>> = (keep.iter())
+                .scan(0, |n, &k| {
+                    *n += usize::from(k);
+                    Some(k.then(|| *n - 1))
+                })
+                .collect();
+            self.replace_strips(|k| to.get(k).copied().flatten());
+        }
+        gone
+    }
+
     /// Strip `i` again right after itself, with its effects and sends; its place. The master's copy is a strip.
     pub fn clone_strip(&mut self, i: usize) -> usize {
         let Some(st) = self.strips.get(i) else { return i };
@@ -537,6 +624,68 @@ impl Project {
             }
             _ => Some(id),
         });
+    }
+
+    /// The slots of strip `i` with an effect in them, first to last.
+    pub fn filled(&self, i: usize) -> impl Iterator<Item = usize> + Clone + '_ {
+        let slots = self.strips.get(i).map_or(&[][..], |s| &s.inserts[..]);
+        slots.iter().enumerate().filter(|x| !x.1.is_empty()).map(|x| x.0)
+    }
+
+    /// A slot of strip `i` freed right before its `row`th effect, or after the last; none when all are filled.
+    fn open_slot(&mut self, i: usize, row: usize) -> Option<usize> {
+        let at = self.filled(i).nth(row).or_else(|| self.filled(i).last().map(|k| k + 1)).unwrap_or(0);
+        let empty = |k: &usize| self.strips[i].inserts[*k].is_empty();
+        // The nearest empty slot from there on is brought to it; else one before it, and those between move back.
+        let (free, to) = match (at..SLOTS).find(empty) {
+            Some(k) => (k, at),
+            None => ((0..at).rfind(empty)?, at - 1),
+        };
+        self.move_insert(i, free, to);
+        // A line left from an effect that was taken out would turn the new one.
+        self.aim_automation(|id| (id.strip as usize != i || id.slot != Slot::Insert(to as u8)).then_some(id));
+        self.strips[i].followers.retain(|f| f.slot != Slot::Insert(to as u8));
+        Some(to)
+    }
+
+    /// Puts `ins` on strip `i` before its `row`th effect, or after the last; its slot, none when all are filled.
+    pub fn put_insert(&mut self, i: usize, row: usize, ins: Insert) -> Option<usize> {
+        if i >= self.strips.len() {
+            return None;
+        }
+        let k = self.open_slot(i, row)?;
+        self.strips[i].inserts[k] = ins;
+        Some(k)
+    }
+
+    /// The effect in slot `k` of strip `i` carried before the `row`th effect of strip `to`, the lines in the song and
+    /// the followers that turn its knobs along with it; its slot there, none when all of them are filled.
+    pub fn carry_insert(&mut self, (i, k): (usize, usize), to: usize, row: usize) -> Option<usize> {
+        let ins = *self.strips.get(i)?.inserts.get(k)?;
+        if i == to {
+            let filled: Vec<usize> = self.filled(i).collect();
+            let from = filled.iter().position(|&x| x == k)?;
+            let at = filled[if row > from { row - 1 } else { row }.min(filled.len() - 1)];
+            self.move_insert(i, k, at);
+            return Some(at);
+        }
+        let at = self.put_insert(to, row, ins)?;
+        self.strips[i].inserts[k] = Insert::new(0);
+        let (was, now) = (Slot::Insert(k as u8), Slot::Insert(at as u8));
+        self.aim_automation(|id| {
+            let its = usize::from(id.strip) == i && id.slot == was;
+            Some(if its { ParamId { strip: to as u16, slot: now, ..id } } else { id })
+        });
+        let (gone, left): (Vec<Follow>, Vec<Follow>) =
+            std::mem::take(&mut self.strips[i].followers).into_iter().partition(|f| f.slot == was);
+        self.strips[i].followers = left;
+        for f in gone {
+            // A strip cannot wait for one that plays into it only after it.
+            if !matches!(f.from, Ear::Strip(s) if !self.can_route(s, to)) {
+                self.strips[to].followers.push(Follow { slot: now, ..f });
+            }
+        }
+        Some(at)
     }
 
     pub fn remove_send(&mut self, i: usize, k: usize) {
@@ -634,6 +783,79 @@ mod tests {
         p.remove_send(1, 0);
         assert_eq!((aimed(&p), p.strips[1].inserts[2].kind), (vec![slot(2), slot(1), send(0)], 3));
         assert_eq!(p.strips[1].sends[0].to, 3);
+    }
+
+    #[test]
+    fn a_full_desk_has_125_inserts_and_what_nothing_uses_is_tidied_away() {
+        let mut p = Project::default();
+        assert_eq!((p.fill_strips(), p.strips.len()), (122, INSERTS + 1));
+        assert_eq!((p.strips[4].name.as_str(), p.strips[125].name.as_str()), ("Insert 4", "Insert 125"));
+        assert_eq!(p.fill_strips(), 0, "and no more");
+        let ids: std::collections::HashSet<u16> = p.strips.iter().map(|s| s.id).collect();
+        assert_eq!(ids.len(), 126, "each known by its own number");
+        // Used by a channel, a track, a send, a line in the song, a turned knob and a name: all these stay.
+        p.channels[0].strip = 10;
+        p.track_mut(2).strip = 20;
+        p.strips[1].sends = vec![SendTo { to: 30, level: 0.5, pre: false }];
+        let param = ParamId::new(40, Slot::Strip, STRIP_GAIN);
+        p.clips.push(Clip::new(1, 0, 16, Kind::Automation { param, points: vec![Point::new(0.0, 0.5)] }));
+        p.strips[50].inserts[9] = Insert::new(2);
+        p.strips[60].name = "Choir".into();
+        assert_eq!(p.free_strip("Snare"), 4, "the first plain one");
+        assert_eq!(p.free_strip("Hat"), 5);
+        assert_eq!(p.tidy_strips(), 125 - 3 - 6 - 2);
+        let names: Vec<&str> = p.strips.iter().map(|s| s.name.as_str()).collect();
+        let stay = ["Insert 10", "Insert 20", "Insert 30", "Insert 40", "Insert 50", "Choir"];
+        assert_eq!(names[..6], ["Master", "Drums", "Bass", "FX", "Snare", "Hat"]);
+        assert_eq!(names[6..], stay);
+        assert_eq!((p.channels[0].strip, p.track(2).strip, p.strips[1].sends[0].to), (6, 7, 8));
+        assert_eq!((aimed(&p)[0].strip, p.tidy_strips()), (9, 0));
+        assert_eq!(p.free_strip("Tom"), 12, "none is free: a new one");
+    }
+
+    #[test]
+    fn an_effect_carried_to_another_strip_takes_its_automation_and_followers() {
+        let slot = |s, k| ParamId::new(s, Slot::Insert(k), 1);
+        let mut p = riding(&[slot(1, 0), slot(1, 1), slot(2, 1), slot(2, 3)]);
+        for k in 0..2 {
+            p.strips[1].inserts[k] = Insert::new(k as u8 + 2);
+            p.strips[2].inserts[k] = Insert::new(k as u8 + 6);
+        }
+        p.strips[1].inserts[0].mix = 0.3;
+        p.strips[1].followers = vec![
+            Follow::new(Ear::Channel(0), Slot::Insert(0), 1, 0.0, 1.0),
+            Follow::new(Ear::Strip(2), Slot::Insert(0), 2, 0.0, 1.0),
+            Follow::new(Ear::Channel(0), Slot::Insert(1), 1, 0.0, 1.0),
+        ];
+        let kinds = |p: &Project, s: usize| p.filled(s).map(|k| p.strips[s].inserts[k].kind).collect::<Vec<_>>();
+        assert_eq!(p.carry_insert((1, 0), 2, 1), Some(1));
+        assert_eq!((kinds(&p, 1), kinds(&p, 2)), (vec![3], vec![6, 2, 7]));
+        assert_eq!(p.strips[2].inserts[1].mix, 0.3);
+        assert_eq!(aimed(&p), [slot(2, 1), slot(1, 1), slot(2, 2), slot(2, 3)], "each line still turns its own knob");
+        assert_eq!((p.strips[1].followers.len(), p.strips[2].followers.len()), (1, 1), "none waits for itself");
+        // On its own strip it takes the place shown, the empty slots between passed over.
+        assert_eq!(p.carry_insert((2, 0), 2, 3), Some(2));
+        assert_eq!(kinds(&p, 2), [2, 7, 6]);
+        assert_eq!(p.carry_insert((2, 2), 2, 0), Some(0));
+        assert_eq!(kinds(&p, 2), [6, 2, 7]);
+    }
+
+    #[test]
+    fn a_strip_takes_ten_effects_at_any_place_and_no_more() {
+        let mut p = Project::default();
+        for k in 0..SLOTS - 1 {
+            assert_eq!(p.put_insert(1, usize::MAX, Insert::new(k as u8 + 1)), Some(k));
+        }
+        // The last slot taken and one free before it: put at the end, those between make room.
+        p.move_insert(1, SLOTS - 1, 3);
+        assert_eq!(p.put_insert(1, SLOTS, Insert::new(20)), Some(9));
+        let kinds: Vec<u8> = p.strips[1].inserts.iter().map(|x| x.kind).collect();
+        assert_eq!(kinds, [1, 2, 3, 4, 5, 6, 7, 8, 9, 20]);
+        let full = p.clone();
+        p.strips[2].inserts[0] = Insert::new(5);
+        assert_eq!((p.put_insert(1, 0, Insert::new(5)), p.carry_insert((2, 0), 1, 0)), (None, None));
+        assert_eq!(p.strips[1], full.strips[1], "a full strip is left as it is");
+        assert_eq!(p.strips[2].inserts[0].kind, 5, "and what was carried stays where it was");
     }
 
     #[test]

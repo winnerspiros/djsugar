@@ -66,7 +66,7 @@ impl Create {
     }
 
     /// The strips beside the master that are shown, in order.
-    pub(super) fn in_sight(&self) -> Vec<usize> {
+    pub(in super::super) fn in_sight(&self) -> Vec<usize> {
         (1..self.project.strips.len()).filter(|&i| !self.project.is_folded_away(i)).collect()
     }
 

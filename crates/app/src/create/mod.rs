@@ -60,7 +60,9 @@ pub use knobs::{
 };
 pub use rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
 pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at, reframed};
-pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
+pub use strips::{
+    Ear, Follow, INSERTS, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name,
+};
 
 /// Ticks to a beat.
 pub const PPQ: u32 = 96;

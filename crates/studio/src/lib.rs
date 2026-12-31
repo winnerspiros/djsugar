@@ -66,6 +66,8 @@ impl Setup {
 }
 
 #[cfg(test)]
+mod full_desk;
+#[cfg(test)]
 #[allow(
     unsafe_code,
     reason = "a counting global allocator that forwards to the system one, for the no-allocation tests"

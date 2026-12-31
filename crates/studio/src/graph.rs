@@ -837,7 +837,7 @@ impl Graph {
                     k.quiet = o.quiet;
                 }
             }
-            new.strip.adopt(&mut was.strip);
+            whole &= new.strip.adopt(&mut was.strip) || was.quiet;
             new.still = was.still;
             was.quiet = true;
             whole &= was.inputs.iter().all(|y| y.quiet > 0);
@@ -1189,7 +1189,10 @@ impl Source {
         if !(pos == was && a.clone().count() == b.clone().count() && a.zip(b).all(|(a, b)| a.same(b))) {
             self.mend.cut();
         }
-        self.faders.iter_mut().zip(&mut old.faders).for_each(|(f, o)| f.adopt(o));
+        for (f, o) in self.faders.iter_mut().zip(&mut old.faders) {
+            // They hold no effects, so there is always all of it to take over.
+            f.adopt(o);
+        }
         self.voices(old);
     }
 

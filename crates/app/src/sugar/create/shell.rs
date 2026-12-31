@@ -435,6 +435,7 @@ fn hint(t: Cr) -> (&'static str, &'static str) {
         Cr::Route(_) => ("The mixer strip the channel plays into", ""),
         Cr::StripMute(_) => ("Silences the strip", "M"),
         Cr::StripSolo(_) => ("Hears the strip alone", "S"),
+        Cr::Mix(m) => super::mixer_slots::hint(m),
         Cr::Item(_) => ("Tap to hear or pick; drag onto a channel, the rack or the song", ""),
         Cr::Find => ("Type to find a sound", ""),
         Cr::Lane => ("Tap with the tool; two fingers or Ctrl and the wheel zoom", ""),
@@ -540,7 +541,10 @@ const KEYS: [Column; 5] = [
         &[
             ("Left, Right", "Strip"),
             ("Up, Down", "Level by 1 dB"),
+            ("Page Up, Down", "Eight strips along"),
+            ("Home, End", "Master, last strip"),
             ("Alt Left, Right", "Move the strip"),
+            ("Ctrl drag", "Copy an effect"),
             ("M, S", "Mute, solo"),
             ("R", "Routing"),
             ("Enter", "Add an effect"),

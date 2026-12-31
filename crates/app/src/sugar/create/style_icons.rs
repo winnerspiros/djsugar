@@ -17,6 +17,8 @@ pub enum Icon {
     More,
     Left,
     Right,
+    Up,
+    Down,
     Close,
     Search,
     Rack,
@@ -165,6 +167,8 @@ fn parts(mark: Icon) -> &'static [Part] {
         }
         Icon::Files => &[Path(&[(-10, 9), (-10, -8), (-3, -8), (0, -4), (10, -4), (10, 9), (-10, 9)])],
         Icon::Clone => &[Box(-10, -10, 13, 13, 3), Path(&[(8, -4), (10, -4), (10, 10), (-4, 10), (-4, 8)])],
+        Icon::Up => &[Line(0, -8, 0, 8), Path(&[(-6, -2), (0, -8), (6, -2)])],
+        Icon::Down => &[Line(0, -8, 0, 8), Path(&[(-6, 2), (0, 8), (6, 2)])],
         Icon::Length => &[
             Line(-10, -8, -10, 8),
             Line(10, -8, 10, 8),
