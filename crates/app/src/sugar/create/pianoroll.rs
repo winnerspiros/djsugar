@@ -138,6 +138,8 @@ pub enum Pr {
     Done(bool),
     Fold(u8),
     Ghosts,
+    /// The pattern's chords written along the ruler.
+    Names,
     Follow,
     Aloud,
     Typing,
@@ -352,6 +354,10 @@ pub struct Roll {
     pub lock: bool,
     pub fold: usize,
     pub ghosts: bool,
+    /// The chords of the pattern are named along the ruler; and the keys sounding in each beat, kept between
+    /// frames.
+    pub names: bool,
+    pub chord_keys: Vec<u128>,
     pub follow: bool,
     /// Notes are heard as they are put down and moved.
     pub aloud: bool,
@@ -441,6 +447,8 @@ impl Default for Roll {
             lock: false,
             fold: 0,
             ghosts: true,
+            names: true,
+            chord_keys: Vec::new(),
             follow: true,
             aloud: true,
             typing: false,
@@ -1201,6 +1209,7 @@ impl Create {
                 | Pr::Voicing(_)
                 | Pr::Fold(_)
                 | Pr::Ghosts
+                | Pr::Names
                 | Pr::Follow
                 | Pr::Replace
                 | Pr::Copying
@@ -1364,6 +1373,7 @@ impl Create {
             Pr::Done(keep) => self.shut_tool(keep),
             Pr::Fold(n) => (self.roll.fold, self.roll.centre) = (n.into(), true),
             Pr::Ghosts => self.roll.ghosts ^= true,
+            Pr::Names => self.roll.names ^= true,
             Pr::Follow => self.roll.follow ^= true,
             Pr::Aloud => {
                 self.roll.aloud ^= true;

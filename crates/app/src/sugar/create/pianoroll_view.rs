@@ -15,6 +15,8 @@ use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound,
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 
+mod names;
+
 /// The keyboard's width, the ruler's height, the overview's, and the seam's between notes and lane.
 const KEYS: f32 = TOUCH + 4.0;
 const RULER: f32 = 24.0;
@@ -148,6 +150,9 @@ impl Create {
         }
         rows(p, roll, &self.project, sound, r.x, open);
         lines(p, roll, &self.project, pat);
+        if roll.names {
+            names::names(p, roll, &self.project, pat);
+        }
         ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
         notes(p, roll, open, look::hue(ch));
         held(p, roll);
@@ -426,6 +431,7 @@ impl Create {
                     vec![
                         one("Fit", false, Pr::Fit),
                         one("Ghost notes", roll.ghosts, Pr::Ghosts),
+                        one("Chord names", roll.names, Pr::Names),
                         one("Follow", roll.follow, Pr::Follow),
                         one("Lane size", roll.lane_size > 0.0, Pr::LaneSize),
                     ],
