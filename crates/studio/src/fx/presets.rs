@@ -42,6 +42,8 @@ impl EffectKind {
             EffectKind::Tape => TAPE,
             EffectKind::Amp => AMP,
             EffectKind::Shaper => SHAPER,
+            EffectKind::Plate => PLATE,
+            EffectKind::Shimmer => SHIMMER,
             EffectKind::Plugin(_) => &[],
         }
     }
@@ -214,6 +216,19 @@ const SHAPER: &[Preset] = &[
     p("Fold", &[(3, 1.0), (4, 0.6), (5, 0.1), (6, -0.4), (7, -0.8), (9, 9.0), (11, -6.0)]),
     p("Quiet away", &[(0, 0.0), (1, 0.05), (2, 0.2)]),
     p("Octave up", &[(8, 0.8), (0, -0.1), (1, -0.2), (2, -0.1), (9, 6.0)]),
+];
+const PLATE: &[Preset] = &[
+    p("Vocal plate", &[(0, 1.8), (3, 0.2), (4, 25.0), (5, 200.0)]),
+    p("Snare plate", &[(0, 1.1), (1, 0.4), (3, 0.22)]),
+    p("Bright and long", &[(0, 4.5), (1, 0.05), (3, 0.3)]),
+    p("Dark ambience", &[(0, 9.0), (1, 0.7), (3, 0.45), (6, 0.8)]),
+    p("Send, all wet", &[(3, 1.0)]),
+];
+const SHIMMER: &[Preset] = &[
+    p("Angels", &[(0, 6.0), (1, 0.6)]),
+    p("Organ rise", &[(0, 8.0), (1, 0.8), (2, 1.0)]),
+    p("Under the floor", &[(0, 7.0), (1, 0.7), (2, 0.0), (7, 40.0)]),
+    p("Just a hint", &[(0, 3.0), (1, 0.25), (5, 0.2)]),
 ];
 
 #[cfg(test)]

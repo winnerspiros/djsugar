@@ -377,6 +377,63 @@ impl Line {
     }
 }
 
+/// One side of a delay read and written a block at a time: any [`MOST`] frames of it lie in a row.
+#[derive(Debug)]
+pub struct Ring {
+    buf: Vec<f32>,
+    /// A power of two; past it lies a copy of the first frames.
+    len: usize,
+    at: usize,
+}
+
+impl Ring {
+    const GUARD: usize = MOST + 2;
+
+    pub fn new(frames: usize) -> Self {
+        let len = (frames + 2 * Self::GUARD).next_power_of_two();
+        Self { buf: vec![0.0; len + Self::GUARD], len, at: 0 }
+    }
+
+    pub fn put(&mut self, x: &[f32]) {
+        let first = x.len().min(self.len - self.at);
+        self.buf[self.at..self.at + first].copy_from_slice(&x[..first]);
+        self.buf[..x.len() - first].copy_from_slice(&x[first..]);
+        if self.at < Self::GUARD || first < x.len() {
+            self.buf.copy_within(..Self::GUARD, self.len);
+        }
+        self.at = (self.at + x.len()) & (self.len - 1);
+    }
+
+    /// `n` frames in a row, the first of them `back` frames before the next to be put.
+    #[inline]
+    pub fn from(&self, back: usize, n: usize) -> &[f32] {
+        &self.buf[self.at.wrapping_sub(back) & (self.len - 1)..][..n]
+    }
+
+    /// Fills `out` with the frames `delay` before each of the next to be put, the delay moving in a line.
+    pub fn read(&self, delay: Ramp, out: &mut [f32]) {
+        let n = out.len();
+        let whole = delay.at(0) as usize;
+        if delay.at(n - 1) as usize == whole {
+            let x = self.from(whole + 1, n + 1);
+            for (i, (o, x)) in out.iter_mut().zip(x.windows(2)).enumerate() {
+                *o = mix(x[1], x[0], delay.at(i) - whole as f32);
+            }
+        } else {
+            for (i, o) in out.iter_mut().enumerate() {
+                let d = delay.at(i);
+                let whole = d as usize;
+                let x = self.from(whole + 1 - i.min(whole), 2);
+                *o = mix(x[1], x[0], d - whole as f32);
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.buf.fill(0.0);
+    }
+}
+
 /// Two chains of all-passes a quarter turn apart over almost the whole band (after Olli Niemitalo's design), so a
 /// sound can be moved in frequency one way only.
 #[derive(Clone, Copy, Debug, Default)]
@@ -505,6 +562,29 @@ mod tests {
         let want = (TAU * 1000.0 * (59.0 - 10.5) / RATE).sin();
         assert!((l.read(0, 10.5) - want).abs() < 1e-4 && (l.read(1, 10.5) + want).abs() < 1e-4);
         assert_eq!(l.read(0, 10.0), l.whole(10)[0]);
+    }
+
+    #[test]
+    fn a_block_delay_reads_whole_split_and_moving_delays_across_its_seam() {
+        let mut r = Ring::new(100);
+        let x = sine(300.0, 1.0, 4000);
+        let at = |t: f32| (TAU * 300.0 * t / RATE).sin();
+        for (k, c) in x.as_chunks::<50>().0.iter().enumerate() {
+            let now = (k * 50) as f32;
+            if k > 4 {
+                let mut out = [0.0; 50];
+                for (from, step) in [(80.0, 0.0), (80.25, 0.0), (90.0, 0.13)] {
+                    let mut g = Glide::default();
+                    let _ = g.to(from, 50);
+                    let ramp = g.to(from + step * 50.0, 50);
+                    r.read(ramp, &mut out);
+                    for (i, o) in out.iter().enumerate() {
+                        assert!((o - at(now + i as f32 - ramp.at(i))).abs() < 1e-3, "{k} {from} {i}");
+                    }
+                }
+            }
+            r.put(c);
+        }
     }
 
     #[test]

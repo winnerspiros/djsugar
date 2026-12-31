@@ -189,6 +189,8 @@ effects! {
     Tape "Tape" Drive TAPE_PARAMS Tape;
     Amp "Amp" Drive AMP_PARAMS Amp;
     Shaper "Shaper" Drive SHAPER_PARAMS Shaper;
+    Plate "Plate" Reverb PLATE_PARAMS Plate;
+    Shimmer "Shimmer" Reverb SHIMMER_PARAMS Shimmer;
 }
 
 impl EffectKind {
@@ -258,6 +260,8 @@ impl EffectSpec {
             (EffectKind::Bass, 4) | (EffectKind::Crush, 3 | 4) => &SWITCH,
             (EffectKind::Amp, 0) => &AMP_VOICES,
             (EffectKind::Amp, 6) => &SPEAKERS,
+            (EffectKind::Reverb | EffectKind::Plate, 7) => &SWITCH,
+            (EffectKind::Shimmer, 2) => &SHIMMER_STEPS,
             _ => return None,
         })
     }
@@ -282,6 +286,7 @@ impl EffectSpec {
             Unit::Ms if v >= 1000.0 => format!("{:.2} s", v / 1000.0),
             Unit::Ms if v >= 10.0 => format!("{v:.0} ms"),
             Unit::Ms => format!("{v:.1} ms"),
+            Unit::Seconds => format!("{v:.1} s"),
             Unit::Beats if v == 0.0 => "Off".into(),
             Unit::Beats => format!("{v:.2} beats"),
             Unit::Ratio => format!("{v:.1}:1"),
@@ -312,6 +317,7 @@ enum Unit {
     Db,
     Hz,
     Ms,
+    Seconds,
     Beats,
     Ratio,
     Octaves,
@@ -327,6 +333,7 @@ fn unit(kind: &EffectKind, d: &Desc) -> Unit {
         "depth" if *kind == EffectKind::Chorus => Unit::Ms,
         "ratio" => Unit::Ratio,
         "beats" => Unit::Beats,
+        "decay" => Unit::Seconds,
         _ if d.min >= -1.0 && d.max <= 2.0 => Unit::Share,
         "attack" | "release" | "hold" | "time" | "pre-delay" | "delay" | "speed" => Unit::Ms,
         "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" => Unit::Hz,
