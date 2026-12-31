@@ -82,6 +82,7 @@ impl EffectKind {
             K::Lush => "A lead or a pad made wide and deep.",
             K::Sift => "Tells hits from notes: turn the drums of a loop down, or keep only them.",
             K::Throw => "Throws a word or a hit into an echo that rings on.",
+            K::Backwards => "Each beat of the sound turned round and played after itself.",
             K::Warp => "Two curves drawn over a few beats: how loud the sound is, and how far back it is heard.",
             _ => "",
         }
