@@ -535,7 +535,9 @@ impl Create {
         let taking = self.rec.span();
         let counts = self.count_in && (self.recording || taking.is_some());
         let lead = if starting && counts { self.project.bar_steps() } else { 0 };
-        Plan { region: taking.or(self.project.looped), from: self.cursor, click: self.click, lead }
+        // The song goes round its loop region, a pattern round the part of it the piano roll loops.
+        let region = if self.what() == What::Song { taking.or(self.project.looped) } else { self.roll_looped() };
+        Plan { region, from: self.cursor, click: self.click, lead }
     }
 
     /// The words typed now: a new name, else the browser's search.

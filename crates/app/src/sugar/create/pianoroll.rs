@@ -20,6 +20,7 @@ use crate::state::{Key, Mods, State, Target};
 mod key;
 mod record;
 mod send;
+mod span;
 
 /// What a touch on the notes does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +148,8 @@ pub enum Pr {
     Typing,
     /// A take clears the notes it comes to, rather than playing over them.
     Replace,
+    /// The beats the chosen notes take go round while the pattern plays.
+    LoopSpan,
     Fit,
     LaneKind(u8),
     /// Drags in the lane draw a straight line.
@@ -413,6 +416,9 @@ pub struct Roll {
     ticked: Option<Instant>,
     seen: bool,
     wipe: record::Wipe,
+    /// The pattern and its steps that go round while it plays, and whether what plays is to start again there.
+    span: Option<(usize, u32, u32)>,
+    replay: bool,
     /// Kept between frames so that painting one allocates nothing: which notes are chosen, where notes start
     /// in order, and a line of text.
     pub chosen: Vec<bool>,
@@ -488,6 +494,8 @@ impl Default for Roll {
             spread: None,
             ticked: None,
             wipe: record::Wipe::default(),
+            span: None,
+            replay: false,
             seen: true,
             chosen: Vec::new(),
             starts: Vec::new(),
@@ -570,7 +578,7 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 45] = [
+const TYPED: [(With, char, Pr); 46] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
     (With::None, 'd', Pr::Mode(Mode::Erase)),
@@ -583,6 +591,7 @@ const TYPED: [(With, char, Pr); 45] = [
     (With::None, 's', Pr::Quick(Quick::Slide)),
     (With::None, 'k', Pr::Lock),
     (With::None, 'g', Pr::Ghosts),
+    (With::None, 'l', Pr::LoopSpan),
     (With::Shift, 'q', Pr::Quick(Quick::Starts)),
     (With::Shift, 'd', Pr::Quick(Quick::Short)),
     (With::Ctrl, 'a', Pr::All),
@@ -996,6 +1005,11 @@ impl Create {
         if let Some(said) = self.roll.told.take() {
             super::say(s, said);
         }
+        // A loop taken or let go is heard at once.
+        if std::mem::take(&mut self.roll.replay) && !self.song && self.live.as_ref().is_some_and(|l| l.playing()) {
+            let plan = self.plan(false);
+            self.play_from(s, plan);
+        }
         if std::mem::take(&mut self.roll.asked) {
             let Some(ch) = self.project.channels.get(self.channel) else { return };
             let sound = match &ch.sound {
@@ -1221,6 +1235,7 @@ impl Create {
                 | Pr::Names
                 | Pr::Follow
                 | Pr::Replace
+                | Pr::LoopSpan
                 | Pr::Copying
                 | Pr::Preset(_)
                 | Pr::KeepKnobs
@@ -1392,6 +1407,7 @@ impl Create {
             }
             Pr::Typing => self.roll.typing ^= true,
             Pr::Replace => self.midi_ways(|m| m.recording.replace ^= true),
+            Pr::LoopSpan => self.roll_loop(),
             Pr::Fit => self.roll.fit = true,
             Pr::LaneKind(n) => {
                 self.roll.lane = usize::from(n) % LANES.len();
@@ -3057,6 +3073,41 @@ mod tests {
         let away = s.create.roll.grid.x0;
         run(&mut s, 5);
         assert_eq!(s.create.roll.grid.x0, away, "scrolled away by hand it stays");
+    }
+
+    #[test]
+    fn the_beats_of_the_chosen_notes_go_round_while_the_pattern_plays() {
+        let mut s = open(PHONE, &[(0, 1, 60), (5, 2, 62), (12, 1, 64)]);
+        assert_eq!(s.create.plan(true).region, None, "a pattern plays whole");
+        s.create.roll.sel = vec![1];
+        s.create_key(Key::Char('l'), Mods::default());
+        assert_eq!(s.create.roll_looped(), Some((4, 8)), "the beat the note is in");
+        let (mut live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
+        live.plan(s.create.plan(true));
+        live.sync(&s.create.project, s.create.what());
+        live.play();
+        s.create.live = Some(live);
+        let mut run = |s: &mut State, n: usize| {
+            for _ in 0..n {
+                let (mut l, mut r) = (vec![0.0f32; 800], vec![0.0f32; 800]);
+                voice.render(&mut l, &mut r);
+                paint_at(s, PHONE.0, PHONE.1);
+                if let Some(at) = s.create.roll_head() {
+                    assert!((4.0..8.0).contains(&at), "the playhead stays in the loop: {at}");
+                }
+            }
+        };
+        run(&mut s, 150);
+        assert!(s.create.roll_head().is_some(), "and it is playing");
+        s.create_key(Key::Char('l'), Mods::default());
+        assert_eq!((s.create.roll_looped(), s.create.plan(true).region), (None, None), "let go");
+        s.create.roll.sel.clear();
+        s.create.roll.marker = 5 * STEP;
+        s.create_key(Key::Char('l'), Mods::default());
+        let bar = s.create.project.bar_steps();
+        assert_eq!(s.create.roll_looped(), Some((0, bar)), "none chosen: the cursor's bar");
+        s.create.pattern = s.create.project.add_pattern();
+        assert_eq!(s.create.roll_looped(), None, "another pattern is not looped");
     }
 
     #[test]

@@ -129,6 +129,7 @@ impl Create {
 
     fn roll_body(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let said = self.roll_chord_name();
+        let looped = self.roll_looped();
         let head = self.roll_head();
         let over = if r.h > 460.0 { OVER } else { 0.0 };
         let top = r.y + over + RULER;
@@ -154,6 +155,9 @@ impl Create {
         lines(p, roll, &self.project, pat);
         if roll.names {
             names::names(p, roll, &self.project, pat);
+        }
+        if let Some(span) = looped {
+            names::looped(p, roll, span);
         }
         ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
         notes(p, roll, open, look::hue(ch));
@@ -468,6 +472,7 @@ impl Create {
                         one("Hear notes", roll.aloud, Pr::Aloud),
                         one("Type notes", roll.typing, Pr::Typing),
                         one("Record replaces", self.midi.recording.replace, Pr::Replace),
+                        one("Loop the chosen", self.roll_looped().is_some(), Pr::LoopSpan),
                     ],
                 ),
             ],
