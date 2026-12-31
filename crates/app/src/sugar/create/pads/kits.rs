@@ -100,6 +100,7 @@ impl Create {
         let (name, channel) = (tile.name(), self.project.engine_ids().0[self.channel]);
         let read = match tile {
             Tile::Ready(k, _) => {
+                self.pads.shelf.reading = None;
                 if let Some(kit) = kits::ready(k) {
                     self.take_kit(s, n, &name, self.channel, kit);
                 }
@@ -180,7 +181,7 @@ impl Create {
             *k = Kit::default();
             k.pad_mut(crate::create::pads::BANK - 1);
         }
-        (self.pads.shelf.on, self.pads.view) = (None, None);
+        (self.pads.shelf.on, self.pads.shelf.reading, self.pads.view) = (None, None, None);
         self.choose_pad(0);
     }
 

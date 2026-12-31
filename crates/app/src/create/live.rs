@@ -643,10 +643,16 @@ impl Live {
     }
 
     /// Strikes `key` on `channel` again and again, `every` of the engine's ticks, until sent again at velocity 0.
-    pub fn roll(&self, channel: usize, key: u8, velocity: f32, every: i64) {
-        if let Some(track) = self.tracks.get(channel).copied().flatten() {
-            self.studio.notes().repeat(track, key, velocity, every);
-        }
+    /// The track is given, to be let go of whatever becomes of the channel.
+    pub fn roll(&self, channel: usize, key: u8, velocity: f32, every: i64) -> Option<u16> {
+        let track = self.tracks.get(channel).copied().flatten()?;
+        self.roll_on(track, key, velocity, every);
+        Some(track)
+    }
+
+    /// [`Live::roll`] on a track it gave.
+    pub fn roll_on(&self, track: u16, key: u8, velocity: f32, every: i64) {
+        self.studio.notes().repeat(track, key, velocity, every);
     }
 
     /// How long a step of `channel` sounds, in the engine's ticks, where that is as long as its sample.

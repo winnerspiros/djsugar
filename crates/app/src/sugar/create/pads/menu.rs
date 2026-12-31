@@ -138,13 +138,14 @@ impl Create {
 
     fn pad_edit(&mut self, s: &mut State, act: Act) {
         match act {
-            Act::Swap => {
-                self.pads.moving = Some(super::Moving::Swap);
-                say(s, "Now tap the pad to swap it with".into());
-            }
-            Act::Copy => {
-                self.pads.moving = Some(super::Moving::Copy);
-                say(s, "Now tap the pad to copy it onto".into());
+            Act::Swap | Act::Copy => {
+                let how = if matches!(act, Act::Swap) { super::Moving::Swap } else { super::Moving::Copy };
+                // Picked again, it is called off.
+                if self.pads.moving.take() != Some(how) {
+                    self.pads.moving = Some(how);
+                    let what = if how == super::Moving::Swap { "swap it with" } else { "copy it onto" };
+                    say(s, format!("Now tap the pad to {what}"));
+                }
             }
             Act::Empty => self.change(|p| *p = Pad::default()),
             Act::Rename => self.pads_press(s, super::Pd::Rename),

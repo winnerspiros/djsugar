@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::pads::{BANK, DEPTH, ENTRIES, Kit, PADS, Pad, Source, audio_in};
+use super::pads::{BANK, DEPTH, ENTRIES, Kit, Loop, PADS, Pad, Source, audio_in};
 use super::{Channel, Project, Sound};
 
 pub use djsugar_studio::instrument::kits::{names, ready};
@@ -163,14 +163,17 @@ impl Project {
         let pad = kit.pads.get(i).filter(|p| !p.layers.is_empty())?;
         let key = kit.key_of(i);
         let own = Pad { key: Some(key), strip: None, mute: false, solo: false, ..pad.clone() };
-        // Cut from a loop, it still follows the song's tempo as the loop did.
-        let of = kit.loop_of(i);
+        // Cut from loops, it still follows the song's tempo as they did.
+        let plays = |l: &Loop| pad.layers.iter().any(|x| matches!(&x.source, Source::File(f) if *f == l.file));
+        let mut more: Vec<Loop> = kit.loops().into_iter().filter(plays).collect();
+        let first = kit.loop_of(i).and_then(|l| more.iter().position(|m| *m == l));
+        let open = first.map(|at| more.remove(at));
         let alone = Kit {
             pads: vec![own],
-            bpm: of.as_ref().and_then(|l| l.bpm),
-            fit: of.as_ref().is_some_and(|l| l.fit),
-            cut: of.map(|l| l.file),
-            more: Vec::new(),
+            bpm: open.as_ref().and_then(|l| l.bpm),
+            fit: open.as_ref().is_some_and(|l| l.fit),
+            cut: open.map(|l| l.file),
+            more,
         };
         let name = if pad.name.is_empty() { format!("Pad {}", i + 1) } else { pad.name.clone() };
         let n = self.add_channel(&name, Sound::Kit(alone.clone()));
@@ -389,6 +392,16 @@ mod tests {
         q.pads_to_channels(k);
         assert!(q.channels[before].layers.is_empty() && q.channels[before + 1].layers == [4], "the one that is heard");
         assert_eq!((q.patterns[0].steps[before][4], q.patterns[0].steps[before + 1][4]), (90, 90));
+        // A layer from another loop than the first one's still has its tempo.
+        let mut kit = Kit::slices(Path::new("a.wav"), &[(0.0, 1.0)], Some(120.0));
+        kit.add_loop(Kit::slices(Path::new("b.wav"), &[(0.0, 1.0)], Some(100.0)));
+        let layer = kit.pads[16].layers[0].clone();
+        kit.pads[0].layers.push(layer);
+        let k = q.add_channel("Loops", Sound::Kit(kit));
+        let n = q.pad_to_channel(k, 0).unwrap();
+        let Sound::Kit(alone) = &q.channels[n].sound else { panic!("pads") };
+        let bpms: Vec<_> = alone.regions(|_| Some((1, 10))).iter().map(|r| r.bpm).collect();
+        assert_eq!(bpms, [Some(120.0), Some(100.0)]);
         // A pad put on another key keeps its notes.
         p.set_pad_key(c, 0, Some(60));
         assert_eq!((p.patterns[0].notes[c][0].pitch, p.channels[c].step_key()), (60, 60));

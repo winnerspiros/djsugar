@@ -96,12 +96,12 @@ pub struct Part {
     pub part: (f32, f32),
 }
 
-/// A pad held in a roll: which was pressed, the channel and key it strikes, and how hard, from the height `y` it was
+/// A pad held in a roll: which was pressed, the engine's track and the key it strikes, and how hard, from the height `y` it was
 /// touched at.
 #[derive(Clone, Copy, Debug)]
 struct Rolling {
     pad: u8,
-    channel: usize,
+    track: u16,
     key: u8,
     from: f32,
     vel: f32,
@@ -188,6 +188,8 @@ struct Open {
 }
 
 pub struct Panel {
+    /// The channel last shown, by its id in the engine.
+    on: Option<u16>,
     chosen: usize,
     bank: u8,
     page: u8,
@@ -255,6 +257,7 @@ impl Default for Panel {
     fn default() -> Self {
         let none = Rect::new(0.0, 0.0, 0.0, 0.0);
         Self {
+            on: None,
             chosen: 0,
             bank: 0,
             page: 0,
@@ -572,7 +575,7 @@ impl Create {
                 let Some(r) = self.pads.rolling.iter_mut().find(|r| r.pad == n) else { return };
                 r.vel = (r.from - (y - r.y) / TURN).clamp(0.05, 1.0);
                 if let Some(live) = &self.live {
-                    live.roll(r.channel, r.key, r.vel, r.every);
+                    live.roll_on(r.track, r.key, r.vel, r.every);
                 }
             }
             Pd::File(_) => self.pads.scroll[0] = (self.pads.from - dy).max(0.0),
@@ -675,7 +678,8 @@ impl Create {
         if key == crate::state::Key::Escape && self.pads.menu.take().is_some() {
             return true;
         }
-        if key == crate::state::Key::Escape && self.pads.hearing.take().is_some() {
+        if key == crate::state::Key::Escape && (self.pads.hearing.take().is_some() | self.pads.moving.take().is_some())
+        {
             return true;
         }
         let crate::state::Key::Char(c) = key else { return false };
@@ -763,10 +767,10 @@ impl Create {
     fn roll_ends(&mut self, n: u8) {
         let Some(at) = self.pads.rolling.iter().position(|r| r.pad == n) else { return };
         let r = self.pads.rolling.remove(at);
-        let other = self.pads.rolling.iter().rev().find(|o| (o.channel, o.key) == (r.channel, r.key));
+        let other = self.pads.rolling.iter().rev().find(|o| (o.track, o.key) == (r.track, r.key));
         let (vel, every) = other.map_or((0.0, 0), |o| (o.vel, o.every));
         if let Some(live) = &self.live {
-            live.roll(r.channel, r.key, vel, every);
+            live.roll_on(r.track, r.key, vel, every);
         }
     }
 
@@ -778,10 +782,10 @@ impl Create {
         self.start(s);
         if let (Some(live), Some(k)) = (&self.live, self.kit()) {
             let key = k.key_of(i);
-            let (channel, y, every) = (self.channel, self.tap.1, i64::from(self.pads.roll));
-            live.roll(channel, key, velocity, every);
+            let (y, every) = (self.tap.1, i64::from(self.pads.roll));
+            let Some(track) = live.roll(self.channel, key, velocity, every) else { return };
             self.pads.rolling.retain(|r| usize::from(r.pad) != n);
-            self.pads.rolling.push(Rolling { pad: n as u8, channel, key, from: velocity, vel: velocity, y, every });
+            self.pads.rolling.push(Rolling { pad: n as u8, track, key, from: velocity, vel: velocity, y, every });
         }
     }
 
@@ -932,6 +936,11 @@ impl Create {
     /// Takes in what was worked out beside the screen: looks, a loop cut up, multi-samples found and opened.
     pub(super) fn pads_tick(&mut self, s: &mut State) {
         self.pads.hits.retain(|h| crate::clock::elapsed(h.1) < FLASH);
+        // What was begun on one channel's pads is not gone on with on another's.
+        let on = self.project.engine_ids().0.get(self.channel).copied();
+        if std::mem::replace(&mut self.pads.on, on) != on {
+            (self.pads.menu, self.pads.moving, self.pads.hearing, self.pads.view) = (None, None, None, None);
+        }
         self.kits_tick(s);
         // A keyboard's keys and pads roll as the fingers do here.
         if let Some(live) = &self.live {
@@ -1439,6 +1448,7 @@ mod tests {
 
     /// Row `n` of list `m` taken, as a finger does it on a phone.
     fn take(s: &mut State, m: Menu, n: u16) {
+        super::super::tests::paint_at(s, 890.0, 411.0);
         s.create.pads.menu = Some((m, Rect::new(500.0, 150.0, 60.0, 48.0)));
         super::super::tests::paint_at(s, 890.0, 411.0);
         if !s.hits.iter().any(|h| h.target == Target::Create(Cr::Pads(Pd::Pick(n)))) {
@@ -1526,6 +1536,16 @@ mod tests {
         assert_eq!((p.layers.len(), &p.layers[1].source, p.name.as_str()), (2, &Source::Drum(1), "Kick"));
         press(&mut s, Pd::Order);
         assert_eq!(kit(&s).pads[0].order, Order::All);
+        // Picked twice, or left for another channel, it is called off.
+        take(&mut s, Menu::Edit, 0);
+        take(&mut s, Menu::Edit, 0);
+        assert!(s.create.pads.moving.is_none());
+        take(&mut s, Menu::Edit, 1);
+        let c = std::mem::replace(&mut s.create.channel, 0);
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        s.create.channel = c;
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.pads.moving.is_none());
         take(&mut s, Menu::Edit, 0);
         press(&mut s, Pd::Hit(4));
         assert_eq!((pad_layers(Some(kit(&s)), 4), pad_layers(Some(kit(&s)), 0), s.create.pads.chosen), (2, 0, 4));
@@ -1732,6 +1752,22 @@ mod tests {
             })
             .collect();
         assert_eq!(notes, [0, 24, 48, 72].map(|at| (at, 38, 101)), "a sixteenth apart, on the grid");
+        // Its channel gone while it is held, it stops all the same.
+        s.create.live = Some(live);
+        s.create_press(Cr::Pads(Pd::Hit(0)), (10.0, 300.0));
+        s.create.project.remove_channel(s.create.channel);
+        s.create.clamp();
+        s.with_create(|c, s| c.refresh(s));
+        s.create_release(Cr::Pads(Pd::Hit(0)), (10.0, 300.0));
+        voice.render(&mut l, &mut r);
+        voice.render(&mut l, &mut r);
+        let _ = s.create.live.as_mut().unwrap().heard();
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        super::super::tests::add_sound(&mut s, "Drum pads");
+        s.with_create(|c, s| c.refresh(s));
+        voice.render(&mut l, &mut r);
+        assert!(s.create.live.as_mut().unwrap().heard().is_empty());
+        let live = s.create.live.take().unwrap();
         // Two pads under two fingers: each lifts its own, whichever comes first, and goes louder by its own.
         s.create.live = Some(live);
         let hits = |s: &State| s.create.pads.rolling.iter().map(|r| r.key).collect::<Vec<_>>();
