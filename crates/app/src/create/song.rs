@@ -356,7 +356,7 @@ impl Project {
             let (key, round) = (channel.step_key(), (pat.loop_of(ch) * STEP).max(1));
             // Where in the clip tick `t` of the pattern's pass `rep` falls, when it does.
             let place = |rep: u32, t: u32| (rep * round + t).checked_sub(offset).filter(|&x| x < len);
-            let steps: Vec<Note> = pat.step_notes(ch, key).collect();
+            let steps: Vec<Note> = pat.step_notes(ch, key, channel.pitched()).collect();
             let hits = pat.steps[ch].iter().enumerate().filter(|(_, v)| **v > 0);
             for rep in offset / round..=(offset + len) / round {
                 for ((k, &vel), as_note) in hits.clone().zip(&steps) {

@@ -507,8 +507,8 @@ impl Create {
             Rk::Burn => steps::burn(&mut self.project.patterns[i], c),
             Rk::ToNotes => drop(self.project.steps_to_notes(i, c)),
             Rk::ToSteps => {
-                let key = self.project.channels[c].step_key();
-                steps::to_steps(&mut self.project.patterns[i], c, key);
+                let ch = &self.project.channels[c];
+                steps::to_steps(&mut self.project.patterns[i], c, ch.step_key(), ch.pitched());
             }
             Rk::Arp(n) => self.project.channels[c].play.arp = Arp::ALL[usize::from(n) % Arp::ALL.len()],
             Rk::Mono => self.project.channels[c].play.mono ^= true,

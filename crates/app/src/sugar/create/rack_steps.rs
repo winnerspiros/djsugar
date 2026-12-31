@@ -229,9 +229,13 @@ pub fn burn(p: &mut Pattern, c: usize) {
     row.put(p, c);
 }
 
-/// Channel `c`'s notes made steps at the nearest, pitched from `key`; the loudest of a chord is kept.
-pub fn to_steps(p: &mut Pattern, c: usize, key: u8) {
-    for n in std::mem::take(&mut p.notes[c]).into_iter().filter(|n| !n.mute) {
+/// Channel `c`'s notes made steps at the nearest, pitched from `key`; the loudest of a chord is kept. Where keys are
+/// not pitches, only those on `key` are, the rest staying notes.
+pub fn to_steps(p: &mut Pattern, c: usize, key: u8, pitched: bool) {
+    let (go, stay): (Vec<Note>, _) =
+        std::mem::take(&mut p.notes[c]).into_iter().partition(|n| pitched || n.pitch == key);
+    p.notes[c] = stay;
+    for n in go.into_iter().filter(|n| !n.mute) {
         let k = (n.at + STEP / 2) / STEP;
         let shift = (i64::from(n.at) - i64::from(k * STEP)) as i8;
         let k = k as usize;
@@ -429,6 +433,7 @@ mod tests {
     fn steps_become_notes_and_come_back() {
         let mut song = Project::default();
         song.patterns[0] = pattern(&[0, 6]);
+        song.set_sound(0, crate::create::Sound::Bass808);
         let key = song.channels[0].step_key();
         let mut p = song.patterns[0].clone();
         *p.hit_mut(0, 6) = Hit { pan: 9, fine: -5, pitch: 3, shift: -6, modulation: 11, chance: 50 };
@@ -438,9 +443,13 @@ mod tests {
         let mut p = song.patterns.swap_remove(0);
         assert!(on(&p).is_empty());
         assert_eq!((p.notes[0][1].at, p.notes[0][1].pitch, p.notes[0][1].chance), (6 * STEP - 6, key + 3, 50));
-        to_steps(&mut p, 0, key);
+        to_steps(&mut p, 0, key, true);
         assert_eq!((&p.steps[0], p.hit(0, 6)), (&before.steps[0], before.hit(0, 6)));
         assert!(p.notes[0].is_empty());
+        p.notes[0] = vec![Note::new(STEP, STEP, key, 90), Note::new(2 * STEP, STEP, key + 1, 90)];
+        to_steps(&mut p, 0, key, false);
+        assert_eq!((p.steps[0][1], p.steps[0][2], p.notes[0].len()), (90, 0, 1), "another drum's hit stays a note");
+        (p.steps[0][1], p.notes[0]) = (0, Vec::new());
         work(&mut p, 0, Work::Pitch(12));
         assert_eq!((p.hit(0, 0).pitch, p.hit(0, 6).pitch, p.hit(0, 1).pitch), (12, 15, 0));
         work(&mut p, 0, Work::Random(1));

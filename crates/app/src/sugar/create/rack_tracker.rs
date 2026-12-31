@@ -7,7 +7,7 @@ use sugar_ui::{Painter, Style, Weight};
 use super::rack::Rk;
 use super::rack_steps::PLAIN;
 use super::{Cr, Create, DIM, PLAY_KEYS, SMALL, SUGAR, TEXT, TOUCH, fade, hit, kit, number};
-use crate::create::{Hit, Note, Pattern, STEP, look};
+use crate::create::{Channel, Hit, Note, Pattern, STEP, look};
 use crate::state::{Key, Mods, State, Target};
 
 /// A line's height, the width of the step numbers, and a channel's column with the places its fields start.
@@ -72,6 +72,10 @@ impl Cell {
     }
 }
 
+fn keys(ch: &Channel) -> Keys {
+    (ch.step_key(), ch.pitched())
+}
+
 /// The first of channel `c`'s notes starting in step `k`, the highest of a chord; and how many start there.
 fn note_at(p: &Pattern, c: usize, k: usize) -> (Option<usize>, usize) {
     let mut best: Option<usize> = None;
@@ -85,13 +89,16 @@ fn note_at(p: &Pattern, c: usize, k: usize) -> (Option<usize>, usize) {
     (best, n)
 }
 
-/// What stands in step `k` of channel `c`, whose steps play `key`, and how much more starts there.
-fn read(p: &Pattern, c: usize, k: usize, key: u8) -> Option<(Cell, usize)> {
+/// The key a channel's steps play, and whether its keys are pitches; if not, another key is another sound, and a note.
+type Keys = (u8, bool);
+
+/// What stands in step `k` of channel `c`, and how much more starts there.
+fn read(p: &Pattern, c: usize, k: usize, (key, pitched): Keys) -> Option<(Cell, usize)> {
     let (note, n) = note_at(p, c, k);
     let vel = p.steps[c].get(k).copied().unwrap_or(0);
     if vel > 0 {
         let h = p.hit(c, k);
-        let pitch = key.saturating_add_signed(h.pitch).min(127);
+        let pitch = if pitched { key.saturating_add_signed(h.pitch).min(127) } else { key };
         return Some((Cell { pitch, vel, pan: h.pan, late: h.shift, chance: h.chance }, n));
     }
     let x = p.notes[c][note?];
@@ -101,17 +108,22 @@ fn read(p: &Pattern, c: usize, k: usize, key: u8) -> Option<(Cell, usize)> {
 
 /// Puts `cell` in step `k` of channel `c`: over what stands there, else as a step, or as a note a step long where
 /// the channel is written in notes.
-fn write(p: &mut Pattern, c: usize, k: usize, key: u8, cell: Cell) {
+fn write(p: &mut Pattern, c: usize, k: usize, (key, pitched): Keys, cell: Cell) {
     if k >= p.steps[c].len() {
         return;
     }
     let note = note_at(p, c, k).0;
-    if p.steps[c][k] > 0 || (note.is_none() && p.notes[c].is_empty()) {
+    let step = pitched || cell.pitch == key;
+    if step && (p.steps[c][k] > 0 || (note.is_none() && p.notes[c].is_empty())) {
         p.steps[c][k] = cell.vel;
         let was = p.hit(c, k);
-        let pitch = (i16::from(cell.pitch) - i16::from(key)).clamp(-127, 127) as i8;
+        let to = (i16::from(cell.pitch) - i16::from(key)).clamp(-127, 127) as i8;
+        let pitch = if pitched { to } else { was.pitch };
         *p.hit_mut(c, k) = Hit { pan: cell.pan, pitch, shift: cell.late, chance: cell.chance, ..was };
         return;
+    }
+    if !step {
+        p.steps[c][k] = 0;
     }
     // A note is in the line it starts in, so it can be late in it but not early.
     let at = k as u32 * STEP + cell.late.max(0) as u32;
@@ -183,14 +195,14 @@ impl Default for Tracker {
 impl Create {
     /// What stands under the cursor, or a plain step for one to be made from.
     fn cell(&self) -> Option<Cell> {
-        let key = self.project.channels[self.channel].step_key();
-        read(&self.project.patterns[self.pattern], self.channel, self.rack.tracker.step, key).map(|c| c.0)
+        let keys = keys(&self.project.channels[self.channel]);
+        read(&self.project.patterns[self.pattern], self.channel, self.rack.tracker.step, keys).map(|c| c.0)
     }
 
     fn put_cell(&mut self, cell: Cell) {
         let (c, k) = (self.channel, self.rack.tracker.step);
-        let key = self.project.channels[c].step_key();
-        write(&mut self.project.patterns[self.pattern], c, k, key, cell);
+        let keys = keys(&self.project.channels[c]);
+        write(&mut self.project.patterns[self.pattern], c, k, keys, cell);
     }
 
     /// The channel, step and field under a point of the cells.
@@ -389,7 +401,7 @@ impl Create {
                 continue;
             }
             let ch = &self.project.channels[c];
-            let (tint, on, key) = (self.tint(c), c == self.channel, ch.step_key());
+            let (tint, on, keys) = (self.tint(c), c == self.channel, keys(ch));
             let nb = Rect::new(x + 1.0, r.y, COLUMN - 2.0, head - 2.0);
             p.rect(nb.x, nb.y, nb.w, nb.h, kit::R1, if on { look::mix(tint, kit::INK1, 0.6) } else { kit::INK3 });
             p.rect(nb.x, nb.y, nb.w, 2.0, 1.0, tint);
@@ -408,7 +420,7 @@ impl Create {
                     let b = Rect::new(x + from - 4.0, y, to - from, LINE - 1.0);
                     p.outlined(b.x, b.y, b.w, b.h, 3.0, fade(SUGAR, 0x38), 1.0, SUGAR);
                 }
-                let Some((cell, more)) = read(pat, c, k, key) else {
+                let Some((cell, more)) = read(pat, c, k, keys) else {
                     p.rect(x + 12.0, y + LINE * 0.5 - 1.0, 14.0, 1.0, 0.0, look::BAR);
                     continue;
                 };
@@ -454,20 +466,27 @@ mod tests {
     #[test]
     fn a_cell_reads_and_writes_steps_and_notes_alike() {
         let mut p = Project::default();
+        p.set_sound(0, crate::create::Sound::Bass808);
         let key = p.channels[0].step_key();
         let pat = &mut p.patterns[0];
         let cell = Cell { pitch: key + 5, vel: 70, pan: -9, late: 4, chance: 60 };
-        write(pat, 0, 1, key, cell);
+        write(pat, 0, 1, (key, true), cell);
         assert_eq!((pat.steps[0][1], pat.hit(0, 1).pitch), (70, 5), "a channel of steps takes a step");
-        assert_eq!(read(pat, 0, 1, key), Some((cell, 0)));
+        assert_eq!(read(pat, 0, 1, (key, true)), Some((cell, 0)));
         pat.notes[4] = vec![Note::new(0, STEP, 60, 90), Note::new(2, STEP * 4, 64, 80)];
-        assert_eq!(read(pat, 4, 0, 60).map(|c| (c.0.pitch, c.0.late, c.1)), Some((64, 2, 1)), "the top of a chord");
-        write(pat, 4, 0, 60, Cell { vel: 33, ..read(pat, 4, 0, 60).unwrap().0 });
+        assert_eq!(
+            read(pat, 4, 0, (60, true)).map(|c| (c.0.pitch, c.0.late, c.1)),
+            Some((64, 2, 1)),
+            "the top of a chord"
+        );
+        write(pat, 4, 0, (60, true), Cell { vel: 33, ..read(pat, 4, 0, (60, true)).unwrap().0 });
         assert_eq!((pat.notes[4][1].vel, pat.notes[4][1].len), (33, STEP * 4), "its length stays");
-        write(pat, 4, 3, 60, Cell::new(67));
+        write(pat, 4, 3, (60, true), Cell::new(67));
         assert_eq!((pat.notes[4].len(), pat.notes[4][2].at, pat.steps[4][3]), (3, 3 * STEP, 0), "one of notes, a note");
         clear(pat, 4, 0);
         assert_eq!(pat.notes[4].len(), 1);
+        write(pat, 1, 4, (38, false), Cell::new(42));
+        assert_eq!((pat.steps[1][4], pat.notes[1][0].pitch), (0, 42), "a kit's other key is another drum: a note");
     }
 
     #[test]
