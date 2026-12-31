@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use djsugar_studio::Bank;
-use djsugar_studio::instrument::{DRUM_KEYS, InstrumentSpec, Kind};
+use djsugar_studio::instrument::{DRUM_KEYS, InstrumentSpec, Kind, deep};
 use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
@@ -13,6 +13,7 @@ use super::fxui::{Fx, Item, Over};
 use super::fxui_fm;
 use super::fxui_grips::{KEY, SPAN, drawn, moment};
 use super::fxui_pics::{peaks, trace};
+use super::fxui_shape::Envelope;
 use super::kit::{self, S1, S2, S3};
 use super::mixer::{TINY, cut};
 use super::{Cr, Create, TOUCH, chip, fade, hit, sound};
@@ -104,7 +105,8 @@ impl Create {
     /// The switch between the open channel's presets and its knobs, where it has any.
     pub(super) fn knobs_chip(&self, p: &mut Painter, s: &mut State, r: Rect) {
         if !self.project.channels[self.channel].descs().is_empty() {
-            chip(p, s, r, "Knobs", self.fx.knobs && !self.wave_shown(), Cr::Fx(Fx::Knobs));
+            let word = if r.w < 60.0 { "" } else { "Knobs" };
+            chip(p, s, r, word, self.fx.knobs && !self.wave_shown(), Cr::Fx(Fx::Knobs));
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.plug_chip(p, s, Rect::new(r.x - r.w - S2, r.y, r.w, r.h));
@@ -193,6 +195,15 @@ impl Create {
         let operator = fxui_fm::operator(part).filter(|_| spec.kind == Kind::Fm);
         let tint = operator.map_or(tint, look::hue);
         let (_, first, count) = parts[part];
+        if Self::has_matrix(&spec, first) {
+            return self.matrix_board(p, s, body, &spec, first, tint);
+        }
+        if Self::has_columns(&spec, first) {
+            return self.columns_board(p, s, body, &spec, (first, count), tint);
+        }
+        if matches!(spec.kind, Kind::Deep { .. }) && first == deep::at::ROW {
+            return self.rows_board(p, s, body, &spec, tint);
+        }
         let items: Vec<Item> = (first..(first + count).min(descs.len()))
             .filter_map(|n| {
                 let id = ParamId::new(c as u16, Slot::Source, CHANNEL_KNOB.checked_add(u8::try_from(n).ok()?)?);
@@ -208,12 +219,14 @@ impl Create {
             })
             .collect();
         // A sound of samples has its own picture; the knobs have all the room.
-        if !spec.kind.samples().is_empty() {
+        if !spec.kind.samples().is_empty() && Self::place_knobs(&spec, first).is_none() {
             return self.board(p, s, body, &items, tint);
         }
         // The picture beside the knobs on a phone held across, over them where it is tall.
+        let shape = Envelope::of(&spec, first, count);
         let (pic, board) = if body.h < 420.0 {
-            let w = (body.w * 0.34).floor();
+            let sampled = Self::place_knobs(&spec, first).is_some();
+            let w = (body.w * if shape.is_some() || sampled { 0.46 } else { 0.34 }).floor();
             (Rect::new(body.x + body.w - w, body.y, w, body.h), Rect::new(body.x, body.y, body.w - w - S2, body.h))
         } else {
             // The picture takes what the knobs leave: each row of dials and of stepped knobs what it needs.
@@ -225,13 +238,26 @@ impl Create {
             let h = (body.h - need - S2).clamp(body.h * 0.36, body.h * 0.7).floor();
             (Rect::new(body.x, body.y, body.w, h), Rect::new(body.x, body.y + h + S2, body.w, body.h - h - S2))
         };
-        self.fx.travel = 0.0;
-        match operator {
-            Some(o) => self.op_picture(p, s, pic, &spec, o),
-            None if spec.kind == Kind::Fm && part == fxui_fm::DRAWN_PART => {
-                self.drawn_picture(p, s, pic, &spec, tint);
+        (self.fx.travel, self.fx.columns.2) = (0.0, 0);
+        self.fx.scales.clear();
+        // A designed drum has a picture of its own, dragged by its grips.
+        let gripped = matches!(spec.kind, Kind::Drum | Kind::Boom);
+        let filter = Self::filter_knobs(&spec, first, count).filter(|_| !gripped);
+        match (filter, shape.filter(|_| !gripped)) {
+            _ if self.place_picture(p, s, pic, &spec, first, tint) => {}
+            _ if operator.is_some() => self.op_picture(p, s, pic, &spec, operator.unwrap_or(0)),
+            _ if spec.kind == Kind::Fm && part == fxui_fm::DRAWN_PART => self.drawn_picture(p, s, pic, &spec, tint),
+            // A filter with its own envelope has a picture of each.
+            (Some(f), Some(e)) => {
+                let half = ((pic.h - S1) * 0.5).floor();
+                self.cutoff_picture(p, s, Rect::new(pic.x, pic.y, pic.w, half), &spec, f, tint);
+                let low = Rect::new(pic.x, pic.y + half + S1, pic.w, pic.h - half - S1);
+                self.envelope_picture(p, s, low, &e, tint);
             }
-            None => self.note_heard(p, s, pic, &spec, tint),
+            (Some(f), None) => self.cutoff_picture(p, s, pic, &spec, f, tint),
+            (None, Some(e)) => self.envelope_picture(p, s, pic, &e, tint),
+            (None, None) if self.wave_picture(p, pic, &spec, first, tint) => {}
+            (None, None) => self.note_heard(p, s, pic, &spec, tint),
         }
         if spec.kind == Kind::Organ && first == 0 {
             self.drawbars(p, s, board, &spec, tint);
@@ -311,6 +337,9 @@ mod tests {
             Kind::Struck,
             Kind::Boom,
             Kind::Fm,
+            Kind::Partials { image: None },
+            Kind::Grains { sample: None },
+            Kind::Analog,
         ]) {
             let spec = InstrumentSpec::new(kind.clone());
             let parts = spec.groups().len().max(1);
@@ -321,6 +350,11 @@ mod tests {
                     (s.create.fx.part, s.create.fx.page) = (part as u8, page);
                     paint_at(&mut s, w, h);
                     for x in &s.hits {
+                        if x.target == Target::Create(Cr::Fx(Fx::Columns)) {
+                            let (_, first, count) = s.create.fx.columns;
+                            assert!(x.rect.w >= 200.0 && x.rect.h >= 120.0, "{:?}", x.rect);
+                            seen[first..first + count].fill(true);
+                        }
                         let Target::Create(Cr::Turn(id)) = x.target else { continue };
                         if id.slot == Slot::Source && id.index >= CHANNEL_KNOB {
                             assert!(x.rect.w >= TOUCH - 0.5 && x.rect.h >= TOUCH - 0.5, "{kind:?}: {:?}", x.rect);

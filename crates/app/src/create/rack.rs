@@ -46,6 +46,10 @@ pub enum Sound {
     Table(PathBuf),
     /// The deep synth with a wavetable drawn or taken in, kept in the project itself.
     Wave(Arc<Sheet>),
+    /// The additive synth playing a sound file by its partials.
+    Partials(PathBuf),
+    /// The grain player holding a place in a sound file.
+    Grains(PathBuf),
 }
 
 /// Where a hardware channel's notes go.
@@ -72,6 +76,17 @@ pub(super) const SYNTH_GLIDE: usize = 16;
 const SHAPES: [f32; 4] = [3.0, 0.0, 1.0, 2.0];
 /// The semitones over a key a chord of a channel's own is picked from: two octaves.
 pub const OWN_KEYS: u8 = 24;
+
+/// The additive synth playing a sample's partials.
+fn own_partials() -> InstrumentSpec {
+    use djsugar_studio::instrument::partials::{SHAPES, at};
+    let mut spec = InstrumentSpec::new(Inst::Partials { image: None });
+    spec.params = spec.descs().iter().map(|d| d.default).collect();
+    for (i, v) in [(at::SHAPE_A, SHAPES.len() as f32 - 1.0), (at::ATTACK, 0.05), (at::WIDTH, 0.15)] {
+        spec.params[i] = v;
+    }
+    spec
+}
 
 /// The deep synth with its first oscillator on its own table, a slow LFO moving through it.
 fn own_table() -> InstrumentSpec {
@@ -383,6 +398,8 @@ impl Channel {
             Sound::Sample(..) => InstrumentSpec::new(Inst::Sampler { sample: 0, slices: Vec::new() }),
             Sound::Kit(_) | Sound::Multi(..) => InstrumentSpec::new(Inst::Zones { regions: Vec::new() }),
             Sound::Table(_) | Sound::Wave(_) => own_table(),
+            Sound::Partials(_) => own_partials(),
+            Sound::Grains(_) => InstrumentSpec::new(Inst::Grains { sample: None }),
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].spec(),
             Sound::Studio(spec) => spec.clone(),
             Sound::Plugin(_) | Sound::Midi(_) => return None,

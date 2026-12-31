@@ -29,6 +29,7 @@ mod fxui_grips;
 mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fxui_plug;
+mod fxui_shape;
 mod fxui_synth;
 mod hardware;
 mod kit;
@@ -501,7 +502,9 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Boom", Inst::Boom),
             ("Deep synth", Inst::Deep { table: None }),
             ("FM synth", Inst::Fm),
+            ("Analog synth", Inst::Analog),
             ("Trio", Inst::Trio),
+            ("Additive synth", Inst::Partials { image: None }),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
             ("Tone wheel organ", Inst::Organ),
@@ -1632,6 +1635,8 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
         Sound::Table(_) | Sound::Wave(_) => (Icon::Bass, kit::NOTE, "Table"),
+        Sound::Partials(_) => (Icon::Spectrum, kit::NOTE, "Partials"),
+        Sound::Grains(_) => (Icon::Steps, kit::NOTE, "Grains"),
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }

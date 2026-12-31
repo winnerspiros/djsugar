@@ -422,6 +422,8 @@ fn sound(t: Sp) -> Option<(Icon, u8)> {
         Sp::ToNotes => (Icon::Note, 2),
         Sp::ToKeys => (Icon::Keys, 2),
         Sp::Table => (Icon::Sound, 2),
+        Sp::Partials => (Icon::Spectrum, 2),
+        Sp::Grains => (Icon::Steps, 2),
         Sp::Reset => (Icon::Rotate, 2),
         Sp::Stems => (Icon::Stems, 0),
         Sp::InKey => (Icon::Key, 1),
