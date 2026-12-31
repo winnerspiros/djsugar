@@ -91,6 +91,12 @@ impl Create {
                 self.press(s, row.act);
             }
         }
+        // A touch that only moved the list ended the typing: with the list still open, it goes on.
+        let open = self.list.menu == Some(Menu::More(Page::Find));
+        if open && self.naming.is_none() && self.list.hold.is_none() && !self.list.finder.run {
+            self.rename(s, Named::Action);
+            s.caret = crate::edit::Caret::end(&self.list.finder.query);
+        }
     }
 
     /// Everything the song's lists do that has every word typed in its name, each called by the lists it is found
