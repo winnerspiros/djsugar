@@ -686,6 +686,8 @@ fn voice(s: &Sample, which: Voices) -> Result<Sample, String> {
 
 #[cfg(test)]
 mod tests {
+    use djsugar_studio::automation::Ease;
+
     use super::*;
     use djsugar_studio::fx::EffectKind;
 
@@ -882,8 +884,9 @@ mod tests {
         let lanes = [vec![(2, 0.4)], vec![(0, 1.0), (1, 0.0)], vec![(0, 0.5), (7, 1.0)]];
         let mut all = vec![
             Op::Loudness(-14.0),
-            Op::FadeIn(1),
-            Op::FadeOut(1),
+            Op::Fade(Fade { out: false, ease: Ease::Smooth(0.4), floor: 0.0 }),
+            Op::Fade(Fade { out: true, ease: Ease::Smooth(0.4), floor: 0.5 }),
+            Op::Even,
             Op::Centre,
             Op::Speed(3.0),
             Op::Denoise(spectrum::Hiss::Quietest, 18.0, 3.0),

@@ -91,7 +91,7 @@ impl Session {
     }
 
     /// The span the held handle would fade.
-    fn pulled(&self) -> Option<(bool, Range<usize>)> {
+    fn drawn_in(&self) -> Option<(bool, Range<usize>)> {
         let Some(Grab::Fade { out, len, .. }) = self.grab else { return None };
         let r = self.span();
         let part = if out { r.end - len.min(r.len())..r.end } else { r.start..r.start + len.min(r.len()) };
@@ -100,9 +100,9 @@ impl Session {
 
     /// Lets the handle go, and fades what it was pulled over.
     pub(super) fn drop_fade(&mut self) {
-        if let Some((out, span)) = self.pulled() {
+        if let Some((out, span)) = self.drawn_in() {
             let want = if self.first { Want::Try } else { Want::Apply };
-            self.work_on(Op::Fade(self.fade(out)), span, want);
+            self.work_on(Op::Fade(self.fade(out)), want, span);
         }
     }
 
@@ -113,7 +113,7 @@ impl Session {
             Some(Grab::Fade { out, .. }) => Some(usize::from(out)),
             _ => None,
         };
-        if let Some((out, r)) = self.pulled() {
+        if let Some((out, r)) = self.drawn_in() {
             let f = self.fade(out);
             let (a, b) = (self.x_of(r.start).max(wave.x), self.x_of(r.end).min(wave.x + wave.w));
             let whole = (self.x_of(r.start), self.x_of(r.end));
@@ -128,7 +128,7 @@ impl Session {
             }
         }
         for (k, &(x, y)) in at.iter().enumerate() {
-            let x = match self.pulled() {
+            let x = match self.drawn_in() {
                 Some((_, r)) if held == Some(k) => {
                     self.x_of(if k == 0 { r.end } else { r.start }).clamp(wave.x, wave.x + wave.w)
                 }
@@ -182,11 +182,11 @@ mod tests {
         assert!(e.take_fade((500.0 - INSET, DOWN)));
         let was = e.val(Par::Bend);
         e.pull_fade((500.0 - INSET, DOWN), (400.0, DOWN + 8.0));
-        assert_eq!((e.pulled(), e.val(Par::Bend)), (Some((true, 800..1_000)), was));
+        assert_eq!((e.drawn_in(), e.val(Par::Bend)), (Some((true, 800..1_000)), was));
         e.pull_fade((500.0 - INSET, DOWN), (350.0, DOWN + 42.0));
-        assert_eq!((e.pulled(), e.val(Par::Bend)), (Some((true, 700..1_000)), was + 20.0));
+        assert_eq!((e.drawn_in(), e.val(Par::Bend)), (Some((true, 700..1_000)), was + 20.0));
         e.pull_fade((500.0 - INSET, DOWN), (500.0 - INSET, DOWN));
-        assert_eq!(e.pulled(), None, "put back, it fades nothing");
+        assert_eq!(e.drawn_in(), None, "put back, it fades nothing");
         e.sel = Some(0..100);
         assert!(e.handles().is_none(), "no room for two");
     }

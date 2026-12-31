@@ -1377,7 +1377,8 @@ mod tests {
         // Their lanes are open under the song, in line with it: a drag along one plays that part of it.
         for (w, h) in [(890.0, 411.0), (412.0, 915.0), (1600.0, 1000.0)] {
             super::super::tests::paint_at(&mut r.s, w, h);
-            let lane = r.s.rect_of(Target::Create(Cr::Rec(Rc::Lane(lanes::Ln::Sweep(0))))).expect("the first take's lane");
+            let lane =
+                r.s.rect_of(Target::Create(Cr::Rec(Rc::Lane(lanes::Ln::Sweep(0))))).expect("the first take's lane");
             let song = r.s.rect_of(Target::Create(Cr::Lane)).expect("the song");
             assert!(lane.h >= TOUCH && lane.y >= song.y + song.h && lane.y + lane.h <= h, "{lane:?} under {song:?}");
         }

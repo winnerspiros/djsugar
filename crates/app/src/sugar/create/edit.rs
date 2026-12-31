@@ -1511,7 +1511,14 @@ impl Create {
                 };
                 let (span, slot) = (e.span(), away("create-tune", listen));
                 let since = crate::clock::now();
-                e.job = Some(Job { want: Want::Mark, label: "Hearing its notes".into(), span, slot, since });
+                e.job = Some(Job {
+                    of: e.hist.id(),
+                    want: Want::Mark,
+                    label: "Hearing its notes".into(),
+                    span,
+                    slot,
+                    since,
+                });
             }
             Ed::InKey | Ed::InTune => {
                 let (root, scale) = (self.project.root, self.project.scale);
@@ -2530,7 +2537,8 @@ mod tests {
         press(&mut s, Ed::First);
         // Work that takes its time: its answer is only put in the slot after the next button is pressed.
         let (slot, since) = (Slot::default(), Instant::now());
-        ed(&mut s).job = Some(Job { want: Want::Mark, label: "Slow".into(), span: 0..RATE, slot, since });
+        let of = ed(&mut s).hist.id();
+        ed(&mut s).job = Some(Job { of, want: Want::Mark, label: "Slow".into(), span: 0..RATE, slot, since });
         press(&mut s, Ed::Do(Act::Reverse));
         assert!(ed(&mut s).job.take().is_some_and(|j| j.label == "Slow"), "one at a time");
         press(&mut s, Ed::Do(Act::Normalize));
@@ -3218,7 +3226,7 @@ mod tests {
         // One over the other, they draw it taller, and a point only just put down goes again.
         press(&mut s, Ed::Draw(Lane::Volume));
         s.create_press(Cr::Edit(Ed::Wave), (mid, r.y + 40.0));
-        assert_eq!(ed(&mut s).drawn.volume.len(), 1);
+        assert_eq!(ed(&mut s).drawn.lanes[0].len(), 1);
         let per = ed(&mut s).per;
         s.create.ed_pinch((mid, r.y), (mid + 9.0, r.y + 40.0));
         s.create.ed_pinch((mid, r.y), (mid + 9.0, r.y + 120.0));

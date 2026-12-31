@@ -67,21 +67,6 @@ impl Session {
         Ok(())
     }
 
-    /// Brings `r` into view when it is not, as near as it is seen now if it fits.
-    pub(super) fn show(&mut self, r: &Range<usize>) {
-        let (a, b) = (self.x_of(r.start), self.x_of(r.end));
-        let (lo, hi) = (self.wave.x - 0.5, self.wave.x + self.wave.w + 0.5);
-        if a >= lo && b <= hi {
-            return;
-        }
-        if r.len() as f64 / self.per > f64::from(self.wave.w) {
-            self.zoom_to(r);
-        } else {
-            let room = f64::from(self.wave.w) * self.per - r.len() as f64;
-            self.view(r.start as f64 - room * 0.5, self.per);
-        }
-    }
-
     /// The selection from the end that stands still to `to`; with nothing picked, from the cursor.
     pub(super) fn extend(&mut self, to: usize) {
         let still = match &self.sel {

@@ -26,6 +26,8 @@ pub(super) const KNOB: f32 = 60.0;
 pub(super) const OVER: f32 = 22.0;
 pub(super) const RULER: f32 = 18.0;
 pub(super) const TOLD: f32 = 16.0;
+/// The grid's steps, as notes of the song's tempo.
+const GRIDS: [&str; 7] = ["1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars"];
 /// The least height the waveform keeps.
 pub(super) const LEAST: f32 = 84.0;
 
