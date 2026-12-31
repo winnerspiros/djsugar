@@ -1,4 +1,5 @@
-//! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass.
+//! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
+//! synth with the trio and the bass in front of it; and strings and bars worked out from how they move.
 
 mod bass;
 pub mod deep;
@@ -97,13 +98,13 @@ impl Kind {
     pub fn samples(&self) -> Vec<u32> {
         match self {
             Kind::Sampler { sample, .. } => vec![*sample],
+            Kind::Deep { table } => table.iter().copied().collect(),
             Kind::Zones { regions } => {
                 let mut ids: Vec<u32> = regions.iter().map(|r| r.sample).collect();
                 ids.sort_unstable();
                 ids.dedup();
                 ids
             }
-            Kind::Deep { table } => table.iter().copied().collect(),
             Kind::Synth | Kind::Drums | Kind::Bass808 | Kind::Trio | Kind::Bass | Kind::Struck => Vec::new(),
         }
     }
@@ -153,6 +154,9 @@ impl InstrumentSpec {
     pub fn shown(&self, i: usize) -> Shown {
         match self.kind {
             Kind::Synth => synth::SHOWN.get(i).copied(),
+            Kind::Sampler { .. } | Kind::Zones { .. } => sampler::SHOWN.get(i).copied(),
+            Kind::Drums => [Shown::Decibels, Shown::Semitones, Shown::Times].get(i % 3).copied(),
+            Kind::Bass808 => BASS_SHOWN.get(i).copied(),
             _ => self.knobs().get(i).map(|k| k.shown),
         }
         .unwrap_or(Shown::Plain)
@@ -164,6 +168,12 @@ impl InstrumentSpec {
             Shown::Choice(list) => Some(list),
             _ => None,
         }
+    }
+
+    /// Whether knob `i` is laid out by ratio, as frequencies and long times are, rather than by distance.
+    pub fn curve(&self, i: usize) -> bool {
+        matches!(self.shown(i), Shown::Hz | Shown::Milliseconds)
+            && self.descs().get(i).is_some_and(|d| d.min > 0.0 && d.max / d.min >= 40.0)
     }
 
     /// Value `v` of knob `i` as shown, with its unit.
@@ -216,6 +226,16 @@ impl InstrumentSpec {
     }
 }
 
+/// How the 808's knobs read.
+const BASS_SHOWN: [Shown; BASS_PARAMS.len()] = [
+    Shown::Semitones,
+    Shown::Milliseconds,
+    Shown::Percent,
+    Shown::Milliseconds,
+    Shown::Semitones,
+    Shown::Decibels,
+];
+
 /// Voices an instrument keeps; the oldest is taken when all sound.
 pub const VOICES: usize = 16;
 
@@ -267,6 +287,9 @@ mod tests {
             Kind::Drums,
             Kind::Bass808,
             Kind::Deep { table: Some(1) },
+            Kind::Trio,
+            Kind::Bass,
+            Kind::Struck,
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);
