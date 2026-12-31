@@ -46,9 +46,8 @@ pub enum Rk {
     Filter,
     /// The notes a channel shows in place of steps: they open in the piano roll.
     Notes(usize),
-    /// The song's swing, and a channel's pan, dragged.
+    /// The song's swing, dragged.
     Swing,
-    Pan(usize),
     /// In the list of patterns: one picked, moved, split by channel, coloured, removed; the first empty one.
     Pick(usize),
     PatternMove(i8),
@@ -228,6 +227,14 @@ const KNOBS: [Knob; 13] = [
     },
 ];
 
+/// Which of the document's knobs the first of [`KNOBS`] are.
+const DOCUMENT: [u8; 3] = [CHANNEL_VOLUME, CHANNEL_PAN, CHANNEL_PITCH];
+
+/// A press on channel `c`'s knob `knob` of the document.
+fn knob_of(c: usize, knob: u8) -> Target {
+    Target::Create(Cr::Turn(ParamId::new(c as u16, Slot::Source, knob)))
+}
+
 /// What a finger down in the rack is doing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hold {
@@ -365,16 +372,6 @@ impl Create {
         self.rack.scroll = 0.0;
     }
 
-    /// The knob of the document `t` turns, for MIDI learn: a channel's volume, pan or pitch.
-    pub(super) fn rack_knob(&self, t: Rk) -> Option<ParamId> {
-        let (c, knob) = match t {
-            Rk::Pan(c) => (c, CHANNEL_PAN),
-            Rk::Knob(n) => (self.channel, *[CHANNEL_VOLUME, CHANNEL_PAN, CHANNEL_PITCH].get(usize::from(n))?),
-            _ => return None,
-        };
-        Some(ParamId::new(c as u16, Slot::Source, knob))
-    }
-
     pub(super) fn rack_press(&mut self, s: &mut State, t: Rk) {
         let c = self.channel;
         match t {
@@ -432,10 +429,6 @@ impl Create {
             Rk::Swing => {
                 self.edit();
                 self.rack.hold = Some(Hold::Turn(self.project.swing));
-            }
-            Rk::Pan(c) => {
-                self.edit();
-                self.rack.hold = Some(Hold::Turn((self.project.channels[c].pan + 1.0) * 0.5));
             }
             Rk::Knob(n) => {
                 self.edit();
@@ -716,7 +709,6 @@ impl Create {
                 let u = (from + (dx - dy) / 200.0).clamp(0.0, 1.0);
                 match t {
                     Cr::Rack(Rk::Knob(n)) => (KNOBS[usize::from(n)].set)(&mut self.project.channels[self.channel], u),
-                    Cr::Rack(Rk::Pan(c)) => self.project.channels[c].pan = u * 2.0 - 1.0,
                     _ => self.project.swing = u,
                 }
             }
@@ -760,10 +752,6 @@ impl Create {
                 self.edit();
                 self.project.swing = 0.0;
             }
-            Cr::Rack(Rk::Pan(c)) => {
-                self.edit();
-                self.project.channels[c].pan = 0.0;
-            }
             Cr::Rack(Rk::Knob(n)) => {
                 self.edit();
                 let k = &KNOBS[usize::from(n)];
@@ -776,7 +764,7 @@ impl Create {
 
     /// Whether the rack does something of its own when `t` is held.
     pub(super) fn rack_holds(t: Cr) -> bool {
-        matches!(t, Cr::Channel(_) | Cr::Rack(Rk::Pick(_) | Rk::Swing | Rk::Pan(_) | Rk::Knob(_)))
+        matches!(t, Cr::Channel(_) | Cr::Rack(Rk::Pick(_) | Rk::Swing | Rk::Knob(_)))
     }
 
     /// The rack's keys; whether `key` is one.
@@ -942,7 +930,7 @@ impl Create {
     fn volume_knob(&self, p: &mut Painter, s: &mut State, b: Rect, c: usize) {
         let (cx, cy) = (b.x + b.w * 0.5, b.y + b.h * 0.5 - 4.0);
         look::knob(p, cx, cy, 14.0, self.project.channels[c].volume, self.tint(c), "VOL");
-        hit(s, b, Target::Create(Cr::Volume(c)));
+        hit(s, b, knob_of(c, CHANNEL_VOLUME));
     }
 
     fn swing_knob(&self, p: &mut Painter, s: &mut State, b: Rect) {
@@ -979,7 +967,7 @@ impl Create {
         if self.rack.tracker.on {
             self.tracker(p, s, r, &shown);
         } else {
-            self.rows(p, s, Rect::new(r.x, r.y, r.w, r.h - graph_h), &shown);
+            self.rack_rows(p, s, Rect::new(r.x, r.y, r.w, r.h - graph_h), &shown);
         }
         self.rack.shown = shown;
         if graph_h > 0.0 {
@@ -998,7 +986,7 @@ impl Create {
         (2.0 + name + TOUCH + if wide { TOUCH * 3.0 + 8.0 } else { 0.0 } + 2.0, name, wide)
     }
 
-    fn rows(&mut self, p: &mut Painter, s: &mut State, r: Rect, shown: &[usize]) {
+    fn rack_rows(&mut self, p: &mut Painter, s: &mut State, r: Rect, shown: &[usize]) {
         let (left, name_w, wide) = Self::left(r.w);
         let len = self.project.patterns[self.pattern].len as usize;
         let room = r.w - left - 2.0;
@@ -1098,7 +1086,7 @@ impl Create {
         }
         let pan = Rect::new(mb.x + mb.w, r.y, TOUCH, ROW);
         look::knob(p, pan.x + pan.w * 0.5, pan.y + pan.h * 0.5 - 4.0, 14.0, (ch.pan + 1.0) * 0.5, tint, "PAN");
-        hit(s, pan, Target::Create(Cr::Rack(Rk::Pan(c))));
+        hit(s, pan, knob_of(c, CHANNEL_PAN));
         self.volume_knob(p, s, Rect::new(pan.x + TOUCH, r.y, TOUCH, ROW), c);
         line.clear();
         let _ = write!(line, "MIX {}", ch.strip);
@@ -1380,7 +1368,12 @@ impl Create {
             let (cx, cy) = (b.x + b.w * 0.5, b.y + 22.0);
             look::knob(p, cx, cy, 17.0, (k.get)(ch), tint, k.name);
             kit::centred(p, Rect::new(b.x, b.y + 50.0, b.w, 14.0), SMALL, &(k.text)(ch));
-            hit(s, b, Target::Create(Cr::Rack(Rk::Knob(n as u8))));
+            // The document's own knobs are turned as any other is: learned, automated, typed in.
+            let t = match DOCUMENT.get(n) {
+                Some(&id) => knob_of(c, id),
+                None => Target::Create(Cr::Rack(Rk::Knob(n as u8))),
+            };
+            hit(s, b, t);
         }
         f.title(p, "ARPEGGIO");
         for (n, a) in Arp::ALL.iter().enumerate() {
@@ -1686,11 +1679,10 @@ mod tests {
         assert_eq!(s.create.project.channels[s.create.channel].play.gate, 50);
         s.context(at.0, at.1);
         assert_eq!(s.create.project.channels[s.create.channel].play.gate, 0, "held, it goes back");
-        let id = |n| s.create.rack_knob(Rk::Knob(n)).and_then(|id| s.create.project.knob_label(id));
-        for (n, name) in ["Volume", "Pan", "Pitch"].iter().enumerate() {
-            assert!(id(n as u8).is_some_and(|l| l.contains(name)), "{name} is learned as itself: {:?}", id(n as u8));
+        paint_at(&mut s, DESK.0, DESK.1);
+        for knob in DOCUMENT {
+            assert!(s.hits.iter().any(|h| h.target == knob_of(s.create.channel, knob)), "turned as the document's own");
         }
-        assert_eq!(id(5), None);
     }
 
     #[test]

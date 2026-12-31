@@ -12304,6 +12304,11 @@ impl State {
         self.drags.iter().find(|d| matches!(d.target, Some(Target::ListenTab(_))) && d.moved).map(|d| d.last.0)
     }
 
+    /// What a touch at a point would land on.
+    pub(crate) fn over(&self, x: f32, y: f32) -> Option<Target> {
+        self.hit(x, y)
+    }
+
     fn hit(&self, x: f32, y: f32) -> Option<Target> {
         self.hits.iter().rev().find(|h| h.rect.hit(x, y)).map(|h| h.target)
     }
@@ -12444,6 +12449,7 @@ impl State {
     fn reset(&mut self, t: Target) {
         match t {
             Target::Eq(crate::listen::equalizer::Tap::Knob(n)) => self.listen.eq.reset_knob(n),
+            Target::Create(t) => self.create_reset(t),
             Target::Knob(d, k) => {
                 self.decks[d].knobs[k] = 0.5;
                 if k == 3 {

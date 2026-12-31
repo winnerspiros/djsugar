@@ -77,6 +77,7 @@ jobs:
       - run: cargo test --workspace --profile ci --locked
       - run: cargo doc --workspace --no-deps --locked
       - run: cargo build --release -p djsugar -p djsugar-signin --locked
+      - run: cargo build --release -p djsugar-plugin-host --locked
       - name: Every view at seven sizes, typing, focus loss, GPU recreation
         run: |
           sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers
@@ -146,6 +147,7 @@ jobs:
           echo "CXXFLAGS_x86_64_pc_windows_msvc=-I$sdk" >> "$GITHUB_ENV"
           echo "BINDGEN_EXTRA_CLANG_ARGS=-I$sdk" >> "$GITHUB_ENV"
       - run: cargo build --release -p djsugar -p djsugar-signin --features djsugar/asio --locked
+      - run: cargo build --release -p djsugar-plugin-host --locked
       - name: Installer
         shell: bash
         run: cargo xtask package ${{ matrix.pkg }} dist
@@ -175,7 +177,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D clippy::all
       - run: cargo test --workspace --profile ci --locked
       - if: github.event_name == 'push'
-        run: cargo build --release -p djsugar -p djsugar-signin --locked
+        run: |
+          cargo build --release -p djsugar -p djsugar-signin --locked
+          cargo build --release -p djsugar-plugin-host --locked
       - if: github.event_name == 'push'
         name: Installer
         shell: bash

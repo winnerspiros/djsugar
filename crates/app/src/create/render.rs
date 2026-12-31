@@ -446,6 +446,15 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     Built { project: sp, bank, tracks, strips }
 }
 
+/// The studio at `rate`, with the helper its plugins run in. A render's threads stay behind the decks' sound.
+pub fn setup(rate: f32) -> studio::Setup {
+    studio::Setup {
+        plugin_helper: djsugar_engine::plugin_helper(),
+        helper_start: Some(djsugar_engine::background::lower_priority),
+        ..studio::Setup::new(rate)
+    }
+}
+
 /// Below any fader: the engine takes it as nothing at all.
 const SILENCE: f32 = -60.0;
 
@@ -472,7 +481,7 @@ pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     let clips = clips(p, what);
     let end = clips.iter().map(Clip::end_ticks).max().unwrap_or(0);
     let b = to_studio(p, &clips, 0, &mut Decoded::default());
-    let setup = studio::Setup::new(rate as f32);
+    let setup = setup(rate as f32);
     let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (0, fine(end)), TAIL);
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
@@ -522,7 +531,7 @@ pub fn export_parts(p: &Project, stems: bool, dir: &Path, format: Format) -> Res
         let clips = clips(p, What::Song);
         let end = clips.iter().map(Clip::end_ticks).max().unwrap_or(0);
         let b = to_studio(p, &clips, 0, &mut Decoded::default());
-        let setup = studio::Setup::new(rate as f32);
+        let setup = setup(rate as f32);
         let stems: Vec<studio::Target> = b.project.tracks.iter().map(|t| studio::Target::Stem(t.id)).collect();
         let all = studio::render::renders(&b.project, &b.bank, &setup, &stems, (0, fine(end)), TAIL, &mut |_| true);
         for (t, out) in b.project.tracks.iter().zip(all.unwrap_or_default()) {

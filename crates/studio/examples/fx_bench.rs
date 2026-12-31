@@ -64,6 +64,9 @@ fn main() {
         if k.group() == Some(Group::Eq) {
             spec.params = spec.descs().iter().map(work).collect();
         }
+        if *k == EffectKind::PitchShift {
+            spec.params = vec![7.0];
+        }
         let Some(mut fx) = spec.build(RATE) else { continue };
         // The best of three runs, so another job on the machine does not count.
         let mut best = (f64::MAX, f64::MAX, f64::MAX);

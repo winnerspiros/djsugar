@@ -132,10 +132,26 @@ fn an_edit_keeps_the_plugin_running_wherever_it_moves() {
     studio.set_param(ParamId::new(t, Slot::Insert(1), 0), 0.0);
     assert!(close(play(&mut engine), 0.0));
     studio.plugins().state(at(t, 1)).unwrap();
+    studio.load(&p, &bank);
+    assert!(close(play(&mut engine), 0.0), "a project without the newest sound does not undo it");
     let EffectKind::Plugin(kept) = &mut p.track_mut(t).unwrap().strip.inserts[1].kind else { unreachable!() };
     kept.state = Some(state);
     studio.load(&p, &bank);
     assert!(close(play(&mut engine), 0.6));
+    assert_eq!(studio.plugins().process(at(t, 1)), Some(id));
+
+    // Another parameter on the knob keeps its value until the knob is turned.
+    let slot = &mut p.track_mut(t).unwrap().strip.inserts[1];
+    let EffectKind::Plugin(kept) = &mut slot.kind else { unreachable!() };
+    kept.knobs = studio.plugins().suggested(at(t, 1));
+    assert_eq!(kept.knobs.len(), 3);
+    slot.params = vec![0.0; 3];
+    studio.load(&p, &bank);
+    assert!(close(play(&mut engine), 0.6));
+    let gain = studio.plugins().knobs(at(t, 1)).iter().position(|k| k.name == "Gain").unwrap();
+    p.track_mut(t).unwrap().strip.inserts[1].params[gain] = 0.25;
+    studio.load(&p, &bank);
+    assert!(close(play(&mut engine), 0.2));
     assert_eq!(studio.plugins().process(at(t, 1)), Some(id));
 
     p.track_mut(t).unwrap().strip.inserts.clear();

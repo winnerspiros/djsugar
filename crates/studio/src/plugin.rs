@@ -218,7 +218,10 @@ impl Stream {
 
 /// One plugin and its helper, shared by the graphs that play it, the app and the thread that starts it.
 struct Slotted {
+    /// With the state it was last known to have, to start it again from.
     plugin: Mutex<PluginRef>,
+    /// The state the project last gave: a new one there is loaded, one only the plugin has is left alone.
+    given: Mutex<Option<Vec<u8>>>,
     place: Mutex<Place>,
     effect: bool,
     /// Knob values asked for, as `f32` bits; NaN leaves the plugin's own.
@@ -261,6 +264,7 @@ impl Slotted {
         };
         Arc::new(Self {
             plugin: Mutex::new(p.clone()),
+            given: Mutex::new(p.state.clone()),
             place: Mutex::new(place),
             effect,
             knobs: std::array::from_fn(|i| AtomicU32::new(first(i).to_bits())),
@@ -337,16 +341,22 @@ impl Slotted {
 
     /// Brings it to what the project says now. `Err` when only a new start can.
     fn follow(&self, p: &PluginRef, params: &[f32]) -> Result<(), ()> {
+        let mut known = lock(&self.plugin);
         let mut spec = lock(&self.spec);
         for (i, v) in params.iter().enumerate().take(KNOBS) {
-            if spec.get(i) != Some(v) {
+            // A knob just given to a parameter leaves it where it is until it is turned.
+            if known.knobs.get(i) == p.knobs.get(i) && spec.get(i).is_some_and(|was| was != v) {
                 self.knobs[i].store(v.to_bits(), Ordering::Relaxed);
             }
         }
         *spec = params.to_vec();
         drop(spec);
-        let mut known = lock(&self.plugin);
         if known.knobs != p.knobs {
+            for (i, knob) in self.knobs.iter().enumerate() {
+                if known.knobs.get(i) != p.knobs.get(i) {
+                    knob.store(f32::NAN.to_bits(), Ordering::Relaxed);
+                }
+            }
             known.knobs.clone_from(&p.knobs);
             if let Some(h) = &*lock(&self.helper) {
                 let knobs = places(&p.knobs, &h.info().params);
@@ -359,7 +369,9 @@ impl Slotted {
                 s.turned = [f32::NAN; KNOBS];
             }
         }
-        if p.state.is_some() && known.state != p.state {
+        let mut given = lock(&self.given);
+        if p.state.is_some() && *given != p.state {
+            given.clone_from(&p.state);
             known.state.clone_from(&p.state);
             if let (Some(state), Some(h)) = (&p.state, &*lock(&self.helper)) {
                 self.knobs.iter().for_each(|k| k.store(f32::NAN.to_bits(), Ordering::Relaxed));
@@ -450,10 +462,10 @@ impl Plugins {
         // The same plugin where it was with the sound it had; then one that moved, by its sound; then what is left
         // of the same plugin on the same strip.
         let fits: [fn(&Slotted, Place, &PluginRef) -> bool; 4] = [
-            |s, at, p| *lock(&s.place) == at && lock(&s.plugin).state == p.state,
-            |s, at, p| lock(&s.place).strip == at.strip && lock(&s.plugin).state == p.state,
+            |s, at, p| *lock(&s.place) == at && *lock(&s.given) == p.state,
+            |s, at, p| lock(&s.place).strip == at.strip && *lock(&s.given) == p.state,
             |s, at, _| lock(&s.place).strip == at.strip,
-            |s, _, p| lock(&s.plugin).state == p.state,
+            |s, _, p| *lock(&s.given) == p.state,
         ];
         for fits in fits {
             for ((place, p, _), kept) in wanted.iter().zip(&mut kept).filter(|(_, k)| k.is_none()) {
@@ -601,8 +613,8 @@ impl Plugins {
         ids.iter().take(KNOBS).filter_map(knob).collect()
     }
 
-    /// The plugin's whole sound as it is now, to keep as [`PluginRef::state`] when the project is saved. Waits for
-    /// the plugin, a few seconds at worst.
+    /// The plugin's whole sound as it is now, to keep as [`PluginRef::state`] when the project is saved. A project
+    /// that still has an older one leaves the running plugin as it is. Waits for the plugin, a few seconds at worst.
     pub fn state(&self, place: Place) -> Option<Vec<u8>> {
         let slot = self.at(place)?;
         let state = lock(&slot.helper).as_ref()?.save_state().ok()?;
@@ -804,5 +816,34 @@ mod tests {
                 assert!(l.iter().chain(&r).all(|v| *v == 0.5), "an instrument that is not there is silent");
             }
         });
+    }
+
+    #[test]
+    fn a_plugins_delay_is_made_up_for_across_the_mixer() {
+        use crate::{Bank, Clip, PPQ, Sample, Target, render};
+        let mut bank = Bank::default();
+        let mut noise = crate::dsp::Noise::default();
+        bank.insert(1, Sample::mono(48_000.0, (0..9600).map(|_| noise.white()).collect()));
+        let mut p = Project::new("Null");
+        for flip in [false, true] {
+            let t = p.add_track("T", TrackSource::Audio);
+            let t = p.track_mut(t).unwrap();
+            t.clips.push(Clip::audio(0, PPQ / 4, 1));
+            t.strip.flip = flip;
+            if flip {
+                t.strip.inserts.push(EffectSpec::new(EffectKind::Plugin(PluginRef {
+                    format: PluginFormat::Clap,
+                    file: "none.clap".into(),
+                    id: "none".into(),
+                    state: None,
+                    knobs: Vec::new(),
+                })));
+            }
+        }
+        let play = |p: &Project| render(p, &bank, &Setup::new(48_000.0), Target::Master, (0, PPQ / 4), 0.0).left;
+        assert!(play(&p).iter().all(|v| *v == 0.0), "the same sound, one of them upside down");
+        p.tracks[0].strip.mute = true;
+        let alone = play(&p);
+        assert!(alone[..4800].iter().any(|v| v.abs() > 0.5));
     }
 }
