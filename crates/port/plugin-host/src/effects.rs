@@ -18,6 +18,16 @@ pub trait Effect: Send {
 
     /// The next block's sidechain; none comes for a block without one. Effects that listen to none ignore it.
     fn sidechain(&mut self, _side: [&[f32]; CHANNELS]) {}
+
+    /// The sound of extra output `n` ([`Info::outputs`]) over the block just processed, at least that long.
+    fn extra(&self, _n: usize) -> Option<[&[f32]; CHANNELS]> {
+        None
+    }
+
+    /// Frames it may ring for once its input stops, `u32::MAX` for ever; `None` when it does not say.
+    fn tail(&mut self) -> Option<u32> {
+        None
+    }
 }
 
 /// The part of a plugin that must stay on the helper's main thread
@@ -56,6 +66,29 @@ pub trait MainThread {
     /// controller does.
     fn param_set(&mut self, index: usize, value: f64) {
         let _ = (index, value);
+    }
+
+    /// Parameter `index` at `value`, as the plugin words it.
+    fn param_text(&mut self, index: usize, value: f64) -> Option<String> {
+        let _ = (index, value);
+        None
+    }
+
+    /// The parameter moved in the plugin's own window since the last call, by its id.
+    fn touched(&mut self) -> Option<u32> {
+        None
+    }
+
+    /// Whether the plugin asked to be started over, as one does whose latency changes. The audio half is dropped
+    /// then, and [`MainThread::restart`] called.
+    fn wants_restart(&mut self) -> bool {
+        false
+    }
+
+    /// Starts it over with all its settings: a new audio half that takes `params` as already set, and its latency.
+    fn restart(&mut self, params: &[f32]) -> Result<(Box<dyn Effect>, u32), String> {
+        let _ = params;
+        Err("it can't be started over".into())
     }
 
     /// Puts the plugin's own window (its editor) inside `parent` and returns
@@ -147,6 +180,8 @@ pub struct Info {
     pub latency: u32,
     /// It listens to a sidechain.
     pub sidechain: bool,
+    /// The names of its outputs beside the first, at most [`crate::shm::EXTRAS`].
+    pub outputs: Vec<String>,
 }
 
 /// A loaded effect: the audio half, the main-thread half, and its info.
@@ -226,10 +261,19 @@ pub fn arrange<T>(params: &mut Vec<(T, Param)>, preferred: &[u32], picks: &[(usi
 /// Ids of the test effects.
 pub const TEST_EFFECTS: [&str; 5] = ["test-gain", "test-crash", "test-hang", "test-slow", "test-synth"];
 
+/// What a plugin is loaded for.
+#[derive(Clone, Copy, Debug)]
+pub struct Session<'a> {
+    pub sample_rate: u32,
+    pub max_frames: usize,
+    /// The parameters picked for knobs: (knob, parameter id).
+    pub picks: &'a [(usize, u32)],
+    /// The sound goes to a file.
+    pub offline: bool,
+}
+
 /// Loads `plugin`, or says why not.
-pub fn load(plugin: &Plugin, sample_rate: u32, max_frames: usize, picks: &[(usize, u32)]) -> Result<Loaded, String> {
-    #[cfg(not(feature = "formats"))]
-    let _ = picks;
+pub fn load(plugin: &Plugin, session: Session<'_>) -> Result<Loaded, String> {
     // Each test effect has one parameter, the one it acts on.
     let test = |effect: Box<dyn Effect>, name: &str, param: &str, max: f64, value: f64| Loaded {
         effect,
@@ -253,16 +297,16 @@ pub fn load(plugin: &Plugin, sample_rate: u32, max_frames: usize, picks: &[(usiz
             _ => Err(format!("unknown effect {id:?}")),
         },
         #[cfg(feature = "formats")]
-        Plugin::Clap { file, id } => crate::clap::load(file, id, sample_rate, max_frames, picks),
+        Plugin::Clap { file, id } => crate::clap::load(file, id, session),
         #[cfg(feature = "formats")]
-        Plugin::Vst3 { file, id } => crate::vst3::load(file, id, sample_rate, max_frames, picks),
+        Plugin::Vst3 { file, id } => crate::vst3::load(file, id, session),
         #[cfg(all(feature = "formats", target_os = "macos"))]
-        Plugin::Au { id } => crate::au::load(id, sample_rate, max_frames, picks),
+        Plugin::Au { id } => crate::au::load(id, session),
         #[cfg(all(feature = "formats", not(target_os = "macos")))]
         Plugin::Au { .. } => Err("Audio Units only run on macOS".into()),
         #[cfg(not(feature = "formats"))]
         _ => {
-            let _ = (sample_rate, max_frames);
+            let _ = session;
             Err("this build hosts no plugin formats".into())
         }
     }

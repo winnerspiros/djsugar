@@ -9,6 +9,7 @@ use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kin
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
 use super::sound::{Edit, Slicing};
+use super::strips::Ear;
 use super::{Kind, PPQ, Project, STEP};
 
 /// What sounds on a channel.
@@ -149,6 +150,9 @@ pub struct Channel {
     pub pitch: f32,
     /// Other channels its notes also play.
     pub layers: Vec<usize>,
+    /// For a plugin with several outputs: the strip each one past the first plays into. Any beyond the list go with
+    /// the first.
+    pub outputs: Vec<usize>,
     pub play: Play,
 }
 
@@ -168,6 +172,7 @@ impl Channel {
             knobs: Vec::new(),
             pitch: 0.0,
             layers: Vec::new(),
+            outputs: Vec::new(),
             play: Play::default(),
         }
     }
@@ -224,7 +229,7 @@ impl Channel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Note {
     pub at: u32,
     pub len: u32,
@@ -246,7 +251,22 @@ pub struct Note {
     pub colour: u8,
 }
 
+/// Two words compared at once instead of twelve fields in turn: a playing song's notes are compared every frame.
+impl PartialEq for Note {
+    fn eq(&self, other: &Self) -> bool {
+        self.words() == other.words()
+    }
+}
+
 impl Note {
+    /// All it holds, packed.
+    fn words(&self) -> (u64, u128) {
+        let Note { at, len, pitch, vel, slide, mute, chance, pan, fine, modulation, release, colour } = *self;
+        let small = [pitch, vel, u8::from(slide), u8::from(mute), chance, pan as u8, fine as u8, modulation, release];
+        let small = small.into_iter().chain([colour]).fold(0, |w, b| w << 8 | u128::from(b));
+        (u64::from(at) << 32 | u64::from(len), small)
+    }
+
     /// A plain note: played every pass, centred, in tune.
     pub fn new(at: u32, len: u32, pitch: u8, vel: u8) -> Self {
         Note {
@@ -345,7 +365,11 @@ impl Pattern {
 
     /// The steps channel `c` repeats after.
     pub fn loop_of(&self, c: usize) -> u32 {
-        let whole = self.ticks() / STEP;
+        self.loop_in(c, self.ticks() / STEP)
+    }
+
+    /// [`Pattern::loop_of`] in a pattern known to be `whole` steps long.
+    pub fn loop_in(&self, c: usize, whole: u32) -> u32 {
         match self.loops.get(c) {
             Some(&n) if n > 0 => n.min(whole),
             _ => whole,
@@ -434,6 +458,7 @@ impl Project {
         if let Some(ch) = self.channels.get_mut(c) {
             ch.sound = sound;
             ch.knobs.clear();
+            ch.outputs.clear();
         }
     }
 
@@ -481,6 +506,12 @@ impl Project {
         }
         for ins in self.strips.iter_mut().flat_map(|s| &mut s.inserts) {
             ins.key = ins.key.and_then(&at);
+        }
+        for s in &mut self.strips {
+            s.followers.retain_mut(|f| match f.from {
+                Ear::Channel(c) => at(c).map(|k| f.from = Ear::Channel(k)).is_some(),
+                Ear::Strip(_) => true,
+            });
         }
         self.aim_automation(|id| match id.slot {
             Slot::Source => at(usize::from(id.strip)).map(|k| ParamId { strip: k as u16, ..id }),
@@ -549,6 +580,40 @@ impl Project {
         }
         self.replace_patterns(|k| Some(if k > i { k + used.len() } else { k }));
         used.len()
+    }
+
+    /// Writes out in pattern `i` what channels on a shorter loop repeat, so each repeat can be changed; how many had one.
+    pub fn write_loops(&mut self, i: usize) -> usize {
+        let Some(p) = self.patterns.get_mut(i) else { return 0 };
+        let whole = p.ticks() / STEP;
+        let mut done = 0;
+        for c in 0..p.steps.len() {
+            let round = p.loop_of(c);
+            p.loops[c] = 0;
+            if round >= whole {
+                continue;
+            }
+            done += 1;
+            for k in round as usize..p.steps[c].len() {
+                let from = k % round as usize;
+                p.steps[c][k] = p.steps[c][from];
+                let h = p.hit(c, from);
+                if h != p.hit(c, k) {
+                    *p.hit_mut(c, k) = h;
+                }
+            }
+            let (row, round) = (&mut p.notes[c], round * STEP);
+            row.retain(|n| n.at < round);
+            let one = row.clone();
+            for rep in 1..(whole * STEP).div_ceil(round) {
+                let again = one.iter().map(|n| Note { at: n.at + rep * round, ..*n });
+                // A note is cut at the end, or the pattern would grow.
+                let cut =
+                    again.filter(|n| n.at < whole * STEP).map(|n| Note { len: n.len.min(whole * STEP - n.at), ..n });
+                row.extend(cut);
+            }
+        }
+        done
     }
 
     /// Channel `c`'s steps in pattern `i` turned into notes that play the same; how many.
@@ -657,6 +722,26 @@ mod tests {
         let n = p.patterns[0].notes[0][1];
         assert_eq!((n.at, n.pitch, n.vel, n.chance), (4 * STEP + 3, DRUM_KEYS[0] + 2, 100, 50));
         assert!(p.patterns[0].steps[0].iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn written_out_loops_play_what_they_did() {
+        let mut p = Project::default();
+        p.patterns[0].loops[0] = 6;
+        p.patterns[0].hit_mut(0, 4).pan = 20;
+        p.patterns[0].loops[4] = 5;
+        p.patterns[0].notes[4] = vec![Note::new(0, 48, 40, 90), Note::new(200, 24, 45, 90)];
+        assert_eq!(p.write_loops(0), 2);
+        let q = &p.patterns[0];
+        let kicks: Vec<usize> = (0..16).filter(|&k| q.steps[0][k] > 0).collect();
+        assert_eq!((kicks, q.hit(0, 10).pan, q.loops[0]), (vec![0, 4, 6, 10, 12], 20, 0));
+        let at: Vec<(u32, u32)> = q.notes[4].iter().map(|n| (n.at, n.len)).collect();
+        assert_eq!(
+            at,
+            [(0, 48), (120, 48), (240, 48), (360, 24)],
+            "cut at the end, and what lay past the loop is gone"
+        );
+        assert_eq!(q.ticks(), 16 * STEP);
     }
 
     #[test]

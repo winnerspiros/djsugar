@@ -247,7 +247,7 @@ impl Create {
     /// Renders the song (or the pattern, when there is no song) off the screen's thread and measures it.
     pub(super) fn analyze(&mut self) {
         let what = if self.project.clips.is_empty() { What::Pattern(self.pattern) } else { What::Song };
-        let project = self.project.clone();
+        let project = self.whole();
         let job: Measured = Arc::default();
         let put = job.clone();
         std::thread::spawn(move || {

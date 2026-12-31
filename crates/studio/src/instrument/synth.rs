@@ -190,6 +190,13 @@ impl Instrument for Synth {
         v.filt_env.gate(true);
     }
 
+    fn hurry(&mut self, key: u8, by: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.key == key && !v.amp.is_released()) {
+            v.amp.hurry(by);
+            v.filt_env.hurry(by);
+        }
+    }
+
     fn note_off(&mut self, key: u8) {
         for v in self.voices.iter_mut().filter(|v| v.key == key && !v.amp.is_released()) {
             v.amp.gate(false);

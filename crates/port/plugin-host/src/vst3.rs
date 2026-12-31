@@ -11,19 +11,23 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[allow(unused_imports)]
 use vst3::ComRef;
+use vst3::Steinberg::Vst::ControllerNumbers_::{kAfterTouch, kPitchBend};
+use vst3::Steinberg::Vst::NoteExpressionTypeIDs_::{kBrightnessTypeID, kPanTypeID, kTuningTypeID};
 use vst3::Steinberg::Vst::ViewType;
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, Event, Event_::EventTypes_, Event__type0, IAudioProcessor,
-    IAudioProcessorTrait, IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint,
-    IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList, IEventListTrait, IHostApplication,
-    IHostApplicationTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait,
-    MediaTypes_, NoteOffEvent, NoteOnEvent, ParamID, ParamValue, ParameterInfo, ParameterInfo_::ParameterFlags_,
-    ProcessContext, ProcessContext_::StatesAndFlags_, ProcessData, ProcessModes_, ProcessSetup, SpeakerArr,
-    SpeakerArrangement, String128, SymbolicSampleSizes_,
+    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Event, Event_::EventTypes_, Event__type0,
+    IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait,
+    IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList, IEventListTrait,
+    IHostApplication, IHostApplicationTrait, IMidiMapping, IMidiMappingTrait, INoteExpressionController,
+    INoteExpressionControllerTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait,
+    MediaTypes_, NoteExpressionValueEvent, NoteOffEvent, NoteOnEvent, ParamID, ParamValue, ParameterInfo,
+    ParameterInfo_::ParameterFlags_, PolyPressureEvent, ProcessContext, ProcessContext_::StatesAndFlags_, ProcessData,
+    ProcessModes_, ProcessSetup, RestartFlags_, SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
     FUnknown, IBStream, IBStream_::IStreamSeekMode_, IBStreamTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
@@ -38,9 +42,9 @@ use vst3::{Class, ComPtr, ComWrapper, Interface};
 
 use crate::client::Transport;
 use crate::descriptor::{AUDIO_MODULE, Descriptor, features};
-use crate::effects::{EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow, arrange};
+use crate::effects::{EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow, Session, arrange};
 use crate::presets::{pack_states, unpack_states};
-use crate::shm::{CHANNELS, MAX_EVENTS, MAX_PARAMS, Midi};
+use crate::shm::{BEND, CHANNELS, EXTRAS, Expression, MAX_EVENTS, MAX_PARAMS, Midi};
 
 fn cstr(buf: &[c_char]) -> String {
     let bytes: Vec<u8> = buf.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
@@ -238,6 +242,16 @@ type Edits = Arc<Mutex<Vec<(ParamID, ParamValue)>>>;
 /// separate controller only hears of them through the host.
 struct Handler {
     edits: Edits,
+    asked: Arc<Asked>,
+}
+
+/// What the plugin's controller told the host since the main thread last looked.
+#[derive(Default)]
+struct Asked {
+    /// The parameter a hand was put on in its window.
+    touched: Mutex<Option<ParamID>>,
+    /// To be started over: its latency or its buses changed.
+    restart: AtomicBool,
 }
 
 impl Class for Handler {
@@ -245,7 +259,8 @@ impl Class for Handler {
 }
 
 impl IComponentHandlerTrait for Handler {
-    unsafe fn beginEdit(&self, _id: ParamID) -> tresult {
+    unsafe fn beginEdit(&self, id: ParamID) -> tresult {
+        *self.asked.touched.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
         kResultOk
     }
     unsafe fn performEdit(&self, id: ParamID, value: ParamValue) -> tresult {
@@ -260,7 +275,11 @@ impl IComponentHandlerTrait for Handler {
     unsafe fn endEdit(&self, _id: ParamID) -> tresult {
         kResultOk
     }
-    unsafe fn restartComponent(&self, _flags: i32) -> tresult {
+    unsafe fn restartComponent(&self, flags: i32) -> tresult {
+        let over = RestartFlags_::kLatencyChanged | RestartFlags_::kReloadComponent | RestartFlags_::kIoChanged;
+        if flags as i64 & over as i64 != 0 {
+            self.asked.restart.store(true, Ordering::Release);
+        }
         kResultOk
     }
 }
@@ -457,9 +476,9 @@ impl Events {
         Self { list: RefCell::new(Vec::with_capacity(MAX_EVENTS)) }
     }
 
-    /// Notes become VST3 note events; other MIDI isn't sent (VST3 takes
-    /// controllers as parameters).
-    fn set(&self, notes: &[Midi]) {
+    /// Notes become VST3 note events, and how each is played its expressions for a plugin that takes them
+    /// (`expressive`). VST3 takes other MIDI as parameters: see [`Wheels`].
+    fn set(&self, notes: &[Midi], expressive: bool) {
         let mut list = self.list.borrow_mut();
         list.clear();
         for n in notes.iter().take(MAX_EVENTS) {
@@ -475,7 +494,8 @@ impl Events {
                         tuning: 0.0,
                         velocity: vel,
                         length: 0,
-                        noteId: -1,
+                        // One of its own, so an expression finds it: a key sounds once at a time.
+                        noteId: key as i32,
                     },
                 };
             } else if let Some((ch, key)) = n.as_note_off() {
@@ -485,15 +505,58 @@ impl Events {
                         channel: ch as i16,
                         pitch: key as i16,
                         velocity: 0.0,
-                        noteId: -1,
+                        noteId: key as i32,
                         tuning: 0.0,
                     },
+                };
+            } else if let Some((key, Expression::Pressure, v)) = n.as_expression() {
+                e.r#type = EventTypes_::kPolyPressureEvent as u16;
+                e.__field0 = Event__type0 {
+                    polyPressure: PolyPressureEvent { channel: 0, pitch: key as i16, pressure: v, noteId: key as i32 },
+                };
+            } else if let Some((key, kind, v)) = n.as_expression().filter(|_| expressive) {
+                // VST3 tunes over 240 semitones, 0.5 in tune.
+                let (id, value) = match kind {
+                    Expression::Bend => (kTuningTypeID, 0.5 + (f64::from(v) - 0.5) * 2.0 * f64::from(BEND) / 240.0),
+                    Expression::Slide => (kBrightnessTypeID, f64::from(v)),
+                    _ => (kPanTypeID, f64::from(v)),
+                };
+                e.r#type = EventTypes_::kNoteExpressionValueEvent as u16;
+                e.__field0 = Event__type0 {
+                    noteExpressionValue: NoteExpressionValueEvent { typeId: id as u32, noteId: key as i32, value },
                 };
             } else {
                 continue;
             }
             list.push(e);
         }
+    }
+}
+
+/// The parameters the plugin gives the wheel, the pressure and the controllers of channel 1.
+struct Wheels(Vec<Option<ParamID>>);
+
+impl Wheels {
+    fn of(controller: Option<&ComPtr<IEditController>>) -> Self {
+        let Some(map) = controller.and_then(|c| c.cast::<IMidiMapping>()) else { return Self(Vec::new()) };
+        let id = |n: i16| {
+            let mut id = 0;
+            // SAFETY: a plain call into the controller, on the main thread.
+            ok(unsafe { map.getMidiControllerAssignment(0, 0, n, &mut id) }).then_some(id)
+        };
+        Self((0..=kPitchBend as i16).map(id).collect())
+    }
+
+    /// The parameter `m` moves and its new value, for a message that is not a note.
+    fn turns(&self, m: Midi) -> Option<(ParamID, f64)> {
+        let [status, a, b] = m.data;
+        let (n, v) = match status & 0xF0 {
+            0xB0 => (usize::from(a), f64::from(b) / 127.0),
+            0xD0 => (kAfterTouch as usize, f64::from(a) / 127.0),
+            0xE0 => (kPitchBend as usize, f64::from(u16::from(b) << 7 | u16::from(a)) / 16_383.0),
+            _ => return None,
+        };
+        Some(((*self.0.get(n)?)?, v))
     }
 }
 
@@ -666,10 +729,66 @@ struct Vst3Main {
     view: Option<(ComPtr<IPlugView>, bool)>,
     /// The shared parameters' ids, for reading their values back.
     param_ids: Vec<ParamID>,
+    units: Vec<String>,
+    processor: ComPtr<IAudioProcessor>,
+    setup: ProcessSetup,
+    layout: Layout,
+    edits: Edits,
+    asked: Arc<Asked>,
     _module: Module,
 }
 
+/// Channels of its main input (0 for an instrument), its sidechain (0 for none) and each of its outputs.
+struct Layout {
+    input: usize,
+    side: usize,
+    outputs: Vec<usize>,
+}
+
 impl Vst3Main {
+    /// Sets the plugin going and makes its audio half, which takes `params` as already set. Also its latency.
+    fn activate(&mut self, params: &[f32]) -> Result<(Vst3Effect, u32), String> {
+        // SAFETY: COM calls on live objects, on the main thread, in the order the SDK documents.
+        let latency = unsafe {
+            if !ok(self.processor.setupProcessing(&mut self.setup)) {
+                return Err(format!("it refused {} Hz", self.setup.sampleRate));
+            }
+            if !ok(self.component.setActive(1)) {
+                return Err("it failed to activate".into());
+            }
+            self.processor.getLatencySamples()
+        };
+        let frames = self.setup.maxSamplesPerBlock as usize;
+        let channels = |n: usize| vec![vec![0.0; frames]; n];
+        // SAFETY: a plain call into the controller, on the main thread.
+        let expressive = unsafe {
+            let c = self.controller.as_ref().and_then(|c| c.cast::<INoteExpressionController>());
+            c.is_some_and(|c| c.getNoteExpressionCount(0, 0) > 0)
+        };
+        let effect = Vst3Effect {
+            processor: Send2(self.processor.clone()),
+            processing: false,
+            mode: self.setup.processMode,
+            input: channels(self.layout.input),
+            side: channels(self.layout.side),
+            outputs: self.layout.outputs.iter().map(|&n| channels(n)).collect(),
+            buses: Vec::with_capacity(self.layout.outputs.len()),
+            ptrs: vec![[ptr::null_mut(); CHANNELS]; self.layout.outputs.len()],
+            keyed: false,
+            changes: ComWrapper::new(Changes::new(MAX_PARAMS + EDITS)),
+            edits: self.edits.clone(),
+            out_changes: ComWrapper::new(Changes::new(64)),
+            events: ComWrapper::new(Events::new()),
+            expressive,
+            wheels: Wheels::of(self.controller.as_ref()),
+            sent: params[..self.param_ids.len()].to_vec(),
+            ids: self.param_ids.clone(),
+            steady: 0,
+            sample_rate: self.setup.sampleRate,
+        };
+        Ok((effect, latency))
+    }
+
     fn stream(data: Vec<u8>) -> ComWrapper<Stream> {
         ComWrapper::new(Stream { data: RefCell::new(data), pos: Cell::new(0) })
     }
@@ -731,6 +850,30 @@ impl MainThread for Vst3Main {
             *o = unsafe { c.getParamNormalized(*id) };
         }
         true
+    }
+
+    fn param_text(&mut self, index: usize, value: f64) -> Option<String> {
+        let (c, id) = (self.controller.as_ref()?, *self.param_ids.get(index)?);
+        let mut text: String128 = [0; 128];
+        // SAFETY: as above.
+        let said = ok(unsafe { c.getParamStringByValue(id, value, &mut text) });
+        // The number alone: its unit stands in the parameter's description.
+        said.then(|| format!("{} {}", wstr(&text), self.units[index]).trim().to_string())
+    }
+
+    fn touched(&mut self) -> Option<u32> {
+        self.asked.touched.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    fn wants_restart(&mut self) -> bool {
+        self.asked.restart.swap(false, Ordering::AcqRel)
+    }
+
+    fn restart(&mut self, params: &[f32]) -> Result<(Box<dyn Effect>, u32), String> {
+        // SAFETY: the audio half is gone and stopped processing as it went.
+        unsafe { self.component.setActive(0) };
+        let (effect, latency) = self.activate(params)?;
+        Ok((Box::new(effect), latency))
     }
 
     fn param_set(&mut self, index: usize, value: f64) {
@@ -853,13 +996,8 @@ fn ok(r: tresult) -> bool {
 
 /// Loads class `id` (32 hex digits) from `bundle` and gets it ready for
 /// blocks of up to `max_frames`.
-pub fn load(
-    bundle: &Path,
-    id: &str,
-    sample_rate: u32,
-    max_frames: usize,
-    picks: &[(usize, u32)],
-) -> Result<Loaded, String> {
+pub fn load(bundle: &Path, id: &str, session: Session<'_>) -> Result<Loaded, String> {
+    let Session { sample_rate, max_frames, picks, offline } = session;
     let module = load_module(bundle)?;
     let cid = hex_to_cid(id).ok_or_else(|| format!("bad VST3 class id {id:?}"))?;
     let descriptors = scan(bundle).unwrap_or_default();
@@ -871,7 +1009,8 @@ pub fn load(
     let host = ComWrapper::new(HostApp);
     let host_ptr = host.as_com_ref::<IHostApplication>().unwrap().as_ptr() as *mut FUnknown;
     let edits: Edits = Arc::new(Mutex::new(Vec::with_capacity(EDITS)));
-    let handler = ComWrapper::new(Handler { edits: edits.clone() });
+    let asked: Arc<Asked> = Arc::default();
+    let handler = ComWrapper::new(Handler { edits: edits.clone(), asked: asked.clone() });
 
     // SAFETY: calls through the plugin's COM interfaces, following the
     // order the VST3 SDK documents for hosts.
@@ -923,7 +1062,7 @@ pub fn load(
             c.setComponentHandler(handler.as_com_ref::<IComponentHandler>().unwrap().as_ptr());
         }
 
-        // Stereo in, stereo out.
+        // Stereo in, stereo out; or what it has, when that is mono.
         let audio = MediaTypes_::kAudio as i32;
         let (inp, out) = (BusDirections_::kInput as i32, BusDirections_::kOutput as i32);
         // An instrument has no audio input; it takes notes on an event bus.
@@ -933,32 +1072,36 @@ pub fn load(
         }
         let mut ins: [SpeakerArrangement; 1] = [SpeakerArr::kStereo];
         let mut outs: [SpeakerArrangement; 1] = [SpeakerArr::kStereo];
-        let n_in = i32::from(has_input);
-        if !ok(processor.setBusArrangements(ins.as_mut_ptr(), n_in, outs.as_mut_ptr(), 1)) {
-            let mut a: SpeakerArrangement = SpeakerArr::kStereo;
-            let mut b: SpeakerArrangement = 0;
-            let stereo = (!has_input || ok(processor.getBusArrangement(inp, 0, &mut a)))
-                && ok(processor.getBusArrangement(out, 0, &mut b))
-                && a == SpeakerArr::kStereo
-                && b == SpeakerArr::kStereo;
-            if !stereo {
-                return Err(format!("{name} is not a stereo effect or instrument"));
-            }
+        // Whether it takes this or not, what it then has is asked for.
+        processor.setBusArrangements(ins.as_mut_ptr(), i32::from(has_input), outs.as_mut_ptr(), 1);
+        let channels = |dir: i32, bus: i32| {
+            let mut a: SpeakerArrangement = 0;
+            if ok(processor.getBusArrangement(dir, bus, &mut a)) { a.count_ones() as usize } else { 0 }
+        };
+        let fits = |n: usize| (1..=CHANNELS).contains(&n);
+        let (input, output) = (if has_input { channels(inp, 0) } else { 0 }, channels(out, 0));
+        if !fits(output) || (has_input && !fits(input)) {
+            return Err(format!("{name} is not a stereo or mono effect or instrument"));
         }
         if has_input {
             component.activateBus(audio, inp, 0, 1);
         }
-        // A second input is its sidechain, taken when it is stereo or mono.
-        let mut side: SpeakerArrangement = 0;
-        let side = if component.getBusCount(audio, inp) >= 2 && ok(processor.getBusArrangement(inp, 1, &mut side)) {
-            match side.count_ones() {
-                n @ (1 | 2) if ok(component.activateBus(audio, inp, 1, 1)) => n as usize,
-                _ => 0,
-            }
-        } else {
-            0
-        };
         component.activateBus(audio, out, 0, 1);
+        // A second input is its sidechain.
+        let side = if component.getBusCount(audio, inp) >= 2 { channels(inp, 1) } else { 0 };
+        let side = if fits(side) && ok(component.activateBus(audio, inp, 1, 1)) { side } else { 0 };
+        // Outputs past the first get their own buffers as far as they are heard; one with more channels than two
+        // stays silent.
+        let mut outputs = vec![output];
+        let mut names = Vec::new();
+        for i in 1..component.getBusCount(audio, out).min(1 + EXTRAS as i32) {
+            let n = channels(out, i);
+            let on = fits(n) && ok(component.activateBus(audio, out, i, 1));
+            outputs.push(if on { n } else { 0 });
+            let mut info: BusInfo = std::mem::zeroed();
+            let named = ok(component.getBusInfo(audio, out, i, &mut info));
+            names.push(if named { wstr(&info.name) } else { format!("Output {}", i + 1) });
+        }
         let event = MediaTypes_::kEvent as i32;
         if component.getBusCount(event, inp) >= 1 {
             component.activateBus(event, inp, 0, 1);
@@ -966,23 +1109,18 @@ pub fn load(
         if processor.canProcessSampleSize(SymbolicSampleSizes_::kSample32 as i32) != kResultTrue {
             return Err(format!("{name} can't process 32-bit audio"));
         }
-        let mut setup = ProcessSetup {
-            processMode: ProcessModes_::kRealtime as i32,
+        let mode = if offline { ProcessModes_::kOffline } else { ProcessModes_::kRealtime };
+        let setup = ProcessSetup {
+            processMode: mode as i32,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
             maxSamplesPerBlock: max_frames as i32,
             sampleRate: sample_rate as f64,
         };
-        if !ok(processor.setupProcessing(&mut setup)) {
-            return Err(format!("{name} refused {sample_rate} Hz"));
-        }
-        if !ok(component.setActive(1)) {
-            return Err(format!("{name} failed to activate"));
-        }
-        let latency = processor.getLatencySamples();
 
         // The parameters a DJ could turn: the DJ's picks first, then the
         // plugin's own order.
         let mut params = Vec::new();
+        let mut units = std::collections::HashMap::new();
         if let Some(c) = &controller {
             for i in 0..c.getParameterCount() {
                 let mut p: ParameterInfo = std::mem::zeroed();
@@ -995,6 +1133,7 @@ pub fn load(
                     continue;
                 }
                 let value = c.getParamNormalized(p.id);
+                units.insert(p.id, wstr(&p.units));
                 params.push((
                     p.id,
                     Param {
@@ -1011,47 +1150,34 @@ pub fn load(
 
         let listed = arrange(&mut params, &[], picks);
 
-        let effect = Vst3Effect {
-            processor: Send2(processor),
-            processing: false,
-            input: [vec![0.0; max_frames], vec![0.0; max_frames]],
-            output: [vec![0.0; max_frames], vec![0.0; max_frames]],
-            changes: ComWrapper::new(Changes::new(MAX_PARAMS + EDITS)),
-            edits: edits.clone(),
-            out_changes: ComWrapper::new(Changes::new(64)),
-            events: ComWrapper::new(Events::new()),
-            has_input,
-            side: vec![vec![0.0; max_frames]; side],
-            keyed: false,
-            ids: params.iter().map(|(id, _)| *id).collect(),
-            sent: params.iter().map(|(_, p)| p.value as f32).collect(),
-            steady: 0,
-            sample_rate: sample_rate as f64,
+        let mut main = Vst3Main {
+            component,
+            controller,
+            separate,
+            _host: host,
+            _handler: handler,
+            frame: ComWrapper::new(Frame {
+                resize: Cell::new(None),
+                #[cfg(all(unix, not(target_os = "macos")))]
+                run_loop: Default::default(),
+            }),
+            view: None,
+            units: params.iter().map(|(id, _)| units.remove(id).unwrap_or_default()).collect(),
+            param_ids: params.iter().map(|(id, _)| *id).collect(),
+            processor,
+            setup,
+            layout: Layout { input, side, outputs },
+            edits,
+            asked,
+            _module: module,
         };
+        let values: Vec<f32> = params.iter().map(|(_, p)| p.value as f32).collect();
+        let (effect, latency) = main.activate(&values).map_err(|e| format!("{name}: {e}"))?;
+        let params = params.into_iter().map(|(_, p)| p).collect();
         Ok(Loaded {
             effect: Box::new(effect),
-            main: Some(Box::new(Vst3Main {
-                component,
-                controller,
-                separate,
-                _host: host,
-                _handler: handler,
-                frame: ComWrapper::new(Frame {
-                    resize: Cell::new(None),
-                    #[cfg(all(unix, not(target_os = "macos")))]
-                    run_loop: Default::default(),
-                }),
-                view: None,
-                param_ids: params.iter().map(|(id, _)| *id).collect(),
-                _module: module,
-            })),
-            info: Info {
-                name,
-                params: params.into_iter().map(|(_, p)| p).collect(),
-                all: listed,
-                latency,
-                sidechain: side > 0,
-            },
+            main: Some(Box::new(main)),
+            info: Info { name, params, all: listed, latency, sidechain: side > 0, outputs: names },
         })
     }
 }
@@ -1063,38 +1189,80 @@ unsafe impl<T> Send for Send2<T> {}
 struct Vst3Effect {
     processor: Send2<ComPtr<IAudioProcessor>>,
     processing: bool,
-    input: [Vec<f32>; CHANNELS],
-    output: [Vec<f32>; CHANNELS],
+    mode: i32,
+    /// One buffer a channel: none for an instrument's input or a sidechain it has no bus for.
+    input: Vec<Vec<f32>>,
+    side: Vec<Vec<f32>>,
+    /// Every output's buffers, the main one first, and how VST3 takes them, filled in for each block.
+    outputs: Vec<Vec<Vec<f32>>>,
+    buses: Vec<AudioBusBuffers>,
+    ptrs: Vec<[*mut f32; CHANNELS]>,
+    /// This block brought a sidechain.
+    keyed: bool,
     changes: ComWrapper<Changes>,
     out_changes: ComWrapper<Changes>,
     events: ComWrapper<Events>,
+    /// It takes expressions of single notes; if not, the wheel and the controllers stand in.
+    expressive: bool,
+    wheels: Wheels,
     /// Edits from the plugin's editor, for the processor.
     edits: Edits,
-    /// False for an instrument.
-    has_input: bool,
-    /// The sidechain's channels, none when it has no bus for one, and whether this block brought it.
-    side: Vec<Vec<f32>>,
-    keyed: bool,
     ids: Vec<ParamID>,
     sent: Vec<f32>,
     steady: i64,
     sample_rate: f64,
 }
 
+impl Drop for Vst3Effect {
+    fn drop(&mut self) {
+        if self.processing {
+            // SAFETY: on the thread that processed, after its last block.
+            unsafe { self.processor.0.setProcessing(0) };
+        }
+    }
+}
+
+/// Puts a stereo sound into a bus's buffers: as it is, or its middle into a mono one.
+fn fill(bus: &mut [Vec<f32>], [left, right]: [&[f32]; CHANNELS]) {
+    match bus {
+        [mono] => mono.iter_mut().zip(left.iter().zip(right)).for_each(|(m, (l, r))| *m = (l + r) * 0.5),
+        [l, r] => {
+            l[..left.len()].copy_from_slice(left);
+            r[..right.len()].copy_from_slice(right);
+        }
+        _ => {}
+    }
+}
+
+/// A bus's buffers as VST3 takes them; `ptrs` holds the channels' addresses.
+fn bus(channels: &mut [Vec<f32>], ptrs: &mut [*mut f32; CHANNELS]) -> AudioBusBuffers {
+    for (p, c) in ptrs.iter_mut().zip(channels.iter_mut()) {
+        *p = c.as_mut_ptr();
+    }
+    AudioBusBuffers {
+        numChannels: channels.len() as i32,
+        silenceFlags: 0,
+        __field0: AudioBusBuffers__type0 { channelBuffers32: ptrs.as_mut_ptr() },
+    }
+}
+
 // ComWrappers here are used only on the audio thread after the move.
 unsafe impl Send for Vst3Effect {}
 
 impl Effect for Vst3Effect {
-    fn sidechain(&mut self, [left, right]: [&[f32]; CHANNELS]) {
-        match self.side.as_mut_slice() {
-            [mono] => mono.iter_mut().zip(left.iter().zip(right)).for_each(|(m, (l, r))| *m = (l + r) * 0.5),
-            [l, r] => {
-                l[..left.len()].copy_from_slice(left);
-                r[..right.len()].copy_from_slice(right);
-            }
-            _ => return,
-        }
+    fn sidechain(&mut self, side: [&[f32]; CHANNELS]) {
+        fill(&mut self.side, side);
         self.keyed = true;
+    }
+
+    fn extra(&self, n: usize) -> Option<[&[f32]; CHANNELS]> {
+        let bus = self.outputs.get(1 + n)?;
+        Some([bus.first()?, bus.get(1).or(bus.first())?])
+    }
+
+    fn tail(&mut self) -> Option<u32> {
+        // SAFETY: a plain call into the processor on its thread. The SDK's numbers are ours: 0 none, all ones for ever.
+        Some(unsafe { self.processor.0.getTailSamples() })
     }
 
     fn process(
@@ -1129,36 +1297,22 @@ impl Effect for Vst3Effect {
                 }
             }
             self.out_changes.clear();
-            self.events.set(notes);
-            for (ch, data) in input.iter().enumerate() {
-                self.input[ch][..frames].copy_from_slice(data);
+            self.events.set(notes, self.expressive);
+            for m in notes.iter().filter(|m| !self.expressive || m.as_expression().is_none()) {
+                if let Some((id, v)) = self.wheels.turns(m.plain()) {
+                    self.changes.push(id, v);
+                }
             }
+            fill(&mut self.input, input);
             if !std::mem::take(&mut self.keyed) {
                 self.side.iter_mut().for_each(|c| c[..frames].fill(0.0));
             }
-            let mut side_ptrs = [ptr::null_mut(); CHANNELS];
-            for (p, c) in side_ptrs.iter_mut().zip(&mut self.side) {
-                *p = c.as_mut_ptr();
-            }
-            let mut in_ptrs = [self.input[0].as_mut_ptr(), self.input[1].as_mut_ptr()];
-            let mut out_ptrs = [self.output[0].as_mut_ptr(), self.output[1].as_mut_ptr()];
-            let mut ins = [
-                AudioBusBuffers {
-                    numChannels: 2,
-                    silenceFlags: 0,
-                    __field0: AudioBusBuffers__type0 { channelBuffers32: in_ptrs.as_mut_ptr() },
-                },
-                AudioBusBuffers {
-                    numChannels: self.side.len() as i32,
-                    silenceFlags: 0,
-                    __field0: AudioBusBuffers__type0 { channelBuffers32: side_ptrs.as_mut_ptr() },
-                },
-            ];
-            let mut outs = AudioBusBuffers {
-                numChannels: 2,
-                silenceFlags: 0,
-                __field0: AudioBusBuffers__type0 { channelBuffers32: out_ptrs.as_mut_ptr() },
-            };
+            let mut ptrs = [[ptr::null_mut(); CHANNELS]; 2];
+            let [in_ptrs, side_ptrs] = &mut ptrs;
+            let mut ins = [bus(&mut self.input, in_ptrs), bus(&mut self.side, side_ptrs)];
+            self.buses.clear();
+            self.buses.extend(self.outputs.iter_mut().zip(&mut self.ptrs).map(|(b, p)| bus(b, p)));
+            let inputs = if self.input.is_empty() { 0 } else { 1 + i32::from(!self.side.is_empty()) };
             let mut ctx: ProcessContext = std::mem::zeroed();
             ctx.sampleRate = self.sample_rate;
             ctx.projectTimeSamples = self.steady;
@@ -1174,18 +1328,19 @@ impl Effect for Vst3Effect {
                 ctx.state = state as u32;
                 ctx.tempo = transport.bpm;
                 ctx.projectTimeMusic = transport.beat;
-                ctx.barPositionMusic = (transport.beat / 4.0).floor() * 4.0;
-                ctx.timeSigNumerator = 4;
-                ctx.timeSigDenominator = 4;
+                let meter = transport.meter();
+                ctx.barPositionMusic = meter.bar;
+                ctx.timeSigNumerator = meter.beats as i32;
+                ctx.timeSigDenominator = meter.unit as i32;
             }
             let mut data = ProcessData {
-                processMode: ProcessModes_::kRealtime as i32,
+                processMode: self.mode,
                 symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
                 numSamples: frames as i32,
-                numInputs: if self.has_input { 1 + i32::from(!self.side.is_empty()) } else { 0 },
-                numOutputs: 1,
-                inputs: if self.has_input { ins.as_mut_ptr() } else { ptr::null_mut() },
-                outputs: &mut outs,
+                numInputs: inputs,
+                numOutputs: self.buses.len() as i32,
+                inputs: if inputs > 0 { ins.as_mut_ptr() } else { ptr::null_mut() },
+                outputs: self.buses.as_mut_ptr(),
                 inputParameterChanges: self.changes.as_com_ref::<IParameterChanges>().unwrap().as_ptr(),
                 outputParameterChanges: self.out_changes.as_com_ref::<IParameterChanges>().unwrap().as_ptr(),
                 inputEvents: self.events.as_com_ref::<IEventList>().unwrap().as_ptr(),
@@ -1197,7 +1352,7 @@ impl Effect for Vst3Effect {
         self.steady += frames as i64;
         for (ch, o) in output.into_iter().enumerate() {
             if ok {
-                o.copy_from_slice(&self.output[ch][..frames]);
+                o.copy_from_slice(&self.outputs[0][ch.min(self.outputs[0].len() - 1)][..frames]);
             } else {
                 o.copy_from_slice(input[ch]);
             }
