@@ -30,6 +30,11 @@ pub const TICK: i64 = studio::PPQ / super::PPQ as i64;
 const CLICK: u16 = 1023;
 pub(super) const AUDIO: u16 = 900;
 
+/// The engine's track for the audio of the playlist's track `t`.
+pub(super) fn audio_id(t: usize) -> u16 {
+    AUDIO + (t % usize::from(CLICK - AUDIO)) as u16
+}
+
 /// What to play: the whole playlist, one pattern, or what the launcher has laid on its timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum What {
@@ -459,7 +464,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             fade_out: (ticks(c.fades.1), ease),
             ..a
         };
-        let id = AUDIO + (c.track % usize::from(CLICK - AUDIO)) as u16;
+        let id = audio_id(c.track);
         if sp.track(id).is_none() {
             let to = p.track(c.track);
             let mut t = track(id, "Audio", studio::TrackSource::Audio);

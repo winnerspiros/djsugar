@@ -119,13 +119,14 @@ impl Create {
             }
             Am::Keep => {
                 let Some(a) = self.desk.auto.take() else { return };
-                let moved = a.moves.iter().filter(|m| !m.is_nothing()).count();
-                let word = if moved > 0 {
-                    self.edit();
-                    balance::apply(&mut self.project, &a.parts, &a.moves);
-                    format!("Mixed: {moved} of {} parts moved. Undo brings the old mix back", a.parts.len())
+                let mut mixed = self.project.clone();
+                balance::apply(&mut mixed, &a.parts, &a.moves);
+                let word = if mixed == self.project {
+                    "The mix is right as it is".into()
                 } else {
-                    "The mix stays as it was".into()
+                    self.edit();
+                    self.project = mixed;
+                    format!("Mixed: {} parts set. Undo brings the old mix back", a.parts.len())
                 };
                 say(s, word);
             }

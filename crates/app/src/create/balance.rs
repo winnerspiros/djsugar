@@ -12,7 +12,7 @@ use djsugar_studio::instrument::presets::{Family, PRESETS};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 
 use super::knobs::{CHANNEL_PAN, CHANNEL_VOLUME};
-use super::render::{self, AUDIO, TICK, What};
+use super::render::{self, TICK, What};
 use super::{Clip, Insert, Kind, NOWHERE, Project, SLOTS, STEP, Sound as Voice, browse};
 
 mod heard;
@@ -631,7 +631,7 @@ pub fn listen(p: &Project, what: What, watch: &Watch) -> Option<Vec<Part>> {
         .iter()
         .map(|x| match x.from {
             From::Channel(id) => id,
-            From::Track(t) => AUDIO + t as u16,
+            From::Track(t) => render::audio_id(t),
         })
         .collect();
     let taps: Vec<(studio::Target, f32)> = parts
@@ -993,6 +993,9 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
             m.duck = None;
         }
         // From where its fader was when it was heard, wherever it has been put since.
+        if now.held.is_some() && x.held.is_none() {
+            (m.level, m.set) = (0.0, false);
+        }
         let by = x.stood.moved(now.stood);
         let level = if (m.set || m.level != 0.0) && by.abs() > LEAST { m.level - by } else { m.level };
         if m.is_nothing() && level == 0.0 {
@@ -1354,6 +1357,13 @@ mod tests {
         let all = Move { pan: Some(0.3), low_cut: Some(80.0), level: -6.0206, ..Move::default() };
         apply(&mut q, &parts[1..], &[all]);
         assert!(q.strips[2].pan == -0.8 && q.strips[2].inserts[1].is_empty() && q.strips[2].volume < 0.41);
+        // One ridden since is left to its ride.
+        let mut q = Project::default();
+        let ride = ParamId::new(2, Slot::Strip, STRIP_GAIN);
+        let points = vec![super::super::Point::new(0.0, 0.5)];
+        q.clips.push(Clip::new(1, 0, 16, Kind::Automation { param: ride, points }));
+        apply(&mut q, &parts[1..], &[Move { level: -6.0, ..Move::default() }]);
+        assert_eq!(q.strips, Project::default().strips);
         // Of two on one strip, the first leaving it for an effect leaves the other's level right.
         let mut q = Project::default();
         q.channels.iter_mut().skip(2).for_each(|c| c.strip = 3);
