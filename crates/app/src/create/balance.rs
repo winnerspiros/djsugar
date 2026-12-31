@@ -129,11 +129,13 @@ pub struct Part {
     stood: Faders,
     /// How many dB it can go up at most before an effect on its way is driven harder.
     driven: Option<f32>,
+    /// The effect is further on, after all its own faders.
+    beyond: bool,
 }
 
 const AUTOMATED: &str = "Its level is automated";
 const FOLLOWS: &str = "Its level follows another sound";
-const MUTED: &str = "Muted";
+const MUTED: &str = "Not heard";
 
 /// How far the listening is, in thousandths, and whether to stop it.
 #[derive(Debug, Default)]
@@ -333,6 +335,8 @@ pub fn found(parts: &[Part], p: &Project) -> Option<Vec<From>> {
 struct Faders {
     channel: f32,
     strip: Option<f32>,
+    /// The strip's volume without its trim.
+    volume: f32,
 }
 
 impl Faders {
@@ -342,7 +346,13 @@ impl Faders {
             From::Track(_) => 1.0,
         };
         let strip = own_strip(p, from).map(|s| strip_volume(p, s) * power(p.strips[s].trim).sqrt());
-        Faders { channel, strip }
+        let volume = own_strip(p, from).map_or(1.0, |s| strip_volume(p, s));
+        Faders { channel, strip, volume }
+    }
+
+    /// How many dB the strip's fader can go up from here.
+    fn room(self) -> f32 {
+        -2.0 * db(self.volume)
     }
 
     /// Decibels from these to `now`: of the faders there are both times, a strip shared since says nothing.
@@ -515,6 +525,7 @@ impl Part {
             gain: reach(p, strip_of(p, from)),
             stood: Faders::of(p, from),
             driven: None,
+            beyond: false,
             slots: own.map_or(SLOTS, |s| match p.strips[s].fx_off {
                 true => 0,
                 false => p.strips[s].inserts.iter().filter(|x| x.is_empty()).count(),
@@ -550,10 +561,11 @@ impl Part {
             Some(s) => past(s),
             None => Some(strip_of(p, from)).filter(|s| *s > 0),
         };
-        part.driven = if std::iter::successors(first, |s| past(*s)).take(p.strips.len()).any(on) {
-            Some(0.0)
-        } else {
-            own.filter(|s| on(*s) || rides_trim(*s)).map(|s| -2.0 * db(strip_volume(p, s)))
+        part.beyond = std::iter::successors(first, |s| past(*s)).take(p.strips.len()).any(on);
+        part.driven = match own {
+            _ if part.beyond => Some(0.0),
+            Some(s) if on(s) || rides_trim(s) => Some(part.stood.room()),
+            _ => None,
         };
         match from {
             From::Channel(id) => {
@@ -585,13 +597,16 @@ impl Part {
                 part.placed |= p.clips.iter().any(|c| c.track == t && c.clip_pan != 0.0);
             }
         }
-        if reach(p, strip_of(p, from)) <= 0.0 || matches!(from, From::Track(t) if p.track(t).mute) {
+        if part.gain <= 1e-3 || matches!(from, From::Track(t) if p.track(t).mute) {
             part.held = Some(MUTED);
         }
-        let pan = |c: usize| p.channels[c].pan;
+        // Its own pans are in what is heard of it, those of the strips it goes on through are not.
+        let on: f32 = std::iter::successors(first, |s| past(*s)).take(p.strips.len()).map(|s| p.strips[s].pan).sum();
         let own_pan = own.map_or(0.0, |s| p.strips[s].pan);
-        let at = own_pan + if let From::Channel(id) = from { channel(p, id).map_or(0.0, pan) } else { 0.0 };
-        part.pans = (at, at);
+        let at = own_pan
+            + if let From::Channel(id) = from { channel(p, id).map_or(0.0, |c| p.channels[c].pan) } else { 0.0 };
+        part.placed |= on != 0.0;
+        part.pans = (at, at + on);
         part
     }
 
@@ -745,7 +760,7 @@ pub fn look_again(parts: &mut [Part], p: &Project) -> bool {
     for (x, from) in parts.iter_mut().zip(at) {
         let now = Part::new(p, from);
         // From its fader as it was heard, so that moving that alone changes nothing.
-        let driven = now.driven.map(|d| d + x.stood.moved(now.stood));
+        let driven = now.driven.map(|_| if now.beyond { 0.0 } else { x.stood.room() });
         let same = match (driven, x.driven) {
             (Some(a), Some(b)) => (a - b).abs() < 0.1,
             (a, b) => a == b,
@@ -753,7 +768,7 @@ pub fn look_again(parts: &mut [Part], p: &Project) -> bool {
         let was = (x.held, x.steered, x.placed, x.shaped, x.ducks, x.slots, x.pans.1);
         (x.held, x.steered, x.placed) = (now.held, now.steered, now.placed);
         (x.shaped, x.ducks, x.slots) = (now.shaped, now.ducks, now.slots);
-        x.pans.1 = now.pans.0;
+        x.pans.1 = now.pans.1;
         changed |= !same || was != (x.held, x.steered, x.placed, x.shaped, x.ducks, x.slots, x.pans.1);
         if !same {
             x.driven = driven;
@@ -1424,7 +1439,8 @@ mod tests {
         let points = vec![super::super::Point::new(0.0, 0.5)];
         q.clips.push(Clip::new(1, 0, 16, Kind::Automation { param: ride, points }));
         assert!(look_again(&mut since, &q) && since[0].held == Some(AUTOMATED));
-        q.strips[2].mute = true;
+        q.strips[2].volume = 0.0;
+        q.clips.pop();
         assert!(look_again(&mut since, &q) && since[0].held == Some(MUTED));
         q = Project::default();
         let points = vec![super::super::Point::new(0.0, 0.5)];
@@ -1480,6 +1496,14 @@ mod tests {
         assert_eq!(part(&q, 4), Some(0.0));
         (q.strips[2].output, q.strips[2].inserts[0]) = (0, insert(&EffectKind::Compressor, &[]));
         assert!(part(&q, 4).is_some_and(|d| (d - 1.94).abs() < 0.01), "{:?}", part(&q, 4));
+        // Into one its fader does not go through, however that is moved: the limit is where it was heard.
+        let mut q = Project::default();
+        q.strips[1].inserts[0] = insert(&EffectKind::Compressor, &[]);
+        q.strips[1].pan = -0.5;
+        let mut kick = [Part::new(&q, From::Channel(ids[0]))];
+        assert!(kick[0].placed && kick[0].pans == (0.0, -0.5), "its strip stands to the left");
+        q.channels[0].volume = 0.2;
+        assert!(!look_again(&mut kick, &q) && kick[0].driven == Some(0.0));
         // A fader at nothing that a ride brings up is heard as loud as it gets.
         p.channels[0].volume = 0.0;
         assert!(!sources(&p, &p.clips).contains(&From::Channel(ids[0])));

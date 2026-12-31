@@ -63,13 +63,15 @@ pub fn takes(
     let mut tempo = p.tempo.clone();
     tempo.prepare(f64::from(rate));
     let strips = p.tracks.iter().map(|t| &t.strip).chain(p.buses.iter().map(|b| &b.strip)).chain([&p.master]);
-    let wet = strips.flat_map(|s| &s.inserts).any(|e| !e.bypass);
+    let wet = strips.flat_map(|s| &s.inserts).any(|e| !e.bypass)
+        || p.tracks.iter().any(|t| matches!(t.source, TrackSource::Plugin(_)));
     for (n, &(from, to)) in spans.iter().enumerate() {
         if n > 0 {
             // What still rings of the span before is let die away first.
             studio.send(Command::Stop);
             // Echoes leave gaps of up to four beats or two seconds: only a longer quiet is the end of them.
-            let gap = if wet { (240.0 / tempo.bpm_at(from)).max(2.0) as f32 + 0.2 } else { 0.2 };
+            let slow = tempo.bpm_at(spans[n - 1].1).min(tempo.bpm_at(from)).max(1.0);
+            let gap = if wet { (240.0 / slow).max(2.0) as f32 + 0.2 } else { 0.2 };
             let (mut left, mut still) = ((RING * rate) as usize, 0);
             while left > 0 && still < (gap * rate) as usize {
                 let n = engine.step(left);
