@@ -212,7 +212,9 @@ impl Create {
                 }
             }
             List::Steps => {
+                let launched = self.launched_patterns();
                 if self.history.jump(i, &mut self.project) {
+                    self.patterns_went(launched);
                     self.panel.keeping = None;
                     self.dirty = true;
                 }
@@ -271,7 +273,8 @@ impl Create {
         self.project = p;
         // A note on its way to being audio was the other project's.
         self.panel.keeping = None;
-        self.rec.let_go();
+        self.rec_let_go();
+        self.editor.let_go();
         self.panel.keyed.clear();
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.look_for_sounds(false);

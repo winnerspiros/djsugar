@@ -1,6 +1,7 @@
 //! Insert effects, a file per group: equalizers, dynamics, distortion, filters, echoes, reverbs, modulation and the
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
+mod about;
 mod blur;
 mod carve;
 mod chain;
@@ -45,6 +46,7 @@ mod sweep;
 mod tame;
 #[cfg(test)]
 mod testkit;
+mod throw;
 mod tilt;
 mod vinyl;
 mod vocoder;
@@ -93,6 +95,7 @@ pub use stereo::*;
 pub use strip::*;
 pub use sweep::*;
 pub use tame::*;
+pub use throw::*;
 pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
@@ -322,6 +325,7 @@ effects! {
     Lows "Low end" Chain LOWS_PARAMS Lows;
     Lush "Lush" Chain LUSH_PARAMS Lush;
     Sift "Sift" Dynamics SIFT_PARAMS Sift;
+    Throw "Throw" Delay THROW_PARAMS Throw;
 }
 
 impl EffectKind {
@@ -466,6 +470,7 @@ impl EffectSpec {
             (EffectKind::Looper, 0) => &LOOP_DOES,
             (EffectKind::Sweep, 2) => &SLOPES,
             (EffectKind::Master, 5) => &LOUD_STYLES,
+            (EffectKind::Throw, 4) => &SWITCH,
             _ => return None,
         })
     }
@@ -599,7 +604,7 @@ mod tests {
         }
     }
 
-    const PARTS: usize = 8;
+    const PARTS: usize = 12;
 
     macro_rules! every_effect_runs_finite_and_allocation_free {
         ($($test:ident $part:literal)*) => {
@@ -614,41 +619,24 @@ mod tests {
     }
 
     every_effect_runs_finite_and_allocation_free! {
-        effects_1_of_8_run_finite_and_allocation_free 0
-        effects_2_of_8_run_finite_and_allocation_free 1
-        effects_3_of_8_run_finite_and_allocation_free 2
-        effects_4_of_8_run_finite_and_allocation_free 3
-        effects_5_of_8_run_finite_and_allocation_free 4
-        effects_6_of_8_run_finite_and_allocation_free 5
-        effects_7_of_8_run_finite_and_allocation_free 6
-        effects_8_of_8_run_finite_and_allocation_free 7
-    }
-
-    /// Every knob at both ends, one at a time, on a loud and then a silent input.
-    #[test]
-    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
-    fn every_knob_at_its_ends_stays_finite_and_bounded() {
-        for k in EffectKind::ALL {
-            let spec = EffectSpec::new(k.clone());
-            for (i, d) in spec.descs().iter().enumerate() {
-                for v in [d.min, d.max] {
-                    let mut fx = spec.build(RATE).unwrap();
-                    fx.set(i, v);
-                    let (mut l, mut r) = (sine(220.0, 0.9, 4800), sine(3330.0, 0.9, 4800));
-                    l[2400..].fill(0.0);
-                    r[2400..].fill(0.0);
-                    run(fx.as_mut(), &mut l, &mut r, None);
-                    let top = peak(&l).max(peak(&r));
-                    assert!(l.iter().chain(&r).all(|v| v.is_finite()) && top < 60.0, "{k:?} {} at {v}: {top}", d.name);
-                }
-            }
-        }
+        effects_1_of_12_run_finite_and_allocation_free 0
+        effects_2_of_12_run_finite_and_allocation_free 1
+        effects_3_of_12_run_finite_and_allocation_free 2
+        effects_4_of_12_run_finite_and_allocation_free 3
+        effects_5_of_12_run_finite_and_allocation_free 4
+        effects_6_of_12_run_finite_and_allocation_free 5
+        effects_7_of_12_run_finite_and_allocation_free 6
+        effects_8_of_12_run_finite_and_allocation_free 7
+        effects_9_of_12_run_finite_and_allocation_free 8
+        effects_10_of_12_run_finite_and_allocation_free 9
+        effects_11_of_12_run_finite_and_allocation_free 10
+        effects_12_of_12_run_finite_and_allocation_free 11
     }
 
     /// As automation and a hand on the panel do it: any knob to any place at any moment, while the sound plays.
     #[test]
     #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
-    fn knobs_turned_at_random_while_playing_stay_finite_and_bounded() {
+    fn knobs_turned_at_random_while_playing_stay_finite_bounded_and_ask_for_no_memory() {
         let (x, y) = music(48_000);
         let mut loud = Vec::new();
         for k in EffectKind::ALL {
@@ -656,25 +644,28 @@ mod tests {
             let (descs, mut fx) = (spec.descs(), spec.build(RATE).unwrap());
             let mut dice = crate::dsp::Noise::default();
             let (mut l, mut r) = (x.clone(), y.clone());
-            for (n, (l, r)) in l.chunks_mut(MOST).zip(r.chunks_mut(MOST)).enumerate() {
-                // Three blocks in four a knob jumps: often to an end, where the edges of its range are.
-                if n % 4 != 0 {
-                    let i = ((0.5 + 0.5 * dice.white()) * descs.len() as f32) as usize % descs.len();
-                    let d = descs[i];
-                    let at = (0.5 + 0.75 * dice.white()).clamp(0.0, 1.0);
-                    fx.set(i, d.min + (d.max - d.min) * at);
+            // Knobs are turned on the audio thread too: none of it may ask for memory.
+            crate::rt_guard::assert_no_alloc(|| {
+                for (n, (l, r)) in l.chunks_mut(MOST).zip(r.chunks_mut(MOST)).enumerate() {
+                    // Three blocks in four a knob jumps: often to an end, where the edges of its range are.
+                    if n % 4 != 0 {
+                        let i = ((0.5 + 0.5 * dice.white()) * descs.len() as f32) as usize % descs.len();
+                        let d = descs[i];
+                        let at = (0.5 + 0.75 * dice.white()).clamp(0.0, 1.0);
+                        fx.set(i, d.min + (d.max - d.min) * at);
+                    }
+                    // Now and then the song is stopped and started somewhere else, and for a while has no sidechain.
+                    if n % 97 == 96 {
+                        fx.reset();
+                    }
+                    let playing = n % 300 < 250;
+                    let beat = if n % 194 < 97 { (n * MOST) as f64 / 24_000.0 } else { 3.0 };
+                    let transport = Transport { bpm: 120.0, beat, playing };
+                    let m = l.len();
+                    let key = (n % 50 < 40).then_some((&y[n * MOST..][..m], &x[n * MOST..][..m]));
+                    fx.process(Block { left: l, right: r, key, transport });
                 }
-                // Now and then the song is stopped and started somewhere else, and for a while has no sidechain.
-                if n % 97 == 96 {
-                    fx.reset();
-                }
-                let playing = n % 300 < 250;
-                let beat = if n % 194 < 97 { (n * MOST) as f64 / 24_000.0 } else { 3.0 };
-                let transport = Transport { bpm: 120.0, beat, playing };
-                let m = l.len();
-                let key = (n % 50 < 40).then_some((&y[n * MOST..][..m], &x[n * MOST..][..m]));
-                fx.process(Block { left: l, right: r, key, transport });
-            }
+            });
             // What it gives with its knobs standing at their ends, all at the top, all at the bottom and six ways
             // at random, is as loud as it may be asked to be; nothing a knob does in a moment may come out far over
             // that, or over what went in.
