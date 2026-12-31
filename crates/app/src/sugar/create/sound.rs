@@ -34,6 +34,8 @@ pub enum Sp {
     Slicing,
     /// Notes for every slice, one a beat, into the open pattern.
     ToPattern,
+    /// The sample becomes the deep synth's own wavetable.
+    Table,
     Pitch(i8),
     FadeIn(i8),
     FadeOut(i8),
@@ -211,6 +213,15 @@ impl Create {
                 self.edit();
             }
             Sp::Stems => self.split_picked(s),
+            Sp::Table => {
+                let Sound::Sample(path, _) = &self.project.channels[ch].sound else { return };
+                let path = path.clone();
+                self.edit();
+                self.project.channels[ch].sound = Sound::Table(path);
+                self.project.channels[ch].knobs.clear();
+                self.start(s);
+                self.audition();
+            }
             _ => {
                 self.edit();
                 let Some(e) = self.sample_edit() else { return };
@@ -575,13 +586,14 @@ impl Create {
         hit(s, wave, Target::Create(Cr::Sound(Sp::Wave)));
         let mut y = wave.y + wave.h + 6.0;
         let slicing = format!("SLICE {}", e.slicing.name());
-        let toggles: [(&str, bool, Sp); 7] = [
+        let toggles: [(&str, bool, Sp); 8] = [
             ("REVERSE", e.reverse, Sp::Reverse),
             ("NORMALIZE", e.normalize, Sp::Normalize),
             ("FIT TEMPO", e.fit_tempo, Sp::FitTempo),
             ("FIT KEY", e.fit_key, Sp::FitKey),
             (&slicing, e.slicing != Slicing::Whole, Sp::Slicing),
             ("TO PATTERN", false, Sp::ToPattern),
+            ("TO SYNTH", false, Sp::Table),
             ("RESET", false, Sp::Reset),
         ];
         let mut x = r.x + 8.0;
@@ -711,6 +723,16 @@ mod tests {
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert_eq!(edit_of(&s, c).gain, 0.0, "one step back");
         press(&mut s, Sp::Reset);
+        assert!(edit_of(&s, c).is_plain());
+    }
+
+    #[test]
+    fn a_sample_becomes_a_synth_and_undo_brings_it_back() {
+        let mut s = state();
+        let c = sample(&mut s);
+        press(&mut s, Sp::Table);
+        assert_eq!(s.create.project.channels[c].sound, Sound::Table("/x/loop.wav".into()));
+        s.create_press(Cr::Undo, (0.0, 0.0));
         assert!(edit_of(&s, c).is_plain());
     }
 

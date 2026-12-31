@@ -35,6 +35,8 @@ pub enum Sound {
     Kit(Kit),
     /// A multi-sample: an SFZ, a SoundFont or a folder named by its notes, and which of its presets.
     Multi(PathBuf, u16),
+    /// The deep synth reading a sound file as its wavetable.
+    Table(PathBuf),
 }
 
 /// Where a hardware channel's notes go.
@@ -57,6 +59,28 @@ const SYNTH_ATTACK: usize = 10;
 const SYNTH_RELEASE: usize = 13;
 pub(super) const SYNTH_GLIDE: usize = 16;
 const SHAPES: [f32; 4] = [3.0, 0.0, 1.0, 2.0];
+
+/// The deep synth with its first oscillator on its own table, a slow LFO moving through it.
+fn own_table() -> InstrumentSpec {
+    use djsugar_studio::instrument::deep::at;
+    use djsugar_studio::instrument::deep::patch::{source, target};
+    use djsugar_studio::instrument::wavetable::OWN;
+    let mut spec = InstrumentSpec::new(Inst::Deep { table: None });
+    spec.params = spec.descs().iter().map(|d| d.default).collect();
+    let knobs = [
+        (at::TABLE, OWN as f32),
+        (at::POSITION, 0.5),
+        (at::LFO + at::RATE, -2.0),
+        (at::LFO + at::SHAPE, 1.0),
+        (at::ROW + at::SOURCE, source::LFO as f32),
+        (at::ROW + at::TARGET, (target::OSC + target::OSC_POSITION) as f32),
+        (at::ROW + at::AMOUNT, 0.5),
+    ];
+    for (i, v) in knobs {
+        spec.params[i] = v;
+    }
+    spec
+}
 
 /// The order an arpeggio takes a chord's notes in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -194,6 +218,7 @@ impl Channel {
             }
             Sound::Sample(..) => InstrumentSpec::new(Inst::Sampler { sample: 0, slices: Vec::new() }),
             Sound::Kit(_) | Sound::Multi(..) => InstrumentSpec::new(Inst::Zones { regions: Vec::new() }),
+            Sound::Table(_) => own_table(),
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].spec(),
             Sound::Studio(spec) => spec.clone(),
             Sound::Plugin(_) | Sound::Midi(_) => return None,

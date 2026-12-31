@@ -16,6 +16,13 @@ pub const WARPS: [&str; 9] = ["Off", "Sync", "Pinch", "Spread", "Squeeze", "Skew
 /// One turn of a phase kept as a whole number.
 const TURN: f32 = 4_294_967_296.0;
 
+/// What is left of a number not below nought past its whole part, without a call that keeps a loop from going four
+/// at a time on older processors.
+#[inline(always)]
+fn part(x: f32) -> f32 {
+    x - x as i32 as f32
+}
+
 /// How an oscillator's copies stand beside each other: the same for all its voices.
 #[derive(Clone, Copy, Debug)]
 pub struct Stack {
@@ -151,7 +158,7 @@ impl Osc {
         }
         let k = t.bend.clamp(0.0, 1.0);
         match t.warp {
-            1 => self.pushed(&wave, t, stack, step, out, n, |p| (p * (1.0 + 7.0 * k)).fract()),
+            1 => self.pushed(&wave, t, stack, step, out, n, |p| part(p * (1.0 + 7.0 * k))),
             2 | 3 => {
                 let c = (if t.warp == 2 { 4.0 * k } else { -4.0 * k }).exp2();
                 self.pushed(&wave, t, stack, step, out, n, |p| {
@@ -168,8 +175,7 @@ impl Osc {
                 let (c, d) = (0.5 / m, 0.5 / (1.0 - m));
                 self.pushed(&wave, t, stack, step, out, n, |p| if p < m { p * c } else { 0.5 + (p - m) * d });
             }
-            6 => self
-                .pushed(&wave, t, stack, step, out, n, |p| ((1.0 - (2.0 * p - 1.0).abs()) * (1.0 + 3.0 * k)).fract()),
+            6 => self.pushed(&wave, t, stack, step, out, n, |p| part((1.0 - (2.0 * p - 1.0).abs()) * (1.0 + 3.0 * k))),
             7 => {
                 let steps = (2.0 + 126.0 * (1.0 - k).powi(3)).round();
                 self.pushed(&wave, t, stack, step, out, n, |p| (p * steps) as i32 as f32 / steps);
@@ -268,28 +274,47 @@ impl Osc {
         for lane in 0..s.count {
             let step = (step * self.ratio[lane]) as u32;
             let [gl, gr] = s.gain[lane];
-            let mut p = self.phase[lane];
-            let mut heard = self.heard[lane];
-            let mut k = w.from;
-            for ((l, r), push) in left[..n].iter_mut().zip(&mut right[..n]).zip(push) {
-                let moved = p.wrapping_add((if BACK { push + heard * t.back } else { *push } * TURN) as i64 as u32);
-                let x = warp((moved >> 8) as i32 as f32 * (256.0 / TURN)) * len as f32;
-                let i = (x as usize).min(len - 1);
-                let f = x - i as f32;
-                let (a, b) = (&w.a[i..i + 2], &w.b[i..i + 2]);
-                let y = a[0] + (a[1] - a[0]) * f;
-                let z = b[0] + (b[1] - b[0]) * f;
-                k += w.per;
-                let y = y + (z - y) * k;
-                // The mean of two outputs: one alone makes strong feedback whistle.
-                if BACK {
-                    heard = 0.5 * (heard + y);
+            let from = self.phase[lane];
+            let place = |i: usize, push: f32| {
+                let p = from.wrapping_add(step.wrapping_mul(i as u32));
+                // To a 2^24th of a turn, all a float keeps.
+                let moved = p.wrapping_add(((push * (TURN / 256.0)) as i32 as u32) << 8);
+                warp((moved >> 8) as i32 as f32 * (256.0 / TURN)) * len as f32
+            };
+            let mut y = [0.0f32; TICK];
+            if BACK {
+                let mut heard = self.heard[lane];
+                for (i, (y, push)) in y[..n].iter_mut().zip(push).enumerate() {
+                    let x = place(i, push + heard * t.back);
+                    let i0 = (x as usize).min(len - 1);
+                    let (f, k) = (x - i0 as f32, w.from + w.per * (i + 1) as f32);
+                    let (a, b) = (&w.a[i0..i0 + 2], &w.b[i0..i0 + 2]);
+                    let one = a[0] + (a[1] - a[0]) * f;
+                    *y = one + (b[0] + (b[1] - b[0]) * f - one) * k;
+                    // The mean of two outputs: one alone makes strong feedback whistle.
+                    heard = 0.5 * (heard + *y);
                 }
-                *l += y * gl;
-                *r += y * gr;
-                p = p.wrapping_add(step);
+                self.heard[lane] = heard;
+            } else {
+                let (mut at, mut f) = ([0u32; TICK], [0.0f32; TICK]);
+                for (i, ((at, f), push)) in at[..n].iter_mut().zip(&mut f).zip(push).enumerate() {
+                    let x = place(i, *push);
+                    let whole = (x as i32).clamp(0, len as i32 - 1);
+                    (*at, *f) = (whole as u32, x - whole as f32);
+                }
+                y = read_all(w.a, &at, &f, n);
+                if w.from != 0.0 || w.per != 0.0 {
+                    let z = read_all(w.b, &at, &f, n);
+                    for (i, (y, z)) in y[..n].iter_mut().zip(z).enumerate() {
+                        *y += (z - *y) * (w.from + w.per * (i + 1) as i32 as f32);
+                    }
+                }
             }
-            (self.phase[lane], self.heard[lane]) = (p, heard);
+            left[..n].iter_mut().zip(&y).for_each(|(l, y)| *l += y * gl);
+            if s.wide {
+                right[..n].iter_mut().zip(&y).for_each(|(r, y)| *r += y * gr);
+            }
+            self.phase[lane] = from.wrapping_add(step.wrapping_mul(n as u32));
         }
     }
 }

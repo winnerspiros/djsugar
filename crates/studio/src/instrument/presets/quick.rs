@@ -24,10 +24,9 @@ const fn struck(name: &'static str, family: Family, volume: f32, knobs: &'static
     preset(Engine::Struck, name, family, volume, knobs)
 }
 
-// Trio knobs: for each of three, shape 0 sine 1 triangle 2 saw 3 square 4 pulse, coarse, fine, phase, level, pan;
-// 18 copies, 19 detune, 20 push, 21 ring, 22 filter, 23 cutoff (key), 24 resonance, 25 track, 26 envelope,
-// 27 to 29 its attack, decay, sustain, 30 to 33 volume envelope, 34 LFO rate, 35 beats, 36 pitch, 37 cutoff,
-// 38 volume, 39 voices, 40 glide, 41 volume, 42 room.
+// Trio knobs: three times shape, coarse, fine, phase, level, pan; 18 copies, detune, push, ring; 22 filter, cutoff,
+// resonance, track, envelope, attack, decay, sustain; 30 volume attack, decay, sustain, release; 34 LFO rate, beats,
+// pitch, cutoff, volume; 39 voices, glide, volume, room.
 pub const TRIO: [Preset; 18] = [
     trio(
         "Three saws",
@@ -278,10 +277,9 @@ pub const TRIO: [Preset; 18] = [
     ),
 ];
 
-// Bass knobs: 0 shape, 1 body, 2 sub, 3 its octave, 4 growl, 5 detune, 6 width, 7 metal, 8 its ratio, 9 punch,
-// 10 its time, 11 click, 12 filter 0 ladder 1 low 24 2 low 12 3 band 4 vowel, 13 cutoff (key), 14 resonance,
-// 15 envelope, 16 its decay, 17 accent, 18 wobble beats, 19 rate, 20 wobble, 21 drive shape, 22 drive, 23 tone,
-// 24 to 27 volume envelope, 28 decay bend, 29 strike again, 30 glide, 31 tune, 32 velocity, 33 volume.
+// Bass knobs: 0 shape, body, sub, sub octave, growl, detune, width, metal, ratio; 9 punch, time, click; 12 filter,
+// cutoff, resonance, envelope, decay, accent; 18 wobble beats, rate, depth; 21 drive shape, drive, tone; 24 attack,
+// decay, sustain, release, bend; 29 strike again, glide, tune, velocity, volume.
 pub const BASS: [Preset; 18] = [
     bass("808 deep", 0.0, &[(9, 14.0), (10, 0.13), (22, 0.15), (25, 0.62), (27, 0.25)]),
     bass("808 knock", 2.0, &[(9, 30.0), (10, 0.15), (11, 0.4), (22, 0.4), (25, 0.5)]),

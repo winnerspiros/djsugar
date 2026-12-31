@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use djsugar_controllers::learn::Learn;
 use djsugar_controllers::surface::Profile;
+use djsugar_studio::instrument::{InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
@@ -460,6 +461,15 @@ fn sounds() -> &'static [(String, Sound)] {
             v.push((name.to_owned(), Sound::Synth { wave, attack, release, glide: 80 }));
         }
         v.push(("808".to_owned(), Sound::Bass808));
+        // The studio's synths as they start, to be made into anything with their knobs.
+        for (name, kind) in [
+            ("Deep synth", Inst::Deep { table: None }),
+            ("Trio", Inst::Trio),
+            ("Bass synth", Inst::Bass),
+            ("Strings and bars", Inst::Struck),
+        ] {
+            v.push((name.to_owned(), Sound::Studio(InstrumentSpec::new(kind))));
+        }
         v.push(("Drum pads".to_owned(), Sound::Kit(crate::create::pads::Kit::drums())));
         v.push(("Multi-sample".to_owned(), Sound::Multi(PathBuf::new(), 0)));
         let presets = djsugar_studio::instrument::presets::PRESETS.iter().enumerate();
@@ -1782,6 +1792,7 @@ impl Create {
                     Some((_, Sound::Synth { wave, .. })) => WAVES[usize::from(*wave).min(WAVES.len() - 1)],
                     Some((_, Sound::Bass808)) => "808",
                     Some((_, Sound::Multi(..))) => "KEYS",
+                    Some((_, Sound::Studio(_))) => "SYNTH",
                     Some((_, Sound::Preset(n))) => {
                         djsugar_studio::instrument::presets::PRESETS[usize::from(*n)].family.name()
                     }

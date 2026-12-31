@@ -123,8 +123,8 @@ pub fn effect(p: &Project, ins: &Insert) -> EffectSpec {
 }
 
 /// What channel `ch` plays, with its knobs; none for a sample that would not decode. Glide only where a note slides,
-/// else the synth is polyphonic. `sampler` is what a channel of samples plays.
-fn source(ch: &Channel, slides: bool, sampler: Option<Inst>) -> Option<studio::TrackSource> {
+/// else the synth is polyphonic. `made` is what a channel that plays from files plays.
+fn source(ch: &Channel, slides: bool, made: Option<Inst>) -> Option<studio::TrackSource> {
     let Some(mut spec) = ch.spec() else {
         return Some(match &ch.sound {
             Sound::Plugin(p) => studio::TrackSource::Plugin(p.clone()),
@@ -133,7 +133,7 @@ fn source(ch: &Channel, slides: bool, sampler: Option<Inst>) -> Option<studio::T
     };
     match &ch.sound {
         Sound::Sample(..) | Sound::Kit(_) | Sound::Multi(..) => {
-            spec.kind = sampler?;
+            spec.kind = made?;
             // A slid note carries the one before it over to its key.
             if slides {
                 set(&mut spec, knob::VOICES, 1.0);
@@ -143,10 +143,7 @@ fn source(ch: &Channel, slides: bool, sampler: Option<Inst>) -> Option<studio::T
             }
         }
         Sound::Synth { .. } if !slides => set(&mut spec, SYNTH_GLIDE, 0.0),
-        // A slid note glides; a preset without its own glide takes a short one.
-        Sound::Preset(_) if slides && spec.kind == Inst::Synth && spec.value(SYNTH_GLIDE) == 0.0 => {
-            set(&mut spec, SYNTH_GLIDE, 80.0);
-        }
+        Sound::Table(_) => spec.kind = made?,
         // A drum's pitch is its part's tuning.
         Sound::Drum(_) if ch.pitch != 0.0 => {
             let part = DRUM_KEYS.iter().position(|k| *k == ch.step_key()).unwrap_or(0);
@@ -156,6 +153,10 @@ fn source(ch: &Channel, slides: bool, sampler: Option<Inst>) -> Option<studio::T
             set(&mut spec, tune, v);
         }
         _ => {}
+    }
+    // A slid note glides; a sound without its own glide takes a short one.
+    if slides {
+        spec.slide();
     }
     Some(studio::TrackSource::Instrument(spec))
 }
@@ -390,11 +391,14 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
         let from: Vec<usize> = from.collect();
         let slides = p.patterns.iter().any(|pat| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide)));
-        let sampler = match file {
-            Some((sample, slices)) => Some(Inst::Sampler { sample, slices }),
-            None => regions.map(|regions| Inst::Zones { regions }),
+        let made = match (&ch.sound, file) {
+            (Sound::Table(path), _) => {
+                (decoded.raw(path)).map(|s| Inst::Deep { table: Some(put(&mut sp, &mut bank, path, s)) })
+            }
+            (_, Some((sample, slices))) => Some(Inst::Sampler { sample, slices }),
+            _ => regions.map(|regions| Inst::Zones { regions }),
         };
-        let Some(source) = source(ch, slides, sampler) else { continue };
+        let Some(source) = source(ch, slides, made) else { continue };
         let id = tracks_of[ci];
         tracks[ci] = Some(id);
         let mut t = track(id, &ch.name, source);
@@ -624,6 +628,30 @@ mod tests {
         let delay = &drums.inserts[0];
         assert_eq!(delay.params.len(), delay.descs().len(), "every knob of the insert is passed");
         assert_eq!(delay.params[1], delay.descs()[1].max);
+    }
+
+    #[test]
+    fn a_sound_file_becomes_the_deep_synths_own_wave() {
+        let path = std::env::temp_dir().join(format!("djsugar-table-{}.wav", std::process::id()));
+        let cycle: Vec<f32> =
+            (0..RATE).map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / RATE as f32).sin()).collect();
+        let stereo: Vec<f32> = cycle.iter().flat_map(|x| [*x, *x]).collect();
+        std::fs::write(&path, crate::sounds::wav(2, RATE, &stereo)).unwrap();
+        let mut p = Project::default();
+        p.channels[4].sound = Sound::Table(path.clone());
+        p.patterns[0].notes[4] = vec![Note::new(0, 96, 60, 110)];
+        let sp = built(&p).project;
+        let studio::TrackSource::Instrument(spec) = &sp.tracks[4].source else { panic!("an instrument") };
+        let Inst::Deep { table: Some(id) } = spec.kind else { panic!("the deep synth") };
+        assert!(sp.samples.iter().any(|r| r.id == id && r.path.as_ref() == Some(&path)));
+        p.channels.iter_mut().take(4).for_each(|c| c.mute = true);
+        let out = render(&p, What::Pattern(0), RATE);
+        assert!(out[RATE as usize / 5..].iter().any(|x| x.abs() > 0.05), "and is heard");
+        // A slid note slides any synth that has no glide of its own.
+        p.patterns[0].notes[4][0].slide = true;
+        let studio::TrackSource::Instrument(spec) = &built(&p).project.tracks[4].source else { panic!("still one") };
+        assert!(spec.value(djsugar_studio::instrument::deep::at::GLIDE) > 0.0);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

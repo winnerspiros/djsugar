@@ -299,7 +299,7 @@ impl Instrument for Deep {
     fn set(&mut self, index: usize, value: f32) {
         let Some(d) = DEEP_PARAMS.get(index) else { return };
         let v = value.clamp(d.min, d.max);
-        if v == self.p[index] {
+        if v == self.p[index] || v.is_nan() {
             return;
         }
         if v == 0.0
