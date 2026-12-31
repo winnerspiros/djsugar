@@ -45,7 +45,7 @@ pub enum Sh {
 pub struct Shell {
     taps: Vec<Instant>,
     /// The view beside the one worked in, whether the one worked in is the lower, and the upper's share of the room.
-    other: Option<u8>,
+    pub(super) other: Option<u8>,
     below: bool,
     share: f32,
     held: f32,
