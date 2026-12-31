@@ -113,6 +113,7 @@ const MOST: usize = 2048;
 /// As loud as a clip's gain goes.
 const LOUDEST: f32 = 2.0;
 
+/// What the lists of this file do: to the chosen clips, the leading one, or the song.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mo {
     /// Chooses every clip that plays what the leading one does; the muted ones; all but the chosen; those that
@@ -871,6 +872,7 @@ impl Create {
         out
     }
 
+    /// The rows of list `page`, for the song and the clips chosen as they are now.
     pub(super) fn more_rows(&self, s: &State, page: Page) -> Vec<Row> {
         let p = &self.project;
         let lead = self.clip.and_then(|i| p.clips.get(i));
@@ -890,17 +892,18 @@ impl Create {
                 }
                 v.push(more("By what they play", Menu::More(Page::Sources)));
                 let what = if p.looped.is_some() { "the loop region" } else { "the cursor's bar" };
+                v.extend([
+                    row("Muted clips", false, Sg::More(Mo::Muted)),
+                    row("Clips from the cursor on", false, Sg::More(Mo::After)),
+                    row(format!("Clips in {what}"), false, Sg::Time(Tm::Choose)),
+                ]);
+                // Then what is done with a choice of clips to hear it by itself.
                 if lead.is_some() {
                     v.push(row("Mute all but these", false, Sg::More(Mo::Only)));
                 }
                 if p.clips.iter().any(|c| c.mute) {
                     v.push(row("Unmute every clip", false, Sg::More(Mo::Unmute)));
                 }
-                v.extend([
-                    row("Muted clips", false, Sg::More(Mo::Muted)),
-                    row("Clips from the cursor on", false, Sg::More(Mo::After)),
-                    row(format!("Clips in {what}"), false, Sg::Time(Tm::Choose)),
-                ]);
                 v
             }
             Page::Chop => {
