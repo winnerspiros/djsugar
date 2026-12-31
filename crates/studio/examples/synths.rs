@@ -42,6 +42,12 @@ fn main() {
         ("Electric piano, tines", Kind::Epiano, vec![(5, 1.0)]),
         ("Piano, sixteen keys from the bass up", Kind::Piano, vec![(3, 1.0)]),
         ("Electric piano, reeds, tremolo, chorus", Kind::Epiano, vec![(0, 1.0), (5, 1.0), (9, 0.5), (12, 0.5)]),
+        ("Additive, a saw", Kind::Partials { image: None }, Vec::new()),
+        (
+            "Additive, all of it, three copies",
+            Kind::Partials { image: None },
+            (7..19).map(|k| (k, 0.5)).chain([(40, 3.0)]).collect(),
+        ),
         ("Six operators, a stack and a pair", Kind::Six, vec![(22, 1.0), (42, 1.0)]),
         ("Six operators, four copies", Kind::Six, vec![(1, 4.0), (4, 0.5), (22, 1.0)]),
         (

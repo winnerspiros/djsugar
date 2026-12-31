@@ -1,7 +1,7 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
 //! synth with the trio and the bass in front of it; strings and bars worked out from how they move; a drawbar
-//! organ; one drum designed from the ground up; an electric piano; a piano; and six operators pushing
-//! one another.
+//! organ; one drum designed from the ground up; an electric piano; a piano; six operators pushing one
+//! another; and a synth of partials.
 
 mod bass;
 pub mod deep;
@@ -14,6 +14,7 @@ pub mod kit;
 pub mod knobs;
 pub mod multi;
 pub mod organ;
+pub mod partials;
 pub mod piano;
 mod poly;
 pub mod presets;
@@ -122,6 +123,11 @@ pub enum Kind {
     Piano,
     /// Six operators in a free matrix: FM, with the classic layouts and banks.
     Six,
+    /// Up to 256 sines a note, drawn by shapes or by the partials of `image`, a bank sample.
+    Partials {
+        #[serde(default)]
+        image: Option<u32>,
+    },
 }
 
 impl Kind {
@@ -129,7 +135,7 @@ impl Kind {
     pub fn samples(&self) -> Vec<u32> {
         match self {
             Kind::Sampler { sample, .. } => vec![*sample],
-            Kind::Deep { table } => table.iter().copied().collect(),
+            Kind::Deep { table: id } | Kind::Partials { image: id } => id.iter().copied().collect(),
             Kind::Zones { regions } => {
                 let mut ids: Vec<u32> = regions.iter().map(|r| r.sample).collect();
                 ids.sort_unstable();
@@ -161,6 +167,7 @@ impl InstrumentSpec {
             Kind::Epiano => &epiano::PARAMS,
             Kind::Piano => &piano::PARAMS,
             Kind::Six => &six::PARAMS,
+            Kind::Partials { .. } => &partials::PARAMS,
         }
     }
 
@@ -176,6 +183,7 @@ impl InstrumentSpec {
             Kind::Epiano => &epiano::KNOBS,
             Kind::Piano => &piano::KNOBS,
             Kind::Six => &six::KNOBS,
+            Kind::Partials { .. } => &partials::KNOBS,
             _ => &[],
         }
     }
@@ -192,6 +200,7 @@ impl InstrumentSpec {
             Kind::Epiano => &epiano::GROUPS,
             Kind::Piano => &piano::GROUPS,
             Kind::Six => &six::GROUPS,
+            Kind::Partials { .. } => &partials::GROUPS,
             Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
@@ -236,6 +245,7 @@ impl InstrumentSpec {
             Kind::Trio => &[(trio::GLIDE, 0.2), (trio::MODE, 2.0)],
             Kind::Bass => &[(bass::GLIDE, 0.2)],
             Kind::Six => &[(six::at::GLIDE, 0.2), (six::at::MODE, 2.0)],
+            Kind::Partials { .. } => &[(partials::at::GLIDE, 0.2), (partials::at::MODE, 2.0)],
             _ => return,
         };
         if self.value(knobs[0].0) > 0.0 {
@@ -271,6 +281,10 @@ impl InstrumentSpec {
             Kind::Epiano => Box::new(epiano::Epiano::new(rate)),
             Kind::Piano => Box::new(piano::Piano::new(rate)),
             Kind::Six => Box::new(six::new(rate)),
+            Kind::Partials { image } => {
+                let own = image.and_then(|id| partials::Image::of(bank.get(id)?));
+                Box::new(partials::new(rate, own))
+            }
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -378,6 +392,7 @@ mod tests {
             Kind::Epiano,
             Kind::Piano,
             Kind::Six,
+            Kind::Partials { image: Some(1) },
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);
@@ -556,9 +571,15 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn slid_notes_glide_on_every_synth_that_can() {
-        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Trio, Kind::Bass, Kind::Six] {
+        for kind in
+            [Kind::Synth, Kind::Deep { table: None }, Kind::Trio, Kind::Bass, Kind::Six, Kind::Partials { image: None }]
+        {
             let mut spec = InstrumentSpec::new(kind);
             spec.slide();
+            if let Kind::Partials { .. } = spec.kind {
+                // Its sine: the crossings of a sum of many say little of its pitch.
+                spec.params[partials::at::SHAPE_A] = 3.0;
+            }
             let mut inst = spec.build(&Bank::default(), 48_000.0);
             play(inst.as_mut(), 45, 9600);
             // An octave up, on its way: neither key yet.

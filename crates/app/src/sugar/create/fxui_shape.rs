@@ -519,6 +519,7 @@ mod tests {
             (Kind::Six, "Operator 1", "operator"),
             (Kind::Six, "Matrix", "matrix"),
             (Kind::Deep { table: None }, "Envelope 1", "envelope"),
+            (Kind::Partials { image: None }, "Partials", "partials"),
         ] {
             let mut s = open(kind, part);
             // The note drawn beside the knobs is played off this thread.

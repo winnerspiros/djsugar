@@ -464,6 +464,7 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Deep synth", Inst::Deep { table: None }),
             ("Trio", Inst::Trio),
             ("FM synth", Inst::Six),
+            ("Additive synth", Inst::Partials { image: None }),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
             ("Organ", Inst::Organ),
@@ -1494,6 +1495,7 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
         Sound::Table(_) => (Icon::Bass, kit::NOTE, "Table"),
+        Sound::Partials(_) => (Icon::Spectrum, kit::NOTE, "Partials"),
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }

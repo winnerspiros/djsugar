@@ -44,6 +44,8 @@ pub enum Sp {
     ToPattern,
     /// The sample becomes the deep synth's own wavetable.
     Table,
+    /// The sample taken apart into its partials, for the additive synth to play at any speed on any key.
+    Partials,
     Pitch(i8),
     FadeIn(i8),
     FadeOut(i8),
@@ -281,12 +283,15 @@ impl Create {
                 Some(dir) => self.tune_to_keys(s, &dir),
                 None => say(s, "No room to keep it".to_owned()),
             },
-            Sp::Table => {
+            Sp::Table | Sp::Partials => {
                 let Sound::Sample(path, _) = &self.project.channels[ch].sound else { return };
                 let path = path.clone();
                 self.edit();
-                self.project.channels[ch].sound = Sound::Table(path);
+                let into = if t == Sp::Table { Sound::Table } else { Sound::Partials };
+                self.project.channels[ch].sound = into(path);
                 self.project.channels[ch].knobs.clear();
+                // What can be done with it now are its knobs.
+                self.fx.knobs = true;
                 self.start(s);
                 self.audition();
             }
@@ -812,6 +817,7 @@ impl Create {
             sung.then(|| ("To notes".to_owned(), false, Sp::ToNotes)),
             apart.then(|| ("To keys".to_owned(), false, Sp::ToKeys)),
             Some(("To synth".to_owned(), false, Sp::Table)),
+            Some(("To partials".to_owned(), false, Sp::Partials)),
             Some(("Reset".to_owned(), false, Sp::Reset)),
         ];
         let mut x = r.x + 8.0;
@@ -995,6 +1001,11 @@ mod tests {
         let c = sample(&mut s);
         press(&mut s, Sp::Table);
         assert_eq!(s.create.project.channels[c].sound, Sound::Table("/x/loop.wav".into()));
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert!(edit_of(&s, c).is_plain());
+        press(&mut s, Sp::Partials);
+        assert_eq!(s.create.project.channels[c].sound, Sound::Partials("/x/loop.wav".into()));
+        assert!(s.create.knobs_shown(), "its knobs are what it is played with now");
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert!(edit_of(&s, c).is_plain());
     }
