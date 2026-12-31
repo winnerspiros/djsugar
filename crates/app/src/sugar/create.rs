@@ -240,6 +240,8 @@ pub enum Named {
     Pad(usize),
     /// The formula of a strip's follower.
     Formula(usize, usize),
+    /// A marker or part of the sound in the editor.
+    Flag(usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -585,6 +587,9 @@ impl Create {
         if !keep || (name.is_empty() && !matches!(what, Named::Formula(..))) {
             return;
         }
+        if let Named::Flag(i) = what {
+            return self.ed_named(i, name);
+        }
         self.edit();
         let slot = match what {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
@@ -603,6 +608,7 @@ impl Create {
             Named::Formula(i, n) => {
                 self.project.strips.get_mut(i).and_then(|s| s.followers.get_mut(n)).map(|f| &mut f.formula)
             }
+            Named::Flag(_) => None,
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -628,6 +634,7 @@ impl Create {
             Named::Formula(i, n) => {
                 self.project.strips.get(i).and_then(|s| s.followers.get(n)).map(|f| f.formula.clone())
             }
+            Named::Flag(i) => self.ed_flag_name(i),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.

@@ -147,6 +147,43 @@ pub fn whole(b: [&[f32]; 2], step: f64, n: usize) -> [Vec<f32>; 2] {
     out
 }
 
+/// How much faster each of [`along`]'s kernels reads than the one before.
+const WIDER: f64 = 1.189;
+
+/// `b` read along a path: frame `i` of the `n` given back is what is heard at place `at(i)` of it, a path that only
+/// goes on. For a pitch that glides, each stretch by a kernel for its own speed.
+pub fn along(b: [&[f32]; 2], at: impl Fn(usize) -> f64, n: usize) -> [Vec<f32>; 2] {
+    const PART: usize = 64;
+    let steps = |k: usize| {
+        let (from, to) = (k * PART, ((k + 1) * PART).min(n));
+        (at(to) - at(from)).max(0.0) / (to - from) as f64
+    };
+    let own = |step: f64| (step.max(1.0).ln() / WIDER.ln() - 1e-6).ceil().max(0.0) as usize;
+    let most = (0..n.div_ceil(PART)).map(|k| own(steps(k))).max().unwrap_or(0);
+    let taps = |fast: f64| ((FILE as f64 * fast / 8.0).ceil() as usize * 8).min(LONGEST);
+    let mut kernels: Vec<Option<Kernel>> = (0..=most).map(|_| None).collect();
+    let pad = taps(WIDER.powi(most as i32));
+    let padded = b.map(|b| {
+        let mut v = vec![0.0; b.len() + 3 * pad];
+        v[pad..pad + b.len()].copy_from_slice(b);
+        v
+    });
+    let mut out = [vec![0.0; n], vec![0.0; n]];
+    let [l, r] = &mut out;
+    for (k, (l, r)) in l.chunks_mut(PART).zip(r.chunks_mut(PART)).enumerate() {
+        let step = steps(k);
+        let fast = WIDER.powi(own(step) as i32);
+        let kernel = kernels[own(step)].get_or_insert_with(|| Kernel::new(taps(fast), 0.95 / fast, 9.0));
+        let from = at(k * PART).max(0.0) + (pad - kernel.lead()) as f64;
+        let i = from as usize;
+        if i + kernel.span(from - i as f64, step, l.len()) > padded[0].len() {
+            break;
+        }
+        kernel.read([&padded[0][i..], &padded[1][i..]], from - i as f64, step, [l, r]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +229,18 @@ mod tests {
         let high = tone(23_000.0, 48_000.0, 48_000);
         let [l, _] = whole([&high, &high], 48_000.0 / 32_000.0, 32_000);
         assert!(level(&l[500..31_000]) < -70.0, "{} dB folded back", level(&l[500..31_000]));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn read_along_a_path_a_tone_glides_and_stays_clean() {
+        let rate = 48_000.0;
+        let x = tone(1000.0, rate, 48_000);
+        // From its own speed to twice that over 30,000 frames.
+        let at = |i: usize| i as f64 + (i as f64).powi(2) / 60_000.0;
+        let [l, _] = along([&x, &x], at, 28_000);
+        let want: Vec<f32> = (0..28_000).map(|i| (2.0 * PI * 1000.0 * at(i) / f64::from(rate)).sin() as f32).collect();
+        let off: Vec<f32> = l.iter().zip(&want).map(|(a, b)| a - b).collect();
+        assert!(level(&off[200..]) < -50.0, "{} dB off", level(&off[200..]));
     }
 }
