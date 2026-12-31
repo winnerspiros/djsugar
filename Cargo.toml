@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/decode", "crates/opus", "crates/mp3", "crates/vorbis", "crates/engine", "crates/analysis", "crates/layout", "crates/shell", "crates/ui", "crates/net", "crates/port/engine", "crates/port/stretch", "crates/port/control", "crates/port/controllers", "crates/port/script", "crates/port/js", "crates/port/hid", "crates/port/spotify", "crates/port/timecode", "crates/port/separation", "crates/port/plugin-host", "crates/port/plugin-host/test-plugin", "crates/port/plugin-host/test-vst3", "crates/port/link", "crates/asr", "crates/infer", "crates/signin", "crates/interop", "crates/light", "crates/droid", "crates/studio", "xtask"]
+members = ["crates/app", "crates/decode", "crates/opus", "crates/mp3", "crates/vorbis", "crates/flac", "crates/engine", "crates/analysis", "crates/layout", "crates/shell", "crates/ui", "crates/net", "crates/port/engine", "crates/port/stretch", "crates/port/control", "crates/port/controllers", "crates/port/script", "crates/port/js", "crates/port/hid", "crates/port/spotify", "crates/port/timecode", "crates/port/separation", "crates/port/plugin-host", "crates/port/plugin-host/test-plugin", "crates/port/plugin-host/test-vst3", "crates/port/link", "crates/asr", "crates/infer", "crates/signin", "crates/interop", "crates/light", "crates/droid", "crates/studio", "xtask"]
 
 [workspace.package]
 edition = "2024"
@@ -93,9 +93,6 @@ roxmltree.opt-level = "s"
 # librespot-core 0.8.0 with changes marked "DJ Sugar": TLS in pure Rust, Android reports as Linux, audio key refusals
 # keep their code, an account without Premium no longer ends the app, and the build reads no git or clock.
 [patch.crates-io]
-# flacenc 0.5.1 (latest) asks for heapless 0.8.0, unsound (RUSTSEC-2026-0574..0582, fixed in 0.9.4): vendored with
-# heapless 0.9.4 until upstream moves.
-flacenc = { path = "crates/vendor/flacenc" }
 # paste is unmaintained (RUSTSEC-2024-0436; lofty and rustls-rustcrypto use it): its maintained successor pastey
 # under paste's name.
 paste = { path = "crates/vendor/paste" }
