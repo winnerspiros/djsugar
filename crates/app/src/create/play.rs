@@ -116,6 +116,7 @@ fn engine(n: &Note) -> studio::Note {
         bend: f32::from(n.fine) / 100.0,
         modulation: f32::from(n.modulation) / 127.0,
         mod_y: f32::from(n.mod_y) / 127.0,
+        channel: n.colour,
         release: f32::from(n.release) / 128.0,
         ..studio::Note::new(i64::from(n.at) * TICK, i64::from(n.len) * TICK, n.pitch, f32::from(n.vel) / 127.0)
     }

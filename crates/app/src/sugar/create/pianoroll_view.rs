@@ -8,8 +8,8 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::kit::{self, Look, S1, S2, S3, TOUCH};
 use super::pianoroll::{
-    COLOUR_LANE, FOLDS, Hold, LANE_NAMES, LANES, MODES, Menu, Mode, NOTES_SNAP, Pr, Roll, SNAPS, drum, keys_of, level,
-    rest, unit,
+    COLOUR_LANE, FOLDS, Hold, LANE_NAMES, LANE_ORDER, LANES, MODES, Menu, Mode, NOTES_SNAP, Pr, Roll, SNAPS, drum,
+    keys_of, level, rest, unit,
 };
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
 use super::pianoroll_lanes as lanes;
@@ -347,6 +347,10 @@ impl Create {
             of.iter().enumerate().map(|(k, l)| ((*l).to_owned(), k == on, pr(k as u8))).collect()
         };
         let one = |l: &str, on: bool, pr: Pr| (l.to_owned(), on, pr);
+        let lanes = || -> Vec<Entry> {
+            let each = LANE_ORDER.iter().map(|&l| (LANE_NAMES[usize::from(l)], usize::from(l)));
+            each.map(|(name, l)| one(name, l == roll.lane, Pr::LaneKind(l as u8))).collect()
+        };
         const COLOUR: &str = "Colour, and MIDI channel";
         let colours = || {
             let mark = |k: usize| if k == 0 { HUES[0].to_owned() } else { k.to_string() };
@@ -475,12 +479,12 @@ impl Create {
                 ),
             ],
             Menu::Lane if roll.lane == COLOUR_LANE => vec![
-                ("Lane", names(&LANE_NAMES, roll.lane, Pr::LaneKind)),
+                ("Lane", lanes()),
                 ("A drag along the lane gives notes", colours()),
                 ("Draw", vec![one("Lane size", false, Pr::LaneSize)]),
             ],
             Menu::Lane => vec![
-                ("Lane", names(&LANE_NAMES, roll.lane, Pr::LaneKind)),
+                ("Lane", lanes()),
                 (
                     "Draw",
                     vec![

@@ -74,9 +74,11 @@ const SIXTEENTHS: usize = 5;
 pub(super) const NOTES_SNAP: usize = SNAPS.len() - 2;
 
 /// The lane under the notes: which of their levels it shows and sets, short for its button and in full.
-pub const LANES: [&str; 7] = ["Vel", "Pan", "Mod X", "Pitch", "Chance", "Rel", "Colour"];
-pub const LANE_NAMES: [&str; 7] = ["Velocity", "Pan", "Mod X", "Fine pitch", "Chance", "Release", "Colour"];
+pub const LANES: [&str; 8] = ["Vel", "Pan", "Mod X", "Pitch", "Chance", "Rel", "Colour", "Mod Y"];
+pub const LANE_NAMES: [&str; 8] = ["Velocity", "Pan", "Mod X", "Fine pitch", "Chance", "Release", "Colour", "Mod Y"];
 pub const COLOUR_LANE: usize = 6;
+/// The lanes as they are listed and stepped through.
+pub const LANE_ORDER: [u8; 8] = [0, 1, 5, 3, 2, 7, 4, 6];
 
 /// Which rows are shown: every key, the scale's, or those with notes.
 pub const FOLDS: [&str; 3] = ["All keys", "Scale keys", "Used keys, drums"];
@@ -534,6 +536,7 @@ pub fn level(n: &Note, lane: usize) -> (f32, i32) {
         3 => ((f32::from(n.fine) + 100.0) / 200.0, n.fine.into()),
         4 => (f32::from(n.chance) / 100.0, n.chance.into()),
         5 => (f32::from(n.release) / 127.0, n.release.into()),
+        7 => (f32::from(n.mod_y) / 127.0, n.mod_y.into()),
         COLOUR_LANE => (f32::from(n.colour) / (NOTE_COLOURS.len() - 1) as f32, n.colour.into()),
         _ => (f32::from(n.vel) / 127.0, n.vel.into()),
     }
@@ -556,6 +559,7 @@ pub fn set_level(n: &mut Note, lane: usize, u: f32) {
         3 => n.fine = (u * 200.0 - 100.0).round().clamp(-100.0, 100.0) as i8,
         4 => n.chance = (u * 100.0).round().clamp(1.0, 100.0) as u8,
         5 => n.release = (u * 127.0).round() as u8,
+        7 => n.mod_y = (u * 127.0).round() as u8,
         COLOUR_LANE => n.colour = (u * (NOTE_COLOURS.len() - 1) as f32).round() as u8,
         _ => n.vel = (u * 127.0).round().clamp(1.0, 127.0) as u8,
     }
@@ -2247,8 +2251,9 @@ impl Create {
                 return true;
             }
             Key::Char('[' | ']') if !m.ctrl && !m.alt => {
-                let by = if key == Key::Char(']') { 1 } else { LANES.len() - 1 };
-                Pr::LaneKind(((self.roll.lane + by) % LANES.len()) as u8)
+                let by = if key == Key::Char(']') { 1 } else { LANE_ORDER.len() - 1 };
+                let at = LANE_ORDER.iter().position(|&l| usize::from(l) == self.roll.lane).unwrap_or(0);
+                Pr::LaneKind(LANE_ORDER[(at + by) % LANE_ORDER.len()])
             }
             Key::Char(c) => match typed(c, m) {
                 Some(t) => t,

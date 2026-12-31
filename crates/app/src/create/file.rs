@@ -263,7 +263,8 @@ impl Pattern {
         let hits = |row: &Vec<Hit>| {
             let odd = row.iter().enumerate().filter(|(_, h)| **h != Hit::default());
             Value::Array(
-                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.mod_y])).collect(),
+                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.mod_y]))
+                    .collect(),
             )
         };
         json!({

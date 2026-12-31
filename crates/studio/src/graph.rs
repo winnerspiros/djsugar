@@ -887,8 +887,11 @@ fn transport(tempo: &TempoMap, clock: Clock, offset: usize, late: usize) -> Tran
     Transport { bpm: tempo.bpm_at(tick as i64), beat: tick / PPQ as f64, playing: clock.playing }
 }
 
-/// Plays the note `e` starts, with its own bend, modulations and pan.
+/// Plays the note `e` starts, with its own bend, modulations and pan, on its own channel.
 fn start(src: &mut dyn Instrument, e: &Event) {
+    if e.channel > 0 {
+        src.channel(e.key, e.channel - 1);
+    }
     src.note_on(e.key, e.velocity);
     if e.bend != 0.0 || e.modulation != 0.0 || e.mod_y != 0.0 {
         src.expression(e.key, e.bend, e.mod_y, e.modulation);

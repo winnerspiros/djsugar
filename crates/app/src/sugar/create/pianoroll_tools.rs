@@ -135,7 +135,7 @@ const FITS: &[&str] = &["Off", "Nearest", "Down", "Up"];
 const SHAPES: &[&str] = &["Sine", "Triangle", "Saw up", "Saw down", "Square", "Steps"];
 
 /// The most knobs a tool has.
-pub const KNOBS: usize = 14;
+pub const KNOBS: usize = 15;
 
 impl Tool {
     pub const ALL: [Tool; 16] = [
@@ -232,9 +232,10 @@ impl Tool {
             pc("Length", 0, 100, 0),
             pc("Pan", 0, 100, 0),
             pc("Fine pitch", 0, 100, 0),
-            pc("Mod", 0, 100, 0),
+            pc("Mod X", 0, 100, 0),
             int("Octaves", 0, 2, 0),
             int("Roll", 1, 99, 1),
+            pc("Mod Y", 0, 100, 0),
         ];
         const LEVELS: &[Knob] =
             &[pc("From", 0, 200, 100), pc("To", 0, 200, 100), pc("Offset", -100, 100, 0), pc("Curve", -100, 100, 0)];
@@ -736,6 +737,7 @@ fn random(part: &mut [Note], k: &[i32; KNOBS]) {
         n.pan = (f32::from(n.pan) + d(4, k[3], 64.0)).round().clamp(-64.0, 63.0) as i8;
         n.fine = (f32::from(n.fine) + d(5, k[4], 100.0)).round().clamp(-100.0, 100.0) as i8;
         n.modulation = (f32::from(n.modulation) + d(6, k[5], 127.0)).round().clamp(0.0, 127.0) as u8;
+        n.mod_y = (f32::from(n.mod_y) + d(8, k[8], 127.0)).round().clamp(0.0, 127.0) as u8;
         let oct = ((dice(k[7], i, 7) * (2 * k[6] + 1) as f32) as i32 - k[6]) * 12;
         let key = i32::from(n.pitch) + oct;
         if (0..128).contains(&key) {

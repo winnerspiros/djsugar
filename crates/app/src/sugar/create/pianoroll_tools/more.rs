@@ -40,12 +40,13 @@ pub const PROPS: &[Knob] = &[
     Knob { name: "Key", lo: 0, hi: 127, start: 60, say: Say::Key },
     int("Velocity", 1, 127, 100),
     int("Pan", -64, 63, 0),
-    int("Mod", 0, 127, 0),
+    int("Mod X", 0, 127, 0),
     int("Fine pitch", -100, 100, 0),
     pc("Chance", 1, 100, 100),
     int("Release", 0, 127, 64),
     list("Colour", HUES, 0),
     list("Slide", OFF_ON, 0),
+    int("Mod Y", 0, 127, 0),
 ];
 
 pub const ECHO: &[Knob] = &[
@@ -86,6 +87,7 @@ pub fn props_of(n: &Note, c: &Ctx) -> [i32; KNOBS] {
         n.release.into(),
         n.colour.into(),
         n.slide.into(),
+        n.mod_y.into(),
     ];
     let mut k = [0; KNOBS];
     for ((k, v), knob) in k.iter_mut().zip(own).zip(PROPS) {
@@ -143,6 +145,9 @@ pub fn props(part: &mut [Note], k: &[i32; KNOBS], c: &Ctx) {
         }
         if turned(13) {
             n.slide = k[13] > 0;
+        }
+        if turned(14) {
+            n.mod_y = k[14].clamp(0, 127) as u8;
         }
     }
 }
@@ -377,13 +382,14 @@ mod tests {
         let b = Note { modulation: 9, chance: 50, ..n(PPQ * 5, STEP, 67) };
         let notes = [b, a];
         let own = props_start(&notes, &[], &C).expect("there are notes");
-        assert_eq!(own, [2, 4, 5, 2, 7, 64, 90, -20, 0, 15, 100, 30, 4, 1], "the earlier note's");
+        assert_eq!(own, [2, 4, 5, 2, 7, 64, 90, -20, 0, 15, 100, 30, 4, 1, 0], "the earlier note's");
         let run = |set: &[(&str, i32)]| Tool::Props.run(&notes, &[], &knobs(Tool::Props, set, own), &C).0;
         assert_eq!(run(&[]), [a, b], "nothing turned, nothing changed");
         let moved = run(&[("Bar", 1), ("Tick", 0), ("Key", 60)]);
         assert_eq!(at(&moved), [(STEP * 3, STEP * 2 + 7, 60), (STEP * 3 + 19, STEP, 63)], "moved as one");
-        let set = run(&[("Steps long", 4), ("And longer", 0), ("Velocity", 127), ("Pan", 63), ("Mod", 127)]);
-        assert!(set.iter().all(|n| (n.len, n.vel, n.pan, n.modulation) == (STEP * 4, 127, 63, 127)));
+        let set =
+            run(&[("Steps long", 4), ("And longer", 0), ("Velocity", 127), ("Pan", 63), ("Mod X", 127), ("Mod Y", 90)]);
+        assert!(set.iter().all(|n| (n.len, n.vel, n.pan, n.modulation, n.mod_y) == (STEP * 4, 127, 63, 127, 90)));
         assert_eq!((set[1].chance, set[1].colour, set[0].fine), (50, 0, 15), "the rest are their own");
         let set = run(&[("Fine pitch", -100), ("Chance", 1), ("Release", 127), ("Colour", 16), ("Slide", 0)]);
         assert!(set.iter().all(|n| (n.fine, n.chance, n.release, n.colour, n.slide) == (-100, 1, 127, 16, false)));

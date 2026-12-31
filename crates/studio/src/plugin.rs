@@ -1020,6 +1020,20 @@ mod tests {
                 assert!(l.iter().chain(&r).all(|v| *v == 0.5), "an instrument that is not there is silent");
             }
         });
+        // A key is let go on the channel it was struck on; the next is on the first again.
+        inst.stream().expect("it is free").events.clear();
+        inst.channel(60, 4);
+        inst.note_on(60, 1.0);
+        inst.note_off(60);
+        inst.note_on(60, 1.0);
+        inst.channel(64, 9);
+        inst.note_on(64, 1.0);
+        inst.all_off();
+        let sent: Vec<[u8; 2]> =
+            inst.stream().expect("it is free").events.iter().map(|e| [e.data[0], e.data[1]]).collect();
+        let all_off = [[0x80, 60], [0x89, 64], [0xB0, 123], [0xB9, 123]];
+        assert_eq!(sent[..4], [[0x94, 60], [0x84, 60], [0x90, 60], [0x99, 64]]);
+        assert_eq!(sent[4..], all_off);
     }
 
     #[test]

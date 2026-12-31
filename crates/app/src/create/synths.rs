@@ -65,8 +65,20 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
             s.ports.len() - 1
         }) as u16;
         s.set.extend(set_up(port, m));
-        let c = m.channel & 0xf;
-        for e in sequence::events(t, &b.project.patterns, &tempo) {
+        let events = sequence::events(t, &b.project.patterns, &tempo);
+        // A note's colour names its channel; the others are on the synth's own.
+        let on = |e: &sequence::Event| e.channel.checked_sub(1).unwrap_or(m.channel) & 0xf;
+        let mut given = [[false; 4]; 16];
+        for e in &events {
+            let own = [e.pan, e.bend, e.modulation, e.mod_y];
+            given[usize::from(on(e))].iter_mut().zip(own).for_each(|(g, v)| *g |= v != 0.0);
+        }
+        for e in events {
+            let c = on(&e);
+            if e.velocity > 0.0 {
+                let sent = own(&e, c).into_iter().zip(given[usize::from(c)]).filter(|(_, given)| *given);
+                s.lines.extend(sent.map(|(bytes, _)| Line { at: e.at, port, bytes }));
+            }
             let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
             let bytes = match e.velocity > 0.0 {
                 // The fader turns the synth down by how hard its keys are struck.
@@ -76,8 +88,33 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
             s.lines.push(Line { at: e.at, port, bytes });
         }
     }
-    s.lines.sort_by_key(|l| (l.at, l.bytes[0] & 0xf0));
+    // Keys let go first, then what the next are played with, then those.
+    s.lines.sort_by_key(|l| {
+        let turn = match l.bytes[0] & 0xf0 {
+            0x80 => 0,
+            0x90 => 2,
+            _ => 1,
+        };
+        (l.at, turn)
+    });
     s
+}
+
+/// The semitones a synth's wheel bends by unless it is set otherwise.
+const WHEEL: f32 = 2.0;
+
+/// A note's own pan, fine pitch and two modulations as a synth on channel `c` is told them ahead of it: controller
+/// 10, the wheel, and the controllers for brightness and resonance. Where any note of a channel has one, every note
+/// there sends it, so none keeps the last one's.
+fn own(e: &sequence::Event, c: u8) -> [[u8; 3]; 4] {
+    let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
+    let wheel = (8192.0 + e.bend / WHEEL * 8191.0).round().clamp(0.0, 16_383.0) as u16;
+    [
+        [0xb0 | c, 10, (64.0 + e.pan * 64.0).round().clamp(0.0, 127.0) as u8],
+        [0xe0 | c, (wheel & 0x7f) as u8, (wheel >> 7) as u8],
+        [0xb0 | c, 74, seven(e.modulation)],
+        [0xb0 | c, 71, seven(e.mod_y)],
+    ]
 }
 
 enum Say {
@@ -350,6 +387,25 @@ mod tests {
         p.channels[4].mute = true;
         let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
         assert!(score(&p, &b, 0, 48_000.0).lines.is_empty());
+    }
+
+    #[test]
+    fn a_coloured_note_goes_out_on_its_channel_with_its_own_pan_pitch_and_modulation() {
+        use super::super::Note;
+        use super::super::render::{Decoded, What, clips, to_studio};
+        let mut p = Project { bpm: 120.0, ..Project::default() };
+        p.set_sound(4, Sound::Midi(MidiOut { port: "Synth".into(), channel: 2, program: None, bank: None }));
+        let n = |at, colour| Note { colour, ..Note::new(at, 24, 60, 127) };
+        p.patterns[0].notes[4] =
+            vec![Note { pan: -64, fine: 100, modulation: 127, ..n(0, 0) }, n(24, 0), Note { mod_y: 127, ..n(48, 5) }];
+        let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
+        let sent: Vec<[u8; 3]> = score(&p, &b, 0, 48_000.0).lines.iter().map(|l| l.bytes).collect();
+        let vel = sent.iter().find(|b| b[0] == 0x92).expect("a note")[2];
+        let first = [[0xb2, 10, 0], [0xe2, 0, 96], [0xb2, 74, 127], [0x92, 60, vel]];
+        assert_eq!(sent[..4], first);
+        assert_eq!(sent[5..9], [[0xb2, 10, 64], [0xe2, 0, 64], [0xb2, 74, 0], [0x92, 60, vel]], "the next is plain");
+        assert_eq!(sent[10..12], [[0xb4, 71, 127], [0x94, 60, vel]], "the fifth colour is the fifth channel");
+        assert_eq!(sent[12][0], 0x84, "and is let go there");
     }
 
     #[test]

@@ -20,6 +20,8 @@ pub struct Event {
     pub bend: f32,
     pub modulation: f32,
     pub mod_y: f32,
+    /// The MIDI channel it goes out on, 1 to 16; 0 for the instrument's own.
+    pub channel: u8,
     /// How fast the key is let go, 0 to 1, given as it ends.
     pub release: f32,
 }
@@ -80,6 +82,7 @@ pub fn events(track: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Vec<Even
                     bend: n.bend,
                     modulation: n.modulation,
                     mod_y: n.mod_y,
+                    channel: n.channel,
                     release: n.release,
                 };
                 notes.push((e, at((on + n.len.max(1)).min(end))));
