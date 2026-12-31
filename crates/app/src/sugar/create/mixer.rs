@@ -283,8 +283,8 @@ pub struct Desk {
 impl Desk {
     /// Whether it moves by itself: something worked out, or something carried that scrolls what it is over.
     pub fn busy(&self) -> bool {
-        let listens = self.auto.as_ref().is_some_and(|a| a.listening());
-        self.job.is_some() || listens || self.hand.carrying() || self.many.carrying()
+        let auto = self.auto.as_ref().is_some_and(|a| a.busy());
+        self.job.is_some() || auto || self.hand.carrying() || self.many.carrying()
     }
 }
 
