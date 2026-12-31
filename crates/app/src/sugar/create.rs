@@ -836,8 +836,12 @@ impl Create {
     }
 
     fn press(&mut self, s: &mut State, t: Cr) {
+        // Where the finger came down, whatever the gear presses meanwhile.
+        let (at, fine) = (self.tap, self.fine_drag);
         self.refresh(s);
         self.finger_up(s);
+        (self.tap, self.fine_drag) = (at, fine);
+        self.work_at(at);
         if !self.learn_touch(t) {
             self.press_now(s, t);
         }

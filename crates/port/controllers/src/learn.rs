@@ -2,6 +2,7 @@
 //! on. Bindings are kept as plain text lines, one per binding, and values come out from 0 to 1 scaled to the range.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// What on the gear drives a binding, channels counted from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -173,9 +174,10 @@ pub struct Learn {
     fresh: Option<usize>,
     bindings: Vec<Binding>,
     values: HashMap<String, f32>,
-    high_bytes: HashMap<(u8, u8), u8>,
-    /// By channel the numbered parameter spoken of (its high and low byte) and its value's high byte.
-    numbered: HashMap<u8, [u8; 3]>,
+    /// High bytes still waiting for their low ones, by device, channel and controller.
+    high_bytes: HashMap<(u64, u8, u8), u8>,
+    /// By device and channel the numbered parameter spoken of (its high and low byte) and its value's high byte.
+    numbered: HashMap<(u64, u8), [u8; 3]>,
     /// The parameter just learned, by which control of which device, and what that sent then: its next message tells
     /// an endless one.
     first: Option<First>,
@@ -226,9 +228,9 @@ impl Learn {
         self.from("", m)
     }
 
-    /// The value a numbered parameter's message completes, by its channel and number: 0 to 1.
-    fn number(&mut self, channel: u8, d1: u8, d2: u8) -> Option<(u16, f32)> {
-        let n = self.numbered.entry(channel).or_insert([0x7f, 0x7f, 0]);
+    /// The value a message on a device's channel completes for a numbered parameter, 0 to 1, and which that is.
+    fn number(&mut self, on: (u64, u8), d1: u8, d2: u8) -> Option<(u16, f32)> {
+        let n = self.numbered.entry(on).or_insert([0x7f, 0x7f, 0]);
         match d1 {
             99 => n[0] = d2,
             98 => n[1] = d2,
@@ -274,16 +276,31 @@ impl Learn {
     pub fn from(&mut self, port: &str, m: &[u8]) -> Vec<(String, f32)> {
         let Some(&status) = m.first().filter(|s| (0x80..0xF0).contains(*s)) else { return Vec::new() };
         let channel = status & 0xF;
+        let device = {
+            let mut h = std::hash::DefaultHasher::new();
+            port.hash(&mut h);
+            h.finish()
+        };
         let (d1, d2) = (m.get(1).copied().unwrap_or(0), m.get(2).copied().unwrap_or(0));
         if status & 0xF0 == 0xB0
             && (32..64).contains(&d1)
-            && let Some(i) = self.fresh.take()
+            && let Some(i) = self.fresh
             && self.bindings[i].source == (Source::Control { channel, number: d1 - 32 })
+            && self.bindings[i].port == port
         {
+            self.fresh = None;
             self.bindings[i].source = Source::Wide { channel, number: d1 - 32 };
             return Vec::new();
         }
-        let numbered = if status & 0xF0 == 0xB0 { self.number(channel, d1, d2) } else { None };
+        // Its low byte comes right after it or not at all: another control of the device in between is just that.
+        let other = |i: &usize| {
+            let b = &self.bindings[*i];
+            b.port == port && b.source != (Source::Control { channel, number: d1 })
+        };
+        if status & 0xF0 == 0xB0 && self.fresh.as_ref().is_some_and(other) {
+            self.fresh = None;
+        }
+        let numbered = if status & 0xF0 == 0xB0 { self.number((device, channel), d1, d2) } else { None };
         if status & 0xF0 == 0xB0 {
             self.tell_endless(port, Source::Control { channel, number: d1 }, d2);
         }
@@ -329,11 +346,11 @@ impl Learn {
                     Mode::Absolute => Some(f32::from(d2) / 127.0),
                 },
                 (Source::Wide { channel: c, number }, 0xB0) if c == channel && number == d1 => {
-                    self.high_bytes.insert((c, number), d2);
+                    self.high_bytes.insert((device, c, number), d2);
                     Some(f32::from(d2) / 127.0)
                 }
                 (Source::Wide { channel: c, number }, 0xB0) if c == channel && number + 32 == d1 => {
-                    let high = self.high_bytes.get(&(c, number)).copied().unwrap_or(0);
+                    let high = self.high_bytes.get(&(device, c, number)).copied().unwrap_or(0);
                     Some(f32::from(u16::from(high) << 7 | u16::from(d2)) / 16383.0)
                 }
                 (Source::Note { channel: c, note }, 0x80 | 0x90) if c == channel && note == d1 => {
@@ -461,6 +478,13 @@ mod tests {
         assert_eq!(l.bindings()[0].source, Source::Wide { channel: 0, number: 7 });
         l.message(&[0xB0, 7, 3]);
         assert_eq!(l.bindings()[0].mode, Mode::Absolute);
+        // Two knobs whose numbers happen to be so far apart are two knobs.
+        let mut two = Learn::default();
+        two.arm("a");
+        for m in [[0xB0, 7, 3], [0xB0, 20, 1], [0xB0, 39, 5]] {
+            two.message(&m);
+        }
+        assert_eq!(two.bindings()[0].source, Source::Control { channel: 0, number: 7 });
         l.message(&[0xB0, 7, 127]);
         let v = l.message(&[0xB0, 39, 127]);
         assert_eq!(v, [("mix.volume".to_string(), 1.0)]);
@@ -577,6 +601,11 @@ mod tests {
         l.message(&[0xB3, 98, 6]);
         assert!(l.message(&[0xB3, 6, 127]).is_empty(), "another number");
         assert_eq!(l.echo("", "fine", 1.0)[3], [0xB3, 38, 127]);
+        // Another device speaking of another number between is not in the way.
+        for (port, m) in [("a", [0xB3, 99, 2]), ("a", [0xB3, 98, 5]), ("b", [0xB3, 99, 0]), ("b", [0xB3, 98, 9])] {
+            l.from(port, &m);
+        }
+        assert_eq!(l.from("a", &[0xB3, 6, 127]).len(), 1);
         l.arm("hold");
         l.message(&[0xA0, 40, 9]);
         assert_eq!(l.message(&[0xA0, 40, 127])[0].1, 1.0);
