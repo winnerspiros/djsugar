@@ -370,20 +370,53 @@ fn put(p: &mut Project, on: Option<usize>, files: Vec<PathBuf>, origin: u32, (fr
     i
 }
 
-/// What is said of takes that could not be written: why, first, as a phone cuts the end off; then which, and whether
-/// others were.
-fn lost(why: &str, (strips, input): (usize, bool), kept: bool) -> String {
-    let theirs = match strips {
-        0 => None,
-        1 => Some("a strip's take".to_owned()),
-        n => Some(format!("{n} strips' takes")),
-    };
-    let which = match (theirs, input) {
-        (Some(s), true) => format!("{s} and the input's are lost"),
-        (Some(s), false) => format!("{s} {} lost", if strips == 1 { "is" } else { "are" }),
-        (None, _) => "the input's take is lost".to_owned(),
-    };
-    format!("{why}: {which}{}", if kept { ", the rest is on the song" } else { "" })
+/// What came of the input in a take.
+#[derive(Debug)]
+enum Came {
+    /// So many passes on the song.
+    Kept(usize),
+    /// It could not be written, and why.
+    Lost(String),
+    /// Nothing to keep, and why; no words where it was not asked for.
+    Nothing(&'static str),
+}
+
+/// All that is said as a take ends, in one go: what is lost, why first as a phone cuts the end off, then what is on the
+/// song. `strips` are the armed strips kept, `lost` how many of them could not be and why.
+fn told(strips: usize, lost: Option<&(usize, String)>, input: &Came) -> String {
+    let count = |n: usize, one: &str, many: &str| if n == 1 { one.to_owned() } else { format!("{n} {many}") };
+    let mut out = Vec::new();
+    let gone = lost.map(|l| count(l.0, "a strip's take", "strips' takes"));
+    let why = lost.map(|l| l.1.as_str());
+    match (gone, input) {
+        (Some(s), Came::Lost(_)) => out.push(format!("{}: {s} and the input's are lost", why.unwrap_or_default())),
+        (Some(s), _) => {
+            let are = if lost.is_some_and(|l| l.0 == 1) { "is" } else { "are" };
+            out.push(format!("{}: {s} {are} lost", why.unwrap_or_default()));
+        }
+        (None, Came::Lost(why)) => out.push(format!("{why}: the input's take is lost")),
+        (None, _) => {}
+    }
+    let whole = out.is_empty();
+    match (strips, input) {
+        (0, Came::Kept(1)) => out.push("The take is on the song".into()),
+        (0, Came::Kept(n)) => out.push(format!("{n} takes are on the song: Take steps through them")),
+        (0, _) => {}
+        (n, Came::Kept(_)) => {
+            out.push(format!("On the song: {} and the input's", count(n, "a strip's take", "strips' takes")))
+        }
+        (n, _) if whole => {
+            let of = if n == 1 { "The strip is" } else { "The strips are" };
+            out.push(format!("{of} on the song as sound: mute what played it to hear the take alone"));
+        }
+        (n, _) => out.push(format!("On the song: {}", count(n, "a strip's take", "strips' takes"))),
+    }
+    if let Came::Nothing(why) = input
+        && !why.is_empty()
+    {
+        out.push((*why).to_owned());
+    }
+    if out.is_empty() { "The armed strips played nothing".into() } else { out.join(". ") }
 }
 
 /// Writes `takes` out, named by `name` and the time; their files.
@@ -758,28 +791,19 @@ impl Create {
             self.play(s);
         }
         let (strips, failed) = self.lay_strips(&t);
-        // A strip's take that is lost is told with whatever else there is to say.
-        let tell = |s: &mut State, text: String| match &failed {
-            Some((n, why)) => say(s, format!("{}. {text}", lost(why, (*n, false), false))),
-            None => say(s, text),
-        };
+        // Every way this ends says all of it at once: the screen holds one message.
+        let end = |s: &mut State, input: Came| say(s, told(strips, failed.as_ref(), &input));
         if strips > 0 {
             self.section = SONG;
-            let of = if strips == 1 { "The strip is" } else { "The strips are" };
-            tell(s, format!("{of} on the song as sound: mute what played it to hear the take alone"));
         }
         if song && !self.wants_input() {
             if let Some(desk) = &mut self.booth {
                 desk.note(None);
             }
-            if strips == 0 {
-                let none = if failed.is_some() { "Nothing is on the song" } else { "The armed strips played nothing" };
-                tell(s, none.into());
-            }
-            return;
+            return end(s, Came::Nothing(""));
         }
         let late = self.lateness(s);
-        let Some(tape) = &self.rec.tape else { return tell(s, "The input is gone".into()) };
+        let Some(tape) = &self.rec.tape else { return end(s, Came::Nothing("The input is gone")) };
         let ((x, first), rate, latest) = (tape.cut(), tape.rate, tape.looked);
         if let Some(desk) = &mut self.booth {
             desk.beats(&mut t.beats);
@@ -789,7 +813,7 @@ impl Create {
             self.line_down();
         }
         if x.len() < rate as usize / 10 {
-            return tell(s, "Nothing was heard".into());
+            return end(s, Came::Nothing("Nothing was heard"));
         }
         let Dest::Song(on) = t.dest else {
             let (left, right) = x.into_iter().map(|f| (f[0], f[1])).unzip();
@@ -799,7 +823,9 @@ impl Create {
         let round = (t.clock.frame(f64::from(t.round.0)) as u64, t.clock.frame(f64::from(t.round.1)).round() as u64);
         let all = passes(&t.beats, (out, f64::from(rate)), late, round, latest);
         let laid = |origin| lay((&x, first, rate), &all, &t.clock, t.kept, origin);
-        let Some(mut made) = laid(None) else { return tell(s, "Stopped before the part to record".into()) };
+        let Some(mut made) = laid(None) else {
+            return end(s, Came::Nothing("The input stopped before the part to record"));
+        };
         let on = on.filter(|&i| self.project.clips.get(i).is_some_and(|c| takes_into(c, made.span)));
         if let Some(c) = on.and_then(|i| self.project.clips.get(i)) {
             // In a clip's stack every take starts where the first does, so a cut piece can play any of them.
@@ -807,7 +833,7 @@ impl Create {
         }
         let files = match keep_takes(&made.takes, "take") {
             Ok(files) => files,
-            Err(e) => return say(s, lost(&e, (failed.as_ref().map_or(0, |f| f.0), true), strips > 0)),
+            Err(e) => return end(s, Came::Lost(e)),
         };
         // One take of strips and input together is one step to undo.
         if strips == 0 {
@@ -820,12 +846,7 @@ impl Create {
         }
         self.clip = Some(i);
         self.section = SONG;
-        let told = if n > 1 {
-            format!("{n} takes are on the song: Take steps through them")
-        } else {
-            "The take is on the song".into()
-        };
-        tell(s, told);
+        end(s, Came::Kept(n));
     }
 
     /// A take that was not onto the song, given to the editor or to a channel of its own.
@@ -1220,6 +1241,46 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_take_is_told_whole_whatever_came_of_it() {
+        let lost = |n: usize| (n, "No space".to_owned());
+        let bad = || Came::Lost("No space".into());
+        let (none, silent) = (|| Came::Nothing(""), || Came::Nothing("Nothing was heard"));
+        for (strips, gone, input, want) in [
+            (0, None, none(), "The armed strips played nothing"),
+            (0, None, silent(), "Nothing was heard"),
+            (0, None, Came::Kept(1), "The take is on the song"),
+            (0, None, Came::Kept(3), "3 takes are on the song: Take steps through them"),
+            (0, None, bad(), "No space: the input's take is lost"),
+            (1, None, none(), "The strip is on the song as sound: mute what played it to hear the take alone"),
+            (2, None, Came::Kept(1), "On the song: 2 strips' takes and the input's"),
+            (
+                1,
+                None,
+                silent(),
+                "The strip is on the song as sound: mute what played it to hear the take alone. Nothing was heard",
+            ),
+            (2, None, bad(), "No space: the input's take is lost. On the song: 2 strips' takes"),
+            (0, Some(lost(1)), none(), "No space: a strip's take is lost"),
+            (0, Some(lost(3)), bad(), "No space: 3 strips' takes and the input's are lost"),
+            (1, Some(lost(1)), none(), "No space: a strip's take is lost. On the song: a strip's take"),
+            (
+                1,
+                Some(lost(1)),
+                silent(),
+                "No space: a strip's take is lost. On the song: a strip's take. Nothing was heard",
+            ),
+            (
+                2,
+                Some(lost(1)),
+                Came::Kept(1),
+                "No space: a strip's take is lost. On the song: 2 strips' takes and the input's",
+            ),
+        ] {
+            assert_eq!(told(strips, gone.as_ref(), &input), want);
+        }
+    }
+
+    #[test]
     fn a_take_that_cannot_be_written_says_why_and_not_where() {
         let dir = std::env::temp_dir().join(format!("create-full-{}", std::process::id()));
         crate::store::keep_in(Some(dir.clone()));
@@ -1229,13 +1290,6 @@ mod tests {
         std::fs::write(&takes, b"").unwrap();
         let why = keep_takes(&[Sample::mono(48_000.0, vec![0.1; 4_800])], "take").unwrap_err();
         assert!(!why.contains("takes") && !why.contains("error") && why.len() < 40, "{why}");
-        let full = "No space left on device";
-        assert_eq!(lost(full, (1, true), false), "No space left on device: a strip's take and the input's are lost");
-        assert_eq!(
-            lost(full, (0, true), true),
-            "No space left on device: the input's take is lost, the rest is on the song"
-        );
-        assert_eq!(lost(full, (3, false), false), "No space left on device: 3 strips' takes are lost");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }
