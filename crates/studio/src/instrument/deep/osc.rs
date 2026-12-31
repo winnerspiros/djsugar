@@ -57,6 +57,11 @@ impl Stack {
         s.gain.iter_mut().flatten().for_each(|g| *g *= even);
         s
     }
+
+    /// Each copy's place in the detuning, -1 to 1, and its gain on each side.
+    pub fn copies(&self) -> impl Iterator<Item = (f32, [f32; 2])> {
+        self.place.into_iter().zip(self.gain).take(self.count)
+    }
 }
 
 /// What an oscillator plays for one tick.

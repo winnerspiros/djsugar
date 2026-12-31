@@ -3,7 +3,9 @@
 
 mod boom;
 mod deep;
+mod fm;
 mod more;
+mod pluck;
 mod quick;
 
 use super::deep::at;
@@ -72,6 +74,7 @@ pub enum Engine {
     Epiano,
     Piano,
     Boom,
+    Fm,
 }
 
 impl Engine {
@@ -90,6 +93,7 @@ impl Engine {
             Engine::Epiano => "Electric",
             Engine::Piano => "Piano",
             Engine::Boom => "Boom",
+            Engine::Fm => "FM",
         }
     }
 }
@@ -122,6 +126,7 @@ impl Preset {
             Engine::Epiano => Kind::Epiano,
             Engine::Piano => Kind::Piano,
             Engine::Boom => Kind::Boom,
+            Engine::Fm => Kind::Fm,
         });
         let descs = spec.descs();
         spec.params = descs.iter().map(|d| d.default).collect();
@@ -206,7 +211,7 @@ const FIRST: [Preset; 32] = [
 ];
 
 /// The presets as they came, set by set.
-const PARTS: [&[Preset]; 10] = [
+const PARTS: [&[Preset]; 13] = [
     &FIRST,
     &deep::PRESETS,
     &quick::TRIO,
@@ -217,6 +222,9 @@ const PARTS: [&[Preset]; 10] = [
     &more::EPIANO,
     &more::PIANO,
     &boom::BOOM,
+    &pluck::PLUCK,
+    &fm::PRESETS,
+    &more::ORGAN_MORE,
 ];
 
 const COUNT: usize = {

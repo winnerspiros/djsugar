@@ -356,7 +356,16 @@ mod tests {
             });
             picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-device.ppm"));
             s.create.show_device(None);
-            s.create.files = false;
+            s.create.sheet.tab = TIED;
+            s.with_create(|c, s| {
+                use super::super::midi_panel::Md;
+                use super::super::midi_tied::Td;
+                [Td::Pick(1), Td::Bend(2), Td::End(true, -20)].into_iter().for_each(|x| c.midi_press(s, Md::Tie(x)));
+            });
+            picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-tie.ppm"));
+            (s.create.files, s.create.learning, s.create.section) = (false, true, super::super::MIXER);
+            picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-learning.ppm"));
+            s.create.learning = false;
             for (name, tab) in [("sounds", browser::SOUNDS), ("files", browser::FILES)] {
                 (s.create.section, s.create.browse) = (BROWSE, tab);
                 super::super::tests::paint_at(&mut s, w as f32 / scale, h as f32 / scale);

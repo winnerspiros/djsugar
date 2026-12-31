@@ -3,6 +3,7 @@
 #![allow(dead_code, unused_imports, reason = "called by the rack, roll, playlist and mixer pages as they land")]
 
 pub mod arrange;
+pub mod balance;
 pub mod borrow;
 pub mod browse;
 pub mod bundle;
@@ -11,6 +12,7 @@ pub mod cue;
 pub mod devices;
 pub mod ear;
 pub mod export;
+pub mod figures;
 pub mod file;
 pub mod gear;
 pub mod history;
@@ -18,6 +20,7 @@ pub mod ideas;
 pub mod import;
 pub mod join;
 pub mod keys;
+pub mod kits;
 pub mod knobs;
 pub mod links;
 pub mod listen;
@@ -33,18 +36,21 @@ pub mod render;
 pub mod song;
 pub mod sound;
 pub mod strips;
+pub mod suggest;
 pub mod surface;
 pub mod sync;
 pub mod synths;
+pub mod tables;
 pub mod tools;
 
 use djsugar_studio::fx::PluginRef;
 use std::path::PathBuf;
 
+pub use djsugar_studio::figure::Arp;
 pub use file::{LoadError, file_name, next_version, projects_dir};
 pub use history::History;
 pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, SONG_PITCH, TEMPO, of_song};
-pub use rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
+pub use rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
 pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at};
 pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
@@ -145,6 +151,8 @@ pub struct Project {
     pub metre: Vec<(u32, (u8, u8))>,
     /// Which channels each keyboard's keys play; one with none plays what is open.
     pub zones: Vec<devices::Zone>,
+    /// The gear's controls tied to this song's knobs, a line each as MIDI learn keeps them.
+    pub ties: Vec<String>,
 }
 
 /// Steps to a bar and to a beat of `sig`.
@@ -195,6 +203,7 @@ impl Default for Project {
             tempo: Vec::new(),
             metre: Vec::new(),
             zones: Vec::new(),
+            ties: Vec::new(),
         };
         new.give_ids();
         new

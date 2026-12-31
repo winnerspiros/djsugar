@@ -7,11 +7,12 @@ use djsugar_studio::Sample;
 /// A place in the sound and where it goes, in frames.
 pub type Pull = (usize, usize);
 
-/// A note's frames and how far it is moved, in semitones.
+/// A note's frames, its key, and how far it is moved, in semitones.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shift {
     pub from: usize,
     pub to: usize,
+    pub key: f32,
     pub by: f32,
 }
 
@@ -225,7 +226,7 @@ mod tests {
         x.extend(tone(330.0, 24_000));
         x.extend(tone(220.0, 24_000));
         let s = Sample::mono(RATE, x);
-        let up = [Shift { from: 24_000, to: 48_000, by: 2.0 }];
+        let up = [Shift { from: 24_000, to: 48_000, key: 64.0, by: 2.0 }];
         let out = bend(&s, s.len(), &[], &up);
         let at = |a: usize| pitch(&out.left[a..a + 14_400]);
         assert!((at(5_000) - 220.0).abs() < 3.0 && (at(53_000) - 220.0).abs() < 3.0);
