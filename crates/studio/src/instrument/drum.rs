@@ -4,7 +4,7 @@
 
 use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
 use super::{Instrument, pick_voice};
-use crate::dsp::{Noise, Svf, db_to_gain, fast_exp2, fast_sin, fast_tanh, key_to_hz, poly_blep, wrapped};
+use crate::dsp::{Bite, Noise, Svf, db_to_gain, fast_exp2, fast_sin, fast_tanh, key_to_hz, poly_blep, wrapped};
 use crate::param::Desc;
 
 pub const PITCH: usize = 0;
@@ -82,6 +82,9 @@ struct Hit {
     gain: f32,
     pan: f32,
     bend: f32,
+    /// How bright this hit is made, and how much longer it rings, 0 to 1.
+    slide: f32,
+    pressure: f32,
     /// Where the body and the overtone are in their turn.
     turn: [f32; 2],
     /// How much of the drop is left, and of the body, the noise and the click.
@@ -154,8 +157,10 @@ impl Instrument for Drum {
         self.hits.iter_mut().for_each(|h| h.held = false);
     }
 
-    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
-        self.hits.iter_mut().filter(|h| h.key == key && h.held).for_each(|h| h.bend = bend);
+    fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
+        for h in self.hits.iter_mut().filter(|h| h.key == key && h.held) {
+            (h.bend, h.pressure, h.slide) = (bend, pressure.clamp(0.0, 1.0), slide.clamp(0.0, 1.0));
+        }
     }
 
     fn pan(&mut self, key: u8, pan: f32) {
@@ -196,6 +201,13 @@ impl Instrument for Drum {
             let hz = key_to_hz(p[PITCH] + (f32::from(h.key) - f32::from(HOME)) * p[TRACK] + h.bend);
             let turn = (hz / rate).min(0.25);
             h.filter.set(key_to_hz(p[COLOUR]), p[SHARP], rate);
+            // Leant on, it rings up to three times as long.
+            let longer = 1.0 / (1.0 + 2.0 * h.pressure);
+            let (decays, hisses) = match h.pressure > 0.0 {
+                true => (decays.powf(longer), hisses.powf(longer)),
+                false => (decays, hisses),
+            };
+            let bite = Bite::new(h.slide);
             let side = [gain * h.gain * (1.0 - h.pan).min(1.0), gain * h.gain * (1.0 + h.pan).min(1.0)];
             for (l, r) in left.chunks_mut(STEP).zip(right.chunks_mut(STEP)) {
                 for (l, r) in l.iter_mut().zip(r) {
@@ -237,7 +249,7 @@ impl Instrument for Drum {
                     // The stick or the beater: a knock with some grit in it.
                     x += h.click * p[CLICK] * (0.5 + 0.5 * white);
                     h.click *= clicks;
-                    let x = fast_tanh(x * drive) * back * h.fade;
+                    let x = bite.run(fast_tanh(x * drive) * back) * h.fade;
                     if h.cut {
                         h.fade *= cuts;
                     } else if !h.held && p[KEY_UP] >= 0.5 {

@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 
 use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
 use super::{Instrument, VOICES, pick_voice};
-use crate::dsp::{Noise, coef, db_to_gain, key_to_hz};
+use crate::dsp::{Bite, Noise, coef, db_to_gain, key_to_hz};
 use crate::param::Desc;
 
 const MODELS: [&str; 12] = [
@@ -185,6 +185,10 @@ struct Voice {
     bend: f32,
     /// The bend the pitch was last worked out at.
     bent: f32,
+    /// How bright the note is made, and how much longer it rings, 0 to 1; how much sooner it ends, let go.
+    slide: f32,
+    pressure: f32,
+    hurry: f32,
     model: usize,
     age: u32,
     /// Falls once the key is up, and while a taken voice ends.
@@ -241,7 +245,7 @@ impl Struck {
         v.bent = v.bend;
         let hz = key_to_hz(f32::from(v.key) + v.bend + p[TUNE]).clamp(8.2, rate * 0.2);
         // 0 to 1 is a quarter to four times as long as it is by nature; low notes ring longer.
-        let longer = (4.0 * p[DECAY] - 2.0).exp2() * (262.0 / hz).powf(0.5);
+        let longer = (4.0 * p[DECAY] - 2.0).exp2() * (262.0 / hz).powf(0.5) * (1.0 + 2.0 * v.pressure);
         if v.model >= FIRST_BAR {
             let r = &RINGS[v.model - FIRST_BAR];
             for i in 0..TONES {
@@ -390,8 +394,19 @@ impl Instrument for Struck {
         self.voices.iter_mut().for_each(|v| v.held = false);
     }
 
-    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
-        self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.bend = bend);
+    fn hurry(&mut self, key: u8, by: f32) {
+        self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.hurry = by);
+    }
+
+    fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.key == key && v.held) {
+            let pressure = pressure.clamp(0.0, 1.0);
+            if pressure != v.pressure {
+                // How long it rings is worked out with its pitch.
+                v.bent = f32::NAN;
+            }
+            (v.bend, v.pressure, v.slide) = (bend, pressure, slide.clamp(0.0, 1.0));
+        }
     }
 
     fn pan(&mut self, key: u8, pan: f32) {
@@ -451,7 +466,7 @@ impl Instrument for Struck {
                 let mut out = [[0.0f32; 2]; STEP];
                 let out = &mut out[..n];
                 let from = v.level;
-                let to = if v.held { from } else { from * falls.powi(n as i32) };
+                let to = if v.held { from } else { from * falls.powf(n as f32 * (1.0 + v.hurry)) };
                 v.level = 1.0;
                 let peak = if v.model >= FIRST_BAR {
                     // The tube lets the first tone out sooner and louder.
@@ -461,6 +476,10 @@ impl Instrument for Struck {
                 } else {
                     Self::strings(v, out, p[PLACE], p[TWIN] > 0.0, p[WIDTH])
                 };
+                if v.slide > 0.0 {
+                    let bite = Bite::new(v.slide);
+                    out.iter_mut().flatten().for_each(|x| *x = bite.run(*x));
+                }
                 v.level = to;
                 let loud = 1.0 - p[VELOCITY] + p[VELOCITY] * v.velocity;
                 let side = [loud * (1.0 - v.pan).min(1.0), loud * (1.0 + v.pan).min(1.0)];
