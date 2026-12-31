@@ -1,6 +1,7 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass.
 
 mod drums;
+pub mod kit;
 pub mod multi;
 pub mod presets;
 pub mod region;
