@@ -203,7 +203,7 @@ impl Channel {
 }
 
 impl Note {
-    fn to_json(self) -> Value {
+    pub(crate) fn to_json(self) -> Value {
         json!([
             self.at,
             self.len,
@@ -220,7 +220,7 @@ impl Note {
         ])
     }
 
-    fn from_json(v: &Value) -> Option<Self> {
+    pub(crate) fn from_json(v: &Value) -> Option<Self> {
         v.as_array()?;
         let on = |i: usize| v.get(i).and_then(Value::as_bool).unwrap_or(false);
         let ticks = i64::from(u32::MAX / 2);
