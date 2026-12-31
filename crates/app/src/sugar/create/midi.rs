@@ -312,7 +312,21 @@ impl Create {
         if let Some(f) = learn_file().filter(|_| !cfg!(test)) {
             let _ = std::fs::write(f, text);
         }
+        let ours = self.links().song();
+        if ours != self.project.ties {
+            self.edit();
+            self.project.ties = ours;
+        }
         self.quiet_ties();
+    }
+
+    /// Has the ties of the song open now in hand, after another is opened or an undo.
+    fn song_ties(&mut self) {
+        self.links();
+        let ours = &self.project.ties;
+        if self.midi.links.as_mut().is_some_and(|l| l.open_song(ours)) {
+            self.quiet_ties();
+        }
     }
 
     fn quiet_ties(&mut self) {
@@ -369,6 +383,7 @@ impl Create {
     /// Does what the controls of keyboards and knob boxes were moved to do: tied ones first, then those the map of
     /// a known unit gives something to do.
     pub(super) fn take_moves(&mut self, s: &mut State) {
+        self.song_ties();
         self.finger_tick(s);
         let Some(moved) = self.live.as_ref().map(Live::moved) else { return };
         for (port, m) in moved {

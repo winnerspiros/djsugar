@@ -105,7 +105,8 @@ impl Binding {
         bent(((value - self.low) / span).clamp(0.0, 1.0), self.bend, true)
     }
 
-    fn line(&self) -> String {
+    /// It as a line of text, which [`Binding::parse`] reads.
+    pub fn line(&self) -> String {
         let src = match self.source {
             Source::Control { channel, number } => format!("cc {channel} {number}"),
             Source::Wide { channel, number } => format!("wide {channel} {number}"),
@@ -120,7 +121,7 @@ impl Binding {
         format!("{}\t{src}\t{mode}\t{}\t{}\t{}\t{}", self.param, self.low, self.high, self.bend, self.port)
     }
 
-    fn parse(line: &str) -> Option<Self> {
+    pub fn parse(line: &str) -> Option<Self> {
         let mut f = line.split('\t');
         let (param, src, mode) = (f.next()?, f.next()?, f.next()?);
         let low = f.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);

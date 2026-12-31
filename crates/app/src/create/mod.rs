@@ -149,6 +149,8 @@ pub struct Project {
     pub metre: Vec<(u32, (u8, u8))>,
     /// Which channels each keyboard's keys play; one with none plays what is open.
     pub zones: Vec<devices::Zone>,
+    /// The gear's controls tied to this song's knobs, a line each as MIDI learn keeps them.
+    pub ties: Vec<String>,
 }
 
 /// Steps to a bar and to a beat of `sig`.
@@ -199,6 +201,7 @@ impl Default for Project {
             tempo: Vec::new(),
             metre: Vec::new(),
             zones: Vec::new(),
+            ties: Vec::new(),
         };
         new.give_ids();
         new

@@ -529,7 +529,7 @@ impl Project {
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
             "tempo": self.tempo, "metre": list(&self.metre, |m| json!([m.0, m.1.0, m.1.1])),
             "strips": list(&self.strips, Strip::to_json), "plugins": self.plugins, "mixes": list(&self.mixes, Mix::to_json),
-            "impulses": list(&self.impulses, |p| json!(p.to_string_lossy())), "zones": list(&self.zones, Zone::to_json),
+            "impulses": list(&self.impulses, |p| json!(p.to_string_lossy())), "zones": list(&self.zones, Zone::to_json), "ties": self.ties,
             "tracks": list(&self.tracks, |t| {
                 json!({
                     "name": t.name, "colour": t.colour, "mute": t.mute, "solo": t.solo, "strip": t.strip,
@@ -615,6 +615,7 @@ impl Project {
             tempo,
             metre,
             zones: v.list("zones").iter().filter_map(Zone::from_json).collect(),
+            ties: v.list("ties").iter().filter_map(Value::as_str).map(str::to_owned).collect(),
         };
         p.mend();
         Some(p)
@@ -893,6 +894,7 @@ mod tests {
         p.keep_mix("As it is");
         let bass = To::Channel(p.channels[4].id);
         p.zones.push(Zone { high: 59, shift: -12, to: bass, ..Zone::new("Keys") });
+        p.ties = vec!["65536\tcc 0 74\tabsolute\t0\t1\t0\tKeys".into()];
         p.zones.push(Zone { low: 60, to: To::Each, ..Zone::new("Keys") });
         p
     }
