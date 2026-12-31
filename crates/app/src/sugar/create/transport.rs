@@ -1038,6 +1038,27 @@ mod tests {
     }
 
     #[test]
+    fn held_in_place_the_song_is_worked_on_and_goes_on_from_there() {
+        let mut x = Studio::new(true, DESK);
+        tap(&mut x.s, Cr::Play);
+        x.run(40);
+        tap(&mut x.s, press(Tp::Pause));
+        x.run(2);
+        let at = x.head();
+        // A step more, another metronome and an effect: the graph is made anew each time.
+        x.s.create.project.patterns[0].steps[3][5] = 100;
+        x.run(2);
+        x.s.create.click = true;
+        x.run(2);
+        x.s.create.project.strips[1].inserts[0] = crate::create::Insert::new(4);
+        x.run(2);
+        assert!((x.head() - at).abs() < 0.01, "{at} became {}", x.head());
+        tap(&mut x.s, press(Tp::Pause));
+        x.run(3);
+        assert!(x.plays() && x.head() > at && x.head() < at + 2.0, "on from {at}: {}", x.head());
+    }
+
+    #[test]
     fn play_held_down_pauses_and_a_moved_cursor_lets_go_of_it() {
         let mut x = Studio::new(true, DESK);
         tap(&mut x.s, Cr::Play);
