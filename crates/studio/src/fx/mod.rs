@@ -19,6 +19,7 @@ mod linear;
 mod modulation;
 mod pitch;
 mod presets;
+mod pump;
 mod rhythm;
 mod rig;
 mod smear;
@@ -50,6 +51,7 @@ pub use linear::*;
 pub use modulation::*;
 pub use pitch::*;
 pub use presets::Preset;
+pub use pump::*;
 pub use rhythm::*;
 pub use rig::*;
 pub use smear::*;
@@ -260,6 +262,7 @@ effects! {
     Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
     Blur "Blur" Reverb BLUR_PARAMS Blur;
     Rig "Rig" Drive RIG_PARAMS Rig;
+    Pump "Pump" Dynamics PUMP_PARAMS Pump;
 }
 
 impl EffectKind {
