@@ -4,25 +4,27 @@ use super::pads::{Slot, aside};
 use super::*;
 use crate::create::borrow::{self, Beat};
 
-/// A song being listened to: its name, and once heard its beat and whether that was in its drums alone.
-pub(super) type Hearing = (String, Slot<(Option<Beat>, bool)>);
+/// A song being listened to: its name, and its beat once heard or why it cannot be.
+pub(super) type Hearing = (String, Slot<Result<Option<Beat>, String>>);
+
+/// Longer than this, in seconds, it is a song rather than a loop.
+const SONG_SECS: f64 = 45.0;
 
 impl Create {
-    /// Listens to the song picked for its beat: to its drums alone where it has been split into stems.
+    /// Listens to what is picked for its beat: a loop or a stem as it is, a song by its drums alone, split off here
+    /// when it has no stems yet.
     pub(super) fn take_beat(&mut self, s: &mut State) {
         if self.browser.beat.is_some() {
             return;
         }
         let Some((name, path)) = self.picked.clone() else { return say(s, "Pick a song first".into()) };
         say(s, format!("Listening for the beat of {name}..."));
+        let (stem, title) = (self.browse == browser::STEMS, name.clone());
         let work = move || {
-            let drums = match djsugar_engine::stems::find(&path) {
-                Some(djsugar_engine::stems::StemSource::Files(f)) => f.into_iter().next(),
-                _ => None,
-            };
-            let (file, alone) = drums.map_or((path, false), |d| (d, true));
-            let t = sugar_decode::file(&file).ok();
-            (t.and_then(|t| borrow::hear(t.rate, &t.frames, alone)), alone)
+            let song = !stem && sugar_decode::seconds(&path).is_none_or(|t| t > SONG_SECS);
+            let drums = if song { sound::split(&path, &title)?.into_iter().next().map(|d| d.1) } else { None };
+            let t = sugar_decode::file(&drums.unwrap_or(path)).map_err(|e| e.to_string())?;
+            Ok(borrow::hear(t.rate, &t.frames))
         };
         self.browser.beat = Some((name, aside("create-beat", work)));
     }
@@ -33,7 +35,10 @@ impl Create {
         let Some((_, slot)) = &self.browser.beat else { return };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         let Some((name, _)) = self.browser.beat.take() else { return };
-        let (got, alone) = got;
+        let got = match got {
+            Ok(b) => b,
+            Err(e) => return say(s, e),
+        };
         let Some(beat) = got else { return say(s, format!("No beat stands out in {name}")) };
         self.edit();
         let p = &mut self.project;
@@ -51,8 +56,7 @@ impl Create {
         } else {
             String::new()
         };
-        let mix = if alone { "" } else { ". Split into stems first, its drums are heard more surely" };
-        say(s, format!("The beat of {name} is a pattern{own}{mix}"));
+        say(s, format!("The beat of {name} is a pattern{own}"));
     }
 }
 
