@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
+pub use djsugar_plugin_host::Editor;
 use djsugar_plugin_host::{
-    Action, Connection, Editor, Helper, Limits, Midi, Options, Param, Plugin, Policy, Status,
+    Action, Connection, Helper, Limits, Midi, Options, Param, Plugin, Policy, Status,
     Transport as HostTransport, spawn,
 };
 

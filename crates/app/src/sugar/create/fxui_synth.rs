@@ -72,15 +72,25 @@ impl Create {
         if !self.project.channels[self.channel].descs().is_empty() {
             chip(p, s, r, "KNOBS", self.fx.knobs, Cr::Fx(Fx::Knobs));
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.plug_chip(p, s, Rect::new(r.x - r.w - S2, r.y, r.w, r.h));
     }
 
     /// Whether the SOUND section shows the instrument's knobs.
     pub(super) fn knobs_shown(&self) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.plug_shown() {
+            return true;
+        }
         self.fx.knobs && !self.project.channels[self.channel].descs().is_empty()
     }
 
     /// The instrument of the open channel in `r`.
     pub(super) fn synth_panel(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.plug_shown() {
+            return self.plug_sound(p, s, r);
+        }
         let c = self.channel;
         let Some(spec) = self.project.channels[c].spec() else { return };
         let tint = look::hue(c);
@@ -121,7 +131,14 @@ impl Create {
             .filter_map(|n| {
                 let id = ParamId::new(c as u16, Slot::Source, CHANNEL_KNOB.checked_add(u8::try_from(n).ok()?)?);
                 let v = spec.value(n);
-                Some(Item { id, name: descs[n].name, text: spec.text(n, v), places: spec.choices(n), v, d: descs[n] })
+                Some(Item {
+                    id,
+                    name: descs[n].name.into(),
+                    text: spec.text(n, v),
+                    places: spec.choices(n),
+                    v,
+                    d: descs[n],
+                })
             })
             .collect();
         // The picture beside the knobs on a phone held across, over them where it is tall.

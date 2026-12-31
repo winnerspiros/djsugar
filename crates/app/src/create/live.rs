@@ -14,11 +14,11 @@ use studio::param::{
     STRIP_TRIM, STRIP_WIDTH, Slot,
 };
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use super::Sound;
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, Decoded, TICK, What};
 use super::{Channel, Project};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use super::Sound;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use studio::fx::PluginRef;
 
@@ -380,6 +380,16 @@ impl Live {
     /// The note slot `slot` of our strip `strip` hears, in MIDI keys with cents as the fraction; 0 for none.
     pub fn pitch(&self, strip: usize, slot: usize) -> f32 {
         self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().meters.pitch(id, slot))
+    }
+
+    /// The outside plugins running, and where one is by our numbers: a strip's slot, or a channel's instrument.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn plugin(&self, n: usize, slot: Option<u8>) -> Option<(&studio::plugin::Plugins, studio::plugin::Place)> {
+        let (strip, slot) = match slot {
+            Some(k) => (*self.strips.get(n)?, Slot::Insert(k)),
+            None => (self.tracks.get(n).copied().flatten()?, Slot::Source),
+        };
+        Some((self.studio.plugins(), studio::plugin::Place { strip, slot }))
     }
 
     /// Picks the strip [`Live::scope`] hears.

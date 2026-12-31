@@ -2,6 +2,7 @@
 //! learned or automated from its menu), and an effect opened from its slot with its picture, its knobs by
 //! section, its presets, a second setting to compare with, its sidechain and the picker of every effect there is.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use djsugar_studio::automation::Scale;
@@ -46,6 +47,9 @@ pub enum Fx {
     Kind(u8),
     Shut,
     On,
+    /// An outside plugin: picked, its window, its knobs.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Plug(super::fxui_plug::Pl),
     /// The effect heard by itself: only what it changes.
     Delta,
     /// The setting kept beside this one, swapped in.
@@ -105,6 +109,11 @@ pub(super) enum Over {
     Presets,
     Keys,
     Chains,
+    /// An outside plugin's parameters, to pick its knobs from; and the outside instruments.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Parameters,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Instruments,
     /// The places of this stepped knob.
     Places(ParamId),
 }
@@ -127,6 +136,9 @@ pub struct Panel {
     pub(super) part: u8,
     /// The page of knobs shown, where not all of them fit, and how many there were when last drawn.
     pub(super) page: u8,
+    /// An outside plugin was just given its knobs: they are still to be read where they stand.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(super) fresh: bool,
     pages: u8,
     scroll: f32,
     was: f32,
@@ -169,6 +181,7 @@ pub(super) fn hz(f: f32) -> String {
     if f >= 1000.0 { format!("{}k", (f / 100.0).round() / 10.0) } else { format!("{f:.0}") }
 }
 
+#[cfg(test)]
 pub(super) fn fx_name(kind: u8) -> &'static str {
     effect_kind(kind).map_or("", EffectKind::name)
 }
@@ -183,7 +196,7 @@ fn kind_places(kind: &EffectKind, id: ParamId) -> Places {
 /// A knob on a board: what it is, its value in words, and the places of a stepped one.
 pub(super) struct Item {
     pub id: ParamId,
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub text: String,
     pub places: Places,
     pub v: f32,
@@ -449,6 +462,15 @@ impl Create {
         }
     }
 
+    /// What slot `x` holds, by name.
+    pub(super) fn slot_name(&self, x: &Insert) -> Cow<'static, str> {
+        match x.plugin.and_then(|n| self.project.plugins.get(usize::from(n))) {
+            // A file is named as its maker sells it; one without a file (an Audio Unit) only by its id.
+            Some(p) => p.file.file_stem().map_or(p.id.clone(), |f| f.to_string_lossy().into_owned()).into(),
+            None => effect_kind(x.kind).map_or("", EffectKind::name).into(),
+        }
+    }
+
     /// The effect whose panel is open.
     fn open_fx(&mut self) -> Option<&mut Insert> {
         let (i, k) = self.insert?;
@@ -531,10 +553,12 @@ impl Create {
             Fx::Shut => {
                 self.fx.over = Over::None;
                 // Shut with nothing picked, an empty slot has no panel to go back to.
-                if self.open_fx().is_none_or(|x| x.kind == 0) {
+                if self.open_fx().is_none_or(|x| x.is_empty()) {
                     self.insert = None;
                 }
             }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Fx::Plug(t) => self.plug_press(s, t),
             Fx::Kind(kind) => {
                 self.edit();
                 if let Some(ins) = self.open_fx() {
@@ -637,7 +661,7 @@ impl Create {
         }
     }
 
-    fn show(&mut self, over: Over) {
+    pub(super) fn show(&mut self, over: Over) {
         self.fx.over = if self.fx.over == over { Over::None } else { over };
         self.fx.scroll = 0.0;
     }
@@ -709,30 +733,35 @@ impl Create {
         let room = (r.w - 420.0).clamp(60.0, 150.0);
         x += S2 + p.text_in(x + S2, y + 30.0, room, Style::new(14.0, Weight::Bold, TEXT), &st.name) + S3;
         let kw = 132.0;
-        let filled: Vec<(usize, u8, bool)> =
-            st.inserts.iter().enumerate().filter(|x| x.1.kind > 0).map(|(n, x)| (n, x.kind, x.off)).collect();
-        for (n, kind, off) in filled {
-            let label = effect_kind(kind).map_or("", EffectKind::name);
+        let filled: Vec<(usize, Cow<'static, str>, bool)> = (st.inserts.iter().enumerate())
+            .filter(|x| !x.1.is_empty())
+            .map(|(n, x)| (n, self.slot_name(x), x.off))
+            .collect();
+        for (n, label, off) in &filled {
             let w = (p.text_width(kit::LABEL, label) + 18.0).max(TOUCH);
             if x + w > r.x + r.w - kw - S3 {
                 break;
             }
-            let look = match (n == usize::from(k), off) {
+            let look = match (*n == usize::from(k), *off) {
                 (true, _) => kit::Look::On(tint),
                 (_, true) => kit::Look::Quiet,
                 _ => kit::Look::Plain,
             };
-            kit::button(p, s, Rect::new(x, y, w, TOUCH), label, look, Target::Create(Cr::Fx(Fx::Slot(n as u8))));
+            kit::button(p, s, Rect::new(x, y, w, TOUCH), label, look, Target::Create(Cr::Fx(Fx::Slot(*n as u8))));
             x += w + S1;
         }
-        let name = effect_kind(ins.kind).map_or("PICK", EffectKind::name);
+        let name = if ins.is_empty() { "PICK".into() } else { self.slot_name(&ins) };
         let change = Rect::new(r.x + r.w - kw - S2, y, kw, TOUCH);
         chip(p, s, change, &format!("{name}  v"), self.fx.over == Over::Picker, Cr::Fx(Fx::Pick));
         let body = Rect::new(r.x + S2, y + TOUCH + S1, r.w - S4, r.h - TOUCH - S2 - S1);
         match self.fx.over {
-            Over::Picker => return self.picker(p, s, body, ins.kind),
+            Over::Picker => return self.picker(p, s, body, &ins),
             Over::Chains => return self.chain_list(p, s, body),
             _ => {}
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if ins.plugin.is_some() {
+            return self.plug_panel(p, s, body, (i, k), &ins, tint);
         }
         let Some(kind) = effect_kind(ins.kind) else { return };
         let used = self.tools(p, s, body, (i, k), &ins, tint);
@@ -853,7 +882,7 @@ impl Create {
             .map(|(n, d)| {
                 let v = d.from_unit(ins.knobs[n]);
                 let id = ParamId::new(i as u16, Slot::Insert(k), n as u8);
-                Item { id, name: own_name(d), text: spec.text(n, v), places: spec.choices(n), v, d: *d }
+                Item { id, name: own_name(d).into(), text: spec.text(n, v), places: spec.choices(n), v, d: *d }
             })
             .collect();
         self.board(p, s, Rect::new(r.x, y, r.w, r.y + r.h - y), &items, tint);
@@ -885,7 +914,7 @@ impl Create {
             let Some(names) = x.places else { continue };
             let on = (x.v.round().max(0.0) as usize).min(names.len() - 1);
             let open = Cr::Fx(Fx::Places(x.id));
-            self.steps(p, s, bar(y, m), (x.name, low), names, on, open, |v| Cr::Fx(Fx::Choose(x.id, v)));
+            self.steps(p, s, bar(y, m), (&x.name, low), names, on, open, |v| Cr::Fx(Fx::Choose(x.id, v)));
         }
         let more = |p: &mut Painter, s: &mut State, b: Rect, page: usize, pages: usize| {
             chip(p, s, b, &format!("{}/{pages} >", page % pages + 1), false, Cr::Fx(Fx::Page));
@@ -914,7 +943,7 @@ impl Create {
             for (m, x) in shown.iter().enumerate() {
                 let at = self.project.learned(x.id).unwrap_or_default();
                 let centred = x.d.min < 0.0 && x.d.max > 0.0;
-                dial(p, s, cell(m), r, &Dial { name: x.name, text: &x.text, at, tint, centred }, x.id);
+                dial(p, s, cell(m), r, &Dial { name: &x.name, text: &x.text, at, tint, centred }, x.id);
             }
             if pages > 1 {
                 let c = cell(cells - 1);
@@ -978,7 +1007,7 @@ impl Create {
     }
 
     /// Every effect there is, shelf after shelf along the rows, each shelf's name over its first.
-    fn picker(&mut self, p: &mut Painter, s: &mut State, r: Rect, now: u8) {
+    fn picker(&mut self, p: &mut Painter, s: &mut State, r: Rect, open: &Insert) {
         const TILE: f32 = 100.0;
         const NAME: f32 = 18.0;
         let cols = ((r.w / TILE).floor() as usize).max(2);
@@ -998,7 +1027,8 @@ impl Create {
             }
             chip(p, s, Rect::new(x, y + NAME, w - S1, TOUCH), name, on, Cr::Fx(t));
         };
-        if now > 0 {
+        let now = open.kind;
+        if !open.is_empty() {
             tile(p, s, None, "REMOVE", false, Fx::Kind(0));
         }
         tile(p, s, None, "CANCEL", false, Fx::Shut);
@@ -1014,12 +1044,16 @@ impl Create {
                 tile(p, s, first.then(|| g.name()), kind.name(), k as u8 + 1 == now, Fx::Kind(k as u8 + 1));
             }
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        for (k, (name, t)) in super::fxui_plug::shelf(false).iter().enumerate() {
+            tile(p, s, (k == 0).then_some("Plugins"), name, false, Fx::Plug(*t));
+        }
         let end = r.y + n.div_ceil(cols) as f32 * row;
         self.scrolled(r, end);
     }
 
     /// Rows with an optional way to forget each, scrolled together.
-    fn rows(&mut self, p: &mut Painter, s: &mut State, r: Rect, rows: &[(String, bool, Fx, Option<Fx>)]) {
+    pub(super) fn rows(&mut self, p: &mut Painter, s: &mut State, r: Rect, rows: &[(String, bool, Fx, Option<Fx>)]) {
         // Short names stand closer.
         let longest = rows.iter().map(|x| p.text_width(kit::LABEL, &x.0)).fold(0.0, f32::max);
         let cols = ((r.w / (longest + 40.0).clamp(120.0, 280.0)).floor() as usize).max(1);

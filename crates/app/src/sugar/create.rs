@@ -18,6 +18,8 @@ use super::{fade, hit};
 
 mod fxui;
 mod fxui_pics;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod fxui_plug;
 mod fxui_synth;
 mod kit;
 mod mixer;
