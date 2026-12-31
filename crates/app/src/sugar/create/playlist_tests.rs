@@ -628,6 +628,39 @@ fn a_point_and_a_clips_knob_are_typed_in_their_own_units() {
 }
 
 #[test]
+fn a_box_cuts_out_what_it_holds() {
+    let mut s = song(DESK);
+    let group = 3;
+    s.create.project.clips = [0, 1, 2]
+        .map(|t| Clip { group: if t < 2 { group } else { 0 }, ..Clip::new(t, 0, 64, Kind::Pattern(0)) })
+        .into();
+    s.create.list.tool = Tool::Select;
+    let draw = |s: &mut State| {
+        s.create.choose(Vec::new(), None);
+        paint_at(s, DESK.0, DESK.1);
+        // From an empty track up over two tracks, a beat either way to the snap.
+        let (a, b) = (on(s, 47.6, 3.0, 0.5), on(s, 16.3, 1.0, 0.5));
+        drag(s, Cr::Lane, a, b);
+    };
+    draw(&mut s);
+    assert!(s.create.box_cuts().is_some());
+    pick(&mut s, DESK, Menu::Clip, Cr::Song(Sg::Clip(Ct::SplitBox)));
+    let chosen: Vec<_> = s.create.chosen_clips().iter().map(|&i| places(&s)[i]).collect();
+    assert_eq!(chosen, [(1, 16, 32), (2, 16, 32)], "what was in it, without the group's first clip");
+    let mut all = places(&s);
+    all.sort_unstable();
+    assert_eq!(all[0], (0, 0, 64));
+    assert_eq!(all[1..4], [(1, 0, 16), (1, 16, 32), (1, 48, 16)]);
+    assert!(s.create.box_cuts().is_none(), "done once");
+    s.create_key(Key::Delete, Mods::default());
+    assert_eq!(places(&s).len(), 5);
+    for _ in 0..2 {
+        s.create_key(Key::Char('z'), CTRL);
+    }
+    assert_eq!(places(&s).len(), 3, "undone in two steps");
+}
+
+#[test]
 fn a_line_stays_in_time_as_its_clip_is_pulled_and_goes_with_it_when_stretched() {
     let mut s = song(DESK);
     let param = ParamId::new(1, Slot::Strip, STRIP_PAN);

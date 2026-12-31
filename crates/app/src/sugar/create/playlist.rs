@@ -122,6 +122,8 @@ pub enum Ct {
     Group,
     Split,
     SplitHere,
+    /// Cut along the box last drawn, what was in it chosen.
+    SplitBox,
     Unique,
     Merge,
     /// A clip for each channel its pattern plays, a track each.
@@ -403,6 +405,8 @@ pub struct List {
     tapped_clip: Option<(usize, std::time::Instant)>,
     /// The chosen clips, in order, when there is more than one; `Create::clip` leads them.
     pub(super) sel: Vec<usize>,
+    /// The box the chosen clips were chosen with: from and to in ticks, its first and last track.
+    boxed: Option<(u32, u32, usize, usize)>,
     /// The chosen clips as they were when taken.
     pub(super) taken: Vec<Clip>,
     pub(super) copied: Vec<Clip>,
@@ -472,6 +476,7 @@ impl Default for List {
             loose: false,
             tapped_clip: None,
             sel: Vec::new(),
+            boxed: None,
             taken: Vec::new(),
             copied: Vec::new(),
             hold: None,
@@ -549,7 +554,42 @@ impl Create {
         v.dedup();
         self.clip = lead.filter(|i| v.contains(i)).or(v.first().copied());
         self.list.sel = if v.len() > 1 { v } else { Vec::new() };
-        self.list.point = 0;
+        (self.list.point, self.list.boxed) = (0, None);
+    }
+
+    /// The box the chosen clips were chosen with, while an edge of it runs through one of them.
+    pub(super) fn box_cuts(&self) -> Option<(u32, u32, usize, usize)> {
+        let b = self.list.boxed?;
+        let through = |c: &Clip| [b.0, b.1].iter().any(|&t| c.at_ticks() < t && t < c.end_ticks());
+        let on = self.chosen_clips();
+        on.iter()
+            .filter_map(|&i| self.project.clips.get(i))
+            .any(|c| (b.2..=b.3).contains(&c.track) && through(c))
+            .then_some(b)
+    }
+
+    /// Cuts the chosen clips along the box they were chosen with: what was in it is chosen, to be moved, copied or
+    /// deleted without the rest.
+    pub(super) fn cut_box(&mut self) {
+        let Some((a, b, top, low)) = self.box_cuts() else { return };
+        let on: Vec<usize> = self.chosen_clips();
+        let old = self.project.clips.len();
+        for t in [b, a] {
+            self.cut_at(t, |i, c| on.contains(&i) && (top..=low).contains(&c.track));
+        }
+        let clips = &self.project.clips;
+        let inside = |i: &usize| {
+            let c = &clips[*i];
+            (*i >= old || on.contains(i)) && (top..=low).contains(&c.track) && c.at_ticks() >= a && c.end_ticks() <= b
+        };
+        let v: Vec<usize> = (0..clips.len()).filter(inside).collect();
+        // Parts of a group are one of their own, or the rest of it would come along.
+        let last = clips.iter().map(|c| c.group).max().unwrap_or(0);
+        for &i in &v {
+            let c = &mut self.project.clips[i];
+            c.group += if c.group > 0 { last } else { 0 };
+        }
+        self.choose(v, None);
     }
 
     /// Keeps the song for undo, once a touch, as it first changes it.
@@ -1266,6 +1306,10 @@ impl Create {
                 };
                 v.extend(self.project.clips.iter().enumerate().filter(|(_, c)| hit(c)).map(|(i, _)| i));
                 self.choose(v, None);
+                let snap = self.move_snap();
+                let edge = |t: f32| nearest(t as i64, snap).max(0) as u32;
+                let tracks = (top.max(0.0) as usize, (low.ceil() as usize).saturating_sub(1));
+                self.list.boxed = (!add).then_some((edge(a), edge(b), tracks.0, tracks.1));
             }
             Hold::Slice { tick, from, to } => {
                 let tracks = from.min(to).max(0) as usize..=from.max(to).max(0) as usize;

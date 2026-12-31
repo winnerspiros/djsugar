@@ -185,6 +185,10 @@ impl Create {
                 self.touch.lane_edit = false;
                 return self.cut_at((at * STEP as f32) as u32, |i, _| v.is_empty() || v.contains(&i));
             }
+            Ct::SplitBox => {
+                self.touch.lane_edit = false;
+                return self.cut_box();
+            }
             Ct::Bounce => return self.bounce(s),
             Ct::Stems => return self.split_stems(s),
             Ct::Halve => return self.right_tempo(s, 0.5),
