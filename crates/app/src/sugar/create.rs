@@ -39,6 +39,7 @@ mod playlist_do;
 mod playlist_draw;
 mod playlist_match;
 mod playlist_menu;
+mod playlist_more;
 mod playlist_perf;
 #[cfg(test)]
 mod playlist_tests;
