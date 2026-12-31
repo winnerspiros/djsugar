@@ -153,7 +153,7 @@ impl Create {
         }
         if self.makes_its_sound() && x + 104.0 <= end {
             let on = self.panel.keeping.is_some();
-            x = chip(p, s, Rect::new(x, y, 98.0, 36.0), "To audio", on, Cr::Sound(Sp::Keep)) + 6.0;
+            x = chip(p, s, Rect::new(x, y, 98.0, 36.0), "To audio", on, Cr::Sound(Sp::ToAudio)) + 6.0;
         }
         x
     }
@@ -212,7 +212,7 @@ mod tests {
     fn a_designed_note_becomes_a_sample_on_a_channel_of_its_own_in_tune() {
         let mut s = open("808 sub");
         paint_at(&mut s, 890.0, 411.0);
-        assert!(s.rect_of(Target::Create(Cr::Sound(Sp::Keep))).is_some());
+        assert!(s.rect_of(Target::Create(Cr::Sound(Sp::ToAudio))).is_some());
         let was = s.create.project.channels.len();
         let dir = std::env::temp_dir().join(format!("create-keep-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -236,6 +236,6 @@ mod tests {
         assert!((key - 36.0).abs() < 0.3, "{key}");
         let _ = std::fs::remove_dir_all(dir);
         paint_at(&mut s, 890.0, 411.0);
-        assert!(s.rect_of(Target::Create(Cr::Sound(Sp::Keep))).is_none(), "a sample is audio already");
+        assert!(s.rect_of(Target::Create(Cr::Sound(Sp::ToAudio))).is_none(), "a sample is audio already");
     }
 }

@@ -37,6 +37,7 @@ pub fn hint(t: Pd) -> (&'static str, &'static str) {
         Pd::Row(_) => "Chooses the pad; drag for the rows below",
         Pd::StepPage => "The next bar of the pattern",
         Pd::Kit(_) => "Puts this kit on the pads; keys, strips and notes stay",
+        Pd::Rename => "Type a name for the pad",
         Pd::KeepKit => "Keeps the pads as a kit of your own",
         Pd::EmptyKit => "Takes everything off the pads",
         Pd::File(_) | Pd::Preset(_) => "Plays it on this channel",

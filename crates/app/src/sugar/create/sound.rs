@@ -63,7 +63,7 @@ pub enum Sp {
     /// The drum put on the song's root note, or back where it was made.
     InKey,
     /// The instrument's note kept as audio on a new channel.
-    Keep,
+    ToAudio,
     /// The library song picked, split into stems that become channels.
     Stems,
 }
@@ -301,7 +301,7 @@ impl Create {
                 self.start(s);
                 self.drum_in_key();
             }
-            Sp::Keep => self.keep_note(s),
+            Sp::ToAudio => self.keep_note(s),
             Sp::ToNotes => self.tune_to_notes(s),
             Sp::ToKeys => match own_dir("maps") {
                 Some(dir) => self.tune_to_keys(s, &dir),

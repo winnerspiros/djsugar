@@ -700,9 +700,9 @@ impl Live {
             let Some(channel) = self.tracks.iter().position(|t| *t == Some(r.track)) else { continue };
             let vel = (r.velocity * 127.0).clamp(1.0, 127.0) as u8;
             // Said to be playing either way: a roll while stopped is no row of steps.
-            out.push(Heard::Down { channel, key: r.key, vel, playing: true });
+            out.push(Heard::Down { channel, key: r.key, vel, playing: true, along: false });
             // The engine puts each on its line, so nothing is taken off for how late it is heard.
-            let on = Stroke { channel: channel as u16, key: r.key, vel, tick: r.tick };
+            let on = Stroke { channel: channel as u16, key: r.key, vel, tick: r.tick, along: false };
             if playing {
                 self.take.stroke(on, here);
                 let off = Stroke { vel: 0, tick: r.tick + r.every as f64 * 0.5, ..on };
