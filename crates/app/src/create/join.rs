@@ -35,6 +35,7 @@ pub fn add(p: &mut Project, from: Project) {
     p.channels.extend(from.channels.into_iter().map(|mut c| {
         (c.id, c.strip) = (0, c.strip + strips);
         c.layers.iter_mut().for_each(|l| *l += channels);
+        c.pad_strips(|s| Some(s + strips));
         c
     }));
     p.give_ids();
@@ -98,7 +99,7 @@ mod tests {
     use djsugar_studio::param::{ParamId, STRIP_GAIN};
 
     use super::super::devices::Zone;
-    use super::super::{Clip, Insert, Point, SendTo};
+    use super::super::{Clip, Insert, Point, SendTo, Sound};
     use super::*;
 
     #[test]
@@ -108,6 +109,9 @@ mod tests {
         q.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: false }];
         q.strips[2].inserts[0] = Insert { key: Some(0), ..Insert::new(6) };
         q.channels[0].layers = vec![1];
+        let mut kit = super::super::pads::Kit::drums();
+        kit.pads[2].strip = Some(3);
+        q.channels[3].sound = Sound::Kit(kit);
         let ride = |param| Kind::Automation { param, points: vec![Point::new(0.0, 1.0)] };
         q.clips.push(Clip::new(1, 0, 16, ride(ParamId::new(2, Slot::Strip, STRIP_GAIN))));
         q.clips.push(Clip::new(2, 0, 16, ride(TEMPO)));
@@ -131,6 +135,8 @@ mod tests {
         assert_eq!((p.strips[6].inserts[0].key, &p.channels[5].layers[..]), (Some(5), &[6][..]));
         assert_eq!(p.clips[2].kind, ride(ParamId::new(6, Slot::Strip, STRIP_GAIN)));
         assert_eq!((p.channels[5].strip, p.strips[4].name.as_str()), (5, "Other"));
+        let Sound::Kit(kit) = &p.channels[8].sound else { panic!("pads") };
+        assert_eq!(kit.pads[2].strip, Some(7), "a pad's strip is still its own");
         assert_eq!(Project::from_json(&p.to_json()).unwrap(), p);
     }
 }

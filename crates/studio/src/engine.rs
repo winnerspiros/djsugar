@@ -168,7 +168,12 @@ struct Repeated {
     left: usize,
     /// Not struck yet.
     new: bool,
+    /// Let go before its first strike: a tap, heard once.
+    tap: bool,
 }
+
+/// How long a tap is held, in seconds.
+const TAP: f32 = 0.03;
 
 /// A line closer than this part of the way after the first strike is passed by: the two would be a stumble.
 const STUMBLE: f64 = 0.35;
@@ -399,15 +404,32 @@ impl Engine {
         let ours = |r: &Option<Repeated>| r.is_some_and(|r| (r.track, r.key) == (track, key));
         let there = self.repeats.iter().position(ours);
         if velocity <= 0.0 {
-            if let Some(i) = there {
-                self.repeats[i] = None;
+            let Some(r) = there.and_then(|i| self.repeats[i].as_mut()) else { return };
+            if r.new {
+                r.tap = true;
+            } else if !r.tap {
                 self.graph.note(track, key, 0.0);
+                self.repeats.iter_mut().filter(|r| ours(r)).for_each(|r| *r = None);
             }
         } else if let Some(r) = there.and_then(|i| self.repeats[i].as_mut()) {
             (r.velocity, r.every) = (velocity, every);
+            // Struck anew right after a tap, it starts over.
+            if std::mem::take(&mut r.tap) {
+                (r.left, r.new) = (0, true);
+            }
         } else if let Some(free) = self.repeats.iter_mut().find(|r| r.is_none()) {
-            *free = Some(Repeated { track, key, velocity, every, left: 0, new: true });
+            *free = Some(Repeated { track, key, velocity, every, left: 0, new: true, tap: false });
         }
+    }
+
+    /// Strikes `r` once, and tells of it.
+    fn sound(&mut self, r: Repeated) {
+        let Repeated { track, key, velocity, every, .. } = r;
+        self.graph.note(track, key, 0.0);
+        self.graph.note(track, key, velocity);
+        // To the tick: on a line it is a sample's part off.
+        let tick = self.graph.tempo.tick_at(self.pos as f64).round();
+        let _ = self.struck.try_send(Struck { track, key, velocity, tick, every });
     }
 
     /// Strikes the repeated notes whose time has come; the frames until the next one's does.
@@ -415,14 +437,15 @@ impl Engine {
         let mut next = usize::MAX;
         for i in 0..REPEATS {
             let Some(mut r) = self.repeats[i] else { continue };
-            if r.left == 0 {
+            if r.left == 0 && r.tap && !r.new {
                 self.graph.note(r.track, r.key, 0.0);
-                self.graph.note(r.track, r.key, r.velocity);
-                // To the tick: on a line it is a sample's part off.
-                let tick = self.graph.tempo.tick_at(self.pos as f64).round();
-                let Repeated { track, key, velocity, every, .. } = r;
-                let _ = self.struck.try_send(Struck { track, key, velocity, tick, every });
-                (r.left, r.new) = (self.to_line(every, r.new), false);
+                self.repeats[i] = None;
+                continue;
+            }
+            if r.left == 0 {
+                self.sound(r);
+                let hold = if r.tap { (TAP * self.rate) as usize } else { self.to_line(r.every, r.new) };
+                (r.left, r.new) = (hold, false);
                 self.repeats[i] = Some(r);
             }
             next = next.min(r.left);
@@ -434,7 +457,7 @@ impl Engine {
     fn again(&mut self) {
         for i in 0..REPEATS {
             if let Some(r) = self.repeats[i] {
-                self.repeats[i] = Some(Repeated { left: self.to_line(r.every, false), ..r });
+                self.repeats[i] = Some(Repeated { left: if r.new { 0 } else { self.to_line(r.every, false) }, ..r });
             }
         }
     }
@@ -810,6 +833,11 @@ mod tests {
         render(&mut e, 5_500, 100);
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
         assert_eq!(onsets(&render(&mut e, 10_000, 256)), [0, 6_500]);
+        // Let go before the engine came to it, it is struck once.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.notes().repeat(track, 60, 1.0, PPQ / 4);
+        s.notes().repeat(track, 60, 0.0, 0);
+        assert_eq!((onsets(&render(&mut e, 10_000, 256)), s.struck().count()), (vec![0], 1));
         // Stopped, it goes by its own time, without a hitch in the sound's thread.
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
