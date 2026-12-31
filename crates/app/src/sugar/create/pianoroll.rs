@@ -178,7 +178,7 @@ pub enum Pr {
     Invert,
     /// Time put in, or taken out, where the chosen notes are, or a bar of it at the marker.
     Space(bool),
-    /// A marker put at the cursor, or taken from it; and marker `n` of the pattern tapped.
+    /// A named place put at the marker, or taken from it; and named place `n` of the pattern tapped.
     MarkHere,
     Mark(u16),
     /// A setting of the open tool's knobs taken, ready-made ones first, or taken away while FORGET is on; and
@@ -3063,7 +3063,7 @@ mod tests {
         let under = s.hits.iter().rev().find(|h| h.rect.hit(flag.x + 4.0, ruler)).map(|h| h.target);
         assert_eq!(under, Some(Target::Create(Cr::Roll(Pr::Ruler))), "the ruler over it is free");
         swipe(&mut s, Pr::Mark(1), &[(flag.x + 4.0, flag.y + 4.0)]);
-        assert_eq!(s.create.roll.marker, 16 * STEP, "a tap takes the cursor there");
+        assert_eq!(s.create.roll.marker, 16 * STEP, "a tap takes the marker there");
         swipe(&mut s, Pr::Mark(1), &[(flag.x + 4.0, flag.y + 4.0)]);
         assert!(s.create.naming.is_some(), "a second tap names it");
         s.create.typed_mut().clear();
@@ -3409,7 +3409,7 @@ mod tests {
         s.create.roll.marker = 5 * STEP;
         s.create_key(Key::Char('l'), shift());
         let bar = s.create.project.bar_steps();
-        assert_eq!(s.create.roll_looped(), Some((0, bar * STEP)), "none chosen: the cursor's bar");
+        assert_eq!(s.create.roll_looped(), Some((0, bar * STEP)), "none chosen: the marker's bar");
         s.create.pattern = s.create.project.add_pattern();
         paint_at(&mut s, PHONE.0, PHONE.1);
         assert_eq!(s.create.roll_looped(), None, "another pattern is not looped");

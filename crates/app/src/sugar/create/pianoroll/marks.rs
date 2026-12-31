@@ -1,4 +1,5 @@
-//! Markers along a pattern: named places at the top of the piano roll, to find the parts of a long pattern by.
+//! Named places along a pattern: flags at the top of the piano roll, to find the parts of a long pattern by.
+//! (The roll's own marker is where notes are put in and playing starts; these are places it can go to.)
 
 use super::super::{Create, Named};
 use crate::create::{Marker, STEP};
@@ -12,8 +13,8 @@ impl Create {
         self.project.patterns.get(self.pattern).map_or(&[], |p| p.marks.as_slice())
     }
 
-    /// A marker at the cursor's step, named as the first part of a song not yet marked; one that stands there
-    /// already is taken away.
+    /// A named place at the marker's step, called after the first part of a song not yet there; one that
+    /// stands there already is taken away.
     pub(super) fn roll_mark(&mut self) {
         let at = self.roll.marker / STEP;
         let free = PARTS.iter().find(|n| self.roll_marks().iter().all(|m| m.name != **n));
@@ -26,8 +27,8 @@ impl Create {
         }
     }
 
-    /// The cursor to the next marker after it, or to the last before it, brought into view; with none that way
-    /// it stays.
+    /// The marker to the next named place after it, or to the last before it, brought into view; with none
+    /// that way it stays.
     pub(super) fn roll_to_mark(&mut self, forward: bool) {
         let (at, marks) = (self.roll.marker, self.roll_marks().iter().map(|m| m.at * STEP));
         let to = if forward { marks.clone().find(|m| *m > at) } else { marks.rev().find(|m| *m < at) };
@@ -40,7 +41,8 @@ impl Create {
         }
     }
 
-    /// Marker `i` is tapped: the cursor goes to it; tapped with the cursor on it already, its name is typed.
+    /// Named place `i` is tapped: the marker goes to it; tapped with the marker on it already, its name is
+    /// typed.
     pub(super) fn roll_mark_tap(&mut self, s: &mut State, i: usize) {
         let Some(at) = self.roll_marks().get(i).map(|m| m.at * STEP) else { return };
         if self.roll.marker == at {
