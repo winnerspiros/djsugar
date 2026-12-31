@@ -129,6 +129,9 @@ impl Create {
     /// another oscillator plays that, which is then the one drawn on.
     pub(super) fn draw_open(&mut self, s: &mut State) {
         let Some(spec) = self.deep() else { return };
+        if self.wave_reading() {
+            return say(s, "Still reading its cycles".into());
+        }
         let (c, o) = (self.channel, self.wave.osc);
         let on = |o: usize| spec.value(at::OSC + o * at::PER_OSC + at::TABLE) as usize;
         let heard = |o: usize| spec.value(at::OSC + o * at::PER_OSC + at::LEVEL) > 0.0;
@@ -142,7 +145,7 @@ impl Create {
                 say(s, "The channel's own table, which another oscillator plays too".into());
             }
             _ => {
-                // An own table still being read, or whose file is gone, is drawn from the start.
+                // An own table whose file is gone is drawn from the start.
                 let from = Table::named(on(o)).unwrap_or_else(Table::basic);
                 self.edit();
                 self.put_sheet(c, o, Arc::new(Sheet::from_table(from)));

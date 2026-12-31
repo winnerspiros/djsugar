@@ -210,10 +210,9 @@ impl Create {
             kit::tool(p, s, b, (Some(Icon::Split), label), look, Target::Create(Cr::Pads(Pd::Chop)));
             return;
         };
-        let sense = format!("Hits {:.0}%", self.pads.sense * 100.0);
-        let tempo = format!("{:.0} BPM", bpm.unwrap_or(self.project.bpm));
+        let tempo = format!("{:.0}", bpm.unwrap_or(self.project.bpm));
         let items = [
-            (sense.as_str(), false, Pd::Menu(Menu::Hits)),
+            ("Hits", false, Pd::Menu(Menu::Hits)),
             ("Slice by", false, Pd::Menu(Menu::Slice)),
             ("Cut", false, Pd::CutHere),
             ("Join", false, Pd::Join),

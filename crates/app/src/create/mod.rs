@@ -27,6 +27,7 @@ pub mod listen;
 pub mod live;
 pub mod look;
 pub mod midi;
+pub mod outside;
 pub mod pads;
 mod play;
 pub mod plugins;
@@ -41,6 +42,7 @@ pub mod surface;
 pub mod sync;
 pub mod synths;
 pub mod tables;
+pub mod tie_sets;
 pub mod tools;
 
 use djsugar_studio::fx::PluginRef;

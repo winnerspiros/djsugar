@@ -7,6 +7,7 @@ use crate::create::{NAMES, Note, STEP};
 
 mod ideas;
 mod more;
+pub mod presets;
 pub use ideas::{Around, fitted, run as suggested};
 pub use more::{CHOOSE, MORE, More, props_start, space};
 
@@ -96,6 +97,7 @@ pub enum Tool {
     Melody,
     Bass,
     Voices,
+    Groove,
 }
 
 /// How a knob's value reads.
@@ -146,7 +148,7 @@ const SHAPES: &[&str] = &["Sine", "Triangle", "Saw up", "Saw down", "Square", "S
 pub const KNOBS: usize = 14;
 
 impl Tool {
-    pub const ALL: [Tool; 22] = [
+    pub const ALL: [Tool; 23] = [
         Tool::Quantize,
         Tool::Chop,
         Tool::Strum,
@@ -169,6 +171,7 @@ impl Tool {
         Tool::Melody,
         Tool::Bass,
         Tool::Voices,
+        Tool::Groove,
     ];
 
     /// The knob that says which idea of many is given, of the tools that have one.
@@ -210,6 +213,7 @@ impl Tool {
             Tool::Melody => "Melody",
             Tool::Bass => "Bass line",
             Tool::Voices => "Voices",
+            Tool::Groove => "Groove",
         }
     }
 
@@ -314,6 +318,7 @@ impl Tool {
             Tool::Melody => ideas::MELODY,
             Tool::Bass => ideas::BASS,
             Tool::Voices => ideas::VOICES,
+            Tool::Groove => more::GROOVE,
         }
     }
 
@@ -352,6 +357,7 @@ impl Tool {
             Tool::Chords | Tool::Melody | Tool::Bass | Tool::Voices => {
                 return ideas::run(self, notes, sel, k, c, &Around::default());
             }
+            Tool::Groove => more::groove(&mut part, k, c),
         }
         // A riff is new: what was there stays beside it.
         join(if self == Tool::Riff { notes.to_vec() } else { rest }, part)

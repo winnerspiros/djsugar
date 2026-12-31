@@ -388,6 +388,7 @@ fn pads(t: Pd) -> Option<(Icon, u8)> {
                 Menu::Notes => Icon::Piano,
                 Menu::Fill => Icon::Pencil,
                 Menu::Beat => Icon::Wand,
+                Menu::Roll => Icon::Loop,
             },
             1,
         ),
@@ -412,6 +413,8 @@ fn sound(t: Sp) -> Option<(Icon, u8)> {
         Sp::Table => (Icon::Sound, 2),
         Sp::Reset => (Icon::Rotate, 2),
         Sp::Stems => (Icon::Stems, 0),
+        Sp::InKey => (Icon::Key, 1),
+        Sp::ToAudio => (Icon::Sound, 2),
         _ => return None,
     })
 }

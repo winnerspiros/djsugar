@@ -60,6 +60,10 @@ pub enum Sp {
     ToNotes,
     /// The notes heard in the sample as a multi-sample on a new channel, each on its own key.
     ToKeys,
+    /// The drum put on the song's root note, or back where it was made.
+    InKey,
+    /// The instrument's note kept as audio on a new channel.
+    ToAudio,
     /// The library song picked, split into stems that become channels.
     Stems,
 }
@@ -110,6 +114,7 @@ pub struct Panel {
     look: Option<Look>,
     looking: Option<Arc<Mutex<Option<Look>>>>,
     split: Option<(String, Arc<Mutex<Option<Split>>>)>,
+    pub(super) keeping: Option<super::sound_keep::Keeping>,
     wave: Rect,
     /// The trim edge a drag on the waveform holds: start or end.
     holding_end: bool,
@@ -123,7 +128,7 @@ impl std::fmt::Debug for Panel {
 
 impl Panel {
     pub fn busy(&self) -> bool {
-        self.heard.is_some() || self.looking.is_some() || self.split.is_some()
+        self.heard.is_some() || self.looking.is_some() || self.split.is_some() || self.keeping.is_some()
     }
 }
 
@@ -216,14 +221,19 @@ impl Create {
 
     /// Plays the open channel's sound once it is built.
     pub(super) fn audition(&mut self) {
-        let key = match &self.project.channels[self.channel].sound {
+        let key = self.audition_key();
+        self.sound_key(key);
+    }
+
+    /// The key the open channel's sound is best heard at.
+    pub(super) fn audition_key(&self) -> u8 {
+        match &self.project.channels[self.channel].sound {
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].audition_key(),
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
             Sound::Sample(..) => self.project.channels[self.channel].step_key(),
             Sound::Kit(_) => self.pad_key(),
             _ => 60,
-        };
-        self.sound_key(key);
+        }
     }
 
     /// Plays `key` on the open channel at the next frame, letting go of the one still heard.
@@ -287,6 +297,11 @@ impl Create {
             }
             Sp::Stems => self.split_picked(s),
             Sp::Tune => self.tune_by_ear(s),
+            Sp::InKey => {
+                self.start(s);
+                self.drum_in_key();
+            }
+            Sp::ToAudio => self.keep_note(s),
             Sp::ToNotes => self.tune_to_notes(s),
             Sp::ToKeys => match own_dir("maps") {
                 Some(dir) => self.tune_to_keys(s, &dir),
@@ -298,6 +313,7 @@ impl Create {
                 self.edit();
                 self.project.channels[ch].sound = Sound::Table(path);
                 self.project.channels[ch].knobs.clear();
+                self.wave_open();
                 self.start(s);
                 self.audition();
             }
@@ -592,6 +608,7 @@ impl Create {
             }
         }
         self.look_tick();
+        self.keep_tick(s);
         let Some((title, slot)) = &self.panel.split else { return };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         let title = title.clone();
@@ -675,14 +692,21 @@ impl Create {
             x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "Edit", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
         }
         x = self.to_pads_chip(p, s, Rect::new(x, y, 84.0, 36.0));
+        x = self.keep_chips(p, s, (x, y), r.x + r.w - 192.0);
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
         self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
-        self.wave_chip(p, s, Rect::new(r.x + r.w - 92.0 - 2.0 * 92.0, y, 84.0, 36.0));
+        // Beside the knobs, and the plugins where there are any.
+        let beside = if cfg!(any(target_os = "android", target_os = "ios")) { 2.0 } else { 3.0 };
+        self.wave_chip(p, s, Rect::new(r.x + r.w - 92.0 * beside, y, 84.0, 36.0));
         let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
         if self.wave_shown() {
             return self.wave_page(p, s, body);
+        }
+        self.hardware_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
+        if self.hardware_shown() {
+            return self.hardware(p, s, body);
         }
         if self.knobs_shown() {
             return self.synth_panel(p, s, body);

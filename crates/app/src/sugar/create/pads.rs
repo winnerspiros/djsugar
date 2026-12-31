@@ -3,6 +3,7 @@
 //! their keys.
 
 mod dials;
+mod hints;
 mod kits;
 mod menu;
 mod shape;
@@ -17,6 +18,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use self::dials::Dial;
+pub use self::hints::hint;
 pub use self::menu::Menu;
 use self::menu::source_name;
 use super::kit::{self, S1, S2};
@@ -98,6 +100,8 @@ const STEPS: u8 = 4;
 const KITS: u8 = 5;
 /// Taller than this, the pages leave room for another under them.
 const TWO: f32 = 620.0;
+/// Narrower than this and taller than wide, the page stands under the pads.
+const UPRIGHT: f32 = 640.0;
 /// Two taps on a dial this close put it back where it starts.
 const TWICE: Duration = Duration::from_millis(350);
 const BANKS: [&str; PADS / BANK] = ["A", "B", "C", "D"];
@@ -114,7 +118,7 @@ const TOOL: f32 = 48.0;
 const LINE: f32 = 42.0;
 const DIAL_H: f32 = 62.0;
 const FILE_ROW: f32 = 48.0;
-/// The width of the switch to one pad's sixteen levels, and of the one to the instrument's knobs.
+/// The width of the switches under the pads, and of the one to the instrument's knobs.
 const LEVELS: f32 = 56.0;
 const KNOBS: f32 = 66.0;
 
@@ -135,7 +139,7 @@ pub(super) fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Se
     slot
 }
 
-fn answer<T>(slot: &Slot<T>) -> Option<T> {
+pub(super) fn answer<T>(slot: &Slot<T>) -> Option<T> {
     slot.lock().ok()?.take()
 }
 
@@ -174,6 +178,10 @@ pub struct Panel {
     response: Rect,
     /// The pads play the chosen one's sixteen levels.
     levels: bool,
+    /// The engine's ticks between the strikes of a held pad, 0 for one strike; the pad held so, as its channel, key
+    /// and how hard it was struck.
+    roll: u32,
+    rolling: Option<(usize, u8, f32)>,
     /// The list open and the button it opened from, how far it is scrolled, and where it stands.
     menu: Option<(Menu, Rect)>,
     menu_scroll: f32,
@@ -235,6 +243,8 @@ impl Default for Panel {
             curve: none,
             response: none,
             levels: false,
+            roll: 0,
+            rolling: None,
             menu: None,
             menu_scroll: 0.0,
             menu_box: none,
@@ -310,6 +320,10 @@ impl Panel {
 /// Tools in a row along `r`, each its mark over its word, on to a next row when they do not fit; the height taken.
 fn tools(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Pd)]) -> f32 {
     let (mut x, mut y) = (r.x, r.y);
+    let wide = |label, t| kit::tool_width(p, super::mark_of(Cr::Pads(t)).map(|m| m.0), label, true);
+    let all: f32 = items.iter().map(|i| wide(i.0, i.2)).sum();
+    // Set close where that saves a row.
+    let gap = if all <= r.w && all + 2.0 * items.len() as f32 > r.w { 0.0 } else { 2.0 };
     for &(label, on, t) in items {
         let t = Cr::Pads(t);
         let mark = super::mark_of(t).map(|m| m.0);
@@ -319,7 +333,7 @@ fn tools(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Pd)]) ->
         }
         let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
         kit::small_tool(p, s, Rect::new(x, y, w, TOOL), (mark, label), look, Target::Create(t));
-        x += w + 2.0;
+        x += w + gap;
     }
     y + TOOL + 2.0 - r.y
 }
@@ -520,6 +534,13 @@ impl Create {
             Pd::Kit(_) => self.pads.shelf.scroll = (self.pads.from - dy).max(0.0),
             Pd::Pick(_) => self.pads.menu_scroll = (self.pads.from - dy).max(0.0),
             Pd::Wave => self.move_edge(x),
+            // Up is harder, down softer, while a pad is held in a roll.
+            Pd::Hit(_) => {
+                if let (Some((channel, key, vel)), Some(live)) = (self.pads.rolling, &self.live) {
+                    let vel = (vel - dy / TURN).clamp(0.05, 1.0);
+                    live.roll(channel, key, vel, i64::from(self.pads.roll));
+                }
+            }
             Pd::File(_) => self.pads.scroll[0] = (self.pads.from - dy).max(0.0),
             Pd::Preset(_) => self.pads.scroll[1] = (self.pads.from - dy).max(0.0),
             _ => {}
@@ -545,6 +566,9 @@ impl Create {
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         match t {
             Pd::Hit(n) => {
+                if let (Some((channel, key, _)), Some(live)) = (self.pads.rolling.take(), &self.live) {
+                    live.roll(channel, key, 0.0, 0);
+                }
                 let i = if self.pads.levels { self.pads.chosen } else { usize::from(n) };
                 if let (Some(live), Some(k)) = (&self.live, self.kit()) {
                     live.audition(self.channel, k.key_of(i), 0.0);
@@ -679,14 +703,27 @@ impl Create {
             return self.choose_pad(i);
         }
         if self.pads.levels {
-            return self.strike(s, self.pads.chosen, level(i % BANK));
+            return self.hold_pad(s, self.pads.chosen, level(i % BANK));
         }
         if self.pads.chosen != i {
             self.choose_pad(i);
         }
         let up =
             s.rect_of(Target::Create(Cr::Pads(Pd::Hit(i as u8)))).map_or(0.2, |r| (self.tap.1 - r.y) / r.h.max(1.0));
-        self.strike(s, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
+        self.hold_pad(s, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
+    }
+
+    /// Plays pad `i` under a finger: once, or again and again until it lifts.
+    fn hold_pad(&mut self, s: &mut State, i: usize, velocity: f32) {
+        if self.pads.roll == 0 {
+            return self.strike(s, i, velocity);
+        }
+        self.start(s);
+        if let (Some(live), Some(k)) = (&self.live, self.kit()) {
+            let key = k.key_of(i);
+            live.roll(self.channel, key, velocity, i64::from(self.pads.roll));
+            self.pads.rolling = Some((self.channel, key, velocity));
+        }
     }
 
     /// Plays pad `i` as hard as `velocity`, recorded as a keyboard's is.
@@ -742,9 +779,12 @@ impl Create {
         self.add_layer(s, name, source);
     }
 
-    /// Puts the file `f` on the chosen pad; let go over a multi-sample, it is a channel of its own.
+    /// Puts the file `f` on the chosen pad, or cuts it across new ones where slices are shown; let go over a
+    /// multi-sample, it is a channel of its own.
     pub(super) fn onto_chosen_pad(&mut self, s: &mut State, f: &Path) {
-        if self.kit().is_some() {
+        if self.kit().is_some() && self.pads.page == SLICES {
+            self.chop(s, stem(f), f.to_owned());
+        } else if self.kit().is_some() {
             self.add_layer(s, &stem(f), Source::File(f.to_owned()));
         } else {
             self.new_channel(&stem(f), Browsed::File(f.to_owned()));
@@ -831,7 +871,11 @@ impl Create {
     /// Takes in what was worked out beside the screen: looks, a loop cut up, multi-samples found and opened.
     pub(super) fn pads_tick(&mut self, s: &mut State) {
         self.pads.hits.retain(|h| crate::clock::elapsed(h.1) < FLASH);
-        self.pads.shelf.tick();
+        self.kits_tick(s);
+        // A keyboard's keys and pads roll as the fingers do here.
+        if let Some(live) = &self.live {
+            live.rules().roll(self.channel, if self.kit().is_some() { self.pads.roll } else { 0 });
+        }
         let channel = self.channel;
         let live = &self.live;
         self.pads.ringing.retain(|(key, at)| {
@@ -916,9 +960,16 @@ impl Create {
             return self.multi_view(p, s, r);
         }
         (self.pads.step_box, self.pads.shelf.list) = (Rect::new(0.0, 0.0, 0.0, 0.0), None);
-        let grid = Rect::new(r.x, r.y, (r.w * 0.44).min(r.h * 1.4), r.h);
+        // On a phone held upright the pads stand over their page, else beside it.
+        let upright = r.w < UPRIGHT && r.h > r.w;
+        let (gw, gh) = if upright { (r.w, (r.h * 0.44).min(r.w)) } else { ((r.w * 0.44).min(r.h * 1.4), r.h) };
+        let grid = Rect::new(r.x, r.y, gw, gh);
         self.pad_grid(p, s, grid);
-        let right = Rect::new(grid.x + grid.w + S2, r.y, r.w - grid.w - S2, r.h);
+        let right = if upright {
+            Rect::new(r.x, r.y + gh + S2, r.w, r.h - gh - S2)
+        } else {
+            Rect::new(grid.x + grid.w + S2, r.y, r.w - grid.w - S2, r.h)
+        };
         let on = usize::from(self.pads.page);
         let tabs = Rect::new(right.x, right.y, right.w - KNOBS - 6.0, 40.0);
         kit::tabs(p, s, tabs, &PAGES, (on, on as f32), |n| Target::Create(Cr::Pads(Pd::Page(n as u8))));
@@ -949,11 +1000,16 @@ impl Create {
     /// Sixteen pads, the first at the bottom left, and the banks under them.
     fn pad_grid(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let bank = usize::from(self.pads.bank);
-        let bar = Rect::new(r.x, r.y + r.h - 40.0, r.w - LEVELS - 6.0, 40.0);
-        let levels = Rect::new(r.x + r.w - LEVELS, r.y + r.h - 44.0, LEVELS, TOOL);
-        let lit = if self.pads.levels { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
-        let word = (Some(Icon::Steps), "Levels");
-        kit::small_tool(p, s, levels, word, lit, Target::Create(Cr::Pads(Pd::Levels)));
+        let bar = Rect::new(r.x, r.y + r.h - 40.0, r.w - 2.0 * (LEVELS + 2.0) - 4.0, 40.0);
+        let roll = menu::roll_name(self.pads.roll);
+        let tools = [(&*roll, self.pads.roll > 0, Pd::Menu(Menu::Roll)), ("Levels", self.pads.levels, Pd::Levels)];
+        for (n, (word, on, t)) in tools.into_iter().enumerate() {
+            let x = r.x + r.w - (2 - n) as f32 * (LEVELS + 2.0) + 2.0;
+            let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
+            let face = (super::mark_of(Cr::Pads(t)).map(|m| m.0), word);
+            let b = Rect::new(x, r.y + r.h - 44.0, LEVELS, TOOL);
+            kit::small_tool(p, s, b, face, look, Target::Create(Cr::Pads(t)));
+        }
         kit::tabs(p, s, bar, &BANKS, (bank, bank as f32), |n| Target::Create(Cr::Pads(Pd::Bank(n as u8))));
         let gap = 6.0;
         let (w, h) = ((r.w - 3.0 * gap) / 4.0, (r.h - 48.0 - 3.0 * gap) / 4.0);
@@ -1468,10 +1524,58 @@ mod tests {
         assert_eq!(c.project.patterns[c.pattern].notes[c.channel].len(), 1);
         press(&mut s, Pd::Kit(3));
         assert_eq!(s.create.project.channels[s.create.channel].name, "Trap");
+        // A folder of samples: read beside the screen, each on the pad its name says.
+        let dir = std::env::temp_dir().join(format!("create-kit-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["Kick.wav", "Snare.wav", "Hat.wav"] {
+            let flat: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+            std::fs::write(dir.join(n), crate::sounds::wav(2, 44_100, &flat)).unwrap();
+        }
+        s.create.pads.shelf.show(vec![dir.clone()]);
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        press(&mut s, Pd::Kit(8));
+        for _ in 0..500 {
+            if !s.create.pads.shelf.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        }
+        let on: Vec<usize> = (0..BANK).filter(|&i| !kit(&s).pads[i].layers.is_empty()).collect();
+        assert_eq!((on, kit(&s).pads[2].strip), (vec![0, 2, 6], Some(2)));
+        assert_eq!(s.create.project.channels[s.create.channel].name, stem(&dir));
+        let _ = std::fs::remove_dir_all(dir);
         press(&mut s, Pd::EmptyKit);
         assert!(kit(&s).pads.iter().all(|p| p.layers.is_empty()));
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert!(!kit(&s).pads[0].layers.is_empty());
+    }
+
+    #[test]
+    fn a_held_pad_rolls_in_time_and_the_roll_is_recorded() {
+        use crate::create::live::{Heard, Live};
+        use crate::create::render::What;
+        let mut s = state();
+        take(&mut s, Menu::Roll, 4);
+        assert_eq!((s.create.pads.roll, menu::roll_name(s.create.pads.roll)), (240, "1/16".to_owned()));
+        // The studio run by hand: at 124 a beat is 21,339 frames at 44.1 kHz.
+        let (mut live, mut voice) = Live::start(&s.create.project, What::Pattern(0), 44_100.0);
+        live.play();
+        let (mut l, mut r) = (vec![0.0; 21_339], vec![0.0; 21_339]);
+        live.roll(s.create.channel, 38, 0.8, 240);
+        voice.render(&mut l, &mut r);
+        assert!(l.iter().any(|v| v.abs() > 0.05), "it is heard");
+        live.roll(s.create.channel, 38, 0.0, 0);
+        voice.render(&mut l, &mut r);
+        let notes: Vec<(u32, u8, u8)> = live
+            .heard()
+            .iter()
+            .filter_map(|h| match h {
+                Heard::Note(c, n) if *c == s.create.channel => Some((n.at, n.pitch, n.vel)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes, [0, 24, 48, 72].map(|at| (at, 38, 101)), "a sixteenth apart, on the grid");
     }
 
     #[test]
@@ -1662,9 +1766,47 @@ mod tests {
         assert!((kit(&s).slice(2).unwrap().1 - 0.7).abs() < 2e-3, "the end pulled in");
     }
 
+    /// The budget of a frame, as the song and the roll have it: every page with a full kit, a busy pattern and a loop
+    /// in as many slices as there are pads.
+    #[test]
+    fn every_page_is_drawn_in_time() {
+        if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            return;
+        }
+        let budget = if cfg!(debug_assertions) { 16.0 } else { 4.0 };
+        let wall = Instant::now();
+        let cpu =
+            || djsugar_engine::thread_cpu_ns().map_or_else(|| wall.elapsed().as_secs_f64() * 1e3, |n| n as f64 / 1e6);
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
+        for page in 0..PAGES.len() as u8 {
+            let mut s = state();
+            cut(&mut s);
+            s.create.recut(|l, span, _| l.equal(span, PADS));
+            assert!(kit(&s).pads.len() > 60);
+            let c = s.create.channel;
+            let notes = (0..1000).map(|i| super::super::Note::new(i % 64 * 6, 6, 36 + (i % 64) as u8, 100)).collect();
+            s.create.project.patterns[0].notes[c] = notes;
+            s.create.pads.page = page;
+            for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {
+                let mut frame = || {
+                    p.begin(2.6);
+                    super::super::super::paint(&mut p, &mut s, w, h);
+                };
+                frame();
+                let round = |_| {
+                    let from = cpu();
+                    (0..10).for_each(|_| frame());
+                    (cpu() - from) / 10.0
+                };
+                let ms = (0..5).map(round).fold(f64::MAX, f64::min);
+                assert!(ms < budget, "{} at {w}: {ms:.2} ms a frame", PAGES[usize::from(page)]);
+            }
+        }
+    }
+
     #[test]
     fn every_page_is_drawn_with_room_to_touch() {
-        for (w, h) in [(772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
+        for (w, h) in [(411.0, 890.0), (772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
             for page in 0..PAGES.len() as u8 {
                 let mut s = state();
                 if page == SLICES {
@@ -1732,7 +1874,9 @@ mod tests {
     fn shots() {
         let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
         std::fs::create_dir_all(&dir).unwrap();
-        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+        for (tag, w, h, scale) in
+            [("phone", 2316u32, 1080u32, 2.6f32), ("upright", 1080, 2316, 2.6), ("desktop", 1920, 1080, 1.0)]
+        {
             for page in 0..9u8 {
                 let mut s = state();
                 match page {
