@@ -339,6 +339,7 @@ impl Voice {
             let tone = Tone {
                 table: g.tables[o],
                 position: k.position + of(o, target::OSC_POSITION),
+                scatter: k.scatter,
                 hz: hz.clamp(0.0, g.rate * 0.45),
                 detune: if k.stack.count > 1 { (k.detune + of(o, target::OSC_DETUNE)).max(0.0) } else { 0.0 },
                 warp: k.warp,
@@ -438,6 +439,7 @@ impl Voice {
             let tone = Tone {
                 table: g.basic,
                 position: shape,
+                scatter: 0.0,
                 hz: key_to_hz(key + down).min(g.rate * 0.45),
                 detune: 0.0,
                 warp: 0,

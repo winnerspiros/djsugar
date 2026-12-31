@@ -63,8 +63,9 @@ impl Stack {
 #[derive(Clone, Copy, Debug)]
 pub struct Tone<'a> {
     pub table: &'a Table,
-    /// Through the table, 0 to 1.
+    /// Through the table, 0 to 1, and how much of it the copies stand apart in.
     pub position: f32,
+    pub scatter: f32,
     pub hz: f32,
     pub detune: f32,
     pub warp: u8,
@@ -84,8 +85,8 @@ pub struct Osc {
     /// The copies' pitches, for the detuning they were worked out at.
     ratio: [f32; LANES],
     detune: f32,
-    /// Through the table at the end of the last tick.
-    position: Option<f32>,
+    /// Through the table at the end of the last tick, each copy's.
+    position: Option<[f32; LANES]>,
 }
 
 impl Default for Osc {
@@ -127,19 +128,24 @@ impl Osc {
         };
         let top = t.hz * (t.detune / 1200.0).exp2();
         let level = Table::level(ceiling / (top * steeper * (1.0 + t.reach)).max(1.0));
-        // The place in the table glides, no more than a frame a tick, so it never leaves a pair of frames midway.
-        let span = (t.table.frames() - 1) as f32;
-        let to = t.position.clamp(0.0, 1.0) * span;
-        let from = self.position.map_or(to, |p| p * span);
-        let base = if to >= from { from.floor() } else { from.ceil() - 1.0 }.clamp(0.0, (span - 1.0).max(0.0));
-        let to = to.clamp(base, base + 1.0).min(span);
-        self.position = Some(if span > 0.0 { to / span } else { 0.0 });
-        let (from, to) = (from - base, to - base);
-        let at = |k: f32| t.table.cycle((base + k) as usize, level);
-        let still = from == to && from.fract() == 0.0;
-        let (a, b) = if still { (at(from), at(from)) } else { (at(0.0), at(1.0)) };
+        let was = self.position.unwrap_or([f32::NAN; LANES]);
+        // Copies that stood apart go on by themselves until they have met again.
+        let each = stack.count > 1 && (t.scatter != 0.0 || was[1..stack.count].iter().any(|p| *p != was[0]));
+        let to = |lane: usize| {
+            let off = if stack.count > 1 { t.scatter * 0.5 * stack.place[lane] } else { 0.0 };
+            t.position + off
+        };
+        let (first, at) = Place::new(t.table, level, was[0], to(0), n);
+        let (mut places, mut now) = ([first; LANES], [at; LANES]);
+        if each {
+            for lane in 1..stack.count {
+                (places[lane], now[lane]) = Place::new(t.table, level, was[lane], to(lane), n);
+            }
+        }
+        self.position = Some(now);
+        let still = places[..if each { stack.count } else { 1 }].iter().all(|p| p.still);
         let step = t.hz / rate * TURN;
-        Ready { a, b, from, per: (to - from) / n as f32, still, step, warp: Warp::new(t.warp, t.bend), back: t.back }
+        Ready { places, each, still, step, warp: Warp::new(t.warp, t.bend), back: t.back }
     }
 
     /// Writes the tick's `n` frames over `out`: both sides when the stack is wide, else the left alone. `push` is
@@ -178,16 +184,17 @@ impl Osc {
     /// Frame `i` of the tick alone, both sides, for oscillators that push themselves or each other in a ring.
     #[inline]
     pub fn one(&mut self, r: &Ready<'_>, stack: &Stack, push: f32, i: usize) -> [f32; 2] {
-        let len = r.a.len() - 1;
-        let k = r.from + r.per * (i + 1) as f32;
+        let len = r.places[0].a.len() - 1;
         let mut out = [0.0; 2];
         let lanes = self.phase.iter_mut().zip(&mut self.heard).zip(&self.ratio).zip(&stack.gain);
-        for (((phase, heard), ratio), gain) in lanes.take(stack.count) {
+        for (lane, (((phase, heard), ratio), gain)) in lanes.take(stack.count).enumerate() {
+            let place = r.place(lane);
+            let k = place.from + place.per * (i + 1) as f32;
             let x = r.warp.at(turned(*phase, push + *heard * r.back)) * len as f32;
             *phase = phase.wrapping_add((r.step * ratio) as u32);
             let i = (x as i32).clamp(0, len as i32 - 1) as usize;
             let f = x - i as f32;
-            let (a, b) = (&r.a[i..i + 2], &r.b[i..i + 2]);
+            let (a, b) = (&place.a[i..i + 2], &place.b[i..i + 2]);
             let one = a[0] + (a[1] - a[0]) * f;
             let y = one + (b[0] + (b[1] - b[0]) * f - one) * k;
             // The mean of two outputs: one alone makes strong feedback whistle.
@@ -200,7 +207,7 @@ impl Osc {
 
     /// The plain read: a straight run through the cycle.
     fn read<const MORPH: bool>(&mut self, r: &Ready<'_>, s: &Stack, out: &mut Pair, n: usize) {
-        let len = r.a.len() - 1;
+        let len = r.places[0].a.len() - 1;
         let (shift, mask) = (32 - len.trailing_zeros(), (TURN as u64 / len as u64 - 1) as u32);
         let fine = len as f32 / TURN;
         for lane in 0..s.count {
@@ -213,14 +220,14 @@ impl Osc {
                 *at = p >> shift;
                 *f = (p & mask) as i32 as f32 * fine;
             }
-            r.mix::<MORPH>(&at, &f, s.gain[lane], s.wide, out, n);
+            r.mix::<MORPH>(lane, &at, &f, s.gain[lane], s.wide, out, n);
             self.phase[lane] = from.wrapping_add(step.wrapping_mul(n as u32));
         }
     }
 
     /// The read with the phase pushed by others and then bent by warp `KIND`.
     fn bent<const KIND: u8>(&mut self, r: &Ready<'_>, s: &Stack, push: &[f32; TICK], out: &mut Pair, n: usize) {
-        let len = r.a.len() - 1;
+        let len = r.places[0].a.len() - 1;
         for lane in 0..s.count {
             let step = (r.step * self.ratio[lane]) as u32;
             let from = self.phase[lane];
@@ -232,9 +239,9 @@ impl Osc {
                 (*at, *f) = (whole as u32, x - whole as f32);
             }
             if r.still {
-                r.mix::<false>(&at, &f, s.gain[lane], s.wide, out, n);
+                r.mix::<false>(lane, &at, &f, s.gain[lane], s.wide, out, n);
             } else {
-                r.mix::<true>(&at, &f, s.gain[lane], s.wide, out, n);
+                r.mix::<true>(lane, &at, &f, s.gain[lane], s.wide, out, n);
             }
             self.phase[lane] = from.wrapping_add(step.wrapping_mul(n as u32));
         }
@@ -316,26 +323,61 @@ impl Warp {
     }
 }
 
-/// An oscillator's tick, worked out: the two cycles it reads between, how far from the first to the second it
-/// starts and goes each frame, and its step in phase.
+/// Where a copy reads a table for a tick: between two cycles, and how far from the first to the second it starts and
+/// goes each frame.
 #[derive(Clone, Copy, Debug)]
-pub struct Ready<'a> {
+struct Place<'a> {
     a: &'a [f32],
     b: &'a [f32],
     from: f32,
     per: f32,
-    /// It stays on one frame of the table.
+    /// It stays on one cycle.
+    still: bool,
+}
+
+impl<'a> Place<'a> {
+    /// From `was` through the table (not a number at a note's start) towards `to` in `n` frames, and where it ends:
+    /// no more than a cycle a tick, so it never leaves a pair of them midway.
+    fn new(table: &'a Table, level: usize, was: f32, to: f32, n: usize) -> (Self, f32) {
+        let span = (table.frames() - 1) as f32;
+        let to = to.clamp(0.0, 1.0) * span;
+        let from = if was.is_nan() { to } else { was * span };
+        let base = if to >= from { from.floor() } else { from.ceil() - 1.0 }.clamp(0.0, (span - 1.0).max(0.0));
+        let to = to.clamp(base, base + 1.0).min(span);
+        let end = if span > 0.0 { to / span } else { 0.0 };
+        let (from, to) = (from - base, to - base);
+        let at = |k: f32| table.cycle((base + k) as usize, level);
+        let still = from == to && from.fract() == 0.0;
+        let (a, b) = if still { (at(from), at(from)) } else { (at(0.0), at(1.0)) };
+        (Self { a, b, from, per: (to - from) / n as f32, still }, end)
+    }
+}
+
+/// An oscillator's tick, worked out: where it reads and its step in phase.
+#[derive(Clone, Copy, Debug)]
+pub struct Ready<'a> {
+    places: [Place<'a>; LANES],
+    /// Each copy reads at a place of its own; else all at the first's.
+    each: bool,
+    /// None moves through the table.
     still: bool,
     step: f32,
     warp: Warp,
     back: f32,
 }
 
-impl Ready<'_> {
-    /// Adds to `out` what is read at `at` and `f` of the way to the next point.
+impl<'a> Ready<'a> {
     #[inline(always)]
+    fn place(&self, lane: usize) -> &Place<'a> {
+        &self.places[if self.each { lane } else { 0 }]
+    }
+
+    /// Adds to `out` what copy `lane` reads at `at` and `f` of the way to the next point.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments, reason = "inlined into the two loops that read")]
     fn mix<const MORPH: bool>(
         &self,
+        lane: usize,
         at: &[u32; TICK],
         f: &[f32; TICK],
         gain: [f32; 2],
@@ -343,11 +385,12 @@ impl Ready<'_> {
         out: &mut Pair,
         n: usize,
     ) {
-        let mut y = read_all(self.a, at, f, n);
+        let place = self.place(lane);
+        let mut y = read_all(place.a, at, f, n);
         if MORPH {
-            let z = read_all(self.b, at, f, n);
+            let z = read_all(place.b, at, f, n);
             for (i, (y, z)) in y[..n].iter_mut().zip(z).enumerate() {
-                *y += (z - *y) * (self.from + self.per * (i + 1) as i32 as f32);
+                *y += (z - *y) * (place.from + place.per * (i + 1) as i32 as f32);
             }
         }
         for (out, g) in out.iter_mut().zip(gain).take(if wide { 2 } else { 1 }) {
@@ -388,7 +431,7 @@ mod tests {
     }
 
     fn tone(table: &Table, position: f32, hz: f32) -> Tone<'_> {
-        Tone { table, position, hz, detune: 0.0, warp: 0, bend: 0.0, reach: 0.0, back: 0.0 }
+        Tone { table, position, scatter: 0.0, hz, detune: 0.0, warp: 0, bend: 0.0, reach: 0.0, back: 0.0 }
     }
 
     /// The strength of `hz` in `x`.
@@ -450,6 +493,37 @@ mod tests {
             let far = full.iter().zip(play(t, &one, 200)).fold(0.0f32, |m, (a, b)| m.max((a[0] - b[0]).abs()));
             assert!(far > 0.2 && full.iter().all(|v| v[0].abs() < 1.1), "{}: {far}", WARPS[usize::from(warp)]);
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn scattered_copies_read_the_table_apart_and_meet_again_without_a_step() {
+        // Two copies, left and right, about the middle of sine to square.
+        let two = Stack::new(2, 1.0, 1.0);
+        let table = Table::basic();
+        let t = Tone { scatter: 1.0, ..tone(table, 0.5, 100.0) };
+        let alone = |position: f32| play(tone(table, position, 100.0), &Stack::new(1, 1.0, 0.0), 40);
+        let (x, sine, square) = (play(t, &two, 40), alone(0.0), alone(1.0));
+        let g = two.gain[0][0];
+        for (i, x) in x.iter().enumerate() {
+            assert!((x[0] - sine[i][0] * g).abs() < 1e-3 && (x[1] - square[i][0] * g).abs() < 1e-3, "{i}: {x:?}");
+        }
+        let mut o = Osc::new();
+        o.reset(0.0, || 0.0);
+        let (mut last, mut jump) = (0.0f32, 0.0f32);
+        // Sine to triangle, so any step in the sound stands out; back together from the ninth tick on.
+        for tick in 0..40 {
+            let mut out: Pair = [[0.0; TICK]; 2];
+            let scatter = if tick < 9 { 1.0 / 3.0 } else { 0.0 };
+            let r = o.ready(&Tone { scatter, ..tone(table, 1.0 / 6.0, 100.0) }, &two, TICK, RATE);
+            o.run(&r, &two, None, &mut out, TICK);
+            for v in out[1] {
+                jump = jump.max((v - last).abs());
+                last = v;
+            }
+        }
+        assert!(jump < 0.03, "{jump}");
+        assert_eq!(o.position.map(|p| p[1]), o.position.map(|p| p[0]));
     }
 
     #[test]
