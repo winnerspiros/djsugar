@@ -17,7 +17,7 @@ use sugar_ui::{Painter, Style};
 
 use super::{BODY, Cr, Create, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
 use crate::create::look;
-use crate::create::sound::{Edit, Heard, Slicing, hear, key_shift};
+use crate::create::sound::{Edit, Heard, Slicing, TUNE_MOST, hear, key_shift};
 use crate::create::{Note, SCALES, STEP, Sound, ear};
 use crate::state::{State, Target};
 
@@ -82,9 +82,6 @@ struct Cuts {
     /// The tune's notes from their attacks, each with the key heard in it.
     notes: Vec<ear::Found>,
 }
-
-/// Seconds of a sample listened to for a tune: longer is a song, not a take.
-const TUNE_MOST: f32 = 120.0;
 
 type Split = Result<Vec<(String, PathBuf)>, String>;
 
@@ -490,7 +487,11 @@ impl Create {
     fn tune_to_keys(&mut self, s: &mut State, dir: &Path) {
         let Some(Sound::Sample(path, _)) = self.project.channels.get(self.channel).map(|c| &c.sound) else { return };
         let Some((_, _, cuts)) = self.looked() else { return };
-        let Some(text) = ear::keys_sfz(&path.to_string_lossy(), &cuts.notes) else {
+        let named = path.to_string_lossy();
+        if !ear::sfz_names(&named) {
+            return say(s, "A map cannot name this file: take = and < out of its name first".to_owned());
+        }
+        let Some(text) = ear::keys_sfz(&named, &cuts.notes) else {
             return say(s, "No notes apart heard in it".to_owned());
         };
         let count = ear::keys(&cuts.notes);
@@ -533,10 +534,12 @@ impl Create {
             // The hits of the whole sample, as many as fall in the part kept.
             Slicing::Hits => ((cuts.hits as f32 * (e.end - e.start).abs()).round() as usize).max(1),
             Slicing::Marks => e.marked(&cuts.marks, cuts.frames, cuts.frames).len(),
-            // The notes that start in the part kept.
+            // The notes heard for a tenth of a second or more in the part kept: one cut off by the trim is
+            // still a note there. (The slices themselves are heard again in the sample as edited.)
             Slicing::Notes => {
                 let (a, b) = (e.start.min(e.end), e.start.max(e.end));
-                let kept = |n: &&Sung| (a..b).contains(&(n.from as f32 / cuts.frames.max(1) as f32));
+                let (a, b) = (a * cuts.frames as f32, b * cuts.frames as f32);
+                let kept = |n: &&Sung| (n.to as f32).min(b) - (n.from as f32).max(a) >= 0.1 * cuts.rate;
                 cuts.tune.iter().filter(kept).count().max(1)
             }
         }
@@ -1250,6 +1253,18 @@ mod tests {
             })
             .collect();
         assert_ne!(files[0], files[1], "a second map does not write over the first");
+        // A file a map cannot name is said so, and no silent channel is made.
+        s.create.channel = c;
+        match &mut s.create.project.channels[c].sound {
+            Sound::Sample(path, _) => *path = "/x/a=b.wav".into(),
+            _ => unreachable!(),
+        }
+        if let Some(l) = &mut s.create.panel.look {
+            l.0 = "/x/a=b.wav".into();
+        }
+        s.with_create(|c, s| c.tune_to_keys(s, &dir));
+        assert_eq!(s.create.project.channels.len(), c + 3);
+        assert!(s.toast.as_ref().is_some_and(|t| t.0.contains("cannot name")));
         assert_eq!(s.create.project.channels[c + 1].name, "Loop keys");
         let m = djsugar_studio::instrument::multi::from_sfz(&std::fs::read_to_string(&files[0]).unwrap(), &|_| None);
         assert_eq!(m.files, ["/x/loop.wav"]);
@@ -1258,7 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn slicing_by_notes_counts_the_notes_that_start_in_the_part_kept() {
+    fn slicing_by_notes_counts_the_notes_heard_in_the_part_kept() {
         let mut s = state();
         let c = sample(&mut s);
         let sung = |from, key| Sung { from, to: from + 20_000, key, level: 1.0 };
@@ -1270,10 +1285,14 @@ mod tests {
         assert_eq!(edit_of(&s, c).slicing, Slicing::Notes);
         assert_eq!(s.create.slice_count(), 4);
         super::super::tests::paint_at(&mut s, 890.0, 411.0);
-        match &mut s.create.project.channels[c].sound {
-            Sound::Sample(_, e) => e.start = 0.5,
+        // Cut inside the second note: what is left of it (0.2 s) is still a note; a sliver would not be.
+        let start = |s: &mut State, at: f32| match &mut s.create.project.channels[c].sound {
+            Sound::Sample(_, e) => e.start = at / 120_000.0,
             _ => unreachable!(),
-        }
+        };
+        start(&mut s, 40_000.0);
+        assert_eq!(s.create.slice_count(), 3);
+        start(&mut s, 48_000.0);
         assert_eq!(s.create.slice_count(), 2);
         press(&mut s, Sp::Slicing);
         assert_eq!(edit_of(&s, c).slicing, Slicing::Whole, "and round again");

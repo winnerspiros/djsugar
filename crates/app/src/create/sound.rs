@@ -103,10 +103,14 @@ pub fn key_shift((tonic, minor): (u8, bool), root: u8, song_minor: bool) -> i8 {
     if d > 5 { d - 12 } else { d }
 }
 
+/// Seconds of a sound listened to for a tune: longer is a set, not a take, and is left whole.
+pub const TUNE_MOST: f32 = 600.0;
+
 /// A slice from where each note of the tune in `s` starts to where the next does, the last to the end; the
-/// whole of a sound with no tune in it.
+/// whole of a sound with no tune in it, or too long to be one.
 fn note_slices(s: &Sample) -> Vec<(usize, usize)> {
-    let starts: Vec<usize> = pitch::tune(s).iter().map(|n| n.from).collect();
+    let tune = if s.len() as f32 <= TUNE_MOST * s.rate { pitch::tune(s) } else { Vec::new() };
+    let starts: Vec<usize> = tune.iter().map(|n| n.from).collect();
     let ends = starts.iter().skip(1).copied().chain([s.len()]);
     let cut: Vec<(usize, usize)> = starts.iter().copied().zip(ends).filter(|(a, b)| b > a).collect();
     if cut.is_empty() { vec![(0, s.len())] } else { cut }

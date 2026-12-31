@@ -78,10 +78,19 @@ pub fn keys(found: &[Found]) -> usize {
     keys.len()
 }
 
+/// Whether an SFZ text can name `file`: an equals sign, a header's bracket or a comment's slashes in its name
+/// would be read as the text's own.
+pub fn sfz_names(file: &str) -> bool {
+    !["=", "<", "//", "/*"].iter().any(|sign| file.contains(sign)) && !file.contains(['\n', '\r'])
+}
+
 /// A recording of several notes as a multi-sample, in SFZ's words: each note heard plays on its own key, in
 /// tune, and on the keys about it as far as halfway to the next; the longest take of a note is the one kept.
-/// None with fewer than two notes apart.
+/// None with fewer than two notes apart, or for a file the text cannot name.
 pub fn keys_sfz(file: &str, found: &[Found]) -> Option<String> {
+    if !sfz_names(file) {
+        return None;
+    }
     let mut best: Vec<(u8, Found)> = Vec::new();
     for f in found.iter().filter(|f| f.to > f.from) {
         let key = f.key.round().clamp(0.0, 127.0) as u8;
@@ -168,6 +177,11 @@ mod tests {
         assert!((tunes[0] + 0.04).abs() < 1e-3 && (tunes[1] - 0.2).abs() < 1e-3 && tunes[2] == 0.0, "{tunes:?}");
         assert_eq!(keys_sfz("x.wav", &heard[..2]), None, "one note is a sample, not a map");
         assert_eq!(keys_sfz("x.wav", &[]), None);
+        assert!(sfz_names("/my sounds/take 1.wav") && sfz_names("C:\\takes\\a-b_c (2).opus"));
+        let apart = [Found { from: 0, to: 9000, key: 48.0 }, Found { from: 9000, to: 20_000, key: 55.0 }];
+        for odd in ["/x/a=b.wav", "/x/<a>.wav", "/x//a.wav", "/x/a/*b.wav", "/x/a\nb.wav"] {
+            assert!(!sfz_names(odd) && keys_sfz(odd, &apart).is_none(), "{odd}");
+        }
     }
 
     #[test]
