@@ -513,6 +513,7 @@ impl Create {
                 ]);
                 if let Some((k, n)) = c.take_of().filter(|t| t.1 > 1) {
                     items.push((format!("Take {k}/{n}"), false, Cr::Song(Sg::Menu(Menu::Take))));
+                    items.push(("Takes".into(), false, Cr::Rec(super::record::Rc::Takes)));
                 }
             }
             Kind::Automation { param, .. } => items.extend([

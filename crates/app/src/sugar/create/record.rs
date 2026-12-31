@@ -11,7 +11,7 @@ use sugar_ui::Painter;
 
 use super::edit::row;
 use super::kit::{self, Look, TOUCH};
-use super::{Cr, Create, Grid, SONG, hit, say};
+use super::{Cr, Create, Grid, SONG, hit, playlist_wave, say};
 use crate::create::render::{self, TICK};
 use crate::create::sound::Edit;
 use crate::create::{Clip, Kind, Project, STEP, Sound};
@@ -19,6 +19,7 @@ use crate::state::{State, Target};
 use crate::sugar::fade;
 
 pub mod booth;
+mod comp;
 mod tape;
 
 use booth::{Beat, Hear};
@@ -50,6 +51,15 @@ pub enum Rc {
     Measure,
     /// What came in before Record was pressed, into the editor.
     Catch,
+    /// The chosen clip's takes in lanes under the song, opened and shut.
+    Takes,
+    /// A take's lane, by its place: a drag plays that part from it, a tap on its name all of it.
+    Lane(u8),
+    Whole(u8),
+    /// The next takes, when they do not all fit.
+    LanePage,
+    /// Takes that no piece plays are forgotten.
+    KeepPlayed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +128,10 @@ struct Taking {
 const ON: u32 = 14_400;
 /// The level's strip over the recorder's buttons.
 const METER: f32 = 6.0;
+/// The least height the song keeps over the takes.
+const SONG_LEAST: f32 = 150.0;
+/// From this height the takes and the recorder both have room.
+const ROOMY: f32 = 520.0;
 /// How long a probe is listened for.
 const PROBED: std::time::Duration = std::time::Duration::from_millis(1_300);
 /// The least of a pass worth a take, in steps.
@@ -147,6 +161,10 @@ pub struct Recorder {
     probing: Option<(Vec<f32>, std::time::Instant)>,
     /// Milliseconds each input was measured to come late, by its name.
     late: Vec<(String, f64)>,
+    /// The takes are open, the page of them shown, and the part being dragged over a lane: its take and ticks.
+    takes: bool,
+    page: usize,
+    brush: Option<(u8, u32, u32)>,
     level: f32,
     columns: Vec<f32>,
 }
@@ -170,6 +188,9 @@ impl Default for Recorder {
             taking: None,
             probing: None,
             late: Vec::new(),
+            takes: false,
+            page: 0,
+            brush: None,
             level: 0.0,
             columns: Vec::new(),
         }
@@ -446,6 +467,27 @@ impl Create {
         let r = &mut self.rec;
         match t {
             Rc::Take => {}
+            Rc::Takes => {
+                r.takes ^= true;
+                (r.page, r.brush) = (0, None);
+                let many = self.clip.is_some_and(|i| comp::stack(&self.project, i).is_some());
+                if r.takes && !many {
+                    r.takes = false;
+                    say(s, "Choose a clip with more than one take: Loop takes records them".into());
+                }
+            }
+            Rc::LanePage => r.page += 1,
+            Rc::Lane(n) => {
+                let at = self.lane_tick(self.tap.0, false);
+                self.rec.brush = Some((n, at, at));
+            }
+            Rc::Whole(n) => self.choose_take(n, (0, u32::MAX)),
+            Rc::KeepPlayed => {
+                let Some(i) = self.clip else { return };
+                self.edit();
+                let n = comp::keep_played(&mut self.project, i);
+                say(s, format!("{n} takes left out of the clip; their files are kept"));
+            }
             Rc::Measure => self.measure(s),
             Rc::Catch => {
                 let Some(t) = &r.tape else { return };
@@ -535,6 +577,38 @@ impl Create {
         let measured = of("[Master]", "input_latency");
         let held = of("[App]", "output_latency_ms") / 1000.0;
         nudge + if measured > 0.0 { measured } else { held * 2.0 }
+    }
+
+    /// The song's tick at `x`, on the step before it, or after it with `up`; finer steps when zoomed in.
+    fn lane_tick(&self, x: f32, up: bool) -> u32 {
+        let step = if self.lanes.px >= 28.0 { STEP / 4 } else { STEP };
+        let t = (self.lanes.step_at(x).max(0.0) * STEP as f32) as u32;
+        if up { t.div_ceil(step) * step } else { t / step * step }
+    }
+
+    /// Plays take `n` of the chosen clip's over some of its ticks.
+    fn choose_take(&mut self, n: u8, part: (u32, u32)) {
+        let Some(i) = self.clip else { return };
+        let take = comp::stack(&self.project, i).and_then(|s| s.takes.get(usize::from(n)).cloned());
+        if let Some(take) = take {
+            self.edit();
+            self.list.sel.clear();
+            self.clip = comp::choose(&mut self.project, i, &take, part).or(self.clip);
+        }
+    }
+
+    pub(super) fn rec_drag(&mut self, t: Rc, x: f32) {
+        let (from, to) = (self.tap.0.min(x), self.tap.0.max(x));
+        let part = (self.lane_tick(from, false), self.lane_tick(to, true));
+        if let (Rc::Lane(n), Some(b)) = (t, &mut self.rec.brush) {
+            *b = (n, part.0, part.1);
+        }
+    }
+
+    pub(super) fn rec_release(&mut self) {
+        if let Some((n, a, b)) = self.rec.brush.take().filter(|b| b.2 > b.1) {
+            self.choose_take(n, (a, b));
+        }
     }
 
     /// Plays a quarter second of noise out of the speakers and listens for it.
@@ -668,8 +742,10 @@ impl Create {
         let n = files.len();
         self.clip = Some(put(&mut self.project, on, files, made.origin, made.span));
         self.section = SONG;
+        // Several at once are there to be chosen from.
+        (self.rec.takes, self.rec.page) = (self.rec.takes || n > 1, 0);
         let told = if n > 1 {
-            format!("{n} takes are on the song: Take steps through them")
+            format!("{n} takes are on the song: drag along one to play that part of it")
         } else {
             "The take is on the song".into()
         };
@@ -733,16 +809,25 @@ impl Create {
 
     /// The song in `r`, with the recorder under it while that is open.
     pub(super) fn song(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        if !self.rec.open {
-            self.playlist(p, s, r);
-            return self.rec_growing(p, self.lanes);
-        }
-        let items = self.rec_items();
+        let stack = self.clip.filter(|_| self.rec.takes).and_then(|i| comp::stack(&self.project, i));
+        // On a low screen the takes and the recorder take turns: closing the takes brings the buttons back.
+        let bar = self.rec.open && (stack.is_none() || r.h >= ROOMY || self.rec.recording());
+        let items = if bar { self.rec_items() } else { Vec::new() };
         let (places, high) = row::places(p, r.w, &items);
-        let h = high + 2.0 * kit::S1 + METER;
-        let room = Rect::new(r.x, r.y, r.w, r.h - h);
-        self.playlist(p, s, room);
+        let h = if bar { high + 2.0 * kit::S1 + METER } else { 0.0 };
+        // The song keeps three of its rows at least.
+        let most = (((r.h - h - SONG_LEAST) / TOUCH) as usize).max(1);
+        let lanes = stack.as_ref().map_or(0, |s| s.takes.len().min(most));
+        let under = if lanes > 0 { TOUCH + lanes as f32 * TOUCH } else { 0.0 };
+        self.playlist(p, s, Rect::new(r.x, r.y, r.w, r.h - h - under));
         self.rec_growing(p, self.lanes);
+        let room = Rect::new(r.x, r.y, r.w, r.h - h);
+        if let Some(stack) = stack {
+            self.take_lanes(p, s, Rect::new(r.x, r.y + room.h - under, r.w, under), &stack, lanes);
+        }
+        if !bar {
+            return;
+        }
         // Over the song's last row, which may reach under it.
         p.layer();
         let (x, y) = (r.x, room.y + room.h);
@@ -766,6 +851,81 @@ impl Create {
             }
             None => {}
         }
+    }
+
+    /// The takes of `stack`, `rows` of them to a page, each in a lane in line with the song over it: the parts that
+    /// play lit, the rest dim, and what is dragged over ringed.
+    fn take_lanes(&mut self, p: &mut Painter, s: &mut State, r: Rect, stack: &comp::Stack, rows: usize) {
+        let g = self.lanes;
+        p.layer();
+        p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
+        p.rect(r.x, r.y, r.w, 1.0, 0.0, kit::LINE);
+        hit(s, r, Target::Create(Cr::Shield));
+        let pages = stack.takes.len().div_ceil(rows.max(1)).max(1);
+        let page = self.rec.page % pages;
+        let cr = Cr::Rec;
+        let mut items = vec![
+            row::button("Close", Look::Plain, cr(Rc::Takes)),
+            row::plain("Keep only what plays", cr(Rc::KeepPlayed)),
+        ];
+        if pages > 1 {
+            items.push(row::plain(format!("Page {}/{pages}", page + 1), cr(Rc::LanePage)));
+        }
+        let (places, _) = row::places(p, r.w, &items);
+        row::draw(p, s, (r.x, r.y), &places, &items);
+        let end = places.last().map_or(0.0, |b| b.x + b.w) + kit::S3;
+        if r.w - end > 120.0 {
+            let hint = format!("{} takes: drag along one to play that part of it", stack.takes.len());
+            p.text_in(r.x + end, r.y + 29.0, r.w - end - kit::S2, kit::SMALL, &hint);
+        }
+        let x = |ticks: u32| g.r.x + (ticks as f32 / STEP as f32 - g.x0) * g.px;
+        let shown = |a: u32, b: u32| (x(a).clamp(g.r.x, g.r.x + g.r.w), x(b).clamp(g.r.x, g.r.x + g.r.w));
+        let own = self.project.clips[stack.pieces[0]].clone();
+        for (row, (n, take)) in stack.takes.iter().enumerate().skip(page * rows).take(rows).enumerate() {
+            let y = r.y + TOUCH + row as f32 * TOUCH;
+            let lane = Rect::new(g.r.x, y + 2.0, g.r.w, TOUCH - 4.0);
+            let name = Rect::new(r.x, y, g.r.x - r.x - 1.0, TOUCH);
+            let whole = stack.pieces.iter().all(|&k| self.project.clips[k].kind == Kind::Audio(take.clone()));
+            p.rect(name.x, name.y, name.w, name.h - 1.0, 0.0, if whole { kit::INK3 } else { kit::INK2 });
+            p.text_in(name.x + kit::S3, y + 29.0, name.w - kit::S4, kit::BODY, &format!("Take {}", n + 1));
+            hit(s, name, Target::Create(cr(Rc::Whole(n as u8))));
+            let (a, b) = shown(stack.span.0, stack.span.1);
+            if b > a {
+                p.rect(a, lane.y, b - a, lane.h, kit::R1, kit::INK0);
+            }
+            hit(s, Rect::new(g.r.x, y, g.r.w, TOUCH), Target::Create(cr(Rc::Lane(n as u8))));
+            let (peaks, bpm) = self.list.waves.get(take, false);
+            let mut parts = vec![(stack.span, false)];
+            parts.extend(stack.pieces.iter().filter_map(|&k| {
+                let c = &self.project.clips[k];
+                (c.kind == Kind::Audio(take.clone())).then(|| ((c.at_ticks(), c.end_ticks()), true))
+            }));
+            for ((from, to), plays) in parts {
+                let (a, b) = shown(from, to);
+                if b - a < 1.0 {
+                    continue;
+                }
+                if plays {
+                    let fill = crate::create::look::mix(kit::INK2, kit::AUDIO, 0.27);
+                    p.outlined(a, lane.y, b - a, lane.h, kit::R1, fill, 1.0, fade(kit::AUDIO, 0x8c));
+                }
+                let Some(w) = &peaks else { continue };
+                // The take as if one clip played all of it, seen through this part.
+                let mut c = own.clone();
+                let start = (i64::from(own.at_ticks()) - i64::from(own.offset_ticks())).max(0) as u32;
+                c.set_ticks(start, stack.span.1.saturating_sub(start).max(1), 0);
+                c.fades = (0, 0);
+                let per = playlist_wave::frames_per_step(&self.project, &c, w, bpm);
+                let body = Rect::new(a, lane.y + 3.0, b - a, lane.h - 6.0);
+                let ink = if plays { kit::AUDIO } else { fade(kit::TEXT3, 0x90) };
+                playlist_wave::draw(p, body, (x(start), g.px), &c, w, per, ink);
+            }
+            if let Some((_, from, to)) = self.rec.brush.filter(|b| usize::from(b.0) == n && b.2 > b.1) {
+                let (a, b) = shown(from.max(stack.span.0), to.min(stack.span.1).max(stack.span.0));
+                p.outlined(a, lane.y, b - a, lane.h, kit::R1, fade(kit::SUGAR, 0x18), 1.5, kit::TEXT);
+            }
+        }
+        p.rect(g.r.x - 1.0, r.y + TOUCH, 1.0, r.h - TOUCH, 0.0, kit::LINE);
     }
 
     /// The recorder's buttons as they stand.
@@ -803,6 +963,9 @@ impl Create {
             row::plain(format!("Catch last {BEFORE} s"), cr(Rc::Catch)),
             row::button("Render to edit", on(c.list == Some(List::Strips), kit::AUDIO), cr(Rc::Bounce)),
         ]);
+        if self.clip.is_some_and(|i| comp::stack(&self.project, i).is_some()) {
+            items.push(row::button("Takes", on(c.takes, kit::AUDIO), cr(Rc::Takes)));
+        }
         if !c.all_that_plays() {
             let label = c.measured().map_or_else(|| "Measure delay".into(), |ms| format!("Delay {ms:.0} ms"));
             items.push(row::button(label, on(c.probing.is_some(), kit::AUDIO), cr(Rc::Measure)));
@@ -1018,6 +1181,24 @@ mod tests {
         r.run(1);
         let c = r.s.create.project.clips[r.s.create.clip.unwrap()].clone();
         assert_eq!((c.at, c.len, c.take_of()), (16, 16, Some((4, 4))), "the one before, two whole and the last");
+
+        // Their lanes are open under the song, in line with it: a drag along one plays that part of it.
+        for (w, h) in [(890.0, 411.0), (412.0, 915.0), (1600.0, 1000.0)] {
+            super::super::tests::paint_at(&mut r.s, w, h);
+            let lane = r.s.rect_of(Target::Create(Cr::Rec(Rc::Lane(0)))).expect("the first take's lane");
+            let song = r.s.rect_of(Target::Create(Cr::Lane)).expect("the song");
+            assert!(lane.h >= TOUCH && lane.y >= song.y + song.h && lane.y + lane.h <= h, "{lane:?} under {song:?}");
+        }
+        let g = r.s.create.lanes;
+        let x = |step: f32| g.r.x + (step - g.x0) * g.px;
+        r.s.create_press(Cr::Rec(Rc::Lane(1)), (x(20.2), 0.0));
+        r.s.create_drag(Cr::Rec(Rc::Lane(1)), x(23.8), 0.0);
+        r.s.create_release(Cr::Rec(Rc::Lane(1)), (x(23.8), 0.0));
+        let c = &r.s.create.project.clips[r.s.create.clip.unwrap()];
+        assert_eq!((c.at, c.len, c.take_of()), (20, 4, Some((2, 4))), "out to whole steps");
+        r.press(Rc::Whole(0));
+        let c = &r.s.create.project.clips[r.s.create.clip.unwrap()];
+        assert_eq!((c.at, c.len, c.take_of()), (16, 16, Some((1, 4))));
         let _ = std::fs::remove_dir_all(dir);
         crate::store::keep_in(None);
     }
@@ -1076,6 +1257,7 @@ mod tests {
     fn recorder_shots() {
         let Ok(out) = std::env::var("CREATE_SHOTS") else { return };
         std::fs::create_dir_all(&out).unwrap();
+        crate::store::keep_in(Some(PathBuf::from(&out).join("kept")));
         for (tag, w, h, scale) in [("phone", 2316, 1080, 2.6), ("tall", 1080, 2316, 2.6), ("desktop", 1920, 1080, 1.0)]
         {
             let mut p = project();
@@ -1087,6 +1269,18 @@ mod tests {
             r.press(Rc::Take);
             r.run(300);
             super::super::tests::shot(&mut r.s, (w, h, scale), &format!("{out}/{tag}-record.ppm"));
+            r.press(Rc::Take);
+            r.press(Rc::PunchIn);
+            r.press(Rc::Loop);
+            r.press(Rc::Take);
+            r.run(800);
+            r.press(Rc::Take);
+            r.press(Rc::Lane(0));
+            let g = r.s.create.lanes;
+            r.s.create_drag(Cr::Rec(Rc::Lane(0)), g.r.x + 200.0, 0.0);
+            super::super::tests::shot(&mut r.s, (w, h, scale), &format!("{out}/{tag}-takes.ppm"));
+            std::thread::sleep(std::time::Duration::from_millis(1_500));
+            super::super::tests::shot(&mut r.s, (w, h, scale), &format!("{out}/{tag}-takes.ppm"));
         }
     }
 }
