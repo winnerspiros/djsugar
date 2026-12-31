@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use crate::automation::{self, Compiled};
-use crate::fx::{KeyTap, PluginRef, Transport};
+use crate::fx::{KeyTap, Transport};
 use crate::instrument::{Instrument, Kind};
 use crate::meters::Meters;
 use crate::mixer::{Late, SUB, Stereo, StripNode, build_strip};
@@ -60,7 +60,8 @@ impl Clock {
 enum Same {
     /// Its kind, and the samples it plays by address: a kept instrument holds them, so no other can be there.
     BuiltIn(Kind, Vec<usize>),
-    Plugin(PluginRef),
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Plugin(crate::fx::PluginRef),
 }
 
 /// A track's notes and clips.
@@ -180,7 +181,7 @@ fn instrument(t: &Track, bank: &Bank, setup: &crate::Setup) -> Option<(Box<dyn I
         TrackSource::Plugin(p) => {
             let h = setup.plugins.hosted(crate::plugin::Place { strip: t.id, slot: Slot::Source })?;
             // Its state may have been kept anew since; what it is has not changed.
-            Some((Box::new(h), Same::Plugin(PluginRef { state: None, ..p.clone() })))
+            Some((Box::new(h), Same::Plugin(crate::fx::PluginRef { state: None, ..p.clone() })))
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         TrackSource::Plugin(_) => None,
