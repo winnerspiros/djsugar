@@ -329,7 +329,16 @@ impl Create {
                 let mut colours = vec![one("Channel's", roll.last.colour == 0, Pr::Colour(0))];
                 colours.extend((1..COLOURS.len()).map(|k| one(mark(k), false, Pr::Colour(k as u8))));
                 colours.push(one("Choose all of it", false, Pr::SameColour));
-                let mut parts = vec![("Chosen notes", chosen), ("Of them, choose", among), ("Colour", colours)];
+                // Every other channel, to send the chosen notes to.
+                let others = self.project.channels.iter().enumerate().filter(|(k, _)| *k != self.channel);
+                let mut send = vec![one("Leave a copy", roll.copying, Pr::Copying)];
+                send.extend(others.map(|(k, c)| (c.name.clone(), false, Pr::SendTo(k))));
+                let mut parts = vec![
+                    ("Chosen notes", chosen),
+                    ("Of them, choose", among),
+                    ("Send them to", send),
+                    ("Colour", colours),
+                ];
                 if menu == Menu::Mode {
                     parts.insert(0, ("A touch", modes));
                 }
@@ -345,8 +354,11 @@ impl Create {
             }
             Menu::Key => {
                 let scales: Vec<&str> = SCALES.iter().map(|s| s.0).collect();
-                let on =
-                    [one("Lock to scale", roll.lock, Pr::Lock), one("Fit notes", false, Pr::Quick(Quick::ToScale))];
+                let on = [
+                    one("Lock to scale", roll.lock, Pr::Lock),
+                    one("Fit notes", false, Pr::Quick(Quick::ToScale)),
+                    one("Find the key", false, Pr::FindKey),
+                ];
                 vec![
                     ("Key", names(&NAMES, self.project.root.into(), Pr::Root)),
                     ("Scale", names(&scales, self.project.scale, Pr::Scale)),
