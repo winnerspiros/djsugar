@@ -1406,8 +1406,8 @@ impl Create {
         items.push(("Redo".into(), Look::Quiet, Cr::Redo));
         items.extend(self.actions());
         let asks = if self.shell.asking { Look::On(SUGAR) } else { Look::Quiet };
-        items.push(("Commands".into(), Look::Quiet, Cr::Key(keys::Kk::Shut)));
-        items.push(("What is this".into(), asks, Cr::Shell(shell::Sh::Ask)));
+        items.push(("Shortcuts".into(), Look::Quiet, Cr::Key(keys::Kk::Shut)));
+        items.push(("Explain".into(), asks, Cr::Shell(shell::Sh::Ask)));
         let spill = std::mem::take(&mut self.bars.spill);
         let spilt = std::mem::take(&mut self.bars.spilt);
         let w = (r.w - 2.0 * kit::S2).min(420.0);
