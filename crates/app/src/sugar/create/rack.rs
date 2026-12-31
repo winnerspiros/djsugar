@@ -156,6 +156,8 @@ const RATES: [(&str, u32); 8] = [
 /// A knob of how a channel plays: its name, its value 0 to 1, how that is set, and it in words.
 struct Knob {
     name: &'static str,
+    /// Where it is lit from: its lowest, or the middle when it turns both ways.
+    from: f32,
     get: fn(&Channel) -> f32,
     set: fn(&mut Channel, f32),
     text: fn(&Channel) -> String,
@@ -171,9 +173,16 @@ fn of(u: f32, most: f32) -> f32 {
 
 /// How a channel plays, a knob each, in the order the PLAY page shows them.
 const KNOBS: [Knob; 20] = [
-    Knob { name: "Volume", get: |c| c.volume, set: |c, u| c.volume = u, text: |c| format!("{:.0}%", c.volume * 100.0) },
+    Knob {
+        name: "Volume",
+        from: 0.0,
+        get: |c| c.volume,
+        set: |c, u| c.volume = u,
+        text: |c| format!("{:.0}%", c.volume * 100.0),
+    },
     Knob {
         name: "Pan",
+        from: 0.5,
         get: |c| (c.pan + 1.0) * 0.5,
         set: |c, u| c.pan = u * 2.0 - 1.0,
         text: |c| match (c.pan * 100.0).round() {
@@ -184,108 +193,126 @@ const KNOBS: [Knob; 20] = [
     },
     Knob {
         name: "Pitch",
+        from: 0.5,
         get: |c| (c.pitch + 24.0) / 48.0,
         set: |c, u| c.pitch = of(u, 48.0) - 24.0,
         text: |c| format!("{:+.0}", c.pitch),
     },
     Knob {
         name: "Fine",
+        from: 0.5,
         get: |c| ((c.pitch - c.pitch.round()) * 100.0 + 49.0) / 98.0,
         set: |c, u| c.pitch = (c.pitch.round() + (of(u, 98.0) - 49.0) / 100.0).clamp(-24.0, 24.0),
         text: |c| format!("{:+.0} cents", (c.pitch - c.pitch.round()) * 100.0),
     },
     Knob {
         name: "Swing",
+        from: 0.0,
         get: |c| c.play.swing,
         set: |c, u| c.play.swing = u,
         text: |c| format!("{:.0}%", c.play.swing * 100.0),
     },
     Knob {
         name: "Shift",
+        from: 0.5,
         get: |c| (c.play.shift as f32 / STEP as f32 + 1.0) * 0.5,
         set: |c, u| c.play.shift = ((u * 2.0 - 1.0) * STEP as f32).round() as i32,
         text: |c| format!("{:+.0}%", c.play.shift as f32 / STEP as f32 * 100.0),
     },
     Knob {
         name: "Gate",
+        from: 0.0,
         get: |c| f32::from(c.play.gate) / 200.0,
         set: |c, u| c.play.gate = of(u, 200.0) as u8,
         text: |c| if c.play.gate == 0 { "Off".into() } else { format!("{}%", c.play.gate) },
     },
     Knob {
         name: "Cut group",
+        from: 0.0,
         get: |c| f32::from(c.play.cut) / 16.0,
         set: |c, u| c.play.cut = of(u, 16.0) as u8,
         text: |c| if c.play.cut == 0 { "None".into() } else { format!("{}", c.play.cut) },
     },
     Knob {
         name: "Chord",
+        from: 0.0,
         get: |c| f32::from(c.play.chord) / (crate::create::Play::CHORDS.len() - 1) as f32,
         set: |c, u| c.play.chord = of(u, (crate::create::Play::CHORDS.len() - 1) as f32) as u8,
         text: |c| c.play.chord_name().into(),
     },
     Knob {
         name: "Root",
+        from: 0.0,
         get: |c| f32::from(c.play.root) / 127.0,
         set: |c, u| c.play.root = of(u, 127.0) as u8,
         text: |c| look::name(c.play.root),
     },
     Knob {
         name: "Lowest",
+        from: 0.0,
         get: |c| f32::from(c.play.keys.0) / 127.0,
         set: |c, u| c.play.keys.0 = (of(u, 127.0) as u8).min(c.play.keys.1),
         text: |c| look::name(c.play.keys.0),
     },
     Knob {
         name: "Highest",
+        from: 0.0,
         get: |c| f32::from(c.play.keys.1) / 127.0,
         set: |c, u| c.play.keys.1 = (of(u, 127.0) as u8).max(c.play.keys.0),
         text: |c| look::name(c.play.keys.1),
     },
     Knob {
         name: "Rate",
+        from: 0.0,
         get: |c| rate(c.play.arp_step) as f32 / (RATES.len() - 1) as f32,
         set: |c, u| c.play.arp_step = RATES[of(u, (RATES.len() - 1) as f32) as usize].1,
         text: |c| RATES[rate(c.play.arp_step)].0.into(),
     },
     Knob {
         name: "Octaves",
+        from: 0.0,
         get: |c| f32::from(c.play.octaves.max(1) - 1) / 3.0,
         set: |c, u| c.play.octaves = 1 + of(u, 3.0) as u8,
         text: |c| format!("{}", c.play.octaves.max(1)),
     },
     Knob {
         name: "Held",
+        from: 0.0,
         get: |c| (f32::from(c.play.arp_gate) - 5.0) / 195.0,
         set: |c, u| c.play.arp_gate = 5 + of(u, 195.0) as u8,
         text: |c| format!("{}%", c.play.arp_gate),
     },
     Knob {
         name: "Repeat",
+        from: 0.0,
         get: |c| f32::from(c.play.arp_repeat.max(1) - 1) / 7.0,
         set: |c, u| c.play.arp_repeat = 1 + of(u, 7.0) as u8,
         text: |c| if c.play.arp_repeat < 2 { "Once".into() } else { format!("{} times", c.play.arp_repeat) },
     },
     Knob {
         name: "Echoes",
+        from: 0.0,
         get: |c| f32::from(c.play.echoes) / 8.0,
         set: |c, u| c.play.echoes = of(u, 8.0) as u8,
         text: |c| if c.play.echoes == 0 { "Off".into() } else { format!("{}", c.play.echoes) },
     },
     Knob {
         name: "Every",
+        from: 0.0,
         get: |c| rate(c.play.echo_step) as f32 / (RATES.len() - 1) as f32,
         set: |c, u| c.play.echo_step = RATES[of(u, (RATES.len() - 1) as f32) as usize].1,
         text: |c| RATES[rate(c.play.echo_step)].0.into(),
     },
     Knob {
         name: "Fall",
+        from: 0.0,
         get: |c| c.play.echo_fall,
         set: |c, u| c.play.echo_fall = u,
         text: |c| format!("{:.0}%", c.play.echo_fall * 100.0),
     },
     Knob {
         name: "Climb",
+        from: 0.5,
         get: |c| (f32::from(c.play.echo_pitch) + 12.0) / 24.0,
         set: |c, u| c.play.echo_pitch = (of(u, 24.0) - 12.0) as i8,
         text: |c| format!("{:+}", c.play.echo_pitch),
@@ -1506,7 +1533,7 @@ impl Create {
                 Some(&id) => knob_of(c, id),
                 None => Cr::Rack(Rk::Knob(n as u8)),
             };
-            f.dial(p, s, (k.name, &(k.text)(ch)), (k.get)(ch), tint, t);
+            f.dial(p, s, (k.name, &(k.text)(ch)), (k.from, (k.get)(ch)), tint, t);
         }
         f.line();
     }
@@ -1518,7 +1545,6 @@ impl Create {
         let (tint, play) = (self.tint(self.channel), &self.project.channels[self.channel].play);
         const STEPS: usize = 24;
         let (all, high) = (3 * usize::from(play.octaves.max(1)), 3 * usize::from(play.octaves.max(1)) - 1);
-        let round = play.arp.order(all);
         let r = Rect::new(b.x + kit::S2, b.y + kit::S2, b.w - 2.0 * kit::S2, b.h - 2.0 * kit::S2);
         let (w, h) = (r.w / STEPS as f32, 4.0);
         let y = |n: usize| r.y + (r.h - h) * (1.0 - n as f32 / high as f32);
@@ -1529,7 +1555,7 @@ impl Create {
             let notes = match play.arp {
                 Arp::Together => (0..3).map(|n| n + 3 * (k % usize::from(play.octaves.max(1)))).collect(),
                 Arp::Random => vec![(k * 7 + k / 3) % all],
-                _ => vec![round[k % round.len()]],
+                _ => vec![play.arp.at(all, k)],
             };
             for &n in &notes {
                 p.rect(x, y(n), wide, h, 1.5, tint);
@@ -1645,18 +1671,18 @@ impl Leaf {
         }
     }
 
-    /// A knob at `at`, 0 to 1, with its name and its value in words.
+    /// A knob lit from one place, 0 to 1, to where it stands, with its name and its value in words.
     pub(super) fn dial(
         &mut self,
         p: &mut Painter,
         s: &mut State,
         (name, text): (&str, &str),
-        at: f32,
+        at: (f32, f32),
         ink: u32,
         t: Cr,
     ) {
         let Some(b) = self.place(70.0, 68.0) else { return };
-        look::knob(p, b.x + b.w * 0.5, b.y + 22.0, 17.0, at, ink, name);
+        look::small_dial(p, (b.x + b.w * 0.5, b.y + 22.0), 17.0, at, ink, name);
         kit::centred(p, Rect::new(b.x, b.y + 50.0, b.w, 14.0), SMALL, text);
         hit(s, b, Target::Create(t));
     }

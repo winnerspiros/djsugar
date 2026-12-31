@@ -176,7 +176,7 @@ impl Create {
         // With the steps kept, how many there are is not thrown.
         for (n, die) in DICE.iter().enumerate().skip(usize::from(d.keep)) {
             let at = (die.get)(d);
-            f.dial(p, s, (die.name, &(die.text)(at)), at, tint, Cr::Rack(Rk::Die(n as u8)));
+            f.dial(p, s, (die.name, &(die.text)(at)), (0.0, at), tint, Cr::Rack(Rk::Die(n as u8)));
         }
         f.line();
     }

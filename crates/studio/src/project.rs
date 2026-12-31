@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::arp::Riff;
 use crate::automation::{Ease, Lane};
 use crate::fx::{EffectSpec, KeyTap, PluginRef};
 use crate::instrument::{InstrumentSpec, shape};
@@ -130,6 +131,9 @@ pub struct Track {
     /// What a freeze replaced, kept to thaw it.
     #[serde(default)]
     pub frozen: Option<Box<Frozen>>,
+    /// What is made of keys played on it live.
+    #[serde(default)]
+    pub riff: Option<Riff>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -435,6 +439,7 @@ impl Project {
             strip: Strip::default(),
             outputs: Vec::new(),
             frozen: None,
+            riff: None,
         });
         id
     }

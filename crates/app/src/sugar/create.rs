@@ -2223,6 +2223,13 @@ mod tests {
             c.channel = 4;
             c.rack_press_for_shots(name);
         }
+        if name == "rack-play" {
+            c.channel = 4;
+            let play = &mut c.project.channels[4].play;
+            (play.arp, play.octaves, play.arp_gate, play.arp_slide) = (crate::create::Arp::UpDown, 2, 60, true);
+            (play.echoes, play.root, play.keys) = (3, 48, (36, 84));
+            c.project.channels[4].layers = vec![1];
+        }
         c.rack.for_shots(name, sheet);
     }
 

@@ -2,6 +2,7 @@
 //! audio thread into a graph the [`Engine`] plays sample-accurately without allocating; a [`Studio`] handle steers it.
 //! Every knob has a [`ParamId`] that packs into a `u32`, for MIDI learn and automation alike.
 
+pub mod arp;
 pub mod automation;
 pub mod dsp;
 pub mod engine;

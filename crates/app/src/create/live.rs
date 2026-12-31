@@ -525,7 +525,13 @@ impl Live {
     pub fn tap(&self, channel: usize, key: u8, velocity: f32) {
         let Some((p, ..)) = &self.built else { return };
         let notes = self.studio.notes();
-        self.strikes(p, channel, key, velocity).iter().for_each(|s| sound(&notes, &self.gear, s, s.velocity));
+        for s in self.strikes(p, channel, key, velocity) {
+            sound(&notes, &self.gear, &s, s.velocity);
+            // Nothing lifts a tap: an arpeggio takes one step of it.
+            if p.channels.get(usize::from(s.channel)).is_some_and(|c| c.play.arp != super::Arp::Off) {
+                sound(&notes, &self.gear, &s, 0.0);
+            }
+        }
         let Ok(channel) = u16::try_from(channel) else { return };
         let (tick, vel) = (self.studio.telemetry().tick(), (velocity * 127.0).clamp(1.0, 127.0) as u8);
         for (vel, tick) in [(vel, tick), (0, tick + (studio::PPQ / 4) as f64)] {

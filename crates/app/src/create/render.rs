@@ -75,6 +75,7 @@ fn track(id: u16, name: &str, source: studio::TrackSource) -> studio::Track {
         strip: studio::Strip::default(),
         outputs: Vec::new(),
         frozen,
+        riff: None,
     }
 }
 
@@ -431,6 +432,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let over = p.channels.iter().any(|o| o.solo && o.layers.contains(&ci));
         t.strip.solo = ch.solo || over || alone(ch.strip);
         t.strip.output = into(ch.strip);
+        t.riff = play::riff(ch);
         let voice = play::Voice::new(p, ci, ring);
         t.outputs = ch.outputs.iter().map(|&o| strips.get(o).copied().unwrap_or(0)).collect();
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();

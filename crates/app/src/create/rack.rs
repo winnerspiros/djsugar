@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+pub use djsugar_studio::arp::Arp;
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::instrument::sampler::knob;
@@ -83,78 +84,6 @@ fn own_table() -> InstrumentSpec {
         spec.params[i] = v;
     }
     spec
-}
-
-/// The order an arpeggio takes a chord's notes in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Arp {
-    #[default]
-    Off,
-    Up,
-    Down,
-    /// Up and back, the ends once each.
-    UpDown,
-    DownUp,
-    /// Up and back, the ends twice each.
-    Bounce,
-    /// The lowest, the highest, the second lowest and so on; and that backwards.
-    Inward,
-    Outward,
-    /// The lowest between each of the others.
-    Pedal,
-    /// All of them at every step, an octave after another.
-    Together,
-    /// Shuffled, the same each time it plays.
-    Random,
-}
-
-impl Arp {
-    pub const ALL: [Arp; 11] = [
-        Arp::Off,
-        Arp::Up,
-        Arp::Down,
-        Arp::UpDown,
-        Arp::DownUp,
-        Arp::Bounce,
-        Arp::Inward,
-        Arp::Outward,
-        Arp::Pedal,
-        Arp::Together,
-        Arp::Random,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Arp::Off => "Off",
-            Arp::Up => "Up",
-            Arp::Down => "Down",
-            Arp::UpDown => "Up-down",
-            Arp::DownUp => "Down-up",
-            Arp::Bounce => "Bounce",
-            Arp::Inward => "Outside in",
-            Arp::Outward => "Inside out",
-            Arp::Pedal => "Low between",
-            Arp::Together => "Together",
-            Arp::Random => "Random",
-        }
-    }
-
-    /// The places of `n` notes, lowest first, in the order it goes round them. One at random, or all together, is
-    /// picked as it plays.
-    pub fn order(self, n: usize) -> Vec<usize> {
-        let up = 0..n;
-        let inner = 1..n.max(2) - 1;
-        match self {
-            Arp::Down => up.rev().collect(),
-            Arp::UpDown => up.chain(inner.rev()).collect(),
-            Arp::DownUp => up.rev().chain(inner).collect(),
-            Arp::Bounce => up.clone().chain(up.rev()).collect(),
-            Arp::Inward => up.map(|k| if k % 2 == 0 { k / 2 } else { n - 1 - k / 2 }).collect(),
-            Arp::Outward => up.rev().map(|k| if k % 2 == 0 { k / 2 } else { n - 1 - k / 2 }).collect(),
-            Arp::Pedal if n > 1 => (1..n).flat_map(|k| [0, k]).collect(),
-            _ => up.collect(),
-        }
-    }
 }
 
 /// Which of the channels layered under one play each of its notes.

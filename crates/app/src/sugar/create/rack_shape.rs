@@ -534,17 +534,18 @@ impl Create {
             (self.shaped(at::FILTER).round() as usize, self.shaped(at::CUTOFF), self.shaped(at::RESONANCE));
         let tint = if kind > 0 { self.tint(self.channel) } else { kit::TEXT3 };
         let level = |db: f32| r.y + r.h * ((OVER - db) / (OVER + UNDER)).clamp(0.0, 1.0);
-        for (name, hz) in [("100", 100.0f32), ("1k", 1000.0), ("10k", 10_000.0)] {
-            let x = r.x + r.w * (69.0 + 12.0 * (hz / 440.0).log2() - LOW) / (HIGH - LOW);
-            p.rect(x, r.y, 1.0, r.h, 0.0, kit::LINE_SOFT);
-            p.text(x + 3.0, r.y + r.h, Style { colour: kit::TEXT3, ..SMALL }, name);
-        }
+        let marks = [("100", 100.0f32), ("1k", 1000.0), ("10k", 10_000.0)]
+            .map(|(name, hz)| (r.x + r.w * (69.0 + 12.0 * (hz / 440.0).log2() - LOW) / (HIGH - LOW), name));
+        marks.iter().for_each(|m| p.rect(m.0, r.y, 1.0, r.h, 0.0, kit::LINE_SOFT));
         p.rect(r.x, level(0.0), r.w, 1.0, 0.0, kit::LINE);
         let y = |i: usize| {
             let key = LOW + (HIGH - LOW) * i as f32 / 120.0;
             level(response(kind, cutoff, res, 440.0 * ((key - 69.0) / 12.0).exp2()))
         };
         trace(p, r, 120, y, tint, r.y + r.h, fade(tint, 0x28));
+        for (x, name) in marks {
+            p.text(x + 3.0, r.y + r.h - 3.0, Style { colour: kit::TEXT2, ..SMALL }, name);
+        }
         let at = (r.x + r.w * (cutoff - LOW) / (HIGH - LOW), level(res * OVER));
         let taken = matches!(self.rack.shape_grip(), Some(Grip::Filter(..)));
         p.disc(at.0, at.1, if taken { 7.0 } else { 5.0 }, look::HEAD, if taken { look::HEAD } else { tint });

@@ -299,7 +299,7 @@ impl Engine {
             }
             Command::Looping(on) => self.looping = on,
             Command::Param(id, v) => self.graph.set_param(id, v),
-            Command::Note { track, key, velocity } => self.graph.note(track, key, velocity),
+            Command::Note { track, key, velocity } => self.graph.note(track, key, velocity, self.pos),
             Command::Expression { track, key, bend, pressure, slide } => {
                 self.graph.expression(track, key, bend, pressure, slide)
             }

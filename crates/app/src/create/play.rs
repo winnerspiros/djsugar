@@ -2,6 +2,7 @@
 //! chords, arpeggio, gate, echoes, one voice, cutting and being cut by its group, swing and shift.
 
 use djsugar_studio as studio;
+use studio::arp::Riff;
 use studio::instrument::Kind as Inst;
 use studio::tempo::swing;
 
@@ -136,6 +137,24 @@ fn raised(n: studio::Note, by: i32, pitched: bool) -> studio::Note {
     }
 }
 
+/// What the engine makes of keys played live on `ch`, as [`notes`] does of a pattern's.
+pub fn riff(ch: &Channel) -> Option<Riff> {
+    let play = &ch.play;
+    (play.arp != Arp::Off || play.echoes > 0).then(|| Riff {
+        arp: play.arp,
+        step: i64::from(play.arp_step.max(1)) * TICK,
+        gate: f32::from(play.arp_gate) / 100.0,
+        repeat: play.arp_repeat,
+        octaves: play.octaves,
+        slide: play.arp_slide,
+        echoes: play.echoes,
+        echo_step: i64::from(play.echo_step.max(1)) * TICK,
+        echo_fall: play.echo_fall,
+        echo_pitch: play.echo_pitch,
+        pitched: ch.pitched(),
+    })
+}
+
 /// What of `over`'s notes channel `on`, one of those layered under it, plays. Notes struck together stay together.
 fn layered(over: &Channel, on: usize, all: &mut Vec<(studio::Note, bool)>) {
     let Some(i) = over.layers.iter().position(|&l| l == on) else { return };
@@ -160,7 +179,6 @@ fn arpeggio(all: &[(studio::Note, bool)], play: &Play, pitched: bool) -> Vec<(st
         let up = (0..i32::from(octaves)).flat_map(|o| chord.iter().map(move |n| (o * 12, n.0)));
         let fits = |&(by, n): &(i32, studio::Note)| !pitched || i32::from(n.key) + by < 128;
         let notes: Vec<studio::Note> = up.filter(fits).map(|(by, n)| raised(n, by, pitched)).collect();
-        let round = order.order(notes.len());
         let start = chord[0].0.start;
         let end = chord.iter().map(|n| n.0.start + n.0.len).max().unwrap_or(start);
         // The next chord takes over.
@@ -188,7 +206,7 @@ fn arpeggio(all: &[(studio::Note, bool)], play: &Play, pitched: bool) -> Vec<(st
                     );
                 }
                 Arp::Random => out.push(play(notes[shuffled(start as u64, k as u64) as usize % notes.len()])),
-                _ => out.push(play(notes[round[k % round.len()]])),
+                _ => out.push(play(notes[order.at(notes.len(), k)])),
             }
         }
     }
@@ -309,25 +327,14 @@ mod tests {
     }
 
     #[test]
-    fn every_order_goes_round_the_notes_held_and_repeat_and_glide_shape_them() {
-        let order = |a: Arp| a.order(4);
-        assert_eq!(order(Arp::DownUp), [3, 2, 1, 0, 1, 2]);
-        assert_eq!(order(Arp::Bounce), [0, 1, 2, 3, 3, 2, 1, 0]);
-        assert_eq!((order(Arp::Inward), order(Arp::Outward)), (vec![0, 3, 1, 2], vec![2, 1, 3, 0]));
-        assert_eq!(order(Arp::Pedal), [0, 1, 0, 2, 0, 3]);
-        for a in Arp::ALL {
-            for n in 1..9 {
-                let mut all = a.order(n);
-                assert!(!all.is_empty() && all.iter().all(|&k| k < n), "{a:?} of {n}");
-                all.sort_unstable();
-                all.dedup();
-                assert_eq!(all.len(), n, "{a:?} leaves none of {n} out");
-            }
-        }
+    fn an_arpeggio_repeats_holds_and_glides() {
         let mut p = bass(&[Note::new(0, 96, 60, 100), Note::new(0, 96, 64, 100)]);
+        assert_eq!(riff(&p.channels[4]), None, "keys play as they are");
         let play = &mut p.channels[4].play;
         (play.arp, play.arp_step, play.arp_repeat, play.arp_gate) = (Arp::Up, 24, 2, 50);
         assert_eq!(heard(&p, 4), [(0, 12, 60), (24, 12, 60), (48, 12, 64), (72, 12, 64)]);
+        let live = riff(&p.channels[4]).expect("keys played live go the same way");
+        assert_eq!((live.arp, live.step, live.repeat, live.gate), (Arp::Up, 24 * TICK, 2, 0.5));
         let play = &mut p.channels[4].play;
         (play.arp, play.arp_repeat, play.octaves, play.arp_gate) = (Arp::Together, 1, 2, 100);
         assert_eq!(heard(&p, 4)[..4], [(0, 24, 60), (0, 24, 64), (24, 24, 72), (24, 24, 76)]);
