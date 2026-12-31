@@ -214,7 +214,6 @@ impl Create {
             }
         }
         self.project.clips = clips;
-        self.hold_look(p, g);
         // Section markers: a flag in the ruler and a faint line down the song; in performance mode each is a button.
         for (i, m) in self.project.markers.iter().enumerate() {
             let mx = sx(m.at as f32);
@@ -238,6 +237,7 @@ impl Create {
                 look::head(p, lx, ruler.y, floor - ruler.y);
             }
         }
+        self.hold_look(p, g);
         if low > 0.0 {
             self.draw_knobs(p, s, Rect::new(r.x, floor, r.w, low));
         }
@@ -336,7 +336,7 @@ impl Create {
             (Some((Named::Track(n), text)), _) if *n == t => Cow::Owned(format!("{text}|")),
             _ if !track.name.is_empty() => Cow::Borrowed(track.name.as_str()),
             (_, Some(l)) => l.0,
-            _ => Cow::Owned(format!("Track {}", t + 1)),
+            _ => Cow::Borrowed(""),
         };
         p.rect(r.x, r.y, r.w, r.h, 0.0, if lit { kit::INK3 } else { kit::INK2 });
         if r.h < 24.0 {
@@ -356,10 +356,20 @@ impl Create {
         let mid = r.y + r.h * 0.5;
         let x = x + 13.0;
         let wide = r.w - (x - r.x) - 29.0;
-        p.text_in(x, if r.h > 36.0 { mid - 2.0 } else { mid + 4.0 }, wide, st, &name);
-        if r.h > 36.0 {
+        let number = format!("{}", t + 1);
+        // A name too long for one line has the second one too, and an empty track is only its number.
+        let split = name.rfind(' ').filter(|_| r.h > 36.0 && !head && !track.fixed && p.text_width(st, &name) > wide);
+        if name.is_empty() {
+            p.text_in(x, mid + 4.0, wide, kit::CAPTION, &number);
+        } else if let Some(at) = split {
+            p.text_in(x, mid - 3.0, wide, st, &name[..at]);
+            p.text_in(x, mid + 13.0, wide, st, &name[at + 1..]);
+        } else {
+            p.text_in(x, if r.h > 36.0 { mid - 2.0 } else { mid + 4.0 }, wide, st, &name);
+        }
+        if r.h > 36.0 && split.is_none() && !name.is_empty() {
             let strip = self.project.strips.get(track.strip).filter(|_| track.strip > 0);
-            let sub = strip.map_or_else(|| format!("{}", t + 1), |x| format!("{} to {}", t + 1, x.name));
+            let sub = strip.map_or_else(|| number.clone(), |x| format!("{number} to {}", x.name));
             let lock = if track.fixed { "  locked" } else { "" };
             let sub = if head { format!("     {sub}{lock}") } else { format!("{sub}{lock}") };
             p.text_in(x, mid + 12.0, wide, kit::CAPTION, &sub);
@@ -430,6 +440,18 @@ impl Create {
                     if let Some(w) = peaks {
                         let per = playlist_wave::frames_per_step(&self.project, c, &w, bpm);
                         playlist_wave::draw(p, body, (cx, self.song_px), c, &w, per, ink);
+                    } else if body.w > 90.0 {
+                        let (text, ink) = match self.list.waves.lost(path) {
+                            true => ("Its file is not there", kit::REC),
+                            false => ("Reading its file...", kit::TEXT2),
+                        };
+                        p.text_in(
+                            body.x + 8.0,
+                            body.y + body.h * 0.5 + 3.5,
+                            body.w - 12.0,
+                            Style { colour: ink, ..SMALL },
+                            text,
+                        );
                     }
                     self.audio_look(p, b, body, (cx, cw), c, ink, chosen);
                 }
@@ -483,6 +505,16 @@ impl Create {
                 }
             }
             _ => {}
+        }
+        // What it comes to, over the finger that would hide it.
+        if let Some(text) = self.hold_words() {
+            let w = p.text_width(BODY, &text) + 2.0 * kit::S3;
+            let (fx, fy) = self.list.at;
+            let bx = (fx - w * 0.5).clamp(g.x, (g.x + g.w - w).max(g.x));
+            let by = if fy - 62.0 > g.y - 30.0 { fy - 62.0 } else { fy + 34.0 };
+            p.layer();
+            p.outlined(bx, by, w, 28.0, kit::R2, kit::INK4, 1.0, kit::LINE);
+            p.text(bx + kit::S3, by + 18.5, BODY, &text);
         }
     }
 
@@ -592,14 +624,27 @@ impl Create {
     }
 }
 
-/// A step or note as a clip draws it: where it starts and how long it is in steps (0 for a step), the row it stands
-/// on and how loud it is.
+/// A step or note as a clip draws it: where it starts and how long it is in steps (0 for a step), the band it is in
+/// from the top of the clip (`high`) and how much of the clip's height that takes, and which band of the pattern it
+/// is, one for each key of each channel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Mark {
     at: f32,
     len: f32,
-    row: u8,
-    vel: u8,
+    high: f32,
+    tall: f32,
+    band: u8,
+}
+
+/// Where a note of `key` is drawn in a channel's row, and how tall, as parts of the row: the channel's notes go from
+/// `low` to `top`, so a tune is seen to rise and fall; one key alone is a thick bar in the middle.
+fn note_band(key: u8, low: u8, top: u8) -> (f32, f32) {
+    let span = f32::from(top - low);
+    if span == 0.0 {
+        return (0.2, 0.6);
+    }
+    let tall = (0.9 / (span + 1.0)).clamp(0.12, 0.3);
+    (0.05 + f32::from(top - key) / span * (0.9 - tall), tall)
 }
 
 /// A pattern as its clips draw it, made again only when the pattern changes.
@@ -617,22 +662,40 @@ impl Look {
     fn new(pat: &Pattern) -> Self {
         let mut marks = Vec::new();
         let span = (pat.ticks() / STEP).max(1);
-        let mut rows = 0;
-        for (k, steps) in pat.steps.iter().enumerate().filter(|(k, _)| !pat.is_empty(*k)) {
-            let row = rows as u8;
-            rows = (rows + 1).min(usize::from(u8::MAX));
+        let rows = (0..pat.steps.len()).filter(|&k| !pat.is_empty(k)).count();
+        let lane = 1.0 / rows.max(1) as f32;
+        let mut bands: Vec<(usize, Option<u8>)> = Vec::new();
+        let mut band = |of| {
+            let k = bands.iter().position(|b| *b == of).unwrap_or_else(|| {
+                bands.push(of);
+                bands.len() - 1
+            });
+            k.min(usize::from(u8::MAX)) as u8
+        };
+        for (row, (k, steps)) in pat.steps.iter().enumerate().filter(|(k, _)| !pat.is_empty(*k)).enumerate() {
             // A channel with a loop of its own comes round within the pattern.
             let round = pat.loop_of(k).max(1);
+            let notes: Vec<&Note> = pat.notes[k].iter().filter(|n| n.at < round * STEP).collect();
+            let keys = || notes.iter().map(|n| n.pitch);
+            let (low, top) = (keys().min().unwrap_or(0), keys().max().unwrap_or(0));
+            let edge = row as f32 * lane;
             for from in (0..span).step_by(round as usize) {
                 let on = steps.iter().take(round as usize).enumerate().filter(|(_, v)| **v > 0);
-                marks.extend(on.map(|(i, &vel)| Mark { at: (from + i as u32) as f32, len: 0.0, row, vel }));
-                let notes = pat.notes[k].iter().filter(|n| n.at < round * STEP);
+                marks.extend(on.map(|(i, &vel)| {
+                    let tall = 0.8 * (0.35 + 0.65 * f32::from(vel.min(127)) / 127.0);
+                    let high = edge + lane * (0.9 - tall);
+                    Mark { at: (from + i as u32) as f32, len: 0.0, high, tall: lane * tall, band: band((row, None)) }
+                }));
                 let steps = |t: u32| t as f32 / STEP as f32;
-                marks.extend(notes.map(|n| Mark {
-                    at: from as f32 + steps(n.at),
-                    len: steps(n.len).max(0.01),
-                    row,
-                    vel: n.vel,
+                marks.extend(notes.iter().map(|n| {
+                    let (high, tall) = note_band(n.pitch, low, top);
+                    Mark {
+                        at: from as f32 + steps(n.at),
+                        len: steps(n.len).max(0.01),
+                        high: edge + lane * high,
+                        tall: lane * tall,
+                        band: band((row, Some(n.pitch))),
+                    }
                 }));
             }
         }
@@ -642,18 +705,16 @@ impl Look {
     }
 
     /// The pattern repeated along clip `c` in `body`, the clip starting at `cx` with `px` points to a step: steps as
-    /// ticks, the louder the taller, notes as bars. Zoomed out, those that share a point are drawn once.
+    /// ticks, the louder the taller, notes as bars at their pitch. Zoomed out, those that share a point are drawn once.
     fn draw(&self, p: &mut Painter, body: Rect, (cx, px): (f32, f32), c: &Clip, colour: u32) {
         if self.rows == 0 || body.h < 6.0 {
             return;
         }
-        let lane = body.h / self.rows as f32;
-        let ink = colour;
         let right = body.x + body.w;
         let start = cx - c.offset_ticks() as f32 / STEP as f32 * px;
         let wide = self.span * px;
-        // The last point drawn at in each row, steps and notes apart.
-        let mut drawn = [[f32::MIN; 2]; 256];
+        // The last point drawn at in each band.
+        let mut drawn = [f32::MIN; 256];
         let mut base = start + ((body.x - start) / wide).floor().max(0.0) * wide;
         while base < right {
             let from = (body.x - base) / px - self.longest.max(2.5 / px);
@@ -662,22 +723,20 @@ impl Look {
                 if x >= right - 1.0 {
                     break;
                 }
-                let last = &mut drawn[usize::from(m.row)][usize::from(m.len > 0.0)];
+                let last = &mut drawn[usize::from(m.band)];
                 let left = x.max(body.x);
                 if left - *last < 1.5 {
                     continue;
                 }
-                let y = body.y + f32::from(m.row) * lane;
-                if m.len == 0.0 {
-                    let h = (lane * 0.8 * (0.35 + 0.65 * f32::from(m.vel.min(127)) / 127.0)).max(1.0);
-                    p.rect(left, y + lane * 0.9 - h, (px - 1.0).clamp(1.0, 4.0), h, 0.5, ink);
-                } else {
-                    let end = (x + (m.len * px - 1.0).max(1.0)).min(right);
-                    if end <= left {
-                        continue;
-                    }
-                    p.rect(left, y + lane * 0.2, end - left, (lane * 0.6).max(1.0), 0.5, colour);
+                let end = match m.len == 0.0 {
+                    true => left + (px - 1.0).clamp(1.0, 4.0),
+                    false => (x + (m.len * px - 1.0).max(1.0)).min(right),
+                };
+                if end <= left {
+                    continue;
                 }
+                let tall = (m.tall * body.h).max(1.0);
+                p.rect(left, body.y + (m.high * body.h).min(body.h - tall), end - left, tall, 0.5, colour);
                 *last = left;
             }
             base += wide;
@@ -779,7 +838,19 @@ mod tests {
         let l = Look::new(&p.patterns[0]);
         assert_eq!((l.rows, l.span, l.longest), (4, 16.0, 2.0), "the kick, snare, hat and bass");
         assert!(l.marks.windows(2).all(|w| w[0].at <= w[1].at));
-        assert_eq!(l.marks.iter().filter(|m| m.row == 0).count(), 4, "the kick's four");
-        assert_eq!(l.marks.iter().filter(|m| m.len > 0.0 && m.row == 3).count(), 2);
+        assert_eq!(l.marks.iter().filter(|m| m.high < 0.25).count(), 4, "the kick's four");
+        let bass: Vec<&Mark> = l.marks.iter().filter(|m| m.len > 0.0 && m.high >= 0.75).collect();
+        assert_eq!(bass.len(), 2);
+        assert!(bass[0].high > bass[1].high, "the lower key is drawn lower");
+        assert!(bass.iter().all(|m| m.high + m.tall <= 1.0), "within its row");
+    }
+
+    #[test]
+    fn a_chord_is_drawn_key_by_key_and_one_key_alone_is_a_thick_bar() {
+        assert_eq!(note_band(60, 60, 60), (0.2, 0.6));
+        let chord = [67, 64, 60].map(|k| note_band(k, 60, 67));
+        assert!(chord.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0), "keys do not touch: {chord:?}");
+        let far = [note_band(0, 0, 127), note_band(127, 0, 127)];
+        assert!(far.iter().all(|(high, tall)| *high >= 0.05 && high + tall <= 0.951 && *tall >= 0.12));
     }
 }

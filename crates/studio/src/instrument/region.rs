@@ -68,6 +68,37 @@ pub struct Tone {
     pub resonance: f32,
 }
 
+/// What moves a region as it plays: a second envelope and an LFO, and how far each goes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Motion {
+    pub envelope: Envelope,
+    /// Semitones the envelope moves the pitch and the filter.
+    pub pitch: f32,
+    pub cutoff: f32,
+    /// Hertz, and milliseconds the LFO takes to come in.
+    pub rate: f32,
+    pub fade: f32,
+    /// Semitones the LFO moves the pitch and the filter, and how much of the level it takes away (0 to 1).
+    pub wobble: f32,
+    pub sweep: f32,
+    pub tremble: f32,
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        let envelope = Envelope { decay: 100.0, sustain: 0.0, ..Envelope::default() };
+        Self { envelope, pitch: 0.0, cutoff: 0.0, rate: 5.0, fade: 0.0, wobble: 0.0, sweep: 0.0, tremble: 0.0 }
+    }
+}
+
+impl Motion {
+    /// Whether it moves anything.
+    pub fn moves(&self) -> bool {
+        [self.pitch, self.cutoff, self.wobble, self.sweep, self.tremble].iter().any(|v| *v != 0.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Region {
@@ -95,15 +126,24 @@ pub struct Region {
     pub one_shot: bool,
     /// Sounding regions of the same group are cut when it starts; 0 is none.
     pub choke: u8,
+    /// Another group it cuts without being one of it; 0 is none.
+    pub cuts: u8,
     /// Its turn among the regions a key plays one after another, and how many there are.
     pub turn: Option<(u8, u8)>,
     /// The part of a random draw from 0 to 1 it plays for.
     pub chance: (f32, f32),
-    /// Its own envelope and filter, in place of the knobs'.
+    /// Its own envelope, filter and movement, in place of the knobs'.
     pub envelope: Option<Envelope>,
     pub tone: Option<Tone>,
+    pub motion: Option<Motion>,
+    /// How much of the knob's "Velocity to volume" it takes, 0 to 1.
+    pub touch: f32,
     /// The tempo it was played at: with the song's another, it is stretched to it as it plays.
     pub bpm: Option<f32>,
+    /// How fast it goes by at the same pitch: 1 as recorded, 0.5 takes twice as long.
+    pub speed: f32,
+    /// Which of the track's outputs it goes to: 0 its own strip.
+    pub output: u8,
 }
 
 impl Default for Region {
@@ -124,11 +164,16 @@ impl Default for Region {
             reverse: false,
             one_shot: false,
             choke: 0,
+            cuts: 0,
             turn: None,
             chance: (0.0, 1.0),
             envelope: None,
             tone: None,
+            motion: None,
+            touch: 1.0,
             bpm: None,
+            speed: 1.0,
+            output: 0,
         }
     }
 }

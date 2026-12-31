@@ -10,6 +10,7 @@ use djsugar_controllers::surface::{Profile, hello};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_SEND, Slot};
 
 use super::{Cr, Create, PIANO, edit::Ed, record::Rc, say};
+use crate::create::devices::Devices;
 use crate::create::gear::{self, Goal, Map, Moved};
 use crate::create::links::{Did, Links, OPEN, Pickup, Tie};
 use crate::create::live::{Heard, Live};
@@ -51,12 +52,14 @@ pub struct Desk {
     /// The notes this take has put down, by pattern and channel, so replacing leaves them alone.
     fresh: Vec<(usize, usize, Note)>,
     /// The controls tied by MIDI learn, read from the store the first time.
-    links: Option<Links>,
+    pub(super) links: Option<Links>,
     /// Learning ties what is touched to whichever channel or strip is open, not to that one.
     pub follow: bool,
     /// Velocity curve of [`keys::CURVES`], and whether pads play the rack.
     pub curve: u8,
     pub pads_open: bool,
+    /// The devices set up otherwise than they come.
+    pub(super) devices: Devices,
     /// The maps of known gear, the player's own first.
     maps: Option<Arc<Vec<Map>>>,
     pickup: Pickup,
@@ -69,13 +72,15 @@ pub struct Desk {
     met: Vec<String>,
     pub sync: Option<Sync>,
     pub(super) panel: super::midi_panel::Panel,
+    pub(super) touches: super::midi_touch::Touches,
 }
 
 impl Desk {
     /// As it was set the last time.
     pub fn kept() -> Desk {
         let text = ways_file().filter(|_| !cfg!(test)).and_then(|f| std::fs::read_to_string(f).ok());
-        Desk::read(&text.unwrap_or_default())
+        let devices = if cfg!(test) { Devices::default() } else { Devices::load() };
+        Desk { devices, ..Desk::read(&text.unwrap_or_default()) }
     }
 
     fn read(text: &str) -> Desk {
@@ -212,13 +217,17 @@ impl Create {
         let now = std::time::Instant::now();
         for &h in &heard {
             match h {
-                Heard::Down { key, vel, channel, playing } => {
+                Heard::Down { key, vel, channel, playing, along } => {
                     self.capture.hear(now, key, vel);
+                    self.pads_heard(channel, key);
                     if self.recording && !playing {
                         self.roll_records();
                         self.edit();
-                        self.project.record(self.pattern, channel, key, vel, self.roll.marker);
-                        self.roll.marker += self.snap_ticks().max(1);
+                        // A key that sounds two channels is one step.
+                        let step = self.snap_ticks().max(1);
+                        let at = if along { self.roll.marker.saturating_sub(step) } else { self.roll.marker };
+                        self.project.record(self.pattern, channel, key, vel, at);
+                        self.roll.marker = at + step;
                         self.roll_recorded();
                     }
                 }
@@ -286,6 +295,7 @@ impl Create {
             live.rules().to_rack.store(!self.midi.pads_open, Ordering::Relaxed);
             live.rules().curve.store(self.midi.curve, Ordering::Relaxed);
             live.aim(self.channel);
+            live.seat(&self.midi.devices, self.midi.maps.as_deref().map_or(&[], Vec::as_slice));
         }
     }
 
@@ -303,7 +313,21 @@ impl Create {
         if let Some(f) = learn_file().filter(|_| !cfg!(test)) {
             let _ = std::fs::write(f, text);
         }
+        let ours = self.links().song();
+        if ours != self.project.ties {
+            self.edit();
+            self.project.ties = ours;
+        }
         self.quiet_ties();
+    }
+
+    /// Has the ties of the song open now in hand, after another is opened or an undo.
+    fn song_ties(&mut self) {
+        self.links();
+        let ours = &self.project.ties;
+        if self.midi.links.as_mut().is_some_and(|l| l.open_song(ours)) {
+            self.quiet_ties();
+        }
     }
 
     fn quiet_ties(&mut self) {
@@ -313,13 +337,21 @@ impl Create {
         }
     }
 
+    /// Has the gear shown and lit anew, as what its controls do changed.
+    pub(super) fn greet_again(&mut self) {
+        self.midi.met.clear();
+        self.midi.echoed.clear();
+    }
+
     pub(super) fn maps(&mut self) -> Arc<Vec<Map>> {
         self.midi.maps.get_or_insert_with(|| Arc::new(read_maps())).clone()
     }
 
     /// What learning ties a touch on `t` to.
-    fn tie_of(&self, t: Cr) -> Option<Tie> {
-        let Some(id) = self.learnable(t) else { return action_name(t).map(Tie::Do) };
+    pub(super) fn tie_of(&self, t: Cr) -> Option<Tie> {
+        let Some(id) = self.learnable(t) else {
+            return action_name(t).map(Tie::Do).or_else(|| super::midi_touch::tie(t));
+        };
         let ours = match id.slot {
             Slot::Source => usize::from(id.strip) == self.channel,
             _ => usize::from(id.strip) == self.open_strip(),
@@ -328,7 +360,7 @@ impl Create {
     }
 
     /// The mixer strip that is open: the one the open channel plays into.
-    fn open_strip(&self) -> usize {
+    pub(super) fn open_strip(&self) -> usize {
         self.project.channels.get(self.channel).map_or(0, |c| c.strip)
     }
 
@@ -339,7 +371,7 @@ impl Create {
         }
         let Some(tie) = self.tie_of(t) else { return false };
         self.links().arm(&tie);
-        true
+        !super::midi_touch::shows(t)
     }
 
     /// Whether a touched control waits for one of the gear's.
@@ -348,49 +380,62 @@ impl Create {
     }
 
     /// Where a tied knob is now.
-    fn tied(&self, t: &Tie) -> Option<f32> {
+    pub(super) fn tied(&self, t: &Tie) -> Option<f32> {
         match t {
             Tie::Knob(id) => self.project.learned(Tie::at(*id, self.channel, self.open_strip())),
-            Tie::Do(_) => None,
+            Tie::Do(_) | Tie::Turn(_) => None,
         }
     }
 
     /// Does what the controls of keyboards and knob boxes were moved to do: tied ones first, then those the map of
     /// a known unit gives something to do.
     pub(super) fn take_moves(&mut self, s: &mut State) {
+        self.song_ties();
+        self.finger_tick(s);
         let Some(moved) = self.live.as_ref().map(Live::moved) else { return };
         for (port, m) in moved {
-            self.midi.panel.hear(&port, m);
-            self.links();
-            let Some(mut links) = self.midi.links.take() else { return };
-            let did = links.message(&m, |t| self.tied(t));
-            self.midi.links = Some(links);
-            match did {
-                Did::Learned => {
-                    self.learning = false;
-                    self.keep_links();
-                    say(s, "Tied: move it to try".into());
-                }
-                Did::Set(set) if !set.is_empty() => {
-                    for (t, v) in set {
-                        match t {
-                            Tie::Knob(id) => {
-                                self.gear_turns(Tie::at(id, self.channel, self.open_strip()), v);
-                            }
-                            Tie::Do(name) if v >= 0.5 => self.do_action(s, &name),
-                            Tie::Do(_) => {}
+            self.take_move(s, &port, m);
+        }
+    }
+
+    pub(super) fn take_move(&mut self, s: &mut State, port: &str, m: [u8; 3]) {
+        self.midi.panel.hear(port, m);
+        if self.key_shown(port, m) || !self.midi.devices.of(port).knobs {
+            return;
+        }
+        self.links();
+        let Some(mut links) = self.midi.links.take() else { return };
+        let did = links.message(&crate::create::devices::port_key(port), &m, |t| self.tied(t));
+        self.midi.links = Some(links);
+        match did {
+            Did::Learned => {
+                self.learning = false;
+                self.keep_links();
+                say(s, "Tied: move it to try".into());
+            }
+            Did::Set(set) if !set.is_empty() => {
+                for (t, v) in set {
+                    match t {
+                        Tie::Knob(id) => {
+                            self.gear_turns(Tie::at(id, self.channel, self.open_strip()), v);
+                        }
+                        Tie::Do(name) if v >= 0.5 => self.do_action(s, &name),
+                        Tie::Do(_) => {}
+                        Tie::Turn(name) => {
+                            let endless = self.links().endless(&format!("turn {name}"));
+                            self.turned_by_gear(s, &name, v, endless);
                         }
                     }
                 }
-                Did::Set(_) => self.mapped(s, &port, m),
             }
+            Did::Set(_) => self.mapped(s, port, m),
         }
     }
 
     /// Does what the map of `port`'s unit says about a message.
     fn mapped(&mut self, s: &mut State, port: &str, m: [u8; 3]) {
         let maps = self.maps();
-        let Some((goal, moved)) = gear::find(maps.iter(), port).and_then(|x| x.message(m)) else { return };
+        let Some((goal, moved)) = self.midi.devices.map(port, &maps).and_then(|x| x.message(m)) else { return };
         let down = matches!(moved, Moved::To(v) if v >= 0.5);
         let here = |n: &u8| self.midi.surfaces.first() + usize::from(*n);
         let source = |c: usize, i: u8| ParamId::new(c as u16, Slot::Source, i);
@@ -444,6 +489,9 @@ impl Create {
 
     /// Presses the button called `name`, or does what only the gear asks for.
     fn do_action(&mut self, s: &mut State, name: &str) {
+        if self.tapped(s, name) {
+            return;
+        }
         let bar = self.project.bar_steps().max(1);
         match name {
             "stop" => {
@@ -497,15 +545,16 @@ impl Create {
             if self.midi.echoed.insert(key.clone(), v) == Some(v) {
                 continue;
             }
-            for m in self.links().echo(&key, v) {
-                outs.iter().for_each(|o| desk.send(o, &m));
+            for o in &outs {
+                let device = crate::create::devices::port_key(o);
+                self.links().echo(&device, &key, v).iter().for_each(|m| desk.send(o, m));
             }
         }
         // A known unit's button lights: mutes, solos, the open channel, playing.
         let maps = self.maps();
         let playing = self.live.as_ref().is_some_and(Live::playing);
         for port in &outs {
-            let Some(map) = gear::find(maps.iter(), port) else { continue };
+            let Some(map) = self.midi.devices.map(port, &maps) else { continue };
             let mut show = vec![(Goal::Do("play".into()), playing), (Goal::Do("record".into()), self.recording)];
             for n in 0..crate::create::surface::STRIPS as u8 {
                 let at = self.midi.surfaces.first() + usize::from(n);
@@ -564,7 +613,7 @@ impl Create {
             if !m.is_empty() {
                 desk.send(p, &m);
             }
-            if let Some(map) = gear::find(maps.iter(), p) {
+            if let Some(map) = self.midi.devices.map(p, &maps) {
                 map.hello.iter().for_each(|m| desk.send(p, m));
             }
         }
@@ -640,6 +689,11 @@ impl Create {
             Act::Volume(c, v) => self.turn_channel(c, 0, |_| v),
             Act::Pan(c, by) => self.turn_channel(c, 1, |v| v + by),
             Act::Centre(c) => self.turn_channel(c, 1, |_| 0.5),
+            Act::Turn(id, by) => {
+                let now = self.project.learned(id).unwrap_or(0.0);
+                let to = by.map_or_else(|| self.project.start(id), |by| (now + by).clamp(0.0, 1.0));
+                self.gear_turns(id, to);
+            }
             Act::Master(v) => self.gear_turns(ParamId::new(0, Slot::Strip, STRIP_GAIN), v),
             Act::Mute(c) if there(c) => {
                 self.edit();
@@ -749,8 +803,8 @@ mod tests {
             let before = c.project.clone();
             c.press(s, Cr::Fader(0));
             assert!(c.armed() && c.project == before, "learning moves nothing");
-            assert_eq!(c.links().message(&[0xb0, 7, 0], |_| None), Did::Learned);
-            let Did::Set(set) = c.links().message(&[0xb0, 7, 127], |_| None) else { panic!() };
+            assert_eq!(c.links().message("", &[0xb0, 7, 0], |_| None), Did::Learned);
+            let Did::Set(set) = c.links().message("", &[0xb0, 7, 127], |_| None) else { panic!() };
             assert_eq!(set, [(Tie::Knob(ParamId::new(0, Slot::Strip, STRIP_GAIN)), 1.0)]);
             // Every button that can be learned is found again by its name.
             let some = [Cr::Mute(3), Cr::Channel(0), Cr::StripMute(1), Cr::StripSolo(2), Cr::Step(1, 15)];

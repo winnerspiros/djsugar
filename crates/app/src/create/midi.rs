@@ -69,7 +69,7 @@ impl Track {
 
 /// Whether a channel plays drums by key.
 pub(super) fn is_kit(ch: &Channel) -> bool {
-    ch.spec().is_some_and(|s| s.kind == Inst::Drums)
+    matches!(ch.sound, Sound::Kit(_)) || ch.spec().is_some_and(|s| s.kind == Inst::Drums)
 }
 
 /// The General MIDI program nearest to a sound, for other programs to open the file with.

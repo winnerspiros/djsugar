@@ -14,7 +14,7 @@ use super::kit::{self, Look, TOUCH};
 use super::{Cr, Create, Grid, SONG, hit, playlist_wave, say};
 use crate::create::render::{self, TICK};
 use crate::create::sound::Edit;
-use crate::create::{Clip, Kind, Project, STEP, Sound};
+use crate::create::{Clip, Insert, Kind, Project, STEP, Sound};
 use crate::state::{State, Target};
 use crate::sugar::fade;
 
@@ -22,7 +22,7 @@ pub mod booth;
 mod comp;
 mod tape;
 
-use booth::{Beat, Hear};
+use booth::{Beat, Chain, Hear};
 use tape::{BEFORE, Input, Pass, Tape, delay, passes};
 
 /// What a press on the recorder touched.
@@ -40,6 +40,9 @@ pub enum Rc {
     /// The device's channels, the next pick of them.
     Channels,
     Hear,
+    /// The list of strips to hear the input through, and one picked: 0 for none.
+    Throughs,
+    Through(u16),
     Gain(i8),
     PunchIn,
     PunchOut,
@@ -66,6 +69,7 @@ pub enum Rc {
 enum List {
     Inputs,
     Strips,
+    Through,
 }
 
 /// Where a take goes.
@@ -111,6 +115,14 @@ impl Clock {
     }
 }
 
+/// What of a strip the input is heard through: to run it anew when it changes.
+#[derive(Clone, Debug, PartialEq)]
+struct Runs {
+    inserts: Vec<Insert>,
+    volume: f32,
+    pan: f32,
+}
+
 #[derive(Debug)]
 struct Taking {
     dest: Dest,
@@ -154,6 +166,9 @@ pub struct Recorder {
     /// Decibels.
     gain: f32,
     hear: bool,
+    /// The strip it is heard through and its takes go to, and what of it is running.
+    through: Option<usize>,
+    runs: Option<Runs>,
     punch: (bool, bool),
     looped: bool,
     /// Milliseconds.
@@ -185,6 +200,8 @@ impl Default for Recorder {
             way: 0,
             gain: 0.0,
             hear: false,
+            through: None,
+            runs: None,
             punch: (false, false),
             looped: false,
             nudge: 0,
@@ -436,6 +453,7 @@ impl Create {
                 if let Some(desk) = &mut self.booth {
                     desk.hear(heard.map(|rx| Hear::new(rx, step)));
                 }
+                self.rec.runs = None;
                 self.hear_back();
                 true
             }
@@ -443,6 +461,28 @@ impl Create {
                 say(s, e);
                 false
             }
+        }
+    }
+
+    /// Keeps what the input is heard through as the strip now is.
+    fn strip_heard(&mut self) {
+        let of = |i: usize| self.project.strips.get(i).filter(|_| self.rec.hear);
+        let Some(st) = self.rec.through.and_then(of) else {
+            if self.rec.runs.take().is_some()
+                && let Some(desk) = &mut self.booth
+            {
+                desk.through(None);
+            }
+            return;
+        };
+        let now = Runs { inserts: st.inserts.to_vec(), volume: st.volume, pan: st.pan };
+        if self.rec.runs.as_ref() == Some(&now) {
+            return;
+        }
+        let all: Vec<_> = st.inserts.iter().map(|i| render::effect(&self.project, i)).collect();
+        if let Some(desk) = &mut self.booth {
+            desk.through(Some(Chain::new(&all, (st.volume, st.pan), desk.rate)));
+            self.rec.runs = Some(now);
         }
     }
 
@@ -540,6 +580,14 @@ impl Create {
             }
             Rc::Hear => {
                 r.hear ^= true;
+                self.hear_back();
+            }
+            Rc::Throughs => r.list = (r.list != Some(List::Through)).then_some(List::Through),
+            Rc::Through(i) => {
+                r.list = None;
+                r.through = usize::from(i).checked_sub(1);
+                // Picked to be heard through, it is heard.
+                r.hear |= r.through.is_some();
                 self.hear_back();
             }
             Rc::Gain(by) => {
@@ -776,6 +824,13 @@ impl Create {
         let mut chosen = None;
         for (on, files, origin, span) in ready {
             let i = put(&mut self.project, on, files, origin, span);
+            // A take on a track of its own plays through what it was heard through.
+            if let Some(strip) = self.rec.through.filter(|k| on.is_none() && *k < self.project.strips.len()) {
+                let track = self.project.clips[i].track;
+                if self.project.clips.iter().filter(|c| c.track == track).count() == 1 {
+                    self.project.track_mut(track).strip = strip;
+                }
+            }
             chosen = chosen.or(Some(i));
         }
         self.clip = chosen;
@@ -827,6 +882,7 @@ impl Create {
                 return say(s, format!("{name} went away"));
             }
         }
+        self.strip_heard();
         self.measured(s);
         let playing = self.live.as_ref().is_some_and(|l| l.playing());
         let Some(t) = &mut self.rec.taking else { return };
@@ -886,6 +942,12 @@ impl Create {
             Some(List::Strips) => {
                 let names = self.project.strips.iter().map(|s| s.name.as_str()).collect::<Vec<_>>();
                 rows(p, s, room, &names, None, |i| Cr::Edit(super::edit::Ed::Bounce(i as u16)));
+            }
+            Some(List::Through) => {
+                let strips = self.project.strips.iter().map(|s| s.name.as_str());
+                let names = std::iter::once("As it is").chain(strips).collect::<Vec<_>>();
+                let now = self.rec.through.map_or(0, |i| i + 1);
+                rows(p, s, room, &names, Some(now), |i| Cr::Rec(Rc::Through(i as u16)));
             }
             None => {}
         }
@@ -990,6 +1052,9 @@ impl Create {
         }
         if !c.all_that_plays() {
             items.push(row::button("Hear", on(c.hear, kit::AUDIO), cr(Rc::Hear)));
+            let strip = c.through.and_then(|i| self.project.strips.get(i));
+            let name = strip.map_or_else(|| "Through".into(), |s| s.name.chars().take(12).collect::<String>());
+            items.push(row::button(name, on(strip.is_some(), kit::AUDIO), cr(Rc::Throughs)));
         }
         items.extend([
             row::stepper(gain, cr(Rc::Gain(-1)), cr(Rc::Gain(1))),
@@ -1269,6 +1334,30 @@ mod tests {
         };
         let (a, b) = (top(&made[0].2), top(&made[1].2));
         assert!((a / b - 3.0).abs() < 0.3, "the first and the third: {a} and {b}");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_take_heard_through_a_strip_lands_on_it() {
+        let dir = std::env::temp_dir().join(format!("create-through-{}", std::process::id()));
+        crate::store::keep_in(Some(dir.clone()));
+        let mut p = project();
+        p.clips.push(Clip::new(0, 0, 32, Kind::Pattern(0)));
+        p.strips[2].inserts[0] = Insert::new(4);
+        let mut r = rig(p, 0);
+        r.press(Rc::Through(3));
+        r.run(1);
+        assert!(r.s.create.rec.hear && r.s.create.rec.runs.is_some());
+        r.press(Rc::Take);
+        r.run(100);
+        r.press(Rc::Take);
+        let p = &r.s.create.project;
+        let c = &p.clips[r.s.create.clip.unwrap()];
+        assert_eq!((p.track(c.track).strip, p.track(0).strip), (2, 0));
+        r.press(Rc::Through(0));
+        r.run(1);
+        assert!(r.s.create.rec.runs.is_none());
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }

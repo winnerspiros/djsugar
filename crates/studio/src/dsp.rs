@@ -454,6 +454,11 @@ impl Default for Noise {
 }
 
 impl Noise {
+    /// A row of its own for each `seed`.
+    pub fn seeded(seed: u32) -> Self {
+        Self((seed.wrapping_mul(0x9E37_79B9) ^ 0x5bd1_e995).max(1))
+    }
+
     #[inline]
     pub fn white(&mut self) -> f32 {
         self.0 ^= self.0 << 13;

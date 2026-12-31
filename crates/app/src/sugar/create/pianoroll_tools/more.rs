@@ -42,6 +42,58 @@ pub const ECHO: &[Knob] = &[
 
 pub const STRETCH: &[Knob] = &[pc("Time", 25, 400, 100), pc("Lengths", 10, 400, 100), list("To the snap", OFF_ON, 0)];
 
+/// The voices HARMONY adds, and the steps along the scale each is from the note; the last is an octave whatever
+/// the scale.
+const PARTS: &[&str] = &["Third", "Fourth", "Fifth", "Sixth", "Octave"];
+const PART_STEPS: [i32; 4] = [2, 3, 4, 5];
+const SIDES: &[&str] = &["Above", "Below"];
+
+pub const HARMONY: &[Knob] =
+    &[list("Add a", PARTS, 0), list("Side", SIDES, 0), int("Voices", 1, 3, 1), pc("Velocity", 10, 100, 80)];
+
+/// A groove: its name, and for each sixteenth of a bar of four how late it is played, in hundredths of a
+/// sixteenth, and how loud, in percent.
+type Feel = (&'static str, [i8; 16], [u8; 16]);
+
+const EVEN: [u8; 16] = [100; 16];
+const ON_BEATS: [u8; 16] = [115, 80, 95, 80, 105, 80, 95, 80, 110, 80, 95, 80, 105, 80, 95, 80];
+const OFF_BEATS: [u8; 16] = [90, 80, 112, 80, 90, 80, 112, 80, 90, 80, 112, 80, 90, 80, 112, 80];
+
+/// Every other sixteenth late by `by`.
+const fn swung(by: i8) -> [i8; 16] {
+    let mut out = [0; 16];
+    let mut k = 1;
+    while k < 16 {
+        out[k] = by;
+        k += 2;
+    }
+    out
+}
+
+const FEELS: [Feel; 9] = [
+    ("Light swing", swung(16), EVEN),
+    ("Swing", swung(32), ON_BEATS),
+    ("Hard swing", swung(50), ON_BEATS),
+    ("Shuffle", [0, 33, 67, 33, 0, 33, 67, 33, 0, 33, 67, 33, 0, 33, 67, 33], ON_BEATS),
+    ("Laid back", [0, 6, 4, 8, 14, 6, 4, 8, 0, 6, 4, 8, 14, 6, 4, 8], ON_BEATS),
+    ("Pushed", [0, -6, -12, -6, 0, -6, -12, -6, 0, -6, -12, -6, 0, -6, -12, -6], OFF_BEATS),
+    ("Lazy drummer", [0, 22, -8, 30, 10, 24, -6, 34, 2, 20, -10, 28, 12, 26, -4, 36], ON_BEATS),
+    ("On the beat", [0; 16], ON_BEATS),
+    ("Off the beat", [0; 16], OFF_BEATS),
+];
+const FEEL_LIST: [&str; 9] = {
+    let mut out = [""; 9];
+    let mut k = 0;
+    while k < 9 {
+        out[k] = FEELS[k].0;
+        k += 1;
+    }
+    out
+};
+const FEEL_NAMES: &[&str] = &FEEL_LIST;
+
+pub const GROOVE: &[Knob] = &[list("Groove", FEEL_NAMES, 1), pc("Timing", 0, 100, 100), pc("Accents", 0, 100, 100)];
+
 pub const EUCLID: &[Knob] = &[
     int("Hits", 1, 32, 5),
     int("Steps", 2, 32, 16),
@@ -198,6 +250,44 @@ pub fn stretch(part: &mut [Note], k: &[i32; KNOBS], c: &Ctx) {
         if k[2] > 0 {
             (n.at, n.len) = (round_to(n.at, grid), round_to(n.len, grid).max(grid));
         }
+    }
+}
+
+/// Each note gets a voice, or a stack of them, a third to an octave above or below it in the song's key, as
+/// loud as asked; one that would leave the keyboard, or is there already, is not added.
+pub fn harmony(part: &mut Vec<Note>, k: &[i32; KNOBS], c: &Ctx) {
+    let way = if k[1] > 0 { -1 } else { 1 };
+    let voice = |n: &Note, v: i32| match PART_STEPS.get(k[0].max(0) as usize) {
+        Some(steps) => Some(along(n.pitch, steps * v * way, c.root, c.scale)),
+        None => u8::try_from(i32::from(n.pitch) + 12 * v * way).ok().filter(|key| *key < 128),
+    };
+    let mut added = Vec::new();
+    for n in part.iter() {
+        for v in 1..=k[2].clamp(1, 3) {
+            let there = |x: &Note, key: u8| x.at == n.at && x.pitch == key;
+            let on_side = |key: u8| (i32::from(key) - i32::from(n.pitch)) * way > 0;
+            let key = voice(n, v).filter(|&key| on_side(key) && !added.iter().any(|x| there(x, key)));
+            // The notes are in time then key order: one already there is found by halving.
+            let free = |key: &u8| part.binary_search_by_key(&(n.at, *key), |x| (x.at, x.pitch)).is_err();
+            if let Some(key) = key.filter(free) {
+                added.push(Note { pitch: key, vel: times(n.vel, share(k[3])), slide: false, ..*n });
+            }
+        }
+    }
+    part.extend(added);
+}
+
+/// Each note drawn to where the groove plays its sixteenth of the bar, and made as loud as the groove plays it,
+/// each as far as its knob says.
+pub fn groove(part: &mut [Note], k: &[i32; KNOBS], c: &Ctx) {
+    let (_, late, loud) = FEELS[(k[0].max(0) as usize).min(FEELS.len() - 1)];
+    let (timing, accents) = (share(k[1]), share(k[2]));
+    for n in part {
+        let step = round_to(n.at, STEP) / STEP;
+        let of = (step % (c.bar / STEP).max(1) % 16) as usize;
+        let to = (step * STEP) as f32 + f32::from(late[of]) / 100.0 * STEP as f32;
+        n.at = (n.at as f32 + (to - n.at as f32) * timing).round().max(0.0) as u32;
+        n.vel = times(n.vel, 1.0 + (f32::from(loud[of]) / 100.0 - 1.0) * accents);
     }
 }
 
@@ -437,6 +527,51 @@ mod tests {
             (vec![(100, 30, 60), (148, 80, 62), (340, 192, 64)], vec![1, 2]),
             "from the first chosen"
         );
+    }
+
+    #[test]
+    fn harmony_adds_voices_in_the_key() {
+        let notes = [n(0, 24, 60), n(24, 24, 64), n(48, 24, 125)];
+        let run = |set: &[(&str, i32)]| {
+            let k = knobs(Tool::Harmony, set, Tool::Harmony.start());
+            Tool::Harmony.run(&notes, &[], &k, &C).0
+        };
+        // C major: a third over C is E, over E it is G.
+        let v = run(&[]);
+        assert_eq!(at(&v)[..4], [(0, 24, 60), (0, 24, 64), (24, 24, 64), (24, 24, 67)]);
+        assert_eq!(v.iter().find(|n| n.pitch == 67).map(|n| n.vel), Some(80));
+        assert_eq!(v.len(), 5, "the top note has no third on the keyboard");
+        let triads = run(&[("Voices", 2)]);
+        assert_eq!(at(&triads)[..3], [(0, 24, 60), (0, 24, 64), (0, 24, 67)], "thirds on thirds");
+        assert_eq!(at(&run(&[("Add a", 2), ("Side", 1)]))[0], (0, 24, 53), "a fifth under C is F");
+        let octaves = run(&[("Add a", 4)]);
+        assert_eq!(at(&octaves), [(0, 24, 60), (0, 24, 72), (24, 24, 64), (24, 24, 76), (48, 24, 125)]);
+        let chord = [n(0, 24, 60), n(0, 24, 64)];
+        let k = knobs(Tool::Harmony, &[], Tool::Harmony.start());
+        assert_eq!(
+            at(&Tool::Harmony.run(&chord, &[], &k, &C).0),
+            [(0, 24, 60), (0, 24, 64), (0, 24, 67)],
+            "none twice"
+        );
+    }
+
+    #[test]
+    fn a_groove_moves_sixteenths_and_weighs_the_beats() {
+        let notes: Vec<Note> = (0..8).map(|k| n(k * STEP + 2, STEP, 60)).collect();
+        let run =
+            |set: &[(&str, i32)]| Tool::Groove.run(&notes, &[], &knobs(Tool::Groove, set, Tool::Groove.start()), &C).0;
+        let starts = |v: &[Note]| v.iter().map(|n| n.at).collect::<Vec<_>>();
+        // Swing: every other sixteenth a third of a step late, the rest on the grid.
+        assert_eq!(starts(&run(&[])), [0, 32, 48, 80, 96, 128, 144, 176]);
+        assert_eq!(run(&[]).iter().map(|n| n.vel).collect::<Vec<_>>()[..4], [115, 80, 95, 80]);
+        assert_eq!(starts(&run(&[("Timing", 0)])), starts(&notes), "no timing, only the accents");
+        assert!(run(&[("Timing", 0), ("Accents", 0)]) == notes, "neither, nothing");
+        assert_eq!(starts(&run(&[("Timing", 50)]))[..2], [1, 29], "half way there");
+        let shuffle = FEEL_NAMES.iter().position(|f| *f == "Shuffle").unwrap() as i32;
+        assert_eq!(starts(&run(&[("Groove", shuffle), ("Accents", 0)]))[..5], [0, 32, 64, 80, 96]);
+        let pushed = FEEL_NAMES.iter().position(|f| *f == "Pushed").unwrap() as i32;
+        assert_eq!(starts(&run(&[("Groove", pushed)]))[..3], [0, 23, 45], "early, and never before the start");
+        assert!(FEELS.iter().all(|f| f.1[0] >= 0), "no groove starts before the bar");
     }
 
     #[test]

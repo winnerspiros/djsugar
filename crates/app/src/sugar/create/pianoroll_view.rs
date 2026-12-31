@@ -15,6 +15,8 @@ use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound,
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 
+mod names;
+
 /// The keyboard's width, the ruler's height, the overview's, and the seam's between notes and lane.
 const KEYS: f32 = TOUCH + 4.0;
 const RULER: f32 = 24.0;
@@ -68,7 +70,9 @@ impl Create {
         let top = self.roll_bar(p, s, r);
         let mut body = Rect::new(r.x, r.y + top, r.w, r.h - top);
         // An open tool stands beside the notes, or under them on an upright phone, so they are seen to change.
-        let panel = self.roll.open.as_ref().map(|o| (o.tool, panel(&mut body, o.tool.knobs().len())));
+        // A tool whose settings can be kept has a button for them where its first knob would be.
+        let cells = |tool: Tool| tool.knobs().len() + usize::from(tool.keeps());
+        let panel = self.roll.open.as_ref().map(|o| (o.tool, panel(&mut body, cells(o.tool))));
         self.roll_body(p, s, body);
         self.roll.sliders.clear();
         if let Some((tool, (at, cols))) = panel {
@@ -106,6 +110,7 @@ impl Create {
         }
         row.extend([
             (SNAPS[roll.snap].0, false, c(Pr::Menu(Menu::Snap))),
+            ("Ideas", false, c(Pr::Menu(Menu::Ideas))),
             ("Tools", false, c(Pr::Menu(Menu::Tools))),
             (chord, roll.chord > 0, c(Pr::Menu(Menu::Chord))),
             (key.as_str(), roll.lock, c(Pr::Menu(Menu::Key))),
@@ -125,6 +130,7 @@ impl Create {
 
     fn roll_body(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let said = self.roll_chord_name();
+        let looped = self.roll_looped();
         let head = self.roll_head();
         let over = if r.h > 460.0 { OVER } else { 0.0 };
         let top = r.y + over + RULER;
@@ -148,6 +154,12 @@ impl Create {
         }
         rows(p, roll, &self.project, sound, r.x, open);
         lines(p, roll, &self.project, pat);
+        if roll.names {
+            names::names(p, roll, &self.project, pat);
+        }
+        if let Some(span) = looped {
+            names::looped(p, roll, span);
+        }
         ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
         notes(p, roll, open, look::hue(ch));
         held(p, roll);
@@ -204,13 +216,23 @@ impl Create {
             kit::button(p, s, Rect::new(x, y, TOUCH, TOUCH), "Reset", Look::Quiet, t(Pr::Reset));
         }
         let w = (r.w - S2 * 2.0 - (cols - 1) as f32 * S2) / cols as f32;
+        let cell = |k: usize| {
+            Rect::new(r.x + S2 + (k % cols) as f32 * (w + S2), y + TOUCH + S1 + (k / cols) as f32 * SLIDER, w, SLIDER)
+        };
+        let first = usize::from(tool.keeps());
+        if tool.keeps() {
+            let b = cell(0);
+            let lit = if self.roll.menu == Some(Menu::Presets) { Look::On(kit::SUGAR) } else { Look::Plain };
+            kit::button(p, s, Rect::new(b.x, b.y + 3.0, b.w, b.h - 6.0), "Presets", lit, t(Pr::Menu(Menu::Presets)));
+            hit(s, b, t(Pr::Menu(Menu::Presets)));
+        }
         for (k, knob) in knobs.iter().enumerate() {
-            let at = Rect::new(
-                r.x + S2 + (k % cols) as f32 * (w + S2),
-                y + TOUCH + S1 + (k / cols) as f32 * SLIDER,
-                w,
-                SLIDER,
-            );
+            let mut at = cell(k + first);
+            if tool.idea_knob() == Some(k) {
+                at.w -= TOUCH + S1;
+                let b = Rect::new(at.x + at.w + S1, at.y, TOUCH, TOUCH);
+                kit::icon_button(p, s, b, kit::Icon::Dice, Look::Plain, t(Pr::Another));
+            }
             let v = self.roll.knobs[tool as usize][k];
             let place = |v: i32| (v - knob.lo) as f32 / (knob.hi - knob.lo).max(1) as f32;
             let bar = Rect::new(at.x, at.y + 3.0, at.w, at.h - 6.0);
@@ -329,7 +351,16 @@ impl Create {
                 let mut colours = vec![one("Channel's", roll.last.colour == 0, Pr::Colour(0))];
                 colours.extend((1..COLOURS.len()).map(|k| one(mark(k), false, Pr::Colour(k as u8))));
                 colours.push(one("Choose all of it", false, Pr::SameColour));
-                let mut parts = vec![("Chosen notes", chosen), ("Of them, choose", among), ("Colour", colours)];
+                // Every other channel, to send the chosen notes to.
+                let others = self.project.channels.iter().enumerate().filter(|(k, _)| *k != self.channel);
+                let mut send = vec![one("Leave a copy", roll.copying, Pr::Copying)];
+                send.extend(others.map(|(k, c)| (c.name.clone(), false, Pr::SendTo(k))));
+                let mut parts = vec![
+                    ("Chosen notes", chosen),
+                    ("Of them, choose", among),
+                    ("Send them to", send),
+                    ("Colour", colours),
+                ];
                 if menu == Menu::Mode {
                     parts.insert(0, ("A touch", modes));
                 }
@@ -345,8 +376,11 @@ impl Create {
             }
             Menu::Key => {
                 let scales: Vec<&str> = SCALES.iter().map(|s| s.0).collect();
-                let on =
-                    [one("Lock to scale", roll.lock, Pr::Lock), one("Fit notes", false, Pr::Quick(Quick::ToScale))];
+                let on = [
+                    one("Lock to scale", roll.lock, Pr::Lock),
+                    one("Fit notes", false, Pr::Quick(Quick::ToScale)),
+                    one("Find the key", false, Pr::FindKey),
+                ];
                 vec![
                     ("Key", names(&NAMES, self.project.root.into(), Pr::Root)),
                     ("Scale", names(&scales, self.project.scale, Pr::Scale)),
@@ -374,7 +408,8 @@ impl Create {
             Menu::Tools => {
                 let more = MORE.iter().map(|m| (m.0, Quick::More(m.1)));
                 let quicks = QUICK.iter().copied().chain(more).map(|q| one(q.0, false, Pr::Quick(q.1))).collect();
-                let tools = Tool::ALL.iter().map(|&l| one(l.name(), false, Pr::Tool(l))).collect();
+                let tools = Tool::ALL.iter().filter(|t| !t.suggests());
+                let tools = tools.map(|&l| one(l.name(), false, Pr::Tool(l))).collect();
                 let feels: Vec<&str> = ideas::FEELS.iter().map(|f| f.0).collect();
                 let catch = vec![
                     one("Catch last phrase", !self.capture.is_empty(), Pr::Catch),
@@ -392,6 +427,18 @@ impl Create {
                     ),
                 ]
             }
+            Menu::Ideas => {
+                let tools = Tool::ALL.iter().filter(|t| t.suggests());
+                let next = self.roll_next_names().into_iter().zip(0u8..);
+                vec![
+                    (
+                        "Suggest, to fit what the song plays",
+                        tools.map(|&t| one(t.name(), false, Pr::Tool(t))).collect(),
+                    ),
+                    ("Goes well next, at the marker", next.map(|(name, k)| (name, false, Pr::Next(k))).collect()),
+                    ("The whole pattern", vec![one("Chords, bass and melody", false, Pr::WholeTune)]),
+                ]
+            }
             Menu::Phrases => {
                 let kept = roll.phrases.iter().enumerate();
                 let kept: Vec<Entry> = kept.map(|(k, p)| one(&p.0, roll.forget, Pr::Phrase(k as u16))).collect();
@@ -407,6 +454,25 @@ impl Create {
                 }
                 vec![("Phrases", acts), (title, kept)]
             }
+            Menu::Presets => {
+                let Some(tool) = roll.open.as_ref().map(|o| o.tool) else { return Vec::new() };
+                let made = tool.presets().iter().enumerate();
+                let made: Vec<Entry> = made.map(|(k, p)| one(p.0, false, Pr::Preset(k as u8))).collect();
+                let n = made.len();
+                let mine = roll.presets.iter().enumerate();
+                let mut mine: Vec<Entry> =
+                    mine.map(|(k, p)| one(&p.0, roll.forget, Pr::Preset((n + k) as u8))).collect();
+                mine.push(one("Keep these knobs", false, Pr::KeepKnobs));
+                if !roll.presets.is_empty() {
+                    mine.push(one("Forget", roll.forget, Pr::Forget));
+                }
+                let yours = if roll.forget { "A tap takes it away for good" } else { "Yours" };
+                let mut parts = vec![(yours, mine)];
+                if n > 0 {
+                    parts.insert(0, ("Ready made", made));
+                }
+                parts
+            }
             Menu::View => vec![
                 ("Rows", names(&FOLDS, roll.fold, Pr::Fold)),
                 (
@@ -414,6 +480,7 @@ impl Create {
                     vec![
                         one("Fit", false, Pr::Fit),
                         one("Ghost notes", roll.ghosts, Pr::Ghosts),
+                        one("Chord names", roll.names, Pr::Names),
                         one("Follow", roll.follow, Pr::Follow),
                         one("Lane size", roll.lane_size > 0.0, Pr::LaneSize),
                     ],
@@ -424,6 +491,7 @@ impl Create {
                         one("Hear notes", roll.aloud, Pr::Aloud),
                         one("Type notes", roll.typing, Pr::Typing),
                         one("Record replaces", self.midi.recording.replace, Pr::Replace),
+                        one("Loop the chosen", self.roll_looped().is_some(), Pr::LoopSpan),
                     ],
                 ),
             ],

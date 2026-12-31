@@ -37,9 +37,14 @@ fn part(p: &Project, c: usize) -> u8 {
         Sound::Drum(0) => KICK,
         Sound::Drum(_) | Sound::Kit(_) => PERC,
         Sound::Bass808 => BASS,
-        Sound::Studio(s) if s.kind == Inst::Bass => BASS,
+        Sound::Studio(s) if matches!(s.kind, Inst::Bass | Inst::Boom) => BASS,
         Sound::Studio(s) if matches!(s.kind, Inst::Drums | Inst::Drum) => PERC,
         Sound::Preset(n) if family(*n) == Some(Family::Bass) => BASS,
+        Sound::Preset(n)
+            if family(*n) == Some(Family::Drum) && PRESETS[usize::from(*n)].name.to_lowercase().contains("kick") =>
+        {
+            KICK
+        }
         Sound::Preset(n) if matches!(family(*n), Some(Family::Kit | Family::Drum)) => PERC,
         _ if p.channels[c].name.to_lowercase().contains("bass") => BASS,
         _ => LEAD,

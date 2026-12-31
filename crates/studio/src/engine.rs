@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::Instant;
 
 use crate::Setup;
+use crate::capture::{Capture, Writer};
 use crate::graph::{BLOCK, Clock, Graph, Laid, Mend};
 use crate::loudness::Meter;
 use crate::meters::{Meters, STRIPS};
@@ -32,6 +33,14 @@ pub enum Command {
         key: u8,
         velocity: f32,
     },
+    /// A note struck again and again while it is held, on the song's lines `every` ticks apart, or as fast by itself
+    /// while the song stands still. Sent again it takes the new velocity; 0 lets it go.
+    Repeat {
+        track: u16,
+        key: u8,
+        velocity: f32,
+        every: Tick,
+    },
     /// How a sounding note is played now (MPE): `bend` in semitones, `pressure` and `slide` 0 to 1.
     Expression {
         track: u16,
@@ -43,6 +52,35 @@ pub enum Command {
     /// Every note let go.
     Panic,
     Graph(Box<Graph>),
+    /// The strips listened to from now on, in place of those before: made by [`Studio::capture`].
+    Capture(Tapped),
+    /// A sound from outside heard through a strip, or none: made by [`Studio::play_in`].
+    Input(Option<Outside>),
+}
+
+/// Strips listened to, on their way to the engine.
+#[derive(Debug)]
+pub struct Tapped(Vec<Writer>);
+
+/// A sound from outside, such as a microphone's, added to what a strip hears.
+pub trait Input: Send + std::fmt::Debug {
+    /// Adds the next frames to `left` and `right`; it neither waits nor allocates.
+    fn add(&mut self, left: &mut [f32], right: &mut [f32]);
+}
+
+/// An [`Input`] and the strip it plays into.
+#[derive(Debug)]
+pub struct Outside {
+    strip: u16,
+    sound: Box<dyn Input>,
+}
+
+/// What the engine is done with, on its way back to be freed.
+#[derive(Debug)]
+enum Spent {
+    Graph(#[allow(dead_code, reason = "only to be freed")] Box<Graph>),
+    Tapped(#[allow(dead_code, reason = "only to be freed")] Tapped),
+    Input(#[allow(dead_code, reason = "only to be freed")] Outside),
 }
 
 /// What the engine reports, read from any thread.
@@ -105,13 +143,45 @@ impl Telemetry {
     }
 }
 
+/// A strike of a repeated note: when in the song it fell, and how far apart they come.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Struck {
+    pub track: u16,
+    pub key: u8,
+    pub velocity: f32,
+    pub tick: f64,
+    pub every: Tick,
+}
+
+/// A note being repeated, and the frames to its next strike.
+#[derive(Clone, Copy, Debug)]
+struct Repeated {
+    track: u16,
+    key: u8,
+    velocity: f32,
+    every: Tick,
+    left: usize,
+    /// Not struck yet.
+    new: bool,
+}
+
+/// A line closer than this part of the way after the first strike is passed by: the two would be a stumble.
+const STUMBLE: f64 = 0.35;
+
+/// The most notes repeated at once: a finger each.
+const REPEATS: usize = 10;
+
 /// The audio thread's half.
 #[derive(Debug)]
 pub struct Engine {
     graph: Box<Graph>,
     commands: Receiver<Command>,
-    trash: SyncSender<Box<Graph>>,
+    trash: SyncSender<Spent>,
+    captures: Tapped,
+    input: Option<Outside>,
     telemetry: Arc<Telemetry>,
+    repeats: [Option<Repeated>; REPEATS],
+    struck: SyncSender<Struck>,
     rate: f32,
     pos: u64,
     playing: bool,
@@ -150,7 +220,8 @@ fn helpers() -> usize {
 #[derive(Debug)]
 pub struct Studio {
     commands: SyncSender<Command>,
-    trash: Receiver<Box<Graph>>,
+    trash: Receiver<Spent>,
+    struck: Receiver<Struck>,
     telemetry: Arc<Telemetry>,
     setup: Setup,
     laid: RefCell<Laid>,
@@ -170,6 +241,11 @@ impl Notes {
         self.commands.try_send(Command::Note { track, key, velocity }).is_ok()
     }
 
+    /// A note repeated while it is held: see [`Command::Repeat`]. False when the queue is full.
+    pub fn repeat(&self, track: u16, key: u8, velocity: f32, every: Tick) -> bool {
+        self.commands.try_send(Command::Repeat { track, key, velocity, every }).is_ok()
+    }
+
     /// A sounding note bent, pressed or slid; false when the queue is full.
     pub fn expression(&self, track: u16, key: u8, bend: f32, pressure: f32, slide: f32) -> bool {
         self.commands.try_send(Command::Expression { track, key, bend, pressure, slide }).is_ok()
@@ -186,6 +262,7 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
     let setup = Setup { plugins: Arc::default(), ..setup };
     let (tx, rx) = sync_channel(1024);
     let (trash_tx, trash_rx) = sync_channel(16);
+    let (struck_tx, struck) = sync_channel(256);
     let telemetry = Arc::new(Telemetry::new());
     let count = setup.helpers.unwrap_or_else(helpers);
     let (pool, helpers) = pool(count, TASKS, setup.helper_start);
@@ -194,7 +271,11 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
         graph: Box::new(Graph::build_on(project, bank, &setup, &mut laid)),
         commands: rx,
         trash: trash_tx,
+        captures: Tapped(Vec::new()),
+        input: None,
         telemetry: telemetry.clone(),
+        repeats: [None; REPEATS],
+        struck: struck_tx,
         rate: setup.sample_rate,
         pos: 0,
         playing: false,
@@ -208,7 +289,10 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
         loudness: (!setup.offline).then(|| Meter::new(setup.sample_rate)),
         mend: Mend::default(),
     };
-    (Studio { commands: tx, trash: trash_rx, telemetry, setup, laid: RefCell::new(laid), _helpers: helpers }, engine)
+    (
+        Studio { commands: tx, trash: trash_rx, struck, telemetry, setup, laid: RefCell::new(laid), _helpers: helpers },
+        engine,
+    )
 }
 
 impl Studio {
@@ -230,6 +314,16 @@ impl Studio {
     pub fn load(&self, project: &Project, bank: &Bank) -> bool {
         let graph = Graph::build_on(project, bank, &self.setup, &mut self.laid.borrow_mut());
         self.send(Command::Graph(Box::new(graph)))
+    }
+
+    /// Listens to these strips from now on, and no longer to those before.
+    pub fn capture(&self, of: Vec<Arc<Capture>>) -> bool {
+        self.send(Command::Capture(Tapped(of.into_iter().map(Writer::new).collect())))
+    }
+
+    /// Plays `sound` into the strip the engine knows as `strip` (0 the master), before its effects; None ends it.
+    pub fn play_in(&self, sound: Option<(u16, Box<dyn Input>)>) -> bool {
+        self.send(Command::Input(sound.map(|(strip, sound)| Outside { strip, sound })))
     }
 
     pub fn play(&self) -> bool {
@@ -256,6 +350,11 @@ impl Studio {
         &self.telemetry
     }
 
+    /// The strikes of repeated notes since the last call, in the order they fell.
+    pub fn struck(&self) -> impl Iterator<Item = Struck> + '_ {
+        self.struck.try_iter()
+    }
+
     /// A sender of live notes for another thread, such as a MIDI device's.
     pub fn notes(&self) -> Notes {
         Notes { commands: self.commands.clone(), telemetry: self.telemetry.clone() }
@@ -273,19 +372,83 @@ impl Studio {
 }
 
 impl Engine {
+    /// The frames from here to the song's next line `every` ticks apart, or what those last while it stands still.
+    /// The loop's end is a line too.
+    fn to_line(&self, every: Tick, new: bool) -> usize {
+        let (tempo, every) = (&self.graph.tempo, every.max(1) as f64);
+        let here = tempo.tick_at(self.pos as f64);
+        let frames = if self.playing {
+            // A hair past a line is on it: places are whole samples.
+            let next = ((here / every + 0.01).floor() + 1.0) * every;
+            let line = if new && next - here < STUMBLE * every { next + every } else { next };
+            let at = tempo.sample_at(line).round() as u64;
+            let end = self.graph.looped.filter(|&(a, b)| self.looping && (a..b).contains(&self.pos)).map(|l| l.1);
+            end.map_or(at, |b| at.min(b)).saturating_sub(self.pos) as f64
+        } else {
+            every / crate::PPQ as f64 * 60.0 / tempo.bpm_at(here as Tick) * f64::from(self.rate)
+        };
+        (frames as usize).max(1)
+    }
+
+    fn repeat(&mut self, track: u16, key: u8, velocity: f32, every: Tick) {
+        let ours = |r: &Option<Repeated>| r.is_some_and(|r| (r.track, r.key) == (track, key));
+        let there = self.repeats.iter().position(ours);
+        if velocity <= 0.0 {
+            if let Some(i) = there {
+                self.repeats[i] = None;
+                self.graph.note(track, key, 0.0);
+            }
+        } else if let Some(r) = there.and_then(|i| self.repeats[i].as_mut()) {
+            (r.velocity, r.every) = (velocity, every);
+        } else if let Some(free) = self.repeats.iter_mut().find(|r| r.is_none()) {
+            *free = Some(Repeated { track, key, velocity, every, left: 0, new: true });
+        }
+    }
+
+    /// Strikes the repeated notes whose time has come; the frames until the next one's does.
+    fn strike(&mut self) -> usize {
+        let mut next = usize::MAX;
+        for i in 0..REPEATS {
+            let Some(mut r) = self.repeats[i] else { continue };
+            if r.left == 0 {
+                self.graph.note(r.track, r.key, 0.0);
+                self.graph.note(r.track, r.key, r.velocity);
+                // To the tick: on a line it is a sample's part off.
+                let tick = self.graph.tempo.tick_at(self.pos as f64).round();
+                let Repeated { track, key, velocity, every, .. } = r;
+                let _ = self.struck.try_send(Struck { track, key, velocity, tick, every });
+                (r.left, r.new) = (self.to_line(every, r.new), false);
+                self.repeats[i] = Some(r);
+            }
+            next = next.min(r.left);
+        }
+        next
+    }
+
+    /// The song starts, stops or jumps: what is repeated goes on from its next line there.
+    fn again(&mut self) {
+        for i in 0..REPEATS {
+            if let Some(r) = self.repeats[i] {
+                self.repeats[i] = Some(Repeated { left: self.to_line(r.every, false), ..r });
+            }
+        }
+    }
+
     fn command(&mut self, c: Command) {
         match c {
             Command::Play => {
                 if !std::mem::replace(&mut self.playing, true) {
                     self.since = 0;
                     self.graph.chase(self.pos);
+                    self.again();
                 }
             }
             Command::Stop => {
                 if std::mem::take(&mut self.playing) {
                     self.graph.cut();
                 }
-                self.graph.all_off();
+                self.graph.quiet();
+                self.again();
             }
             Command::Locate(t) => {
                 self.pos = self.graph.tempo.sample_at(t.max(0) as f64).round() as u64;
@@ -296,14 +459,19 @@ impl Engine {
                 }
                 self.wrapped = None;
                 self.since = 0;
+                self.again();
             }
             Command::Looping(on) => self.looping = on,
             Command::Param(id, v) => self.graph.set_param(id, v),
             Command::Note { track, key, velocity } => self.graph.note(track, key, velocity),
+            Command::Repeat { track, key, velocity, every } => self.repeat(track, key, velocity, every),
             Command::Expression { track, key, bend, pressure, slide } => {
                 self.graph.expression(track, key, bend, pressure, slide)
             }
-            Command::Panic => self.graph.all_off(),
+            Command::Panic => {
+                self.repeats = [None; REPEATS];
+                self.graph.quiet();
+            }
             Command::Graph(mut g) => {
                 // At the same beat: a new tempo moves where that beat falls.
                 let was = self.pos;
@@ -322,10 +490,40 @@ impl Engine {
                     self.mend.cut();
                 }
                 std::mem::swap(&mut self.graph, &mut g);
-                // A full return queue means the app stopped collecting; keeping the graph beats freeing it here.
-                if let Err(TrySendError::Full(g) | TrySendError::Disconnected(g)) = self.trash.try_send(g) {
-                    std::mem::forget(g);
+                self.spend(Spent::Graph(g));
+            }
+            Command::Capture(to) => {
+                let old = std::mem::replace(&mut self.captures, to);
+                self.spend(Spent::Tapped(old));
+            }
+            Command::Input(to) => {
+                if let Some(old) = std::mem::replace(&mut self.input, to) {
+                    self.spend(Spent::Input(old));
                 }
+            }
+        }
+    }
+
+    /// Sends back what is to be freed.
+    fn spend(&self, old: Spent) {
+        // A full return queue means the app stopped collecting; keeping it beats freeing it here.
+        if let Err(TrySendError::Full(old) | TrySendError::Disconnected(old)) = self.trash.try_send(old) {
+            std::mem::forget(old);
+        }
+    }
+
+    /// Hands the strips listened to what they put out in the block of `n` frames just run.
+    fn keep(&mut self, clock: Clock, n: usize) {
+        for w in &mut self.captures.0 {
+            if !clock.playing {
+                w.pause();
+                continue;
+            }
+            let Some((left, right, late)) = self.graph.put_out(w.to.strip()) else { continue };
+            // Until its late effects let the first of it through, it is not of the song yet.
+            let early = late.saturating_sub(self.since as usize).min(n);
+            if early < n {
+                w.put(clock.heard(early, late), &left[early..n], &right[early..n]);
             }
         }
     }
@@ -388,7 +586,7 @@ impl Engine {
         while let Ok(c) = self.commands.try_recv() {
             self.command(c);
         }
-        let mut n = want.min(BLOCK);
+        let mut n = want.min(BLOCK).min(self.strike());
         let span = if self.looping { self.graph.looped } else { None };
         if let Some((a, b)) = span.filter(|_| self.playing)
             && self.pos < b
@@ -397,8 +595,13 @@ impl Engine {
             n = n.min((b - self.pos) as usize);
         }
         let clock = Clock { pos: self.pos, playing: self.playing, wrapped: self.wrapped };
+        if let Some(o) = &mut self.input {
+            self.graph.outside(o.strip, n, |left, right| o.sound.add(left, right));
+        }
         self.graph.run(clock, n, self.shared.then_some(&mut self.pool));
+        self.keep(clock, n);
         self.weigh(n);
+        self.repeats.iter_mut().flatten().for_each(|r| r.left -= n);
         if self.playing {
             self.pos += n as u64;
             self.since += n as u64;
@@ -569,6 +772,44 @@ mod tests {
         s.load(&p, &bank);
         let next = onsets(&render(&mut e, 20_000, 256))[0] as f64;
         assert!((next - ((3 * PPQ / 2) as f64 - tick) * 25.0).abs() <= 1.0, "{next}");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_held_note_is_repeated_on_the_songs_lines() {
+        let mut p = Project::new("Roll");
+        let mut bank = Bank::default();
+        clicks(&mut p, &mut bank, Vec::new());
+        let track = p.tracks[0].id;
+        p.looped = Some((0, PPQ));
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.send(Command::Looping(true));
+        s.play();
+        // Struck at 1000 frames, then on every sixteenth, 6000 frames at 120, round the loop's end too.
+        render(&mut e, 1000, 256);
+        assert!(s.notes().repeat(track, 60, 1.0, PPQ / 4));
+        let got = onsets(&render(&mut e, 29_000, 300));
+        assert_eq!(got, [0, 5_000, 11_000, 17_000, 23_000]);
+        let told: Vec<f64> = s.struck().map(|x| x.tick).collect();
+        assert_eq!(told, [40.0, 240.0, 480.0, 720.0, 0.0]);
+        // Twice as fast from its next strike; let go, it stops.
+        s.notes().repeat(track, 60, 0.5, PPQ / 8);
+        let got = onsets(&render(&mut e, 12_000, 256));
+        assert_eq!(got, [0, 3_000, 6_000, 9_000]);
+        s.notes().repeat(track, 60, 0.0, PPQ / 8);
+        assert!(onsets(&render(&mut e, 12_000, 256)).is_empty());
+        // Just before a line, the next strike waits for the one after.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.play();
+        render(&mut e, 5_500, 100);
+        s.notes().repeat(track, 60, 1.0, PPQ / 4);
+        assert_eq!(onsets(&render(&mut e, 10_000, 256)), [0, 6_500]);
+        // Stopped, it goes by its own time, without a hitch in the sound's thread.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.notes().repeat(track, 60, 1.0, PPQ / 4);
+        assert_eq!(onsets(&render(&mut e, 13_000, 256)), [0, 6_000, 12_000]);
+        let mut out = vec![0.0; 2 * 9_600];
+        crate::rt_guard::assert_no_alloc(|| e.process(&mut out, 2));
     }
 
     #[test]

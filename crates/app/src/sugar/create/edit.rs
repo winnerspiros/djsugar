@@ -26,6 +26,7 @@ mod repair;
 pub mod row;
 mod spectrum;
 mod view;
+mod warp;
 
 use doc::{Doc, History, Peak, Piece};
 use ops::{Done, Drawn, Op, Voices};
@@ -93,6 +94,16 @@ pub enum Ed {
     Picked,
     Bounce(u16),
     Unmark,
+    /// The marked hits pulled onto the grid; drums moved whole or stretched.
+    Quantize,
+    Drums,
+    /// Whether dragging a marker moves the sound under it in time.
+    Warp,
+    /// The notes of a tune to move to other keys, opened and shut; all brought to the key, or in tune.
+    Tune,
+    InKey,
+    InTune,
+    Mouth,
     Keys,
     Channels,
     Keep,
@@ -132,6 +143,7 @@ pub enum Act {
     Effect,
     Match,
     Round,
+    Tune,
     Drawn,
     Voice,
     NoVoice,
@@ -158,10 +170,12 @@ pub enum Par {
     Match,
     /// The key a looped sound is at its own pitch on.
     Root,
+    /// Percent of the way hits and notes are pulled.
+    Pull,
 }
 
 /// Each value's start, step and ends.
-const PARS: [(f32, f32, f32, f32); 15] = [
+const PARS: [(f32, f32, f32, f32); 16] = [
     (-3.0, 1.0, -48.0, 48.0),
     (-1.0, 1.0, -24.0, 0.0),
     (-14.0, 1.0, -40.0, -6.0),
@@ -177,6 +191,7 @@ const PARS: [(f32, f32, f32, f32); 15] = [
     (2.0, 1.0, 0.0, 6.0),
     (70.0, 10.0, 10.0, 100.0),
     (60.0, 1.0, 1.0, 127.0),
+    (100.0, 10.0, 10.0, 100.0),
 ];
 
 /// Where an edge or the cursor goes when it is let near something.
@@ -232,6 +247,7 @@ enum Got {
     Work(Done),
     /// Frames to put markers on.
     Marks(Vec<usize>),
+    Tune(Vec<Blob>),
     Files(Vec<PathBuf>),
 }
 
@@ -249,6 +265,15 @@ struct Job {
     since: Instant,
 }
 
+/// A note heard in the sound, its key with cents, and how far it is moved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Blob {
+    from: usize,
+    to: usize,
+    key: f32,
+    by: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Grab {
     /// The span picked from here on; `was` what was picked before, for a pinch to give back.
@@ -261,6 +286,10 @@ enum Grab {
     Knob(u8, f32),
     /// A point of the levels drawn, and whether it was only just put down.
     Point(usize, bool),
+    /// A marker pulled in time: which, and where it is now.
+    Pull(usize, usize),
+    /// A note: which, how far it was moved, and where the finger took it.
+    Blob(usize, f32, f32),
 }
 
 /// The spectrum's picture: which, of what (the document's step, the view and size), and its pixels until drawn.
@@ -303,6 +332,12 @@ pub struct Session {
     drawing_level: Option<bool>,
     each: bool,
     last: Option<Op>,
+    warping: bool,
+    drums: bool,
+    /// Notes moved keep the voice's own mouth.
+    voice: bool,
+    /// The notes heard, while they are being tuned.
+    tune: Option<Vec<Blob>>,
     page: usize,
     noise: Option<Box<spectrum::Print>>,
     heard: Option<Heard>,
@@ -377,6 +412,8 @@ fn read(path: &Path) -> Result<Doc, String> {
     Ok(d)
 }
 
+/// Seconds of a tune whose notes are heard to be moved.
+const TUNES: f64 = 600.0;
 /// Longer sound than this is not listened to for its tempo and key.
 const LISTEN: f64 = 900.0;
 
@@ -444,6 +481,10 @@ impl Session {
             drawing_level: None,
             each: false,
             last: None,
+            warping: false,
+            drums: false,
+            voice: true,
+            tune: None,
             page: 0,
             noise: None,
             heard: None,
@@ -489,6 +530,8 @@ impl Session {
 
     /// Keeps the cursor, selection and view inside the document as it is now.
     fn settle(&mut self) {
+        // Notes heard in the sound as it was are not where they were.
+        self.tune = None;
         let n = self.doc().len();
         self.cursor = self.cursor.min(n);
         self.sel = self.sel.take().map(|r| r.start.min(n)..r.end.min(n)).filter(|r| r.len() > 1);
@@ -589,6 +632,15 @@ impl Session {
             Act::BoxGain => boxed(djsugar_studio::dsp::db_to_gain(v(Par::BoxGain)), 1.0)?,
             Act::Effect => Op::Effect(Box::new(render::effect(song, &self.fx))),
             Act::Round => Op::Round,
+            Act::Tune => {
+                let moved = self.tune.iter().flatten().filter(|b| b.by != 0.0);
+                let notes: Vec<_> =
+                    moved.map(|b| warp::Shift { from: b.from, to: b.to, key: b.key, by: b.by }).collect();
+                if notes.is_empty() {
+                    return Err("Drag a note up or down first".into());
+                }
+                Op::Tune { notes, voice: self.voice }
+            }
             // It needs the tone kept outside the document: see [`Create::ed_op`].
             Act::Match => return Err("Pick a sound to be like, and tap Like this".into()),
             Act::Drawn => Op::Shape(Box::new(self.drawn.clone())),
@@ -601,15 +653,22 @@ impl Session {
     fn work(&mut self, op: Op, want: Want) {
         let d = self.doc().clone();
         let span = match (&op, &d.looped) {
-            (Op::Shape(_), _) => 0..d.len(),
+            (Op::Shape(_) | Op::Tune { .. }, _) => 0..d.len(),
             (Op::Round, Some(l)) if self.sel.is_none() => l.span.clone(),
             _ => self.span(),
         };
+        self.work_on(op, span, want);
+    }
+
+    fn work_on(&mut self, op: Op, span: Range<usize>, want: Want) {
+        let d = self.doc().clone();
+        // What is made for this span alone is not work to do again elsewhere, nor to each slice.
+        let own = matches!(op, Op::Shape(_) | Op::Round | Op::Tune { .. } | Op::Warp { .. });
         let label = op.name().to_owned();
-        if want == Want::Apply && !matches!(op, Op::Shape(_)) {
+        if want == Want::Apply && !own {
             self.last = Some(op.clone());
         }
-        let parts = if self.each && !matches!(op, Op::Shape(_) | Op::Round) { d.regions(&span) } else { Vec::new() };
+        let parts = if self.each && !own { d.regions(&span) } else { Vec::new() };
         let own = span.clone();
         let slot = away("create-edit", move || {
             let done = if parts.len() > 1 {
@@ -702,6 +761,18 @@ impl Session {
         let n = d.regions(r).len();
         self.push(label, d);
         n
+    }
+
+    /// Marker `i` let go at `to`: the sound from the marker before it to the one after gives way.
+    fn pulled(&mut self, i: usize, to: usize) {
+        let marks = &self.doc().marks;
+        let Some(&at) = marks.get(i).filter(|m| **m != to) else { return };
+        let from = i.checked_sub(1).map_or(0, |k| marks[k]);
+        let end = marks.get(i + 1).copied().unwrap_or(self.doc().len());
+        if to > from && to < end {
+            let op = Op::Warp { pulls: vec![(at - from, to - from)], end: end - from, drums: self.drums };
+            self.work_on(op, from..end, Want::Apply);
+        }
     }
 
     /// The points touches draw: the pan's while it is drawn, else the volume's.
@@ -974,6 +1045,47 @@ impl Create {
                 e.push("Clear marks", d);
             }
             Ed::Beats | Ed::Hits | Ed::Notes | Ed::Grid => self.ed_marks(s, t),
+            Ed::Quantize => self.ed_quantize(s),
+            Ed::Drums => e.drums ^= true,
+            Ed::Mouth => e.voice ^= true,
+            Ed::Warp => {
+                e.warping ^= true;
+                if e.warping && e.doc().marks.is_empty() {
+                    say(s, "Mark its hits first, then drag a marker to move the sound under it".into());
+                }
+            }
+            Ed::Tune if e.tune.take().is_some() => {}
+            Ed::Tune => {
+                let d = e.doc().clone();
+                if d.secs(d.len()) > TUNES {
+                    return say(s, "Too long to hear its notes: crop it to a few minutes".into());
+                }
+                (e.spectral, e.drawing_level) = (false, None);
+                let listen = move || {
+                    let s = d.read(0..d.len());
+                    let note = |n: &djsugar_studio::pitch::Sung| Blob {
+                        from: n.from,
+                        to: n.to,
+                        key: djsugar_studio::pitch::note(&s, n.from, n.to).unwrap_or(f32::from(n.key)),
+                        by: 0.0,
+                    };
+                    Ok(Got::Tune(djsugar_studio::pitch::tune(&s).iter().map(note).collect()))
+                };
+                let (span, slot) = (e.span(), away("create-tune", listen));
+                let since = crate::clock::now();
+                e.job = Some(Job { want: Want::Mark, label: "Hearing its notes".into(), span, slot, since });
+            }
+            Ed::InKey | Ed::InTune => {
+                let (root, scale) = (self.project.root, self.project.scale);
+                let pull = e.val(Par::Pull) / 100.0;
+                for b in e.tune.iter_mut().flatten() {
+                    let near = |k: &i32| (*k as f32 - b.key).abs();
+                    let all = (b.key as i32 - 7..=b.key as i32 + 8).filter(|k| (0..128).contains(k));
+                    let ok = |k: &i32| t == Ed::InTune || crate::create::in_scale(*k as u8, root, scale);
+                    let to = all.filter(ok).min_by(|a, b| near(a).total_cmp(&near(b)));
+                    b.by = to.map_or(0.0, |k| (k as f32 - b.key) * pull);
+                }
+            }
             Ed::SetLoop => {
                 let mut d = e.doc().clone();
                 let root = e.val(Par::Root) as u8;
@@ -1087,7 +1199,11 @@ impl Create {
                 let (from, own) = (r.start, r.clone());
                 let listen = move || {
                     let s = d.read(own);
-                    let at = if t == Ed::Notes { spectrum::notes(&s) } else { Onsets::find(&s).at(sense) };
+                    let at = if t == Ed::Notes {
+                        djsugar_studio::pitch::tune(&s).iter().map(|n| n.from).collect()
+                    } else {
+                        Onsets::find(&s).at(sense)
+                    };
                     Ok(Got::Marks(at.into_iter().map(|m| m + from).collect()))
                 };
                 let label = if t == Ed::Notes { "Mark notes" } else { "Mark hits" };
@@ -1098,6 +1214,31 @@ impl Create {
         };
         let n = e.marked(label, &r, marks);
         say(s, format!("{n} slices"));
+    }
+
+    /// Pulls the marked hits of the selection onto the grid, its tempo first brought to the song's.
+    fn ed_quantize(&mut self, s: &mut State) {
+        let (per, bpm) = (self.project.seconds_per_step(), f64::from(self.project.bpm.max(20.0)));
+        let Some(e) = self.editor.open.as_deref_mut() else { return };
+        let (span, d) = (e.span(), e.doc().clone());
+        let marks: Vec<usize> =
+            d.marks.iter().filter(|m| **m > span.start && **m < span.end).map(|m| m - span.start).collect();
+        if marks.is_empty() {
+            return say(s, "Mark its hits first, with Hits or Beats".into());
+        }
+        // Half or double time is the same beat.
+        let fit = e.heard.and_then(|h| h.grid).map_or(1.0, |g| {
+            let r = g.bpm / bpm;
+            r * (-r.log2().round()).exp2()
+        });
+        let step = per * f64::from(e.val(Par::Grid).exp2()) * f64::from(d.rate);
+        let pull = f64::from(e.val(Par::Pull)) / 100.0;
+        let mut pulls = warp::onto_grid(&marks, step, fit, pull);
+        // It ends on the grid too, so it goes round.
+        let whole = warp::onto_grid(&[span.len()], step, fit, pull)[0].1.max(step as usize);
+        pulls.retain(|p| p.1 < whole);
+        let drums = e.drums;
+        e.work_on(Op::Warp { pulls, end: whole, drums }, span, Want::Apply);
     }
 
     /// Plays the selection, or on from the cursor; or stops.
@@ -1305,6 +1446,13 @@ impl Create {
         match (got, job.want) {
             (Err(why), _) => say(s, why),
             (Ok(Got::Files(files)), Want::Save(to)) => self.ed_saved(s, to, &job.span, files),
+            (Ok(Got::Tune(notes)), _) => {
+                if notes.is_empty() {
+                    say(s, "No tune was heard: it takes one note at a time".into());
+                } else {
+                    e.tune = Some(notes);
+                }
+            }
             (Ok(Got::Marks(marks)), _) => {
                 let n = e.marked(&job.label, &job.span, marks);
                 say(s, format!("{n} slices"));
@@ -1325,7 +1473,8 @@ impl Create {
                 }
                 if done.starts.len() > 1 {
                     let to = job.span.start;
-                    d.set_marks(&(to..to + n), done.starts[1..].iter().map(|m| to + m));
+                    let first = d.marks.contains(&to).then_some(to);
+                    d.set_marks(&(to..to + n), first.into_iter().chain(done.starts[1..].iter().map(|m| to + m)));
                 }
                 if job.label == Op::Shape(Box::default()).name() {
                     (e.drawn, e.drawing_level) = (Drawn::default(), None);
@@ -1387,6 +1536,12 @@ impl Create {
             return;
         }
         if e.pinch.take().is_some() || t != Ed::Wave {
+            return;
+        }
+        if let Some(Grab::Pull(i, to)) = grab {
+            return e.pulled(i, to);
+        }
+        if let Some(Grab::Blob(..)) = grab {
             return;
         }
         // A tap on a point already there takes it away.
@@ -1665,11 +1820,14 @@ mod tests {
     #[test]
     fn work_runs_away_from_the_screen_and_an_unkept_sound_asks_before_it_goes() {
         let (mut s, dir) = opened("work", vec![0.25; RATE]);
-        press(&mut s, Ed::Do(Act::Normalize));
-        assert!(ed(&mut s).job.is_some());
+        // Work that takes its time: its answer is only put in the slot after the next button is pressed.
+        let (slot, since) = (Slot::default(), Instant::now());
+        ed(&mut s).job = Some(Job { want: Want::Mark, label: "Slow".into(), span: 0..RATE, slot, since });
         press(&mut s, Ed::Do(Act::Reverse));
+        assert!(ed(&mut s).job.take().is_some_and(|j| j.label == "Slow"), "one at a time");
+        press(&mut s, Ed::Do(Act::Normalize));
         settle(&mut s);
-        assert_eq!(ed(&mut s).hist.labels().collect::<Vec<_>>(), ["Opened", "Normalize"], "one at a time");
+        assert_eq!(ed(&mut s).hist.labels().collect::<Vec<_>>(), ["Opened", "Normalize"]);
         let top = ops::peak(&ed(&mut s).doc().read(0..RATE));
         assert!((ops::level(top) + 1.0).abs() < 0.01);
         drag(&mut s, 0.0, 0.5);
@@ -1819,6 +1977,79 @@ mod tests {
     }
 
     #[test]
+    fn hits_are_pulled_onto_the_songs_grid_and_a_marker_moves_the_sound_under_it() {
+        let mut x = vec![0.0; RATE * 2];
+        let late = [0, 4_300, 7_800, 12_400];
+        for at in late {
+            for i in 0..1_200 {
+                x[at + i] = (i as f32 * 0.7).sin() * 0.8 * (-(i as f32) / 200.0).exp();
+            }
+        }
+        let (mut s, dir) = opened("quantize", x);
+        s.create.project.bpm = 120.0;
+        ed(&mut s).heard = None;
+        press(&mut s, Ed::Quantize);
+        assert!(ed(&mut s).job.is_none(), "nothing is marked yet");
+        let mut d = ed(&mut s).doc().clone();
+        d.marks = late[1..].to_vec();
+        ed(&mut s).push("Mark", d);
+        ed(&mut s).heard = None;
+        press(&mut s, Ed::Drums);
+        press(&mut s, Ed::Quantize);
+        settle(&mut s);
+        let e = ed(&mut s);
+        assert_eq!((e.doc().marks.clone(), e.doc().len()), (vec![4_000, 8_000, 12_000], RATE * 2));
+        let x = e.doc().read(0..RATE * 2).left;
+        assert!(x[3_990..4_000].iter().all(|v| v.abs() < 0.01) && x[4_000..4_010].iter().any(|v| v.abs() > 0.3));
+        press(&mut s, Ed::Warp);
+        ed(&mut s).snap = Snap::Off;
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        drag(&mut s, 0.5, 0.55);
+        settle(&mut s);
+        let e = ed(&mut s);
+        assert!(e.doc().marks[1].abs_diff(8_800) < 20 && e.doc().marks[2] == 12_000, "{:?}", e.doc().marks);
+        assert_eq!(e.doc().len(), RATE * 2);
+        done(dir);
+    }
+
+    #[test]
+    fn a_tunes_notes_are_dragged_to_other_keys_and_brought_into_the_songs() {
+        let hz = |k: f32| 440.0 * ((k - 69.0) / 12.0).exp2();
+        let mut x = Vec::new();
+        let mut turn = 0.0f32;
+        for k in [60.0, 61.3, 64.0] {
+            for _ in 0..RATE / 2 {
+                turn += hz(k) / RATE as f32;
+                x.push((turn.fract() * std::f32::consts::TAU).sin() * 0.5);
+            }
+        }
+        let (mut s, dir) = opened("tune", x);
+        (s.create.project.root, s.create.project.scale) = (0, 1);
+        press(&mut s, Ed::Tune);
+        settle(&mut s);
+        let keys: Vec<f32> = ed(&mut s).tune.as_ref().expect("its notes").iter().map(|b| b.key).collect();
+        assert!(keys.len() == 3 && (keys[1] - 61.3).abs() < 0.15, "{keys:?}");
+        press(&mut s, Ed::InKey);
+        let to: Vec<f32> = ed(&mut s).tune.iter().flatten().map(|b| b.key + b.by).collect();
+        assert_eq!(to.iter().map(|k| k.round()).collect::<Vec<_>>(), [60.0, 62.0, 64.0], "C sharp is not in C major");
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        // The last note taken up by three rows.
+        let (r, row) = (ed(&mut s).wave, ed(&mut s).rows_of().1);
+        let y = ed(&mut s).key_y(64.0);
+        let x = r.x + r.w * 0.85;
+        s.create_press(Cr::Edit(Ed::Wave), (x, y));
+        s.create_drag(Cr::Edit(Ed::Wave), x, y - 3.0 * row);
+        s.create_release(Cr::Edit(Ed::Wave), (x, y - 3.0 * row));
+        press(&mut s, Ed::Do(Act::Tune));
+        settle(&mut s);
+        let d = ed(&mut s).doc().clone();
+        let heard = djsugar_studio::pitch::note(&d.read(0..d.len()), RATE + RATE / 8, RATE * 3 / 2 - RATE / 16);
+        assert!((heard.expect("a note") - 67.0).abs() < 0.3, "{heard:?}");
+        assert!(ed(&mut s).tune.is_none() && d.len() == RATE * 3 / 2);
+        done(dir);
+    }
+
+    #[test]
     fn marks_go_on_a_grid_of_the_songs_tempo() {
         let (mut s, dir) = opened("grid", vec![0.1; RATE * 2]);
         s.create.project.bpm = 120.0;
@@ -1934,6 +2165,43 @@ mod tests {
                     &format!("{out}/{tag}-edit-{}.ppm", name.to_lowercase()),
                 );
             }
+        }
+        done(dir);
+    }
+
+    /// A tune's notes on their keys, one of them moved, as pictures.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn tune_shots() {
+        let Ok(out) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&out).unwrap();
+        let mut x = Vec::new();
+        let mut turn = 0.0f32;
+        for (k, n) in [(57.2, 3), (60.0, 2), (61.8, 1), (64.1, 4), (62.0, 2), (0.0, 1), (60.3, 5)] {
+            let long = RATE * n / 6;
+            for i in 0..long {
+                let sway = (i as f32 / RATE as f32 * 34.0).sin() * 0.12;
+                turn += 440.0 * ((k + sway - 69.0) / 12.0f32).exp2() / RATE as f32;
+                let t = i as f32 / long as f32;
+                let loud = if k > 0.0 { (t * 14.0).min(1.0) * (1.2 - t).min(1.0) * 0.6 } else { 0.0 };
+                let v = turn.fract() * std::f32::consts::TAU;
+                x.push((v.sin() + (2.0 * v).sin() * 0.4) * loud);
+            }
+        }
+        let (mut s, dir) = opened("tuneshots", x);
+        (s.create.project.root, s.create.project.scale) = (0, 1);
+        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+            press(&mut s, Ed::Tab(2));
+            ed(&mut s).tune = None;
+            press(&mut s, Ed::Tune);
+            settle(&mut s);
+            press(&mut s, Ed::InKey);
+            if let Some(b) = ed(&mut s).tune.as_mut().and_then(|t| t.get_mut(3)) {
+                b.by = 67.0 - b.key;
+            }
+            super::super::tests::paint_at(&mut s, w as f32 / scale, h as f32 / scale);
+            settle(&mut s);
+            super::super::tests::shot(&mut s, (w, h, scale), &format!("{out}/{tag}-tune.ppm"));
         }
         done(dir);
     }
