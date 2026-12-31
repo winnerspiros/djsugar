@@ -1,6 +1,9 @@
-//! Just enough of the zip format for controller packages: entries stored or deflated, read within limits, and
-//! written stored. A file from anywhere is untrusted: sizes are capped, names that climb out of the package or name
-//! an absolute place are refused, and every entry's checksum is checked.
+//! Just enough of the zip format for controller packages and projects kept with their sounds: entries stored or
+//! deflated, read within limits, and written stored. A file from anywhere is untrusted: sizes are capped, names that
+//! climb out of the package or name an absolute place are refused, and every entry's checksum is checked.
+
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
 
 /// The most entries a package may hold.
 const MAX_ENTRIES: usize = 4096;
@@ -36,8 +39,13 @@ const fn crc_table() -> [u32; 256] {
 
 static CRC: [u32; 256] = crc_table();
 
+/// `crc` (not yet flipped) taken on over `data`.
+fn crc_on(crc: u32, data: &[u8]) -> u32 {
+    data.iter().fold(crc, |c, &b| CRC[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8))
+}
+
 fn crc32(data: &[u8]) -> u32 {
-    !data.iter().fold(!0u32, |c, &b| CRC[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8))
+    !crc_on(!0, data)
 }
 
 /// Whether `name` stays inside the package: relative, no `..`, no drive or backslash.
@@ -110,47 +118,161 @@ pub fn read(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 
 /// A zip of `files`, stored as they are, names in UTF-8.
 pub fn write(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
-    let (mut out, mut dir) = (Vec::new(), Vec::new());
+    let mut w = Writer::new(Vec::new());
     for (name, data) in files {
-        let size = u32::try_from(data.len()).map_err(|_| format!("{name} is over 4 GB"))?;
-        let at = u32::try_from(out.len()).map_err(|_| "the package is over 4 GB".to_string())?;
-        let (crc, n) = (crc32(data), u16::try_from(name.len()).map_err(|_| format!("{name}: name too long"))?);
-        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        for v in [20u16, 0x0800, 0, 0, 0] {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in [crc, size, size] {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in [n, 0] {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(data);
-        dir.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-        for v in [20u16, 20, 0x0800, 0, 0, 0] {
-            dir.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in [crc, size, size] {
-            dir.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in [n, 0, 0, 0, 0] {
-            dir.extend_from_slice(&v.to_le_bytes());
-        }
-        dir.extend_from_slice(&0u32.to_le_bytes());
-        dir.extend_from_slice(&at.to_le_bytes());
-        dir.extend_from_slice(name.as_bytes());
+        w.add(name, &mut std::io::Cursor::new(data))?;
     }
-    let count = u16::try_from(files.len()).map_err(|_| "too many files".to_string())?;
-    let start = out.len() as u32;
-    out.extend_from_slice(&dir);
-    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    for v in [0u16, 0, count, count] {
-        out.extend_from_slice(&v.to_le_bytes());
+    w.finish()
+}
+
+/// Writes a zip entry by entry, stored as they are, so its files need not all be held at once.
+pub struct Writer<W: Write> {
+    out: W,
+    at: u64,
+    dir: Vec<u8>,
+    count: usize,
+}
+
+impl<W: Write> Writer<W> {
+    pub fn new(out: W) -> Self {
+        Writer { out, at: 0, dir: Vec::new(), count: 0 }
     }
-    out.extend_from_slice(&(dir.len() as u32).to_le_bytes());
-    out.extend_from_slice(&start.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
+
+    /// Adds everything `from` holds as `name`: read once for its checksum, then again to copy it.
+    pub fn add(&mut self, name: &str, from: &mut (impl Read + Seek)) -> Result<(), String> {
+        let bad = |e: std::io::Error| format!("{name}: {e}");
+        let mut block = vec![0u8; 1 << 16];
+        let (mut crc, mut size) = (!0u32, 0u64);
+        loop {
+            let n = from.read(&mut block).map_err(bad)?;
+            if n == 0 {
+                break;
+            }
+            crc = crc_on(crc, &block[..n]);
+            size += n as u64;
+        }
+        from.rewind().map_err(bad)?;
+        let (crc, size) = (!crc, u32::try_from(size).map_err(|_| format!("{name} is over 4 GB"))?);
+        let at = u32::try_from(self.at).map_err(|_| "the package is over 4 GB".to_string())?;
+        let n = u16::try_from(name.len()).map_err(|_| format!("{name}: name too long"))?;
+        let mut head = 0x0403_4b50u32.to_le_bytes().to_vec();
+        [20u16, 0x0800, 0, 0, 0].iter().for_each(|v| head.extend_from_slice(&v.to_le_bytes()));
+        [crc, size, size].iter().for_each(|v| head.extend_from_slice(&v.to_le_bytes()));
+        [n, 0].iter().for_each(|v| head.extend_from_slice(&v.to_le_bytes()));
+        head.extend_from_slice(name.as_bytes());
+        self.out.write_all(&head).map_err(bad)?;
+        let copied = std::io::copy(&mut from.take(u64::from(size)), &mut self.out).map_err(bad)?;
+        if copied != u64::from(size) {
+            return Err(format!("{name} changed while it was read"));
+        }
+        self.at += head.len() as u64 + copied;
+        self.dir.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        [20u16, 20, 0x0800, 0, 0, 0].iter().for_each(|v| self.dir.extend_from_slice(&v.to_le_bytes()));
+        [crc, size, size].iter().for_each(|v| self.dir.extend_from_slice(&v.to_le_bytes()));
+        [n, 0, 0, 0, 0].iter().for_each(|v| self.dir.extend_from_slice(&v.to_le_bytes()));
+        self.dir.extend_from_slice(&0u32.to_le_bytes());
+        self.dir.extend_from_slice(&at.to_le_bytes());
+        self.dir.extend_from_slice(name.as_bytes());
+        self.count += 1;
+        Ok(())
+    }
+
+    /// Ends the zip with its list of files; what it was written to.
+    pub fn finish(mut self) -> Result<W, String> {
+        let count = u16::try_from(self.count).map_err(|_| "too many files".to_string())?;
+        let start = u32::try_from(self.at).map_err(|_| "the package is over 4 GB".to_string())?;
+        let mut end = std::mem::take(&mut self.dir);
+        let size = end.len() as u32;
+        end.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        [0u16, 0, count, count].iter().for_each(|v| end.extend_from_slice(&v.to_le_bytes()));
+        [size, start].iter().for_each(|v| end.extend_from_slice(&v.to_le_bytes()));
+        end.extend_from_slice(&0u16.to_le_bytes());
+        self.out.write_all(&end).map_err(|e| e.to_string())?;
+        Ok(self.out)
+    }
+}
+
+/// Unpacks the zip at `path` into the folder `into`, a file at a time, `most` bytes at most; the names unpacked.
+pub fn unpack(path: &Path, into: &Path, most: u64) -> Result<Vec<String>, String> {
+    let err = |e: std::io::Error| e.to_string();
+    let mut f = std::fs::File::open(path).map_err(err)?;
+    let len = f.metadata().map_err(err)?.len();
+    let mut take = |at: u64, n: usize| -> Result<Vec<u8>, String> {
+        if at.checked_add(n as u64).is_none_or(|end| end > len) {
+            return Err("the zip is cut short".into());
+        }
+        let mut b = vec![0; n];
+        f.seek(SeekFrom::Start(at)).and_then(|_| f.read_exact(&mut b)).map_err(err)?;
+        Ok(b)
+    };
+    let tail = len.min(22 + 65_535) as usize;
+    let last = take(len - tail as u64, tail)?;
+    let end = (0..last.len().saturating_sub(21))
+        .rev()
+        .find(|&i| last[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
+        .ok_or("not a zip")?;
+    let (count, size) = (u16_at(&last, end + 10)?, u32_at(&last, end + 12)?);
+    if count > MAX_ENTRIES {
+        return Err(format!("{count} files in it, more than {MAX_ENTRIES}"));
+    }
+    let list = take(u32_at(&last, end + 16)? as u64, size)?;
+    let (mut at, mut total, mut out) = (0, 0u64, Vec::new());
+    for _ in 0..count {
+        if list.get(at..at + 4) != Some(&[0x50, 0x4b, 0x01, 0x02][..]) {
+            return Err("its list of files is broken".into());
+        }
+        let (flags, method) = (u16_at(&list, at + 8)?, u16_at(&list, at + 10)?);
+        let (crc, packed, size) = (u32_at(&list, at + 16)?, u32_at(&list, at + 20)?, u32_at(&list, at + 24)?);
+        let name_len = u16_at(&list, at + 28)?;
+        let local = u32_at(&list, at + 42)? as u64;
+        let name = std::str::from_utf8(list.get(at + 46..at + 46 + name_len).ok_or("the zip is cut short")?)
+            .map_err(|_| "a file name in it is not text")?
+            .to_owned();
+        at += 46 + name_len + u16_at(&list, at + 30)? + u16_at(&list, at + 32)?;
+        if name.ends_with('/') {
+            continue;
+        }
+        if !safe_name(&name) {
+            return Err(format!("{name} would land outside the package"));
+        }
+        total += size as u64;
+        if flags & 1 != 0 || total > most || packed as u64 > len {
+            return Err(format!("{name} cannot be unpacked: encrypted or too big"));
+        }
+        let head = take(local, 30)?;
+        let from = local + 30 + u16_at(&head, 26)? as u64 + u16_at(&head, 28)? as u64;
+        let to = into.join(&name);
+        if let Some(d) = to.parent() {
+            std::fs::create_dir_all(d).map_err(err)?;
+        }
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&to).map_err(err)?);
+        let mut sum = !0u32;
+        let mut wrote = 0u64;
+        match method {
+            0 => {
+                while wrote < packed as u64 {
+                    let b = take(from + wrote, (packed as u64 - wrote).min(1 << 16) as usize)?;
+                    sum = crc_on(sum, &b);
+                    file.write_all(&b).map_err(err)?;
+                    wrote += b.len() as u64;
+                }
+            }
+            8 => {
+                let raw = take(from, packed)?;
+                let b = miniz_oxide::inflate::decompress_to_vec_with_limit(&raw, size)
+                    .map_err(|_| format!("{name} does not unpack"))?;
+                sum = crc_on(sum, &b);
+                file.write_all(&b).map_err(err)?;
+                wrote = b.len() as u64;
+            }
+            m => return Err(format!("{name} is packed a way this does not read ({m})")),
+        }
+        file.flush().map_err(err)?;
+        if !sum != crc as u32 || wrote != size as u64 {
+            return Err(format!("{name} is damaged"));
+        }
+        out.push(name);
+    }
     Ok(out)
 }
 
@@ -162,6 +284,28 @@ mod tests {
     fn files_written_read_back() {
         let files = vec![("a.txt".to_string(), b"hello".to_vec()), ("scripts/b.js".to_string(), vec![0; 1000])];
         assert_eq!(read(&write(&files).unwrap()).unwrap(), files);
+    }
+
+    #[test]
+    fn a_zip_unpacks_into_a_folder_and_stays_inside_it() {
+        let dir = std::env::temp_dir().join(format!("djsugar-zip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let files = vec![("a.txt".to_string(), b"hello".to_vec()), ("sounds/b.wav".to_string(), big)];
+        let zip = dir.join("p.zip");
+        std::fs::write(&zip, write(&files).unwrap()).unwrap();
+        let into = dir.join("out");
+        assert_eq!(unpack(&zip, &into, 1 << 20).unwrap(), ["a.txt", "sounds/b.wav"]);
+        assert_eq!(std::fs::read(into.join("sounds/b.wav")).unwrap(), files[1].1);
+        assert!(unpack(&zip, &into, 1000).is_err(), "over what is let in");
+        std::fs::write(&zip, write(&[("../x".into(), Vec::new())]).unwrap()).unwrap();
+        assert!(unpack(&zip, &into, 1 << 20).is_err() && !dir.join("x").exists());
+        let whole = write(&files).unwrap();
+        for cut in (0..200).chain(whole.len() - 200..whole.len()) {
+            std::fs::write(&zip, &whole[..cut]).unwrap();
+            assert!(unpack(&zip, &into, 1 << 20).is_err());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

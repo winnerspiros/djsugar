@@ -79,17 +79,6 @@ pub const SCALES: [(&str, &[u8]); 21] = [
     ("Bebop", &[0, 2, 4, 5, 7, 9, 10, 11]),
 ];
 
-/// The chords a tap stamps, as semitones over the note tapped.
-pub const CHORDS: [(&str, &[u8]); 7] = [
-    ("Note", &[0]),
-    ("Major", &[0, 4, 7]),
-    ("Minor", &[0, 3, 7]),
-    ("7th", &[0, 4, 7, 10]),
-    ("Maj7", &[0, 4, 7, 11]),
-    ("Min7", &[0, 3, 7, 10]),
-    ("Sus4", &[0, 5, 7]),
-];
-
 pub const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 /// Whether `pitch` is in the scale `scale` over `root`.

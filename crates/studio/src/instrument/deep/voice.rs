@@ -183,6 +183,11 @@ impl Voice {
         self.env.iter_mut().for_each(Envelope::start);
     }
 
+    /// Its release goes `1 + by` times as fast.
+    pub fn hurry(&mut self, by: f32) {
+        self.env.iter_mut().for_each(|e| e.hurry = by);
+    }
+
     pub fn release(&mut self) {
         self.held = false;
         self.env.iter_mut().for_each(Envelope::release);
