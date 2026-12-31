@@ -413,6 +413,8 @@ pub struct List {
     pub(super) stems: Option<playlist_match::Stems>,
     /// Sounds listened to for the hits their clips are chopped on.
     pub(super) hits: Option<playlist_more::Listening>,
+    /// The leading clip's song as Flow read its sections.
+    pub(super) form: playlist_more::Form,
 }
 
 impl Default for List {
@@ -454,6 +456,7 @@ impl Default for List {
             unmatched: Vec::new(),
             stems: None,
             hits: None,
+            form: None,
         }
     }
 }
@@ -1352,7 +1355,7 @@ impl Create {
         self.bounced(s);
         self.match_tick(s);
         self.stems_tick(s);
-        self.hits_tick(s);
+        self.more_tick(s);
         // Shown beside another view it goes with the playhead as well.
         if self.section != SONG && self.shell.other != Some(SONG) {
             return;

@@ -45,6 +45,11 @@ impl Peaks {
         Peaks { rate, frames: frames.len(), levels, top }
     }
 
+    /// The frames the file has to a second.
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+
     /// How many frames the file has.
     pub fn frames(&self) -> usize {
         self.frames
