@@ -151,8 +151,9 @@ pub struct Cut {
 /// What auto-mix does to one part.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Move {
-    /// Decibels on its fader.
+    /// Decibels on its fader, and whether they were worked out: none may be just right.
     pub level: f32,
+    set: bool,
     /// Its new place, -1 to 1.
     pub pan: Option<f32>,
     /// Everything under this many Hz taken out.
@@ -806,7 +807,7 @@ fn level(parts: &[Part], moves: &mut [Move], ear: &Bands) {
     .max(0.0);
     for &i in &free {
         let to = (want[i] - over).clamp(MOST.0, MOST.1).min(parts[i].driven.unwrap_or(MOST.1));
-        moves[i].level = if to.abs() < LEAST { 0.0 } else { to };
+        (moves[i].level, moves[i].set) = (if to.abs() < LEAST { 0.0 } else { to }, true);
     }
 }
 
@@ -991,12 +992,13 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
         if now.ducks && !x.ducks {
             m.duck = None;
         }
-        if m.is_nothing() {
+        // From where its fader was when it was heard, wherever it has been put since.
+        let by = x.stood.moved(now.stood);
+        let level = if (m.set || m.level != 0.0) && by.abs() > LEAST { m.level - by } else { m.level };
+        if m.is_nothing() && level == 0.0 {
             continue;
         }
         let (from, own) = (now.from, own_strip(p, now.from).filter(|_| now.stood.strip.is_some()));
-        // From where its fader was when it was heard, wherever it has been put since.
-        let level = if m.level == 0.0 { 0.0 } else { m.level - x.stood.moved(now.stood) };
         let c = match from {
             From::Channel(id) => channel(p, id),
             From::Track(_) => None,
@@ -1332,6 +1334,11 @@ mod tests {
         let mut other = p.clone();
         other.channels[4].sound = Voice::Drum(5);
         assert!(found(&parts, &other).is_none(), "one plays something else");
+        // One that was right goes back to where it was right.
+        let mut q = Project::default();
+        q.strips[2].volume = 0.2;
+        apply(&mut q, &parts[1..], &[Move { set: true, ..Move::default() }]);
+        assert!((q.strips[2].volume - bass_was).abs() < 1e-3, "{}", q.strips[2].volume);
         // A strip another came onto since is no fader moved.
         let mut q = Project::default();
         q.channels[3].strip = 2;
