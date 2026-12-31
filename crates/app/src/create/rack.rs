@@ -135,6 +135,15 @@ pub struct Play {
     pub shift: i32,
     /// The chord each key plays, of [`Play::CHORDS`]; 0 for the key alone.
     pub chord: u8,
+    /// The most notes that sound at once, the oldest giving way; 0 for as many as there are.
+    pub voices: u8,
+    /// Every note glides from the one before, as if it slid.
+    pub glide: bool,
+    /// The key that sounds the instrument at its own pitch, where keys are pitches.
+    pub root: u8,
+    /// How far a key moves its note's velocity, pan and modulation, -1 to 1 each, and the key that leaves them be.
+    pub track: [f32; 3],
+    pub track_mid: u8,
 }
 
 impl Play {
@@ -197,6 +206,11 @@ impl Default for Play {
             swing: 1.0,
             shift: 0,
             chord: 0,
+            voices: 0,
+            glide: false,
+            root: 60,
+            track: [0.0; 3],
+            track_mid: 60,
         }
     }
 }
@@ -388,11 +402,13 @@ pub struct Hit {
     pub shift: i8,
     pub modulation: u8,
     pub chance: u8,
+    /// How fast its key is let go, 0 to 127; 64 plain.
+    pub release: u8,
 }
 
 impl Default for Hit {
     fn default() -> Self {
-        Hit { pan: 0, fine: 0, pitch: 0, shift: 0, modulation: 0, chance: 100 }
+        Hit { pan: 0, fine: 0, pitch: 0, shift: 0, modulation: 0, chance: 100, release: 64 }
     }
 }
 
@@ -482,6 +498,7 @@ impl Pattern {
                 fine: h.fine,
                 modulation: h.modulation,
                 chance: h.chance,
+                release: h.release,
                 ..Note::new(
                     (k as u32 * STEP).saturating_add_signed(i32::from(h.shift)),
                     STEP,
