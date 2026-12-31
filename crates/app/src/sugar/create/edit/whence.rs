@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::pads::Part;
 use super::doc::Doc;
@@ -57,6 +58,9 @@ pub struct Whence(Vec<Run>);
 
 /// Places nearer than this are one.
 const NEAR: f64 = 0.01;
+/// Where sound put in since is said to have been: past any place of the sound opened, and no two the same.
+const NEW: u64 = 10_000_000_000;
+static NEXT: AtomicU64 = AtomicU64::new(NEW);
 /// The share of a loop that has to be as much slower for it to be at another tempo.
 const MOST: f64 = 0.9;
 
@@ -137,6 +141,11 @@ impl Whence {
                 run.slower *= slower;
             }
         }
+        if r.is_empty() && n > 0 {
+            // Sound of another kind is followed too, from where it was put in.
+            let was = NEXT.fetch_add(n as u64 + 1, Ordering::Relaxed) as f64;
+            self.0.push(Run { was: was..was + n as f64, now: from..from + n as f64, back: false, slower: 1.0 });
+        }
     }
 
     /// Follows all but `r` taken away.
@@ -167,18 +176,45 @@ impl Whence {
             how.push((b - a, r.slower));
             out = Some(out.map_or(now.clone(), |o| o.start.min(now.start)..o.end.max(now.end)));
         }
-        let at = || self.0.last().map_or(0.0, |r| r.now.end);
+        let at = || self.0.iter().rfind(|r| r.was.start < NEW as f64).map_or(0.0, |r| r.now.end);
         (out.or(gone.map(|g| g.start..g.start)).unwrap_or_else(|| at()..at()), how)
     }
 
-    /// Where the frames `r` of the document as it was `then` are now; none when nothing is left of them.
-    pub fn since(&self, then: &Whence, r: &Range<f64>) -> Option<Range<f64>> {
-        Some(self.now(&then.before(r)).0).filter(|r| long(r) >= NEAR)
+    /// Where the frames `r` of the document as it was `then` are now, from the first to the last, and whether nothing
+    /// that was beside them then lies among them now; none when nothing is left of them.
+    pub fn since(&self, then: &Whence, r: &Range<f64>) -> Option<(Range<f64>, bool)> {
+        let shared =
+            |a: &Range<f64>, b: &Range<f64>| Some(a.start.max(b.start)..a.end.min(b.end)).filter(|r| long(r) >= NEAR);
+        // How long what was at `was` lasts now in run `m`, and where.
+        let lies = |m: &Run, was: &Range<f64>| {
+            let was = shared(&m.was, was)?;
+            Some(m.turned().part(was).was).filter(|now| long(now) >= NEAR)
+        };
+        let (mut out, mut own): (Option<Range<f64>>, _) = (None, 0.0);
+        for was in then.0.iter().filter_map(|t| Some(t.part(shared(&t.now, r)?).was)) {
+            for now in self.0.iter().filter_map(|m| lies(m, &was)) {
+                own += long(&now);
+                out = Some(out.map_or(now.clone(), |o| o.start.min(now.start)..o.end.max(now.end)));
+            }
+        }
+        let out = out?;
+        let among = self.0.iter().filter_map(|m| Some((m, m.part(shared(&m.now, &out)?).was)));
+        let known = then.0.iter().filter(|t| long(&t.now) >= NEAR);
+        let all: f64 = among
+            .flat_map(|(m, was)| known.clone().filter_map(move |t| lies(m, &shared(&t.was, &was)?)))
+            .map(|now| long(&now))
+            .sum();
+        Some((out, all - own < 1.0))
     }
 
     /// Where the frames `now` of the document were in the sound as it was opened.
     fn before(&self, now: &Range<f64>) -> Range<f64> {
-        Whence(self.0.iter().map(Run::turned).collect()).now(now).0
+        let of = |new: bool| {
+            let runs = self.0.iter().filter(|r| (r.was.start >= NEW as f64) == new);
+            Whence(runs.map(Run::turned).collect()).now(now).0
+        };
+        // Of a part with other sound in it, what is of the sound opened says where it was.
+        Some(of(false)).filter(|r| long(r) >= NEAR).unwrap_or_else(|| of(true))
     }
 }
 
