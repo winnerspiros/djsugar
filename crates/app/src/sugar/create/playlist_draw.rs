@@ -1,7 +1,7 @@
 //! The SONG section drawn: its few buttons, the overview, the ruler and tempo lane, the tracks, and the clips with
 //! what is inside them.
 
-use super::playlist::{CLIP_TITLE, Hold, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tr};
+use super::playlist::{CLIP_TITLE, Hold, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tr, tempo_text};
 use super::playlist_menu::{Menu, roomy, tint};
 use super::*;
 use crate::create::look;
@@ -539,7 +539,7 @@ impl Create {
             let qx = lane.x + (step as f32 - x0) * px;
             if qx >= lane.x - 4.0 && qx <= lane.x + lane.w {
                 p.outlined(qx - 4.0, y(bpm) - 4.0, 8.0, 8.0, 4.0, kit::INK1, 2.0, TEMPO);
-                p.text(qx + 7.0, lane.y + 11.0, Style { colour: TEMPO, ..kit::CAPTION }, &format!("{bpm:.0}"));
+                p.text(qx + 7.0, lane.y + 11.0, Style { colour: TEMPO, ..kit::CAPTION }, &tempo_text(bpm));
             }
         }
         for &(step, (n, d)) in &pr.metre {
