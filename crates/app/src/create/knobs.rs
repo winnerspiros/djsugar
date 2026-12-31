@@ -90,8 +90,8 @@ impl Project {
                 CHANNEL_PAN => Knob::new(PAN),
                 CHANNEL_PITCH => Knob::new(PITCH),
                 n => {
-                    let d = *ch.descs().get(usize::from(n.checked_sub(CHANNEL_KNOB)?))?;
-                    Knob::curved(d, d.min > 0.0 && d.max / d.min >= 40.0)
+                    let (spec, i) = (ch.spec()?, usize::from(n.checked_sub(CHANNEL_KNOB)?));
+                    Knob::curved(*spec.descs().get(i)?, spec.curve(i))
                 }
             });
         }
