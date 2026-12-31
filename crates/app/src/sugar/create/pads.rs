@@ -9,9 +9,12 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::kit::{self, S1, S2};
-use super::{Cr, Create, DIM, LABEL, Note, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say};
+use super::rack_drop::Browsed;
+use super::{Cr, Create, DIM, LABEL, Note, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say, stem};
+use crate::create::Channel;
 use crate::create::pads::{self, BANK, Kit, LAYERS, Loaded, Look, Order, PADS, Pad, Source, part_name};
 use crate::state::{State, Target};
+use djsugar_studio::instrument::DRUM_KEYS;
 
 /// What a press on the pads or a multi-sample touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -326,10 +329,6 @@ fn source_name(s: &Source) -> String {
     }
 }
 
-fn stem(f: &Path) -> String {
-    f.file_stem().unwrap_or_default().to_string_lossy().into_owned()
-}
-
 /// Buttons in a row over `r`, on to a next one when they do not fit; returns the height taken.
 fn row(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Pd)]) -> f32 {
     let (mut x, mut y) = (r.x, r.y);
@@ -588,6 +587,42 @@ impl Create {
         self.sound_pad(s);
     }
 
+    /// The pad at `at`, if the open channel's are shown there.
+    pub(super) fn pad_under(&self, s: &State, (x, y): (f32, f32)) -> Option<(usize, Rect)> {
+        self.kit()?;
+        s.hits.iter().rev().find_map(|h| match h.target {
+            Target::Create(Cr::Pads(Pd::Hit(i))) if h.rect.hit(x, y) => Some((usize::from(i), h.rect)),
+            _ => None,
+        })
+    }
+
+    /// What a row of the browser is on a pad: a file, or one of the built-in drums.
+    pub(super) fn pad_source(what: &Browsed) -> Option<Source> {
+        match what {
+            Browsed::File(f) | Browsed::Sound(Sound::Sample(f, _)) => Some(Source::File(f.clone())),
+            Browsed::Sound(d @ Sound::Drum(_)) => {
+                let key = Channel::new("", d.clone()).step_key();
+                DRUM_KEYS.iter().position(|k| *k == key).map(|n| Source::Drum(n as u8))
+            }
+            Browsed::Sound(_) => None,
+        }
+    }
+
+    /// Puts a sound on pad `i`, over what it has, and hears it.
+    pub(super) fn onto_pad(&mut self, s: &mut State, i: usize, name: &str, source: Source) {
+        self.choose_pad(i);
+        self.add_layer(s, name, source);
+    }
+
+    /// Puts the file `f` on the chosen pad; let go over a multi-sample, it is a channel of its own.
+    pub(super) fn onto_chosen_pad(&mut self, s: &mut State, f: &Path) {
+        if self.kit().is_some() {
+            self.add_layer(s, &stem(f), Source::File(f.to_owned()));
+        } else {
+            self.new_channel(&stem(f), Browsed::File(f.to_owned()));
+        }
+    }
+
     /// The loop the kit is cut from and pad `i`'s part of it.
     fn slice(&self, i: usize) -> Option<(Source, (f32, f32))> {
         let k = self.kit()?;
@@ -764,7 +799,7 @@ impl Create {
         if let Some((loaded, names, map)) = self.pads.opening.as_ref().and_then(|o| answer(&o.3))
             && let Some((channel, path, n, _)) = self.pads.opening.take()
         {
-            let here = |c: &crate::create::Channel| matches!(c.sound, Sound::Multi(..));
+            let here = |c: &Channel| matches!(c.sound, Sound::Multi(..));
             if loaded.is_none() || !self.project.channels.get(channel).is_some_and(here) {
                 return say(s, format!("{} has nothing that can be played", stem(&path)));
             }
