@@ -6,6 +6,7 @@ pub mod arrange;
 pub mod file;
 pub mod history;
 pub mod ideas;
+pub mod import;
 pub mod knobs;
 pub mod live;
 pub mod look;

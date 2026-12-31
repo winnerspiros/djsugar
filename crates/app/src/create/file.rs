@@ -473,7 +473,7 @@ impl Project {
     }
 
     /// Puts right every place that names something the project does not have.
-    fn mend(&mut self) {
+    pub(super) fn mend(&mut self) {
         self.give_ids();
         let (channels, patterns, strips) = (self.channels.len(), self.patterns.len(), self.strips.len());
         for (i, c) in self.channels.iter_mut().enumerate() {
