@@ -9,6 +9,7 @@ mod eq;
 mod filter;
 mod grain;
 mod hush;
+mod imager;
 mod kit;
 mod linear;
 mod modulation;
@@ -33,6 +34,7 @@ pub use eq::*;
 pub use filter::*;
 pub use grain::*;
 pub use hush::*;
+pub use imager::*;
 pub use linear::*;
 pub use modulation::*;
 pub use pitch::*;
@@ -235,6 +237,7 @@ effects! {
     Hush "Hush" Dynamics HUSH_PARAMS Hush;
     Grain "Grain" Delay GRAIN_PARAMS Grain;
     Smear "Smear" Filter SMEAR_PARAMS Smear;
+    Imager "Imager" Stereo IMAGER_PARAMS Imager;
 }
 
 impl EffectKind {
@@ -360,6 +363,7 @@ impl EffectSpec {
             (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) => &SWITCH,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
             (EffectKind::Grain, 9) => &SWITCH,
+            (EffectKind::Imager, 5) => &SOLOS,
             _ => return None,
         })
     }
