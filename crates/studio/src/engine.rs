@@ -176,6 +176,9 @@ struct Repeated {
     tap: bool,
 }
 
+/// Frames within which a place is on a line: places are whole samples, and lines fall between them.
+const HAIR: f64 = 1.5;
+
 /// How long a tap is held, in seconds.
 const TAP: f32 = 0.03;
 
@@ -394,12 +397,17 @@ impl Studio {
 }
 
 impl Engine {
+    /// How many frames `ticks` last at the tempo at `here`.
+    fn frames(&self, ticks: f64, here: f64) -> f64 {
+        ticks / crate::PPQ as f64 * 60.0 / self.graph.tempo.bpm_at(here as Tick) * f64::from(self.rate)
+    }
+
     /// The song's first line `every` ticks apart from sample `pos` on, past it unless `there` counts one just there.
     fn line(&self, pos: u64, every: f64, there: bool) -> u64 {
         let (tempo, origin) = (&self.graph.tempo, -self.graph.tempo.origin as f64);
-        // A hair past a line is on it: places are whole samples.
-        let on = (tempo.tick_at(pos as f64) - origin) / every;
-        let next = if there { (on - 0.01).ceil() } else { (on + 0.01).floor() + 1.0 };
+        let here = tempo.tick_at(pos as f64);
+        let (on, hair) = ((here - origin) / every, HAIR / self.frames(every, here));
+        let next = if there { (on - hair).ceil() } else { (on + hair).floor() + 1.0 };
         (tempo.sample_at(next * every + origin).round() as u64).max(pos)
     }
 
@@ -408,8 +416,7 @@ impl Engine {
     /// sample is given too.
     fn to_line(&self, every: Tick, new: bool) -> (usize, Option<u64>) {
         let step = every.max(1) as f64;
-        let here = self.graph.tempo.tick_at(self.pos as f64) as Tick;
-        let long = step / crate::PPQ as f64 * 60.0 / self.graph.tempo.bpm_at(here) * f64::from(self.rate);
+        let long = self.frames(step, self.graph.tempo.tick_at(self.pos as f64));
         if !self.playing {
             return ((long as usize).max(1), None);
         }
@@ -467,7 +474,7 @@ impl Engine {
             let tempo = &self.graph.tempo;
             let (step, origin) = (every.max(1) as f64, -self.graph.tempo.origin as f64);
             let here = tempo.tick_at(self.pos as f64);
-            let behind = (((here - origin) / step + 0.01).floor() * step + origin).round();
+            let behind = (((here - origin) / step + HAIR / self.frames(step, here)).floor() * step + origin).round();
             // A loop that starts between two lines has none before its first.
             let start = self.graph.looped.filter(|&(a, b)| self.looping && (a..b).contains(&self.pos));
             let start = start.map_or(f64::MIN, |l| tempo.tick_at(l.0 as f64).round());
@@ -510,12 +517,14 @@ impl Engine {
         }
     }
 
-    /// The song starts, stops or jumps: what is repeated goes on from its next line there.
+    /// The song starts, stops or jumps: what is repeated goes on from the line it is on now, or else the next. One due
+    /// this moment still is, and a tap ends when it was to.
     fn again(&mut self) {
         for i in 0..REPEATS {
-            if let Some(r) = self.repeats[i] {
-                self.repeats[i] = Some(Repeated { left: if r.new { 0 } else { self.to_line(r.every, false).0 }, ..r });
-            }
+            let Some(r) = self.repeats[i].filter(|r| !r.new && !r.tap && r.left > 0) else { continue };
+            let here = self.playing && self.line(self.pos, r.every.max(1) as f64, true) <= self.pos + 1;
+            let left = if here { 0 } else { self.to_line(r.every, false).0 };
+            self.repeats[i] = Some(Repeated { left, ..r });
         }
     }
 
@@ -925,6 +934,21 @@ mod tests {
         // The first sound after an edit is led in over its first few samples.
         assert_eq!((x[6_000], onsets(&x)[1]), (0.0, 18_000));
         assert!(x[5_000..6_000].iter().all(|v| *v == 0.0) && x[6_001] > 0.0);
+        // However often the graph is made anew, every line has its strike, and one only.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.play();
+        s.notes().repeat(track, 60, 1.0, PPQ / 4);
+        for _ in 0..240 {
+            render(&mut e, 100, 100);
+            s.load(&p, &bank);
+        }
+        assert_eq!(s.struck().map(|x| x.tick).collect::<Vec<_>>(), [0.0, 240.0, 480.0, 720.0]);
+        // Held while the song stands, it is there on the first beat once that plays.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.notes().repeat(track, 60, 1.0, PPQ);
+        render(&mut e, 5_000, 256);
+        s.play();
+        assert_eq!(onsets(&render(&mut e, 30_000, 256)), [0, 24_000]);
         // Let go before the engine came to it, it is struck once.
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.notes().repeat(track, 60, 1.0, PPQ / 4);

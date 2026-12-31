@@ -49,7 +49,7 @@ use ops::{Done, Drawn, Op, Time, Voices};
 use paint::{How, Mask, Scale, Sight, Stroke};
 pub use pick::Pick;
 use view::{EFFECT, KNOB, LEAST, LEVEL, OVER, PAINT, RULER, SLICE, TIME, TOLD};
-use whence::Played;
+use whence::{Played, Whence};
 
 /// What a press in the editor touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -592,6 +592,8 @@ pub struct Editor {
     clip: Option<(f32, Vec<Piece>)>,
     /// Joins are left as they fall.
     rough: bool,
+    /// Where that came from, for what goes by it, and its length.
+    from: Option<(Whence, usize)>,
     /// The tone to match others to: of what, and its spectrum once it has been listened to.
     like: Option<(String, Tone)>,
     listening: Option<(String, Slot<Tone>)>,
@@ -1639,6 +1641,7 @@ impl Create {
             let Some((rate, pieces)) = self.editor.clip.clone() else {
                 return say(s, "Nothing was cut or copied".into());
             };
+            let long = doc::length(&pieces);
             let d_rate = if d.rate > 0.0 { d.rate } else { rate };
             let pieces = if rate == d_rate {
                 pieces
@@ -1666,6 +1669,12 @@ impl Create {
                     "Mix in"
                 }
             };
+            // What goes by the sound that was copied goes by it here too.
+            if t != Ed::PasteMix
+                && let Some((from, was)) = self.editor.from.as_ref().filter(|f| f.1 == long)
+            {
+                d.whence.pasted(r.start, n, from, *was);
+            }
             if smooth && t != Ed::PasteMix {
                 d.lead(r.start, over);
                 d.lead(r.start + n, over);
@@ -1676,6 +1685,7 @@ impl Create {
         let Some(r) = e.sel.clone() else { return say(s, "Drag over a part first".into()) };
         if let Ed::Cut | Ed::Copy = t {
             self.editor.clip = Some((d.rate, d.slice(r.clone())));
+            self.editor.from = Some((d.whence.copied(&r), r.len()));
         }
         let label = match t {
             Ed::Copy => return say(s, format!("{} copied", clock(d.secs(r.len())))),

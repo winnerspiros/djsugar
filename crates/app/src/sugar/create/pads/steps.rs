@@ -8,10 +8,10 @@ use super::super::kit::{self, S1, S2, S3};
 use super::super::{Cr, Create, LABEL, Note, STEP, TOUCH, hit, say};
 use super::menu::Menu;
 use super::{Pd, TOOL, tools};
+use crate::create::Pattern;
 use crate::create::ideas::BEATS;
 use crate::create::look;
 use crate::create::pads::{BANK, Kit};
-use crate::create::{Hit, Pattern};
 use crate::state::{State, Target};
 
 /// How wide a pad's name stands before its steps, and the least a step of a row is across.
@@ -119,31 +119,18 @@ impl Create {
         }
     }
 
-    /// The steps of the rack that play `key` moved one `later` or earlier with all they were given, round a pattern
-    /// `long` steps long. One that leaves the rack's own steps for those past them is a note there.
-    fn rack_turned(&mut self, key: u8, later: bool, long: u32) {
+    /// The steps of the rack that play `key` moved one `later` or earlier, round the pattern's end, with all they were
+    /// given.
+    fn rack_turned(&mut self, key: u8, later: bool) {
         let c = self.channel;
         let Some(row) = self.rack_steps(key) else { return };
         let len = row.len();
         let by = if later { 1 } else { len.saturating_sub(1) };
-        let (edge, at) = if later { (len.saturating_sub(1), len as u32) } else { (0, long - 1) };
-        let gone = if long as usize > len { row.get_mut(edge).map_or(0, std::mem::take) } else { 0 };
         row.rotate_right(by);
         let hits = &mut self.project.patterns[self.pattern].hits[c];
-        let mut given = Default::default();
         if !hits.is_empty() {
             hits.resize(len, Default::default());
-            if gone > 0 {
-                given = std::mem::take(&mut hits[edge]);
-            }
             hits.rotate_right(by);
-        }
-        if gone > 0
-            && let Some(notes) = self.notes()
-        {
-            let Hit { pan, fine, shift, modulation, chance, .. } = given;
-            let place = (i64::from(at * STEP) + i64::from(shift)).max(0) as u32;
-            notes.push(Note { pan, fine, modulation, chance, ..Note::new(place, STEP, key, gone) });
         }
     }
 
@@ -239,6 +226,10 @@ impl Create {
             3 | 4 => {
                 let (later, all) = (n == 4, len * STEP);
                 let by = if later { STEP } else { all - STEP };
+                // Where hits start past its steps the pattern is as long as they are heard, so it may have them all.
+                if let Some(pat) = self.project.patterns.get_mut(self.pattern).filter(|p| p.len < len) {
+                    pat.resize(len);
+                }
                 if let Some(notes) = self.notes() {
                     for n in notes.iter_mut().filter(|n| n.pitch == key) {
                         let over = n.at + n.len > all;
@@ -247,7 +238,7 @@ impl Create {
                         n.len = if over { n.len } else { n.len.min(all - n.at) };
                     }
                 }
-                return self.rack_turned(key, later, len);
+                return self.rack_turned(key, later);
             }
             7 => {
                 let first = self.project.channels[self.channel].step_key();

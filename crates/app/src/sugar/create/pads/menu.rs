@@ -45,7 +45,7 @@ pub enum Menu {
 pub(super) type Item = (String, bool, Option<u32>);
 
 /// Choke groups a pad can be in.
-const GROUPS: u8 = 8;
+pub(super) const GROUPS: u8 = 8;
 /// The lowest and highest keys a pad is given from the list.
 const KEYS: std::ops::RangeInclusive<u8> = 24..=96;
 /// What a loop is cut into: the beats of a slice, and slices of the same length.
