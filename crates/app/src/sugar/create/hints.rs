@@ -586,6 +586,7 @@ fn mix(t: Mx) -> Hint {
         Mx::Cross(..) => ("Joins the row to the column, or parts them", ""),
         Mx::Ground(_) => ("Drag to scroll", ""),
         Mx::Loud(_) => ("Measures the master and makes it as loud as it should be", ""),
+        Mx::Arm(_) => ("With Record on, what the strip plays is kept as a clip on the song", ""),
         Mx::Keys(_) => ("The strip keys an effect on another, or ducks it", ""),
         Mx::Group(_) => ("The group of strips: folded, joined, or taken apart", ""),
         Mx::InStep => ("Every strip waits for the slowest effect, so all play together", ""),

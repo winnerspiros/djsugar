@@ -831,9 +831,11 @@ impl Create {
             self.list.perf.starting(&mut self.project);
         }
         let what = self.what();
-        if self.start(s)
-            && let Some(live) = &mut self.live
-        {
+        if !self.start(s) {
+            return;
+        }
+        self.strips_begin(s, &plan);
+        if let Some(live) = &mut self.live {
             live.plan(plan);
             live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
             live.play();

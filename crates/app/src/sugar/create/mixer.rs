@@ -24,6 +24,7 @@ use crate::create::render::{self, What};
 use crate::create::{COLOURS, Clip, Ear, Group, Insert, Kind, NOWHERE, Project, SLOTS, SendTo, Strip, look};
 use crate::state::{Key, Mods, State, Target};
 
+mod arm;
 pub(super) mod groups;
 pub(super) mod keys;
 mod map;
@@ -124,6 +125,8 @@ pub enum Mx {
     Keys(keys::Ky),
     /// The mixes kept by name.
     Mixes(mixes::Mi),
+    /// A strip armed for recording, or no longer.
+    Arm(usize),
     Group(groups::Gp),
     /// Every way through the mixer waits for the latest.
     InStep,
@@ -244,6 +247,8 @@ pub struct Desk {
     wire: Option<(usize, (f32, f32))>,
     /// Strips whose faders move together, whether heads touched join them, and their levels as one was taken.
     linked: Vec<usize>,
+    /// The strips armed for recording, by id, so each stays armed wherever it is moved.
+    armed: Vec<u16>,
     linking: bool,
     taken: Vec<(usize, f32)>,
     /// The other mix COMPARE swaps in.
@@ -506,6 +511,7 @@ impl Create {
             },
             Mx::Keys(t) => self.keyed_press(t),
             Mx::Mixes(t) => self.mixes_press(s, t),
+            Mx::Arm(k) => self.arm(s, k),
             Mx::Group(t) => self.group_press(s, t),
             Mx::InStep => {
                 self.edit();
@@ -1084,6 +1090,10 @@ impl Create {
         if !chosen && ty + TOUCH <= bottom && rx >= room.x && rx + TOUCH <= room.x + room.w {
             self.feed(p, s, Rect::new(rx, ty, TOUCH, TOUCH), i);
         }
+        ty += TOUCH + 2.0;
+        if i > 0 && ty + TOUCH <= bottom - 18.0 && rx >= room.x && rx + TOUCH <= room.x + room.w {
+            self.arm_button(p, s, Rect::new(rx, ty, TOUCH, TOUCH), i);
+        }
         if col.h < TOUCH {
             return;
         }
@@ -1536,6 +1546,12 @@ impl Create {
             toggle_in(p, s, b, room, label, on, HOT, Cr::Mix(m));
         }
         y += TOUCH + S2;
+        if i > 0 {
+            let b = Rect::new(r.x, y, r.w, TOUCH);
+            let label = if self.arming(i) { "Armed to record" } else { "Arm to record" };
+            toggle_in(p, s, b, room, label, self.arming(i), kit::REC, Cr::Mix(Mx::Arm(i)));
+            y += TOUCH + S2;
+        }
         y = self.timing(p, s, Rect::new(r.x, y, r.w, 0.0), room, i, tint);
         let quarter = (r.w - S1 * 3.0) / 4.0;
         for (n, &ink) in COLOURS[1..].iter().enumerate() {
