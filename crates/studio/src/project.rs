@@ -285,7 +285,7 @@ impl Default for Strip {
 pub const MOST_DELAY: f32 = 200.0;
 
 /// Turns a knob of its strip by how loud a strip is: ducking, a filter that opens with the drums, a gated reverb.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Follower {
     /// The strip heard, by id, and where on it.
     pub from: u16,
@@ -301,13 +301,33 @@ pub struct Follower {
     pub high: f32,
     pub attack_ms: f32,
     pub release_ms: f32,
+    /// Where between `low` (0) and `high` (1) the knob stands, written out as [`crate::fx::Formula`] reads it: `level`
+    /// is what the loudness alone would give, `a`, `b` and `c` are the knobs below. Empty for the loudness alone; with
+    /// one, the strip in `from` need not exist.
+    #[serde(default)]
+    pub formula: String,
+    #[serde(default)]
+    pub abc: [f32; 3],
 }
 
 impl Follower {
     /// Knob `index` of `slot` following strip `from` from `low` to `high`, at once up and over an eighth down.
     pub fn new(from: u16, slot: Slot, index: u8, (low, high): (f32, f32)) -> Self {
         let (quiet_db, loud_db, attack_ms, release_ms) = (-40.0, -6.0, 2.0, 150.0);
-        Self { from, tap: KeyTap::PreFx, slot, index, quiet_db, loud_db, low, high, attack_ms, release_ms }
+        Self {
+            from,
+            tap: KeyTap::PreFx,
+            slot,
+            index,
+            quiet_db,
+            loud_db,
+            low,
+            high,
+            attack_ms,
+            release_ms,
+            formula: String::new(),
+            abc: [0.0; 3],
+        }
     }
 }
 

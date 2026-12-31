@@ -22,7 +22,7 @@ pub mod booth;
 mod tape;
 
 use booth::{Beat, Hear};
-use tape::{Input, Pass, Tape, passes};
+use tape::{BEFORE, Input, Pass, Tape, delay, passes};
 
 /// What a press on the recorder touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,6 +34,8 @@ pub enum Rc {
     /// The list of inputs, and one of them picked.
     Inputs,
     Input(u16),
+    /// The list of strips to render into the editor.
+    Bounce,
     /// The device's channels, the next pick of them.
     Channels,
     Hear,
@@ -44,6 +46,16 @@ pub enum Rc {
     Loop,
     /// Milliseconds a take is moved earlier.
     Nudge(i8),
+    /// Plays a sound and listens for it, to know how late the input comes.
+    Measure,
+    /// What came in before Record was pressed, into the editor.
+    Catch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum List {
+    Inputs,
+    Strips,
 }
 
 /// Where a take goes.
@@ -106,12 +118,15 @@ struct Taking {
 const ON: u32 = 14_400;
 /// The level's strip over the recorder's buttons.
 const METER: f32 = 6.0;
+/// How long a probe is listened for.
+const PROBED: std::time::Duration = std::time::Duration::from_millis(1_300);
 /// The least of a pass worth a take, in steps.
 const LEAST: f64 = 2.0;
 
 pub struct Recorder {
     pub open: bool,
-    list: bool,
+    /// The list open over the song: the inputs, or the strips.
+    list: Option<List>,
     /// The inputs offered, by name; the last is all that plays.
     inputs: Vec<String>,
     input: usize,
@@ -128,6 +143,10 @@ pub struct Recorder {
     /// The main mix's feed while nothing records it.
     mix: Option<djsugar_engine::MasterFeed>,
     taking: Option<Taking>,
+    /// The probe being listened for, and since when.
+    probing: Option<(Vec<f32>, std::time::Instant)>,
+    /// Milliseconds each input was measured to come late, by its name.
+    late: Vec<(String, f64)>,
     level: f32,
     columns: Vec<f32>,
 }
@@ -136,7 +155,7 @@ impl Default for Recorder {
     fn default() -> Self {
         Recorder {
             open: false,
-            list: false,
+            list: None,
             inputs: Vec::new(),
             input: 0,
             picks: Vec::new(),
@@ -149,6 +168,8 @@ impl Default for Recorder {
             tape: None,
             mix: None,
             taking: None,
+            probing: None,
+            late: Vec::new(),
             level: 0.0,
             columns: Vec::new(),
         }
@@ -171,6 +192,10 @@ const ALL_THAT_PLAYS: &str = "All that plays";
 impl Recorder {
     pub fn recording(&self) -> bool {
         self.taking.is_some()
+    }
+
+    pub fn shut_list(&mut self) {
+        self.list = None;
     }
 
     pub fn busy(&self) -> bool {
@@ -203,15 +228,26 @@ impl Recorder {
         let n = |k: &str| of(k).and_then(|v| v.parse::<i32>().ok());
         self.gain = n("gain").unwrap_or(0).clamp(-24, 36) as f32;
         self.nudge = n("nudge").unwrap_or(0).clamp(-500, 500);
+        let late = text.lines().filter_map(|l| l.strip_prefix("late=")?.split_once(' '));
+        self.late = late.filter_map(|(ms, name)| Some((name.to_owned(), ms.parse().ok()?))).collect();
         of("input").map(str::to_owned)
     }
 
     fn save(&self) {
         let name = self.inputs.get(self.input).map_or("", String::as_str);
-        let text = format!("input={name}\ngain={:.0}\nnudge={}\n", self.gain, self.nudge);
+        let mut text = format!("input={name}\ngain={:.0}\nnudge={}\n", self.gain, self.nudge);
+        for (name, ms) in &self.late {
+            text += &format!("late={ms:.2} {name}\n");
+        }
         if let Some(f) = file() {
             let _ = std::fs::write(f, text);
         }
+    }
+
+    /// Milliseconds this input was measured to come late.
+    fn measured(&self) -> Option<f64> {
+        let name = self.inputs.get(self.input)?;
+        self.late.iter().find(|l| l.0 == *name).map(|l| l.1)
     }
 
     fn all_that_plays(&self) -> bool {
@@ -224,6 +260,7 @@ impl Recorder {
     }
 
     fn close(&mut self) {
+        self.probing = None;
         if let Some(t) = self.tape.take() {
             self.mix = t.close().or(self.mix.take());
         }
@@ -397,6 +434,9 @@ impl Create {
 
     pub(super) fn rec_press(&mut self, s: &mut State, t: Rc) {
         // While a take runs, only what does not change it.
+        if self.rec.probing.is_some() && t != Rc::Open {
+            return;
+        }
         if self.rec.recording() && !matches!(t, Rc::Take | Rc::Hear | Rc::Nudge(_) | Rc::Gain(_)) {
             return;
         }
@@ -406,9 +446,19 @@ impl Create {
         let r = &mut self.rec;
         match t {
             Rc::Take => {}
+            Rc::Measure => self.measure(s),
+            Rc::Catch => {
+                let Some(t) = &r.tape else { return };
+                let (x, rate) = (t.before(), t.rate as f32);
+                if x.len() < rate as usize / 10 || x.iter().all(|f| f[0].abs().max(f[1].abs()) < 1e-4) {
+                    return say(s, "Nothing has come in yet".into());
+                }
+                let (left, right) = x.into_iter().map(|f| (f[0], f[1])).unzip();
+                self.rec_kept(s, Dest::Editor, Sample { rate, left, right });
+            }
             Rc::Open => {
                 r.open ^= true;
-                r.list = false;
+                r.list = None;
                 if r.open {
                     r.look();
                     self.line_up(s);
@@ -417,11 +467,12 @@ impl Create {
                 }
             }
             Rc::Inputs => {
-                r.list ^= true;
+                r.list = (r.list != Some(List::Inputs)).then_some(List::Inputs);
                 r.look();
             }
+            Rc::Bounce => r.list = (r.list != Some(List::Strips)).then_some(List::Strips),
             Rc::Input(i) => {
-                r.list = false;
+                r.list = None;
                 r.input = usize::from(i).min(r.inputs.len().saturating_sub(1));
                 r.pick = None;
                 r.save();
@@ -477,10 +528,49 @@ impl Create {
         if r.all_that_plays() {
             return nudge;
         }
+        if let Some(ms) = r.measured() {
+            return nudge + ms / 1000.0;
+        }
         let of = |group: &str, item: &str| s.control.as_deref().map_or(0.0, |c| c.value(group, item));
         let measured = of("[Master]", "input_latency");
         let held = of("[App]", "output_latency_ms") / 1000.0;
         nudge + if measured > 0.0 { measured } else { held * 2.0 }
+    }
+
+    /// Plays a quarter second of noise out of the speakers and listens for it.
+    fn measure(&mut self, s: &mut State) {
+        if !self.line_up(s) || !self.start(s) {
+            return;
+        }
+        let (Some(desk), Some(tape)) = (&mut self.booth, &self.rec.tape) else { return };
+        let probe = djsugar_engine::round_trip::probe(desk.rate as u32);
+        tape.keep();
+        desk.note(Some(tape.came.clone()));
+        let pieces = super::edit::doc::whole(Sample::mono(desk.rate, probe.clone()));
+        desk.play(&pieces, desk.rate, 0..probe.len(), false);
+        self.rec.probing = Some((probe, std::time::Instant::now()));
+        say(s, "Listening: keep the speakers up and the room quiet".into());
+    }
+
+    /// Once the probe has had time to come back, works out how long it took.
+    fn measured(&mut self, s: &mut State) {
+        let Some((probe, _)) = self.rec.probing.take_if(|p| p.1.elapsed() > PROBED) else { return };
+        let (Some(desk), Some(tape)) = (&mut self.booth, &self.rec.tape) else { return };
+        let (x, first) = tape.cut();
+        let mut beats = Vec::new();
+        desk.beats(&mut beats);
+        desk.note(None);
+        let rates = (f64::from(desk.rate), f64::from(tape.rate));
+        let Some(late) = delay(&probe, desk.began(), &beats, (&x, first), rates) else {
+            return say(s, "The input did not hear it: turn the speakers up, or set Earlier by ear".into());
+        };
+        let r = &mut self.rec;
+        let name = r.inputs.get(r.input).cloned().unwrap_or_default();
+        r.late.retain(|l| l.0 != name);
+        r.late.push((name, late * 1000.0));
+        r.nudge = 0;
+        r.save();
+        say(s, format!("It comes {:.0} ms late: takes are moved to match", late * 1000.0));
     }
 
     /// Starts a take. Onto the song, the song plays along from the cursor, or from a bar before the punch in.
@@ -623,6 +713,7 @@ impl Create {
                 return say(s, format!("{name} went away"));
             }
         }
+        self.measured(s);
         let playing = self.live.as_ref().is_some_and(|l| l.playing());
         let Some(t) = &mut self.rec.taking else { return };
         if !matches!(t.dest, Dest::Song(_)) {
@@ -664,8 +755,16 @@ impl Create {
         p.rect(x + kit::S2, y + 2.0, r.w - 2.0 * kit::S2, 3.0, 1.5, kit::INK0);
         p.rect(x + kit::S2, y + 2.0, (r.w - 2.0 * kit::S2) * level, 3.0, 1.5, tint);
         row::draw(p, s, (x, y + METER + kit::S1), &places, &items);
-        if self.rec.list {
-            self.rec_list(p, s, room);
+        match self.rec.list {
+            Some(List::Inputs) => {
+                let names = self.rec.inputs.iter().map(String::as_str).collect::<Vec<_>>();
+                rows(p, s, room, &names, Some(self.rec.input), |i| Cr::Rec(Rc::Input(i as u16)));
+            }
+            Some(List::Strips) => {
+                let names = self.project.strips.iter().map(|s| s.name.as_str()).collect::<Vec<_>>();
+                rows(p, s, room, &names, None, |i| Cr::Edit(super::edit::Ed::Bounce(i as u16)));
+            }
+            None => {}
         }
     }
 
@@ -687,7 +786,7 @@ impl Create {
         let cr = Cr::Rec;
         let mut items = vec![
             row::button(label, Look::On(kit::REC), cr(Rc::Take)),
-            row::button(name, on(c.list, kit::AUDIO), cr(Rc::Inputs)),
+            row::button(name, on(c.list == Some(List::Inputs), kit::AUDIO), cr(Rc::Inputs)),
         ];
         if c.picks.len() > 1 && !c.all_that_plays() {
             items.push(row::plain(pick, cr(Rc::Channels)));
@@ -701,27 +800,14 @@ impl Create {
             row::button("Punch out", on(c.punch.1, kit::REC), cr(Rc::PunchOut)),
             row::button("Loop takes", on(c.looped, kit::REC), cr(Rc::Loop)),
             row::stepper(nudge, cr(Rc::Nudge(-1)), cr(Rc::Nudge(1))),
+            row::plain(format!("Catch last {BEFORE} s"), cr(Rc::Catch)),
+            row::button("Render to edit", on(c.list == Some(List::Strips), kit::AUDIO), cr(Rc::Bounce)),
         ]);
-        items
-    }
-
-    /// The inputs to pick from, over the bottom of `r`.
-    fn rec_list(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let n = self.rec.inputs.len().min((r.h / TOUCH) as usize).max(1);
-        let w = (r.w - 2.0 * kit::S2).min(420.0);
-        let b = Rect::new(r.x + kit::S2, r.y + r.h - n as f32 * TOUCH - kit::S1, w, n as f32 * TOUCH);
-        p.layer();
-        p.outlined(b.x, b.y, b.w, b.h, kit::R3, kit::INK2, 1.0, kit::LINE);
-        for (i, name) in self.rec.inputs.iter().enumerate().skip(self.rec.inputs.len() - n) {
-            let row = i + n - self.rec.inputs.len();
-            let q = Rect::new(b.x, b.y + row as f32 * TOUCH, b.w, TOUCH);
-            let chosen = i == self.rec.input;
-            if chosen {
-                p.rect(q.x + 2.0, q.y + 2.0, q.w - 4.0, q.h - 4.0, kit::R2, kit::INK4);
-            }
-            p.text_in(q.x + kit::S3, q.y + 29.0, q.w - 2.0 * kit::S3, kit::BODY, name);
-            hit(s, q, Target::Create(Cr::Rec(Rc::Input(i as u16))));
+        if !c.all_that_plays() {
+            let label = c.measured().map_or_else(|| "Measure delay".into(), |ms| format!("Delay {ms:.0} ms"));
+            items.push(row::button(label, on(c.probing.is_some(), kit::AUDIO), cr(Rc::Measure)));
         }
+        items
     }
 
     /// The take growing on the song as it is recorded, and the punch's edges, over the playlist's grid.
@@ -758,6 +844,25 @@ impl Create {
             let h = (v.min(1.0) * (row - 12.0) * 0.5).max(0.5);
             p.rect(x0 + i as f32 * 2.0, mid - h, 1.5, h * 2.0, 0.0, kit::REC);
         }
+    }
+}
+
+/// Names to pick from over the bottom of `r`, in as many columns as they need.
+fn rows(p: &mut Painter, s: &mut State, r: Rect, names: &[&str], chosen: Option<usize>, t: impl Fn(usize) -> Cr) {
+    let high = ((r.h / TOUCH) as usize).clamp(1, 8);
+    let columns = names.len().div_ceil(high).max(1);
+    let w = ((r.w - 2.0 * kit::S2) / columns as f32).min(if columns > 1 { 240.0 } else { 420.0 });
+    let n = names.len().min(high);
+    let b = Rect::new(r.x + kit::S2, r.y + r.h - n as f32 * TOUCH - kit::S1, w * columns as f32, n as f32 * TOUCH);
+    p.layer();
+    p.outlined(b.x, b.y, b.w, b.h, kit::R3, kit::INK2, 1.0, kit::LINE);
+    for (i, name) in names.iter().enumerate() {
+        let q = Rect::new(b.x + (i / high) as f32 * w, b.y + (i % high) as f32 * TOUCH, w, TOUCH);
+        if chosen == Some(i) {
+            p.rect(q.x + 2.0, q.y + 2.0, q.w - 4.0, q.h - 4.0, kit::R2, kit::INK4);
+        }
+        p.text_in(q.x + kit::S3, q.y + 29.0, q.w - 2.0 * kit::S3, kit::BODY, name);
+        hit(s, q, Target::Create(t(i)));
     }
 }
 
@@ -915,6 +1020,34 @@ mod tests {
         assert_eq!((c.at, c.len, c.take_of()), (16, 16, Some((4, 4))), "the one before, two whole and the last");
         let _ = std::fs::remove_dir_all(dir);
         crate::store::keep_in(None);
+    }
+
+    #[test]
+    fn the_delay_is_measured_and_what_came_before_is_caught() {
+        let dir = std::env::temp_dir().join(format!("create-delay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::keep_in(Some(dir.clone()));
+        let mut r = rig(project(), 2_000);
+        r.s.create.rec.inputs = vec!["Mic".into(), ALL_THAT_PLAYS.into()];
+        r.press(Rc::Measure);
+        r.run(100);
+        std::thread::sleep(PROBED);
+        r.run(1);
+        let ms = r.s.create.rec.measured().expect("the probe is heard");
+        assert!((ms - 2_000.0 / 48.0).abs() < 0.1, "{ms} ms for 41.67");
+        let mut again = Recorder { inputs: vec!["Mic".into()], ..Recorder::default() };
+        again.load();
+        assert!((again.measured().unwrap() - ms).abs() < 0.01, "kept for the next time");
+        r.press(Rc::Catch);
+        assert!(!r.s.create.editing(), "nothing but silence came since");
+        r.s.create_press(Cr::Play, (0.0, 0.0));
+        r.s.create.project.clips.push(Clip::new(0, 0, 32, Kind::Pattern(0)));
+        r.run(100);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        r.press(Rc::Catch);
+        assert!(r.s.create.editing(), "what was played opens in the editor");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -465,6 +465,7 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
             ("Organ", Inst::Organ),
+            ("Piano", Inst::Piano),
             ("Electric piano", Inst::Epiano),
             ("Drum designer", Inst::Drum),
         ] {
@@ -988,7 +989,7 @@ impl Create {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
         match (t, self.grab) {
             (Cr::Roll(t), _) => self.roll_drag(t, x, y),
-            (Cr::Shell(t), _) => self.shell_drag(t, dy),
+            (Cr::Shell(t), _) => self.shell_drag(t, (dx, dy)),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
@@ -1494,6 +1495,15 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }
+}
+
+/// `word` with its first letter a capital.
+fn capital(word: &str) -> String {
+    let mut word = word.to_owned();
+    if let Some(first) = word.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    word
 }
 
 /// A file's name without its folder or ending.

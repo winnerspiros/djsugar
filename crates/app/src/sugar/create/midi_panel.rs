@@ -344,7 +344,7 @@ impl Create {
                 kit::small(p, s, Rect::new(x + w - 48.0, y, 48.0, 48.0), "+", kit::Look::Quiet, t(more));
             }
         }
-        let add = [("+ Channel for a hardware synth", false, t(Md::AddSynth))];
+        let add = [("Channel for a hardware synth", false, t(Md::AddSynth))];
         kit::choices(p, s, (Rect { y, ..at }, view), "", h, add)
     }
 

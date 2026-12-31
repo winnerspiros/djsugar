@@ -219,7 +219,7 @@ impl Clip {
 }
 
 /// The shapes a fade follows, and the gain each gives at share `t` of the way in.
-pub const CURVES: [&str; 4] = ["LIN", "EXP", "LOG", "S"];
+pub const CURVES: [&str; 4] = ["Lin", "Exp", "Log", "S"];
 
 /// Fade shape `kind` of [`CURVES`] as the engine draws it. The third is even in power, for crossfades.
 pub fn fade_ease(kind: u8) -> Ease {

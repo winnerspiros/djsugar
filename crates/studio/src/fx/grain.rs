@@ -97,7 +97,7 @@ impl Grain {
         let [time, density, delay, spray, semitones, pitch_spray, reverse, spread, ..] = self.p;
         let len = time * 0.001 * self.rate;
         let over = 0.5 * fast_exp2(4.0 * density);
-        // Grains that start anywhere do so half as often on average, to keep as many sounding.
+        // Spray scatters the gaps between grains as well; on average they stay the same.
         let scatter = 1.0 + 0.9 * spray * self.noise.white();
         self.wait += len / over * scatter;
         // Every draw is made whether or not it is used, so the cloud is the same however full it is.
@@ -178,6 +178,9 @@ impl Effect for Grain {
                     [b.left[i] + feedback * bend(fed[0]), b.right[i] + feedback * bend(fed[1])];
             }
         }
+        // A shorter grain time is taken up at once, not after the long gap the last one set.
+        let gap = self.p[0] * 0.001 * self.rate / (0.5 * fast_exp2(4.0 * self.p[1]));
+        self.wait = self.wait.min(2.0 * gap);
         let mut wet = [[0.0; 2]; MOST];
         let (first, moves) = if frozen { (self.now as f64 - 1.0, 0.0) } else { (self.now as f64, 1.0) };
         let mut from = 0;
