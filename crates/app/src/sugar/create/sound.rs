@@ -381,6 +381,11 @@ impl Create {
 
     fn set_preset(&mut self, s: &mut State, n: usize) {
         let Some(p) = PRESETS.get(n) else { return };
+        // The one it plays already is only heard: the knobs turned on it stay.
+        if preset_of(&self.project.channels[self.channel].sound) == Some(n) {
+            self.start(s);
+            return self.audition();
+        }
         self.edit();
         let ch = &mut self.project.channels[self.channel];
         // A channel still named for its old sound takes the new one's name.

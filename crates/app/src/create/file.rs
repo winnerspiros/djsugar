@@ -155,6 +155,7 @@ impl Play {
             "arp": self.arp.name(), "arp_step": self.arp_step, "octaves": self.octaves, "echoes": self.echoes,
             "echo_step": self.echo_step, "echo_fall": self.echo_fall, "echo_pitch": self.echo_pitch, "gate": self.gate,
             "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift, "chord": self.chord_name(),
+            "follow": self.follow,
         })
     }
 
@@ -172,6 +173,7 @@ impl Play {
             gate: int("gate", 0, 0, 100) as u8,
             cut: int("cut", 0, 0, 99) as u8,
             mono: v.on("mono"),
+            follow: v.on("follow"),
             swing: v.num("swing", 1.0).clamp(0.0, 1.0),
             shift: int("shift", 0, -i64::from(STEP), i64::from(STEP)) as i32,
             chord: Play::CHORDS.iter().position(|c| c.0 == chord).unwrap_or(0) as u8,
@@ -678,6 +680,7 @@ mod tests {
             swing: 0.25,
             shift: -5,
             chord: 11,
+            follow: true,
         };
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {

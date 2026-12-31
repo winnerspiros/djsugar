@@ -272,7 +272,13 @@ impl InstrumentSpec {
 
     /// Milliseconds a note takes to go once its key is up, where a knob says.
     pub fn release(&self) -> Option<f32> {
-        let k = self.descs().iter().position(|d| matches!(d.name, "Release" | "Damping"))?;
+        let k = match self.kind {
+            // It has no knob for it.
+            Kind::Bass808 => return Some(60.0),
+            Kind::Drum => return (!self.rings_on()).then_some(80.0),
+            Kind::Deep { .. } => deep::at::ENV + deep::at::RELEASE,
+            _ => self.descs().iter().position(|d| matches!(d.name, "Release" | "Damping"))?,
+        };
         let v = self.value(k);
         Some(if self.shown(k) == Shown::Time { knobs::seconds(v) * 1000.0 } else { v })
     }
@@ -486,6 +492,8 @@ mod tests {
         assert!((of(Kind::Boom).release().unwrap() - 80.0).abs() < 0.1);
         assert!(of(Kind::Struck).release().is_some() && of(Kind::Drum).release().is_none());
         let mut deep = of(Kind::Deep { table: None });
+        let k = deep.descs().iter().position(|d| d.name == "Envelope 1 release").unwrap();
+        assert_eq!(deep.release(), Some(knobs::seconds(deep.value(k)) * 1000.0));
         assert!(!deep.single());
         deep.slide();
         assert!(deep.single());

@@ -135,6 +135,9 @@ pub struct Play {
     pub shift: i32,
     /// The chord each key plays, of [`Play::CHORDS`]; 0 for the key alone.
     pub chord: u8,
+    /// A sample whose root is its own note is a tune's: the song's pitch moves it and it takes chords. One tuned by
+    /// ear alone, a drum say, stays as it is.
+    pub follow: bool,
 }
 
 impl Play {
@@ -197,6 +200,7 @@ impl Default for Play {
             swing: 1.0,
             shift: 0,
             chord: 0,
+            follow: false,
         }
     }
 }
@@ -302,7 +306,7 @@ impl Channel {
     pub fn pitched(&self) -> bool {
         match self.spec().map(|s| s.kind) {
             Some(Inst::Drums) => false,
-            Some(Inst::Sampler { .. }) => !matches!(&self.sound, Sound::Sample(_, e) if e.slicing != Slicing::Whole),
+            Some(Inst::Sampler { .. }) => self.step_key() == 60 || self.play.follow,
             Some(Inst::Zones { .. }) => !matches!(self.sound, Sound::Kit(_)),
             _ => true,
         }
@@ -552,6 +556,7 @@ impl Project {
             ch.sound = sound;
             ch.knobs.clear();
             ch.outputs.clear();
+            ch.play.follow = false;
         }
     }
 

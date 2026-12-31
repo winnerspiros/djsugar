@@ -194,7 +194,10 @@ impl Create {
         };
         let pitch = self.moved(channel, track);
         // One that rings on is let go at once, to end as it does after a step; a step's is held for the step.
-        let (rings, one) = (spec.rings_on(), spec.single());
+        let (c, rings) = (self.channel, spec.rings_on());
+        // The plain synth glides, and so plays one note at a time, only where a note slides.
+        let slides = || self.project.patterns.iter().any(|p| p.notes.get(c).is_some_and(|n| n.iter().any(|n| n.slide)));
+        let one = spec.single() && (!matches!(channel.sound, Sound::Synth { .. }) || slides());
         let held = match (rings, stepped) {
             (true, _) => 0.0,
             (_, true) => 15.0 / self.project.bpm.max(1.0),
@@ -218,7 +221,7 @@ impl Create {
         }
         let mut knobs = vec![
             (knob::ROOT, f32::from(key)),
-            (knob::ONE_SHOT, f32::from(rings || stepped)),
+            (knob::ONE_SHOT, f32::from(rings)),
             (knob::VELOCITY_VOLUME, velocity),
             (knob::RELEASE, release),
         ];
@@ -251,12 +254,12 @@ impl Create {
                 let c = self.project.add_channel(&format!("{name} audio"), Sound::Sample(path, Edit::default()));
                 // It takes the place in the mix of the channel it came from.
                 let of = self.project.channels.iter().find(|x| x.id == id);
-                let place = of.map(|x| (x.volume, x.pan, x.strip, x.solo, x.play.cut));
+                let place = of.map(|x| (x.volume, x.pan, x.strip, x.solo, x.play.cut, x.play.mono));
                 let new = &mut self.project.channels[c];
                 knobs.iter().for_each(|&(k, v)| new.turn(k, v));
-                new.pitch = pitch;
+                (new.pitch, new.play.follow) = (pitch, true);
                 if let Some(place) = place {
-                    (new.volume, new.pan, new.strip, new.solo, new.play.cut) = place;
+                    (new.volume, new.pan, new.strip, new.solo, new.play.cut, new.play.mono) = place;
                 }
                 say(s, format!("{name} is audio now, on a channel of its own"));
                 if self.section == SOUND && self.project.channels[self.channel].id == id {
@@ -351,6 +354,11 @@ mod tests {
         s.create.channel = c;
         s.with_create(|c, s| c.press(s, Cr::Sound(Sp::InKey)));
         assert_eq!(pitch(&s), 40.37);
+        // Tapped again, the preset it plays is heard as it has been shaped.
+        let boom = PRESETS.iter().position(|p| p.name == "Boom kick").unwrap();
+        s.create_press(Cr::Sound(Sp::Preset(boom as u16)), (0.0, 0.0));
+        s.create_release(Cr::Sound(Sp::Preset(boom as u16)), (0.0, 0.0));
+        assert_eq!(pitch(&s), 40.37);
         // Another preset is as it was made, and has nothing of the last one's to go back to.
         s.with_create(|c, s| c.press(s, Cr::Sound(Sp::InKey)));
         let techno = PRESETS.iter().position(|p| p.name == "Kick techno").unwrap();
@@ -405,12 +413,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("create-kept-step-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         s.create.project.channels[c].solo = true;
+        s.create.project.channels[c].play.mono = true;
         s.create.keep_note_in(dir.clone());
         let knobs = s.create.panel.keeping.as_ref().unwrap().knobs.clone();
-        assert!(knobs.contains(&(knob::ONE_SHOT, 1.0)) && knobs.contains(&(knob::ROOT, 60.0)));
+        // Not one shot: what chokes the guitar chokes this too.
+        assert!(knobs.contains(&(knob::ONE_SHOT, 0.0)) && knobs.contains(&(knob::ROOT, 60.0)));
         assert!(knobs.iter().any(|k| k.0 == knob::RELEASE && k.1 > 100.0), "{knobs:?}");
         wait(&mut s);
-        assert!(s.create.project.channels.last().unwrap().solo, "heard beside the one it came from");
+        let new = s.create.project.channels.last().unwrap();
+        assert!(new.solo && new.play.mono, "heard beside the one it came from, and one note at a time as that is");
+        // A plain synth plays chords, for all its glide.
+        let soft = Sound::Synth { wave: 1, attack: 5, release: 120, glide: 80 };
+        s.create.channel = s.create.project.add_channel("Soft", soft);
+        s.create.keep_note_in(dir.clone());
+        assert!(s.create.panel.keeping.take().unwrap().knobs.iter().all(|k| k.0 != knob::VOICES));
         s.create.channel = c;
         s.create.keep_note_in(dir.clone());
         s.with_create(|c, s| c.press(s, Cr::Undo));
