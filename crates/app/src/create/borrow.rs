@@ -16,6 +16,9 @@ const BANDS: [(f32, f32); 4] = [(35.0, 115.0), (1500.0, 6000.0), (7500.0, 16000.
 const PLAYED: [u8; 3] = [0, 1, 3];
 /// Weaker than this share of the loudest hit in the loop, it is what another drum or a melody leaves in the band.
 const LEAST: [f32; 3] = [0.42, 0.45, 0.3];
+/// A hat where a kick lands is one from this share of the usual hat between the kicks: under it, it is the click of
+/// the kick.
+const UNDER_KICK: f32 = 0.55;
 /// Its loudest hit under this share of the song's strongest in its band, a drum is hardly there and not played.
 const THERE: [f32; 3] = [0.25, 0.85, 0.25];
 /// Two bars alike by this much are one bar played twice.
@@ -222,12 +225,19 @@ pub fn hear(rate: u32, frames: &[[f32; 2]]) -> Option<Beat> {
     if alike(&mean[..bar], &mean[bar..]) > SAME {
         long = bar;
     }
+    let tops: [f32; 3] = std::array::from_fn(|d| mean.iter().fold(0.0f32, |m, c| m.max(c[d])));
+    let kicked = |c: &[f32; 3]| c[KICK] > LEAST[KICK] * tops[KICK];
+    let mut between: Vec<f32> = mean.iter().filter(|c| !kicked(c)).map(|c| c[HAT]).collect();
+    between.retain(|&h| h >= LEAST[HAT] * tops[HAT]);
+    between.sort_unstable_by(f32::total_cmp);
+    let click = between.get(between.len() / 2).map_or(0.0, |usual| usual * UNDER_KICK);
     let mut rows: [Vec<Stroke>; 3] = std::array::from_fn(|d| {
-        let top = mean.iter().fold(0.0f32, |m, c| m.max(c[d]));
+        let top = tops[d];
         let there = top > THERE[d];
         let stroke = |k: usize| {
             let share = mean[k][d] / top.max(1e-9);
-            if !there || share < LEAST[d] {
+            let clicked = d == HAT && kicked(&mean[k]) && mean[k][HAT] < click;
+            if !there || clicked || share < LEAST[d] {
                 return Stroke::default();
             }
             let late = sum[k].1[d] / sum[k].0[d].max(1e-9);
