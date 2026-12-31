@@ -9457,7 +9457,7 @@ impl State {
             Field::Query => &mut self.query,
             Field::Prep => self.prepare.typed_text(),
             Field::Light => &mut self.lights.text,
-            Field::Create => &mut self.create.find,
+            Field::Create => self.create.typed_mut(),
             Field::Binds => &mut self.capture.find,
         }
     }
@@ -9498,10 +9498,10 @@ impl State {
             Field::Query => &self.query,
             Field::Prep => self.prepare.find.text(),
             Field::Light => &self.lights.text,
-            Field::Create => &self.create.find,
+            Field::Create => self.create.typed(),
             Field::Binds => &self.capture.find,
         };
-        (text.clone(), self.caret.anchor, self.caret.at)
+        (text.to_owned(), self.caret.anchor, self.caret.at)
     }
 
     /// The words and caret as the phone's keyboard left them.
@@ -9796,10 +9796,10 @@ impl State {
         if self.create_typing() {
             match key {
                 Key::Backspace => {
-                    self.create.find.pop();
-                    self.caret = crate::edit::Caret::end(&self.create.find);
+                    self.create.typed_mut().pop();
+                    self.caret = crate::edit::Caret::end(self.create.typed());
                 }
-                Key::Enter => self.create.finding = false,
+                Key::Enter => self.create.typed_end(true),
                 _ => {}
             }
             return;
@@ -12304,6 +12304,11 @@ impl State {
         self.drags.iter().find(|d| matches!(d.target, Some(Target::ListenTab(_))) && d.moved).map(|d| d.last.0)
     }
 
+    /// What a touch at a point would land on.
+    pub(crate) fn over(&self, x: f32, y: f32) -> Option<Target> {
+        self.hit(x, y)
+    }
+
     fn hit(&self, x: f32, y: f32) -> Option<Target> {
         self.hits.iter().rev().find(|h| h.rect.hit(x, y)).map(|h| h.target)
     }
@@ -12444,6 +12449,7 @@ impl State {
     fn reset(&mut self, t: Target) {
         match t {
             Target::Eq(crate::listen::equalizer::Tap::Knob(n)) => self.listen.eq.reset_knob(n),
+            Target::Create(t) => self.create_reset(t),
             Target::Knob(d, k) => {
                 self.decks[d].knobs[k] = 0.5;
                 if k == 3 {

@@ -161,7 +161,21 @@ impl Create {
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
             _ => 60,
         };
+        self.sound_key(key);
+    }
+
+    /// Plays `key` on the open channel at the next frame, letting go of the one still heard.
+    fn sound_key(&mut self, key: u8) {
+        if let (Some((ch, was, Some(_))), Some(live)) = (self.panel.heard, &self.live) {
+            live.audition(ch, was, 0.0);
+        }
         self.panel.heard = Some((self.channel, key, None));
+    }
+
+    /// Plays `key` on the open channel, once the studio is up.
+    pub(super) fn hear(&mut self, s: &mut State, key: u8) {
+        self.start(s);
+        self.sound_key(key);
     }
 
     pub(super) fn sound_press(&mut self, s: &mut State, t: Sp) {
@@ -431,7 +445,11 @@ impl Create {
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
+        self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
         let body = Rect::new(r.x, y + 42.0, r.w, r.h - 46.0);
+        if self.knobs_shown() {
+            return self.synth_panel(p, s, body);
+        }
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
             self.sample_editor(p, s, body);
         } else {

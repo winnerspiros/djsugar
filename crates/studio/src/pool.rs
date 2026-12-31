@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// How long a helper looks for more before it sleeps: a buffer's next block comes at once, the next buffer later.
 const LINGER: Duration = Duration::from_micros(30);
+/// The longest a helper runs without giving up its core for a moment: systems end a real-time thread that never does.
+const STINT: Duration = Duration::from_millis(20);
 /// Looks between two readings of the clock.
 const LOOKS: u32 = 64;
 
@@ -243,12 +245,17 @@ impl Shared {
 
     fn help(&self, me: usize) {
         let mut since: Option<Instant> = None;
+        let mut rested = Instant::now();
         let mut looks = 0u32;
         while !self.quit.load(Ordering::Relaxed) {
             if let Some(task) = self.take() {
                 self.work(task);
                 since = None;
                 looks = 0;
+                if rested.elapsed() > STINT {
+                    std::thread::sleep(Duration::from_micros(1));
+                    rested = Instant::now();
+                }
                 continue;
             }
             looks += 1;
@@ -269,6 +276,7 @@ impl Shared {
             self.asleep[me].store(false, Ordering::SeqCst);
             self.sleepers.fetch_sub(1, Ordering::SeqCst);
             since = None;
+            rested = Instant::now();
         }
     }
 }
@@ -316,11 +324,13 @@ impl Pool {
                 continue;
             }
             idle += 1;
-            // A helper is on the last tasks. Should the system have taken its core, ours may be the one it needs.
-            if idle.is_multiple_of(4096) {
+            // Helpers are on the last tasks. Should the system have put one aside, ours may be the core it needs.
+            if !idle.is_multiple_of(4096) {
+                std::hint::spin_loop();
+            } else if idle < 16 * 4096 {
                 std::thread::yield_now();
             } else {
-                std::hint::spin_loop();
+                std::thread::sleep(Duration::from_micros(20));
             }
         }
     }

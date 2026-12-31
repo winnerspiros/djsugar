@@ -741,7 +741,6 @@ mod tests {
         };
         let (plain, edited) = (play(false), play(true));
         let off = plain.iter().zip(&edited).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        let rings = plain[14_000..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        assert!(rings > 0.001 && off < 1e-4, "{rings} {off}");
+        assert!(plain[14_000..].iter().any(|v| v.abs() > 1e-3) && off < 1e-4, "{off}");
     }
 }

@@ -856,9 +856,13 @@ impl Ui {
     }
 
     /// The streaming search text.
-    /// Files let go on the window: each of the app's own taken in as Import does, and what became of it said.
+    /// Files let go on the window: sounds and MIDI files onto Create while it is shown, else each of the app's
+    /// own taken in as Import does, and what became of it said.
     pub fn dropped(&mut self, files: &[std::path::PathBuf]) {
         for f in files {
+            if self.state.create_dropped(f) {
+                continue;
+            }
             self.state.status = Some(self.state.skins.take(f));
         }
     }
