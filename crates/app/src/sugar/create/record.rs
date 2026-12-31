@@ -376,7 +376,9 @@ fn keep_takes(takes: &[Sample], name: &str) -> Result<Vec<PathBuf>, String> {
     let stamp = super::sound::stamp();
     let write = |(k, take): (usize, &Sample)| {
         let path = dir.join(format!("{name}-{stamp}-{}.opus", k + 1));
-        super::sound::write_audio(&path, take).map(|()| path)
+        // Told on one line of a phone's screen: why, not where.
+        let why = |e: String| e.strip_prefix(&format!("{}: ", path.display())).map_or(e.clone(), str::to_owned);
+        super::sound::write_audio(&path, take).map_err(why).map(|()| path.clone())
     };
     takes.iter().enumerate().map(write).collect()
 }
@@ -785,7 +787,8 @@ impl Create {
         }
         let files = match keep_takes(&made.takes, "take") {
             Ok(files) => files,
-            Err(e) => return tell(s, e),
+            Err(e) if failed.is_some() => return say(s, format!("No take was kept, the strips' nor the input's: {e}")),
+            Err(e) => return say(s, format!("The take was not kept: {e}")),
         };
         // One take of strips and input together is one step to undo.
         if strips == 0 {
@@ -1193,6 +1196,20 @@ mod tests {
         let took: Vec<f32> = sugar_decode::file(path).unwrap().frames.iter().map(|f| f[0]).collect();
         let late = behind(&took[..90_000], &want.left[4_800..][..60_000], 6_000);
         assert_eq!(late, 4_800, "on its own frames");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_take_that_cannot_be_written_says_why_and_not_where() {
+        let dir = std::env::temp_dir().join(format!("create-full-{}", std::process::id()));
+        crate::store::keep_in(Some(dir.clone()));
+        let takes = super::super::sound::own_dir("takes").expect("a place for takes");
+        // Its files cannot be made where a file stands in the folder's place.
+        let _ = std::fs::remove_dir_all(&takes);
+        std::fs::write(&takes, b"").unwrap();
+        let why = keep_takes(&[Sample::mono(48_000.0, vec![0.1; 4_800])], "take").unwrap_err();
+        assert!(!why.contains("takes") && why.len() < 60, "{why}");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }
