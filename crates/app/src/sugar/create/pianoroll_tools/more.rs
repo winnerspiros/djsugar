@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use super::super::pianoroll_chords::along;
-use super::{Ctx, KNOBS, Knob, OFF_ON, Picked, RATES, Say, int, join, list, pc, rate, share, split, times};
+use super::{Ctx, KNOBS, Knob, OFF_ON, Picked, RATES, Say, int, join, list, pc, rate, round_to, share, split, times};
 use crate::create::{COLOURS, Note, STEP};
 
 /// The note colours by name, as [`COLOURS`] has them.
@@ -39,6 +39,8 @@ pub const ECHO: &[Knob] = &[
     pc("Side to side", 0, 100, 0),
     list("Round the end", OFF_ON, 0),
 ];
+
+pub const STRETCH: &[Knob] = &[pc("Time", 25, 400, 100), pc("Lengths", 10, 400, 100), list("To the snap", OFF_ON, 0)];
 
 pub const EUCLID: &[Knob] = &[
     int("Hits", 1, 32, 5),
@@ -185,6 +187,20 @@ pub fn euclid(part: &[Note], k: &[i32; KNOBS], c: &Ctx) -> Vec<Note> {
     out
 }
 
+/// The notes drawn out or pushed together in time from the first one's start, their lengths with them and by
+/// a share of their own besides; then, if asked, put on the snap.
+pub fn stretch(part: &mut [Note], k: &[i32; KNOBS], c: &Ctx) {
+    let Some(from) = part.first().map(|n| n.at) else { return };
+    let (time, long, grid) = (share(k[0]).max(0.01), share(k[1]).max(0.01), c.snap.max(1));
+    for n in part {
+        n.at = from + ((n.at - from) as f32 * time).round() as u32;
+        n.len = ((n.len as f32 * time * long).round() as u32).max(1);
+        if k[2] > 0 {
+            (n.at, n.len) = (round_to(n.at, grid), round_to(n.len, grid).max(grid));
+        }
+    }
+}
+
 /// A command of this file done at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum More {
@@ -257,10 +273,11 @@ pub fn quick(m: More, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
         }
         More::OctaveOver | More::OctaveUnder => {
             let by = if m == More::OctaveOver { 12 } else { -12 };
-            let there = |at: u32, key: i32| part.iter().any(|n| n.at == at && i32::from(n.pitch) == key);
+            // The notes are in time then key order: one already there is found by halving.
+            let there = |at: u32, key: u8| part.binary_search_by_key(&(at, key), |n| (n.at, n.pitch)).is_ok();
             let copy = |n: &Note| {
-                let key = i32::from(n.pitch) + by;
-                ((0..128).contains(&key) && !there(n.at, key)).then_some(Note { pitch: key as u8, ..*n })
+                let key = u8::try_from(i32::from(n.pitch) + by).ok().filter(|k| *k < 128)?;
+                (!there(n.at, key)).then_some(Note { pitch: key, ..*n })
             };
             let copies: Vec<Note> = part.iter().filter_map(copy).collect();
             part.extend(copies);
@@ -404,6 +421,25 @@ mod tests {
     }
 
     #[test]
+    fn a_stretch_scales_time_from_the_first_note() {
+        let notes = [n(100, 30, 60), n(148, 20, 62), n(196, 48, 64)];
+        let run = |set: &[(&str, i32)]| {
+            Tool::Stretch.run(&notes, &[], &knobs(Tool::Stretch, set, Tool::Stretch.start()), &C).0
+        };
+        assert_eq!(run(&[]), notes, "at its start it changes nothing");
+        assert_eq!(at(&run(&[("Time", 200)])), [(100, 60, 60), (196, 40, 62), (292, 96, 64)]);
+        assert_eq!(at(&run(&[("Time", 50), ("Lengths", 200)])), [(100, 30, 60), (124, 20, 62), (148, 48, 64)]);
+        assert_eq!(at(&run(&[("Time", 50), ("To the snap", 1)])), [(96, 24, 60), (120, 24, 62), (144, 24, 64)]);
+        let (v, sel) =
+            Tool::Stretch.run(&notes, &[1, 2], &knobs(Tool::Stretch, &[("Time", 400)], Tool::Stretch.start()), &C);
+        assert_eq!(
+            (at(&v), sel),
+            (vec![(100, 30, 60), (148, 80, 62), (340, 192, 64)], vec![1, 2]),
+            "from the first chosen"
+        );
+    }
+
+    #[test]
     fn even_hits_spread_turn_and_repeat() {
         let chord = [n(96, 10, 60), n(96, 10, 64), n(200, 10, 72)];
         let run = |set: &[(&str, i32)]| {
@@ -455,6 +491,25 @@ mod tests {
             "one that starts before stays whole"
         );
         assert_eq!(space(&notes, 600, 96, false), notes, "past the last note there is nothing to move");
+    }
+
+    /// Each command on ten thousand notes, a dense MIDI file's worth.
+    #[test]
+    #[ignore = "a measurement"]
+    fn more_speed() {
+        let notes: Vec<Note> = (0..10_000u32).map(|i| n(i / 3 * 12, 24, (30 + i % 60) as u8)).collect();
+        for (name, m) in MORE.iter().chain(&CHOOSE) {
+            let from = std::time::Instant::now();
+            for _ in 0..20 {
+                std::hint::black_box(quick(*m, &notes, &[], &C));
+            }
+            eprintln!("{name}: {:.2} ms over 10000 notes", from.elapsed().as_secs_f64() * 50.0);
+        }
+        let from = std::time::Instant::now();
+        for _ in 0..20 {
+            std::hint::black_box(space(&notes, 4_000, 96, false));
+        }
+        eprintln!("Delete space: {:.2} ms over 10000 notes", from.elapsed().as_secs_f64() * 50.0);
     }
 
     #[test]
