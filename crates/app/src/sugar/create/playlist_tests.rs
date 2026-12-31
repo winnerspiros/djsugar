@@ -286,6 +286,64 @@ fn audio_dropped_over_audio_fades_across() {
     assert_eq!((c[1].at, c[0].fades, c[1].fades), (24, (0, 8), (8, 0)));
 }
 
+/// A file of `secs` of sound the library knows as `bpm` in `key`.
+fn measured(dir: &std::path::Path, name: &str, secs: f32, bpm: f32, key: Option<(u8, bool)>) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    let flat: Vec<f32> = (0..(secs * 44_100.0) as u32).flat_map(|i| [(i as f32 * 0.03).sin() * 0.4; 2]).collect();
+    std::fs::write(&path, crate::sounds::wav(2, 44_100, &flat)).unwrap();
+    let key = key.map(|(tonic, minor)| sugar_analysis::Key { tonic, minor });
+    crate::library::meta_cache::put(&path, crate::library::Meta { bpm, key, secs });
+    path
+}
+
+#[test]
+fn a_library_song_lands_in_the_songs_time_and_key() {
+    let dir = std::env::temp_dir().join(format!("create-match-{}", std::process::id()));
+    let path = measured(&dir, "Tune.wav", 16.0, 120.0, Some((2, true)));
+    let mut s = song(DESK);
+    // A beat with a melody in C minor at 124: the song in D minor comes down two semitones.
+    s.create.project.patterns[0].notes[4] = vec![Note::new(0, STEP, 60, 100)];
+    let at = on(&s, 33.0, 2.0, 0.5);
+    s.with_create(|c, s| c.drop_audio(s, "Tune", path.clone(), at));
+    let c = s.create.project.clips.last().unwrap().clone();
+    assert_eq!((c.at, c.track, c.fit, c.tempo, c.pitch), (32, 2, true, 120.0, -2.0));
+    assert_eq!(c.len, 128, "sixteen seconds at 120 are eight bars, whatever the song's tempo");
+    // Alone in an empty project it gives the project its tempo and key.
+    s.create.project = crate::create::template(0);
+    s.create.project.clips.clear();
+    s.with_create(|c, s| c.audio_at_cursor(s, "Tune", path.clone()));
+    let p = &s.create.project;
+    assert_eq!((p.bpm, p.root, crate::create::SCALES[p.scale].0), (120.0, 2, "Minor"));
+    assert_eq!((p.clips[0].pitch, p.clips[0].len), (0.0, 128));
+    // A hit is played as it is.
+    let hit = measured(&dir, "Hit.wav", 0.5, 120.0, None);
+    s.with_create(|c, s| c.audio_at_cursor(s, "Hit", hit));
+    assert!(!s.create.project.clips[1].fit);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_song_splits_into_a_group_of_stems_kept_in_step() {
+    let mut s = song(DESK);
+    let tune = PathBuf::from("/t/Tune.opus");
+    let whole = Clip { fit: true, tempo: 98.0, pitch: 3.0, offset: 16, ..Clip::new(0, 32, 64, Kind::Audio(tune)) };
+    s.create.project.clips = vec![whole.clone(), Clip::new(1, 0, 16, Kind::Pattern(0))];
+    let stems =
+        ["drums", "bass", "other", "vocals"].map(|n| (format!("Tune {n}"), PathBuf::from(format!("/t/{n}.opus"))));
+    s.create.list.stems = Some(("Tune".into(), Arc::new(Mutex::new(Some(Ok(stems.to_vec())))), whole));
+    paint_at(&mut s, DESK.0, DESK.1);
+    let p = &s.create.project;
+    assert_eq!(places(&s), [(5, 0, 16), (1, 32, 64), (2, 32, 64), (3, 32, 64), (4, 32, 64)], "tracks opened for them");
+    let of = |k: usize| (p.clips[k].tempo, p.clips[k].pitch, p.clips[k].offset);
+    assert_eq!((of(1), of(2)), ((98.0, 0.0, 16), (98.0, 3.0, 16)), "one tempo for all; drums keep their pitch");
+    let names: Vec<String> = (0..5).map(|t| s.create.track_name(t)).collect();
+    assert_eq!(names, ["Tune", "drums", "bass", "other", "vocals"]);
+    assert!(!p.track(0).under && (1..5).all(|t| p.track(t).under));
+    s.create_key(Key::Char('z'), CTRL);
+    assert_eq!(places(&s).len(), 2, "undone in one step");
+}
+
 #[test]
 fn an_automation_line_is_drawn_moved_eased_and_shaped() {
     let mut s = song(DESK);

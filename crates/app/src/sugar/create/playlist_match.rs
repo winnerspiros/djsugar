@@ -64,6 +64,8 @@ impl Create {
         }
         let alone = self.project.clips.iter().enumerate().all(|(k, c)| k == i || !matches!(c.kind, Kind::Audio(_)));
         let p = &mut self.project;
+        // The tempo it was put down at, before it can change the project's.
+        let song = p.bpm_at(p.clips[i].at as f32);
         let noted = p.patterns.iter().any(|x| x.notes.iter().any(|n| !n.is_empty()));
         let blank = (0..p.channels.len()).all(|c| p.patterns.iter().all(|x| x.is_empty(c)));
         if alone && blank && p.tempo.is_empty() {
@@ -80,7 +82,6 @@ impl Create {
             Some(k) if SCALES[p.scale.min(SCALES.len() - 1)].1.len() < 12 => key_shift(k, p.root, minor),
             _ => 0,
         };
-        let song = p.bpm_at(p.clips[i].at as f32);
         let c = &mut p.clips[i];
         let was = c.len;
         (c.fit, c.tempo, c.pitch) = (true, bpm, f32::from(shift));
