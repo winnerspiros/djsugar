@@ -122,6 +122,10 @@ pub enum Ct {
     Group,
     Split,
     SplitHere,
+    /// Cut along the box last drawn, what was in it chosen.
+    SplitBox,
+    /// Its sound file looked for.
+    Find,
     Unique,
     Merge,
     /// A clip for each channel its pattern plays, a track each.
@@ -403,9 +407,13 @@ pub struct List {
     tapped_clip: Option<(usize, std::time::Instant)>,
     /// The chosen clips, in order, when there is more than one; `Create::clip` leads them.
     pub(super) sel: Vec<usize>,
+    /// The box the chosen clips were chosen with: from and to in ticks, its first and last track.
+    boxed: Option<(u32, u32, usize, usize)>,
     /// The chosen clips as they were when taken.
     pub(super) taken: Vec<Clip>,
     pub(super) copied: Vec<Clip>,
+    /// The patterns those play, by the place each had: found again by them when it has moved since.
+    pub(super) copied_of: HashMap<usize, crate::create::Pattern>,
     pub(super) hold: Option<Hold>,
     /// Where the finger holding was last, and when the song last scrolled for it.
     pub(super) at: (f32, f32),
@@ -444,7 +452,7 @@ pub struct List {
     tapped: Option<(Kn, std::time::Instant)>,
     /// The playhead was on the screen at the last frame, so the view goes with it.
     pub(super) follows: bool,
-    pub(super) bounce: Option<(Job, Vec<usize>, Clip)>,
+    pub(super) bounce: Option<(Job, Vec<Clip>, Clip)>,
     /// Audio is fitted to the tempo and key as it lands; files put down and not yet listened to, with their length
     /// in seconds; a song being split into its stems.
     pub(super) matching: bool,
@@ -460,6 +468,8 @@ pub struct List {
     /// The song gliding on along after a finger let go of it, in points, and when it was last moved on.
     pub(super) pan: crate::listen::motion::Scroll,
     panned: Option<std::time::Instant>,
+    /// A search for the project's sounds that are not there, and whether it was asked for.
+    pub(super) astray: Option<(bool, std::sync::mpsc::Receiver<crate::create::astray::Astray>)>,
     /// The leading clip's song as Flow read its sections.
     pub(super) form: playlist_more::Form,
     /// The words typed to find an action, and Enter pressed on them.
@@ -474,8 +484,10 @@ impl Default for List {
             loose: false,
             tapped_clip: None,
             sel: Vec::new(),
+            boxed: None,
             taken: Vec::new(),
             copied: Vec::new(),
+            copied_of: HashMap::new(),
             hold: None,
             at: (0.0, 0.0),
             glided: None,
@@ -512,6 +524,7 @@ impl Default for List {
             hits: None,
             pan: Default::default(),
             panned: None,
+            astray: None,
             form: None,
             finder: playlist_more::Finder::default(),
         }
@@ -552,7 +565,42 @@ impl Create {
         v.dedup();
         self.clip = lead.filter(|i| v.contains(i)).or(v.first().copied());
         self.list.sel = if v.len() > 1 { v } else { Vec::new() };
-        self.list.point = 0;
+        (self.list.point, self.list.boxed) = (0, None);
+    }
+
+    /// The box the chosen clips were chosen with, while an edge of it runs through one of them.
+    pub(super) fn box_cuts(&self) -> Option<(u32, u32, usize, usize)> {
+        let b = self.list.boxed?;
+        let through = |c: &Clip| [b.0, b.1].iter().any(|&t| c.at_ticks() < t && t < c.end_ticks());
+        let on = self.chosen_clips();
+        on.iter()
+            .filter_map(|&i| self.project.clips.get(i))
+            .any(|c| (b.2..=b.3).contains(&c.track) && through(c))
+            .then_some(b)
+    }
+
+    /// Cuts the chosen clips along the box they were chosen with: what was in it is chosen, to be moved, copied or
+    /// deleted without the rest.
+    pub(super) fn cut_box(&mut self) {
+        let Some((a, b, top, low)) = self.box_cuts() else { return };
+        let on: Vec<usize> = self.chosen_clips();
+        let old = self.project.clips.len();
+        for t in [b, a] {
+            self.cut_at(t, |i, c| on.contains(&i) && (top..=low).contains(&c.track));
+        }
+        let clips = &self.project.clips;
+        let inside = |i: &usize| {
+            let c = &clips[*i];
+            (*i >= old || on.contains(i)) && (top..=low).contains(&c.track) && c.at_ticks() >= a && c.end_ticks() <= b
+        };
+        let v: Vec<usize> = (0..clips.len()).filter(inside).collect();
+        // Parts of a group are one of their own, or the rest of it would come along.
+        let last = clips.iter().map(|c| c.group).max().unwrap_or(0);
+        for &i in &v {
+            let c = &mut self.project.clips[i];
+            c.group += if c.group > 0 { last } else { 0 };
+        }
+        self.choose(v, None);
     }
 
     /// Keeps the song for undo, once a touch, as it first changes it.
@@ -707,8 +755,21 @@ impl Create {
         lead.or_else(|| clips.iter().rposition(on))
     }
 
-    /// A clip of what is being placed, at tick `at` of `track`; None when nothing is picked for it.
+    /// A clip of what is being placed, at tick `at` of `track`, or of what the track keeps to; None when nothing is
+    /// picked for it.
     fn fresh_clip(&self, track: usize, at: u32) -> Option<Clip> {
+        let mut c = self.picked_clip(track, at)?;
+        // A track that keeps to its content takes the clip it holds most of.
+        if self.project.tracks.get(track).is_some_and(|t| t.content)
+            && let Some(own) = self.most_of(track)
+        {
+            c = Clip { launched: false, group: 0, ..own.clone() };
+            c.set_ticks(at, own.len_ticks(), own.offset_ticks());
+        }
+        Some(c)
+    }
+
+    fn picked_clip(&self, track: usize, at: u32) -> Option<Clip> {
         let p = &self.project;
         let step = at / STEP;
         let bar = self.bar_of(at).1 / STEP;
@@ -723,12 +784,6 @@ impl Create {
             2 => self.automation_clip(track, step, bar * 4),
             _ => Clip::new(track, step, bar, Kind::Cue(self.cue)),
         };
-        // A track that keeps to its content takes the clip it holds most of.
-        if self.project.tracks.get(track).is_some_and(|t| t.content)
-            && let Some(own) = self.most_of(track)
-        {
-            c = Clip { launched: false, group: 0, ..own.clone() };
-        }
         let (len, off) = (c.len_ticks(), c.offset_ticks());
         c.set_ticks(at, len, off);
         Some(c)
@@ -1269,6 +1324,10 @@ impl Create {
                 };
                 v.extend(self.project.clips.iter().enumerate().filter(|(_, c)| hit(c)).map(|(i, _)| i));
                 self.choose(v, None);
+                let snap = self.move_snap();
+                let edge = |t: f32| nearest(t as i64, snap).max(0) as u32;
+                let tracks = (top.max(0.0) as usize, (low.ceil() as usize).saturating_sub(1));
+                self.list.boxed = (!add).then_some((edge(a), edge(b), tracks.0, tracks.1));
             }
             Hold::Slice { tick, from, to } => {
                 let tracks = from.min(to).max(0) as usize..=from.max(to).max(0) as usize;
@@ -1398,6 +1457,7 @@ impl Create {
     /// Moves where playing starts to `step`; while the song plays it goes on from there.
     pub(super) fn go(&mut self, s: &mut State, step: u32) {
         self.cursor = step;
+        self.midi.paused = None;
         if self.live.as_ref().is_some_and(Live::playing) && self.what() == What::Song {
             self.play_from(s, self.plan(false));
         }
@@ -1597,6 +1657,7 @@ impl Create {
         self.bounced(s);
         self.match_tick(s);
         self.stems_tick(s);
+        self.astray_tick(s);
         self.more_tick(s);
         self.ahead_tick();
         // Shown beside another view it goes with the playhead as well.
@@ -1734,8 +1795,14 @@ impl Create {
 
     /// A sound dropped on the song at `at`: an audio clip there, on the snap.
     pub(super) fn drop_audio(&mut self, s: &mut State, name: &str, path: PathBuf, at: (f32, f32)) {
+        let (from, track) = self.drop_spot(at);
+        self.put_audio(s, name, path, track, from);
+    }
+
+    /// The tick and track a sound let go at a point of the song goes to.
+    pub(super) fn drop_spot(&self, at: (f32, f32)) -> (u32, usize) {
         let (tick, track) = self.spot(at);
-        self.put_audio(s, name, path, track.max(0) as usize, self.placed_at(tick.max(0) as u32));
+        (self.placed_at(tick.max(0) as u32), track.max(0) as usize)
     }
 
     /// A sound put on the song at the cursor, on the first track with nothing over it or after it.
@@ -1745,8 +1812,11 @@ impl Create {
     }
 
     fn put_audio(&mut self, s: &mut State, name: &str, path: PathBuf, track: usize, at: u32) {
+        if !self.free(track) {
+            return say(s, format!("{} is locked: its list unlocks it", self.track_name(track)));
+        }
         (self.picked, self.place) = (Some((name.to_owned(), path)), 1);
-        let Some(c) = self.fresh_clip(track, at) else { return };
+        let Some(c) = self.picked_clip(track, at) else { return };
         self.edit();
         self.project.clips.push(c);
         let i = self.project.clips.len() - 1;

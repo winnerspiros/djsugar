@@ -14,6 +14,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod astray;
 mod audio_panel;
 mod browser;
 mod browser_beat;
@@ -549,6 +550,7 @@ impl Create {
             || self.live.as_ref().is_some_and(|l| l.listen().at().is_some())
             || self.list.waves.busy()
             || self.list.bounce.is_some()
+            || self.list.astray.is_some()
             || self.list.stems.is_some()
             || self.list.pan.moving()
             || self.live.as_ref().is_some_and(Live::loading)
@@ -568,7 +570,7 @@ impl Create {
     }
 
     fn edit(&mut self) {
-        self.history.keep(&self.project);
+        self.automix_step();
         self.dirty = true;
     }
 
@@ -746,6 +748,7 @@ impl Create {
 
     /// Plays or stops the studio in the main mix, beside whatever the decks play.
     fn play(&mut self, s: &mut State) {
+        self.midi.paused = None;
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
@@ -807,13 +810,14 @@ impl Create {
             // Only the click follows while playing: the start and count-in hold until the next play.
             let held = if live.playing() { live.planned() } else { plan };
             live.plan(Plan { click, ..held });
-            if let Some(moved) = live.plugin_windows(&self.project) {
-                if moved.edit {
-                    self.history.keep(&self.project);
-                    self.dirty = true;
-                }
-                self.project = moved.project;
+        }
+        if let Some(moved) = self.live.as_mut().and_then(|l| l.plugin_windows(&self.project)) {
+            if moved.edit {
+                self.edit();
             }
+            self.project = moved.project;
+        }
+        if let Some(live) = &mut self.live {
             live.sync(&self.project, what);
         }
         self.aim_keys();
@@ -886,6 +890,7 @@ impl Create {
                 self.project.sig = SIGS[at % SIGS.len()];
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
+            Cr::Undo | Cr::Redo if self.automix_end() => say(s, "Auto mix let go: the mix is as it was".into()),
             Cr::Undo => {
                 self.history.undo(&mut self.project);
                 self.roll.sel.clear();
@@ -954,6 +959,7 @@ impl Create {
                 };
             }
             Cr::NewArrangement => {
+                self.midi.paused = None;
                 self.edit();
                 self.project.add_arrangement();
                 self.choose(Vec::new(), None);

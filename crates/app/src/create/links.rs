@@ -44,7 +44,7 @@ impl Tie {
     }
 
     /// Whether it names a knob only this song has there: not the song's own, the master's or whichever is open.
-    fn of_one_song(&self) -> bool {
+    pub fn of_one_song(&self) -> bool {
         let Tie::Knob(id) = self else { return false };
         id.strip != OPEN && !of_song(*id) && (id.strip, id.slot) != (0, Slot::Strip)
     }
@@ -128,6 +128,11 @@ fn key_of(line: &str) -> &str {
     line.split('\t').next().unwrap_or_default()
 }
 
+/// The middle of a tie's stretch.
+fn middle(b: &Binding) -> f32 {
+    (b.low + b.high) / 2.0
+}
+
 /// What a message did.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Did {
@@ -156,6 +161,9 @@ impl Links {
         self.song.retain(|l| key_of(l) != b.param);
         if on {
             self.song.push(b.line());
+        } else {
+            // The one of every song that stood aside for it is this one now.
+            self.aside.retain(|a| a.param != b.param);
         }
     }
 
@@ -244,9 +252,15 @@ impl Links {
         self.learn.armed() == Some(key)
     }
 
-    /// Whether `key` is turned by an endless knob.
-    pub fn endless(&self, key: &str) -> bool {
-        self.all().iter().any(|b| b.param == key && b.mode.turn(0).is_some())
+    /// The place an endless knob's steps are told about, if `key` is turned by one.
+    pub fn endless(&self, key: &str) -> Option<f32> {
+        let b = self.all().iter().find(|b| b.param == key && b.mode.turn(0).is_some())?;
+        Some(middle(b))
+    }
+
+    /// Whether a tie changed by what its control sent, and so is to be kept anew.
+    pub fn told(&mut self) -> bool {
+        self.learn.told()
     }
 
     pub fn all(&self) -> &[Binding] {
@@ -257,26 +271,36 @@ impl Links {
     /// tied knob is.
     pub fn message(&mut self, port: &str, m: &[u8], now: impl Fn(&Tie) -> Option<f32>) -> Did {
         if let Some(key) = self.learn.armed().map(str::to_owned) {
+            // Tied before, it goes on working where it did; new, a song's own knob in that song.
+            let was = self.all().iter().position(|b| b.param == key).map(|n| self.in_song(n));
             self.learn.from(port, m);
             if self.learn.armed().is_some() {
                 return Did::Set(Vec::new());
             }
+            let mut tied = key.clone();
             match Tie::parse(&key) {
                 Some(Tie::Do(_)) => self.learn.set_mode(&key, Mode::Gate, 0.0, 1.0),
                 // A key or a program cannot turn: it taps instead.
                 Some(Tie::Turn(name)) => {
-                    let n = self.all().iter().position(|b| b.param == key).unwrap_or(usize::MAX);
+                    let at = |l: &Links| l.all().iter().position(|b| b.param == key);
+                    let source = at(self).map(|n| self.all()[n].source);
+                    if matches!(source, Some(Source::Note { .. } | Source::Program { .. })) {
+                        // Whatever tapped it before gives way, as with any other.
+                        self.learn.forget(&format!("do tap {name}"));
+                    }
+                    let n = at(self).unwrap_or(usize::MAX);
                     self.learn.change(n, |b| {
                         if matches!(b.source, Source::Note { .. } | Source::Program { .. }) {
                             (b.param, b.mode) = (format!("do tap {name}"), Mode::Gate);
+                            tied.clone_from(&b.param);
                         }
                     });
                 }
                 _ => {}
             }
-            let own = Tie::parse(&key).is_some_and(|t| t.of_one_song());
-            if let Some(n) = self.all().iter().position(|b| b.param == key) {
-                self.set_in_song(n, own);
+            let own = was.unwrap_or_else(|| Tie::parse(&key).is_some_and(|t| t.of_one_song()));
+            if let Some(n) = self.all().iter().position(|b| b.param == tied).filter(|_| own) {
+                self.set_in_song(n, true);
             }
             return Did::Learned;
         }
@@ -289,7 +313,7 @@ impl Links {
             .filter_map(|b| {
                 let t = Tie::parse(&b.param)?;
                 // What is turned by steps alone has them told about its middle.
-                let at = if matches!(t, Tie::Turn(_)) { Some((b.low + b.high) / 2.0) } else { now(&t) };
+                let at = if matches!(t, Tie::Turn(_)) { Some(middle(b)) } else { now(&t) };
                 Some((b.param.clone(), at?))
             })
             .collect();
@@ -383,6 +407,32 @@ mod tests {
         assert_eq!((l.all().len(), l.song().len()), (4, 1));
         l.set_in_song(3, false);
         assert!(l.song().is_empty() && l.save().lines().count() == 4);
+        // Learned again, a tie of this song's stays one, and every song's is not lost.
+        l.open_song(&theirs);
+        l.arm(&knob(0));
+        l.message("", &[0xb0, 11, 9], |_| None);
+        assert!(l.song().len() == 1 && l.save().contains("cc 0 4"), "{}", l.save());
+        l.open_song(&[]);
+        // A dial of the screen tied to a pad taps from then on, still in this song alone.
+        let mut m = Links::default();
+        for (at, sent) in [(false, [0xb0, 5, 9]), (true, [0x90, 40, 99])] {
+            m.arm(&Tie::Turn("Rack(Swing)".into()));
+            m.message("", &sent, |_| None);
+            assert_eq!(m.song().len(), usize::from(at));
+            m.set_in_song(0, true);
+        }
+        assert!(m.song()[0].starts_with("do tap Rack(Swing)\t"));
+        // Another pad for it: the one before gives way.
+        m.arm(&Tie::Turn("Rack(Swing)".into()));
+        m.message("", &[0x90, 41, 99], |_| None);
+        assert!(m.all().len() == 1 && m.all()[0].source == Source::Note { channel: 0, note: 41 });
+        // One made every song's takes the place of the one that stood aside for it.
+        l.open_song(&theirs);
+        let n = l.all().iter().position(|b| b.param == knob(0).key()).unwrap();
+        l.set_in_song(n, false);
+        l.open_song(&[]);
+        let of = |l: &Links| l.all().iter().filter(|b| b.param == knob(0).key()).map(|b| b.source).collect::<Vec<_>>();
+        assert_eq!(of(&l), [Source::Control { channel: 0, number: 9 }]);
         assert_eq!(Tie::parse(&Tie::Knob(TEMPO).key()), Some(Tie::Knob(TEMPO)));
         assert_eq!(Tie::at(TEMPO, 4, 1), TEMPO, "the song's tempo is on no strip");
         let old = ParamId::new(u16::MAX, Slot::Source, 9).pack().to_string();

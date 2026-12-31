@@ -9,6 +9,8 @@ use crate::tempo::{PPQ, TempoMap, Tick, swing};
 /// The most keys held, notes sounding or about to, and notes told of at once.
 const KEYS: usize = 24;
 const NOTES: usize = 128;
+/// The ticks after a step a key may still join it by.
+const LATE: f64 = PPQ as f64 / 12.0;
 
 /// A key held, or kept by the arpeggio's hold.
 #[derive(Clone, Copy, Debug)]
@@ -22,10 +24,11 @@ struct Held {
     moves: [f32; 3],
 }
 
-/// A note about to start: `wait` frames from now, for `len` frames, or as long as its key is down.
+/// A note about to start: `wait` frames from now and `ticks` more, for `len` frames, or as long as its key is down.
 #[derive(Clone, Copy, Debug)]
 struct Waiting {
     wait: f64,
+    ticks: f64,
     len: f64,
     key: u8,
     bend: f32,
@@ -119,8 +122,10 @@ pub(crate) struct Keys {
     /// The arpeggio's next step since its keys went down, and that nothing of it has played yet.
     step: u64,
     fresh: bool,
-    /// Frames to the next step while the song stands still, and how many steps those were.
-    next: f64,
+    /// Whole frames since the run began, while the song stands still, so that no step falls in two blocks.
+    clock: u64,
+    /// The step struck last, and the ticks since.
+    last: (u64, f64),
     /// Chords struck, for a strum that goes up and down.
     struck: u64,
     /// Frames to a tick, as last heard.
@@ -137,7 +142,8 @@ impl Keys {
             due: Few::NONE,
             step: 0,
             fresh: true,
-            next: 0.0,
+            clock: 0,
+            last: (0, 0.0),
             struck: 0,
             per: f64::from(rate) * 0.5 / PPQ as f64,
         }
@@ -167,7 +173,10 @@ impl Keys {
             (self.step, self.fresh) = (0, true);
         }
         if !(self.runs() && figure.arp.hold) {
-            self.held.retain(|h| h.down);
+            // One let go before its first step still has that to play.
+            let (runs, all) = (self.runs(), self.held);
+            all.iter().filter(|h| !h.down && !h.ends).for_each(|h| self.cut_short(h.key));
+            self.held.retain(|h| h.down || h.ends && runs);
         }
         if !same {
             self.hush();
@@ -192,20 +201,27 @@ impl Keys {
         let key = key & 127;
         // Held on by the arpeggio, the last keys make way for the next.
         if self.held.iter().all(|h| !h.down && !h.ends) {
-            self.held.clear();
+            let kept: Few<Held, KEYS> = std::mem::replace(&mut self.held, Few::NONE);
+            kept.iter().for_each(|h| self.cut_short(h.key));
             (self.step, self.fresh) = (0, true);
         }
         self.held.retain(|h| h.key != key);
         self.held.push(Held { key, velocity, down: true, ends: false, moves: [0.0; 3] });
         if self.runs() {
+            // A chord's fingers land one after another: all at once, the late ones join the step just struck.
+            let a = &self.figure.arp;
+            let (k, past) = self.last;
+            let all = a.order == Arp::Chord || a.at(k).does == Does::Chord;
+            if all && !self.fresh && past < LATE.min(a.step as f64 / 2.0) {
+                self.strike(k, 0.0, past, Some(key));
+            }
             return;
         }
         let c = if self.figure.drums { Chord::default() } else { self.figure.chord };
-        let strum = c.strum.max(0) as f64 * self.per;
         self.waiting.retain(|w| w.of != key);
         for (to, tones, weight) in c.over(key, c.way.down(self.struck)) {
-            let (wait, velocity) = (tones as f64 * strum, velocity * weight);
-            self.waiting.push(Waiting { wait, len: f64::INFINITY, key: to, bend: 0.0, velocity, of: key });
+            let (ticks, velocity) = (tones as f64 * c.strum.max(0) as f64, velocity * weight);
+            self.waiting.push(Waiting { wait: 0.0, ticks, len: f64::INFINITY, key: to, bend: 0.0, velocity, of: key });
         }
         self.struck += 1;
     }
@@ -218,7 +234,9 @@ impl Keys {
             let fresh = self.fresh;
             self.held.iter_mut().filter(|h| h.key == key).for_each(|h| (h.down, h.ends) = (false, fresh && !hold));
             self.held.retain(|h| h.down || h.ends || hold || h.key != key);
-            // Its note of the arpeggio plays out; one the arpeggio did not make ends with it.
+            if !hold {
+                self.cut_short(key);
+            }
         } else {
             self.held.retain(|h| h.key != key);
             // Tapped between two blocks it still sounds, a moment.
@@ -226,10 +244,18 @@ impl Keys {
                 if w.of == key {
                     w.len = 1.0;
                 }
-                w.of != key || w.wait <= 0.0
+                w.of != key || w.wait <= 0.0 && w.ticks <= 0.0
             });
         }
         self.sounding.iter_mut().filter(|s| s.of == key && s.left.is_infinite()).for_each(|s| s.left = 0.0);
+    }
+
+    /// What the arpeggio made of `key` ends within a step, however long its ties would hold it.
+    fn cut_short(&mut self, key: u8) {
+        let most = self.figure.arp.step.max(1) as f64 * self.per;
+        self.waiting.retain(|w| w.of != key || w.wait < most);
+        self.waiting.iter_mut().filter(|w| w.of == key).for_each(|w| w.len = w.len.min(most));
+        self.sounding.iter_mut().filter(|s| s.of == key && s.left.is_finite()).for_each(|s| s.left = s.left.min(most));
     }
 
     /// A key bent, pressed or slid: `tell` hears of each note it sounds now.
@@ -259,11 +285,12 @@ impl Keys {
         out
     }
 
-    /// Plays step `k` of the run, `wait` frames from now, its first `past` ticks gone by already.
-    fn strike(&mut self, k: u64, wait: f64, past: f64) {
+    /// Plays step `k` of the run, `wait` frames from now, its first `past` ticks gone by already; of one key alone
+    /// when `only` says which.
+    fn strike(&mut self, k: u64, wait: f64, past: f64, only: Option<u8>) {
         let (a, pool) = (self.figure.arp, self.pool());
         let s = a.at(k);
-        let (at, octave) = a.pick(a.taken(k), pool.len);
+        let (at, octave) = a.pick(a.taken(k), pool.len, 0);
         let whole = a.order == Arp::Chord || s.does == Does::Chord;
         let (from, to) = if whole { (0, pool.len) } else { (at, (at + 1).min(pool.len)) };
         for stroke in a.strokes(k).take(usize::from(HITS)) {
@@ -271,10 +298,11 @@ impl Keys {
             if off <= past {
                 continue;
             }
-            for &(key, velocity, of) in pool.all[from..to].iter().flatten() {
+            for &(key, velocity, of) in pool.all[from..to].iter().flatten().filter(|n| only.is_none_or(|o| o == n.2)) {
                 let (key, bend) = self.figure.moved(key, octave * 12 + i32::from(s.shift));
                 self.waiting.push(Waiting {
                     wait: wait + (on - past).max(0.0) * self.per,
+                    ticks: 0.0,
                     len: ((off - on.max(past)) * self.per).max(1.0),
                     key,
                     bend,
@@ -295,51 +323,52 @@ impl Keys {
     fn steps(&mut self, now: &Now) {
         let a = self.figure.arp;
         let step = a.step.max(1);
-        if now.clock.playing {
-            let start = now.clock.pos + now.from as u64;
-            let tick = now.tempo.tick_at(start as f64);
-            let sample = |t: Tick| now.tempo.sample_at(t as f64).round().max(0.0) as u64;
-            let mut k = (tick as i64).div_euclid(step) - 1;
-            // The step the first key fell into plays at once if little of it is gone.
-            if self.fresh {
-                while sample(self.line(k + 1)) < start {
-                    k += 1;
-                }
+        let (per, frames) = (self.per, now.frames as f64);
+        let ticks = frames / per;
+        if self.fresh {
+            self.clock = 0;
+        }
+        let (start, since) = (now.clock.pos + now.from as u64, self.clock as f64);
+        let tick = if now.clock.playing { now.tempo.tick_at(start as f64) } else { since / per };
+        // While it plays a step falls on the very frame a written note there does.
+        let place = |t: Tick| match now.clock.playing {
+            true => now.tempo.sample_at(t as f64).round().max(0.0) - start as f64,
+            false => (t as f64 * per).round() - since,
+        };
+        // The step the first key fell into plays at once if little of it is gone.
+        if self.fresh && now.clock.playing {
+            let near = (tick as i64).div_euclid(step);
+            let into =
+                (near - 1..=near + 1).filter(|k| *k >= 0 && place(self.line(*k)) < 0.0).max_by_key(|k| self.line(*k));
+            if let Some(k) = into {
                 let past = tick - self.line(k) as f64;
-                if k >= 0 && past > 0.0 && past <= step as f64 / 2.0 {
+                if past <= step as f64 / 2.0 {
                     self.count(k as u64, 0.0, past);
                 }
-                k += 1;
             }
-            while sample(self.line(k)) < start + now.frames as u64 {
-                let at = sample(self.line(k));
-                if at >= start && k >= 0 {
-                    self.count(k as u64, (at - start) as f64, 0.0);
-                }
-                k += 1;
+        }
+        // Swing puts a short step past the ones after it, so all it may have brought here are looked at.
+        let late = (a.grid as f64 * 0.5 * f64::from(a.swing.clamp(0.0, 1.0))) as i64;
+        let first = (tick as i64 - late).div_euclid(step) - 1;
+        for k in first.max(0)..=((tick + ticks) as i64).div_euclid(step) + 1 {
+            let at = place(self.line(k));
+            if at >= 0.0 && at < frames {
+                self.count(k as u64, at, 0.0);
             }
-            // Stopped here, the run goes on a step after the last.
-            self.next = (sample(self.line(k)) - start) as f64 - now.frames as f64;
-            return;
         }
-        if self.fresh {
-            self.next = 0.0;
-        }
-        while self.next < now.frames as f64 {
-            let k = self.step;
-            let wide = self.line(k as i64 + 1) - self.line(k as i64);
-            self.count(k, self.next.max(0.0), 0.0);
-            self.next += (wide.max(1) as f64 * self.per).max(1.0);
-        }
-        self.next -= now.frames as f64;
+        self.clock += now.frames as u64;
+        self.last.1 += ticks;
     }
 
     /// Plays the next step, which is step `k` of the song.
     fn count(&mut self, k: u64, wait: f64, past: f64) {
         let k = if self.figure.arp.restart { self.step } else { k };
-        self.strike(k, wait, past);
+        self.strike(k, wait, past, None);
+        self.last = (k, past - wait / self.per);
         self.step += 1;
         self.fresh = false;
+        let all = self.held;
+        all.iter().filter(|h| h.ends).for_each(|h| self.cut_short(h.key));
         self.held.retain(|h| !h.ends);
     }
 
@@ -348,13 +377,21 @@ impl Keys {
         self.due.clear();
         let tick = now.tempo.tick_at((now.clock.pos + now.from as u64) as f64);
         let bpm = now.tempo.bpm_at(tick as Tick).max(1.0);
-        self.per = now.tempo.rate() * 60.0 / (bpm * PPQ as f64);
+        let per = now.tempo.rate() * 60.0 / (bpm * PPQ as f64);
+        if per != self.per {
+            // At another tempo the run is as many ticks along.
+            self.clock = (self.clock as f64 / self.per * per).ceil() as u64;
+            self.per = per;
+        }
         if self.runs() && self.held.len > 0 {
             self.steps(now);
         }
         let frames = now.frames as f64;
-        let Keys { waiting, sounding, due, held, .. } = self;
+        let Keys { waiting, sounding, due, held, per, .. } = self;
         let last = now.frames.saturating_sub(1);
+        for w in waiting.iter_mut() {
+            w.wait += std::mem::take(&mut w.ticks) * *per;
+        }
         // In the order they start, so the later of two on one key is the one that sounds on.
         waiting.all[..waiting.len].sort_unstable_by(|a, b| {
             let of = |w: &Option<Waiting>| w.map_or(f64::INFINITY, |w| w.wait);

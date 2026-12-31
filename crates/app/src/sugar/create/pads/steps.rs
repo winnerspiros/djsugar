@@ -23,6 +23,11 @@ const TURN: f32 = 90.0;
 /// The keys the first four channels' beats go to: kick, snare, hat, clap.
 const BEAT_KEYS: [u8; 4] = [36, 38, 42, 39];
 
+/// The step of a pattern `len` steps long note `n` is nearest to: one played a little early is still that step's.
+fn step_of(n: &Note, len: u32) -> u32 {
+    (n.at + STEP / 2) / STEP % len.max(1)
+}
+
 /// The step a finger is on: its pad and step, whether it paints or wipes, and the velocity it began from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Stroke {
@@ -49,20 +54,34 @@ impl Default for Laid {
 }
 
 impl Create {
-    fn pad_step_at(&self, at: u32, key: u8) -> Option<&Note> {
-        let notes = self.project.patterns.get(self.pattern)?.notes.get(self.channel)?;
-        notes.iter().find(|n| n.pitch == key && n.at / STEP == at)
+    /// How hard `key` is struck on step `at`, by a note or, for the channel's first pad, by a step of the rack.
+    pub(super) fn pad_step_at(&self, at: u32, key: u8) -> Option<u8> {
+        let pat = self.project.patterns.get(self.pattern)?;
+        let note = pat.notes.get(self.channel)?.iter().find(|n| n.pitch == key && step_of(n, pat.len) == at && !n.mute);
+        let step = || {
+            let vel = *pat.steps.get(self.channel)?.get(at as usize)?;
+            (vel > 0 && self.project.channels[self.channel].step_key() == key).then_some(vel)
+        };
+        note.map(|n| n.vel).or_else(step)
+    }
+
+    /// The channel's steps of the rack as notes among the pads' own, so there is one place to change.
+    fn steps_as_notes(&mut self) {
+        if self.project.patterns.get(self.pattern).is_some_and(|p| p.steps[self.channel].iter().any(|v| *v > 0)) {
+            self.project.steps_to_notes(self.pattern, self.channel);
+        }
     }
 
     /// Pad `i`'s hit on step `at` of the pattern put there as hard as `vel`, or taken away at 0.
     fn pad_step_set(&mut self, i: usize, at: u32, vel: u8) {
         let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
+        let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
         let Some(notes) = self.notes() else { return };
-        let there = |n: &&mut Note| n.pitch == key && n.at / STEP == at;
+        let there = |n: &Note| n.pitch == key && step_of(n, len) == at;
         if vel == 0 {
-            notes.retain(|n| !(n.pitch == key && n.at / STEP == at));
-        } else if let Some(n) = notes.iter_mut().find(there) {
-            n.vel = vel;
+            notes.retain(|n| !there(n));
+        } else if let Some(n) = notes.iter_mut().find(|n| there(n)) {
+            (n.vel, n.mute) = (vel, false);
         } else {
             notes.push(Note::new(at * STEP, STEP, key, vel));
         }
@@ -71,9 +90,10 @@ impl Create {
     pub(super) fn pad_step_press(&mut self, i: usize, col: u32) {
         let step = self.pads.step_page * BANK as u32 + col;
         let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
-        let was = self.pad_step_at(step, key).map(|n| n.vel);
+        let was = self.pad_step_at(step, key);
         self.choose_pad(i);
         self.edit();
+        self.steps_as_notes();
         let on = was.is_none();
         self.pads.stroke = Some(Stroke { pad: i, step, on, from: was.unwrap_or(HARD), way: None });
         if on {
@@ -128,6 +148,7 @@ impl Create {
         let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
         let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
         self.edit();
+        self.steps_as_notes();
         self.pads.seed = self.pads.seed.wrapping_add(1);
         let seed = self.pads.seed;
         let Some(notes) = self.notes() else { return };
@@ -174,6 +195,7 @@ impl Create {
         }
         let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
         self.edit();
+        self.steps_as_notes();
         let Some(notes) = self.notes() else { return };
         for (row, key) in rows.iter().zip(keys).filter_map(|(r, k)| Some((r, k?))) {
             notes.retain(|n| n.pitch != key);
@@ -257,7 +279,7 @@ impl Create {
         }
         let now = self.playhead().is_some_and(|t| !self.song && t as u32 == at);
         let key = self.kit().map_or(0, |k| k.key_of(i));
-        let vel = self.pad_step_at(at, key).filter(|n| !n.mute).map_or(0, |n| n.vel);
+        let vel = self.pad_step_at(at, key).unwrap_or(0);
         look::pad(p, b, vel, self.pad_hue(i), at as usize / 4, now);
         hit(s, b, Target::Create(Cr::Pads(t)));
     }

@@ -252,7 +252,7 @@ pub struct Index {
 }
 
 /// Walks `places` for files, `each` told of the files found so far every so often.
-fn walk(places: &[PathBuf], mut each: impl FnMut(&[Found])) -> Vec<Found> {
+pub(super) fn walk(places: &[PathBuf], mut each: impl FnMut(&[Found])) -> Vec<Found> {
     let (mut out, mut seen) = (Vec::new(), std::collections::HashSet::new());
     let mut todo: Vec<(PathBuf, usize)> = places.iter().rev().map(|p| (p.clone(), 0)).collect();
     while let Some((dir, depth)) = todo.pop() {

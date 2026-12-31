@@ -208,7 +208,7 @@ pub const TUNE_SCALES: [&str; 10] = [
 ];
 
 /// The notes of each scale, a bit for each semitone over the key.
-const IN_SCALE: [u16; 10] = [
+pub(super) const IN_SCALE: [u16; 10] = [
     0b1111_1111_1111,
     0b1010_1011_0101,
     0b0101_1010_1101,
@@ -222,7 +222,7 @@ const IN_SCALE: [u16; 10] = [
 ];
 
 /// The note of the scale nearest `key`, staying on `held` until another is clearly nearer.
-fn nearest(key: f32, root: i32, scale: u16, held: f32) -> f32 {
+pub(super) fn nearest(key: f32, root: i32, scale: u16, held: f32) -> f32 {
     let here = key.round() as i32;
     let far = |k: i32| (k as f32 - key).abs() - if k as f32 == held { 0.2 } else { 0.0 };
     (here - 6..=here + 6)

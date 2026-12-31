@@ -72,6 +72,9 @@ impl Peaks {
     }
 }
 
+/// How long a file that could not be read is left before it is tried again.
+const AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Files to read, each with whether its tempo and key are wanted.
 type Ask = Sender<(PathBuf, bool)>;
 /// The tempo and key heard in a file.
@@ -96,6 +99,9 @@ pub struct Waves {
     kept: HashMap<PathBuf, Kept>,
     work: Option<(Ask, Receiver<Read>)>,
     waiting: usize,
+    /// When files that could not be read were last tried again, and those that were read then.
+    tried: Option<std::time::Instant>,
+    back: Vec<PathBuf>,
 }
 
 impl Waves {
@@ -109,7 +115,10 @@ impl Waves {
         let Some((_, done)) = &self.work else { return };
         for (path, peaks, heard) in done.try_iter() {
             self.waiting = self.waiting.saturating_sub(1);
-            let k = self.kept.entry(path).or_default();
+            let k = self.kept.entry(path.clone()).or_default();
+            if k.read && k.peaks.is_none() && peaks.is_some() {
+                self.back.push(path);
+            }
             k.peaks = peaks.map(Arc::new).or(k.peaks.take());
             k.heard = heard.or(k.heard);
             k.read = true;
@@ -123,6 +132,18 @@ impl Waves {
             self.ask(path, tempo);
         }
         self.kept.get(path).map_or((None, None), |k| (k.peaks.clone(), k.heard.and_then(|h| h.0)))
+    }
+
+    /// Tries again, every so often, each file still `used` that could not be read, as a card taken out and put back;
+    /// gives those that are there now.
+    pub fn back(&mut self, used: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+        let lost = self.kept.iter().filter(|(f, k)| k.read && k.peaks.is_none() && used(f));
+        let lost: Vec<(PathBuf, bool)> = lost.map(|(f, k)| (f.clone(), k.listened)).collect();
+        if !lost.is_empty() && self.waiting == 0 && self.tried.is_none_or(|t| crate::clock::elapsed(t) > AGAIN) {
+            self.tried = Some(crate::clock::now());
+            lost.iter().for_each(|(f, tempo)| self.ask(f, *tempo));
+        }
+        std::mem::take(&mut self.back)
     }
 
     /// Whether `path` was tried and could not be read.
@@ -261,6 +282,18 @@ mod tests {
             w.collect();
         }
         assert!(w.lost(&none) && !w.lost(&path));
+        // Not there, then there: it is read by itself.
+        assert!(w.back(|_| true).is_empty());
+        std::fs::copy(&path, &none).unwrap();
+        let from = std::time::Instant::now();
+        let mut came = Vec::new();
+        while came.is_empty() && from.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            crate::clock::pass(AGAIN * 2);
+            w.collect();
+            came = w.back(|_| true);
+        }
+        assert_eq!((came, w.lost(&none)), (vec![none.clone()], false));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -384,7 +384,10 @@ impl Create {
                 out.push(more(format!("Rides {}", self.knob_name(*param)), Menu::Knobs(true)));
                 out.push(more("Shapes", Menu::Shape));
             }
-            Kind::Audio(_) => {
+            Kind::Audio(path) => {
+                if self.list.waves.lost(path) {
+                    out.push(row("Find its file", false, Sg::Clip(Ct::Find)));
+                }
                 out.push(plain("Open in the editor", Cr::Edit(edit::Ed::Clip)));
                 own.extend([
                     row("Backwards", c.reverse, Sg::Clip(Ct::Reverse)),
@@ -429,6 +432,9 @@ impl Create {
             row("Split at the cursor", false, Sg::Clip(Ct::SplitHere)),
             more("Colour", Menu::Colour),
         ]);
+        if self.box_cuts().is_some() {
+            out.insert(0, row("Cut along the box", false, Sg::Clip(Ct::SplitBox)));
+        }
         out.append(&mut own);
         if many {
             out.push(row("Group", c.group > 0, Sg::Clip(Ct::Group)));
