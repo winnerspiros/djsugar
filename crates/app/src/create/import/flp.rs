@@ -421,16 +421,21 @@ fn channel(c: &mut Chan, e: &Event, wide: bool, plugin: &mut String) {
     }
 }
 
-/// A note record: place, flags, channel, length, key, group, then a byte each of fine pitch, release, pan, velocity
-/// and two controls.
+/// A note record: place, flags, channel, length, key, group, then a byte each of fine pitch, release, MIDI channel,
+/// pan, velocity and two controls.
 fn note(d: &[u8; 24], ppq: u32) -> (usize, Note) {
     let at = tick(u32_at(d, 0), ppq);
     // A step of the rack is a note with no length.
     let len = u32_at(d, 8);
     let n = Note {
-        slide: u16_at(d, 4) & 8 != 0,
+        carry: u16_at(d, 4) & 8 != 0,
         fine: (i16::from(d[16]) - 120).clamp(-100, 100) as i8,
         release: d[18].min(127),
+        // Its colour is its channel; the first of the sixteen is what a note has when none was picked.
+        colour: match d[19] & 0xf {
+            0 => 0,
+            c => c + 1,
+        },
         pan: (i16::from(d[20]) - 64).clamp(-64, 63) as i8,
         modulation: d[22].saturating_sub(128).min(127),
         mod_y: d[23].saturating_sub(128).min(127),
@@ -825,6 +830,17 @@ mod tests {
         d
     }
 
+    #[test]
+    fn a_notes_colour_comes_along_as_its_channel() {
+        let mut d = note(0, 0, 0, 48, 60, 100);
+        let mut of = |channel: u8| {
+            d[19] = channel;
+            super::note(d.as_slice().try_into().unwrap(), 96).1.colour
+        };
+        // The bit over the sixteen says the note glides, not where it goes.
+        assert_eq!([of(0), of(1), of(15), of(16), of(17)], [0, 2, 16, 0, 2]);
+    }
+
     fn clip(at: u32, item: u16, len: u32, track: u16, window: [u8; 4]) -> Vec<u8> {
         let mut d = vec![0u8; 60];
         d[..4].copy_from_slice(&at.to_le_bytes());
@@ -946,7 +962,7 @@ mod tests {
         assert_eq!((p.channels[0].group.as_str(), p.channels[1].group.as_str()), ("Drums", ""));
         let pat = &p.patterns[0];
         assert_eq!((pat.name.as_str(), &pat.steps[0][..3], pat.len), ("Groove", &[100, 80, 0][..], 16));
-        assert_eq!(pat.notes[1], [Note { slide: true, ..Note::new(0, 48, 43, 90) }]);
+        assert_eq!(pat.notes[1], [Note { carry: true, ..Note::new(0, 48, 43, 90) }]);
         let at: Vec<(usize, u32, u32, u32)> = p.clips.iter().map(|c| (c.track, c.at, c.len, c.offset)).collect();
         assert_eq!(
             at,

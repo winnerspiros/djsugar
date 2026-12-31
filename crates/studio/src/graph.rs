@@ -887,8 +887,11 @@ fn transport(tempo: &TempoMap, clock: Clock, offset: usize, late: usize) -> Tran
     Transport { bpm: tempo.bpm_at(tick as i64), beat: tick / PPQ as f64, playing: clock.playing }
 }
 
-/// Plays the note `e` starts, with its own bend, modulations and pan.
+/// Plays the note `e` starts, with its own bend, modulations and pan, on its own channel.
 fn start(src: &mut dyn Instrument, e: &Event) {
+    if e.channel > 0 {
+        src.channel(e.key, e.channel - 1);
+    }
     src.note_on(e.key, e.velocity);
     if e.bend != 0.0 || e.modulation != 0.0 || e.mod_y != 0.0 {
         src.expression(e.key, e.bend, e.mod_y, e.modulation);
@@ -896,6 +899,12 @@ fn start(src: &mut dyn Instrument, e: &Event) {
     if e.pan != 0.0 {
         src.pan(e.key, e.pan);
     }
+}
+
+/// Moves the sounding note of `e`'s key to where a slide has it.
+fn slide(src: &mut dyn Instrument, e: &Event) {
+    src.expression(e.key, e.bend, e.mod_y, e.modulation);
+    src.pan(e.key, e.pan);
 }
 
 impl Source {
@@ -968,7 +977,9 @@ impl Source {
                 src.render_split(&mut self.out, &mut self.extras, from..at);
                 from = at;
             }
-            if e.velocity > 0.0 {
+            if e.moves {
+                slide(src.as_mut(), e);
+            } else if e.velocity > 0.0 {
                 start(src.as_mut(), e);
                 self.held |= 1 << (e.key & 127);
             } else {
@@ -997,10 +1008,19 @@ impl Source {
     fn chase(&mut self, pos: u64) {
         let Some((src, _)) = &mut self.play else { return };
         let mut seen = 0u128;
+        // Where a slide has a key by then.
+        let mut slid: [Option<&Event>; 128] = [None; 128];
         for e in self.events[..self.cursor].iter().rev().take(CHASED) {
-            let bit = 1 << (e.key & 127);
+            let (bit, slid) = (1 << (e.key & 127), &mut slid[usize::from(e.key & 127)]);
+            if e.moves {
+                *slid = slid.or(Some(e));
+                continue;
+            }
             if seen & bit == 0 && e.velocity > 0.0 && e.at < pos {
                 start(src.as_mut(), e);
+                if let Some(e) = slid {
+                    slide(src.as_mut(), e);
+                }
                 self.held |= bit;
             }
             seen |= bit;

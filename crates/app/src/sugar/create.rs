@@ -32,9 +32,14 @@ mod mixer;
 mod pads;
 mod pianoroll;
 mod pianoroll_chords;
+mod pianoroll_lanes;
 mod pianoroll_listen;
 mod pianoroll_phrases;
+mod pianoroll_play;
+mod pianoroll_slides;
+mod pianoroll_step;
 mod pianoroll_tools;
+mod pianoroll_touch;
 mod pianoroll_view;
 mod playlist;
 mod playlist_auto;
@@ -531,7 +536,13 @@ impl Create {
         let taking = self.rec.span();
         let counts = self.count_in && (self.recording || taking.is_some());
         let lead = if starting && counts { self.project.bar_steps() } else { 0 };
-        Plan { region: taking.or(self.project.looped), from: self.cursor, click: self.click, lead }
+        Plan {
+            region: taking.or(self.project.looped),
+            from: self.cursor,
+            click: self.click,
+            lead,
+            part: self.roll.part,
+        }
     }
 
     /// The words typed now: a new name, else the browser's search.
@@ -664,6 +675,7 @@ impl Create {
 
     /// Plays or stops the studio in the main mix, beside whatever the decks play.
     fn play(&mut self, s: &mut State) {
+        self.steps_drop();
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
@@ -720,9 +732,10 @@ impl Create {
         let what = self.what();
         let (click, plan) = (self.click, self.plan(false));
         if let Some(live) = &mut self.live {
-            // Only the click follows while playing: the start and count-in hold until the next play.
+            // Only the click and the pattern's part follow while playing: the start and count-in hold until the next
+            // play.
             let held = if live.playing() { live.planned() } else { plan };
-            live.plan(Plan { click, ..held });
+            live.plan(Plan { click, part: plan.part, ..held });
             if let Some(moved) = live.plugin_windows(&self.project) {
                 if moved.edit {
                     self.history.keep(&self.project);
@@ -1717,6 +1730,31 @@ impl State {
         });
     }
 
+    /// The middle button pressed on the piano roll's notes: they move with it until it is let go.
+    pub(crate) fn create_pan(&mut self, x: f32, y: f32) {
+        if self.over(x, y) == Some(Target::Create(Cr::Roll(pianoroll::Pr::Grid))) {
+            self.create.roll_pan((x, y));
+        }
+    }
+
+    /// The mouse moves with its right or middle button held: true while that sweeps or moves notes.
+    pub(crate) fn create_side_move(&mut self, x: f32, y: f32) -> bool {
+        // Off the window it has no place.
+        let on = self.create.roll.side && self.view == View::Create && self.create.section == PIANO;
+        if !on {
+            // The notes left the screen under it: it is not to go on once they are back.
+            self.create.roll_side_up();
+        } else if x.is_finite() && y.is_finite() {
+            self.create.roll_side((x, y));
+        }
+        on
+    }
+
+    /// The right or middle button is let go of.
+    pub(crate) fn create_side_up(&mut self) {
+        self.create.roll_side_up();
+    }
+
     /// A trackpad's pinch over the song zooms it about the pointer.
     pub(crate) fn create_pinch(&mut self, x: f32, y: f32, by: f32) -> bool {
         if self.view == View::Create && self.create.ed_zoom(x, y, 1.0 + by) {
@@ -1792,6 +1830,15 @@ impl State {
     /// Whether what is typed goes to the browser's search.
     pub(crate) fn create_typing(&self) -> bool {
         self.view == View::Create && (self.create.finding || self.create.naming.is_some())
+    }
+
+    /// A key let go: the note it held in Create ends.
+    pub(crate) fn create_key_up(&mut self, key: Key) {
+        if let Key::Char(c) = key
+            && self.view == View::Create
+        {
+            self.create.roll_key_up(c);
+        }
     }
 
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves; the piano roll has its own.

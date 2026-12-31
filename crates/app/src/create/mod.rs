@@ -35,6 +35,7 @@ pub mod surface;
 pub mod sync;
 pub mod synths;
 pub mod tools;
+mod wheel;
 
 use djsugar_studio::fx::PluginRef;
 use std::path::PathBuf;
@@ -52,6 +53,20 @@ pub const PPQ: u32 = 96;
 pub const STEP: u32 = PPQ / 4;
 /// The colours a clip can be given, after its kind's own.
 pub const COLOURS: [u32; 9] = [0, 0xff7b7b, 0xffa54b, 0xf8d64c, 0x69e189, 0x48ded3, 0x6ab3fd, 0xb092fe, 0xfe7fc0];
+
+/// The colours a note can be given, after its channel's own. Each is also the MIDI channel, one to sixteen, the note
+/// goes out on, to a plugin or a synth that plays several parts: the clips' eight, then the same eight paler.
+pub const NOTE_COLOURS: [u32; 17] = {
+    let mut all = [0; 17];
+    let pale = [0xffc3bf, 0xffd8b0, 0xfcedb0, 0xbdf3c8, 0xaeefea, 0xbddcfe, 0xdacdfe, 0xfec5e3];
+    let mut k = 0;
+    while k < 8 {
+        all[k + 1] = COLOURS[k + 1];
+        all[k + 9] = pale[k];
+        k += 1;
+    }
+    all
+};
 
 /// A named place on the playlist's ruler, in steps.
 #[derive(Clone, Debug, PartialEq)]

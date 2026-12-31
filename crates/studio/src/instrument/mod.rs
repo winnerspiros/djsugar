@@ -53,6 +53,8 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn all_off(&mut self);
     /// A sounding note bent (semitones), pressed and slid (0 to 1); instruments without expression ignore it.
     fn expression(&mut self, _key: u8, _bend: f32, _pressure: f32, _slide: f32) {}
+    /// The MIDI channel, 0 to 15, the next note of `key` goes out on; only plugins have more than one.
+    fn channel(&mut self, _key: u8, _channel: u8) {}
     /// A sounding note placed left (-1) to right (1); instruments without voices of their own ignore it.
     fn pan(&mut self, _key: u8, _pan: f32) {}
     /// Where the song is, told before each step's notes; instruments with nothing in time with it ignore it.
@@ -509,6 +511,43 @@ mod tests {
         assert!((hz - 440.0).abs() < 6.0, "an octave up from 220 Hz: {hz} Hz");
         assert!(s.voices.iter().any(|v| v.key == 57 && v.pressure == 1.0));
         assert!(!s.voices.iter().any(|v| v.bend < 0.0), "a key not sounding is left alone");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_pitched_instrument_is_carried_by_a_slide_and_starts_the_next_note_plain() {
+        let mut bank = Bank::default();
+        // A second of A3, to be played from its own key.
+        let tone = |i: i32| (i as f32 * 220.0 / 48_000.0 * std::f32::consts::TAU).sin() * 0.5;
+        bank.insert(1, crate::Sample::mono(48_000.0, (0..96_000).map(tone).collect()));
+        let sampler = Kind::Sampler { sample: 1, slices: Vec::new() };
+        let kinds = [Kind::Synth, Kind::Deep { table: None }, Kind::Trio, Kind::Bass, Kind::Bass808, sampler];
+        for kind in kinds.into_iter().chain([Kind::Organ, Kind::Piano, Kind::Epiano, Kind::Struck]) {
+            let mut inst = InstrumentSpec::new(kind.clone()).build(&bank, 48_000.0);
+            let mut heard = |key: Option<u8>, bend: Option<f32>| {
+                if let Some(k) = key {
+                    inst.note_on(k, 0.8);
+                }
+                let (mut l, mut r) = (vec![0.0; 24_000], vec![0.0; 24_000]);
+                for (l, r) in l.chunks_mut(64).zip(r.chunks_mut(64)) {
+                    bend.iter().for_each(|b| inst.expression(57, *b, 0.0, 0.0));
+                    inst.render(l, r);
+                }
+                if key.is_none() {
+                    inst.note_off(57);
+                    (0..1500).for_each(|_| inst.render(&mut [0.0; 64], &mut [0.0; 64]));
+                }
+                crate::pitch::note(&crate::Sample::mono(48_000.0, l), 4800, 24_000)
+            };
+            let (plain, up, next) = (heard(Some(57), None), heard(None, Some(7.0)), heard(Some(57), None));
+            let (Some(plain), Some(up), Some(next)) = (plain, up, next) else {
+                panic!("{kind:?}: {plain:?}, {up:?}, {next:?}")
+            };
+            // An octave heard for another is the ear's doing, not the slide's.
+            let off = |x: f32| (x + 6.0).rem_euclid(12.0) - 6.0;
+            assert!(off(up - plain - 7.0).abs() < 0.3, "{kind:?}: carried a fifth up, {plain} to {up}");
+            assert!(off(next - plain).abs() < 0.3, "{kind:?}: the next note is plain, {plain} then {next}");
+        }
     }
 
     #[test]

@@ -579,6 +579,20 @@ impl Ui {
         self.state.context((x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale);
     }
 
+    /// The right button is let go of: what its drag began ends.
+    pub fn context_end(&mut self) {
+        self.state.create_side_up();
+    }
+
+    /// The middle button goes down or up at a point, in pixels: held, it moves the notes under it.
+    pub fn middle(&mut self, pressed: bool, x: f32, y: f32) {
+        if pressed {
+            self.state.create_pan((x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale);
+        } else {
+            self.state.create_side_up();
+        }
+    }
+
     /// Back: closes the top-most open layer, as Escape does; false when none was open.
     pub fn back(&mut self) -> bool {
         self.state.dismiss()
@@ -1210,6 +1224,8 @@ pub mod native {
                         (MouseButton::Left, ElementState::Pressed) => self.ui.pointer_down(MOUSE, x, y),
                         (MouseButton::Left, ElementState::Released) => self.ui.pointer_up(MOUSE, y),
                         (MouseButton::Right, ElementState::Pressed) => self.ui.context(x, y),
+                        (MouseButton::Right, ElementState::Released) => self.ui.context_end(),
+                        (MouseButton::Middle, state) => self.ui.middle(state == ElementState::Pressed, x, y),
                         (MouseButton::Back, ElementState::Pressed) => {
                             self.ui.back();
                         }

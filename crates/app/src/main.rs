@@ -76,6 +76,8 @@ mod linux {
                     }
                 }
                 Event::Button { button: 3, pressed: true } => self.ui.context(self.cursor.0, self.cursor.1),
+                Event::Button { button: 3, pressed: false } => self.ui.context_end(),
+                Event::Button { button: 2, pressed } => self.ui.middle(pressed, self.cursor.0, self.cursor.1),
                 Event::Button { button: 8, pressed: true } => {
                     self.ui.back();
                 }

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use djsugar_controllers::surface::{Profile, hello};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_SEND, Slot};
 
+use super::pianoroll_step::Hand;
 use super::{Cr, Create, PIANO, say};
 use crate::create::gear::{self, Goal, Map, Moved};
 use crate::create::links::{Did, Links, OPEN, Pickup, Tie};
@@ -195,7 +196,8 @@ impl Create {
     }
 
     /// Puts what is played on keyboards into the open pattern while recording: held as long as the keys were, where
-    /// the loop was, or stepped in one after another when stopped. Over the song it goes where the song is.
+    /// the loop was, or stepped in one after another when stopped (see [`super::pianoroll_step`]). Over the song it
+    /// goes where the song is.
     pub(super) fn take_keys(&mut self) {
         let Some(heard) = self.live.as_mut().map(Live::heard) else { return };
         let playing = self.live.as_ref().is_some_and(Live::playing);
@@ -207,14 +209,11 @@ impl Create {
             match h {
                 Heard::Down { key, vel, channel, playing } => {
                     self.capture.hear(now, key, vel);
-                    if self.recording && !playing {
-                        self.roll_records();
-                        self.edit();
-                        self.project.record(self.pattern, channel, key, vel, self.roll.marker);
-                        self.roll.marker += self.snap_ticks().max(1);
-                        self.roll_recorded();
+                    if !playing && (self.recording || self.roll.steps.on) {
+                        self.step_down(Hand::Midi, channel, key, vel);
                     }
                 }
+                Heard::Up { channel, key } => self.step_up(Hand::Midi, channel, key),
                 Heard::Note(channel, n) if self.recording => self.keep_take(channel, n),
                 Heard::Note(..) => {}
             }

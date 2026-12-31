@@ -182,6 +182,8 @@ pub type Sent = (Box<str>, [u8; 3]);
 pub enum Heard {
     /// A key going down on a channel, and whether the music plays.
     Down { channel: usize, key: u8, vel: u8, playing: bool },
+    /// A key let go.
+    Up { channel: usize, key: u8 },
     /// A note let go of, placed in the music as it plays.
     Note(usize, Note),
 }
@@ -204,6 +206,8 @@ pub struct Plan {
     pub click: bool,
     /// Steps of clicks before the music, while counting in.
     pub lead: u32,
+    /// The ticks of an open pattern played round, when that is not all of it.
+    pub part: Option<(u32, u32)>,
 }
 
 impl Live {
@@ -447,7 +451,17 @@ impl Live {
     /// Plays from the plan's start, after its count-in.
     pub fn play(&self) {
         self.studio.telemetry().meters.reset_loudness();
-        self.studio.locate(0);
+        let start = self.built.as_ref().and_then(|b| part(&b.0, b.1, b.2)).map_or(0, |p| i64::from(p.0) * TICK);
+        self.studio.locate(start);
+        self.studio.play();
+    }
+
+    /// Plays from `tick` of what is played, at once if it plays already.
+    pub fn play_at(&self, tick: u32) {
+        if !self.playing() {
+            self.studio.telemetry().meters.reset_loudness();
+        }
+        self.studio.locate(i64::from(tick) * TICK);
         self.studio.play();
     }
 
@@ -505,6 +519,13 @@ impl Live {
         for (vel, tick) in [(vel, tick), (0, tick + (studio::PPQ / 4) as f64)] {
             let _ = self.hear.try_send(Stroke { channel, key, vel, tick });
         }
+    }
+
+    /// A key of `channel` struck now, or let go at 0, told as a keyboard's is; it is heard by [`Live::audition`].
+    pub fn stroke(&self, channel: usize, key: u8, vel: u8) {
+        let Ok(channel) = u16::try_from(channel) else { return };
+        let _ = self.hear.try_send(Stroke { channel, key, vel, tick: self.studio.telemetry().tick() });
+        self.waiting.store(true, Ordering::Relaxed);
     }
 
     /// The sounds decoded so far, to add to.
@@ -603,6 +624,8 @@ impl Live {
             s.tick -= late;
             if s.vel > 0 {
                 out.push(Heard::Down { channel: usize::from(s.channel), key: s.key, vel: s.vel, playing });
+            } else {
+                out.push(Heard::Up { channel: usize::from(s.channel), key: s.key });
             }
             if playing && let Some((c, n)) = self.take.stroke(s, here) {
                 out.push(Heard::Note(c, n));
@@ -827,8 +850,18 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     }
     let span = i64::from(steps * super::STEP) * TICK;
     let start = i64::from(lead * super::STEP) * TICK;
-    b.project.looped = Some((start, start + span));
+    b.project.looped = Some(match part(p, what, plan) {
+        Some((a, z)) => (i64::from(a) * TICK, i64::from(z) * TICK),
+        None => (start, start + span),
+    });
     (b, span)
+}
+
+/// The ticks of its pattern `plan` plays round: none while counting in, which leads to the pattern's start.
+fn part(p: &Project, what: What, plan: Plan) -> Option<(u32, u32)> {
+    let What::Pattern(i) = what else { return None };
+    let len = p.patterns.get(i)?.ticks();
+    plan.part.filter(|_| plan.lead == 0).map(|(a, b)| (a, b.min(len))).filter(|(a, b)| a < b)
 }
 
 /// The metronome under the launcher's timeline: a bar of clicks, looped, as launches count in the song's metre.
@@ -1006,8 +1039,9 @@ mod tests {
         assert!(live.waiting());
         let heard = live.heard();
         assert_eq!(heard[0], Heard::Down { channel: c, key: 64, vel: 127, playing: true });
-        let Heard::Note(to, n) = heard[1] else { panic!("{heard:?}") };
-        assert_eq!((to, n.pitch, n.vel, heard.len()), (c, 64, 127, 2));
+        assert_eq!(heard[1], Heard::Up { channel: c, key: 64 });
+        let Heard::Note(to, n) = heard[2] else { panic!("{heard:?}") };
+        assert_eq!((to, n.pitch, n.vel, heard.len()), (c, 64, 127, 3));
         assert!(!live.waiting());
         assert_eq!(live.moved().last(), Some(&("Keys".into(), [0xB0, 1, 9])), "a knob turned reaches MIDI learn");
         // A pad plays its channel of the rack, on the key its steps play.

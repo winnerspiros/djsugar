@@ -94,7 +94,8 @@ roxmltree.opt-level = "s"
 # keep their code, an account without Premium no longer ends the app, and the build reads no git or clock.
 [patch.crates-io]
 # flacenc 0.5.1 (latest) asks for heapless 0.8.0, unsound (RUSTSEC-2026-0574..0582, fixed in 0.9.4): vendored with
-# heapless 0.9.4 until upstream moves.
+# heapless 0.9.4 until upstream moves, and with a change marked "DJ Sugar": loud 24-bit noise is no longer written
+# hundreds of times longer than it is.
 flacenc = { path = "crates/vendor/flacenc" }
 # paste is unmaintained (RUSTSEC-2024-0436; lofty and rustls-rustcrypto use it): its maintained successor pastey
 # under paste's name.
