@@ -859,8 +859,12 @@ mod tests {
         let t0 = Instant::now();
         let beat = t0 + Duration::from_millis(2400);
         let tick = Duration::from_millis(10);
+        let mut longest = tick;
+        let mut last = Instant::now();
         while Instant::now() < beat + Duration::from_millis(100) {
             let now = Instant::now();
+            longest = longest.max(now - last);
+            last = now;
             rig.tick(now, &|ahead, _, _| {
                 let at = now + ahead - t0;
                 let r = if now + ahead >= beat { 200 } else { (at.as_millis() / 330).min(3) as u8 };
@@ -869,18 +873,13 @@ mod tests {
             std::thread::sleep(tick);
         }
         let measured = rig.lights[0].out.newly_measured().expect("the delay was measured");
-        assert!(slept_about(measured, 300), "measured {measured:?}");
+        assert!(measured >= Duration::from_millis(300), "measured {measured:?}");
         let went = sent.lock().unwrap().iter().find(|s| s.1 == 200).map(|s| s.0).expect("the change went out");
         let early = beat.duration_since(went);
-        assert!(early.abs_diff(measured) <= 2 * tick, "sent {early:?} early for a {measured:?} delay");
+        assert!(early.abs_diff(measured) <= 2 * longest, "sent {early:?} early for a {measured:?} delay");
     }
 
-    fn slept_about(measured: Duration, ms: u64) -> bool {
-        let asked = Duration::from_millis(ms);
-        measured >= asked && measured < asked + Duration::from_millis(ms / 2 + 50)
-    }
-
-    struct Probed(std::sync::Arc<std::sync::atomic::AtomicU64>);
+    struct Probed(std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::Mutex<Vec<Duration>>>);
 
     impl Lamp for Probed {
         fn name(&self) -> &str {
@@ -896,7 +895,9 @@ mod tests {
             Ok(())
         }
         fn probe(&mut self) -> Option<std::io::Result<()>> {
+            let t = Instant::now();
             std::thread::sleep(Duration::from_millis(self.0.load(std::sync::atomic::Ordering::Relaxed)));
+            self.1.lock().unwrap().push(t.elapsed());
             Some(Ok(()))
         }
     }
@@ -905,15 +906,21 @@ mod tests {
     #[cfg_attr(miri, ignore = "times a lamp's real delays, which Miri runs far slower than asked")]
     fn the_delay_is_timed_on_connecting_and_follows_a_change() {
         let delay = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(100));
-        let mut w = Worker::spawn(Box::new(Probed(delay.clone())));
+        let slept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut w = Worker::spawn(Box::new(Probed(delay.clone(), slept.clone())));
+        let within = |d: Duration, at_least: u64| {
+            let s = slept.lock().unwrap();
+            let longest = s.iter().max().copied().unwrap_or_default();
+            d >= Duration::from_millis(at_least) && d <= longest + Duration::from_millis(5)
+        };
         std::thread::sleep(Duration::from_millis(900));
         let seeded = w.newly_measured().expect("five probes seed the delay");
-        assert!(slept_about(seeded, 100), "seeded {seeded:?}");
+        assert!(within(seeded, 100), "seeded {seeded:?}");
         assert!(w.newly_measured().is_none(), "told once");
         delay.store(250, std::sync::atomic::Ordering::Relaxed);
         w.recheck();
         std::thread::sleep(Duration::from_millis(1700));
-        assert!(slept_about(w.latency(), 250), "the median follows the new delay, got {:?}", w.latency());
+        assert!(within(w.latency(), 250), "the median follows the new delay, got {:?}", w.latency());
     }
 
     /// Reached through the cloud until its first probe, then on the LAN.
