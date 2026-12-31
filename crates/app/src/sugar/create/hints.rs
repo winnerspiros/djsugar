@@ -673,7 +673,7 @@ fn mix(t: Mx) -> Hint {
         Mx::InStep => ("Every strip waits for the slowest effect, so all play together", ""),
         Mx::Hold => ("How long the meters' peaks stay", ""),
         Mx::Map | Mx::Node(_) => ("What plays into what, drawn as a map", ""),
-        Mx::Follow(_) => ("Knobs that follow a sound, and the strip's time", ""),
+        Mx::Follow(_) => ("Knobs that follow how loud a sound is", ""),
         Mx::Auto(_) => ("Sets levels, sides and room for every part, to hear before you keep it", ""),
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => ("", ""),

@@ -80,6 +80,7 @@ mod style_icons;
 mod style_marks;
 mod wave;
 mod wave_draw;
+#[allow(dead_code, reason = "called once the system's own windows show views")]
 mod windows;
 use crate::create::arrange;
 use crate::create::ideas;
