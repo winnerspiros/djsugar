@@ -365,8 +365,9 @@ fn listen(rate: u32, frames: &[[f32; 2]]) -> Option<Vec<Beat>> {
         let (same, other): (Vec<usize>, Vec<usize>) =
             left.iter().partition(|&&k| k == best || one_beat(pairs[best], pairs[k]));
         left = other;
+        // A fill or a break heard once is none.
         if same.len() < TWICE && !found.is_empty() {
-            break;
+            continue;
         }
         let all: Vec<&[Cell]> = same.iter().map(|&k| &cells[k * 2 * bar..][..2 * bar]).collect();
         let beat = Beat { bpm: bpm as f32, beats: count, rows: strokes(&all, f64::from(rate), bpm) };
