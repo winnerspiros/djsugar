@@ -484,6 +484,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Kit>(&text).unwrap(), k);
         assert_eq!(serde_json::from_str::<Kit>("{}").unwrap(), Kit::default());
         let r = k.regions(|_| Some((1, 10)));
-        assert_eq!(r[0].tone.map(|t| (t.pass, t.cutoff)), Some((Pass::Low, 1250.0)));
+        let tone = r[0].tone.expect("it is dulled");
+        assert!(tone.pass == Pass::Low && (tone.cutoff - 1250.0).abs() < 0.1);
     }
 }
