@@ -171,6 +171,10 @@ impl Instrument for Drum {
         self.hits.iter().all(|h| !h.on)
     }
 
+    fn voices(&self) -> usize {
+        self.hits.iter().filter(|h| h.on).count()
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         if let Some(d) = PARAMS.get(index) {
             self.p[index] = value.clamp(d.min, d.max);

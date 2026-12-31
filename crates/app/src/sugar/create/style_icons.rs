@@ -8,6 +8,9 @@ use sugar_ui::Painter;
 pub enum Icon {
     Play,
     Stop,
+    Pause,
+    /// Back to the start.
+    Start,
     Rec,
     Undo,
     Redo,
@@ -93,7 +96,7 @@ pub enum Icon {
     Swap,
     Shrink,
     Prev,
-    Start,
+    Before,
     End,
     Duck,
 }
@@ -118,6 +121,8 @@ fn parts(mark: Icon) -> &'static [Part] {
     match mark {
         Icon::Play => &[Tri([(-7, -10), (-7, 10), (10, 0)])],
         Icon::Stop => &[Fill(-8, -8, 16, 16, 3)],
+        Icon::Pause => &[Fill(-8, -9, 6, 18, 2), Fill(2, -9, 6, 18, 2)],
+        Icon::Start => &[Tri([(9, -9), (9, 9), (-6, 0)]), Fill(-10, -9, 4, 18, 1)],
         Icon::Rec => &[Dot(0, 0, 9)],
         Icon::Undo => {
             &[Path(&[(-4, -10), (-9, -5), (-4, 0)]), Line(-9, -5, 3, -5), Arc(3, 2, 8, 0, 12), Line(3, 9, -3, 9)]
@@ -357,7 +362,7 @@ fn parts(mark: Icon) -> &'static [Part] {
             Path(&[(7, -5), (3, 0), (7, 5)]),
         ],
         Icon::Prev => &[Box(1, -6, 9, 12, 2), Line(-4, 0, -11, 0), Path(&[(-7, -4), (-11, 0), (-7, 4)])],
-        Icon::Start => &[Line(-10, -8, -10, 8), Line(-5, 0, 10, 0), Path(&[(-1, -5), (-6, 0), (-1, 5)])],
+        Icon::Before => &[Line(-10, -8, -10, 8), Line(-5, 0, 10, 0), Path(&[(-1, -5), (-6, 0), (-1, 5)])],
         Icon::End => &[Line(10, -8, 10, 8), Line(5, 0, -10, 0), Path(&[(1, -5), (6, 0), (1, 5)])],
     }
 }

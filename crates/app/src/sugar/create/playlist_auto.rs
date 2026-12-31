@@ -404,7 +404,7 @@ impl Create {
         if self.list.auto.moves.is_empty() {
             return;
         }
-        let at = self.playhead().filter(|_| self.recording && self.song && !self.launch);
+        let at = self.playhead().filter(|_| self.takes_knobs() && self.song && !self.launch);
         let Some(at) = at else {
             let done = std::mem::take(&mut self.list.auto.moves);
             return self.write_moves(done);

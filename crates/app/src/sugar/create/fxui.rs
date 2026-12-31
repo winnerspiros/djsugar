@@ -18,7 +18,7 @@ use super::mixer::keys::listens;
 use super::mixer::{SAFE, TINY, VALUE, cut, tint_of, toggle};
 use super::{Cr, Create, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::look;
-use crate::create::{CHANNEL_PITCH, Ear, Insert, KNOBS, SLOTS, effect_kind};
+use crate::create::{CHANNEL_PITCH, Ear, Insert, KNOBS, SLOTS, TEMPO, effect_kind};
 use crate::state::{State, Target};
 
 /// How far a finger goes, in points, to turn a knob all the way; and how much finer with Shift held.
@@ -441,15 +441,20 @@ impl Create {
         self.project.set_learned(id, u);
     }
 
-    /// A wheel over the dial of `id`; turned on by the same wheel, it stays one step to undo.
-    pub(super) fn turn_wheel(&mut self, id: ParamId, dy: f32, fine: bool) {
-        self.turned(id);
+    /// The step to undo a wheel over `id` makes, one for all it turns in one go.
+    pub(super) fn wheel_edit(&mut self, id: ParamId) {
         let now = crate::clock::now();
         let same = self.fx.wheeled.is_some_and(|(was, at)| was == id && crate::clock::elapsed(at) < SAME_TURN);
         if !same {
             self.edit();
         }
         self.fx.wheeled = Some((id, now));
+    }
+
+    /// A wheel over the dial of `id`; turned on by the same wheel, it stays one step to undo.
+    pub(super) fn turn_wheel(&mut self, id: ParamId, dy: f32, fine: bool) {
+        self.turned(id);
+        self.wheel_edit(id);
         if let Some(at) = self.dial_at(id) {
             self.dial_to(id, at + dy.signum() * if fine { NOTCH * FINE } else { NOTCH });
         }
@@ -457,6 +462,11 @@ impl Create {
 
     /// The value of `id` as it is typed: decibels for a level, percent for a share or a pan, else the knob's own.
     pub(super) fn knob_value(&self, id: ParamId) -> Option<String> {
+        if id == TEMPO {
+            let mut line = String::new();
+            super::transport::bpm_text(&mut line, self.project.bpm);
+            return Some(line);
+        }
         self.knob_at(id, self.project.learned(id)?).map(|x| x.0)
     }
 
@@ -474,6 +484,13 @@ impl Create {
 
     /// A value typed for `id`, as [`Create::knob_value`] shows it.
     pub(super) fn knob_typed(&mut self, id: ParamId, text: &str) {
+        // A song can go slower and faster than the controls of the gear turn it.
+        if id == TEMPO {
+            if let Some(v) = number(text) {
+                self.project.bpm = crate::create::pulse::tempo(v);
+            }
+            return;
+        }
         if let Some(place) = self.knob_read(id, text) {
             self.project.set_learned(id, place);
         }

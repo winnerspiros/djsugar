@@ -14,6 +14,7 @@ use super::{
     record::Rc,
     shell::Sh,
     sound::Sp,
+    transport::Tp,
 };
 
 /// The mark `t` is known by, and the group of a tool row it stands with: what is chosen or placed, what is done to
@@ -70,6 +71,8 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Shell(Sh::Tap) => (Icon::Tempo, 0),
         Cr::Shell(Sh::Ask) => (Icon::Eye, 0),
         Cr::Key(_) => (Icon::Search, 0),
+        Cr::Transport(Tp::Pause) => (Icon::Pause, 0),
+        Cr::Transport(Tp::Start) => (Icon::Start, 0),
         _ => return None,
     })
 }
@@ -372,7 +375,7 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
                 }
                 Pick::Step => Icon::Select,
                 Pick::Rest => Icon::End,
-                Pick::Before => Icon::Start,
+                Pick::Before => Icon::Before,
             },
             4,
         ),

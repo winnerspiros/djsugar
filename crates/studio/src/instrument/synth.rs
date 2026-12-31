@@ -227,6 +227,10 @@ impl Instrument for Synth {
         self.voices.iter().all(|v| v.amp.is_idle())
     }
 
+    fn voices(&self) -> usize {
+        self.voices.iter().filter(|v| !v.amp.is_idle()).count()
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         if let Some(d) = SYNTH_PARAMS.get(index) {
             self.p[index] = value.clamp(d.min, d.max);

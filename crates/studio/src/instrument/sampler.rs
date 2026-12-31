@@ -931,6 +931,10 @@ impl Instrument for Sampler {
         self.voices.iter().all(|v| v.env.stage == Stage::Idle)
     }
 
+    fn voices(&self) -> usize {
+        self.voices.iter().filter(|v| v.env.stage != Stage::Idle).count()
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         if let Some(d) = SAMPLER_PARAMS.get(index) {
             self.p[index] = value.clamp(d.min, d.max);

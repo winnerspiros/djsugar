@@ -134,6 +134,8 @@ struct Source {
     rides: Vec<Compiled>,
     /// `out` and `extras` are all zeros.
     quiet: bool,
+    /// Audio clips heard in the last block.
+    clips: usize,
     /// The clips' own cuts: a stop, a jump, or an edit of the one that sounds.
     mend: Mend,
 }
@@ -493,6 +495,7 @@ impl Graph {
                     faders: t.outputs.iter().map(|_| bare_fader(t, p, bank, setup)).collect(),
                     rides: Vec::new(),
                     quiet: true,
+                    clips: 0,
                     mend: Mend::default(),
                 }
             })
@@ -893,6 +896,11 @@ impl Graph {
         }
     }
 
+    /// The voices and audio clips sounding now, on every track together.
+    pub(crate) fn voices(&self) -> usize {
+        self.sources.iter().map(|s| s.clips + s.play.as_ref().map_or(0, |(i, _)| i.voices())).sum()
+    }
+
     /// The nanoseconds of work in the last block, on all cores together.
     pub(crate) fn work(&self) -> u64 {
         self.took.iter().map(|t| u64::from(t.load(Ordering::Relaxed))).sum()
@@ -1069,6 +1077,7 @@ impl Source {
     }
 
     fn run(&mut self, tempo: &TempoMap, clock: Clock, n: usize) {
+        self.clips = 0;
         if !self.sounds(clock, n) {
             if !self.quiet {
                 self.hush(BLOCK);
@@ -1177,9 +1186,12 @@ impl Source {
     /// The audio clips from sample `pos` of the song, over the frames `from..to`.
     fn clips(&mut self, pos: u64, from: usize, to: usize) {
         let end = pos + (to - from) as u64;
+        let mut heard = 0;
         for s in self.spans.iter().take_while(|s| s.start < end).filter(|s| s.end > pos) {
             s.mix(pos, &mut self.out.l[from..to], &mut self.out.r[from..to]);
+            heard += 1;
         }
+        self.clips = self.clips.max(heard);
     }
 
     fn chase(&mut self, pos: u64) {

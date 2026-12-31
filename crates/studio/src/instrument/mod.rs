@@ -75,6 +75,10 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn idle(&self) -> bool {
         false
     }
+    /// How many voices sound now, for the load meter; one for an instrument that keeps no count.
+    fn voices(&self) -> usize {
+        usize::from(!self.idle())
+    }
     /// Frames its sound comes late.
     fn latency(&self) -> usize {
         0

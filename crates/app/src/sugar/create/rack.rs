@@ -1237,7 +1237,7 @@ impl Create {
         let seen = page * fit..(page * fit + fit).min(len);
         let x0 = r.x + left - (page * fit) as f32 * cell;
         (self.rack.x0, self.rack.cell, self.rack.seen) = (x0, cell, (seen.start, seen.end));
-        let playing = self.playhead().filter(|_| !self.song).map(|a| a as usize % len.max(1));
+        let playing = self.head().filter(|_| !self.song).map(|a| a as usize % len.max(1));
         // The ruler: each beat numbered, the bar's first brighter, the step playing lit.
         let bar = (self.project.bar_steps() as usize).max(1);
         let mut line = std::mem::take(&mut self.rack.line);

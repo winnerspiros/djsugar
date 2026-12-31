@@ -1219,7 +1219,7 @@ impl Create {
                 let hi = tempo.get(i + 1).map_or(u32::MAX, |q| q.0 - 1);
                 let to = ((step as f32 + dx / g.px) / 4.0).round() * 4.0;
                 let per = (TEMPO_HI - TEMPO_LO) / self.touch.tempo_lane.h.max(1.0);
-                tempo[i] = ((to.max(0.0) as u32).clamp(lo, hi.max(lo)), (bpm - dy * per).clamp(40.0, 240.0).round());
+                tempo[i] = ((to.max(0.0) as u32).clamp(lo, hi.max(lo)), pulse::tempo((bpm - dy * per).round()));
             }
             Hold::Rows(from) => self.scroll[2] = (from - dy).max(0.0),
             Hold::List(from, _) => self.list.menu_scroll = (from - dy).max(0.0),
@@ -1503,7 +1503,7 @@ impl Create {
     /// Moves where playing starts to `step`; while the song plays it goes on from there.
     pub(super) fn go(&mut self, s: &mut State, step: u32) {
         self.cursor = step;
-        self.midi.paused = None;
+        self.unpause();
         if self.live.as_ref().is_some_and(Live::playing) && self.what() == What::Song {
             self.play_from(s, self.plan(false));
         }

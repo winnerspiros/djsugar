@@ -278,7 +278,7 @@ impl Create {
         self.panel.keyed.clear();
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.look_for_sounds(false);
-        self.midi.paused = None;
+        self.unpause();
         self.saved();
         self.clamp();
     }

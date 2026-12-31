@@ -19,10 +19,11 @@ use super::rack::{self, Rk};
 use super::record::Rc;
 use super::shell::Sh;
 use super::sound::Sp;
+use super::transport::{Sheet, Tp};
 use super::wave::Wt;
 use super::windows::Wn;
 use super::*;
-use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
+use crate::create::SONG_PITCH;
 
 /// What a control does, and the key that does it too.
 pub(super) type Hint = (&'static str, &'static str);
@@ -31,17 +32,17 @@ pub(super) type Hint = (&'static str, &'static str);
 pub(super) fn hint(t: Cr) -> Hint {
     match t {
         Cr::Play => ("Plays from the cursor, or stops", "Space"),
-        Cr::Record => ("Records the keys you play, and the knobs you turn, while it plays", "R"),
-        Cr::Click => ("The metronome", "Ctrl M"),
-        Cr::CountIn => ("Counts a bar before recording starts", "Ctrl P"),
+        Cr::Record => ("Records the keys you play and the knobs you turn, while it plays; hold for how", "R"),
+        Cr::Click => ("The metronome; hold for its sound", "Ctrl M"),
+        Cr::CountIn => ("Counts in before recording starts; hold for how long", "Ctrl P"),
         Cr::Learn => ("Touch a knob, then move a control on your keyboard to join them", "Ctrl Shift K"),
         Cr::Mode => ("Play the open pattern round and round, or the whole song", "L"),
         Cr::Tempo(_) => ("The tempo a step slower or faster", ""),
-        Cr::Turn(id) if id == TEMPO_ID => ("Drag for the tempo, with Shift finely; hold to type it", ""),
         Cr::Turn(SONG_PITCH) => ("Moves the whole song up or down, drums left as they are; double tap for none", ""),
         Cr::Turn(_) => ("Drag to turn, with Shift finely; double tap to put back; hold for more", ""),
         Cr::Fader(_) => ("Drag for the level, with Shift finely; double tap for 0 dB", ""),
-        Cr::Sig => ("Beats to a bar", ""),
+        Cr::Sig => ("The time signature: beats to a bar and what a beat is", ""),
+        Cr::Transport(t) => transport(t),
         Cr::Undo => ("Takes the last change back", "Ctrl Z"),
         Cr::Redo => ("Puts it in again", "Ctrl Y"),
         Cr::Save => ("Keeps the song; the version before it goes to Backups", "Ctrl S"),
@@ -479,6 +480,41 @@ fn more(t: Mo) -> Hint {
         _ => "",
     };
     (say, if t == Mo::Close { "Shift Delete" } else { "" })
+}
+
+fn transport(t: Tp) -> Hint {
+    match t {
+        Tp::Pause => ("Holds playing where it is, and goes on from there", "Ctrl Space"),
+        Tp::Mode(_) => ("Play the open pattern round and round, or the whole song", "L"),
+        Tp::Start => ("Back to the start", ""),
+        Tp::Clock => ("Where the music is: tap for bars or minutes, drag to move through it", ""),
+        Tp::Bpm => ("The tempo: drag up or down, across for hundredths; tap for more, hold to tie it", ""),
+        Tp::Open(Sheet::Engine) => ("How hard the engine works, and the voices sounding; tap for what they cost", ""),
+        Tp::Open(Sheet::Tempo) => ("The tempo typed, tapped, doubled or halved", ""),
+        Tp::Open(Sheet::Metre) => ("Beats to a bar and what a beat is", ""),
+        Tp::Open(Sheet::Click) => ("The metronome's sound and level", ""),
+        Tp::Open(Sheet::Record) => ("What recording takes, and how it starts", ""),
+        Tp::Shut => ("Shuts the sheet", ""),
+        Tp::By(_) => ("The tempo by hundredths", ""),
+        Tp::Times(_) => ("The tempo doubled or halved", ""),
+        Tp::Deck => ("The tempo of the song on the deck", ""),
+        Tp::Type => ("Type the tempo", ""),
+        Tp::Beats(_) => ("Beats to a bar", ""),
+        Tp::Unit(_) => ("What note a beat is", ""),
+        Tp::Sig(..) => ("Beats to a bar and what a beat is", ""),
+        Tp::Here(_) => ("For the whole song, or from the cursor's bar on", ""),
+        Tp::Sound(_) => ("What the metronome sounds like", ""),
+        Tp::Split(_) => ("Clicks to a beat", ""),
+        Tp::Level => ("How loud the metronome is", ""),
+        Tp::Accent => ("The first beat of a bar louder", ""),
+        Tp::Only => ("The metronome is heard only while recording", ""),
+        Tp::Bars(_) => ("Bars counted in", ""),
+        Tp::Every => ("The count-in comes before every play, not only a take", ""),
+        Tp::Wait => ("Playing waits for the first key you strike, and starts with it", ""),
+        Tp::Notes => ("Recording takes the keys you play", ""),
+        Tp::Knobs => ("Recording takes the knobs you turn", ""),
+        Tp::Forget => ("Forgets the sound that came late", ""),
+    }
 }
 
 fn in_rack(t: Rk) -> Hint {
