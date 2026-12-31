@@ -21,6 +21,7 @@ mod edit;
 mod export;
 mod files;
 mod fxui;
+mod fxui_fm;
 mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fxui_plug;

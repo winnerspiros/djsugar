@@ -613,6 +613,12 @@ impl Create {
         p.text_in(x + 46.0, y + 17.0, 114.0, kit::TITLE, &name);
         p.text_in(x + 46.0, y + 32.0, 114.0, kit::CAPTION, kind);
         x += 168.0;
+        let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
+        // The FM synth's grid takes the room between the name and what stands over its other half.
+        let raised = self.fm_raised(body);
+        if raised {
+            x = r.x + r.w - 8.0 - super::fxui_fm::ASIDE;
+        }
         let hear = Target::Create(Cr::Sound(Sp::Hear));
         let face = (Some(kit::Icon::Play), "Hear");
         kit::tool(p, s, Rect::new(x, y, 84.0, 36.0), face, kit::Look::Main(SUGAR), hear);
@@ -620,9 +626,18 @@ impl Create {
         let on = self.rec.recording();
         let rec = if on { format!("Stop {:.1}s", self.rec.seconds()) } else { "Record".to_owned() };
         let rx = x;
-        x = chip(p, s, Rect::new(x, y, 104.0, 36.0), &rec, on, Cr::Sound(Sp::Record)) + 6.0;
+        // On a phone held upright its mark alone stands before the last button.
+        let w = if r.x + r.w - 92.0 - x < 104.0 { TOUCH } else { 104.0 };
+        if w < 104.0 {
+            let look = if on { kit::Look::On(kit::REC) } else { kit::Look::Plain };
+            let b = Rect::new(x, y, w, 36.0);
+            kit::icon_button(p, s, b, kit::Icon::Mic, look, Target::Create(Cr::Sound(Sp::Record)));
+            x += w + 6.0;
+        } else {
+            x = chip(p, s, Rect::new(x, y, w, 36.0), &rec, on, Cr::Sound(Sp::Record)) + 6.0;
+        }
         if on {
-            p.rect(rx + 4.0, y + 32.0, 96.0 * self.rec.level().min(1.0), 3.0, 1.5, TEXT);
+            p.rect(rx + 4.0, y + 32.0, (w - 8.0) * self.rec.level().min(1.0), 3.0, 1.5, TEXT);
         }
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
             x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "Edit", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
@@ -632,7 +647,6 @@ impl Create {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
         self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
-        let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
         if self.knobs_shown() {
             return self.synth_panel(p, s, body);
         }

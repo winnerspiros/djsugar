@@ -10,6 +10,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::fxui::{Fx, Item, Over};
+use super::fxui_fm;
 use super::fxui_pics::{peaks, trace};
 use super::kit::{self, S1, S2, S3};
 use super::mixer::{TINY, cut};
@@ -20,6 +21,8 @@ use crate::state::{State, Target};
 
 /// How wide the sections stand, and the room a picture takes beside the knobs or over them.
 const PARTS: f32 = 150.0;
+/// Under this width the sections are stepped through over the knobs instead.
+const NARROW: f32 = 560.0;
 const RATE: f32 = 48_000.0;
 /// The note drawn: how long it is held, how long it may ring, and the columns its loudness is drawn in.
 const HELD: f32 = 1.0;
@@ -111,8 +114,27 @@ impl Create {
             let names = spec.choices(usize::from(id.index.saturating_sub(CHANNEL_KNOB)));
             return self.place_list(p, s, body, id, names);
         }
+        let row = |(n, x): (usize, &(&str, usize, usize))| (x.0.to_owned(), n == part, Fx::Part(n as u8), None);
+        match self.fx.over {
+            Over::Parts => {
+                let rows: Vec<_> = parts.iter().enumerate().map(row).collect();
+                return self.list_rows(p, s, body, &rows);
+            }
+            Over::Routes if spec.kind == Kind::Fm => return self.fm_routes(p, s, body, &spec),
+            _ => {}
+        }
         let turned = !self.project.channels[c].knobs.is_empty();
-        if parts.len() > 1 || turned {
+        if body.w < NARROW && (parts.len() > 1 || turned) {
+            let plain = if turned { 110.0 } else { 0.0 };
+            let steps = Rect::new(body.x, body.y, body.w - plain, TOUCH);
+            let names: Vec<&str> = parts.iter().map(|x| x.0).collect();
+            self.steps(p, s, steps, ("Section", true), &names, part, Cr::Fx(Fx::Parts), |n| Cr::Fx(Fx::Part(n)));
+            if turned {
+                let b = Rect::new(body.x + body.w - plain + S1, body.y, plain - S1, TOUCH);
+                chip(p, s, b, "As it came", false, Cr::Fx(Fx::Plain));
+            }
+            body = Rect::new(body.x, body.y + TOUCH + S2, body.w, body.h - TOUCH - S2);
+        } else if parts.len() > 1 || turned {
             let side = Rect::new(body.x, body.y, PARTS, body.h);
             hit(s, side, Target::Create(Cr::Fx(Fx::Ground)));
             let rows = parts.len() + usize::from(turned);
@@ -130,6 +152,12 @@ impl Create {
             }
             body = Rect::new(body.x + PARTS + S3, body.y, body.w - PARTS - S3, body.h);
         }
+        if spec.kind == Kind::Fm && part == 0 {
+            let raised = self.fm_raised(r);
+            return self.fm_matrix(p, s, body, &spec, raised);
+        }
+        let operator = fxui_fm::operator(part).filter(|_| spec.kind == Kind::Fm);
+        let tint = operator.map_or(tint, look::hue);
         let (_, first, count) = parts[part];
         let items: Vec<Item> = (first..(first + count).min(descs.len()))
             .filter_map(|n| {
@@ -137,7 +165,7 @@ impl Create {
                 let v = spec.value(n);
                 Some(Item {
                     id,
-                    name: descs[n].name.into(),
+                    name: if operator.is_some() { fxui_fm::short(descs[n].name).into() } else { descs[n].name.into() },
                     text: spec.text(n, v),
                     places: spec.choices(n),
                     v,
@@ -153,12 +181,18 @@ impl Create {
             let h = (body.h * 0.36).floor();
             (Rect::new(body.x, body.y, body.w, h), Rect::new(body.x, body.y + h + S2, body.w, body.h - h - S2))
         };
-        self.note_heard(p, s, pic, &spec, tint);
+        match operator {
+            Some(o) => self.op_picture(p, s, pic, &spec, o),
+            None if spec.kind == Kind::Fm && part == fxui_fm::DRAWN_PART => {
+                self.drawn_picture(p, s, pic, &spec, tint);
+            }
+            None => self.note_heard(p, s, pic, &spec, tint),
+        }
         self.board(p, s, board, &items, tint);
     }
 
     /// One note of `spec` drawn in `r`: its loudness from the key down to its end, and its wave; a tap plays it.
-    fn note_heard(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec, tint: u32) {
+    pub(super) fn note_heard(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec, tint: u32) {
         kit::well(p, r);
         hit(s, r, Target::Create(Cr::Sound(sound::Sp::Hear)));
         if !spec.kind.samples().is_empty() {

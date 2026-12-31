@@ -235,6 +235,7 @@ fn fx(t: Fx) -> Option<(Icon, u8)> {
         Fx::Knobs => (Icon::Tools, 1),
         Fx::Step(by) => (if by < 0 { Icon::Left } else { Icon::Right }, 1),
         Fx::Page => (Icon::Next, 1),
+        Fx::Fm(t) => (super::fxui_fm::mark(t)?, 1),
         _ => return None,
     })
 }
