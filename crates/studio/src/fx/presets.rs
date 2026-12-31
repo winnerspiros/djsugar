@@ -48,7 +48,12 @@ impl EffectKind {
             EffectKind::Bands => BANDS,
             EffectKind::Tremolo => TREMOLO,
             EffectKind::Rotary => ROTARY,
-            EffectKind::Plugin(_) => &[],
+            EffectKind::StepGate => STEPS,
+            EffectKind::Beat => BEAT,
+            EffectKind::PitchShift => PITCH,
+            EffectKind::Tune => TUNE,
+            EffectKind::FreqShift => SHIFT,
+            EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
 }
@@ -260,6 +265,57 @@ const ROTARY: &[Preset] = &[
     p("Fast organ", &[(0, 2.0)]),
     p("Growling", &[(0, 2.0), (1, 16.0), (2, 0.8)]),
     p("Guitar", &[(1, 2.0), (3, -0.4), (4, 0.7)]),
+];
+const STEPS: &[Preset] = &[
+    p("Trance", &[]),
+    p(
+        "Off beats",
+        &[
+            (0, 0.0),
+            (1, 0.0),
+            (3, 1.0),
+            (4, 0.0),
+            (5, 0.0),
+            (6, 1.0),
+            (7, 1.0),
+            (8, 0.0),
+            (10, 1.0),
+            (13, 0.0),
+            (17, 8.0),
+        ],
+    ),
+    p("Straight eighths", &[(1, 0.0), (17, 2.0), (18, 0.9)]),
+    p("Soft pulse", &[(1, 0.4), (17, 2.0), (16, 0.5), (19, 0.8)]),
+    p("Helicopter", &[(1, 1.0), (17, 1.0), (16, 0.125), (18, 0.5)]),
+];
+const BEAT: &[Preset] = &[
+    p("Stutter the last beat", &[]),
+    p("Roll", &[(1, 0.125), (2, 1.0), (4, 0.6)]),
+    p("Turn it round", &[(0, 2.0), (1, 0.5), (2, 1.0)]),
+    p("Stop every eight", &[(0, 3.0), (2, 2.0), (3, 8.0)]),
+    p("Half speed", &[(0, 4.0), (1, 2.0), (2, 4.0), (3, 4.0)]),
+    p("Scratch", &[(0, 5.0), (1, 0.5), (2, 1.0)]),
+];
+const PITCH: &[Preset] = &[
+    p("Octave down", &[(0, -12.0)]),
+    p("Octave up", &[(0, 12.0)]),
+    p("A fifth beside", &[(3, 0.7)]),
+    p("A third beside", &[(2, 4.0), (3, 0.6)]),
+    p("Thicker", &[(1, 9.0), (2, -0.1), (3, 0.8), (4, 0.6)]),
+];
+const TUNE: &[Preset] = &[
+    p("Natural", &[(2, 120.0), (3, 0.8)]),
+    p("Tight", &[(2, 25.0)]),
+    p("Robot", &[(2, 0.0)]),
+    p("Deep voice", &[(4, -5.0), (5, -3.0)]),
+    p("Small voice", &[(4, 7.0), (5, 4.0)]),
+];
+const SHIFT: &[Preset] = &[
+    p("Bell", &[(0, 340.0), (2, 2.0)]),
+    p("Climbing echo", &[(0, 0.0), (1, 6.0), (3, 0.85), (4, 180.0), (5, 0.5)]),
+    p("Falling away", &[(0, -40.0), (3, 0.8), (4, 90.0), (5, 0.5)]),
+    p("Slow swirl", &[(0, 0.0), (1, 0.4), (2, 1.0), (5, 0.5)]),
+    p("Radio", &[(0, 150.0)]),
 ];
 
 #[cfg(test)]

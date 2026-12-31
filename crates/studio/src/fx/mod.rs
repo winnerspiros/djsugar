@@ -9,7 +9,9 @@ mod filter;
 #[allow(dead_code)]
 mod kit;
 mod modulation;
+mod pitch;
 mod presets;
+mod rhythm;
 mod space;
 mod stereo;
 #[cfg(test)]
@@ -24,7 +26,9 @@ use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
 pub use modulation::*;
+pub use pitch::*;
 pub use presets::Preset;
+pub use rhythm::*;
 pub use space::*;
 pub use stereo::*;
 
@@ -91,6 +95,8 @@ pub enum Group {
     Reverb,
     Modulation,
     Stereo,
+    Pitch,
+    Beat,
 }
 
 impl Group {
@@ -104,6 +110,8 @@ impl Group {
             Group::Reverb => "Reverb",
             Group::Modulation => "Modulation",
             Group::Stereo => "Stereo",
+            Group::Pitch => "Pitch",
+            Group::Beat => "Beat",
         }
     }
 }
@@ -195,6 +203,12 @@ effects! {
     Bands "Bands" Delay BANDS_PARAMS Bands;
     Tremolo "Tremolo" Modulation TREMOLO_PARAMS Tremolo;
     Rotary "Rotary" Modulation ROTARY_PARAMS Rotary;
+    StepGate "Steps" Beat STEP_GATE_PARAMS StepGate;
+    Beat "Beat" Beat BEAT_PARAMS Beat;
+    PitchShift "Pitch" Pitch PITCH_PARAMS PitchShift;
+    Tune "Tune" Pitch TUNE_PARAMS Tune;
+    FreqShift "Shift Hz" Pitch SHIFT_PARAMS FreqShift;
+    Tuner "Tuner" Pitch TUNER_PARAMS Tuner;
 }
 
 impl EffectKind {
@@ -270,6 +284,11 @@ impl EffectSpec {
             (EffectKind::Phaser, 6) => &STAGES,
             (EffectKind::Tremolo, 3) => &kit::WAVES,
             (EffectKind::Rotary, 0) => &SPEEDS,
+            (EffectKind::Beat, 0) => &BEAT_DOES,
+            (EffectKind::Tune, 0) => &NOTES,
+            (EffectKind::Tune, 1) => &TUNE_SCALES,
+            (EffectKind::FreqShift, 2) => &SHIFT_DOES,
+            (EffectKind::Tuner, 1) => &SWITCH,
             _ => return None,
         })
     }
@@ -288,8 +307,8 @@ impl EffectSpec {
         match unit(&self.kind, d) {
             Unit::Share => format!("{:.0}%", v * 100.0),
             Unit::Db => format!("{v:+.1} dB"),
-            Unit::Hz if v >= 1000.0 => format!("{:.1} kHz", v / 1000.0),
-            Unit::Hz if v >= 20.0 => format!("{v:.0} Hz"),
+            Unit::Hz if v.abs() >= 1000.0 => format!("{:.1} kHz", v / 1000.0),
+            Unit::Hz if v.abs() >= 20.0 => format!("{v:.0} Hz"),
             Unit::Hz => format!("{v:.2} Hz"),
             Unit::Ms if v >= 1000.0 => format!("{:.2} s", v / 1000.0),
             Unit::Ms if v >= 10.0 => format!("{v:.0} ms"),
@@ -299,6 +318,8 @@ impl EffectSpec {
             Unit::Beats => format!("{v:.2} beats"),
             Unit::Ratio => format!("{v:.1}:1"),
             Unit::Octaves => format!("{v:+.1} oct"),
+            Unit::Semitones => format!("{v:+.1} st"),
+            Unit::Cents => format!("{v:+.0} ct"),
             Unit::Number => format!("{v:.1}"),
         }
     }
@@ -329,6 +350,8 @@ enum Unit {
     Beats,
     Ratio,
     Octaves,
+    Semitones,
+    Cents,
     Number,
 }
 
@@ -342,9 +365,13 @@ fn unit(kind: &EffectKind, d: &Desc) -> Unit {
         "ratio" => Unit::Ratio,
         "beats" => Unit::Beats,
         "decay" => Unit::Seconds,
+        "semitones" | "formant" => Unit::Semitones,
+        "cents" => Unit::Cents,
         _ if d.min >= -1.0 && d.max <= 2.0 => Unit::Share,
         "attack" | "release" | "hold" | "time" | "pre-delay" | "delay" | "speed" => Unit::Ms,
-        "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" => Unit::Hz,
+        "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" | "shift" | "fine" | "is" => {
+            Unit::Hz
+        }
         "threshold" | "gain" | "makeup" | "knee" | "ceiling" | "drive" | "output" | "floor" | "range" => Unit::Db,
         _ => Unit::Number,
     }
@@ -402,7 +429,7 @@ mod tests {
                     assert!(d.min == 0.0 && d.max == (names.len() - 1) as f32, "{k:?} {}", d.name);
                     assert_eq!(spec.text(i, d.max), names[names.len() - 1]);
                 } else {
-                    let plain = d.name.ends_with('Q') || d.name == "Bits";
+                    let plain = d.name.ends_with('Q') || ["Bits", "Steps"].contains(&d.name);
                     assert!(plain || unit(k, d) != Unit::Number, "{k:?} {} has no unit", d.name);
                 }
             }
