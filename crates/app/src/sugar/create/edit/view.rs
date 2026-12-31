@@ -98,6 +98,7 @@ impl Session {
                 step(format!("Pull {:.0}%", v(Par::Pull)), Par::Pull),
                 plain("In key", ed(Ed::InKey)),
                 plain("In tune", ed(Ed::InTune)),
+                button("Same voice", lit(self.voice), ed(Ed::Mouth)),
                 plain("Hear", ed(Ed::Try(Act::Tune))),
                 button("Put on", Look::Main(kit::SUGAR), ed(Ed::Do(Act::Tune))),
             ],

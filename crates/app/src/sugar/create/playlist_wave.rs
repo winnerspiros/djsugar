@@ -45,6 +45,11 @@ impl Peaks {
         Peaks { rate, frames: frames.len(), levels, top }
     }
 
+    /// The frames the file has to a second.
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+
     /// How many frames the file has.
     pub fn frames(&self) -> usize {
         self.frames
@@ -80,6 +85,8 @@ struct Kept {
     peaks: Option<Arc<Peaks>>,
     /// Its tempo and key have been asked for, and what was heard.
     listened: bool,
+    /// It came back from the reader, so with no waveform it is a file that cannot be read.
+    read: bool,
     heard: Option<Heard>,
 }
 
@@ -105,6 +112,7 @@ impl Waves {
             let k = self.kept.entry(path).or_default();
             k.peaks = peaks.map(Arc::new).or(k.peaks.take());
             k.heard = heard.or(k.heard);
+            k.read = true;
         }
     }
 
@@ -115,6 +123,16 @@ impl Waves {
             self.ask(path, tempo);
         }
         self.kept.get(path).map_or((None, None), |k| (k.peaks.clone(), k.heard.and_then(|h| h.0)))
+    }
+
+    /// Whether `path` was tried and could not be read.
+    pub fn lost(&self, path: &Path) -> bool {
+        self.kept.get(path).is_some_and(|k| k.read && k.peaks.is_none())
+    }
+
+    /// `path`'s waveform when it has been read, without asking for it.
+    pub fn peek(&self, path: &Path) -> Option<Arc<Peaks>> {
+        self.kept.get(path)?.peaks.clone()
     }
 
     /// The tempo and key heard in `path`, once listened to; asked for the first time they are wanted.
@@ -236,7 +254,13 @@ mod tests {
         }
         let peaks = w.get(&path, false).0.expect("read");
         assert!(!w.busy() && peaks.span(0, 44_100)[1] > 0.45);
-        assert!(w.get(&dir.join("none.wav"), false).0.is_none());
+        let none = dir.join("none.wav");
+        assert!(w.get(&none, false).0.is_none() && !w.lost(&none), "not known yet");
+        while w.busy() && from.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            w.collect();
+        }
+        assert!(w.lost(&none) && !w.lost(&path));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

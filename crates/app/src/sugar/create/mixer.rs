@@ -14,6 +14,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::fxui::{Dial, Fx, db_text, dial, pan_text};
 use super::fxui_pics::correlation_ink;
 use super::kit::{self, S1, S2, S3, S4};
+use super::mixer_auto::{Am, Auto};
 use super::mixer_follow::Fo;
 use super::{Cr, Create, DIM, Grab, Named, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::live::Live;
@@ -120,6 +121,8 @@ pub enum Mx {
     Loud(u8),
     /// The strip's time and its knobs that follow a sound.
     Follow(Fo),
+    /// The auto mix and its sheet.
+    Auto(Am),
 }
 
 /// What a strip is picked for.
@@ -140,11 +143,12 @@ pub enum Tool {
     Paste,
 }
 
-/// Panes that scroll: the strips, the routing grid, the column.
-const PANES: usize = 3;
+/// Panes that scroll: the strips, the routing grid, the column, the auto mix's list.
+const PANES: usize = 4;
 const STRIPS: u8 = 0;
 const GRID_PANE: u8 = 1;
 const SIDE: u8 = 2;
+pub(super) const AUTO_PANE: u8 = 3;
 
 /// A strip's level by side: its peaks and their held line, its RMS, as gains; and whether it went over since last
 /// tapped.
@@ -184,9 +188,10 @@ pub struct Desk {
     /// The slot carried to another place, and how far down it is.
     carried: Option<(u8, f32)>,
     /// How far each pane is scrolled, where it was when a finger took it, and where it was drawn.
-    at: [(f32, f32); PANES],
+    pub(super) at: [(f32, f32); PANES],
     was: (f32, f32),
-    panes: [Rect; PANES],
+    pub(super) panes: [Rect; PANES],
+    pub(super) auto: Option<Box<Auto>>,
     job: Option<(Task, Measured)>,
     pub(super) report: Option<Report>,
     /// The song the master is brought to sound like: its name and what was measured of it.
@@ -199,7 +204,7 @@ pub struct Desk {
 
 impl Desk {
     pub fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.auto.as_ref().is_some_and(|a| a.listening())
     }
 }
 
@@ -302,6 +307,7 @@ impl Create {
             }
         }
         self.desk.levels = levels;
+        self.automix_tick(s);
         let Some((_, job)) = &self.desk.job else { return };
         let Some(done) = job.lock().ok().and_then(|mut g| g.take()) else { return };
         self.desk.job = None;
@@ -429,6 +435,7 @@ impl Create {
             Mx::Do(t) => self.strip_tool(s, i, t),
             Mx::Loud(n) => self.loud_press(s, n),
             Mx::Follow(t) => self.follow_press(s, i, t),
+            Mx::Auto(t) => self.automix_press(s, t),
         }
     }
 
@@ -617,6 +624,9 @@ impl Create {
     /// The mixer's keys: the strip beside chosen by the arrows, muted by M, soloed by S, routed by R, removed by
     /// Delete, moved by Alt and an arrow.
     pub(super) fn mix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        if self.desk.auto.is_some() {
+            return self.automix_key(s, key);
+        }
         let (i, last) = (self.chosen(), self.project.strips.len() - 1);
         match key {
             Key::Left if m.alt => self.strip_tool(s, i, Tool::Left),
@@ -656,7 +666,7 @@ impl Create {
     }
 
     /// What the master is measured on: the song, or the open pattern while there is no song.
-    fn measured_part(&self) -> What {
+    pub(super) fn measured_part(&self) -> What {
         if self.project.clips.is_empty() { What::Pattern(self.pattern) } else { What::Song }
     }
 
@@ -761,6 +771,7 @@ impl Create {
         self.desk.panes = [Rect::new(0.0, 0.0, 0.0, 0.0); PANES];
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         let tools = [
+            ("Auto mix", self.desk.auto.is_some(), Cr::Mix(Mx::Auto(Am::Go))),
             ("New bus", false, Cr::Mix(Mx::Add)),
             ("Routing", self.desk.routes, Cr::Mix(Mx::Routes)),
             ("Link", self.desk.linking, Cr::Mix(Mx::Link)),
@@ -768,6 +779,11 @@ impl Create {
         ];
         let head = self.tool_row(p, s, r, &tools).1;
         let r = Rect::new(r.x, r.y + head, r.w, r.h - head);
+        if let Some(auto) = self.desk.auto.take() {
+            self.automix_sheet(p, s, r, &auto);
+            self.desk.auto = Some(auto);
+            return;
+        }
         let wide = r.w >= SIDE_MIN;
         if !wide && self.desk.open {
             return self.column(p, s, r, true);
@@ -1770,6 +1786,24 @@ mod tests {
                 }),
             ),
             ("grid".into(), Box::new(|s| s.create.desk.routes = true)),
+            (
+                "auto".into(),
+                Box::new(|s| {
+                    let p = &mut s.create.project;
+                    *p = crate::create::Project::default();
+                    let saw = crate::create::Sound::Synth { wave: 1, attack: 5, release: 120, glide: 0 };
+                    for (name, keys) in [("Lead", &[72u8][..]), ("Chords", &[67, 70, 72]), ("Stabs", &[60, 72])] {
+                        let c = p.add_channel(name, saw.clone());
+                        p.patterns[0].notes[c] =
+                            keys.iter().map(|&k| crate::create::Note::new(0, 384, k, 100)).collect();
+                    }
+                    p.patterns[0].notes[4].push(crate::create::Note::new(0, 384, 33, 110));
+                    s.with_create(|c, s| c.mix_press(s, Mx::Auto(Am::Go)));
+                    while s.create.desk.busy() {
+                        paint_at(s, 890.0, 411.0);
+                    }
+                }),
+            ),
             (
                 "picker".into(),
                 Box::new(|s| {

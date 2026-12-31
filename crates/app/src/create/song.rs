@@ -79,6 +79,23 @@ fn cut_points(points: &[Point], f: f32) -> (Vec<Point>, Vec<Point>) {
     (before, after)
 }
 
+/// The `points` of a clip `was` ticks long for one that starts `from` ticks into it, before it when under 0, and is
+/// `len` long: the line stays where it was in time, level before its first point and after its last.
+pub fn reframed(points: &[Point], was: u32, from: i64, len: u32) -> Vec<Point> {
+    let (from, len, mut whole) = (from as f32, len.max(1) as f32, was as f32);
+    let (mut v, mut start) = (points.to_vec(), 0.0);
+    if from + len < whole {
+        whole = from + len;
+        v = cut_points(&v, whole / was as f32).0;
+    }
+    if from > 0.0 {
+        start = from;
+        v = cut_points(&v, start / whole).1;
+    }
+    v.iter_mut().for_each(|p| p.at = ((start + p.at * (whole - start) - from) / len).clamp(0.0, 1.0));
+    v
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Pattern(usize),
@@ -282,7 +299,8 @@ impl Project {
         self.arrangements.iter_mut().map(|a| &mut a.clips).chain([&mut self.clips, &mut self.stage])
     }
 
-    /// Points automation to where `at` says each knob went; clips of a knob that is gone go too.
+    /// Points automation, and the gear tied to knobs, to where `at` says each knob went; what a knob that is gone had
+    /// goes too.
     pub(super) fn aim_automation(&mut self, at: impl Fn(ParamId) -> Option<ParamId>) {
         for clips in self.all_clips() {
             clips.retain_mut(|c| match &mut c.kind {
@@ -290,6 +308,13 @@ impl Project {
                 _ => true,
             });
         }
+        self.ties.retain_mut(|line| {
+            let Some((key, rest)) = line.split_once('\t') else { return false };
+            let Ok(id) = key.parse::<u32>() else { return true };
+            let Some(id) = at(ParamId::unpack(id)) else { return false };
+            *line = format!("{}\t{rest}", id.pack());
+            true
+        });
     }
 
     pub fn track(&self, i: usize) -> Track {

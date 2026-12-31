@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::region::{Envelope, Pass, Region, Tone};
+use super::region::{Envelope, Motion, Pass, Region, Tone};
 use super::sampler::FIRST_SLICE_KEY;
+use crate::dsp::Noise;
 
 /// Pads shown at once, and the most a kit has.
 pub const BANK: usize = 16;
@@ -19,6 +20,8 @@ pub const LAYERS: usize = 8;
 pub enum Source {
     /// One of the built-in drums, by its place in [`super::DRUM_PARTS`].
     Drum(u8),
+    /// One of the designed drums, by its preset's name.
+    Made(String),
     File(PathBuf),
 }
 
@@ -38,6 +41,9 @@ pub struct Layer {
     pub semis: f32,
     #[serde(default)]
     pub pan: f32,
+    /// Backwards against its pad.
+    #[serde(default)]
+    pub reverse: bool,
 }
 
 fn whole() -> (f32, f32) {
@@ -50,7 +56,7 @@ fn softest() -> u8 {
 
 impl Layer {
     pub fn new(source: Source) -> Self {
-        Self { source, part: whole(), from: 1, gain: 0.0, semis: 0.0, pan: 0.0 }
+        Self { source, part: whole(), from: 1, gain: 0.0, semis: 0.0, pan: 0.0, reverse: false }
     }
 }
 
@@ -70,10 +76,10 @@ impl Order {
 
     pub fn name(self) -> &'static str {
         match self {
-            Order::Touch => "BY TOUCH",
-            Order::All => "ALL",
-            Order::Turns => "IN TURN",
-            Order::Random => "RANDOM",
+            Order::Touch => "by touch",
+            Order::All => "all",
+            Order::Turns => "in turn",
+            Order::Random => "at random",
         }
     }
 }
@@ -82,23 +88,41 @@ impl Order {
 #[serde(default)]
 pub struct Pad {
     pub name: String,
+    /// The key it plays on; none is its own place's, from C1 up.
+    pub key: Option<u8>,
+    /// Its colour, a place in the palette; 0 is none of its own.
+    pub colour: u8,
+    /// The mixer strip it goes to, by its place in the project; none is its channel's.
+    pub strip: Option<usize>,
     pub layers: Vec<Layer>,
     pub order: Order,
     /// Decibels, -1 to 1, and semitones.
     pub gain: f32,
     pub pan: f32,
     pub semis: f32,
-    /// Milliseconds; a decay of 0 rings to the end.
+    /// Milliseconds; a decay of 0 rings to the end, any other falls to `sustain` (0 to 1).
     pub attack: f32,
+    pub hold: f32,
     pub decay: f32,
+    pub sustain: f32,
     pub release: f32,
     /// Below 0 dulls it, above 0 thins it.
     pub tone: f32,
+    /// A filter set by hand, in place of the tone.
+    pub filter: Option<Tone>,
+    /// What moves its pitch, filter and level as it plays.
+    pub motion: Motion,
+    /// How much a soft touch turns it down, 0 to 1.
+    pub touch: f32,
+    /// How fast it goes by at the same pitch, 1 as it is.
+    pub speed: f32,
     pub reverse: bool,
     /// Plays only while it is held, instead of to its end.
     pub held: bool,
     /// Pads of the same group cut each other off; 0 is none.
     pub choke: u8,
+    /// Another group it cuts, without being cut by it.
+    pub cuts: u8,
     pub mute: bool,
     pub solo: bool,
 }
@@ -107,18 +131,28 @@ impl Default for Pad {
     fn default() -> Self {
         Self {
             name: String::new(),
+            key: None,
+            colour: 0,
+            strip: None,
             layers: Vec::new(),
             order: Order::Touch,
             gain: 0.0,
             pan: 0.0,
             semis: 0.0,
             attack: 0.0,
+            hold: 0.0,
             decay: 0.0,
+            sustain: 0.0,
             release: 60.0,
             tone: 0.0,
+            filter: None,
+            motion: Motion::default(),
+            touch: 1.0,
+            speed: 1.0,
             reverse: false,
             held: false,
             choke: 0,
+            cuts: 0,
             mute: false,
             solo: false,
         }
@@ -164,10 +198,10 @@ impl Pad {
         self.layers[layer].from = from.clamp(least, most.max(least));
     }
 
-    /// Its filter: from open, down to a rumble or up to a hiss.
-    fn filter(&self) -> Option<Tone> {
-        if self.tone.abs() < 0.01 {
-            return None;
+    /// Its filter: the one set by hand, else the tone's, from open down to a rumble or up to a hiss.
+    pub fn heard_tone(&self) -> Option<Tone> {
+        if self.filter.is_some() || self.tone.abs() < 0.01 {
+            return self.filter;
         }
         let far = (8.0 * self.tone.clamp(-1.0, 1.0)).exp2();
         let (pass, cutoff) = if self.tone < 0.0 { (Pass::Low, 20_000.0 * far) } else { (Pass::High, 20.0 * far) };
@@ -194,6 +228,67 @@ pub struct Played {
     pub key: u8,
 }
 
+/// The order a loop's slices are played in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    AsPlayed,
+    /// The last slice first.
+    Backwards,
+    Shuffled,
+    /// What is on the beat stays; some of the rest trade places.
+    MixedUp,
+    /// Some slices struck twice or three times in their time.
+    Stuttered,
+}
+
+impl Turn {
+    pub const ALL: [Turn; 5] = [Turn::AsPlayed, Turn::Backwards, Turn::Shuffled, Turn::MixedUp, Turn::Stuttered];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Turn::AsPlayed => "As the loop plays",
+            Turn::Backwards => "Last slice first",
+            Turn::Shuffled => "Shuffled",
+            Turn::MixedUp => "Mixed up, beats kept",
+            Turn::Stuttered => "Stuttered",
+        }
+    }
+
+    /// `slices` in this order, the loop's rhythm kept; another `seed` deals them out another way.
+    pub fn of(self, mut slices: Vec<Played>, seed: u32) -> Vec<Played> {
+        let mut noise = Noise::seeded(seed);
+        let mut draw = |n: usize| ((noise.white() * 0.5 + 0.5) * n as f32) as usize % n.max(1);
+        let trade = |s: &mut [Played], a: usize, b: usize| (s[a].key, s[b].key) = (s[b].key, s[a].key);
+        let n = slices.len();
+        match self {
+            Turn::AsPlayed => {}
+            Turn::Backwards => (0..n / 2).for_each(|i| trade(&mut slices, i, n - 1 - i)),
+            Turn::Shuffled => (1..n).rev().for_each(|i| trade(&mut slices, i, draw(i + 1))),
+            Turn::MixedUp => {
+                let off: Vec<usize> =
+                    (0..n).filter(|&i| (slices[i].beat - slices[i].beat.round()).abs() > 0.1).collect();
+                // With every slice on a beat, the first of each bar stays.
+                let off = if off.len() > 1 { off } else { (0..n).filter(|i| i % 4 != 0).collect() };
+                for &i in &off {
+                    if draw(3) > 0 {
+                        trade(&mut slices, i, off[draw(off.len())]);
+                    }
+                }
+            }
+            Turn::Stuttered => {
+                let times: Vec<u32> =
+                    (0..n).map(|i| if i > 0 && draw(3) == 0 { 2 + draw(2) as u32 } else { 1 }).collect();
+                let split = |(s, of): (Played, u32)| {
+                    let beats = s.beats / f64::from(of);
+                    (0..of).map(move |k| Played { beat: s.beat + beats * f64::from(k), beats, ..s })
+                };
+                slices = slices.into_iter().zip(times).flat_map(split).collect();
+            }
+        }
+        slices
+    }
+}
+
 impl Kit {
     /// The key pad `i` plays on, and the pad a key plays.
     pub fn key(i: usize) -> u8 {
@@ -202,6 +297,22 @@ impl Kit {
 
     pub fn pad_of(key: u8) -> Option<usize> {
         key.checked_sub(FIRST_SLICE_KEY).map(usize::from).filter(|i| *i < PADS)
+    }
+
+    /// The key pad `i` of this kit plays on: one of its own, or its place's.
+    pub fn key_of(&self, i: usize) -> u8 {
+        self.pads.get(i).and_then(|p| p.key).unwrap_or_else(|| Self::key(i))
+    }
+
+    /// The strips its pads go to past the channel's own, each once: its outputs, in order.
+    pub fn strips(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        for s in self.pads.iter().filter(|p| !p.layers.is_empty()).filter_map(|p| p.strip) {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        out
     }
 
     /// The built-in drums, on the keys drum patterns have them on.
@@ -324,6 +435,13 @@ impl Kit {
         }
     }
 
+    /// Moves the end of the last slice, kept after its start.
+    pub fn move_end(&mut self, at: f32) {
+        if let Some(l) = self.pads.last_mut().and_then(|p| p.layers.first_mut()).filter(|_| self.cut.is_some()) {
+            l.part.1 = at.clamp(l.part.0 + 1e-3, 1.0);
+        }
+    }
+
     /// The slices as the loop played them, its file being `seconds` long, at its own tempo or else at `bpm`.
     pub fn played(&self, seconds: f64, bpm: f64) -> Vec<Played> {
         let beats = seconds * self.bpm.map_or(bpm, f64::from) / 60.0;
@@ -332,7 +450,7 @@ impl Kit {
             .filter_map(|i| {
                 let (a, b) = self.slice(i)?;
                 let at = |share: f32| f64::from(share - start) * beats;
-                Some(Played { beat: at(a), beats: at(b) - at(a), key: Self::key(i) })
+                Some(Played { beat: at(a), beats: at(b) - at(a), key: self.key_of(i) })
             })
             .collect()
     }
@@ -347,6 +465,7 @@ impl Kit {
     /// The pads as a sampler's regions, `find` giving a source's place in the bank and its length in frames.
     pub fn regions(&self, mut find: impl FnMut(&Source) -> Option<(u32, usize)>) -> Vec<Region> {
         let solo = self.pads.iter().any(|p| p.solo);
+        let strips = self.strips();
         let mut out = Vec::new();
         for (i, p) in self.pads.iter().enumerate().filter(|(_, p)| !p.mute && (p.solo || !solo)) {
             let n = p.layers.len();
@@ -360,19 +479,25 @@ impl Kit {
                     tune: p.semis + l.semis,
                     gain_db: p.gain + l.gain,
                     pan: (p.pan + l.pan).clamp(-1.0, 1.0),
-                    reverse: p.reverse,
+                    reverse: p.reverse != l.reverse,
                     one_shot: !p.held,
                     choke: p.choke,
+                    cuts: p.cuts,
                     envelope: Some(Envelope {
                         attack: p.attack,
+                        hold: p.hold,
                         decay: p.decay.max(1.0),
-                        sustain: if p.decay > 0.0 { 0.0 } else { 1.0 },
+                        sustain: if p.decay > 0.0 { p.sustain } else { 1.0 },
                         release: p.release,
                         ..Envelope::default()
                     }),
-                    tone: p.filter(),
+                    tone: p.heard_tone(),
+                    motion: Some(p.motion).filter(Motion::moves),
+                    touch: p.touch,
                     bpm: self.bpm.filter(|_| self.fit),
-                    ..Region::on_key(sample, Self::key(i))
+                    speed: p.speed,
+                    output: p.strip.and_then(|s| strips.iter().position(|x| *x == s)).map_or(0, |n| n as u8 + 1),
+                    ..Region::on_key(sample, self.key_of(i))
                 };
                 match p.order {
                     Order::Touch => r.velocities = (l.from, next),
@@ -401,7 +526,7 @@ mod tests {
         assert_eq!(k.pads.len(), BANK);
         let r = k.regions(|s| match s {
             Source::Drum(n) => Some((u32::from(*n), 100)),
-            Source::File(_) => None,
+            _ => None,
         });
         let keys: Vec<u8> = r.iter().map(|r| r.keys.0).collect();
         let mut want = super::super::DRUM_KEYS.to_vec();
@@ -472,6 +597,52 @@ mod tests {
         k.recut(&[(0.125, 0.25), (0.25, 0.5), (0.5, 0.75)]);
         assert_eq!(k.pads.iter().map(|p| p.semis).collect::<Vec<_>>(), [0.0, 5.0, 0.0], "kept where it starts");
         assert_eq!((k.span(), k.played(2.0, 90.0)[1].beat), (Some((0.125, 0.75)), 0.5));
+    }
+
+    #[test]
+    fn slices_are_dealt_out_in_other_orders_in_the_loops_rhythm() {
+        let s: Vec<Played> =
+            (0..16).map(|i| Played { beat: f64::from(i) * 0.5, beats: 0.5, key: 36 + i as u8 }).collect();
+        let keys = |t: Turn, seed| t.of(s.clone(), seed).iter().map(|p| p.key).collect::<Vec<_>>();
+        assert_eq!(keys(Turn::AsPlayed, 1), (36..52).collect::<Vec<_>>());
+        assert_eq!(keys(Turn::Backwards, 1), (36..52).rev().collect::<Vec<_>>());
+        for t in [Turn::Shuffled, Turn::MixedUp] {
+            let (a, b) = (keys(t, 1), keys(t, 2));
+            assert!(a != b && a != keys(Turn::AsPlayed, 1), "{t:?}: {a:?}, {b:?}");
+            let mut all = a.clone();
+            all.sort_unstable();
+            assert_eq!(all, keys(Turn::AsPlayed, 1), "each is played once");
+            assert_eq!(a, keys(t, 1), "the same seed deals them the same way");
+        }
+        assert!(keys(Turn::MixedUp, 5).iter().step_by(2).eq((36..52).step_by(2).collect::<Vec<_>>().iter()));
+        let st = Turn::Stuttered.of(s.clone(), 3);
+        assert!(st.len() > 16);
+        assert!((st.iter().map(|p| p.beats).sum::<f64>() - 8.0).abs() < 1e-9 && st[0] == s[0]);
+        for t in Turn::ALL {
+            assert!(t.of(Vec::new(), 9).is_empty() && !t.name().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_pad_has_a_key_a_strip_and_a_shape_of_its_own() {
+        let mut k = Kit::drums();
+        k.pads[2].key = Some(60);
+        (k.pads[0].strip, k.pads[2].strip, k.pads[3].strip) = (Some(3), Some(1), Some(3));
+        let p = k.pad_mut(6);
+        (p.hold, p.decay, p.sustain, p.speed, p.touch, p.cuts) = (5.0, 40.0, 0.5, 0.5, 0.25, 2);
+        p.tone = -0.5;
+        p.filter = Some(Tone { pass: Pass::Band, cutoff: 900.0, resonance: 0.6 });
+        p.motion.pitch = 24.0;
+        assert_eq!((k.key_of(2), k.key_of(3), k.key_of(40)), (60, 39, 76));
+        assert_eq!(k.strips(), [3, 1]);
+        let r = k.regions(|s| if let Source::Drum(n) = s { Some((u32::from(*n), 10)) } else { None });
+        assert_eq!(r.iter().map(|r| r.output).collect::<Vec<_>>(), [1, 0, 2, 1, 0, 0, 0, 0]);
+        assert_eq!(r[2].keys, (60, 60));
+        let own = &r[4];
+        let e = own.envelope.unwrap();
+        assert_eq!((e.hold, e.decay, e.sustain), (5.0, 40.0, 0.5));
+        assert_eq!((own.speed, own.touch, own.cuts, own.tone.unwrap().cutoff), (0.5, 0.25, 2, 900.0));
+        assert_eq!((own.motion.unwrap().pitch, r[5].motion), (24.0, None), "a still pad leaves the knobs' to them");
     }
 
     #[test]

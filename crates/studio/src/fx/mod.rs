@@ -12,6 +12,7 @@ mod eq;
 mod filter;
 mod formant;
 mod formula;
+mod frames;
 mod grain;
 mod heat;
 mod hush;
@@ -29,6 +30,7 @@ mod smear;
 mod space;
 mod stereo;
 mod strip;
+mod tame;
 #[cfg(test)]
 mod testkit;
 mod tilt;
@@ -65,6 +67,7 @@ pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use strip::*;
+pub use tame::*;
 pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
@@ -275,6 +278,7 @@ effects! {
     Tilt "Tilt" Eq TILT_PARAMS Tilt;
     Formant "Formant" Pitch FORMANT_PARAMS Formant;
     Dehum "Dehum" Eq DEHUM_PARAMS Dehum;
+    Tame "Tame" Eq TAME_PARAMS Tame;
 }
 
 impl EffectKind {

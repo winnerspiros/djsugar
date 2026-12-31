@@ -371,6 +371,7 @@ pub fn places(kept: &Kept) -> Vec<(String, PathBuf)> {
         put("Projects", d.clone());
         put("Takes", d.join("takes"));
         put("Stems made here", d.join("stems"));
+        put("Wavetables", d.join("wavetables"));
     }
     if let Some(d) = crate::store::dir() {
         put("Pad sounds", d.join("samples"));
