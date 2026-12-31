@@ -3,7 +3,7 @@
 
 use crate::Setup;
 use crate::engine::{Command, connect};
-use crate::mixer::Tap;
+use crate::graph::Tap;
 use crate::project::{Clip, Frozen, Project, SampleRef, TrackSource};
 use crate::sample::{Bank, Sample};
 use crate::tempo::Tick;
@@ -21,7 +21,7 @@ pub enum Target {
 /// Renders `from..to` ticks, plus `tail` seconds for echoes and reverb to ring out.
 pub fn render(p: &Project, bank: &Bank, setup: &Setup, target: Target, (from, to): (Tick, Tick), tail: f32) -> Sample {
     let rate = setup.sample_rate;
-    let (studio, mut engine) = connect(p, bank, setup.clone());
+    let (studio, mut engine) = connect(p, bank, Setup { offline: true, ..setup.clone() });
     let index = |id| p.tracks.iter().position(|t| t.id == id);
     engine.graph_mut().tap = match target {
         Target::Master => Tap::Master,

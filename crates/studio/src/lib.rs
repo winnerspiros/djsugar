@@ -6,8 +6,10 @@ pub mod automation;
 pub mod dsp;
 pub mod engine;
 pub mod fx;
+pub mod graph;
 pub mod instrument;
 pub mod loudness;
+pub mod meters;
 pub mod mixer;
 pub mod param;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -31,11 +33,13 @@ pub struct Setup {
     pub sample_rate: f32,
     /// The plugin helper binary, where plugins run (desktop).
     pub plugin_helper: Option<std::path::PathBuf>,
+    /// Rendering to a file: a plugin that is late is waited for, and nothing is measured for a screen.
+    pub offline: bool,
 }
 
 impl Setup {
     pub fn new(sample_rate: f32) -> Self {
-        Self { sample_rate, plugin_helper: None }
+        Self { sample_rate, plugin_helper: None, offline: false }
     }
 }
 
