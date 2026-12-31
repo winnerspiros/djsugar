@@ -4,13 +4,14 @@
 use std::path::{Path, PathBuf};
 
 use djsugar_studio::automation::Ease;
+use djsugar_studio::figure::{self, Arp, Does, Spread, Strum};
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::InstrumentSpec;
 use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
 use serde_json::{Value, json};
 
-use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound};
+use super::rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, OWN_KEYS, Pattern, Play, Run, Sound, Voicing};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
 use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound};
@@ -155,6 +156,7 @@ impl Play {
             "arp": self.arp.name(), "arp_step": self.arp_step, "octaves": self.octaves, "echoes": self.echoes,
             "echo_step": self.echo_step, "echo_fall": self.echo_fall, "echo_pitch": self.echo_pitch, "gate": self.gate,
             "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift, "chord": self.chord_name(),
+            "voicing": self.voicing.to_json(), "run": self.run.to_json(),
         })
     }
 
@@ -169,13 +171,86 @@ impl Play {
             echo_step: int("echo_step", d.echo_step.into(), 1, i64::from(PPQ) * 4) as u32,
             echo_fall: v.num("echo_fall", d.echo_fall).clamp(0.0, 1.0),
             echo_pitch: int("echo_pitch", 0, -24, 24) as i8,
-            gate: int("gate", 0, 0, 100) as u8,
+            gate: int("gate", 0, 0, 200) as u8,
             cut: int("cut", 0, 0, 99) as u8,
             mono: v.on("mono"),
             swing: v.num("swing", 1.0).clamp(0.0, 1.0),
             shift: int("shift", 0, -i64::from(STEP), i64::from(STEP)) as i32,
             chord: Play::CHORDS.iter().position(|c| c.0 == chord).unwrap_or(0) as u8,
+            voicing: v.get("voicing").map(Voicing::from_json).unwrap_or_default(),
+            run: v.get("run").map(Run::from_json).unwrap_or_default(),
         }
+    }
+}
+
+/// The one of `all` called what `v` holds at `k`, or the default.
+fn called<T: Copy + Default>(v: &Value, k: &str, all: &[T], name: fn(T) -> &'static str) -> T {
+    let text = v.text(k);
+    all.iter().copied().find(|t| name(*t) == text).unwrap_or_default()
+}
+
+/// The whole number at `k`, kept within `least` and `most`.
+fn within(v: &Value, k: &str, or: i64, least: i64, most: i64) -> i64 {
+    v.get(k).and_then(Value::as_i64).unwrap_or(or).clamp(least, most)
+}
+
+impl Voicing {
+    fn to_json(self) -> Value {
+        let l = self.lay;
+        json!({
+            "turn": l.turn, "spread": l.spread.name(), "bass": l.bass, "level": l.level, "own": self.own,
+            "strum": self.strum, "way": self.way.name(), "tilt": self.tilt,
+        })
+    }
+
+    fn from_json(v: &Value) -> Self {
+        let turns = i64::from(figure::TURNS);
+        Voicing {
+            lay: figure::Voicing {
+                turn: within(v, "turn", 0, -turns, turns) as i8,
+                spread: called(v, "spread", &Spread::ALL, Spread::name),
+                bass: v.on("bass"),
+                level: v.on("level"),
+            },
+            own: v.int("own") as u32 & ((1 << OWN_KEYS) - 1),
+            strum: within(v, "strum", 0, 0, i64::from(PPQ)) as u32,
+            way: called(v, "way", &Strum::ALL, Strum::name),
+            tilt: v.num("tilt", 0.0).clamp(-1.0, 1.0),
+        }
+    }
+}
+
+impl Run {
+    fn to_json(self) -> Value {
+        let steps = self.steps().iter().map(
+            |s| json!({ "does": s.does.name(), "level": s.level, "shift": s.shift, "glide": s.glide, "hits": s.hits }),
+        );
+        json!({
+            "repeats": self.repeats, "gate": self.gate, "restart": self.restart, "hold": self.hold,
+            "steps": steps.collect::<Vec<_>>(),
+        })
+    }
+
+    fn from_json(v: &Value) -> Self {
+        let mut run = Run {
+            repeats: within(v, "repeats", 1, 1, i64::from(Run::REPEATS)) as u8,
+            gate: within(v, "gate", 100, 5, 200) as u8,
+            restart: v.get("restart").and_then(Value::as_bool).unwrap_or(true),
+            hold: v.on("hold"),
+            ..Run::default()
+        };
+        let shift = i64::from(figure::SHIFT);
+        for (to, s) in run.steps.iter_mut().zip(v.list("steps")) {
+            *to = figure::Step {
+                does: called(s, "does", &Does::ALL, Does::name),
+                level: within(s, "level", 100, 1, 100) as u8,
+                shift: within(s, "shift", 0, -shift, shift) as i8,
+                glide: s.on("glide"),
+                hits: within(s, "hits", 1, 1, figure::HITS.into()) as u8,
+            };
+            run.count += 1;
+        }
+        run
     }
 }
 
@@ -678,6 +753,18 @@ mod tests {
             swing: 0.25,
             shift: -5,
             chord: 11,
+            voicing: Voicing {
+                lay: figure::Voicing { turn: -2, spread: Spread::Wide, bass: true, level: true },
+                own: 0b1001_0001,
+                strum: 6,
+                way: Strum::Both,
+                tilt: -0.25,
+            },
+            run: {
+                let mut run = Run { repeats: 3, gate: 60, restart: false, hold: true, count: 5, ..Run::default() };
+                run.steps[1] = figure::Step { does: Does::Tie, level: 30, shift: -7, glide: true, hits: 3 };
+                run
+            },
         };
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {
