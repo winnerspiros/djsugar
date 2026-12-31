@@ -431,7 +431,9 @@ impl Engine {
             return;
         }
         let per = self.rate * 1e-9 / n as f32;
-        self.busy += (self.graph.work() as f32 * per - self.busy) * 0.1;
+        let now = self.graph.work() as f32 * per;
+        // Help is called for within a few blocks, and let go slowly.
+        self.busy += (now - self.busy) * if now > self.busy { 0.3 } else { 0.02 };
         self.shared = self.pool.helpers() > 0 && self.busy > if self.shared { GATHER } else { SPREAD };
         for (id, took) in self.graph.shares() {
             if let Some(s) = self.telemetry.shares.get(usize::from(id)) {
