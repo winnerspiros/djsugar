@@ -31,7 +31,7 @@ pub use history::History;
 pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, TEMPO};
 pub use rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
 pub use song::{CURVES, Clip, Kind, Point, Track, curve, fade_ease, level_at};
-pub use strips::{Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
+pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
 /// Ticks to a beat.
 pub const PPQ: u32 = 96;
@@ -120,6 +120,9 @@ pub struct Project {
     pub impulses: Vec<PathBuf>,
     pub root: u8,
     pub scale: usize,
+    /// Every way through the mixer waits for the effects and plugins that hold sound back; off, keys played live are
+    /// heard sooner.
+    pub compensate: bool,
     /// The tempo lane: (step, bpm) points ramped between, from `bpm` at the start; and metre changes by step.
     pub tempo: Vec<(u32, f32)>,
     pub metre: Vec<(u32, (u8, u8))>,
@@ -168,6 +171,7 @@ impl Default for Project {
             strips: vec![Strip::new("Master"), Strip::new("Drums"), Strip::new("Bass"), Strip::new("FX")],
             root: 0,
             scale: 2,
+            compensate: true,
             tempo: Vec::new(),
             metre: Vec::new(),
         };

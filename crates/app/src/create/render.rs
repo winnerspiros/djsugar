@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use djsugar_studio as studio;
 use studio::automation::{Lane, Point, Scale};
-use studio::fx::{EffectKind, EffectSpec};
 use studio::instrument::sampler::knob;
+use studio::fx::{EffectKind, EffectSpec, KeyTap};
 use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
 use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
@@ -18,7 +18,7 @@ use super::pads::Sounds;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
 use super::sound::{Edit, Heard, Slicing, hear};
-use super::{Channel, Clip, Insert, Kind, NOWHERE, Project, STEP, Sound, effect_kind, play};
+use super::{Channel, Clip, Ear, Follow, Insert, Kind, NOWHERE, Project, STEP, Sound, effect_kind, play};
 
 pub const RATE: u32 = 44_100;
 /// What is let ring after the last note, in seconds.
@@ -326,6 +326,7 @@ fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Op
 pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded) -> Built {
     let mut sp = studio::Project::new(&p.name);
     sp.tempo = tempo_map(p, shift);
+    sp.compensate = p.compensate;
     let mut bank = studio::Bank::default();
     let (bpm, root) = (f64::from(p.bpm), p.root % 12);
     let minor = super::SCALES[p.scale.min(super::SCALES.len() - 1)].1.contains(&3);
@@ -356,6 +357,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let Some(s) = sp.strip_mut(strips[i]) else { continue };
         (s.trim_db, s.gain_db, s.pan, s.width) = (st.trim, db(st.volume), st.pan, st.width);
         (s.flip, s.swap, s.mute, s.fx_off) = (st.flip, st.swap, st.mute, st.fx_off);
+        s.delay_ms = st.delay;
         let used = st.inserts.iter().rposition(|x| !x.is_empty()).map_or(0, |k| k + 1);
         s.inserts = st.inserts[..used]
             .iter()
@@ -419,6 +421,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         t.strip.solo = ch.solo || alone(ch.strip);
         t.strip.output = into(ch.strip);
         let voice = play::Voice::new(p, ci, ring);
+        t.outputs = ch.outputs.iter().map(|&o| strips.get(o).copied().unwrap_or(0)).collect();
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
@@ -468,9 +471,27 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             t.clips.push(studio::Clip::new(at, len, studio::ClipBody::Audio(a)));
         }
     }
-    // An effect listens to its key's track, known only now.
-    for (st, &id) in p.strips.iter().zip(&strips) {
+    // An effect listens to its key's track, known only now, and so does a knob that follows one.
+    for (i, (st, &id)) in p.strips.iter().zip(&strips).enumerate() {
+        let follows = |f: &Follow| {
+            let (from, tap) = match f.from {
+                Ear::Channel(c) => (tracks.get(c).copied().flatten()?, KeyTap::PreFx),
+                Ear::Strip(s) => (*strips.get(s)?, KeyTap::PostFader),
+            };
+            let knob = |place| engine_knob(p, &tracks, &strips, ParamId::new(i as u16, f.slot, f.index), place);
+            let ((to, low), (_, high)) = (knob(f.low)?, knob(f.high)?);
+            Some(studio::project::Follower {
+                tap,
+                quiet_db: f.quiet,
+                loud_db: f.loud,
+                attack_ms: f.attack,
+                release_ms: f.release,
+                ..studio::project::Follower::new(from, to.slot, to.index, (low, high))
+            })
+        };
+        let followers = st.followers.iter().filter_map(follows).collect();
         let Some(s) = sp.strip_mut(id) else { continue };
+        s.followers = followers;
         for (e, ins) in s.inserts.iter_mut().zip(&st.inserts) {
             e.sidechain = ins.key.and_then(|c| tracks.get(c).copied().flatten());
         }
@@ -982,5 +1003,27 @@ mod tests {
             assert!(back.frames.iter().any(|f| f[0].abs() > 0.01), "{format:?} reads back with the beat in it");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn followers_delay_and_outputs_reach_the_engine() {
+        let mut p = Project::default();
+        // The bass's strip gives way to the kick, and opens its effect with the drums.
+        p.strips[2].inserts[0] = Insert::new(3);
+        p.strips[2].followers = vec![
+            Follow::new(Ear::Channel(0), Slot::Strip, STRIP_GAIN, 1.0, 0.0),
+            Follow::new(Ear::Strip(1), Slot::Insert(0), 1, 0.0, 1.0),
+            Follow::new(Ear::Strip(1), Slot::Insert(5), 1, 0.0, 1.0),
+        ];
+        (p.strips[2].delay, p.compensate) = (15.0, false);
+        p.channels[4].outputs = vec![3];
+        let b = built(&p);
+        let bass = b.project.strip(b.strips[2]).unwrap();
+        assert_eq!((bass.delay_ms, b.project.compensate, bass.followers.len()), (15.0, false, 2), "slot 6 is empty");
+        let (duck, open) = (&bass.followers[0], &bass.followers[1]);
+        assert_eq!((duck.from, duck.tap, duck.low, duck.high), (b.tracks[0].unwrap(), KeyTap::PreFx, 0.0, SILENCE));
+        let d = &bass.inserts[0].descs()[1];
+        assert_eq!((open.from, open.tap, open.low, open.high), (b.strips[1], KeyTap::PostFader, d.min, d.max));
+        assert_eq!(b.project.tracks[4].outputs, [b.strips[3]]);
     }
 }

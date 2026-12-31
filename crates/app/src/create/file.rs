@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound};
 use super::song::{CURVES, Clip, Kind, Point, Track};
-use super::strips::{MIXES, Mix, NOWHERE, Strip};
+use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
 use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound};
 
 /// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
@@ -183,7 +183,7 @@ impl Channel {
         let mut v = json!({
             "id": self.id, "name": self.name, "sound": self.sound.to_json(), "volume": self.volume, "pan": self.pan,
             "mute": self.mute, "solo": self.solo, "strip": self.strip, "colour": self.colour, "group": self.group,
-            "knobs": self.knobs, "pitch": self.pitch, "layers": self.layers,
+            "knobs": self.knobs, "pitch": self.pitch, "layers": self.layers, "outputs": self.outputs,
         });
         if self.play != Play::default() {
             v["play"] = self.play.to_json();
@@ -205,6 +205,7 @@ impl Channel {
             knobs,
             pitch: v.num("pitch", 0.0).clamp(-24.0, 24.0),
             layers: v.list("layers").iter().filter_map(Value::as_u64).map(|l| l as usize).collect(),
+            outputs: v.list("outputs").iter().filter_map(Value::as_u64).map(|l| l as usize).collect(),
             play: v.get("play").map(Play::from_json).unwrap_or_default(),
             ..Channel::new(&v.text("name"), Sound::from_json(v.get("sound").unwrap_or(&Value::Null)))
         }
@@ -406,7 +407,7 @@ impl Project {
         });
         json!({
             "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "sig": self.sig,
-            "swing": self.swing, "root": self.root, "scale": self.scale,
+            "swing": self.swing, "root": self.root, "scale": self.scale, "compensate": self.compensate,
             "channels": list(&self.channels, Channel::to_json), "patterns": list(&self.patterns, Pattern::to_json),
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
             "tempo": self.tempo, "metre": list(&self.metre, |m| json!([m.0, m.1.0, m.1.1])),
@@ -492,6 +493,7 @@ impl Project {
             impulses: v.list("impulses").iter().filter_map(Value::as_str).map(PathBuf::from).collect(),
             root: (v.int("root") % 12) as u8,
             scale: (v.int("scale") as usize).min(SCALES.len() - 1),
+            compensate: v.get("compensate").and_then(Value::as_bool).unwrap_or(true),
             tempo,
             metre,
         };
@@ -506,9 +508,15 @@ impl Project {
         for (i, c) in self.channels.iter_mut().enumerate() {
             c.strip = c.strip.min(strips - 1);
             c.layers.retain(|&l| l < channels && l != i);
+            let own = c.strip;
+            c.outputs.iter_mut().filter(|o| **o >= strips).for_each(|o| *o = own);
         }
         for s in &mut self.strips {
             s.sends.retain(|x| x.to < strips);
+            s.followers.retain(|f| match f.from {
+                Ear::Channel(c) => c < channels,
+                Ear::Strip(s) => s < strips,
+            });
             if s.output != NOWHERE && s.output >= strips {
                 s.output = 0;
             }
@@ -622,7 +630,7 @@ pub fn projects_dir() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Insert, SendTo};
+    use super::super::{Follow, Insert, SendTo};
     use super::*;
     use djsugar_studio::fx::PluginFormat;
     use djsugar_studio::instrument::Kind as Inst;
@@ -649,6 +657,7 @@ mod tests {
         };
         p.add_channel("Out", Sound::Plugin(plugin.clone()));
         p.channels[1].solo = true;
+        p.channels.last_mut().unwrap().outputs = vec![2, 3];
         p.channels[0].sound = Sound::Bass808;
         let ch = &mut p.channels[4];
         ch.turn(3, 1.0);
@@ -724,6 +733,9 @@ mod tests {
         p.strips[1].inserts[5].kind = 4;
         p.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: true }];
         (p.strips[1].output, p.strips[3].output) = (2, NOWHERE);
+        let follow = Follow::new(Ear::Channel(0), Slot::Insert(0), 1, 0.9, 0.1);
+        let back = Follow { quiet: -30.0, loud: -3.0, attack: 5.0, release: 90.0, from: Ear::Strip(3), ..follow };
+        (p.strips[2].followers, p.strips[2].delay, p.compensate) = (vec![follow, back], -12.5, false);
         (p.strips[2].solo, p.strips[2].width, p.strips[2].trim) = (true, 1.5, -3.0);
         (p.sig, p.swing, p.about) = ((3, 4), 0.3, "For Ana".into());
         p.tempo = vec![(16, 128.0), (64, 140.0)];

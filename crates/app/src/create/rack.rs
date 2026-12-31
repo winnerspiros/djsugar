@@ -10,6 +10,7 @@ use djsugar_studio::param::{Desc, ParamId, Slot};
 
 use super::pads::Kit;
 use super::sound::{Edit, Slicing};
+use super::strips::Ear;
 use super::{Kind, PPQ, Project, STEP};
 
 /// What sounds on a channel.
@@ -178,6 +179,9 @@ pub struct Channel {
     pub pitch: f32,
     /// Other channels its notes also play.
     pub layers: Vec<usize>,
+    /// For a plugin with several outputs: the strip each one past the first plays into. Any beyond the list go with
+    /// the first.
+    pub outputs: Vec<usize>,
     pub play: Play,
 }
 
@@ -197,6 +201,7 @@ impl Channel {
             knobs: Vec::new(),
             pitch: 0.0,
             layers: Vec::new(),
+            outputs: Vec::new(),
             play: Play::default(),
         }
     }
@@ -497,6 +502,7 @@ impl Project {
         if let Some(ch) = self.channels.get_mut(c) {
             ch.sound = sound;
             ch.knobs.clear();
+            ch.outputs.clear();
         }
     }
 
@@ -544,6 +550,12 @@ impl Project {
         }
         for ins in self.strips.iter_mut().flat_map(|s| &mut s.inserts) {
             ins.key = ins.key.and_then(&at);
+        }
+        for s in &mut self.strips {
+            s.followers.retain_mut(|f| match f.from {
+                Ear::Channel(c) => at(c).map(|k| f.from = Ear::Channel(k)).is_some(),
+                Ear::Strip(_) => true,
+            });
         }
         self.aim_automation(|id| match id.slot {
             Slot::Source => at(usize::from(id.strip)).map(|k| ParamId { strip: k as u16, ..id }),
