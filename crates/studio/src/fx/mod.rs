@@ -8,6 +8,7 @@ mod dehum;
 mod delay;
 mod double;
 mod drive;
+mod drums;
 mod dynamics;
 mod eq;
 mod filter;
@@ -42,6 +43,7 @@ mod testkit;
 mod tilt;
 mod vinyl;
 mod vocoder;
+mod voice;
 mod warp;
 
 use serde::{Deserialize, Serialize};
@@ -53,6 +55,7 @@ pub use dehum::*;
 pub use delay::*;
 pub use double::*;
 pub use drive::*;
+pub use drums::*;
 pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
@@ -84,6 +87,7 @@ pub use tame::*;
 pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
+pub use voice::*;
 pub use warp::*;
 
 use crate::param::{Desc, desc};
@@ -299,6 +303,8 @@ effects! {
     Looper "Loop" Beat LOOP_PARAMS Looper;
     Sweep "Sweep" Filter SWEEP_PARAMS Sweep;
     Rise "Rise" Beat RISE_PARAMS Rise;
+    Voice "Voice" Dynamics VOICE_PARAMS Voice;
+    Drums "Drums" Dynamics DRUMS_PARAMS Drums;
     Warp "Warp" Beat WARP_PARAMS Warp;
 }
 

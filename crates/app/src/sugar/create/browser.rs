@@ -1096,7 +1096,7 @@ mod tests {
                 (o[14], o[15]) = (80, 2);
             }
             v[117] = 24;
-            v[118..].copy_from_slice(format!("VOICE {n:<4}").as_bytes());
+            v[118..].copy_from_slice(format!("Voice {n:<4}").as_bytes());
             bank.extend(v);
         }
         bank.extend([0, 0xF7]);
@@ -1120,17 +1120,17 @@ mod tests {
         paint_at(&mut s, 915.0, 412.0);
         let row = names(&s).iter().position(|n| n == "rom").expect("found");
         tap(&mut s, Cr::Item(row));
-        assert_eq!((names(&s).len(), names(&s)[3].as_str()), (33, "VOICE 2"));
+        assert_eq!((names(&s).len(), names(&s)[3].as_str()), (33, "Voice 2"));
         tap(&mut s, Cr::Item(3));
         tap(&mut s, Cr::Browse(Br::Star));
         tap(&mut s, Cr::AddChannel);
         let c = s.create.project.channels.last().unwrap();
         let fm = matches!(&c.sound, Sound::Studio(spec) if spec.kind == Inst::Fm && !spec.params.is_empty());
-        assert!(c.name == "VOICE 2" && fm, "{c:?}");
+        assert!(c.name == "Voice 2" && fm, "{c:?}");
         s.create.section = BROWSE;
         paint_at(&mut s, 915.0, 412.0);
         tap(&mut s, Cr::BrowseTab(KEPT));
-        assert_eq!(names(&s), ["VOICE 2"], "kept by its place in the bank");
+        assert_eq!(names(&s), ["Voice 2"], "kept by its place in the bank");
         let _ = std::fs::remove_dir_all(dir);
     }
 

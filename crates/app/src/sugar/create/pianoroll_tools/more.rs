@@ -4,7 +4,9 @@
 use std::ops::Range;
 
 use super::super::pianoroll_chords::along;
-use super::{Ctx, KNOBS, Knob, OFF_ON, Picked, RATES, Say, int, join, list, pc, rate, round_to, share, split, times};
+use super::{
+    Ctx, KNOBS, Knob, OFF_ON, Picked, RATES, Say, dice, int, join, list, pc, rate, round_to, share, split, times,
+};
 use crate::create::{COLOURS, Note, STEP};
 
 /// The note colours by name, as [`COLOURS`] has them.
@@ -309,6 +311,9 @@ pub enum More {
     Tops,
     Bass,
     EveryOther,
+    /// Those that are muted, and half of them all picked by chance.
+    Muted,
+    Chance,
 }
 
 /// Those that change notes, and those that choose among them.
@@ -321,13 +326,18 @@ pub const MORE: [(&str, More); 7] = [
     ("Octave under", More::OctaveUnder),
     ("Tidy", More::Tidy),
 ];
-pub const CHOOSE: [(&str, More); 3] =
-    [("Top notes", More::Tops), ("Bass notes", More::Bass), ("Every other", More::EveryOther)];
+pub const CHOOSE: [(&str, More); 5] = [
+    ("Top notes", More::Tops),
+    ("Bass notes", More::Bass),
+    ("Every other", More::EveryOther),
+    ("Muted ones", More::Muted),
+    ("Half, by chance", More::Chance),
+];
 
 impl More {
     /// Whether it only chooses notes, and changes none.
     pub fn chooses(self) -> bool {
-        matches!(self, More::Tops | More::Bass | More::EveryOther)
+        matches!(self, More::Tops | More::Bass | More::EveryOther | More::Muted | More::Chance)
     }
 }
 
@@ -373,7 +383,7 @@ pub fn quick(m: More, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
             part.extend(copies);
         }
         More::Tidy => tidy(&mut part),
-        More::Tops | More::Bass | More::EveryOther => {}
+        More::Tops | More::Bass | More::EveryOther | More::Muted | More::Chance => {}
     }
     join(rest, part)
 }
@@ -433,6 +443,9 @@ fn choose(m: More, notes: &[Note], sel: &[usize], near: u32) -> Vec<usize> {
     let chords = struck(&part, near);
     let mut out: Vec<usize> = match m {
         More::EveryOther => chords.into_iter().step_by(2).flatten().map(|k| of[k]).collect(),
+        More::Muted => of.iter().copied().filter(|&i| notes[i].mute).collect(),
+        // The same notes give the same half; asked again of that half, half of it.
+        More::Chance => of.iter().copied().filter(|&i| dice(of.len() as i32, i, 9) < 0.5).collect(),
         _ => {
             let pick = |r: Range<usize>| {
                 let key = |k: &usize| part[*k].pitch;
@@ -670,6 +683,15 @@ mod tests {
         assert_eq!(chosen(More::EveryOther, &[]), [0, 2, 3, 5]);
         assert_eq!(chosen(More::Tops, &[0, 3, 4]), [3, 4], "among the chosen");
         assert!(chosen(More::Bass, &[99]).is_empty());
+        assert!(chosen(More::Muted, &[]).is_empty(), "none is muted");
+        let many: Vec<Note> = (0..200).map(|k| Note { mute: k % 5 == 0, ..n(k * 24, 24, 60) }).collect();
+        let (_, muted) = quick(More::Muted, &many, &[], &C);
+        assert_eq!((muted.len(), muted[1]), (40, 5));
+        let (_, half) = quick(More::Chance, &many, &[], &C);
+        assert!((70..130).contains(&half.len()) && half.windows(2).all(|w| w[0] < w[1]), "{}", half.len());
+        assert_eq!(quick(More::Chance, &many, &[], &C).1, half, "the same half each time");
+        let (_, quarter) = quick(More::Chance, &many, &half, &C);
+        assert!(quarter.len() < half.len() && quarter.iter().all(|i| half.contains(i)), "half of the half");
         assert!(MORE.iter().all(|m| !m.1.chooses()) && CHOOSE.iter().all(|m| m.1.chooses()));
     }
 }

@@ -98,7 +98,7 @@ pub fn looped(p: &mut Painter, roll: &Roll, (from, to): (u32, u32)) {
     let (a, b) = (g.x_of((from * STEP) as f32).max(r.x), g.x_of((to * STEP) as f32).min(r.x + r.w));
     if b > a {
         p.rect(a, r.y - RULER, b - a, 3.0, 0.0, kit::PLAY);
-        p.rect(a, r.y, b - a, r.h, 0.0, fade(kit::PLAY, 0x0c));
+        p.rect(a, r.y, b - a, r.h, 0.0, fade(kit::PLAY, 0x05));
     }
 }
 
