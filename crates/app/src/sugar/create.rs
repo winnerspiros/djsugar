@@ -754,7 +754,7 @@ impl Create {
     }
 
     fn press_now(&mut self, s: &mut State, t: Cr) {
-        (self.grab, self.touch.lane_edit) = (None, false);
+        (self.grab, self.fx.grip, self.touch.lane_edit) = (None, None, false);
         // A touch anywhere takes the name typed so far.
         if self.naming.is_some() {
             self.typed_end(true);

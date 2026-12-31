@@ -14,7 +14,7 @@ use super::sound::{Sp, own_dir, stamp, write_audio};
 use super::{Cr, Create, SOUND, chip, say};
 use crate::create::sound::Edit;
 use crate::create::{Channel, Sound, look};
-use crate::state::State;
+use crate::state::{State, Target};
 
 const RATE: f32 = 48_000.0;
 /// Seconds a note's key is held, and the most it may ring in all.
@@ -130,8 +130,7 @@ impl Create {
     /// Puts the open drum on the song's root note, or back where it was made when it is on it.
     pub(super) fn drum_in_key(&mut self) {
         let Some(drum) = self.drum_pitch() else { return };
-        self.edit();
-        let channel = &mut self.project.channels[self.channel];
+        let channel = &self.project.channels[self.channel];
         let to = if drum.in_key() {
             let of = self.panel.keyed.iter().position(|k| k.id == channel.id);
             let was = of.map(|k| self.panel.keyed.swap_remove(k));
@@ -148,7 +147,11 @@ impl Create {
             self.panel.keyed.push(Keyed { id: channel.id, sound: channel.sound.clone(), to, was: drum.now });
             to
         };
-        channel.turn(drum.knob, to);
+        // In key as it was made, there is nothing to change and nothing to undo.
+        if to != drum.now {
+            self.edit();
+            self.project.channels[self.channel].turn(drum.knob, to);
+        }
         self.audition();
     }
 
@@ -168,7 +171,7 @@ impl Create {
 
     /// The key the open channel's sound is kept at, and whether it is as a step plays it: at the step's key where
     /// it has steps; else in the middle of the notes written for it, so that they are least stretched; else where it
-    /// is best heard.
+    /// is best heard. With steps and a line both, it is as long as the line needs.
     fn kept_key(&self) -> (u8, bool) {
         let c = self.channel;
         let steps = self.project.patterns.iter().any(|p| p.steps.get(c).is_some_and(|s| s.iter().any(|v| *v > 0)));
@@ -235,8 +238,8 @@ impl Create {
     /// Puts the note kept as audio on a new channel once it is written, in tune on every key. That one is opened if
     /// the channel it came from still is; whoever has gone on to something else is left at it.
     pub(super) fn keep_tick(&mut self, s: &mut State) {
-        // Nothing moves under a finger.
-        if self.grab.is_some() || self.fx.grip.is_some() {
+        // Nothing moves under a finger, nor comes between what it does and one step to undo it.
+        if !s.fingers_on(|t| matches!(t, Target::Create(_))).is_empty() {
             return;
         }
         let Some(file) = self.panel.keeping.as_ref().map(|k| &k.file) else { return };
@@ -301,7 +304,8 @@ fn written(dir: &Path, sample: &Sample) -> Result<PathBuf, String> {
 mod tests {
     use super::super::tests::paint_at;
     use super::*;
-    use crate::state::{Target, View};
+    use crate::create::sound::Slicing;
+    use crate::state::View;
     use djsugar_studio::instrument::presets::PRESETS;
 
     fn open(name: &str) -> State {
@@ -474,6 +478,9 @@ mod tests {
         paint_at(&mut s, 890.0, 411.0);
         assert!(s.rect_of(Target::Create(Cr::Sound(Sp::Keep))).is_none(), "a sample is audio already");
         assert!(s.create.project.channels[c].pitched(), "it goes along with the song's pitch");
+        let mut cut = s.create.project.channels[c].clone();
+        cut.sound = Sound::Sample("a.opus".into(), Edit { slicing: Slicing::Hits, ..Edit::default() });
+        assert!(!cut.pitched(), "cut into slices, its keys are those");
         // The plain instrument, whose steps sound two octaves under their key, takes a bass line as it is written.
         let plain = Sound::Studio(InstrumentSpec::new(Kind::Boom));
         s.create.channel = s.create.project.add_channel("Boom", plain);

@@ -158,6 +158,7 @@ impl Create {
             }
             List::Steps => {
                 if self.history.jump(i, &mut self.project) {
+                    self.panel.keeping = None;
                     self.dirty = true;
                 }
             }
