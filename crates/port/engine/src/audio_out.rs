@@ -376,6 +376,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
     #[test]
     fn sound_at_another_rate_is_converted_for_opus_and_mp3() {
         let dir = std::env::temp_dir().join(format!("djsugar-audio-rate-{}", std::process::id()));
