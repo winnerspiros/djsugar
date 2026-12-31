@@ -300,6 +300,12 @@ fn alt_moves_freely_and_a_clip_tapped_twice_opens() {
     drag(&mut s, Cr::Lane, a, b);
     assert!((s.create.project.clips[0].at_ticks() as i32 - 132).abs() <= 1, "between the lines");
     s.wheel_mods = Mods::default();
+    // A press that takes hold of nothing leaves nothing on either.
+    s.create.project.track_mut(4).fixed = true;
+    s.wheel_mods = Mods { alt: true, ..Mods::default() };
+    let locked = on(&s, 4.0, 4.0, 0.5);
+    drag(&mut s, Cr::Lane, locked, locked);
+    s.wheel_mods = Mods::default();
     let at = s.create.project.clips[0].at_ticks();
     s.create_key(Key::Left, SHIFT);
     assert_eq!(s.create.project.clips[0].at_ticks(), at - s.create.move_snap(), "the snap is back for the keys");
@@ -625,6 +631,14 @@ fn a_point_and_a_clips_knob_are_typed_in_their_own_units() {
         assert_eq!(k.of(&s.create.project.clips[2]), want);
     }
     assert_eq!(s.create.project.clips[2].offset, 4, "twice as fast from the same place");
+    // Looked at and left, the value is not rounded to what is shown, and there is nothing to undo.
+    s.create.project.clips[2].speed = 4.0 / 3.0;
+    let kept = s.create.history_len();
+    let t = Cr::Song(Sg::Turn(Kn::Speed));
+    s.create_hold(t, (0.0, 0.0));
+    assert_eq!(s.create.typed(), "133");
+    s.create.typed_end(true);
+    assert_eq!((s.create.project.clips[2].speed, s.create.history_len()), (4.0 / 3.0, kept));
 }
 
 #[test]
@@ -704,6 +718,13 @@ fn a_slice_turned_round_or_fitted_plays_the_same_part_of_its_sound() {
     assert_eq!(at(&s), (40, 16), "steps 8 to 24 are 40 from the end");
     clip(&mut s, Ct::Reverse);
     assert_eq!(at(&s), (8, 16));
+    // Pulled past the sound's end, the silence there is left out, and turned back it is the same part again.
+    s.create.project.clips[0] = Clip { offset: 48, len: 40, ..s.create.project.clips[0].clone() };
+    for want in [(0, 16), (48, 16)] {
+        clip(&mut s, Ct::Reverse);
+        assert_eq!(at(&s), want);
+    }
+    s.create.project.clips[0] = Clip { offset: 8, ..s.create.project.clips[0].clone() };
     // Fitted, a sound of 60 beats a minute goes twice as fast at 120.
     clip(&mut s, Ct::Fit);
     assert_eq!(at(&s), (4, 16), "a second in, as before");
@@ -740,6 +761,17 @@ fn copied_clips_find_their_pattern_again_and_stay_out_of_another_project() {
     assert_eq!(p.patterns[a].name, "B");
     s.create_key(Key::Char('v'), CTRL);
     assert!(s.create.project.clips.iter().all(|c| c.track != 3), "never onto a locked track: {:?}", places(&s));
+    // Renamed since it was copied, and then changed too, it is still the one.
+    s.create.project.clips =
+        vec![Clip::new(0, 0, 16, Kind::Pattern(a)), Clip::new(2, 0, 16, Kind::Audio("/t/a.opus".into()))];
+    s.create.choose(vec![0, 1], Some(0));
+    s.create_key(Key::Char('c'), CTRL);
+    for len in [32, 48] {
+        (s.create.project.patterns[a].name, s.create.project.patterns[a].len) = ("Chorus".into(), len);
+        s.create.project.clips.clear();
+        s.create_key(Key::Char('v'), CTRL);
+        assert_eq!(s.create.project.clips[0].kind, Kind::Pattern(a), "{len} long");
+    }
     // Another project takes the sound, and nothing that is only this one's.
     s.create.launch = true;
     s.create.list.perf.launch(&mut s.create.project, 0, None);
@@ -749,6 +781,30 @@ fn copied_clips_find_their_pattern_again_and_stay_out_of_another_project() {
     let p = &s.create.project;
     assert_eq!((p.clips.len(), &p.clips[n].kind), (n + 1, &Kind::Audio("/t/a.opus".into())));
     assert!(!s.create.launch && s.create.list.perf.last().is_none());
+}
+
+#[test]
+fn a_box_is_forgotten_once_its_clips_have_moved_and_holds_nothing_when_it_is_too_narrow() {
+    let mut s = song(DESK);
+    s.create.project.clips = vec![Clip::new(1, 0, 64, Kind::Pattern(0))];
+    s.create.list.tool = Tool::Select;
+    let draw = |s: &mut State, (from, to): (f32, f32)| {
+        s.create.choose(Vec::new(), None);
+        paint_at(s, DESK.0, DESK.1);
+        let (a, b) = (on(s, from, 3.0, 0.5), on(s, to, 1.0, 0.5));
+        drag(s, Cr::Lane, a, b);
+        assert_eq!(s.create.clip, Some(0));
+    };
+    draw(&mut s, (47.6, 16.3));
+    assert!(s.create.box_cuts().is_some());
+    s.create_key(Key::Right, SHIFT);
+    assert!(s.create.box_cuts().is_none(), "moved, it is elsewhere");
+    s.create_key(Key::Char('z'), CTRL);
+    s.create.list.snap = 1;
+    draw(&mut s, (22.0, 17.0));
+    assert!(s.create.box_cuts().is_none(), "both its sides are on one bar's line");
+    draw(&mut s, (47.0, 17.0));
+    assert!(s.create.box_cuts().is_some());
 }
 
 #[test]

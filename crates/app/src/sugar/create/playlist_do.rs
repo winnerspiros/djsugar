@@ -173,6 +173,7 @@ impl Create {
                     v.iter().map(|&i| Clip { launched: false, ..self.project.clips[i].clone() }).collect();
                 let plays = self.list.copied.iter().filter_map(pattern_of);
                 self.list.copied_of = plays.map(|n| (n, self.project.patterns[n].clone())).collect();
+                self.list.copied_among = self.project.patterns.len();
                 if c == Ct::Cut {
                     self.delete();
                 }
@@ -356,8 +357,14 @@ impl Create {
         let all = &self.project.patterns;
         let Some(was) = self.list.copied_of.get(&n) else { return (n < all.len()).then_some(n) };
         let named = |p: &crate::create::Pattern| p.name == was.name;
-        let there = all.get(n).is_some_and(|p| named(p) || p == was).then_some(n);
-        there.or_else(|| all.iter().position(|p| p == was)).or_else(|| all.iter().position(named))
+        let plays = |p: &crate::create::Pattern| (&p.steps, &p.notes, p.len) == (&was.steps, &was.notes, was.len);
+        let there = all.get(n).is_some_and(|p| named(p) || plays(p)).then_some(n);
+        // Renamed and changed as well, it is told by none having come or gone.
+        there
+            .or_else(|| all.iter().position(|p| named(p) && plays(p)))
+            .or_else(|| all.iter().position(named))
+            .or_else(|| all.iter().position(plays))
+            .or((all.len() == self.list.copied_among).then_some(n))
     }
 
     /// Another project is about to be opened: what was chosen, launched or on its way for this one is let go. A copied
