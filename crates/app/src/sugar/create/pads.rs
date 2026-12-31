@@ -609,8 +609,10 @@ impl Create {
                 self.roll_ends(n);
                 // What it struck, though the levels were switched or another channel opened since.
                 let down: Vec<_> = self.pads.down.extract_if(.., |d| d.0 == n).collect();
+                // Another finger on the same key keeps it.
+                let kept = |d: &(u8, u16, u8)| self.pads.down.iter().any(|o| (o.1, o.2) == (d.1, d.2));
                 if let Some(live) = &self.live {
-                    down.into_iter().for_each(|(_, track, key)| live.let_go(track, key));
+                    down.iter().filter(|d| !kept(d)).for_each(|d| live.let_go(d.1, d.2));
                 }
             }
             Pd::Pick(n) if still && n != u16::MAX => self.pad_menu_let(s, usize::from(n)),
@@ -765,6 +767,12 @@ impl Create {
         let up =
             s.rect_of(Target::Create(Cr::Pads(Pd::Hit(i as u8)))).map_or(0.2, |r| (self.tap.1 - r.y) / r.h.max(1.0));
         self.hold_pad(s, i, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
+    }
+
+    /// Nothing is held any more, whatever fingers are still down.
+    pub(super) fn pads_let_go(&mut self) {
+        self.pads.rolling.clear();
+        self.pads.down.clear();
     }
 
     /// Pad `n` let go: its roll ends, or goes on for another finger on the same key.
@@ -1737,7 +1745,7 @@ mod tests {
 
     #[test]
     fn a_roll_begun_just_before_a_line_is_written_once_that_has_passed() {
-        use crate::create::live::{Heard, Live};
+        use crate::create::live::{Heard, Live, Plan};
         use crate::create::render::What;
         let s = state();
         let (mut live, mut voice) = Live::start(&s.create.project, What::Pattern(0), 44_100.0);
@@ -1765,6 +1773,15 @@ mod tests {
         voice.render(&mut l[..32], &mut r[..32]);
         written.extend(lines(&mut live));
         assert_eq!(written, [24]);
+        // Held from the bar counted in, it is written from the music's start, once for each line.
+        live.plan(Plan { lead: 4, ..live.planned() });
+        live.sync(&s.create.project, What::Pattern(0));
+        live.play();
+        live.roll(s.create.channel, 38, 0.8, 240);
+        (0..6).for_each(|_| voice.render(&mut l, &mut r));
+        live.roll(s.create.channel, 38, 0.0, 0);
+        voice.render(&mut l[..32], &mut r[..32]);
+        assert_eq!(lines(&mut live), [0, 24]);
     }
 
     #[test]
@@ -1815,8 +1832,12 @@ mod tests {
         s.create.pads.levels = true;
         s.create_press(Cr::Pads(Pd::Hit(6)), (10.0, 300.0));
         assert_eq!(s.create.pads.down.iter().map(|d| (d.0, d.2)).collect::<Vec<_>>(), [(6, 39)]);
+        // Another finger on the same key goes on holding it.
+        s.create_press(Cr::Pads(Pd::Hit(9)), (10.0, 300.0));
         s.create.pads.levels = false;
         s.create_release(Cr::Pads(Pd::Hit(6)), (10.0, 300.0));
+        assert_eq!(s.create.pads.down.iter().map(|d| (d.0, d.2)).collect::<Vec<_>>(), [(9, 39)]);
+        s.create_release(Cr::Pads(Pd::Hit(9)), (10.0, 300.0));
         assert!(s.create.pads.down.is_empty());
         s.create.pads.roll = 240;
         let live = s.create.live.take().unwrap();

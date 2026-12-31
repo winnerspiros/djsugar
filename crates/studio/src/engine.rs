@@ -134,6 +134,8 @@ struct Repeated {
     velocity: f32,
     every: Tick,
     left: usize,
+    /// The ticks since its last strike.
+    since: f64,
     /// Not struck yet.
     new: bool,
     /// Let go before its first strike: a tap, heard once.
@@ -146,7 +148,7 @@ const HAIR: f64 = 1.5;
 /// How long a tap is held, in seconds.
 const TAP: f32 = 0.03;
 
-/// A line closer than this part of the way after the first strike is passed by: the two would be a stumble.
+/// A line closer than this part of the way after a strike off the lines is passed by: the two would be a stumble.
 const STUMBLE: f64 = 0.35;
 
 /// The most notes repeated at once: a finger each.
@@ -354,9 +356,8 @@ impl Engine {
     }
 
     /// The frames from here to the song's next line `every` ticks apart, round the loop's end, or what those last
-    /// while it stands still. A `new` note passes by a line so close that the two would be a stumble: that line's
-    /// sample is given too.
-    fn to_line(&self, every: Tick, new: bool) -> (usize, Option<u64>) {
+    /// while it stands still. A line less than `near` ticks away is passed by: that line's sample is given too.
+    fn to_line(&self, every: Tick, near: f64) -> (usize, Option<u64>) {
         let step = every.max(1) as f64;
         let long = self.frames(step, self.graph.tempo.tick_at(self.pos as f64));
         if !self.playing {
@@ -376,7 +377,7 @@ impl Engine {
             }
         };
         let (mut frames, at) = next(self.pos);
-        let close = new && (frames as f64) < STUMBLE * long;
+        let close = (frames as f64) < near / step * long;
         if close {
             frames += next(at).0;
         }
@@ -401,7 +402,7 @@ impl Engine {
                 (r.left, r.new) = (0, true);
             }
         } else if let Some(free) = self.repeats.iter_mut().find(|r| r.is_none()) {
-            *free = Some(Repeated { track, key, velocity, every, left: 0, new: true, tap: false });
+            *free = Some(Repeated { track, key, velocity, every, left: 0, since: 0.0, new: true, tap: false });
         }
     }
 
@@ -420,7 +421,7 @@ impl Engine {
             // A loop that starts between two lines has none before its first.
             let start = self.graph.looped.filter(|&(a, b)| self.looping && (a..b).contains(&self.pos));
             let start = start.map_or(f64::MIN, |l| tempo.tick_at(l.0 as f64).round());
-            match self.to_line(every, true).1 {
+            match self.to_line(every, STUMBLE * step).1 {
                 Some(ahead) => tempo.tick_at(ahead as f64).round(),
                 None if behind >= start => behind,
                 None => tick,
@@ -443,8 +444,9 @@ impl Engine {
             }
             if r.left == 0 {
                 self.sound(r);
-                let hold = if r.tap { (TAP * self.rate) as usize } else { self.to_line(r.every, r.new).0 };
-                (r.left, r.new) = (hold, false);
+                let near = if r.new { STUMBLE * r.every as f64 } else { 0.0 };
+                let hold = if r.tap { (TAP * self.rate) as usize } else { self.to_line(r.every, near).0 };
+                (r.left, r.since, r.new) = (hold, 0.0, false);
                 self.repeats[i] = Some(r);
             }
             next = next.min(r.left);
@@ -455,17 +457,19 @@ impl Engine {
     /// The lines may be elsewhere now: what is repeated while the song plays keeps to them.
     fn lines_moved(&mut self) {
         if self.playing {
-            self.again();
+            self.again(false);
         }
     }
 
     /// The song starts, stops or jumps: what is repeated goes on from the line it is on now, or else the next. One due
-    /// this moment still is, and a tap ends when it was to.
-    fn again(&mut self) {
+    /// this moment still is, and a tap ends when it was to. Where the song did not `jump`, the line its last strike stood
+    /// for has had it.
+    fn again(&mut self, jump: bool) {
         for i in 0..REPEATS {
             let Some(r) = self.repeats[i].filter(|r| !r.new && !r.tap && r.left > 0) else { continue };
-            let here = self.playing && self.line(self.pos, r.every.max(1) as f64, true) <= self.pos + 1;
-            let left = if here { 0 } else { self.to_line(r.every, false).0 };
+            let near = if jump { 0.0 } else { (STUMBLE * r.every as f64 - r.since).max(0.0) };
+            let here = self.playing && near == 0.0 && self.line(self.pos, r.every.max(1) as f64, true) <= self.pos + 1;
+            let left = if here { 0 } else { self.to_line(r.every, near).0 };
             self.repeats[i] = Some(Repeated { left, ..r });
         }
     }
@@ -476,7 +480,7 @@ impl Engine {
                 if !std::mem::replace(&mut self.playing, true) {
                     self.since = 0;
                     self.graph.chase(self.pos);
-                    self.again();
+                    self.again(true);
                 }
             }
             Command::Stop => {
@@ -484,7 +488,7 @@ impl Engine {
                     self.graph.cut();
                 }
                 self.graph.all_off();
-                self.again();
+                self.again(true);
             }
             Command::Locate(t) => {
                 self.pos = self.graph.tempo.sample_at(t.max(0) as f64).round() as u64;
@@ -495,7 +499,7 @@ impl Engine {
                 }
                 self.wrapped = None;
                 self.since = 0;
-                self.again();
+                self.again(true);
             }
             Command::Looping(on) => {
                 self.looping = on;
@@ -607,7 +611,10 @@ impl Engine {
         let clock = Clock { pos: self.pos, playing: self.playing, wrapped: self.wrapped };
         self.graph.run(clock, n, self.shared.then_some(&mut self.pool));
         self.weigh(n);
-        self.repeats.iter_mut().flatten().for_each(|r| r.left -= n);
+        if self.repeats.iter().any(Option::is_some) {
+            let ticks = n as f64 / self.frames(1.0, self.graph.tempo.tick_at(self.pos as f64));
+            self.repeats.iter_mut().flatten().for_each(|r| (r.left, r.since) = (r.left - n, r.since + ticks));
+        }
         if self.playing {
             self.pos += n as u64;
             self.since += n as u64;
@@ -850,6 +857,18 @@ mod tests {
         render(&mut e, 23_500, 100);
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
         assert_eq!(onsets(&render(&mut e, 10_000, 256)), [0, 6_500]);
+        // Nor does an edit bring back the line passed by, or the one just struck.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.send(Command::Looping(true));
+        s.play();
+        render(&mut e, 5_500, 100);
+        s.notes().repeat(track, 60, 1.0, PPQ / 4);
+        render(&mut e, 100, 100);
+        s.load(&p, &bank);
+        assert_eq!(onsets(&render(&mut e, 6_401, 6_401)), [6_400]);
+        s.load(&p, &bank);
+        render(&mut e, 6_100, 256);
+        assert_eq!(s.struck().map(|x| x.line).collect::<Vec<_>>(), [240.0, 480.0, 720.0]);
         // Played from a sixteenth into a beat, quarters are still the song's.
         let mut q = p.clone();
         (q.origin, q.looped) = (-PPQ / 4, Some((0, 2 * PPQ)));

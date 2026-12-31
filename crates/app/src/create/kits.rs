@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::pads::{BANK, DEPTH, ENTRIES, Kit, Loop, PADS, Pad, Source, audio_in};
-use super::{Channel, Note, Project, Sound};
+use super::{Channel, Ear, Kind, Note, Project, Sound};
+use djsugar_studio::param::Slot;
 
 pub use djsugar_studio::instrument::kits::{names, ready};
 
@@ -199,7 +200,32 @@ impl Project {
             }
             p.loops[n] = p.loops[c];
         }
+        // What moves the channel's knobs moves this one's too, on tracks that are free there.
+        for clips in self.all_clips() {
+            for k in 0..clips.len() {
+                let mut ride = clips[k].clone();
+                let Kind::Automation { param, .. } = &mut ride.kind else { continue };
+                if (param.slot, usize::from(param.strip)) != (Slot::Source, c) {
+                    continue;
+                }
+                param.strip = n as u16;
+                let taken = |t: usize| {
+                    clips.iter().any(|x| x.track == t && x.at < ride.at + ride.len && ride.at < x.at + x.len)
+                };
+                ride.track = (0..).find(|&t| !taken(t)).unwrap_or(0);
+                clips.push(ride);
+            }
+        }
         Some(n)
+    }
+
+    /// Whether pad `i` of channel `c` and another cut each other off, which they do on one channel only.
+    pub fn pad_chokes(&self, c: usize, i: usize) -> bool {
+        let Some(Sound::Kit(kit)) = self.channels.get(c).map(|ch| &ch.sound) else { return false };
+        let cut = |a: &Pad, b: &Pad| b.choke > 0 && (a.choke == b.choke || a.cuts == b.choke);
+        let Some(pad) = kit.pads.get(i).filter(|p| !p.layers.is_empty()) else { return false };
+        let others = kit.pads.iter().enumerate().filter(|(k, p)| *k != i && !p.layers.is_empty());
+        others.into_iter().any(|(_, p)| cut(pad, p) || cut(p, pad))
     }
 
     /// Pad `i` of channel `c` taken out to a channel of its own with its notes; that channel.
@@ -212,7 +238,16 @@ impl Project {
         // that one too, and what is layered under the channel hears them there.
         let first = kit.pads.iter().position(|p| !p.layers.is_empty()) == Some(i);
         let next = (i + 1..kit.pads.len()).find(|&k| twin(k));
+        let kick = key == Kit::key(0) || place(&kit.pads[i].name) == Some(0);
         let n = self.part_pad(c, i, first, !shared)?;
+        // What ducks to a kit ducks to its kick.
+        if kick && !shared {
+            for s in &mut self.strips {
+                s.inserts.iter_mut().filter(|x| x.key == Some(c)).for_each(|x| x.key = Some(n));
+                let ears = s.followers.iter_mut().filter(|f| f.from == Ear::Channel(c));
+                ears.for_each(|f| f.from = Ear::Channel(n));
+            }
+        }
         if first && !shared {
             for p in &mut self.patterns {
                 p.steps[c].fill(0);
@@ -280,6 +315,8 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::create::{Clip, Insert};
+    use djsugar_studio::param::ParamId;
 
     #[test]
     fn a_samples_name_says_its_pad() {
@@ -401,6 +438,20 @@ mod tests {
         let Sound::Kit(alone) = &q.channels[n].sound else { panic!("pads") };
         let bpms: Vec<_> = alone.regions(|_| Some((1, 10))).iter().map(|r| r.bpm).collect();
         assert_eq!(bpms, [Some(120.0), Some(100.0)]);
+        // What ducks to the kit goes on ducking to its kick, and the kit's fade is the pad's too, on a free track.
+        let mut q = p.clone();
+        q.strips[1].inserts[0] = Insert { key: Some(c), ..Insert::new(6) };
+        let fade = Kind::Automation { param: ParamId::new(c as u16, Slot::Source, 0), points: Vec::new() };
+        q.clips.push(Clip::new(0, 0, 16, fade));
+        assert!(q.pad_chokes(c, 6) && !q.pad_chokes(c, 0));
+        q.pad_to_channel(c, 6).unwrap();
+        assert_eq!(q.strips[1].inserts[0].key, Some(c));
+        let k = q.pad_to_channel(c, 0).unwrap();
+        assert_eq!(q.strips[1].inserts[0].key, Some(k));
+        let of = |x: &Clip| if let Kind::Automation { param, .. } = &x.kind { Some(param.strip) } else { None };
+        let rides: Vec<_> = q.clips.iter().filter_map(|x| Some((usize::from(of(x)?), x.track))).collect();
+        assert_eq!(rides.iter().map(|r| r.0).collect::<Vec<_>>(), [c, k - 1, k]);
+        assert!(rides[0].1 != rides[1].1 && rides[1].1 != rides[2].1 && rides[0].1 != rides[2].1, "{rides:?}");
         // A pad put on another key keeps its notes.
         p.set_pad_key(c, 0, Some(60));
         assert_eq!((p.patterns[0].notes[c][0].pitch, p.channels[c].step_key()), (60, 60));

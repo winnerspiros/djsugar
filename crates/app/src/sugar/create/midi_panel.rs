@@ -145,6 +145,7 @@ impl Create {
                 if let Some(l) = &self.live {
                     l.panic();
                 }
+                self.pads_let_go();
                 say(s, "Every note is let go of".into());
             }
             Md::OnGrid(on_grid) => self.midi_ways(|m| m.recording = Recording { on_grid, ..rec }),

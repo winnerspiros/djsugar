@@ -465,7 +465,6 @@ impl Live {
 
     pub fn stop(&self) {
         self.studio.stop();
-        self.studio.send(Command::Panic);
     }
 
     /// Every note let go of, whatever holds it.
@@ -647,7 +646,12 @@ impl Live {
                 self.take.stroke(on, here);
                 self.take.stroke(Stroke { vel: 0, tick: tick + half, ..on }, here)
             };
-            if playing && let Some((c, n)) = placed(r.tick) {
+            // Those before the music are not of it: the start has a strike of its own.
+            let counted = r.tick.max(r.line) < here.lead;
+            if playing
+                && !counted
+                && let Some((c, n)) = placed(r.tick)
+            {
                 // Its line may lie before the music starts.
                 let line = placed(r.line).map_or(n.at, |l| l.1.at);
                 // Round the loop's end, a line ahead is behind.
