@@ -2192,8 +2192,14 @@ impl Create {
     }
 
     fn run_tool(&mut self) {
-        let ctx = self.roll_ctx();
+        let mut ctx = self.roll_ctx();
         let Some(o) = &self.roll.open else { return };
+        // The pattern is as long as it was before the tool's own notes: what goes round its end goes round that.
+        if let Some(p) = self.project.patterns.get(self.pattern) {
+            let others = p.notes.iter().enumerate().filter(|(i, _)| *i != self.channel).flat_map(|(_, v)| v);
+            let end = others.chain(&o.base).map(|n| n.at + n.len).max().unwrap_or(0);
+            ctx.len = (p.len * STEP).max(end.div_ceil(PPQ * 4) * PPQ * 4);
+        }
         let k = &self.roll.knobs[o.tool as usize];
         if !o.tool.suggests() {
             let done = o.tool.run(&o.base, &o.sel, k, &ctx);
@@ -3436,6 +3442,42 @@ mod tests {
             paint_at(&mut s, PHONE.0, PHONE.1);
         }
         assert_eq!(notes(&s), [(1, 1, 60), (12, 1, 64)], "the note in the looped beat goes, those outside it stay");
+        s.create_key(Key::Char('l'), shift());
+        for _ in 0..5 {
+            let (mut l, mut r) = (vec![0.0f32; 800], vec![0.0f32; 800]);
+            voice.render(&mut l, &mut r);
+            paint_at(&mut s, PHONE.0, PHONE.1);
+        }
+        assert!(notes(&s).contains(&(12, 1, 64)), "the loop let go, what the playhead has not come to yet stands");
+    }
+
+    #[test]
+    fn a_loop_the_pattern_shrank_away_from_gives_way_to_a_new_one_at_once() {
+        let mut s = open(PHONE, &[(1, 1, 60), (40, 1, 62)]);
+        s.create.roll.sel = vec![1];
+        s.create_key(Key::Char('l'), shift());
+        assert_eq!(s.create.roll_looped(), Some((40 * STEP, 44 * STEP)));
+        s.create.project.patterns[0].notes[4].remove(1);
+        s.create.roll.sel = vec![0];
+        assert_eq!(s.create.roll_looped(), None, "the pattern ends before it");
+        s.create_key(Key::Char('l'), shift());
+        assert_eq!(s.create.roll_looped(), Some((0, 4 * STEP)), "one press loops the chosen note's beat");
+        s.create.put_project(Project::default(), None);
+        assert_eq!(s.create.roll.part, None, "another song starts with no loop");
+    }
+
+    #[test]
+    fn an_echo_round_the_end_goes_round_the_pattern_as_it_was() {
+        let mut s = open(PHONE, &[(12, 1, 60)]);
+        let len = s.create.project.patterns[0].ticks();
+        s.create_key(Key::Char('d'), alt());
+        assert!(s.create.project.patterns[0].ticks() > len, "its echoes run on past the end");
+        let round = Tool::Echo.knobs().iter().position(|k| k.name == "Round the end").expect("a knob of Echo");
+        s.create.roll.knobs[Tool::Echo as usize][round] = 1;
+        s.create.run_tool();
+        let starts: Vec<u32> = s.create.roll_notes().iter().map(|n| n.at).collect();
+        assert!(starts.len() > 2 && starts.iter().all(|at| *at < len), "{starts:?}");
+        assert_eq!(s.create.project.patterns[0].ticks(), len, "and the pattern is as long as it was");
     }
 
     #[test]
@@ -3469,11 +3511,11 @@ mod tests {
             run(&mut s, len as usize * 8);
             assert_eq!(notes(&s), [(2, 1, 72)], "a round on, what the take put in is all there is");
             undo(&mut s);
-            assert_eq!(notes(&s).len(), 2, "each note cleared comes back by undo");
+            assert_eq!(notes(&s), [(0, 1, 60), (3, 1, 62), (12, 1, 64)], "all the take cleared is one step to undo");
             s.create.recording = false;
             s.create.project.record(0, 4, 74, 100, 0);
             run(&mut s, len as usize * 8);
-            assert_eq!(notes(&s).len(), 3, "not recording, nothing is cleared");
+            assert_eq!(notes(&s).len(), 4, "not recording, nothing is cleared");
         }
     }
 

@@ -30,7 +30,7 @@ impl Create {
     /// The marker to the next named place after it, or to the last before it, brought into view; with none
     /// that way it stays.
     pub(super) fn roll_to_mark(&mut self, forward: bool) {
-        let (at, marks) = (self.roll.marker, self.roll_marks().iter().map(|m| m.at * STEP));
+        let (at, marks) = (self.roll.marker, self.roll_marks().iter().map(|m| m.at.saturating_mul(STEP)));
         let to = if forward { marks.clone().find(|m| *m > at) } else { marks.rev().find(|m| *m < at) };
         let Some(to) = to else { return };
         self.roll.marker = to;
@@ -44,7 +44,7 @@ impl Create {
     /// Named place `i` is tapped: the marker goes to it; tapped with the marker on it already, its name is
     /// typed.
     pub(super) fn roll_mark_tap(&mut self, s: &mut State, i: usize) {
-        let Some(at) = self.roll_marks().get(i).map(|m| m.at * STEP) else { return };
+        let Some(at) = self.roll_marks().get(i).map(|m| m.at.saturating_mul(STEP)) else { return };
         if self.roll.marker == at {
             self.rename(s, Named::RollMark(i));
         } else {
