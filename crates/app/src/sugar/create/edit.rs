@@ -2190,9 +2190,13 @@ impl Create {
                 };
                 let shown = fit.map_or_else(|| place(at + len) - place(at), |per| len * per);
                 // Stretched, its own tempo is another; it is told from now on, not heard again.
-                let slower = d.whence.slower(&base, &(0.0..long as f64));
+                let long = long as f64;
+                let (a, b) = (skipped * fast, (skipped + shown) * fast);
+                // Backwards, it is counted from the end.
+                let of = if c.reverse { long - b..long - a } else { a..b };
+                let slower = d.whence.slower(&base, &of);
                 let fitted = own.filter(|_| c.fit).map(|bpm| bpm / slower);
-                c.tempo = fitted.map_or(c.tempo, |bpm| bpm as f32);
+                c.tempo = fitted.map_or(c.tempo / slower as f32, |bpm| bpm as f32);
                 let fitted = fitted.map(beat);
                 let to_off = |frames: f64| match fitted {
                     Some(per) => frames / per,
@@ -2202,15 +2206,11 @@ impl Create {
                 let to_len = |frames: f64, fit: Option<f64>| {
                     fit.map_or_else(|| tick(place(at) + frames) - at, |per| frames / per)
                 };
-                let long = long as f64;
                 if off == 0.0 && (to_len(long / fast, fit) - len).abs() <= f64::from(STEP) {
                     // One that showed all of the sound shows all of it still.
                     let steps = (to_len(n / fast, fitted) / f64::from(STEP) - 1e-6).ceil() as u32;
                     c.set_ticks(c.at_ticks(), (steps * STEP).max(STEP), 0);
                 } else {
-                    let (a, b) = (skipped * fast, (skipped + shown) * fast);
-                    // Backwards, it is counted from the end.
-                    let of = if c.reverse { long - b..long - a } else { a..b };
                     if let (Some((was, _)), Some((now, true))) = (base.since(&base, &of), d.whence.since(&base, &of)) {
                         let by = if c.reverse { (n - now.end) - (long - was.end) } else { now.start - was.start };
                         let more = (now.end - now.start) - (was.end - was.start);
@@ -3108,6 +3108,24 @@ mod tests {
         let c = &s.create.project.clips[0];
         assert!((c.tempo - 96.0).abs() < 0.01, "{}", c.tempo);
         assert!(c.offset_ticks().abs_diff(24 * STEP) <= 1 && c.len_ticks().abs_diff(8 * STEP) <= 1, "{c:?}");
+        // Only the part it shows made slower is as good as all of it, and it keeps its tempo while it is not fitted.
+        let per = 15.0 / 96.0 * RATE as f64;
+        s.create.project.clips[0].fit = true;
+        ed(&mut s).sel = Some((20.0 * per) as usize..(36.0 * per) as usize);
+        press(&mut s, Ed::Do(Act::Stretch));
+        settle(&mut s);
+        press(&mut s, Ed::Keep);
+        settle(&mut s);
+        let c = &mut s.create.project.clips[0];
+        assert!((c.tempo - 76.8).abs() < 0.01 && c.len_ticks().abs_diff(8 * STEP) <= 1, "{c:?}");
+        (c.fit, c.tempo) = (false, 100.0);
+        (c.at, c.offset) = (0, 0);
+        ed(&mut s).sel = None;
+        press(&mut s, Ed::Do(Act::Stretch));
+        settle(&mut s);
+        press(&mut s, Ed::Keep);
+        settle(&mut s);
+        assert!((s.create.project.clips[0].tempo - 80.0).abs() < 0.01);
         done(dir);
     }
 
