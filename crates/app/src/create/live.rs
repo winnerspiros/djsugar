@@ -14,6 +14,7 @@ use studio::param::{
     STRIP_TRIM, STRIP_WIDTH, Slot,
 };
 
+use super::devices::{Devices, Seat};
 use super::gear::Map;
 use super::keys::{Aim, Hands, Loop, Play, Rules, Stroke, Take};
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
@@ -174,24 +175,37 @@ fn out(gear: &Gear, a: Aim, vel: u8) {
     }
 }
 
+/// Sends controller, wheel or pressure `m` to the hardware synth on `channel`, if it is one.
+fn controls(gear: &Gear, channel: u16, [status, a, b]: [u8; 3]) {
+    if let Ok(g) = gear.lock()
+        && let Some((synths, to)) = &*g
+        && let Some((port, ch)) = to.get(&channel)
+    {
+        synths.now(port, [status & 0xf0 | ch, a, b]);
+    }
+}
+
 /// A message a keyboard sent, and its port.
 pub type Sent = (Box<str>, [u8; 3]);
 
 /// What was played on keyboards, as [`Live::heard`] gives it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Heard {
-    /// A key going down on a channel, and whether the music plays.
-    Down { channel: usize, key: u8, vel: u8, playing: bool },
+    /// A key going down on a channel, whether the music plays, and whether the same key sounded one before it too.
+    Down { channel: usize, key: u8, vel: u8, playing: bool, along: bool },
     /// A note let go of, placed in the music as it plays.
     Note(usize, Note),
 }
 
-/// One port's hands, and where each key it holds sounds: the pads' channel apart from the rest.
+/// One port's hands, and where each key it holds sounds.
 struct Player {
     port: Box<str>,
+    /// Its device, as the seats name it.
+    key: String,
     hands: Hands,
-    sounding: [[Option<Aim>; 128]; 2],
-    /// What its other controls do.
+    /// The notes held: the part they are of, the key down and where each sounds.
+    sounding: Vec<(u8, u8, Aim)>,
+    /// What its other controls do, by its name.
     map: Option<Map>,
 }
 
@@ -323,6 +337,16 @@ impl Live {
             return;
         }
         let set = |id: ParamId| {
+            // A hardware synth is told itself.
+            if id.slot == Slot::Source
+                && id.index >= CHANNEL_KNOB
+                && let Some(Sound::Midi(m)) = p.channels.get(usize::from(id.strip)).map(|c| &c.sound)
+            {
+                let cc = id.index - CHANNEL_KNOB;
+                let v = m.controls.iter().find(|c| c.0 == cc)?.1?;
+                controls(&self.gear, id.strip, [0xb0, cc, v]);
+                return Some(());
+            }
             let (id, v) = render::engine_knob(p, &self.tracks, &self.strips, id, p.learned(id)?)?;
             self.studio.set_param(id, v).then_some(())
         };
@@ -493,6 +517,13 @@ impl Live {
         }
     }
 
+    /// Has the devices set up in `d` and in the project's zones play as they say.
+    pub fn seat(&self, d: &Devices, maps: &[Map]) {
+        if let Some((p, ..)) = &self.built {
+            self.rules.seat(super::devices::seats(p, &self.tracks, d, maps));
+        }
+    }
+
     /// How keyboards play, for the screen to set.
     pub fn rules(&self) -> &Rules {
         &self.rules
@@ -517,13 +548,20 @@ impl Live {
         let Ok(channel) = u16::try_from(channel) else { return };
         let (tick, vel) = (self.studio.telemetry().tick(), (velocity * 127.0).clamp(1.0, 127.0) as u8);
         for (vel, tick) in [(vel, tick), (0, tick + (studio::PPQ / 4) as f64)] {
-            let _ = self.hear.try_send(Stroke { channel, key, vel, tick });
+            let _ = self.hear.try_send(Stroke { channel, key, vel, tick, along: false });
         }
     }
 
     /// Whether long sounds are still read or stretched for it.
     pub fn loading(&self) -> bool {
         self.decoded.busy()
+    }
+
+    /// Strikes `key` on `channel` again and again, `every` of the engine's ticks, until sent again at velocity 0.
+    pub fn roll(&self, channel: usize, key: u8, velocity: f32, every: i64) {
+        if let Some(track) = self.tracks.get(channel).copied().flatten() {
+            self.studio.notes().repeat(track, key, velocity, every);
+        }
     }
 
     /// The sounds decoded so far, to add to.
@@ -550,39 +588,76 @@ impl Live {
             let n = players.iter().position(|p| *p.port == *port).unwrap_or_else(|| {
                 players.push(Player {
                     port: port.into(),
+                    key: super::devices::port_key(port),
                     hands: Hands::default(),
-                    sounding: [[None; 128]; 2],
+                    sounding: Vec::new(),
                     map: super::gear::find(maps.iter(), port).cloned(),
                 });
                 players.len() - 1
             });
-            let Player { hands, sounding, map, .. } = &mut players[n];
-            let sounding = &mut sounding[usize::from(m[0] & 0xf == 9)];
+            let Player { key: device, hands, sounding, map, .. } = &mut players[n];
+            let seats = rules.seats();
+            let seat = seats.iter().find(|s| s.is(device));
+            let map = match seat.and_then(|s| s.map.as_ref()) {
+                Some(picked) => picked.as_deref(),
+                None => map.as_ref(),
+            };
+            let (c, down) = (m[0] & 0xf, m[0] & 0xf0 == 0x90 && m[2] > 0);
+            // Pads are held apart from keys, and every channel from the others where each is a player.
+            hands.apart = seat.is_some_and(Seat::parts);
+            let part = if hands.apart { c } else { u8::from(c == 9) };
             // A key tied while it was down is still let go of.
             let off = m[0] & 0xf0 == 0x80 || m[0] & 0xf0 == 0x90 && m[2] == 0;
-            let ends = off && sounding[usize::from(m[1] & 0x7f)].is_some();
-            if !ends && (rules.is_quiet(m) || map.as_ref().is_some_and(|x| x.message(m).is_some())) {
+            let ends = off && sounding.iter().any(|s| (s.0, s.1) == (part, m[1] & 0x7f));
+            if !ends && (rules.is_quiet(device, m) || map.is_some_and(|x| x.message(m).is_some())) {
                 return;
+            }
+            // Keys on a channel not listened to are not struck, but one held from before is let go of.
+            if down && seat.and_then(|s| s.only).is_some_and(|only| only != c) {
+                return;
+            }
+            // A hardware synth is sent the wheels, pedals and pressure as they are.
+            if matches!(m[0] & 0xf0, 0xb0 | 0xd0 | 0xe0) {
+                let open = |key| rules.of(m[0], key);
+                let to = seat.map_or_else(|| open(0).into_iter().collect(), |s| s.all(c, open));
+                to.iter().for_each(|a| controls(&gear, a.channel, m));
             }
             hands.message(m, |p| match p {
                 Play::On { key, vel } => {
-                    let Some(a) = rules.of(m[0], key) else { return };
-                    let vel = super::keys::curve(rules.curve.load(Ordering::Relaxed), vel);
-                    sounding[usize::from(key)] = Some(a);
-                    notes.note(a.track, a.key, f32::from(vel) / 127.0);
-                    out(&gear, a, vel);
-                    let tick = notes.telemetry().tick();
-                    let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel, tick });
+                    let aims = match seat {
+                        Some(s) => s.aims(c, key, |key| rules.of(m[0], key)),
+                        None => rules.of(m[0], key).into_iter().collect(),
+                    };
+                    let touch = seat.and_then(|s| s.curve).unwrap_or_else(|| rules.curve.load(Ordering::Relaxed));
+                    let vel = super::keys::curve(touch, vel);
+                    for (n, a) in aims.into_iter().enumerate() {
+                        sounding.push((part, key, a));
+                        // A repeated key is told of by the engine, strike by strike.
+                        if let Some(every) = rules.rolled(a.channel) {
+                            notes.repeat(a.track, a.key, f32::from(vel) / 127.0, every);
+                            continue;
+                        }
+                        notes.note(a.track, a.key, f32::from(vel) / 127.0);
+                        out(&gear, a, vel);
+                        let tick = notes.telemetry().tick();
+                        let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel, tick, along: n > 0 });
+                    }
                 }
                 Play::Off { key } => {
-                    let Some(a) = sounding[usize::from(key)].take() else { return };
-                    notes.note(a.track, a.key, 0.0);
-                    out(&gear, a, 0);
-                    let tick = notes.telemetry().tick();
-                    let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick });
+                    sounding.retain(|&(p, k, a)| {
+                        if (p, k) != (part, key) {
+                            return true;
+                        }
+                        notes.repeat(a.track, a.key, 0.0, 0);
+                        notes.note(a.track, a.key, 0.0);
+                        out(&gear, a, 0);
+                        let tick = notes.telemetry().tick();
+                        let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick, along: false });
+                        false
+                    });
                 }
                 Play::Move { key, bend, pressure, slide } => {
-                    if let Some(a) = sounding[usize::from(key)] {
+                    for &(_, _, a) in sounding.iter().filter(|s| (s.0, s.1) == (part, key)) {
                         notes.expression(a.track, a.key, bend, pressure, slide);
                     }
                 }
@@ -621,10 +696,24 @@ impl Live {
         // A key is struck to what is heard, which the engine played a moment before.
         let bpm = self.built.as_ref().map_or(120.0, |b| f64::from(b.0.bpm));
         let late = djsugar_engine::output_delay() * bpm / 60.0 * studio::PPQ as f64;
+        for r in self.studio.struck() {
+            let Some(channel) = self.tracks.iter().position(|t| *t == Some(r.track)) else { continue };
+            let vel = (r.velocity * 127.0).clamp(1.0, 127.0) as u8;
+            // Said to be playing either way: a roll while stopped is no row of steps.
+            out.push(Heard::Down { channel, key: r.key, vel, playing: true, along: false });
+            // The engine puts each on its line, so nothing is taken off for how late it is heard.
+            let on = Stroke { channel: channel as u16, key: r.key, vel, tick: r.tick, along: false };
+            if playing {
+                self.take.stroke(on, here);
+                let off = Stroke { vel: 0, tick: r.tick + r.every as f64 * 0.5, ..on };
+                out.extend(self.take.stroke(off, here).map(|(c, n)| Heard::Note(c, n)));
+            }
+        }
         for mut s in self.heard.try_iter() {
             s.tick -= late;
             if s.vel > 0 {
-                out.push(Heard::Down { channel: usize::from(s.channel), key: s.key, vel: s.vel, playing });
+                let channel = usize::from(s.channel);
+                out.push(Heard::Down { channel, key: s.key, vel: s.vel, playing, along: s.along });
             }
             if playing && let Some((c, n)) = self.take.stroke(s, here) {
                 out.push(Heard::Note(c, n));
@@ -639,7 +728,11 @@ impl Live {
 
     /// The song's step the build starts at.
     fn start_step(&self) -> u32 {
-        self.built.as_ref().map_or(0, |(_, w, n)| if *w == What::Song { n.region.map_or(n.from, |r| r.0) } else { 0 })
+        self.built.as_ref().map_or(0, |(p, w, n)| match w {
+            What::Song => n.region.map_or(n.from, |r| r.0),
+            What::Pattern(_) => span_of(p, *w, *n).0,
+            What::Launched => 0,
+        })
     }
 
     /// Messages keyboards sent since the last call.
@@ -741,6 +834,11 @@ fn turned(a: &Project, b: &Project) -> Vec<ParamId> {
         };
         put(x.volume != y.volume, CHANNEL_VOLUME);
         put(x.pan != y.pan, CHANNEL_PAN);
+        if let (Sound::Midi(u), Sound::Midi(v)) = (&x.sound, &y.sound)
+            && u.same_knobs(v)
+        {
+            u.controls.iter().zip(&v.controls).for_each(|(p, q)| put(p.1 != q.1, CHANNEL_KNOB + p.0));
+        }
         // An instrument's first turned knob writes them all down: only those that differ from the sound's own moved.
         let of = |c: &Channel| c.spec().map(|s| (0..c.descs().len()).map(|i| s.value(i)).collect::<Vec<_>>());
         if x.knobs != y.knobs
@@ -765,6 +863,11 @@ fn copy_knobs(to: &mut Project, from: &Project) {
     for (x, y) in to.channels.iter_mut().zip(&from.channels) {
         (x.volume, x.pan) = (y.volume, y.pan);
         x.knobs.clone_from(&y.knobs);
+        if let (Sound::Midi(u), Sound::Midi(v)) = (&mut x.sound, &y.sound)
+            && u.same_knobs(v)
+        {
+            u.controls.clone_from(&v.controls);
+        }
     }
 }
 
@@ -818,14 +921,23 @@ fn put_states(p: &mut Project, states: &mut dyn Iterator<Item = Option<Vec<u8>>>
     }
 }
 
+/// The steps of `p` that `what` plays by `plan`, from the first to before the last. A pattern plays whole, or
+/// round the part of it the plan names.
+fn span_of(p: &Project, what: What, plan: Plan) -> (u32, u32) {
+    match what {
+        What::Song => plan.region.unwrap_or((plan.from.min(p.song_steps().saturating_sub(1)), p.song_steps())),
+        What::Pattern(i) => {
+            let len = p.patterns[i.min(p.patterns.len() - 1)].ticks() / super::STEP;
+            plan.region.filter(|r| r.0 < r.1 && r.1 <= len).unwrap_or((0, len))
+        }
+        What::Launched => (0, STAGE),
+    }
+}
+
 /// The engine's project for `what` played by `plan`: the music from its start moved to after the count-in and
 /// looped over its length there. Also that length in the engine's ticks.
 fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render::Built, i64) {
-    let (from, to) = match what {
-        What::Song => plan.region.unwrap_or((plan.from.min(p.song_steps().saturating_sub(1)), p.song_steps())),
-        What::Pattern(i) => (0, p.patterns[i.min(p.patterns.len() - 1)].ticks() / super::STEP),
-        What::Launched => (0, STAGE),
-    };
+    let (from, to) = span_of(p, what, plan);
     let lead = plan.lead;
     // Clips cut where playing starts, then moved so that start falls after the count-in.
     let clips: Vec<_> = render::clips(p, what)
@@ -977,6 +1089,32 @@ mod tests {
         assert!(live.sync(&q, What::Pattern(0)), "another effect is another graph");
     }
 
+    #[test]
+    fn a_hardware_synths_knob_and_wheels_reach_it_without_another_graph() {
+        let mut p = Project::default();
+        p.set_sound(4, Sound::Midi(super::super::MidiOut { channel: 2, ..super::super::MidiOut::on("Synth") }));
+        let (mut live, _voice) = Live::start(&p, What::Pattern(0), 48_000.0);
+        // In place of its thread, a list of what it is sent.
+        let (tap, sent) = Synths::tapped();
+        if let Some((s, _)) = live.gear.lock().unwrap().as_mut() {
+            *s = tap;
+        }
+        let mut q = p.clone();
+        q.set_learned(ParamId::new(4, Slot::Source, CHANNEL_KNOB + 74), 1.0);
+        assert!(!live.sync(&q, What::Pattern(0)) && !live.sync(&q, What::Pattern(0)), "told, not built anew");
+        live.aim(4);
+        let sink = live.sink(Arc::default());
+        for m in [[0xe0, 0, 80], [0xb0, 64, 127], [0x90, 60, 100], [0xd0, 9, 0]] {
+            sink("Keys", m);
+        }
+        let to = |b| ("Synth".to_owned(), b);
+        let want = [[0xb2, 74, 127], [0xe2, 0, 80], [0xb2, 64, 127], [0x92, 60, 100], [0xd2, 9, 0]].map(to);
+        assert_eq!(sent(), want);
+        live.aim(0);
+        sink("Keys", [0xe0, 0, 64]);
+        assert!(sent().is_empty(), "a channel of the studio's own");
+    }
+
     /// What a turned knob costs the screen's thread, against making the graph anew.
     #[test]
     #[ignore = "a measurement"]
@@ -1027,19 +1165,52 @@ mod tests {
         sink("Keys", [0xB0, 1, 9]);
         assert!(live.waiting());
         let heard = live.heard();
-        assert_eq!(heard[0], Heard::Down { channel: c, key: 64, vel: 127, playing: true });
+        assert_eq!(heard[0], Heard::Down { channel: c, key: 64, vel: 127, playing: true, along: false });
         let Heard::Note(to, n) = heard[1] else { panic!("{heard:?}") };
         assert_eq!((to, n.pitch, n.vel, heard.len()), (c, 64, 127, 2));
         assert!(!live.waiting());
         assert_eq!(live.moved().last(), Some(&("Keys".into(), [0xB0, 1, 9])), "a knob turned reaches MIDI learn");
         // A key learned as it is pressed plays no more, but is let go of.
         sink("Keys", [0x90, 50, 90]);
-        live.rules().quiet(vec![[0x90, 50]]);
+        live.rules().quiet(vec![(super::super::devices::port_key("Keys"), [0x90, 50])]);
         sink("Keys", [0x80, 50, 0]);
         sink("Keys", [0x90, 50, 90]);
-        assert_eq!(live.heard().len(), 2, "down and its note, not down again");
+        let heard = live.heard();
+        assert_eq!(heard.len(), 2, "down and its note, not down again: {heard:?}");
         // A pad plays its channel of the rack, on the key its steps play.
         sink("Pads", [0x99, 38, 90]);
-        assert_eq!(live.heard()[0], Heard::Down { channel: 2, key: 42, vel: 90, playing: true });
+        assert_eq!(live.heard()[0], Heard::Down { channel: 2, key: 42, vel: 90, playing: true, along: false });
+    }
+
+    #[test]
+    fn two_keyboards_play_two_channels_at_once_each_as_it_is_set_up() {
+        use super::super::devices::To;
+        let mut p = Project::default();
+        let (lead, bass) = (p.channels[3].id, p.channels[4].id);
+        for (port, to) in [("Upper", lead), ("Lower", bass)] {
+            p.add_zone(port, false);
+            p.zones.last_mut().unwrap().to = To::Channel(to);
+        }
+        p.add_zone("Lower", true);
+        (p.zones[2].to, p.zones[2].shift) = (To::Open, 12);
+        let mut d = Devices::default();
+        d.set("Upper", |x| (x.only, x.curve) = (Some(1), Some(3)));
+        let (mut live, _voice) = Live::start(&p, What::Pattern(0), 48_000.0);
+        live.aim(0);
+        live.seat(&d, &[]);
+        let sink = live.sink(Arc::default());
+        for (port, m) in [("Upper", [0x91, 60, 20]), ("Lower", [0x90, 60, 90]), ("Upper", [0x90, 61, 90])] {
+            sink(port, m);
+        }
+        let got: Vec<_> = live
+            .heard()
+            .iter()
+            .map(|h| match h {
+                Heard::Down { channel, key, vel, along, .. } => (*channel, *key, *vel, *along),
+                Heard::Note(..) => panic!("{h:?}"),
+            })
+            .collect();
+        let want = [(3, 60, 100, false), (4, 60, 90, false), (0, 72, 90, true)];
+        assert_eq!(got, want, "a fixed touch, a layer an octave up, and a channel not listened to left out");
     }
 }

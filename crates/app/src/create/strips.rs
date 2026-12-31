@@ -496,6 +496,7 @@ impl Project {
             // A place in the list is an output's number, so one whose strip is gone goes with the channel.
             let own = c.strip;
             c.outputs.iter_mut().for_each(|o| *o = at(*o).unwrap_or(own));
+            c.pad_strips(&at);
         }
         for t in &mut self.tracks {
             t.strip = at(t.strip).unwrap_or(0);
@@ -726,5 +727,21 @@ mod tests {
         assert_eq!(p.channels[4].outputs, [p.channels[4].strip, 1], "the first output's strip is gone");
         p.remove_channel(0);
         assert_eq!(p.strips[2].followers.len(), 1);
+    }
+
+    #[test]
+    fn a_pads_strip_goes_along_with_it() {
+        let mut p = Project::default();
+        let mut kit = super::super::pads::Kit::drums();
+        (kit.pads[0].strip, kit.pads[2].strip) = (Some(1), Some(3));
+        let c = p.add_channel("Pads", super::super::Sound::Kit(kit));
+        let strips = |p: &Project| match &p.channels[c].sound {
+            super::super::Sound::Kit(k) => (k.pads[0].strip, k.pads[2].strip),
+            _ => (None, None),
+        };
+        p.move_strip(3, 1);
+        assert_eq!(strips(&p), (Some(2), Some(1)));
+        p.remove_strip(1);
+        assert_eq!(strips(&p), (Some(1), None), "gone, it goes with its channel again");
     }
 }

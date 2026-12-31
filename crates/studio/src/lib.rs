@@ -6,6 +6,7 @@ pub mod automation;
 pub mod capture;
 pub mod dsp;
 pub mod engine;
+pub mod figure;
 pub mod fx;
 pub mod graph;
 pub mod instrument;
@@ -25,7 +26,7 @@ pub mod sequence;
 mod sinc;
 pub mod tempo;
 
-pub use engine::{Command, Engine, Notes, Studio, Telemetry, connect};
+pub use engine::{Command, Engine, Notes, Struck, Studio, Telemetry, connect};
 pub use param::{ParamId, ParamInfo, Slot};
 pub use project::{Bus, Clip, ClipBody, Note, Pattern, Project, Strip, Track, TrackSource};
 pub use render::{Target, freeze, render, renders, unfreeze};

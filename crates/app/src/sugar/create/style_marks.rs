@@ -41,7 +41,7 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Browse(Br::Replace) => (Icon::Rotate, 0),
         Cr::Browse(Br::InTime) => (Icon::Tempo, 1),
         Cr::Browse(Br::Beat) => (Icon::Steps, 2),
-        Cr::Pads(Pd::Chop) => (Icon::Split, 2),
+        Cr::Pads(t) => pads(t)?,
         Cr::RemoveChannel => (Icon::Delete, 1),
         Cr::Solo => (Icon::Solo, 1),
         Cr::Fill(3 | 4) => (Icon::Rotate, 1),
@@ -62,12 +62,14 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Edit(t) => edit(t)?,
         Cr::Rec(t) => rec(t)?,
         Cr::Sound(t) => sound(t)?,
+        Cr::Wave(super::wave::Wt::Page | super::wave::Wt::Take) => (Icon::Bass, 0),
         Cr::Shell(Sh::Tap) => (Icon::Tempo, 0),
         _ => return None,
     })
 }
 
 fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
+    use super::pianoroll_tools::Tool;
     use pianoroll::{Menu, Mode, Pr};
     Some(match t {
         Pr::Menu(Menu::Mode) => (Icon::Pencil, 0),
@@ -77,6 +79,13 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Menu(Menu::Key) => (Icon::Key, 1),
         Pr::Menu(Menu::Chord) => (Icon::Chord, 1),
         Pr::Menu(Menu::Tools) => (Icon::Tools, 2),
+        Pr::Menu(Menu::Ideas) => (Icon::Wand, 2),
+        Pr::Tool(Tool::Chords) => (Icon::Chord, 2),
+        Pr::Tool(Tool::Melody) => (Icon::Note, 2),
+        Pr::Tool(Tool::Bass) => (Icon::Bass, 2),
+        Pr::Tool(Tool::Voices) => (Icon::Piano, 2),
+        Pr::WholeTune => (Icon::Wand, 2),
+        Pr::FindKey => (Icon::Key, 2),
         Pr::Menu(Menu::View) => (Icon::Eye, 3),
         Pr::Menu(Menu::Phrases) => (Icon::Note, 2),
         Pr::Menu(Menu::Lane) => (Icon::Steps, 3),
@@ -115,6 +124,7 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Done(true) => (Icon::Check, 0),
         Pr::Done(false) => (Icon::Close, 0),
         Pr::Reset => (Icon::Rotate, 0),
+        Pr::Another => (Icon::Dice, 0),
         _ => return None,
     })
 }
@@ -218,6 +228,7 @@ fn rack(t: Rk) -> Option<(Icon, u8)> {
 fn mix(t: Mx) -> Option<(Icon, u8)> {
     use super::mixer::Tool;
     Some(match t {
+        Mx::Auto(_) => (Icon::Wand, 0),
         Mx::Add => (Icon::Plus, 0),
         Mx::Routes => (Icon::Route, 0),
         Mx::Link => (Icon::Link, 0),
@@ -306,6 +317,7 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
         Ed::Tune => (Icon::Piano, 1),
         Ed::InKey => (Icon::Key, 2),
         Ed::InTune => (Icon::Fit, 2),
+        Ed::Mouth => (Icon::Mic, 2),
         Ed::Unmark => (Icon::Close, 1),
         Ed::Each => (Icon::Views, 1),
         Ed::Again => (Icon::Rotate, 1),
@@ -339,6 +351,52 @@ fn rec(t: Rc) -> Option<(Icon, u8)> {
     })
 }
 
+fn pads(t: Pd) -> Option<(Icon, u8)> {
+    use super::pads::Menu;
+    Some(match t {
+        Pd::Mute => (Icon::Mute, 0),
+        Pd::Solo => (Icon::Solo, 0),
+        Pd::Reverse | Pd::Turned => (Icon::Reverse, 0),
+        Pd::Held => (Icon::Length, 0),
+        Pd::Scope => (Icon::Select, 1),
+        Pd::Levels => (Icon::Steps, 1),
+        Pd::Part(0) => (Icon::Fade, 0),
+        Pd::Part(1) => (Icon::Spectrum, 0),
+        Pd::Part(_) => (Icon::Slide, 0),
+        Pd::Order => (Icon::Stems, 1),
+        Pd::AddPicked => (Icon::Browse, 0),
+        Pd::RemoveLayer => (Icon::Delete, 1),
+        Pd::Chop => (Icon::Split, 2),
+        Pd::CutHere => (Icon::Plus, 1),
+        Pd::Join => (Icon::Link, 1),
+        Pd::Fit => (Icon::Fit, 2),
+        Pd::Zoom => (Icon::Search, 1),
+        Pd::StepPage => (Icon::Next, 1),
+        Pd::KeepKit => (Icon::Save, 0),
+        Pd::EmptyKit => (Icon::Plus, 0),
+        Pd::Menu(m) => (
+            match m {
+                Menu::Edit => Icon::More,
+                Menu::Choke => Icon::Close,
+                Menu::Strip => Icon::Route,
+                Menu::Key => Icon::Key,
+                Menu::Colour => Icon::Brush,
+                Menu::Add | Menu::Change => Icon::Drum,
+                Menu::Filter => Icon::Filter,
+                Menu::Hits => Icon::Mic,
+                Menu::Slice => Icon::Split,
+                Menu::Tempo => Icon::Tempo,
+                Menu::Notes => Icon::Piano,
+                Menu::Fill => Icon::Pencil,
+                Menu::Beat => Icon::Wand,
+                Menu::Roll => Icon::Loop,
+            },
+            1,
+        ),
+        _ => return None,
+    })
+}
+
 fn sound(t: Sp) -> Option<(Icon, u8)> {
     Some(match t {
         Sp::Hear => (Icon::Play, 0),
@@ -350,8 +408,14 @@ fn sound(t: Sp) -> Option<(Icon, u8)> {
         Sp::FitKey => (Icon::Key, 1),
         Sp::Slicing => (Icon::Split, 1),
         Sp::ToPattern => (Icon::Pattern, 2),
+        Sp::Tune => (Icon::Key, 1),
+        Sp::ToNotes => (Icon::Note, 2),
+        Sp::ToKeys => (Icon::Keys, 2),
+        Sp::Table => (Icon::Sound, 2),
         Sp::Reset => (Icon::Rotate, 2),
         Sp::Stems => (Icon::Stems, 0),
+        Sp::InKey => (Icon::Key, 1),
+        Sp::ToAudio => (Icon::Sound, 2),
         _ => return None,
     })
 }

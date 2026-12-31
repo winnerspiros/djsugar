@@ -11,9 +11,7 @@ use sugar_ui::{Painter, Style};
 
 use super::midi::Recording;
 use super::{BODY, Cr, Create, SMALL, SUGAR, hit, kit, say};
-use crate::create::gear;
 use crate::create::keys::CURVES;
-use crate::create::links::{Tie, mode_name, source_name};
 use crate::create::sync::Sync;
 use crate::create::{MidiOut, Sound};
 use crate::state::{State, Target};
@@ -37,22 +35,37 @@ pub enum Md {
     Port(usize),
     Channel(usize, i8),
     Program(usize, i8),
-    /// A tie's way of being read, its direction, and it gone.
-    Mode(usize),
-    Flip(usize),
+    /// A tie gone, and the chosen one's settings.
     Forget(usize),
+    Tie(super::midi_tied::Td),
     /// The clock to an output, moved by milliseconds; the input followed; time code; the clock kept on.
     ClockTo(usize),
     Nudge(usize, i8),
     FollowIn(usize),
     TimeCode,
     KeepsOn,
+    /// A device's own page opened and shut, the MIDI channel it is heard on, how its keys are struck, whether its
+    /// knobs work, and its stretches of keys.
+    Open(usize),
+    Shut,
+    Only(i8),
+    Touch(Option<u8>),
+    Knobs(bool),
+    Zone(super::midi_device::Zn),
+    /// Its template: the one its name finds, none, then each there is.
+    Template(u8),
+    /// Its ties kept for another day, those kept put on it, and one of them forgotten.
+    KeepTies,
+    PutTies(u8),
+    DropTies(u8),
+    /// The page of a channel that plays a hardware synth.
+    Hard(super::hardware::Hw),
 }
 
 /// How long a light stays on after a message.
 const LIT: Duration = Duration::from_millis(150);
 /// A row's height on these pages.
-const LINE: f32 = 52.0;
+pub(super) const LINE: f32 = 52.0;
 
 #[derive(Debug, Default)]
 pub struct Panel {
@@ -62,7 +75,13 @@ pub struct Panel {
     devices: Vec<(String, String)>,
     outs: Vec<String>,
     ins: Vec<String>,
-    synths: Vec<String>,
+    pub(super) synths: Vec<String>,
+    /// The synth's channel, by its id, whose other sounds are shown; and whether its knobs are being picked.
+    pub(super) sounds: Option<u16>,
+    pub(super) choosing: bool,
+    pub(super) device: super::midi_device::Page,
+    /// The tie whose settings are open.
+    pub(super) tie: Option<usize>,
 }
 
 impl Panel {
@@ -72,6 +91,11 @@ impl Panel {
             Some(h) => (h.1, h.2) = (m, now),
             None => self.heard.push((port.to_owned(), m, now)),
         }
+    }
+
+    /// The port the last message came from.
+    pub fn last_heard(&self) -> Option<&str> {
+        self.heard.iter().max_by_key(|h| h.2).map(|h| h.0.as_str())
     }
 
     /// Whether a light has still to go out.
@@ -134,6 +158,27 @@ impl Create {
                 };
                 desk.pick(&port, next);
             }
+            Md::Open(i) => {
+                let port = self.midi.panel.devices.get(i).map(|d| d.0.clone());
+                self.show_device(port);
+            }
+            Md::Shut => self.show_device(None),
+            Md::Zone(z) => self.zone_press(z),
+            Md::Hard(h) => self.hardware_press(h),
+            Md::Template(_) | Md::KeepTies | Md::PutTies(_) | Md::DropTies(_) => self.template_press(s, t),
+            Md::Only(_) | Md::Touch(_) | Md::Knobs(_) => {
+                let Some(port) = self.midi.panel.device.port.clone() else { return };
+                self.midi.devices.set(&port, |d| match t {
+                    // Every channel, then each of the sixteen.
+                    Md::Only(by) => {
+                        let at = d.only.map_or(0, |c| i16::from(c) + 1) + i16::from(by);
+                        d.only = u8::try_from(at.rem_euclid(17) - 1).ok();
+                    }
+                    Md::Touch(curve) => d.curve = curve,
+                    Md::Knobs(on) => d.knobs = on,
+                    _ => {}
+                });
+            }
             Md::Again => {
                 if let Some(d) = &s.desk {
                     d.refresh();
@@ -160,7 +205,7 @@ impl Create {
                 self.edit();
                 let port = self.midi.panel.synths.first().cloned().unwrap_or_default();
                 let name = if port.is_empty() { "Synth".to_owned() } else { port.clone() };
-                self.channel = self.project.add_channel(&name, Sound::Midi(MidiOut { port, ..MidiOut::default() }));
+                self.channel = self.project.add_channel(&name, Sound::Midi(MidiOut::on(&port)));
                 self.clamp();
             }
             Md::Port(c) | Md::Channel(c, _) | Md::Program(c, _) => {
@@ -182,15 +227,9 @@ impl Create {
                     }
                 }
             }
-            Md::Mode(i) => {
-                self.links().next_mode(i);
-                self.keep_links();
-            }
-            Md::Flip(i) => {
-                self.links().flip(i);
-                self.keep_links();
-            }
+            Md::Tie(t) => self.tied_press(s, t),
             Md::Forget(i) => {
+                self.midi.panel.tie = None;
                 self.links().forget(i);
                 self.keep_links();
             }
@@ -219,6 +258,9 @@ impl Create {
         let t = |x: Md| Target::Create(Cr::Midi(x));
         let h = if r.w >= super::WIDE { 40.0 } else { kit::TOUCH };
         self.midi.panel.devices = s.desk.as_ref().map(crate::controllers::Desk::ports).unwrap_or_default();
+        if let Some(port) = self.midi.panel.device.port.clone() {
+            return self.device_page(p, s, r, &port);
+        }
         let two = r.w >= 620.0;
         let w = if two { (r.w - 3.0 * kit::S3) / 2.0 } else { r.w - 2.0 * kit::S3 };
         self.sheet.ground(s, r);
@@ -241,13 +283,14 @@ impl Create {
                 continue;
             }
             let picked = s.desk.as_ref().map_or(MappingChoice::Auto, |d| d.picked(port));
-            let known = gear::find(maps.iter(), port).map(|m| m.name.as_str());
+            let known = self.midi.devices.map(port, &maps).map(|m| m.name.as_str());
             let is = match (profile(port), runs.as_str()) {
                 _ if picked == MappingChoice::Off => "Off".to_owned(),
                 (_, "Keyboard") => match (profile(port), known) {
                     (Some(Profile::Mackie), _) => "Mackie Control: faders, knobs, transport".into(),
                     (Some(Profile::Hui), _) => "HUI: faders, transport".into(),
                     (Some(Profile::Grid(_)), _) => "Pads: clips, steps, keys, drums, levels".into(),
+                    _ if !self.project.zones_of(port).is_empty() => self.plays_what(port),
                     (_, Some(m)) => format!("Plays here, its controls as {m}"),
                     _ => "Plays here".into(),
                 },
@@ -277,6 +320,7 @@ impl Create {
             };
             let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
             kit::small(p, s, Rect::new(b.x + b.w - bw, b.y, bw, b.h), label, look, t(Md::Use(i)));
+            hit(s, Rect::new(b.x, b.y, b.w - bw, b.h), t(Md::Open(i)));
         }
         let find = [("Look again", false, t(Md::Again)), ("All notes off", false, t(Md::Panic))];
         left.y = kit::choices(p, s, (left, r), "", h, find);
@@ -346,57 +390,6 @@ impl Create {
         }
         let add = [("Channel for a hardware synth", false, t(Md::AddSynth))];
         kit::choices(p, s, (Rect { y, ..at }, view), "", h, add)
-    }
-
-    /// What a tie moves, in words.
-    fn tie_name(&self, key: &str) -> String {
-        match Tie::parse(key) {
-            Some(Tie::Do(name)) => name,
-            Some(Tie::Knob(id)) => {
-                let open = id.strip == crate::create::links::OPEN;
-                let at = Tie::at(id, self.channel, 0);
-                let name = self.project.knob_label(at).unwrap_or_else(|| "gone".into());
-                if open { format!("open: {name}") } else { name }
-            }
-            None => key.to_owned(),
-        }
-    }
-
-    /// Every control tied to one of the gear's, to be read another way, turned round or let go.
-    pub(super) fn tied_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let t = |x: Md| Target::Create(Cr::Midi(x));
-        self.sheet.ground(s, r);
-        let ties = self.links().all().to_vec();
-        let w = r.w - 2.0 * kit::S3;
-        let x = r.x + kit::S3;
-        let how = "Learn, then touch a knob, fader or button here, then move or press the one on your gear.";
-        p.text_in(x, r.y + 20.0, w, SMALL, how);
-        let list = Rect::new(x, r.y + 32.0, w, r.h - 36.0);
-        if ties.is_empty() {
-            p.text_in(x, list.y + 24.0, w, BODY, "Nothing is tied yet");
-        }
-        for (i, b) in ties.iter().enumerate() {
-            let line = Rect::new(x, list.y + i as f32 * LINE - self.sheet.scroll, w, LINE - kit::S1);
-            if !kit::within(list, line) {
-                continue;
-            }
-            p.outlined(line.x, line.y, line.w, line.h, kit::R2, kit::INK3, 1.0, kit::LINE_SOFT);
-            let third = (line.w - 3.0 * 52.0 - 110.0).max(80.0);
-            p.text_in(line.x + kit::S3, line.y + 20.0, third, BODY, &self.tie_name(&b.param));
-            let from = source_name(b.source);
-            p.text_in(line.x + kit::S3, line.y + 37.0, third, Style { colour: kit::TEXT2, ..SMALL }, &from);
-            let end = line.x + line.w;
-            let button = Rect::new(end - 52.0, line.y, 52.0, line.h);
-            kit::small(p, s, button, "Forget", kit::Look::Quiet, t(Md::Forget(i)));
-            if !b.param.starts_with("do ") {
-                let turned = b.low > b.high;
-                let look = if turned { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
-                kit::small(p, s, Rect::new(end - 108.0, line.y, 52.0, line.h), "Flip", look, t(Md::Flip(i)));
-                let mode = Rect::new(end - 108.0 - 150.0, line.y, 146.0, line.h);
-                kit::small(p, s, mode, mode_name(b.mode), kit::Look::Quiet, t(Md::Mode(i)));
-            }
-        }
-        self.sheet.end(ties.len() as f32 * LINE, list.h);
     }
 
     /// Who gets DJ Sugar's clock, and whose is followed.
@@ -473,6 +466,7 @@ mod tests {
     use super::super::browser_files::{DEVICES, SYNC, TIED};
     use super::super::tests::paint_at;
     use super::*;
+    use crate::create::links::Tie;
     use crate::state::View;
 
     #[test]
@@ -507,7 +501,7 @@ mod tests {
         for m in [Md::AddSynth, Md::Port(5), Md::Channel(5, -1), Md::Program(5, 1), Md::Program(5, 1)] {
             tap(&mut s, m);
         }
-        let want = MidiOut { port: "Two".into(), channel: 15, program: Some(1), bank: None };
+        let want = MidiOut { channel: 15, program: Some(1), ..MidiOut::on("Two") };
         assert_eq!(s.create.project.channels[5].sound, Sound::Midi(want));
         s.create.sheet.tab = SYNC;
         for m in [Md::ClockTo(1), Md::Nudge(1, 1), Md::FollowIn(0), Md::TimeCode] {
@@ -519,7 +513,7 @@ mod tests {
             ("Drum box", 1.0, Some("Drum box"))
         );
         s.create.links().arm(&Tie::Do("play".into()));
-        s.create.links().message(&[0xb0, 40, 127], |_| None);
+        s.create.links().message("", &[0xb0, 40, 127], |_| None);
         s.create.sheet.tab = TIED;
         tap(&mut s, Md::Forget(0));
         assert!(s.create.links().all().is_empty());

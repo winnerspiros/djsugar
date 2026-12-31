@@ -101,8 +101,11 @@ pub enum Op {
         end: usize,
         drums: bool,
     },
-    /// Notes moved to other keys.
-    Tune(Vec<warp::Shift>),
+    /// Notes moved to other keys; a voice keeps its mouth.
+    Tune {
+        notes: Vec<warp::Shift>,
+        voice: bool,
+    },
     /// The volume and pan drawn over the whole sound.
     Shape(Box<Drawn>),
     Voice(Voices),
@@ -157,7 +160,7 @@ impl Op {
             Op::Match(..) => "Match",
             Op::Round => "Smooth loop",
             Op::Warp { .. } => "Warp",
-            Op::Tune(_) => "Tune notes",
+            Op::Tune { .. } => "Tune notes",
             Op::Shape(_) => "Drawn levels",
             Op::Voice(Voices::Only) => "Voice only",
             Op::Voice(Voices::Without) => "No voice",
@@ -308,7 +311,15 @@ impl Op {
                 let starts = std::iter::once(0).chain(pulls.iter().map(|p| p.1)).collect();
                 return Ok(Done { starts, ..Done::new(sound) });
             }
-            Op::Tune(notes) => warp::bend(&s, n, &[], notes),
+            Op::Tune { notes, voice } => {
+                let made = warp::bend(&s, n, &[], notes);
+                let hz = |at: usize| {
+                    let i = notes.partition_point(|n| n.from <= at).checked_sub(1)?;
+                    let n = notes.get(i).filter(|n| at < n.to)?;
+                    Some(440.0 * ((n.key + n.by.max(0.0) - 69.0) / 12.0).exp2())
+                };
+                if *voice { spectrum::same_voice(&made, &s, hz) } else { made }
+            }
             Op::Shape(d) => {
                 d.put_on(&mut s);
                 s

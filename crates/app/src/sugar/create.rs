@@ -21,20 +21,28 @@ mod edit;
 mod export;
 mod files;
 mod fxui;
+mod fxui_bars;
+mod fxui_grips;
 mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fxui_plug;
 mod fxui_synth;
+mod hardware;
 mod kit;
 mod midi;
+mod midi_device;
 mod midi_panel;
+mod midi_tied;
+mod midi_touch;
 mod mixer;
+mod mixer_auto;
 mod mixer_follow;
 mod pads;
 mod pianoroll;
 mod pianoroll_chords;
 mod pianoroll_listen;
 mod pianoroll_phrases;
+mod pianoroll_suggest;
 mod pianoroll_tools;
 mod pianoroll_view;
 mod playlist;
@@ -49,17 +57,21 @@ mod playlist_perf;
 mod playlist_tests;
 mod playlist_wave;
 mod rack;
+mod rack_arp;
 mod rack_drop;
 mod rack_steps;
 mod rack_tracker;
 mod record;
 mod shell;
 mod sound;
+mod sound_keep;
 mod style;
 pub(crate) mod style_canvas;
 mod style_controls;
 mod style_icons;
 mod style_marks;
+mod wave;
+mod wave_draw;
 use crate::create::arrange;
 use crate::create::ideas;
 use crate::create::live::Live;
@@ -183,6 +195,8 @@ pub enum Cr {
     Rack(rack::Rk),
     /// In the SOUND section: the open channel's preset or sample edit.
     Sound(sound::Sp),
+    /// The wavetable page of the SOUND section.
+    Wave(wave::Wt),
     /// The pads, slices and multi-samples of the SOUND section.
     Pads(pads::Pd),
     /// An empty pattern's invite: the starter beat put in its steps.
@@ -232,7 +246,7 @@ pub enum Named {
 fn pans(t: Cr) -> bool {
     use pianoroll::Pr;
     let roll = matches!(t, Cr::Roll(Pr::Grid | Pr::Keys | Pr::Ruler));
-    roll || matches!(t, Cr::Lane | Cr::Ruler | Cr::TempoLane | Cr::Edit(edit::Ed::Wave))
+    roll || matches!(t, Cr::Lane | Cr::Ruler | Cr::TempoLane | Cr::Edit(edit::Ed::Wave) | Cr::Pads(pads::Pd::Wave))
 }
 
 /// Two fingers on the song when they met: whether one is over the other, the gap between them, the zoom each way,
@@ -329,6 +343,7 @@ pub struct Create {
     dirty: bool,
     ruler: Rect,
     panel: sound::Panel,
+    wave: Box<wave::Page>,
     pads: Box<pads::Panel>,
     editor: edit::Editor,
     rec: record::Recorder,
@@ -428,6 +443,7 @@ impl Default for Create {
             dirty: false,
             ruler: Rect::new(0.0, 0.0, 0.0, 0.0),
             panel: sound::Panel::default(),
+            wave: Box::default(),
             pads: Box::default(),
             editor: edit::Editor::default(),
             rec: record::Recorder::default(),
@@ -461,9 +477,12 @@ fn sounds() -> &'static [(String, Sound)] {
             v.push((name.to_owned(), Sound::Synth { wave, attack, release, glide: 80 }));
         }
         v.push(("808".to_owned(), Sound::Bass808));
+        v.push(("Wavetable synth".to_owned(), Sound::Studio(crate::create::rack::moving_table())));
         // The studio's synths as they start, to be made into anything with their knobs.
         for (name, kind) in [
+            ("Boom", Inst::Boom),
             ("Deep synth", Inst::Deep { table: None }),
+            ("FM synth", Inst::Fm),
             ("Trio", Inst::Trio),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
@@ -478,6 +497,10 @@ fn sounds() -> &'static [(String, Sound)] {
         v.push(("Multi-sample".to_owned(), Sound::Multi(PathBuf::new(), 0)));
         let presets = djsugar_studio::instrument::presets::PRESETS.iter().enumerate();
         v.extend(presets.map(|(i, p)| (p.name.to_owned(), Sound::Preset(i as u16))));
+        let kits = crate::create::kits::names().enumerate();
+        v.extend(
+            kits.filter_map(|(n, name)| Some((format!("{name} pads"), Sound::Kit(crate::create::kits::ready(n)?)))),
+        );
         v
     });
     &SOUNDS
@@ -505,14 +528,18 @@ impl Create {
             || self.browser.busy()
             || self.midi_waiting()
             || self.midi.panel.busy()
+            || self.finger_down()
             || self.live.as_ref().is_some_and(|l| l.listen().at().is_some())
             || self.list.waves.busy()
             || self.list.bounce.is_some()
             || self.list.stems.is_some()
+            || self.list.pan.moving()
             || self.live.as_ref().is_some_and(Live::loading)
             || self.list.ahead.as_ref().is_some_and(render::Decoded::busy)
             || self.list.hits.is_some()
             || self.panel.busy()
+            || self.wave.busy()
+            || self.heard_note.busy()
             || self.shell_moves()
             || self.pads.busy()
             || self.desk.busy()
@@ -533,7 +560,9 @@ impl Create {
         let taking = self.rec.span();
         let counts = self.count_in && (self.recording || taking.is_some());
         let lead = if starting && counts { self.project.bar_steps() } else { 0 };
-        Plan { region: taking.or(self.project.looped), from: self.cursor, click: self.click, lead }
+        // The song goes round its loop region, a pattern round the part of it the piano roll loops.
+        let region = if self.what() == What::Song { taking.or(self.project.looped) } else { self.roll_looped() };
+        Plan { region, from: self.cursor, click: self.click, lead }
     }
 
     /// The words typed now: a new name, else the browser's search.
@@ -750,6 +779,7 @@ impl Create {
         }
         self.aim_keys();
         self.sound_tick(s);
+        self.wave_tick(s);
         self.roll_tick();
         self.roll_heard(s);
         self.pads_tick(s);
@@ -764,6 +794,7 @@ impl Create {
 
     fn press(&mut self, s: &mut State, t: Cr) {
         self.refresh(s);
+        self.finger_up(s);
         if !self.learn_touch(t) {
             self.press_now(s, t);
         }
@@ -788,6 +819,7 @@ impl Create {
         match t {
             Cr::Roll(t) => self.roll_press(s, t),
             Cr::Sound(t) => self.sound_press(s, t),
+            Cr::Wave(t) => self.wave_press(s, t),
             Cr::Rack(t) => self.rack_press(s, t),
             Cr::Pads(t) => self.pads_press(s, t),
             Cr::Edit(t) => self.ed_press(s, t),
@@ -1012,6 +1044,7 @@ impl Create {
             (Cr::Roll(t), _) => self.roll_drag(t, x, y),
             (Cr::Shell(t), _) => self.shell_drag(t, (dx, dy)),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
+            (Cr::Wave(t), _) => self.wave_drag(t, (x, y)),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_) | sound::Sp::Own(_)), Some(Grab::Level(from))) => {
                 self.presets_drag(from, dy)
@@ -1064,11 +1097,19 @@ impl Create {
             self.mix_release(m, still);
             return true;
         }
+        if let Cr::Wave(t) = t {
+            self.wave_release(s, t, still);
+            return true;
+        }
         if self.rack_release(s, t, still) {
             return true;
         }
         if let Cr::Roll(t) = t {
             return self.roll_release(t, at);
+        }
+        if t == Cr::Fx(fxui::Fx::Grip) {
+            self.grip_release(s);
+            return true;
         }
         let grab = self.grab.take();
         if !still {
@@ -1125,6 +1166,10 @@ impl Create {
         if self.section == RACK && !self.files && self.rack_key(s, key, m) {
             return true;
         }
+        let pads = self.section == SOUND && !self.files && self.pads_open() && !self.knobs_shown();
+        if pads && !(m.ctrl || m.alt || m.meta) && self.pads_key(s, key) {
+            return true;
+        }
         if self.section == PIANO && !self.files && self.roll_key(s, key, m) {
             return true;
         }
@@ -1140,7 +1185,7 @@ impl Create {
             Key::Char('s') if m.ctrl => self.save(s),
             Key::Escape if self.files => self.files = false,
             Key::Char('l') if !m.ctrl => self.press(s, Cr::Mode),
-            Key::Escape if self.fx_back(s) => {}
+            Key::Escape if self.wave_back() || self.fx_back(s) => {}
             _ if self.section == MIXER && self.mix_key(s, key, m) => {}
             Key::Delete | Key::Backspace => self.delete(),
             Key::Char(c @ '1'..='5') if !m.ctrl => self.section = c as u8 - b'1',
@@ -1156,9 +1201,15 @@ impl Create {
             self.file_wheel((x, y), dy);
             return true;
         }
+        if self.section == SOUND && self.hardware_shown() && !self.bars.areas[3].hit(x, y) {
+            self.sheet.wheel(dy);
+            return true;
+        }
         if self.rack_wheel(x, y, dy)
             || self.ed_wheel(x, y, dy, m.ctrl)
             || self.pads_wheel(x, y, dy)
+            || self.wave_wheel(x, y, dy)
+            || self.strip_wheel(x, y, dy)
             || self.sound_wheel(x, y, dy)
             || self.section == MIXER && self.mix_wheel(x, y, dy)
         {
@@ -1214,6 +1265,8 @@ impl Create {
         self.draw_knob_menu(p, s, r);
         self.carried(p, s);
         self.keys_sheet(p, s, r);
+        self.touches_seen(s);
+        self.draw_ties(p, s);
     }
 
     /// The open section in `body`.
@@ -1516,10 +1569,18 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
             }
         }
         Sound::Sample(..) => (Icon::Sound, kit::AUDIO, "Sample"),
-        Sound::Studio(_) => (Icon::Sound, kit::NOTE, "Synth"),
+        Sound::Studio(spec) => match spec.kind {
+            Inst::Boom => (Icon::Bass, kit::LOWS, "Boom"),
+            Inst::Bass808 => (Icon::Bass, kit::LOWS, "808"),
+            Inst::Bass => (Icon::Bass, kit::LOWS, "Bass"),
+            Inst::Drum | Inst::Drums => (Icon::Drum, kit::DRUMS, "Drum"),
+            Inst::Organ | Inst::Piano | Inst::Epiano => (Icon::Keys, kit::AUDIO, "Keys"),
+            Inst::Struck => (Icon::Pluck, kit::AUTO, "Pluck"),
+            _ => (Icon::Sound, kit::NOTE, "Synth"),
+        },
         Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
-        Sound::Table(_) => (Icon::Bass, kit::NOTE, "Table"),
+        Sound::Table(_) | Sound::Wave(_) => (Icon::Bass, kit::NOTE, "Table"),
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }
@@ -1662,8 +1723,11 @@ impl State {
         // A second finger on the song zooms and moves it with the first, which then edits nothing.
         if let [a, b] = self.fingers_on(|t| matches!(t, Target::Create(c) if pans(c)))[..]
             && pans(t)
-            && self.create.editing()
+            && (self.create.editing() || matches!(t, Cr::Pads(_)))
         {
+            if matches!(t, Cr::Pads(_)) {
+                return self.create.pads_pinch(a, b);
+            }
             self.create.ed_pinch(a, b);
             return;
         }
@@ -1682,6 +1746,9 @@ impl State {
         if let [a, b] = self.fingers_on(|t| matches!(t, Target::Create(c) if pans(c)))[..]
             && pans(t)
         {
+            if matches!(t, Cr::Pads(_)) {
+                return self.create.pads_pinch(a, b);
+            }
             if self.create.editing() {
                 return self.create.ed_pinch(a, b);
             }
@@ -1770,7 +1837,8 @@ impl State {
     pub(crate) fn create_moving(&self) -> bool {
         let busy = |at: Option<std::time::Instant>, d| at.is_some_and(|t| crate::clock::elapsed(t) < d);
         let c = &self.create;
-        busy(c.bars.swap.map(|s| s.1), kit::SLIDE)
+        c.list.pan.moving()
+            || busy(c.bars.swap.map(|s| s.1), kit::SLIDE)
             || busy(c.bars.more_at, kit::OPEN)
             || busy(c.bars.files_at, kit::OPEN)
             || (c.section == PIANO && c.roll.gliding())
@@ -2190,6 +2258,8 @@ mod tests {
                 ("rack-pattern", RACK, Some(Page::Pattern)),
                 ("rack-steps", RACK, Some(Page::Steps)),
                 ("rack-play", RACK, Some(Page::Play)),
+                ("rack-arp", RACK, Some(Page::Arp)),
+                ("rack-arp-steps", RACK, Some(Page::Arp)),
                 ("rack-channel", RACK, Some(Page::Channel)),
                 ("piano", PIANO, None),
             ] {
@@ -2241,8 +2311,16 @@ mod tests {
         c.project.patterns[1].colour = 6;
         c.project.channels[2].group = "Tops".into();
         c.project.channels[n].colour = 5;
-        c.channel = if name == "rack-tracker" { 4 } else { 2 };
+        c.channel = if name == "rack-tracker" || sheet == Some(rack::Page::Arp) { 4 } else { 2 };
         c.rack.for_shots(name, sheet);
+        if sheet == Some(rack::Page::Arp) {
+            let play = &mut c.project.channels[4].play;
+            crate::create::figures::STAMPS[1].put(play);
+            crate::create::figures::ARPS[7].put(play);
+            play.run.steps[3].does = djsugar_studio::figure::Does::Tie;
+            play.run.steps[8] = djsugar_studio::figure::Step { hits: 3, level: 70, ..play.run.steps[8] };
+            c.rack.show_from(if name == "rack-arp" { 0.0 } else { 520.0 });
+        }
     }
 
     /// The screen of `w` by `h` pixels at `scale` as a picture at `path`.

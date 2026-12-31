@@ -2,18 +2,21 @@
 //! first, so a full disk or a crash leaves the file that was there.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use djsugar_studio::automation::Ease;
+use djsugar_studio::figure::{self, Arp, Does, Spread, Strum};
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::InstrumentSpec;
 use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
 use serde_json::{Value, json};
 
-use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound};
+use super::devices::{SHIFT, To, Zone};
+use super::rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, OWN_KEYS, Pattern, Play, Run, Sound, Voicing};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
-use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound};
+use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound, tables};
 
 /// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
 pub const VERSION: u64 = 2;
@@ -100,11 +103,12 @@ impl Sound {
             Sound::Kit(k) => json!({"kit": k}),
             Sound::Multi(p, n) => json!({"multi": p.to_string_lossy(), "of": n}),
             Sound::Table(p) => json!({"table": p.to_string_lossy()}),
+            Sound::Wave(w) => json!({"wavetable": tables::to_text(w)}),
             Sound::Preset(n) => json!({"preset": PRESETS[usize::from(*n).min(PRESETS.len() - 1)].name}),
             Sound::Studio(spec) => json!({"studio": spec}),
             Sound::Plugin(p) => json!({"plugin": p}),
             Sound::Midi(m) => {
-                json!({"midi": {"port": m.port, "channel": m.channel, "program": m.program, "bank": m.bank}})
+                json!({"midi": {"port": m.port, "channel": m.channel, "program": m.program, "bank": m.bank, "knobs": m.controls}})
             }
         }
     }
@@ -118,6 +122,8 @@ impl Sound {
             Sound::Multi(p.into(), v.int("of") as u16)
         } else if let Some(p) = v.get("table").and_then(Value::as_str) {
             Sound::Table(p.into())
+        } else if let Some(cycles) = v.get("wavetable") {
+            Sound::Wave(Arc::new(tables::from_text(cycles).unwrap_or_default()))
         } else if let Some(name) = v.get("preset").and_then(Value::as_str) {
             Sound::Preset(PRESETS.iter().position(|p| p.name == name).unwrap_or(0) as u16)
         } else if let Some(spec) =
@@ -133,6 +139,11 @@ impl Sound {
                 channel: m.int("channel").min(15) as u8,
                 program: small("program").map(|n| n.min(127) as u8),
                 bank: small("bank").map(|n| n.min(16_383) as u16),
+                controls: match m.get("knobs") {
+                    Some(_) => m.list("knobs").iter().filter_map(control).collect(),
+                    // Kept before it had any: those a new one has.
+                    None => MidiOut::on("").controls,
+                },
             })
         } else if v.get("wave").is_some() {
             Sound::Synth {
@@ -157,6 +168,7 @@ impl Play {
             "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift, "chord": self.chord_name(),
             "voices": self.voices,
             "glide": self.glide, "root": self.root, "track": self.track, "track_mid": self.track_mid,
+            "voicing": self.voicing.to_json(), "run": self.run.to_json(),
         })
     }
 
@@ -185,7 +197,80 @@ impl Play {
                 (by as f32).clamp(-1.0, 1.0)
             }),
             track_mid: int("track_mid", 60, 0, 127) as u8,
+            voicing: v.get("voicing").map(Voicing::from_json).unwrap_or_default(),
+            run: v.get("run").map(Run::from_json).unwrap_or_default(),
         }
+    }
+}
+
+/// The one of `all` called what `v` holds at `k`, or the default.
+fn called<T: Copy + Default>(v: &Value, k: &str, all: &[T], name: fn(T) -> &'static str) -> T {
+    let text = v.text(k);
+    all.iter().copied().find(|t| name(*t) == text).unwrap_or_default()
+}
+
+/// The whole number at `k`, kept within `least` and `most`.
+fn within(v: &Value, k: &str, or: i64, least: i64, most: i64) -> i64 {
+    v.get(k).and_then(Value::as_i64).unwrap_or(or).clamp(least, most)
+}
+
+impl Voicing {
+    fn to_json(self) -> Value {
+        let l = self.lay;
+        json!({
+            "turn": l.turn, "spread": l.spread.name(), "bass": l.bass, "level": l.level, "own": self.own,
+            "strum": self.strum, "way": self.way.name(), "tilt": self.tilt,
+        })
+    }
+
+    fn from_json(v: &Value) -> Self {
+        let turns = i64::from(figure::TURNS);
+        Voicing {
+            lay: figure::Voicing {
+                turn: within(v, "turn", 0, -turns, turns) as i8,
+                spread: called(v, "spread", &Spread::ALL, Spread::name),
+                bass: v.on("bass"),
+                level: v.on("level"),
+            },
+            own: v.int("own") as u32 & ((1 << OWN_KEYS) - 1),
+            strum: within(v, "strum", 0, 0, i64::from(PPQ)) as u32,
+            way: called(v, "way", &Strum::ALL, Strum::name),
+            tilt: v.num("tilt", 0.0).clamp(-1.0, 1.0),
+        }
+    }
+}
+
+impl Run {
+    fn to_json(self) -> Value {
+        let steps = self.steps().iter().map(
+            |s| json!({ "does": s.does.name(), "level": s.level, "shift": s.shift, "glide": s.glide, "hits": s.hits }),
+        );
+        json!({
+            "repeats": self.repeats, "gate": self.gate, "restart": self.restart, "hold": self.hold,
+            "steps": steps.collect::<Vec<_>>(),
+        })
+    }
+
+    fn from_json(v: &Value) -> Self {
+        let mut run = Run {
+            repeats: within(v, "repeats", 1, 1, i64::from(Run::REPEATS)) as u8,
+            gate: within(v, "gate", 100, 5, 200) as u8,
+            restart: v.get("restart").and_then(Value::as_bool).unwrap_or(true),
+            hold: v.on("hold"),
+            ..Run::default()
+        };
+        let shift = i64::from(figure::SHIFT);
+        for (to, s) in run.steps.iter_mut().zip(v.list("steps")) {
+            *to = figure::Step {
+                does: called(s, "does", &Does::ALL, Does::name),
+                level: within(s, "level", 100, 1, 100) as u8,
+                shift: within(s, "shift", 0, -shift, shift) as i8,
+                glide: s.on("glide"),
+                hits: within(s, "hits", 1, 1, figure::HITS.into()) as u8,
+            };
+            run.count += 1;
+        }
+        run
     }
 }
 
@@ -313,6 +398,36 @@ impl Pattern {
     }
 }
 
+/// One of a hardware synth's knobs as it is kept: its controller and where it stands, if it was turned.
+fn control(v: &Value) -> Option<(u8, Option<u8>)> {
+    let n = u8::try_from(v.get(0)?.as_u64()?).ok().filter(|n| *n < super::outside::CONTROLS)?;
+    Some((n, v.get(1).and_then(Value::as_u64).map(|x| x.min(127) as u8)))
+}
+
+impl Zone {
+    fn to_json(&self) -> Value {
+        let to = match self.to {
+            To::Open => json!("open"),
+            To::Each => json!("each"),
+            To::Channel(id) => json!(id),
+        };
+        json!({"device": self.device, "low": self.low, "high": self.high, "shift": self.shift, "to": to})
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let low = v.int("low").min(127) as u8;
+        let to = match v.get("to") {
+            Some(Value::String(s)) if s == "each" => To::Each,
+            Some(Value::Number(n)) => To::Channel(u16::try_from(n.as_u64()?).ok()?),
+            _ => To::Open,
+        };
+        let device = Some(v.text("device")).filter(|d| !d.is_empty())?;
+        let shift = v.num("shift", 0.0).clamp(-f32::from(SHIFT), f32::from(SHIFT)) as i8;
+        let high = v.get("high").and_then(Value::as_u64).unwrap_or(127).min(127) as u8;
+        Some(Zone { device, low, high: high.max(low), shift, to })
+    }
+}
+
 impl Point {
     fn to_json(self) -> Value {
         match self.ease == Ease::LINE {
@@ -425,7 +540,7 @@ impl Project {
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
             "tempo": self.tempo, "metre": list(&self.metre, |m| json!([m.0, m.1.0, m.1.1])),
             "strips": list(&self.strips, Strip::to_json), "plugins": self.plugins, "mixes": list(&self.mixes, Mix::to_json),
-            "impulses": list(&self.impulses, |p| json!(p.to_string_lossy())),
+            "impulses": list(&self.impulses, |p| json!(p.to_string_lossy())), "zones": list(&self.zones, Zone::to_json), "ties": self.ties,
             "tracks": list(&self.tracks, |t| {
                 json!({
                     "name": t.name, "colour": t.colour, "mute": t.mute, "solo": t.solo, "strip": t.strip,
@@ -510,6 +625,8 @@ impl Project {
             compensate: v.get("compensate").and_then(Value::as_bool).unwrap_or(true),
             tempo,
             metre,
+            zones: v.list("zones").iter().filter_map(Zone::from_json).collect(),
+            ties: v.list("ties").iter().filter_map(Value::as_str).map(str::to_owned).collect(),
         };
         p.mend();
         Some(p)
@@ -524,6 +641,7 @@ impl Project {
             c.layers.retain(|&l| l < channels && l != i);
             let own = c.strip;
             c.outputs.iter_mut().filter(|o| **o >= strips).for_each(|o| *o = own);
+            c.pad_strips(|s| (s < strips).then_some(s));
         }
         for s in &mut self.strips {
             s.sends.retain(|x| x.to < strips);
@@ -659,8 +777,18 @@ mod tests {
         p.add_channel("Drum pads", Sound::Kit(pads::Kit::drums()));
         p.add_channel("Piano", Sound::Multi("/music/piano.sf2".into(), 3));
         p.add_channel("Voice synth", Sound::Table("/music/voice.wav".into()));
+        let mut sheet = djsugar_studio::instrument::wavetable::Sheet::default();
+        sheet.duplicate(0);
+        sheet.draw(1, (0.0, -1.0), (0.5, 0.25));
+        p.add_channel("Drawn", Sound::Wave(Arc::new(sheet)));
         p.add_channel("Own", Sound::Studio(InstrumentSpec { params: vec![1.5], ..InstrumentSpec::new(Inst::Bass808) }));
-        let midi = MidiOut { port: "Minitaur".into(), channel: 3, program: Some(7), bank: Some(130) };
+        let midi = MidiOut {
+            port: "Minitaur".into(),
+            channel: 3,
+            program: Some(7),
+            bank: Some(130),
+            controls: vec![(74, Some(90)), (1, None)],
+        };
         p.add_channel("Hard", Sound::Midi(midi));
         let plugin = PluginRef {
             format: PluginFormat::Clap,
@@ -695,6 +823,18 @@ mod tests {
             root: 48,
             track: [0.5, -1.0, 0.25],
             track_mid: 64,
+            voicing: Voicing {
+                lay: figure::Voicing { turn: -2, spread: Spread::Wide, bass: true, level: true },
+                own: 0b1001_0001,
+                strum: 6,
+                way: Strum::Both,
+                tilt: -0.25,
+            },
+            run: {
+                let mut run = Run { repeats: 3, gate: 60, restart: false, hold: true, count: 5, ..Run::default() };
+                run.steps[1] = figure::Step { does: Does::Tie, level: 30, shift: -7, glide: true, hits: 3 };
+                run
+            },
         };
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {
@@ -770,6 +910,10 @@ mod tests {
         p.tempo = vec![(16, 128.0), (64, 140.0)];
         p.metre = vec![(32, (7, 8))];
         p.keep_mix("As it is");
+        let bass = To::Channel(p.channels[4].id);
+        p.zones.push(Zone { high: 59, shift: -12, to: bass, ..Zone::new("Keys") });
+        p.ties = vec!["65536\tcc 0 74\tabsolute\t0\t1\t0\tKeys".into()];
+        p.zones.push(Zone { low: 60, to: To::Each, ..Zone::new("Keys") });
         p
     }
 

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use djsugar_studio::automation::Ease;
 use djsugar_studio::fx::EffectKind;
+use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 
 use super::{Finder, Read, colour};
@@ -187,6 +188,18 @@ fn stand_in(ch: &Chan) -> Sound {
     let name = format!("{} {}", ch.name, ch.plugin).to_lowercase();
     if name.contains("808") {
         return Sound::Bass808;
+    }
+    // FL's own small instruments, by what they are for.
+    let ours = [
+        ("fruit kick", "Boom kick"),
+        ("boobass", "Finger bass"),
+        ("plucked", "Nylon guitar"),
+        ("fl keys", "Grand piano"),
+    ];
+    if let Some((_, preset)) = ours.iter().find(|x| name.contains(x.0))
+        && let Some(n) = PRESETS.iter().position(|p| p.name == *preset)
+    {
+        return Sound::Preset(n as u16);
     }
     let (attack, release) = if name.contains("pad") || name.contains("string") { (200, 500) } else { (4, 120) };
     Sound::Synth { wave: 1, attack, release, glide: 80 }

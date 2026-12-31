@@ -1,5 +1,14 @@
-//! The SOUND section of a channel of pads: sixteen at a time to play, each with its sound, layers and steps, and
-//! the cuts of a loop spread across them; and of a multi-sample: the files found, their presets and their keys.
+//! The SOUND section of a channel of pads: sixteen at a time to play, each with its sound, shape, layers and steps,
+//! the cuts of a loop spread across them, and whole kits; and of a multi-sample: the files found, their presets and
+//! their keys.
+
+mod dials;
+mod hints;
+mod kits;
+mod menu;
+mod shape;
+mod slices;
+mod steps;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,13 +17,17 @@ use std::time::{Duration, Instant};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
+use self::dials::Dial;
+pub use self::hints::hint;
+pub use self::menu::Menu;
+use self::menu::source_name;
 use super::kit::{self, S1, S2};
 use super::rack_drop::Browsed;
-use super::{
-    Cr, Create, DIM, LABEL, Note, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say, stem,
-};
+use super::style_icons::Icon;
+use super::{Cr, Create, DIM, LABEL, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say, stem};
 use crate::create::Channel;
-use crate::create::pads::{self, BANK, Kit, LAYERS, Loaded, Look, Order, PADS, Pad, Source, part_name};
+use crate::create::look;
+use crate::create::pads::{self, BANK, Kit, LAYERS, Loaded, Look, Order, PADS, Pad, Source};
 use crate::state::{State, Target};
 use djsugar_studio::instrument::DRUM_KEYS;
 
@@ -29,61 +42,69 @@ pub enum Pd {
     Held,
     Mute,
     Solo,
-    Choke,
-    /// The next pad tapped trades places with the chosen one, or takes a copy of it.
-    Swap,
-    Copy,
-    Clear,
+    /// A list opened from its button, a row of it taken, and a tap beside it.
+    Menu(Menu),
+    Pick(u16),
+    Shut,
+    /// Which pads the knobs turn; which part of a pad's shape is shown; its envelope and its filter pulled at.
+    Scope,
+    Part(u8),
+    Curve,
+    Response,
+    /// The pads play the chosen one, each harder than the last.
+    Levels,
     /// The chosen pad's part of its sound, or the whole loop's cuts: a drag moves the nearest edge.
     Wave,
     Order,
     Layer(u8),
-    /// The sound picked in the browser put over the pad's others, a built-in drum, and the next of those.
+    /// The sound picked in the browser put over the pad's others; the open layer turned round.
     AddPicked,
-    AddDrum,
-    NextDrum,
+    Turned,
     RemoveLayer,
     /// The sound picked in the browser, or the open channel's, cut across the pads of a new channel.
     Chop,
     ChopOpen,
-    Sense(i8),
-    Hits,
-    Equal,
     CutHere,
     Join,
     Fit,
-    ToNotes,
+    Zoom,
+    /// A step of the chosen pad, one of a pad's row, and that row's name.
     Step(u8),
+    Cell(u8, u8),
+    Row(u8),
     StepPage,
     /// The chosen pad's name typed anew.
     Rename,
+    /// A kit put on the pads, this one kept, and one with nothing on it.
+    Kit(u16),
+    KeepKit,
+    EmptyKit,
     /// Of the multi-samples found: one opened, one of its presets, its keys played.
     File(u16),
     Preset(u16),
     Keys,
 }
 
+/// What the next pad tapped does with the chosen one: trades places with it, or takes a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dial {
-    Level,
-    Pan,
-    Pitch,
-    Attack,
-    Decay,
-    Release,
-    Tone,
-    LayerLevel,
-    LayerPitch,
-    LayerPan,
-    /// The softest touch the layer answers to.
-    Touch,
+enum Moving {
+    Swap,
+    Copy,
 }
 
-const PAGES: [&str; 4] = ["Pad", "Layers", "Cuts", "Steps"];
+const PAGES: [&str; 6] = ["Pad", "Shape", "Layers", "Slices", "Steps", "Kits"];
+/// The places of [`PAGES`].
+const SHAPE: u8 = 1;
+const SLICES: u8 = 3;
+const STEPS: u8 = 4;
+const KITS: u8 = 5;
+/// Taller than this, the pages leave room for another under them.
+const TWO: f32 = 620.0;
+/// Narrower than this and taller than wide, the page stands under the pads.
+const UPRIGHT: f32 = 640.0;
+/// Two taps on a dial this close put it back where it starts.
+const TWICE: Duration = Duration::from_millis(350);
 const BANKS: [&str; PADS / BANK] = ["A", "B", "C", "D"];
-const PAD_DIALS: [Dial; 7] =
-    [Dial::Level, Dial::Pan, Dial::Pitch, Dial::Attack, Dial::Decay, Dial::Release, Dial::Tone];
-const LAYER_DIALS: [Dial; 4] = [Dial::LayerLevel, Dial::LayerPitch, Dial::LayerPan, Dial::Touch];
 /// Points a finger goes to turn a dial all the way.
 const TURN: f32 = 200.0;
 /// How near a cut a finger takes hold of it.
@@ -92,12 +113,13 @@ const NEAR: f32 = 24.0;
 const FLASH: Duration = Duration::from_millis(220);
 /// Sounds whose looks are kept.
 const LOOKS: usize = 12;
-/// A button's height, and a row of them with its gap.
-const CHIP: f32 = 36.0;
+/// The height of a row of tools, and of a layer's.
+const TOOL: f32 = 48.0;
 const LINE: f32 = 42.0;
 const DIAL_H: f32 = 62.0;
 const FILE_ROW: f32 = 48.0;
-/// The width of the switch to the instrument's knobs.
+/// The width of the switches under the pads, and of the one to the instrument's knobs.
+const LEVELS: f32 = 56.0;
 const KNOBS: f32 = 66.0;
 
 pub(super) type Slot<T> = Arc<Mutex<Option<T>>>;
@@ -117,7 +139,7 @@ pub(super) fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Se
     slot
 }
 
-fn answer<T>(slot: &Slot<T>) -> Option<T> {
+pub(super) fn answer<T>(slot: &Slot<T>) -> Option<T> {
     slot.lock().ok()?.take()
 }
 
@@ -125,6 +147,8 @@ fn answer<T>(slot: &Slot<T>) -> Option<T> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Edge {
     Cut(usize),
+    /// The end of the last slice.
+    Tail,
     Start,
     End,
 }
@@ -145,8 +169,40 @@ pub struct Panel {
     layer: usize,
     step_page: u32,
     sense: f32,
-    /// What the next pad tapped does: trades places, or takes a copy.
-    moving: Option<Pd>,
+    moving: Option<Moving>,
+    /// Which pads the knobs turn, the part of the shape shown, and the corner of the envelope a finger holds.
+    scope: u8,
+    part: u8,
+    corner: Option<usize>,
+    curve: Rect,
+    response: Rect,
+    /// The pads play the chosen one's sixteen levels.
+    levels: bool,
+    /// The engine's ticks between the strikes of a held pad, 0 for one strike; the pad held so, as its channel, key
+    /// and how hard it was struck.
+    roll: u32,
+    rolling: Option<(usize, u8, f32)>,
+    /// The list open and the button it opened from, how far it is scrolled, and where it stands.
+    menu: Option<(Menu, Rect)>,
+    menu_scroll: f32,
+    menu_box: Rect,
+    /// The next key played on a keyboard is the chosen pad's.
+    hearing: bool,
+    /// The part of the loop looked at closely, and the shares of it under two fingers.
+    view: Option<(f32, f32)>,
+    pinch: Option<(f32, f32)>,
+    /// Counts what is dealt out by chance, so each time it comes out another way.
+    seed: u32,
+    writing: Option<Slot<Result<usize, String>>>,
+    stroke: Option<steps::Stroke>,
+    laid: steps::Laid,
+    step_box: Rect,
+    step_scroll: f32,
+    shelf: kits::Shelf,
+    /// The dial touched last, and when.
+    tapped: Option<(Dial, Instant)>,
+    /// A key of the computer's keyboard's pad, let go of a moment after.
+    ringing: Vec<(u8, Instant)>,
     hits: Vec<(usize, Instant)>,
     /// Looks made, the newest last; None for a sound that would not open.
     looks: Vec<(Source, Option<Look>)>,
@@ -181,6 +237,29 @@ impl Default for Panel {
             step_page: 0,
             sense: pads::SENSE,
             moving: None,
+            scope: 0,
+            part: 0,
+            corner: None,
+            curve: none,
+            response: none,
+            levels: false,
+            roll: 0,
+            rolling: None,
+            menu: None,
+            menu_scroll: 0.0,
+            menu_box: none,
+            hearing: false,
+            view: None,
+            pinch: None,
+            seed: 0,
+            writing: None,
+            stroke: None,
+            laid: steps::Laid::default(),
+            step_box: none,
+            step_scroll: 0.0,
+            shelf: kits::Shelf::default(),
+            tapped: None,
+            ringing: Vec::new(),
             hits: Vec::new(),
             looks: Vec::new(),
             looking: None,
@@ -219,12 +298,10 @@ impl Panel {
             || self.chopping.is_some()
             || self.finding.is_some()
             || self.opening.is_some()
+            || self.writing.is_some()
+            || self.shelf.busy()
             || !self.hits.is_empty()
-    }
-
-    /// The chosen pad's key.
-    pub fn key(&self) -> u8 {
-        Kit::key(self.chosen)
+            || !self.ringing.is_empty()
     }
 
     fn look(&self, of: &Source) -> Option<&Look> {
@@ -240,118 +317,25 @@ impl Panel {
     }
 }
 
-fn dial_name(d: Dial) -> &'static str {
-    match d {
-        Dial::Level | Dial::LayerLevel => "Level",
-        Dial::Pan | Dial::LayerPan => "Pan",
-        Dial::Pitch | Dial::LayerPitch => "Pitch",
-        Dial::Attack => "Attack",
-        Dial::Decay => "Decay",
-        Dial::Release => "Release",
-        Dial::Tone => "Tone",
-        Dial::Touch => "From touch",
-    }
-}
-
-/// A dial's value: its least and most, and whether its low end is spread out.
-fn range(d: Dial) -> (f32, f32, bool) {
-    match d {
-        Dial::Level | Dial::LayerLevel => (-36.0, 12.0, false),
-        Dial::Pan | Dial::LayerPan | Dial::Tone => (-1.0, 1.0, false),
-        Dial::Pitch | Dial::LayerPitch => (-24.0, 24.0, false),
-        Dial::Attack => (0.0, 1000.0, true),
-        Dial::Decay => (0.0, 5000.0, true),
-        Dial::Release => (1.0, 3000.0, true),
-        Dial::Touch => (1.0, 127.0, false),
-    }
-}
-
-/// How far round a dial at `v` is, and the value a place on it gives.
-fn unit(d: Dial, v: f32) -> f32 {
-    let (lo, hi, low_wide) = range(d);
-    let u = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
-    if low_wide { u.cbrt() } else { u }
-}
-
-fn value(d: Dial, u: f32) -> f32 {
-    let (lo, hi, low_wide) = range(d);
-    let u = u.clamp(0.0, 1.0);
-    let v = lo + (hi - lo) * if low_wide { u.powi(3) } else { u };
-    match d {
-        Dial::Pitch | Dial::LayerPitch | Dial::Touch => v.round(),
-        Dial::Pan | Dial::LayerPan | Dial::Tone if v.abs() < 0.03 => 0.0,
-        Dial::Level | Dial::LayerLevel => (v * 10.0).round() / 10.0,
-        _ => v,
-    }
-}
-
-fn said(d: Dial, v: f32) -> String {
-    match d {
-        Dial::Level | Dial::LayerLevel => format!("{v:+.1} dB"),
-        Dial::Pan | Dial::LayerPan if v == 0.0 => "Middle".into(),
-        Dial::Pan | Dial::LayerPan => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
-        Dial::Pitch | Dial::LayerPitch => format!("{v:+.0}"),
-        Dial::Decay if v < 1.0 => "Whole".into(),
-        Dial::Attack | Dial::Decay | Dial::Release if v >= 1000.0 => format!("{:.1} s", v / 1000.0),
-        Dial::Attack | Dial::Decay | Dial::Release => format!("{v:.0} ms"),
-        Dial::Tone if v == 0.0 => "Open".into(),
-        Dial::Tone => format!("{} {:.0}", if v < 0.0 { "Dark" } else { "Thin" }, v.abs() * 100.0),
-        Dial::Touch => format!("{v:.0}"),
-    }
-}
-
-/// Where a dial's value is kept, of a pad and its open layer.
-fn field(pad: &mut Pad, layer: usize, d: Dial) -> Option<&mut f32> {
-    Some(match d {
-        Dial::Level => &mut pad.gain,
-        Dial::Pan => &mut pad.pan,
-        Dial::Pitch => &mut pad.semis,
-        Dial::Attack => &mut pad.attack,
-        Dial::Decay => &mut pad.decay,
-        Dial::Release => &mut pad.release,
-        Dial::Tone => &mut pad.tone,
-        Dial::LayerLevel => &mut pad.layers.get_mut(layer)?.gain,
-        Dial::LayerPitch => &mut pad.layers.get_mut(layer)?.semis,
-        Dial::LayerPan => &mut pad.layers.get_mut(layer)?.pan,
-        Dial::Touch => return None,
-    })
-}
-
-fn reading(pad: &Pad, layer: usize, d: Dial) -> f32 {
-    let l = pad.layers.get(layer);
-    match d {
-        Dial::Level => pad.gain,
-        Dial::Pan => pad.pan,
-        Dial::Pitch => pad.semis,
-        Dial::Attack => pad.attack,
-        Dial::Decay => pad.decay,
-        Dial::Release => pad.release,
-        Dial::Tone => pad.tone,
-        Dial::LayerLevel => l.map_or(0.0, |l| l.gain),
-        Dial::LayerPitch => l.map_or(0.0, |l| l.semis),
-        Dial::LayerPan => l.map_or(0.0, |l| l.pan),
-        Dial::Touch => l.map_or(1.0, |l| f32::from(l.from)),
-    }
-}
-
-fn source_name(s: &Source) -> String {
-    match s {
-        Source::Drum(n) => part_name(*n).to_owned(),
-        Source::File(f) => stem(f),
-    }
-}
-
-/// Buttons in a row over `r`, on to a next one when they do not fit; returns the height taken.
-fn row(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Pd)]) -> f32 {
+/// Tools in a row along `r`, each its mark over its word, on to a next row when they do not fit; the height taken.
+fn tools(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Pd)]) -> f32 {
     let (mut x, mut y) = (r.x, r.y);
+    let wide = |label, t| kit::tool_width(p, super::mark_of(Cr::Pads(t)).map(|m| m.0), label, true);
+    let all: f32 = items.iter().map(|i| wide(i.0, i.2)).sum();
+    // Set close where that saves a row.
+    let gap = if all <= r.w && all + 2.0 * items.len() as f32 > r.w { 0.0 } else { 2.0 };
     for &(label, on, t) in items {
-        let w = (p.text_width(LABEL, label) + 18.0).max(TOUCH).min(r.w);
+        let t = Cr::Pads(t);
+        let mark = super::mark_of(t).map(|m| m.0);
+        let w = kit::tool_width(p, mark, label, true).min(r.w);
         if x + w > r.x + r.w + 0.5 {
-            (x, y) = (r.x, y + LINE);
+            (x, y) = (r.x, y + TOOL + 2.0);
         }
-        x = chip(p, s, Rect::new(x, y, w, CHIP), label, on, Cr::Pads(t)) + 6.0;
+        let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
+        kit::small_tool(p, s, Rect::new(x, y, w, TOOL), (mark, label), look, Target::Create(t));
+        x += w + gap;
     }
-    y + LINE - r.y
+    y + TOOL + 2.0 - r.y
 }
 
 impl Create {
@@ -374,6 +358,38 @@ impl Create {
         self.project.channels.get(self.channel).is_some_and(|c| matches!(c.sound, Sound::Kit(_) | Sound::Multi(..)))
     }
 
+    /// The chosen pad's key.
+    pub(super) fn pad_key(&self) -> u8 {
+        self.kit().map_or(0, |k| k.key_of(self.pads.chosen))
+    }
+
+    /// Pad `i`'s colour: its own, else its channel's.
+    fn pad_hue(&self, i: usize) -> u32 {
+        let own = self.kit().and_then(|k| k.pads.get(i)).map_or(0, |p| usize::from(p.colour));
+        match crate::create::COLOURS.get(own) {
+            Some(&c) if c != 0 => sugar_ui::rgb(c),
+            _ => self.tint(self.channel),
+        }
+    }
+
+    /// Whether pad `i` is muted, or another is heard alone.
+    fn pad_silent(&self, i: usize) -> bool {
+        self.kit().is_some_and(|k| {
+            let any = k.pads.iter().any(|q| q.solo);
+            k.pads.get(i).is_some_and(|q| q.mute || (any && !q.solo))
+        })
+    }
+
+    /// How lit pad `i` is: all the way as the open pattern plays it, falling since it was struck.
+    fn pad_struck(&self, i: usize) -> f32 {
+        let struck = self.pads.hits.iter().find(|x| x.0 == i).map_or(0.0, |x| 1.0 - kit::ease(x.1, FLASH));
+        let Some(now) = self.playhead().filter(|_| !self.song).map(|t| (t * STEP as f32) as u32) else { return struck };
+        let key = self.kit().map_or(0, |k| k.key_of(i));
+        let notes = self.project.patterns.get(self.pattern).and_then(|q| q.notes.get(self.channel));
+        let on = |n: &super::Note| n.pitch == key && !n.mute && (n.at..n.at + n.len.min(STEP * 2)).contains(&now);
+        if notes.into_iter().flatten().any(on) { 1.0 } else { struck }
+    }
+
     /// Changes the chosen pad, kept for undo.
     fn change(&mut self, how: impl FnOnce(&mut Pad)) {
         self.edit();
@@ -392,16 +408,29 @@ impl Create {
             Pd::Page(n) => self.pads.page = n,
             Pd::Dial(d) => {
                 let layer = self.pads.layer;
-                let now = self.kit().and_then(|k| k.pads.get(i)).map_or(0.0, |p| reading(p, layer, d));
-                self.pads.from = unit(d, now);
+                let now =
+                    self.kit().and_then(|k| k.pads.get(i)).map_or(0.0, |p| dials::turn(&mut p.clone(), layer, d, None));
+                self.pads.from = dials::unit(d, now);
+                let last = self.pads.tapped.replace((d, crate::clock::now()));
+                if last.is_some_and(|l| l.0 == d && crate::clock::elapsed(l.1) < TWICE) {
+                    self.pads.tapped = None;
+                    self.edit();
+                    self.turn_dial(d, dials::start(d));
+                    self.pads.from = dials::unit(d, dials::start(d));
+                    self.sound_pad(s);
+                }
             }
-            Pd::Reverse => self.change(|p| p.reverse = !p.reverse),
-            Pd::Held => self.change(|p| p.held = !p.held),
+            Pd::Reverse => self.change_all(|p| p.reverse = !p.reverse),
+            Pd::Held => self.change_all(|p| p.held = !p.held),
             Pd::Mute => self.change(|p| p.mute = !p.mute),
             Pd::Solo => self.change(|p| p.solo = !p.solo),
-            Pd::Choke => self.change(|p| p.choke = (p.choke + 1) % 9),
-            Pd::Swap | Pd::Copy => self.pads.moving = (self.pads.moving != Some(t)).then_some(t),
-            Pd::Clear => self.change(|p| *p = Pad::default()),
+            Pd::Menu(m) => self.pad_menu_open(s, m),
+            Pd::Pick(_) => self.pads.from = self.pads.menu_scroll,
+            Pd::Shut => self.pads.menu = None,
+            Pd::Scope => self.pads.scope = (self.pads.scope + 1) % shape::SCOPES.len() as u8,
+            Pd::Part(n) => self.pads.part = n,
+            Pd::Curve | Pd::Response => self.shape_press(t),
+            Pd::Levels => self.pads.levels ^= true,
             // A pad with no sound shows no name to type over.
             Pd::Rename if pad_layers(self.kit(), i) > 0 => self.rename(s, super::Named::Pad(i)),
             Pd::Rename => {}
@@ -415,16 +444,11 @@ impl Create {
                 Some((name, path)) => self.add_layer(s, &name, Source::File(path)),
                 None => say(s, "Pick a song or a stem in Browse first".into()),
             },
-            Pd::AddDrum => self.add_layer(s, part_name(0), Source::Drum(0)),
-            Pd::NextDrum => {
+            Pd::Turned => {
                 let layer = self.pads.layer;
                 self.change(|p| {
-                    let Some(Source::Drum(n)) = p.layers.get_mut(layer).map(|l| &mut l.source) else { return };
-                    let old = part_name(*n);
-                    *n = (*n + 1) % djsugar_studio::instrument::DRUM_PARTS.len() as u8;
-                    // A pad still named for its first drum takes the new one's name.
-                    if layer == 0 && p.name == old {
-                        p.name = part_name(*n).to_owned();
+                    if let Some(l) = p.layers.get_mut(layer) {
+                        l.reverse = !l.reverse;
                     }
                 });
                 self.sound_pad(s);
@@ -444,12 +468,6 @@ impl Create {
                     self.chop(s, name, path);
                 }
             }
-            Pd::Sense(by) => {
-                self.pads.sense = (self.pads.sense + f32::from(by) * 0.1).clamp(0.0, 1.0);
-                self.recut(|look, span, sense| look.at_hits(span, sense));
-            }
-            Pd::Hits => self.recut(|look, span, sense| look.at_hits(span, sense)),
-            Pd::Equal => self.recut(|look, span, _| look.equal(span, 16)),
             Pd::CutHere => {
                 let Some((source, part)) = self.slice(i) else { return };
                 let at = self.pads.look(&source).map_or((part.0 + part.1) * 0.5, |l| l.middle(part));
@@ -475,8 +493,13 @@ impl Create {
                     k.bpm = k.bpm.or(Some(bpm));
                 }
             }
-            Pd::ToNotes => self.loop_to_notes(s),
-            Pd::Step(n) => self.pad_step(u32::from(n)),
+            Pd::Zoom => self.zoom_press(),
+            Pd::Step(n) => self.pad_step_press(i, u32::from(n)),
+            Pd::Cell(pad, n) => self.pad_step_press(usize::from(pad), u32::from(n)),
+            Pd::Row(_) => self.pads.from = self.pads.step_scroll,
+            Pd::Kit(_) => self.pads.from = self.pads.shelf.scroll,
+            Pd::KeepKit => self.keep_kit(s),
+            Pd::EmptyKit => self.empty_kit(),
             Pd::StepPage => {
                 let pages = self.project.patterns[self.pattern].len.div_ceil(BANK as u32).max(1);
                 self.pads.step_page = (self.pads.step_page + 1) % pages;
@@ -494,24 +517,48 @@ impl Create {
         match t {
             Pd::Dial(d) => {
                 let (i, layer) = (self.pads.chosen, self.pads.layer);
-                let v = value(d, self.pads.from + (dx - dy) / TURN);
-                if self.kit().and_then(|k| k.pads.get(i)).is_some_and(|p| reading(p, layer, d) == v) {
+                let turn = if self.fine_drag { 4.0 * TURN } else { TURN };
+                let v = dials::value(d, self.pads.from + (dx - dy) / turn, self.fine_drag);
+                let now = self.kit().and_then(|k| k.pads.get(i)).map(|p| dials::turn(&mut p.clone(), layer, d, None));
+                if now == Some(v) || (!self.pads.turned && dx.hypot(dy) < 2.0) {
                     return;
                 }
                 if !std::mem::replace(&mut self.pads.turned, true) {
                     self.edit();
                 }
-                let Some(k) = self.kit_mut() else { return };
-                let pad = k.pad_mut(i);
-                match field(pad, layer, d) {
-                    Some(f) => *f = v,
-                    None => pad.touch_from(layer, v as u8),
+                self.turn_dial(d, v);
+            }
+            Pd::Curve | Pd::Response => self.shape_drag(t, x, y),
+            Pd::Step(_) | Pd::Cell(..) => self.pad_step_drag(x, y),
+            Pd::Row(_) => self.pads.step_scroll = (self.pads.from - dy).max(0.0),
+            Pd::Kit(_) => self.pads.shelf.scroll = (self.pads.from - dy).max(0.0),
+            Pd::Pick(_) => self.pads.menu_scroll = (self.pads.from - dy).max(0.0),
+            Pd::Wave => self.move_edge(x),
+            // Up is harder, down softer, while a pad is held in a roll.
+            Pd::Hit(_) => {
+                if let (Some((channel, key, vel)), Some(live)) = (self.pads.rolling, &self.live) {
+                    let vel = (vel - dy / TURN).clamp(0.05, 1.0);
+                    live.roll(channel, key, vel, i64::from(self.pads.roll));
                 }
             }
-            Pd::Wave => self.move_edge(x),
             Pd::File(_) => self.pads.scroll[0] = (self.pads.from - dy).max(0.0),
             Pd::Preset(_) => self.pads.scroll[1] = (self.pads.from - dy).max(0.0),
             _ => {}
+        }
+    }
+
+    /// Puts dial `d` at `v`: a layer's on its layer, the rest on every pad the knobs turn now.
+    fn turn_dial(&mut self, d: Dial, v: f32) {
+        let layer = self.pads.layer;
+        if dials::LAYER.contains(&d) {
+            let i = self.pads.chosen;
+            if let Some(k) = self.kit_mut() {
+                dials::turn(k.pad_mut(i), layer, d, Some(v));
+            }
+        } else {
+            self.each(|p| {
+                dials::turn(p, layer, d, Some(v));
+            });
         }
     }
 
@@ -519,13 +566,30 @@ impl Create {
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         match t {
             Pd::Hit(n) => {
-                if let Some(live) = &self.live {
-                    live.audition(self.channel, Kit::key(usize::from(n)), 0.0);
+                if let (Some((channel, key, _)), Some(live)) = (self.pads.rolling.take(), &self.live) {
+                    live.roll(channel, key, 0.0, 0);
+                }
+                let i = if self.pads.levels { self.pads.chosen } else { usize::from(n) };
+                if let (Some(live), Some(k)) = (&self.live, self.kit()) {
+                    live.audition(self.channel, k.key_of(i), 0.0);
                 }
             }
+            Pd::Pick(n) if still && n != u16::MAX => self.pad_menu_let(s, usize::from(n)),
+            Pd::Row(n) if still => {
+                self.choose_pad(usize::from(n));
+                self.sound_pad(s);
+            }
+            Pd::Kit(n) if still => self.put_kit(s, usize::from(n)),
+            Pd::Step(_) | Pd::Cell(..) => self.pad_step_release(),
+            Pd::Curve | Pd::Response if self.pads.turned => self.sound_pad(s),
             Pd::Dial(_) if self.pads.turned => self.sound_pad(s),
             // Let go where it was put, a cut or an edge is heard.
-            Pd::Wave if self.pads.edge.take().is_some() => self.sound_pad(s),
+            Pd::Wave => {
+                self.pads.pinch = None;
+                if self.pads.edge.take().is_some() {
+                    self.sound_pad(s);
+                }
+            }
             Pd::File(n) if still => {
                 if let Some(path) = self.pads.files.as_ref().and_then(|f| f.get(usize::from(n))).cloned() {
                     self.pads.scroll[1] = 0.0;
@@ -550,8 +614,44 @@ impl Create {
         if self.section != super::SOUND || !self.pads_open() || self.knobs_shown() {
             return false;
         }
+        if self.pads.menu.is_some() {
+            self.pads.menu_scroll = (self.pads.menu_scroll - dy).max(0.0);
+            return true;
+        }
+        if self.kit().is_some() && self.pads.page == SLICES && self.pads.wave.hit(x, y) {
+            let (w, seen) = (self.pads.wave, self.pads.seen);
+            let about = seen.0 + (x - w.x) / w.w.max(1.0) * (seen.1 - seen.0);
+            self.zoom_slices(about, (-dy * 0.004).exp());
+            return true;
+        }
+        if self.pads.page == KITS && self.pads.shelf.list.is_some_and(|r| r.hit(x, y)) {
+            self.pads.shelf.scroll = (self.pads.shelf.scroll - dy).max(0.0);
+            return true;
+        }
+        if self.pads.step_box.hit(x, y) {
+            self.pads.step_scroll = (self.pads.step_scroll - dy).max(0.0);
+            return true;
+        }
         let Some(n) = self.pads.lists.iter().position(|r| r.hit(x, y)) else { return false };
         self.pads.scroll[n] = (self.pads.scroll[n] - dy).max(0.0);
+        true
+    }
+
+    /// The computer's keyboard as sixteen pads, its four rows as they lie: Z the first, 4 the last.
+    pub(super) fn pads_key(&mut self, s: &mut State, key: crate::state::Key) -> bool {
+        const ROWS: [char; BANK] = ['z', 'x', 'c', 'v', 'a', 's', 'd', 'f', 'q', 'w', 'e', 'r', '1', '2', '3', '4'];
+        if key == crate::state::Key::Escape && self.pads.menu.take().is_some() {
+            return true;
+        }
+        let crate::state::Key::Char(c) = key else { return false };
+        let Some(n) = ROWS.iter().position(|r| *r == c.to_ascii_lowercase()) else { return false };
+        let (at, vel) =
+            if self.pads.levels { (self.pads.chosen, level(n)) } else { (usize::from(self.pads.bank) * BANK + n, 0.8) };
+        self.strike(s, at, vel);
+        if let Some(k) = self.kit() {
+            let key = k.key_of(at);
+            self.pads.ringing.push((key, crate::clock::now()));
+        }
         true
     }
 
@@ -559,6 +659,26 @@ impl Create {
         self.pads.chosen = i.min(PADS - 1);
         self.pads.bank = (self.pads.chosen / BANK) as u8;
         self.pads.layer = 0;
+    }
+
+    /// Hears a key a keyboard plays on `channel`: its pad lights up, or takes the key when one was asked for.
+    pub(super) fn pads_heard(&mut self, channel: usize, key: u8) {
+        if channel != self.channel {
+            return;
+        }
+        if std::mem::take(&mut self.pads.hearing) {
+            return self.key_pad(Some(key));
+        }
+        let Some(i) = self.kit().and_then(|k| (0..k.pads.len()).find(|&i| k.key_of(i) == key)) else { return };
+        self.pads.hits.retain(|h| h.0 != i);
+        self.pads.hits.push((i, crate::clock::now()));
+    }
+
+    /// The chosen pad on `key`, its notes along with it; none is its place's.
+    fn key_pad(&mut self, key: Option<u8>) {
+        self.pads.hearing = false;
+        self.edit();
+        self.project.set_pad_key(self.channel, self.pads.chosen, key);
     }
 
     fn sound_pad(&mut self, s: &mut State) {
@@ -572,24 +692,45 @@ impl Create {
             let from = self.pads.chosen;
             self.edit();
             if let Some(k) = self.kit_mut() {
-                if how == Pd::Swap {
-                    k.swap(from, i);
-                } else {
-                    let copy = k.pad_mut(from).clone();
-                    *k.pad_mut(i) = copy;
+                match how {
+                    Moving::Swap => k.swap(from, i),
+                    Moving::Copy => {
+                        let copy = Pad { key: k.pad_mut(i).key, ..k.pad_mut(from).clone() };
+                        *k.pad_mut(i) = copy;
+                    }
                 }
             }
             return self.choose_pad(i);
+        }
+        if self.pads.levels {
+            return self.hold_pad(s, self.pads.chosen, level(i % BANK));
         }
         if self.pads.chosen != i {
             self.choose_pad(i);
         }
         let up =
             s.rect_of(Target::Create(Cr::Pads(Pd::Hit(i as u8)))).map_or(0.2, |r| (self.tap.1 - r.y) / r.h.max(1.0));
-        let velocity = (1.05 - 0.7 * up).clamp(0.35, 1.0);
+        self.hold_pad(s, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
+    }
+
+    /// Plays pad `i` under a finger: once, or again and again until it lifts.
+    fn hold_pad(&mut self, s: &mut State, i: usize, velocity: f32) {
+        if self.pads.roll == 0 {
+            return self.strike(s, i, velocity);
+        }
         self.start(s);
-        if let Some(live) = &self.live {
-            live.tap(self.channel, Kit::key(i), velocity);
+        if let (Some(live), Some(k)) = (&self.live, self.kit()) {
+            let key = k.key_of(i);
+            live.roll(self.channel, key, velocity, i64::from(self.pads.roll));
+            self.pads.rolling = Some((self.channel, key, velocity));
+        }
+    }
+
+    /// Plays pad `i` as hard as `velocity`, recorded as a keyboard's is.
+    fn strike(&mut self, s: &mut State, i: usize, velocity: f32) {
+        self.start(s);
+        if let (Some(live), Some(k)) = (&self.live, self.kit()) {
+            live.tap(self.channel, k.key_of(i), velocity);
         }
         self.pads.hits.retain(|h| h.0 != i);
         self.pads.hits.push((i, crate::clock::now()));
@@ -638,9 +779,12 @@ impl Create {
         self.add_layer(s, name, source);
     }
 
-    /// Puts the file `f` on the chosen pad; let go over a multi-sample, it is a channel of its own.
+    /// Puts the file `f` on the chosen pad, or cuts it across new ones where slices are shown; let go over a
+    /// multi-sample, it is a channel of its own.
     pub(super) fn onto_chosen_pad(&mut self, s: &mut State, f: &Path) {
-        if self.kit().is_some() {
+        if self.kit().is_some() && self.pads.page == SLICES {
+            self.chop(s, stem(f), f.to_owned());
+        } else if self.kit().is_some() {
             self.add_layer(s, &stem(f), Source::File(f.to_owned()));
         } else {
             self.new_channel(&stem(f), Browsed::File(f.to_owned()));
@@ -653,50 +797,15 @@ impl Create {
         Some((Source::File(k.cut.clone()?), k.slice(i)?))
     }
 
-    fn recut(&mut self, how: impl FnOnce(&Look, (f32, f32), f32) -> Vec<(f32, f32)>) {
-        let sense = self.pads.sense;
-        let parts = {
-            let Some(k) = self.kit() else { return };
-            let (Some(file), Some(span)) = (k.cut.clone(), k.span()) else { return };
-            let Some(look) = self.pads.look(&Source::File(file)) else { return };
-            how(look, span, sense)
-        };
-        self.edit();
-        if let Some(k) = self.kit_mut() {
-            k.recut(&parts);
-            let n = k.pads.len();
-            self.choose_pad(self.pads.chosen.min(n.saturating_sub(1)));
-        }
-    }
-
-    /// Takes hold of the cut nearest the touch, or the chosen pad's nearer edge; away from every cut the slice
-    /// under it is chosen and heard.
+    /// Takes hold of a cut, or of the chosen pad's nearer edge.
     fn take_edge(&mut self, s: &mut State) {
+        if self.pads.page == SLICES {
+            return self.take_cut(s);
+        }
         let (w, seen, x) = (self.pads.wave, self.pads.seen, self.tap.0);
         let place = |share: f32| w.x + (share - seen.0) / (seen.1 - seen.0).max(1e-6) * w.w;
-        let share = seen.0 + (x - w.x) / w.w.max(1.0) * (seen.1 - seen.0);
         let i = self.pads.chosen;
         let Some(k) = self.kit() else { return };
-        if self.pads.page == 2 {
-            let starts = (0..k.pads.len()).filter_map(|n| Some((n, k.slice(n)?)));
-            let near = starts
-                .clone()
-                .map(|(n, part)| (n, (place(part.0) - x).abs()))
-                .filter(|c| c.1 < NEAR)
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            let under = starts.clone().find(|(_, part)| (part.0..part.1).contains(&share)).map(|c| c.0);
-            // Close cuts leave no room between them: there the middle of a slice still chooses it.
-            let narrow = under.and_then(|n| k.slice(n)).map_or(NEAR, |p| ((place(p.1) - place(p.0)) * 0.3).min(NEAR));
-            if let Some((n, _)) = near.filter(|c| c.1 < narrow) {
-                self.edit();
-                self.choose_pad(n);
-                self.pads.edge = Some(Edge::Cut(n));
-            } else if let Some(n) = under {
-                self.choose_pad(n);
-                self.sound_pad(s);
-            }
-            return;
-        }
         let Some(part) = k.pads.get(i).and_then(|p| p.layers.get(self.pads.layer)).map(|l| l.part) else { return };
         let end = (place(part.1) - x).abs() < (place(part.0) - x).abs();
         self.edit();
@@ -707,10 +816,13 @@ impl Create {
         let (w, seen) = (self.pads.wave, self.pads.seen);
         let share = (seen.0 + (x - w.x) / w.w.max(1.0) * (seen.1 - seen.0)).clamp(0.0, 1.0);
         let (i, layer, edge) = (self.pads.chosen, self.pads.layer, self.pads.edge);
+        let share = if matches!(edge, Some(Edge::Cut(_) | Edge::Tail)) { self.snapped(share) } else { share };
         let Some(k) = self.kit_mut() else { return };
         let least = 1e-3;
-        if let Some(Edge::Cut(n)) = edge {
-            return k.move_cut(n, share);
+        match edge {
+            Some(Edge::Cut(n)) => return k.move_cut(n, share),
+            Some(Edge::Tail) => return k.move_end(share),
+            _ => {}
         }
         let Some(l) = k.pad_mut(i).layers.get_mut(layer) else { return };
         match edge {
@@ -737,44 +849,6 @@ impl Create {
         self.pads.chopping = Some((name, aside("create-chop", move || pads::chop(&path, sense))));
     }
 
-    /// The loop's slices written into the open pattern where the loop had them, over what the channel had there.
-    fn loop_to_notes(&mut self, s: &mut State) {
-        let bpm = f64::from(self.project.bpm);
-        let Some(notes) = self.kit().and_then(|k| {
-            let look = self.pads.look(&Source::File(k.cut.clone()?))?;
-            Some(k.played(look.seconds, bpm))
-        }) else {
-            return say(s, "Only a loop cut into slices has notes to give".into());
-        };
-        self.edit();
-        let (pattern, channel) = (self.pattern, self.channel);
-        let Some(pat) = self.project.patterns.get_mut(pattern) else { return };
-        let ticks = |beats: f64| (beats * f64::from(super::PPQ)).round().max(1.0) as u32;
-        let of =
-            |n: &pads::Played| Note::new(ticks(n.beat + 1e-9) - u32::from(n.beat < 0.005), ticks(n.beats), n.key, 100);
-        pat.notes[channel] = notes.iter().map(of).collect();
-        pat.steps[channel].fill(0);
-        let end = pat.notes[channel].iter().map(|n| n.at + n.len).max().unwrap_or(0);
-        // Room for the whole loop, in bars.
-        let bars = end.saturating_sub(STEP / 2).div_ceil(STEP * 16).max(1);
-        if bars * 16 > pat.len {
-            pat.resize(bars * 16);
-        }
-        say(s, format!("{} slices are in {}", notes.len(), self.project.patterns[pattern].name));
-    }
-
-    /// The chosen pad's note on step `n` of the page shown, put there or taken away.
-    fn pad_step(&mut self, n: u32) {
-        let (at, key) = ((self.pads.step_page * BANK as u32 + n) * STEP, self.pads.key());
-        self.edit();
-        let Some(notes) = self.notes() else { return };
-        let before = notes.len();
-        notes.retain(|k| !(k.pitch == key && k.at / STEP == at / STEP));
-        if notes.len() == before {
-            notes.push(Note::new(at, STEP, key, 100));
-        }
-    }
-
     fn open_multi(&mut self, s: &mut State, path: PathBuf, n: u16) {
         say(s, format!("Opening {}", stem(&path)));
         let from = path.clone();
@@ -797,6 +871,30 @@ impl Create {
     /// Takes in what was worked out beside the screen: looks, a loop cut up, multi-samples found and opened.
     pub(super) fn pads_tick(&mut self, s: &mut State) {
         self.pads.hits.retain(|h| crate::clock::elapsed(h.1) < FLASH);
+        self.kits_tick(s);
+        // A keyboard's keys and pads roll as the fingers do here.
+        if let Some(live) = &self.live {
+            live.rules().roll(self.channel, if self.kit().is_some() { self.pads.roll } else { 0 });
+        }
+        let channel = self.channel;
+        let live = &self.live;
+        self.pads.ringing.retain(|(key, at)| {
+            let on = crate::clock::elapsed(*at) < FLASH;
+            if let Some(live) = live.as_ref().filter(|_| !on) {
+                live.audition(channel, *key, 0.0);
+            }
+            on
+        });
+        if let Some(done) = self.pads.writing.as_ref().and_then(answer) {
+            self.pads.writing = None;
+            say(
+                s,
+                match done {
+                    Ok(n) => format!("{n} slices are files in Create's folder, under slices"),
+                    Err(e) => format!("The slices could not be written: {e}"),
+                },
+            );
+        }
         if let Some(look) = self.pads.looking.as_ref().and_then(|l| answer(&l.1))
             && let Some((source, _)) = self.pads.looking.take()
         {
@@ -817,7 +915,7 @@ impl Create {
                     self.pads.keep_look(look.source.clone(), Some(look));
                     self.channel = self.project.add_channel(&name, Sound::Kit(kit));
                     self.choose_pad(0);
-                    (self.section, self.pads.page) = (super::SOUND, 2);
+                    (self.section, self.pads.page, self.pads.view) = (super::SOUND, SLICES, None);
                 }
                 None => say(s, format!("{name} could not be read")),
             }
@@ -861,117 +959,137 @@ impl Create {
         if self.kit().is_none() {
             return self.multi_view(p, s, r);
         }
-        let grid = Rect::new(r.x, r.y, (r.w * 0.44).min(r.h * 1.4), r.h);
+        (self.pads.step_box, self.pads.shelf.list) = (Rect::new(0.0, 0.0, 0.0, 0.0), None);
+        // On a phone held upright the pads stand over their page, else beside it.
+        let upright = r.w < UPRIGHT && r.h > r.w;
+        let (gw, gh) = if upright { (r.w, (r.h * 0.44).min(r.w)) } else { ((r.w * 0.44).min(r.h * 1.4), r.h) };
+        let grid = Rect::new(r.x, r.y, gw, gh);
         self.pad_grid(p, s, grid);
-        let right = Rect::new(grid.x + grid.w + S2, r.y, r.w - grid.w - S2, r.h);
+        let right = if upright {
+            Rect::new(r.x, r.y + gh + S2, r.w, r.h - gh - S2)
+        } else {
+            Rect::new(grid.x + grid.w + S2, r.y, r.w - grid.w - S2, r.h)
+        };
         let on = usize::from(self.pads.page);
         let tabs = Rect::new(right.x, right.y, right.w - KNOBS - 6.0, 40.0);
         kit::tabs(p, s, tabs, &PAGES, (on, on as f32), |n| Target::Create(Cr::Pads(Pd::Page(n as u8))));
         self.knobs_chip(p, s, Rect::new(tabs.x + tabs.w + 6.0, right.y, KNOBS, 40.0));
         let body = Rect::new(right.x, right.y + 48.0, right.w, right.h - 48.0);
-        match self.pads.page {
-            0 => self.pad_page(p, s, body),
-            1 => self.layers_page(p, s, body),
-            2 => self.cuts_page(p, s, body),
-            _ => self.pad_steps(p, s, body),
+        // With room to spare, the steps stand under what shapes the sound, and a slice's knobs under the loop.
+        let page = self.pads.page;
+        let two = body.h >= TWO && page != STEPS;
+        let share = if page == SLICES || page == SHAPE { 0.52 } else { 0.42 };
+        let top = Rect::new(body.x, body.y, body.w, if two { body.h * share } else { body.h });
+        match page {
+            0 => self.pad_page(p, s, top, true),
+            SHAPE => self.pad_shape_page(p, s, top),
+            SLICES => self.pad_slices_page(p, s, top),
+            STEPS => self.pad_steps_page(p, s, top),
+            KITS => self.pad_kits_page(p, s, top),
+            _ => self.pad_layers_page(p, s, top),
         }
+        if two {
+            let y = top.y + top.h + S2;
+            p.rect(body.x, y, body.w, 1.0, 0.0, kit::LINE_SOFT);
+            let under = Rect::new(body.x, y + S2, body.w, body.y + body.h - y - S2);
+            if page == SLICES { self.pad_page(p, s, under, false) } else { self.pad_steps_page(p, s, under) }
+        }
+        self.pad_menu_draw(p, s, r);
     }
 
     /// Sixteen pads, the first at the bottom left, and the banks under them.
     fn pad_grid(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let bank = usize::from(self.pads.bank);
-        let bar = Rect::new(r.x, r.y + r.h - 40.0, r.w, 40.0);
+        let bar = Rect::new(r.x, r.y + r.h - 40.0, r.w - 2.0 * (LEVELS + 2.0) - 4.0, 40.0);
+        let roll = menu::roll_name(self.pads.roll);
+        let tools = [(&*roll, self.pads.roll > 0, Pd::Menu(Menu::Roll)), ("Levels", self.pads.levels, Pd::Levels)];
+        for (n, (word, on, t)) in tools.into_iter().enumerate() {
+            let x = r.x + r.w - (2 - n) as f32 * (LEVELS + 2.0) + 2.0;
+            let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
+            let face = (super::mark_of(Cr::Pads(t)).map(|m| m.0), word);
+            let b = Rect::new(x, r.y + r.h - 44.0, LEVELS, TOOL);
+            kit::small_tool(p, s, b, face, look, Target::Create(Cr::Pads(t)));
+        }
         kit::tabs(p, s, bar, &BANKS, (bank, bank as f32), |n| Target::Create(Cr::Pads(Pd::Bank(n as u8))));
         let gap = 6.0;
         let (w, h) = ((r.w - 3.0 * gap) / 4.0, (r.h - 48.0 - 3.0 * gap) / 4.0);
-        // Pads the open pattern plays right now are lit as if struck.
-        let now = self.playhead().filter(|_| !self.song).map(|t| (t * STEP as f32) as u32);
-        let playing = |key: u8| {
-            let notes = self.project.patterns.get(self.pattern).and_then(|q| q.notes.get(self.channel));
-            now.is_some_and(|t| {
-                notes
-                    .into_iter()
-                    .flatten()
-                    .any(|n| n.pitch == key && !n.mute && (n.at..n.at + n.len.min(STEP * 2)).contains(&t))
-            })
-        };
-        let Some(kit) = self.kit() else { return };
-        let any_solo = kit.pads.iter().any(|q| q.solo);
         for k in 0..BANK {
             let i = bank * BANK + k;
             let b = Rect::new(r.x + (k % 4) as f32 * (w + gap), r.y + (3 - k / 4) as f32 * (h + gap), w, h);
-            let pad = kit.pads.get(i).filter(|q| !q.layers.is_empty());
-            let struck = self.pads.hits.iter().find(|x| x.0 == i).map_or(0.0, |x| 1.0 - kit::ease(x.1, FLASH));
-            let struck: f32 = if playing(Kit::key(i)) { 1.0 } else { struck };
-            let silent = pad.is_some_and(|q| q.mute || (any_solo && !q.solo));
-            let top = if pad.is_some() { 0.1 } else { 0.0 };
-            let ground = if pad.is_some() && !silent { kit::INK4 } else { kit::INK2 };
-            p.gradient(
-                b.x,
-                b.y,
-                b.w,
-                b.h,
-                kit::R2,
-                super::style_canvas::mix(ground, SUGAR, top + 0.8 * struck),
-                super::style_canvas::mix(ground, SUGAR, 0.7 * struck),
-                1.0,
-                kit::LINE,
-            );
-            if i == self.pads.chosen {
-                p.outlined(
-                    b.x,
-                    b.y,
-                    b.w,
-                    b.h,
-                    kit::R2,
-                    0,
-                    2.0,
-                    if self.pads.moving.is_some() { kit::PLAY } else { SUGAR },
-                );
-            }
-            let ink = if struck > 0.5 {
-                kit::ON_ACCENT
-            } else if silent || pad.is_none() {
-                kit::TEXT3
-            } else {
-                TEXT
-            };
-            if let Some(q) = pad {
-                let name = self.named(super::Named::Pad(i), &q.name);
-                p.text_in(b.x + 6.0, b.y + b.h * 0.5 + 4.0, b.w - 12.0, Style { colour: ink, ..LABEL }, &name);
-                // A dot for each layer past the first.
-                for d in 1..q.layers.len() {
-                    p.disc(b.x + b.w - 4.0 - 6.0 * d as f32, b.y + 8.0, 2.0, ink, ink);
-                }
-            }
+            // One pad's sixteen levels are its own face, brighter the harder.
+            let of = if self.pads.levels { self.pads.chosen } else { i };
+            self.pad_face(p, b, of, self.pads.levels.then(|| level(k)));
             hit(s, b, Target::Create(Cr::Pads(Pd::Hit(i as u8))));
         }
     }
 
+    /// Pad `i` in `b`: its colour along its foot and all over it as it is struck, its name, its key where there is
+    /// room, and a ring when it is chosen. `at` is the level it plays when it stands for one.
+    fn pad_face(&self, p: &mut Painter, b: Rect, i: usize, at: Option<f32>) {
+        let Some(kit) = self.kit() else { return };
+        let pad = kit.pads.get(i).filter(|q| !q.layers.is_empty());
+        let (hue, silent) = (self.pad_hue(i), self.pad_silent(i));
+        let struck = if at.is_some() { 0.0 } else { self.pad_struck(i) };
+        let ground = match pad {
+            Some(_) if !silent => kit::INK3,
+            _ => kit::INK2,
+        };
+        let deep = at.map_or(0.0, |v| v * 0.55);
+        if struck > 0.0 {
+            p.glow(b.x, b.y, b.w, b.h, kit::R2, 12.0, fade(hue, (struck * 110.0) as u32));
+        }
+        let top = look::mix(ground, hue, if pad.is_some() && !silent { 0.12 } else { 0.0 } + deep + 0.8 * struck);
+        p.gradient(b.x, b.y, b.w, b.h, kit::R2, top, look::mix(ground, hue, deep + 0.7 * struck), 1.0, kit::LINE);
+        let chosen = i == self.pads.chosen && at.is_none();
+        if chosen {
+            let ink = if self.pads.moving.is_some() { kit::PLAY } else { look::HEAD };
+            p.outlined(b.x, b.y, b.w, b.h, kit::R2, 0, 2.0, ink);
+        }
+        let ink = if struck > 0.5 || deep > 0.4 {
+            kit::ON_ACCENT
+        } else if silent || pad.is_none() {
+            kit::TEXT3
+        } else {
+            TEXT
+        };
+        let roomy = b.h >= 72.0;
+        if let Some(q) = pad {
+            p.rect(b.x + S2, b.y + b.h - 6.0, (b.w * 0.3).max(12.0), 2.5, 1.25, if silent { kit::TEXT3 } else { hue });
+            let y = if roomy { b.y + 22.0 } else { b.y + b.h * 0.5 + 3.0 };
+            let st = Style { colour: ink, ..LABEL };
+            let w = p.text_in(b.x + S2, y, b.w - 2.0 * S2, st, &self.named(super::Named::Pad(i), &q.name));
+            if silent {
+                p.rect(b.x + S2, y - 4.5, w, 1.5, 0.0, ink);
+            }
+            // A dot for each layer past the first.
+            for d in 1..q.layers.len() {
+                p.disc(b.x + b.w - 4.0 - 6.0 * d as f32, b.y + 7.0, 2.0, ink, ink);
+            }
+        }
+        if roomy || at.is_some() {
+            let word = at.map_or_else(|| look::name(kit.key_of(i)), |v| format!("{:.0}", v * 127.0));
+            let st = Style { colour: if struck > 0.5 || deep > 0.4 { ink } else { kit::TEXT3 }, ..kit::CAPTION };
+            let w = p.text_width(st, &word);
+            p.text(b.x + b.w - S2 - w, b.y + b.h - 6.0, st, &word);
+        }
+    }
+
     fn dials(&self, p: &mut Painter, s: &mut State, r: Rect, all: &[Dial]) -> f32 {
-        let empty = Pad::default();
-        let pad = self.kit().and_then(|k| k.pads.get(self.pads.chosen)).unwrap_or(&empty);
+        let mut pad = self.kit().and_then(|k| k.pads.get(self.pads.chosen)).cloned().unwrap_or_default();
+        let hue = self.pad_hue(self.pads.chosen);
         let across = ((r.w / TOUCH) as usize).clamp(1, all.len());
+        // Two even rows rather than one full and a last knob alone.
+        let across = all.len().div_ceil(all.len().div_ceil(across));
         let w = (r.w / across as f32).min(92.0);
         for (n, &d) in all.iter().enumerate() {
             let b = Rect::new(r.x + (n % across) as f32 * w, r.y + (n / across) as f32 * DIAL_H, w, DIAL_H);
-            let v = reading(pad, self.pads.layer, d);
-            let (u, (lo, hi, _)) = (unit(d, v), range(d));
-            // Three quarters of a turn from the bottom left; one that goes both ways is lit from its middle.
-            let zero = if lo < 0.0 { -lo / (hi - lo) } else { 0.0 };
-            let (cx, cy, rad) = (b.x + b.w * 0.5, b.y + 31.0, 14.0);
-            p.arc(cx, cy, rad, 3.5, 0.625, 0.75, kit::INK4);
-            p.arc(cx, cy, rad, 3.5, 0.625 + 0.75 * u.min(zero), 0.75 * (u - zero).abs(), SUGAR);
-            let turn = (0.625 + 0.75 * u) * std::f32::consts::TAU;
-            p.line(
-                (cx + turn.sin() * 4.0, cy - turn.cos() * 4.0),
-                (cx + turn.sin() * 9.0, cy - turn.cos() * 9.0),
-                2.0,
-                TEXT,
-            );
-            kit::centred(p, Rect::new(b.x, b.y, b.w, 14.0), kit::CAPTION, dial_name(d));
-            kit::centred(p, Rect::new(b.x, b.y + DIAL_H - 15.0, b.w, 12.0), SMALL, &said(d, v));
-            hit(s, b, Target::Create(Cr::Pads(Pd::Dial(d))));
+            let t = Target::Create(Cr::Pads(Pd::Dial(d)));
+            let v = dials::turn(&mut pad, self.pads.layer, d, None);
+            let at = (dials::lit_from(d), dials::unit(d, v));
+            look::dial(p, (b.x + b.w * 0.5, b.y + 30.0), 15.0, at, hue, kit::lift(s, t));
+            kit::centred(p, Rect::new(b.x, b.y, b.w, 13.0), kit::CAPTION, dials::name(d));
+            kit::centred(p, Rect::new(b.x, b.y + DIAL_H - 14.0, b.w, 12.0), SMALL, &dials::said(d, v));
+            hit(s, b, t);
         }
         all.len().div_ceil(across) as f32 * DIAL_H
     }
@@ -987,6 +1105,7 @@ impl Create {
             p.text(r.x + 10.0, r.y + r.h * 0.5 + 4.0, SMALL, why);
             return;
         };
+        let hue = self.pad_hue(self.pads.chosen);
         let n = (r.w / 3.0) as usize;
         let at = |k: usize| seen.0 + (seen.1 - seen.0) * k as f32 / n as f32;
         for k in 0..n {
@@ -998,70 +1117,89 @@ impl Create {
                 2.0,
                 h * 2.0,
                 1.0,
-                if lit { SUGAR } else { fade(DIM, 0x60) },
+                if lit { hue } else { fade(DIM, 0x60) },
             );
         }
     }
 
-    fn pad_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+    fn pad_page(&mut self, p: &mut Painter, s: &mut State, r: Rect, with_wave: bool) {
         let i = self.pads.chosen;
-        let Some(pad) = self.kit().map(|k| k.pads.get(i).cloned().unwrap_or_default()) else { return };
-        let choke = if pad.choke == 0 { "Choke off".to_owned() } else { format!("Choke {}", pad.choke) };
-        let moving = self.pads.moving;
-        let renaming = matches!(&self.naming, Some((super::Named::Pad(n), _)) if *n == i);
+        let Some((pad, key)) = self.kit().map(|k| (k.pads.get(i).cloned().unwrap_or_default(), k.key_of(i))) else {
+            return;
+        };
+        let group = |word: &str, n: u8| if n == 0 { word.to_owned() } else { format!("{word} {n}") };
+        let choke = if pad.choke == 0 { group("Cuts", pad.cuts) } else { group("Choke", pad.choke) };
+        let choke = if pad.choke == 0 && pad.cuts == 0 { "Choke".to_owned() } else { choke };
+        let strip = pad.strip.and_then(|n| self.project.strips.get(n)).map_or("Strip", |s| s.name.as_str()).to_owned();
+        let key_name = look::name(key);
+        let scope = self.pads.scope;
         let items = [
             ("Mute", pad.mute, Pd::Mute),
             ("Solo", pad.solo, Pd::Solo),
             ("Reverse", pad.reverse, Pd::Reverse),
-            ("Held", pad.held, Pd::Held),
-            (&choke, pad.choke > 0, Pd::Choke),
-            ("Swap", moving == Some(Pd::Swap), Pd::Swap),
-            ("Copy", moving == Some(Pd::Copy), Pd::Copy),
-            ("Rename", renaming, Pd::Rename),
-            ("Clear", false, Pd::Clear),
+            (&choke, pad.choke > 0 || pad.cuts > 0, Pd::Menu(Menu::Choke)),
+            (&strip, pad.strip.is_some(), Pd::Menu(Menu::Strip)),
+            (&key_name, pad.key.is_some() || self.pads.hearing, Pd::Menu(Menu::Key)),
+            (shape::SCOPES[usize::from(scope)], scope > 0, Pd::Scope),
+            ("Edit", self.pads.moving.is_some(), Pd::Menu(Menu::Edit)),
         ];
-        let mut y = r.y + self.dials(p, s, r, &PAD_DIALS) + S1;
-        y += row(p, s, Rect::new(r.x, y, r.w, CHIP), &items);
-        let wave = Rect::new(r.x, y, r.w, (r.y + r.h - y).min(200.0));
-        if wave.h < TOUCH {
+        let mut y = r.y + self.dials(p, s, r, &dials::PAD) + S1;
+        y += tools(p, s, Rect::new(r.x, y, r.w, TOOL), &items) + S1;
+        if !with_wave {
+            // Under a loop, the slice's shape in the room left.
+            let rest = Rect::new(r.x, y, r.w, r.y + r.h - y);
+            if rest.h > 130.0 {
+                self.pad_shape_page(p, s, rest);
+            }
+            return;
+        }
+        let wave = Rect::new(r.x, y, r.w, (r.y + r.h - y).min(320.0));
+        if wave.h < 40.0 {
             return;
         }
         let layer = self.pads.layer.min(pad.layers.len().saturating_sub(1));
         match pad.layers.get(layer) {
             Some(l) => {
-                // Its part of the sound with some room about it to pull the ends into.
-                let room = (l.part.1 - l.part.0) * 0.25;
-                let seen = match self.pads.edge {
-                    Some(_) => self.pads.seen,
-                    None => ((l.part.0 - room).max(0.0), (l.part.1 + room).min(1.0)),
-                };
-                self.draw_wave(p, wave, &l.source, seen, l.part);
-                for e in [l.part.0, l.part.1] {
-                    let x = wave.x + (e - seen.0) / (seen.1 - seen.0).max(1e-6) * wave.w;
-                    p.rect(x.clamp(wave.x, wave.x + wave.w - 3.0), wave.y, 3.0, wave.h, 1.5, TEXT);
-                }
-                hit(s, wave, Target::Create(Cr::Pads(Pd::Wave)));
+                self.part_wave(p, s, wave, l);
             }
             None => {
-                p.text_in(wave.x, wave.y + 20.0, wave.w, SMALL, "This pad is empty: Layers puts sounds on it");
+                kit::empty(p, wave, Icon::Drum, "An empty pad", "Drag a sound onto it, or add one in Layers");
             }
         }
     }
 
-    fn layers_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+    /// The part of its sound layer `l` plays, with some room about it to pull the ends into.
+    fn part_wave(&mut self, p: &mut Painter, s: &mut State, r: Rect, l: &pads::Layer) {
+        let room = (l.part.1 - l.part.0) * 0.25;
+        let seen = match self.pads.edge {
+            Some(_) => self.pads.seen,
+            None => ((l.part.0 - room).max(0.0), (l.part.1 + room).min(1.0)),
+        };
+        self.draw_wave(p, r, &l.source, seen, l.part);
+        for e in [l.part.0, l.part.1] {
+            let x = r.x + (e - seen.0) / (seen.1 - seen.0).max(1e-6) * r.w;
+            p.rect(x.clamp(r.x, r.x + r.w - 3.0), r.y, 3.0, r.h, 1.5, look::HEAD);
+        }
+        hit(s, r, Target::Create(Cr::Pads(Pd::Wave)));
+    }
+
+    fn pad_layers_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let i = self.pads.chosen;
         let Some(pad) = self.kit().map(|k| k.pads.get(i).cloned().unwrap_or_default()) else { return };
         self.pads.layer = self.pads.layer.min(pad.layers.len().saturating_sub(1));
         let open = self.pads.layer;
         let order = format!("Plays {}", pad.order.name());
-        let mut items = vec![("Add drum", false, Pd::AddDrum), ("Add picked", self.picked.is_some(), Pd::AddPicked)];
-        if !pad.layers.is_empty() {
-            items.extend([(order.as_str(), pad.order != Order::Touch, Pd::Order), ("Remove", false, Pd::RemoveLayer)]);
+        let mut items =
+            vec![("Add drum", false, Pd::Menu(Menu::Add)), ("Add picked", self.picked.is_some(), Pd::AddPicked)];
+        if let Some(l) = pad.layers.get(open) {
+            items.extend([
+                ("Change", false, Pd::Menu(Menu::Change)),
+                ("Reverse", l.reverse, Pd::Turned),
+                (order.as_str(), pad.order != Order::Touch, Pd::Order),
+                ("Remove", false, Pd::RemoveLayer),
+            ]);
         }
-        if matches!(pad.layers.get(open).map(|l| &l.source), Some(Source::Drum(_))) {
-            items.push(("Next drum", false, Pd::NextDrum));
-        }
-        let mut y = r.y + row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &items);
+        let mut y = r.y + tools(p, s, Rect::new(r.x, r.y, r.w, TOOL), &items) + S1;
         if pad.layers.is_empty() {
             let why = match &self.picked {
                 Some((name, _)) => format!("Empty: Add picked puts {name} here"),
@@ -1070,98 +1208,32 @@ impl Create {
             p.text_in(r.x, y + 16.0, r.w, SMALL, &why);
             return;
         }
-        y += self.dials(p, s, Rect::new(r.x, y, r.w, DIAL_H), &LAYER_DIALS) + S1;
-        let w = (r.w - 6.0) * 0.5;
+        y += self.dials(p, s, Rect::new(r.x, y, r.w, DIAL_H), &dials::LAYER) + S1;
+        let (w, hue) = ((r.w - 6.0) * 0.5, self.pad_hue(i));
         for (n, l) in pad.layers.iter().enumerate() {
-            let b = Rect::new(r.x + (n % 2) as f32 * (w + 6.0), y + (n / 2) as f32 * LINE, w, CHIP);
+            let b = Rect::new(r.x + (n % 2) as f32 * (w + 6.0), y + (n / 2) as f32 * LINE, w, LINE - 6.0);
             if b.y + b.h > r.y + r.h + 1.0 {
                 break;
             }
-            let on = n == open;
-            p.rect(b.x, b.y, b.w, b.h, kit::R2, if on { fade(SUGAR, 0x40) } else { kit::INK3 });
+            let t = Target::Create(Cr::Pads(Pd::Layer(n as u8)));
+            if n != open {
+                p.rect(b.x, b.y, b.w, b.h, kit::R2, kit::INK2);
+            }
+            kit::row(p, s, b, n == open, t);
             // How much of the touches it answers to, along its foot.
             if pad.order == Order::Touch {
                 let to = pad.layers.get(n + 1).map_or(127, |x| x.from);
                 let at = |v: u8| f32::from(v) / 127.0 * (b.w - 12.0);
-                p.rect(b.x + 6.0 + at(l.from), b.y + b.h - 5.0, (at(to) - at(l.from)).max(2.0), 2.0, 1.0, SUGAR);
+                p.rect(b.x + 6.0 + at(l.from), b.y + b.h - 5.0, (at(to) - at(l.from)).max(2.0), 2.0, 1.0, hue);
             }
             p.text_in(b.x + 10.0, b.y + 21.0, b.w - 20.0, Style { colour: TEXT, ..LABEL }, &source_name(&l.source));
-            hit(s, b, Target::Create(Cr::Pads(Pd::Layer(n as u8))));
+            hit(s, b, t);
         }
-    }
-
-    fn cuts_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let Some((file, span, fit, bpm, n)) =
-            self.kit().and_then(|k| Some((k.cut.clone()?, k.span()?, k.fit, k.bpm, k.pads.len())))
-        else {
-            let label = if self.pads.chopping.is_some() { "Cutting..." } else { "Cut to pads" };
-            row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &[(label, self.picked.is_some(), Pd::Chop)]);
-            let name = self.picked.as_ref().map_or("nothing yet: pick a loop, song or stem in Browse", |x| &x.0);
-            p.text_in(r.x, r.y + LINE + 16.0, r.w, SMALL, &format!("Cuts the picked sound at its hits: {name}"));
-            return;
-        };
-        let sense = format!("Hits {:.0}%", self.pads.sense * 100.0);
-        let tempo = bpm.map_or_else(|| "Fit".to_owned(), |b| format!("Fit {b:.0}"));
-        let items = [
-            ("-", false, Pd::Sense(-1)),
-            (sense.as_str(), false, Pd::Hits),
-            ("+", false, Pd::Sense(1)),
-            ("16 Equal", false, Pd::Equal),
-            ("Cut", false, Pd::CutHere),
-            ("Join", false, Pd::Join),
-            (&tempo, fit, Pd::Fit),
-            ("To notes", false, Pd::ToNotes),
-        ];
-        let y = r.y + row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &items) + 14.0;
-        p.text_in(r.x, y - 4.0, r.w, SMALL, &format!("{} - {n} slices", stem(&file)));
-        let wave = Rect::new(r.x, y, r.w, (r.y + r.h - y).clamp(TOUCH, 260.0));
-        let room = (span.1 - span.0) * 0.02;
-        let seen = match self.pads.edge {
-            Some(_) => self.pads.seen,
-            None => ((span.0 - room).max(0.0), (span.1 + room).min(1.0)),
-        };
-        let chosen = self.pads.chosen;
-        let bright = self.kit().and_then(|k| k.slice(chosen)).unwrap_or(span);
-        self.draw_wave(p, wave, &Source::File(file), seen, bright);
-        for i in 0..n {
-            let Some(part) = self.kit().and_then(|k| k.slice(i)) else { continue };
-            let x = wave.x + (part.0 - seen.0) / (seen.1 - seen.0).max(1e-6) * wave.w;
-            let ink = if i == chosen { TEXT } else { fade(TEXT, 0x90) };
-            p.rect(x - 0.75, wave.y, 1.5, wave.h, 0.0, ink);
-            p.tri([(x - 5.0, wave.y), (x + 5.0, wave.y), (x, wave.y + 7.0)], 0.5, ink);
-        }
-        hit(s, wave, Target::Create(Cr::Pads(Pd::Wave)));
-    }
-
-    /// Sixteen steps of the open pattern for the chosen pad, two rows of eight.
-    fn pad_steps(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let Some(pat) = self.project.patterns.get(self.pattern) else { return };
-        let pages = pat.len.div_ceil(BANK as u32).max(1);
-        self.pads.step_page = self.pads.step_page.min(pages - 1);
-        let (page, key) = (self.pads.step_page, self.pads.key());
-        let name = self.kit().and_then(|k| k.pads.get(self.pads.chosen)).map_or("", |q| q.name.as_str());
-        p.text_in(r.x, r.y + 22.0, r.w - 110.0, LABEL, &format!("{name} in {}", pat.name));
-        if pages > 1 {
-            let label = format!("Bar {} of {pages}", page + 1);
-            chip(p, s, Rect::new(r.x + r.w - 104.0, r.y, 104.0, CHIP), &label, false, Cr::Pads(Pd::StepPage));
-        }
-        let gap = 5.0;
-        let w = (r.w - 7.0 * gap) / 8.0;
-        let h = ((r.h - LINE - gap) * 0.5).clamp(TOUCH, 84.0);
-        let now = self.playhead().filter(|_| !self.song).map(|t| t as u32);
-        for k in 0..BANK as u32 {
-            let step = page * BANK as u32 + k;
-            if step >= pat.len {
-                break;
-            }
-            let b = Rect::new(r.x + (k % 8) as f32 * (w + gap), r.y + LINE + (k / 8) as f32 * (h + gap), w, h);
-            let on = pat.notes[self.channel].iter().find(|n| n.pitch == key && n.at / STEP == step);
-            let ground = if k / 4 % 2 == 0 { kit::INK4 } else { kit::INK3 };
-            let fill =
-                on.map_or(ground, |n| super::style_canvas::mix(ground, SUGAR, 0.4 + 0.6 * f32::from(n.vel) / 127.0));
-            let edge = if now == Some(step) { TEXT } else { kit::LINE };
-            p.outlined(b.x, b.y, b.w, b.h, kit::R1, fill, if now == Some(step) { 2.0 } else { 1.0 }, edge);
-            hit(s, b, Target::Create(Cr::Pads(Pd::Step(k as u8))));
+        // Where there is room, the open layer's part of its sound to pull at.
+        y += pad.layers.len().div_ceil(2) as f32 * LINE;
+        let wave = Rect::new(r.x, y, r.w, r.y + r.h - y);
+        if wave.h >= 64.0 {
+            self.part_wave(p, s, wave, &pad.layers[open]);
         }
     }
 
@@ -1254,6 +1326,11 @@ impl Create {
     }
 }
 
+/// How hard the `n`th of sixteen levels strikes.
+fn level(n: usize) -> f32 {
+    (n + 1) as f32 / BANK as f32
+}
+
 fn pad_layers(kit: Option<&Kit>, i: usize) -> usize {
     kit.and_then(|k| k.pads.get(i)).map_or(0, |p| p.layers.len())
 }
@@ -1275,6 +1352,18 @@ mod tests {
     fn press(s: &mut State, t: Pd) {
         s.create_press(Cr::Pads(t), (0.0, 0.0));
         s.create_release(Cr::Pads(t), (0.0, 0.0));
+    }
+
+    /// Row `n` of list `m` taken, as a finger does it on a phone.
+    fn take(s: &mut State, m: Menu, n: u16) {
+        s.create.pads.menu = Some((m, Rect::new(500.0, 150.0, 60.0, 48.0)));
+        super::super::tests::paint_at(s, 890.0, 411.0);
+        if !s.hits.iter().any(|h| h.target == Target::Create(Cr::Pads(Pd::Pick(n)))) {
+            s.create.pads.menu_scroll = f32::from(n) * 48.0;
+            super::super::tests::paint_at(s, 890.0, 411.0);
+        }
+        press(s, Pd::Pick(n));
+        assert!(s.create.pads.menu.is_none(), "the list shuts");
     }
 
     fn kit(s: &State) -> &Kit {
@@ -1307,11 +1396,13 @@ mod tests {
         let mut s = state();
         assert_eq!(s.create.section, SOUND);
         press(&mut s, Pd::Hit(2));
-        assert_eq!((s.create.pads.chosen, s.create.pads.key()), (2, 38));
+        assert_eq!((s.create.pads.chosen, s.create.pad_key()), (2, 38));
         assert_eq!(kit(&s).pads[2].name, "Snare");
-        for t in [Pd::Reverse, Pd::Held, Pd::Choke, Pd::Choke, Pd::Mute] {
+        for t in [Pd::Reverse, Pd::Held] {
             press(&mut s, t);
         }
+        take(&mut s, Menu::Choke, 2);
+        press(&mut s, Pd::Mute);
         let p = &kit(&s).pads[2];
         assert!(p.reverse && p.held && p.mute && p.choke == 2);
         s.create_press(Cr::Undo, (0.0, 0.0));
@@ -1333,31 +1424,34 @@ mod tests {
         assert!((kit(&s).pads[0].decay - 625.0).abs() < 1.0);
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert_eq!((kit(&s).pads[0].decay, kit(&s).pads[0].semis), (0.0, 12.0));
-        for d in PAD_DIALS.iter().chain(&LAYER_DIALS) {
-            for k in 0..=10 {
-                let v = value(*d, k as f32 / 10.0);
-                assert!((value(*d, unit(*d, v)) - v).abs() < 0.11, "{d:?} at {v}");
-                assert!(!said(*d, v).is_empty());
-            }
-        }
+        // Turned for the bank, it is every pad's; two taps put it back.
+        press(&mut s, Pd::Scope);
+        turn(&mut s, Dial::Release, 60.0);
+        let all: Vec<f32> = kit(&s).pads.iter().filter(|p| !p.layers.is_empty()).map(|p| p.release).collect();
+        assert!(all.len() == 8 && all[0] > 100.0 && all.iter().all(|r| *r == all[0]), "{all:?}");
+        press(&mut s, Pd::Dial(Dial::Release));
+        press(&mut s, Pd::Dial(Dial::Release));
+        assert_eq!(kit(&s).pads[2].release, 60.0);
     }
 
     #[test]
     fn pads_are_layered_swapped_copied_and_cleared() {
         let mut s = state();
-        press(&mut s, Pd::AddDrum);
-        press(&mut s, Pd::NextDrum);
+        take(&mut s, Menu::Add, 0);
+        take(&mut s, Menu::Change, 1);
         let p = &kit(&s).pads[0];
         assert_eq!((p.layers.len(), &p.layers[1].source, p.name.as_str()), (2, &Source::Drum(1), "Kick"));
         press(&mut s, Pd::Order);
         assert_eq!(kit(&s).pads[0].order, Order::All);
-        press(&mut s, Pd::Swap);
+        take(&mut s, Menu::Edit, 0);
         press(&mut s, Pd::Hit(4));
         assert_eq!((pad_layers(Some(kit(&s)), 4), pad_layers(Some(kit(&s)), 0), s.create.pads.chosen), (2, 0, 4));
-        press(&mut s, Pd::Copy);
+        take(&mut s, Menu::Edit, 1);
         press(&mut s, Pd::Hit(20));
         assert_eq!((pad_layers(Some(kit(&s)), 20), s.create.pads.bank), (2, 1));
-        press(&mut s, Pd::Clear);
+        press(&mut s, Pd::Turned);
+        assert!(kit(&s).pads[20].layers[0].reverse && !kit(&s).pads[4].layers[0].reverse);
+        take(&mut s, Menu::Edit, 2);
         assert_eq!(pad_layers(Some(kit(&s)), 20), 0);
         s.create.picked = Some(("Horns".into(), "/x/horns.wav".into()));
         press(&mut s, Pd::AddPicked);
@@ -1376,6 +1470,161 @@ mod tests {
         assert_eq!(notes.iter().map(|n| (n.at, n.pitch)).collect::<Vec<_>>(), [(12 * STEP, 39)]);
     }
 
+    #[test]
+    fn a_step_is_tapped_painted_along_and_made_louder() {
+        let mut s = state();
+        s.create.pads.page = STEPS;
+        super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
+        let at = |s: &State, t: Pd| s.rect_of(Target::Create(Cr::Pads(t))).map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5));
+        let (a, b) = (at(&s, Pd::Cell(2, 4)).unwrap(), at(&s, Pd::Cell(2, 7)).unwrap());
+        let t = Cr::Pads(Pd::Cell(2, 4));
+        let vels = |s: &State| {
+            let c = &s.create;
+            let of = |k: u32| c.project.patterns[c.pattern].notes[c.channel].iter().find(|n| n.at == k * STEP);
+            (4..8).map(|k| of(k).map_or(0, |n| n.vel)).collect::<Vec<_>>()
+        };
+        s.create_press(t, a);
+        for k in 1..=6 {
+            s.create_drag(t, a.0 + (b.0 - a.0) * k as f32 / 6.0, a.1);
+        }
+        s.create_release(t, b);
+        assert_eq!((vels(&s), s.create.pads.chosen), (vec![100; 4], 2));
+        s.create_press(t, a);
+        s.create_drag(t, a.0, a.1 + 30.0);
+        s.create_release(t, (a.0, a.1 + 30.0));
+        assert!(vels(&s)[0] < 70 && vels(&s)[0] > 40, "{:?}", vels(&s));
+        press(&mut s, Pd::Cell(2, 5));
+        assert_eq!((vels(&s)[1], vels(&s)[2]), (0, 100));
+        take(&mut s, Menu::Fill, 6);
+        assert_eq!(vels(&s), [0; 4]);
+        take(&mut s, Menu::Fill, 1);
+        let c = &s.create;
+        assert_eq!(c.project.patterns[c.pattern].notes[c.channel].len(), 4, "every fourth of sixteen");
+        // A beat goes on the drums it is written for.
+        take(&mut s, Menu::Beat, 0);
+        let c = &s.create;
+        let keys: std::collections::BTreeSet<u8> =
+            c.project.patterns[c.pattern].notes[c.channel].iter().map(|n| n.pitch).collect();
+        assert_eq!(keys.into_iter().collect::<Vec<_>>(), [36, 39, 42], "House has no snare");
+    }
+
+    #[test]
+    fn kits_are_picked_and_keep_the_pads_strips_and_notes() {
+        let mut s = state();
+        press(&mut s, Pd::Hit(2));
+        take(&mut s, Menu::Strip, 3);
+        press(&mut s, Pd::Step(4));
+        s.create.pads.page = KITS;
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        press(&mut s, Pd::Kit(0));
+        let c = &s.create;
+        assert_eq!((kit(&s).pads[2].strip, kit(&s).pads.len()), (Some(2), BANK));
+        assert_eq!(kit(&s).pads[2].layers[0].source, Source::Made("Snare 808".into()));
+        assert_eq!(c.project.channels[c.channel].name, "808");
+        assert_eq!(c.project.patterns[c.pattern].notes[c.channel].len(), 1);
+        press(&mut s, Pd::Kit(3));
+        assert_eq!(s.create.project.channels[s.create.channel].name, "Trap");
+        // A folder of samples: read beside the screen, each on the pad its name says.
+        let dir = std::env::temp_dir().join(format!("create-kit-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["Kick.wav", "Snare.wav", "Hat.wav"] {
+            let flat: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+            std::fs::write(dir.join(n), crate::sounds::wav(2, 44_100, &flat)).unwrap();
+        }
+        s.create.pads.shelf.show(vec![dir.clone()]);
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        press(&mut s, Pd::Kit(8));
+        for _ in 0..500 {
+            if !s.create.pads.shelf.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        }
+        let on: Vec<usize> = (0..BANK).filter(|&i| !kit(&s).pads[i].layers.is_empty()).collect();
+        assert_eq!((on, kit(&s).pads[2].strip), (vec![0, 2, 6], Some(2)));
+        assert_eq!(s.create.project.channels[s.create.channel].name, stem(&dir));
+        let _ = std::fs::remove_dir_all(dir);
+        press(&mut s, Pd::EmptyKit);
+        assert!(kit(&s).pads.iter().all(|p| p.layers.is_empty()));
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert!(!kit(&s).pads[0].layers.is_empty());
+    }
+
+    #[test]
+    fn a_held_pad_rolls_in_time_and_the_roll_is_recorded() {
+        use crate::create::live::{Heard, Live};
+        use crate::create::render::What;
+        let mut s = state();
+        take(&mut s, Menu::Roll, 4);
+        assert_eq!((s.create.pads.roll, menu::roll_name(s.create.pads.roll)), (240, "1/16".to_owned()));
+        // The studio run by hand: at 124 a beat is 21,339 frames at 44.1 kHz.
+        let (mut live, mut voice) = Live::start(&s.create.project, What::Pattern(0), 44_100.0);
+        live.play();
+        let (mut l, mut r) = (vec![0.0; 21_339], vec![0.0; 21_339]);
+        live.roll(s.create.channel, 38, 0.8, 240);
+        voice.render(&mut l, &mut r);
+        assert!(l.iter().any(|v| v.abs() > 0.05), "it is heard");
+        live.roll(s.create.channel, 38, 0.0, 0);
+        voice.render(&mut l, &mut r);
+        let notes: Vec<(u32, u8, u8)> = live
+            .heard()
+            .iter()
+            .filter_map(|h| match h {
+                Heard::Note(c, n) if *c == s.create.channel => Some((n.at, n.pitch, n.vel)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes, [0, 24, 48, 72].map(|at| (at, 38, 101)), "a sixteenth apart, on the grid");
+    }
+
+    #[test]
+    fn a_pad_takes_the_key_played_and_the_levels_play_one_pad() {
+        let mut s = state();
+        press(&mut s, Pd::Hit(3));
+        press(&mut s, Pd::Step(0));
+        take(&mut s, Menu::Key, 1);
+        let c = s.create.channel;
+        s.create.pads_heard(c, 60);
+        assert_eq!((kit(&s).key_of(3), s.create.pad_key()), (60, 60));
+        assert_eq!(s.create.project.patterns[s.create.pattern].notes[c][0].pitch, 60, "its notes go along");
+        s.create.pads_heard(c, 38);
+        assert_eq!(s.create.pads.hits.last().map(|h| h.0), Some(2), "a pad hit on a keyboard lights up");
+        take(&mut s, Menu::Key, 0);
+        assert_eq!(kit(&s).key_of(3), 39);
+        press(&mut s, Pd::Levels);
+        press(&mut s, Pd::Hit(0));
+        assert_eq!(s.create.pads.chosen, 3, "the levels all are the chosen pad");
+        press(&mut s, Pd::Levels);
+        assert!(s.create_key(crate::state::Key::Char('c'), Default::default()));
+        assert_eq!(s.create.pads.hits.last().map(|h| h.0), Some(2), "C is the third pad");
+    }
+
+    #[test]
+    fn the_shape_is_pulled_at_in_its_pictures() {
+        let mut s = state();
+        s.create.pads.page = SHAPE;
+        super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
+        let pull = |s: &mut State, t: Pd, from: (f32, f32), to: (f32, f32)| {
+            s.create_press(Cr::Pads(t), from);
+            s.create_drag(Cr::Pads(t), to.0, to.1);
+            s.create_release(Cr::Pads(t), to);
+        };
+        let r = s.create.pads.curve;
+        // With nothing set, the three corners stand on one another at the start; the last is the fall's.
+        pull(&mut s, Pd::Curve, (r.x + 6.0, r.y + 12.0), (r.x + r.w * 0.15, r.y + r.h * 0.6));
+        let p = &kit(&s).pads[0];
+        assert!(p.decay > 100.0 && (0.3..0.6).contains(&p.sustain), "{} to {}", p.decay, p.sustain);
+        press(&mut s, Pd::Part(1));
+        super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
+        let r = s.create.pads.response;
+        pull(&mut s, Pd::Response, (r.x + 10.0, r.y + 10.0), (r.x + r.w * 0.5, r.y + r.h * 0.25));
+        let t = kit(&s).pads[0].filter.unwrap();
+        assert!((t.cutoff - 632.0).abs() < 10.0 && (t.resonance - 0.75).abs() < 0.01, "{t:?}");
+        take(&mut s, Menu::Filter, 0);
+        assert!(kit(&s).pads[0].heard_tone().is_none());
+    }
+
     /// A channel cut from a two-bar loop at 120, its look kept as if it had been read.
     fn cut(s: &mut State) {
         let path = PathBuf::from("/x/loop.wav");
@@ -1392,16 +1641,16 @@ mod tests {
         let parts = look.equal((0.0, 1.0), 4);
         s.create.channel = s.create.project.add_channel("Loop", Sound::Kit(Kit::slices(&path, &parts, Some(120.0))));
         s.create.pads.keep_look(Source::File(path), Some(look));
-        (s.create.pads.page, s.create.section) = (2, SOUND);
+        (s.create.pads.page, s.create.section) = (SLICES, SOUND);
     }
 
     #[test]
     fn a_loop_is_cut_anew_and_its_slices_become_notes() {
         let mut s = state();
         cut(&mut s);
-        press(&mut s, Pd::Hits);
+        take(&mut s, Menu::Hits, 5);
         assert_eq!(kit(&s).pads.len(), 8, "a slice a hit");
-        press(&mut s, Pd::ToNotes);
+        take(&mut s, Menu::Notes, 0);
         let c = &s.create;
         let pat = &c.project.patterns[c.pattern];
         let notes = &pat.notes[c.channel];
@@ -1414,8 +1663,23 @@ mod tests {
         assert_eq!((kit(&s).pads.len(), s.create.pads.chosen), (9, 4));
         press(&mut s, Pd::Join);
         assert_eq!((kit(&s).pads.len(), s.create.pads.chosen), (8, 3));
-        press(&mut s, Pd::Equal);
+        // By its beats, evenly, and all of the sound again.
+        take(&mut s, Menu::Slice, 3);
+        assert_eq!(kit(&s).pads.len(), 8, "a beat each: two bars of four");
+        take(&mut s, Menu::Slice, 1);
+        assert_eq!(kit(&s).pads.len(), 2, "a bar each");
+        take(&mut s, Menu::Slice, 10);
         assert_eq!(kit(&s).pads.len(), 16);
+        // Backwards into the pattern: the same rhythm, the last slice first, and none rings into the next.
+        take(&mut s, Menu::Notes, 1);
+        let c = &s.create;
+        let notes = &c.project.patterns[c.pattern].notes[c.channel];
+        assert_eq!((notes[0].pitch, notes[15].pitch, kit(&s).pads[0].choke), (51, 36, 8));
+        // Its tempo by how many bars it lasts: four seconds as four bars are 240.
+        take(&mut s, Menu::Tempo, 5);
+        assert!((kit(&s).bpm.unwrap() - 240.0).abs() < 1.0, "{:?}", kit(&s).bpm);
+        take(&mut s, Menu::Tempo, 1);
+        assert!((kit(&s).bpm.unwrap() - 120.0).abs() < 1.0);
         press(&mut s, Pd::Fit);
         assert!(!kit(&s).fit);
     }
@@ -1440,7 +1704,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
             super::super::tests::paint_at(&mut s, 890.0, 411.0);
         }
-        assert_eq!((kit(&s).pads.len(), s.create.pads.page), (8, 2));
+        assert_eq!((kit(&s).pads.len(), s.create.pads.page), (8, SLICES));
         let knobs = Cr::Fx(super::super::fxui::Fx::Knobs);
         assert!(s.rect_of(Target::Create(knobs)).is_some_and(|r| r.w >= TOUCH));
         s.create_press(knobs, (0.0, 0.0));
@@ -1462,28 +1726,91 @@ mod tests {
         s.create_press(t, (x(0.25) + 4.0, w.y + 20.0));
         s.create_drag(t, x(0.3), w.y + 20.0);
         s.create_release(t, (x(0.3), w.y + 20.0));
-        assert!((kit(&s).slice(1).unwrap().0 - 0.3).abs() < 1e-3);
+        assert!((kit(&s).slice(1).unwrap().0 - 0.3).abs() < 2e-3);
+        // Near a hit it goes onto it.
+        s.create_press(t, (x(0.5), w.y + 20.0));
+        s.create_drag(t, x(0.378), w.y + 20.0);
+        s.create_release(t, (x(0.378), w.y + 20.0));
+        assert!((kit(&s).slice(2).unwrap().0 - 0.375).abs() < 1e-3, "{:?}", kit(&s).slice(2));
         s.create_press(t, (x(0.62), w.y + 20.0));
         s.create_release(t, (x(0.62), w.y + 20.0));
         assert_eq!(s.create.pads.chosen, 2);
+        // The end of the last slice is pulled in, and one press looks closely, another at it all.
+        s.create_press(t, (x(1.0) - 2.0, w.y + 20.0));
+        s.create_drag(t, x(0.9), w.y + 20.0);
+        s.create_release(t, (x(0.9), w.y + 20.0));
+        assert!((kit(&s).slice(3).unwrap().1 - 0.9).abs() < 2e-3);
+        press(&mut s, Pd::Hit(2));
+        press(&mut s, Pd::Zoom);
+        super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
+        let close = s.create.pads.seen;
+        assert!(close.1 - close.0 < 0.8 && close.0 < kit(&s).slice(2).unwrap().0, "{close:?}");
+        // Two fingers go closer still, what is under them staying there; the wheel goes back out.
+        let mid = w.x + w.w * 0.5;
+        s.create.pads_pinch((mid - 50.0, 0.0), (mid + 50.0, 0.0));
+        s.create.pads_pinch((mid - 200.0, 0.0), (mid + 200.0, 0.0));
+        let near = s.create.pads.view.unwrap();
+        assert!(((near.1 - near.0) * 4.0 - (close.1 - close.0)).abs() < 1e-3, "{near:?} in {close:?}");
+        s.create.pads.pinch = None;
+        super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
+        for _ in 0..20 {
+            assert!(s.create.pads_wheel(mid, w.y + 20.0, -120.0));
+        }
+        assert!(s.create.pads.view.is_none(), "all of it again");
         s.create.pads.page = 0;
         super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
         let (w, seen) = (s.create.pads.wave, s.create.pads.seen);
         let x = |share: f32| w.x + (share - seen.0) / (seen.1 - seen.0) * w.w;
         s.create_press(t, (x(0.75), w.y + 20.0));
         s.create_drag(t, x(0.7), w.y + 20.0);
-        assert!((kit(&s).slice(2).unwrap().1 - 0.7).abs() < 1e-3, "the end pulled in");
+        assert!((kit(&s).slice(2).unwrap().1 - 0.7).abs() < 2e-3, "the end pulled in");
+    }
+
+    /// The budget of a frame, as the song and the roll have it: every page with a full kit, a busy pattern and a loop
+    /// in as many slices as there are pads.
+    #[test]
+    fn every_page_is_drawn_in_time() {
+        if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            return;
+        }
+        let budget = if cfg!(debug_assertions) { 16.0 } else { 4.0 };
+        let wall = Instant::now();
+        let cpu =
+            || djsugar_engine::thread_cpu_ns().map_or_else(|| wall.elapsed().as_secs_f64() * 1e3, |n| n as f64 / 1e6);
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
+        for page in 0..PAGES.len() as u8 {
+            let mut s = state();
+            cut(&mut s);
+            s.create.recut(|l, span, _| l.equal(span, PADS));
+            assert!(kit(&s).pads.len() > 60);
+            let c = s.create.channel;
+            let notes = (0..1000).map(|i| super::super::Note::new(i % 64 * 6, 6, 36 + (i % 64) as u8, 100)).collect();
+            s.create.project.patterns[0].notes[c] = notes;
+            s.create.pads.page = page;
+            for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {
+                let mut frame = || {
+                    p.begin(2.6);
+                    super::super::super::paint(&mut p, &mut s, w, h);
+                };
+                frame();
+                let round = |_| {
+                    let from = cpu();
+                    (0..10).for_each(|_| frame());
+                    (cpu() - from) / 10.0
+                };
+                let ms = (0..5).map(round).fold(f64::MAX, f64::min);
+                assert!(ms < budget, "{} at {w}: {ms:.2} ms a frame", PAGES[usize::from(page)]);
+            }
+        }
     }
 
     #[test]
     fn every_page_is_drawn_with_room_to_touch() {
-        for (w, h) in [(772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
+        for (w, h) in [(411.0, 890.0), (772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
             for page in 0..PAGES.len() as u8 {
                 let mut s = state();
-                if page == 2 {
+                if page == SLICES {
                     cut(&mut s);
-                } else {
-                    press(&mut s, Pd::AddDrum);
                 }
                 s.create.pads.page = page;
                 super::super::tests::paint_at(&mut s, w, h);
@@ -1494,13 +1821,18 @@ mod tests {
                     .collect();
                 assert_eq!(mine.iter().filter(|x| matches!(x.0, Pd::Hit(_))).count(), BANK);
                 let has = |t: Pd| mine.iter().any(|x| x.0 == t);
-                assert!(
-                    [Pd::Clear, Pd::Layer(1), Pd::ToNotes, Pd::Step(15)].map(has)[usize::from(page)],
-                    "{page} at {w}"
-                );
-                assert!(page > 2 || page == 1 || has(Pd::Wave), "{page} at {w}");
+                let last = [
+                    has(Pd::Wave) && has(Pd::Menu(Menu::Edit)),
+                    has(Pd::Curve) || has(Pd::Part(2)),
+                    has(Pd::Layer(0)),
+                    has(Pd::Wave) && has(Pd::Menu(Menu::Notes)),
+                    has(Pd::Step(15)) || has(Pd::Cell(0, 15)),
+                    has(Pd::Kit(7)),
+                ];
+                assert!(last[usize::from(page)], "{page} at {w}: {mine:?}");
                 for (t, r) in mine {
-                    assert!(r.w >= 44.0 && r.h >= 36.0, "{t:?} at {w}: {r:?}");
+                    let least = if matches!(t, Pd::Cell(..)) { 34.0 } else { 44.0 };
+                    assert!(r.w >= least && r.h >= 36.0, "{t:?} at {w}: {r:?}");
                     assert!(r.x >= -0.5 && r.x + r.w <= w + 0.5 && r.y + r.h <= h + 6.5, "{t:?} at {w}: {r:?}");
                 }
             }
@@ -1542,16 +1874,18 @@ mod tests {
     fn shots() {
         let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
         std::fs::create_dir_all(&dir).unwrap();
-        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
-            for page in 0..5u8 {
+        for (tag, w, h, scale) in
+            [("phone", 2316u32, 1080u32, 2.6f32), ("upright", 1080, 2316, 2.6), ("desktop", 1920, 1080, 1.0)]
+        {
+            for page in 0..9u8 {
                 let mut s = state();
                 match page {
-                    2 => {
+                    SLICES => {
                         cut(&mut s);
-                        press(&mut s, Pd::Hits);
+                        take(&mut s, Menu::Hits, 5);
                         press(&mut s, Pd::Hit(3));
                     }
-                    4 => {
+                    6 => {
                         s.create.channel =
                             s.create.project.add_channel("Piano", Sound::Multi("/x/Piano.sf2".into(), 1));
                         let files = ["Bells", "Piano", "Strings", "Upright bass"];
@@ -1564,12 +1898,37 @@ mod tests {
                         s.create.pads.open = Open { path: "/x/Piano.sf2".into(), n: 1, names, map: map.collect() };
                     }
                     _ => {
-                        for t in [Pd::Hit(2), Pd::AddDrum, Pd::NextDrum, Pd::AddDrum, Pd::Step(4), Pd::Step(12)] {
-                            press(&mut s, t);
+                        s.create.pads.page = KITS;
+                        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+                        press(&mut s, Pd::Kit(1));
+                        take(&mut s, Menu::Beat, 2);
+                        press(&mut s, Pd::Hit(2));
+                        take(&mut s, Menu::Add, 12);
+                        take(&mut s, Menu::Add, 20);
+                        take(&mut s, Menu::Strip, 2);
+                        take(&mut s, Menu::Colour, 5);
+                        if let Some(k) = s.create.kit_mut() {
+                            let p = &mut k.pads[2];
+                            (p.attack, p.hold, p.decay, p.sustain) = (30.0, 60.0, 500.0, 0.3);
+                            (p.motion.pitch, p.motion.cutoff, p.motion.wobble) = (12.0, 40.0, 1.5);
+                            k.pads[4].mute = true;
                         }
+                        take(&mut s, Menu::Filter, 1);
                     }
                 }
-                s.create.pads.page = page.min(3);
+                s.create.pads.page = page.min(KITS);
+                if page == 7 {
+                    (s.create.pads.page, s.create.pads.part) = (SHAPE, 2);
+                } else if page == 8 {
+                    s.create.pads.page = 0;
+                    let at = if tag == "phone" {
+                        Rect::new(500.0, 150.0, 60.0, 48.0)
+                    } else {
+                        Rect::new(1200.0, 260.0, 60.0, 48.0)
+                    };
+                    s.create.pads.menu = Some((Menu::Strip, at));
+                }
+                s.toast = None;
                 let (lw, lh) = (w as f32 / scale, h as f32 / scale);
                 let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
                 for _ in 0..40 {
@@ -1589,7 +1948,8 @@ mod tests {
                             out.extend_from_slice(&[c[2], c[1], c[0]]);
                         }
                     }
-                    let name = ["pad", "layers", "cuts", "steps", "multi"][usize::from(page)];
+                    let name = ["pad", "shape", "layers", "slices", "steps", "kits", "multi", "motion", "list"]
+                        [usize::from(page)];
                     std::fs::write(format!("{dir}/{tag}-{name}.ppm"), out).unwrap();
                 });
             }

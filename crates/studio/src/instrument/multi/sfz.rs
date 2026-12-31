@@ -132,7 +132,6 @@ fn region(s: &Said, shift: i32) -> Option<Region> {
         loop_frames: loop_frames.map(|(a, b)| (a, b + 1)),
         reverse: s.get("direction").is_some_and(|d| d == "reverse"),
         one_shot: s.get("loop_mode").or_else(|| s.get("loopmode")).is_some_and(|m| m == "one_shot"),
-        choke: 0,
         turn: turns.map(|n| ((f("seq_position").unwrap_or(1.0).max(1.0) as u8 - 1).min(n - 1), n)),
         chance: (f("lorand").unwrap_or(0.0), f("hirand").unwrap_or(1.0)),
         envelope: Some(Envelope {
@@ -144,7 +143,7 @@ fn region(s: &Said, shift: i32) -> Option<Region> {
             release: ms("ampeg_release", 0.02),
         }),
         tone,
-        bpm: None,
+        ..Region::default()
     })
 }
 

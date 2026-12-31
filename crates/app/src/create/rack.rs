@@ -2,14 +2,18 @@
 //! the operations that keep everything naming a channel or a pattern pointing right.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use djsugar_studio::figure::{self, Arp, Figure, Strum};
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::instrument::sampler::knob;
+use djsugar_studio::instrument::wavetable::{OWN, Sheet, TABLES};
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
 use super::pads::Kit;
+use super::render::TICK;
 use super::sound::{Edit, Slicing};
 use super::strips::Ear;
 use super::{Kind, PPQ, Project, STEP};
@@ -39,6 +43,8 @@ pub enum Sound {
     Multi(PathBuf, u16),
     /// The deep synth reading a sound file as its wavetable.
     Table(PathBuf),
+    /// The deep synth with a wavetable drawn or taken in, kept in the project itself.
+    Wave(Arc<Sheet>),
 }
 
 /// Where a hardware channel's notes go.
@@ -49,6 +55,8 @@ pub struct MidiOut {
     pub channel: u8,
     pub program: Option<u8>,
     pub bank: Option<u16>,
+    /// Its knobs: MIDI controllers, and where those turned stand. The others are not sent.
+    pub controls: Vec<(u8, Option<u8>)>,
 }
 
 pub const DRUMS: [&str; 6] = ["Kick", "Snare", "Clap", "Hat", "Open hat", "Tom"];
@@ -61,16 +69,26 @@ const SYNTH_ATTACK: usize = 10;
 const SYNTH_RELEASE: usize = 13;
 pub(super) const SYNTH_GLIDE: usize = 16;
 const SHAPES: [f32; 4] = [3.0, 0.0, 1.0, 2.0];
+/// The semitones over a key a chord of a channel's own is picked from: two octaves.
+pub const OWN_KEYS: u8 = 24;
 
 /// The deep synth with its first oscillator on its own table, a slow LFO moving through it.
 fn own_table() -> InstrumentSpec {
+    moving(OWN)
+}
+
+/// The same on a ready-made table, to start a wavetable sound from.
+pub fn moving_table() -> InstrumentSpec {
+    moving(TABLES.iter().position(|t| *t == "Formant").unwrap_or(0))
+}
+
+fn moving(table: usize) -> InstrumentSpec {
     use djsugar_studio::instrument::deep::at;
     use djsugar_studio::instrument::deep::patch::{source, target};
-    use djsugar_studio::instrument::wavetable::OWN;
     let mut spec = InstrumentSpec::new(Inst::Deep { table: None });
     spec.params = spec.descs().iter().map(|d| d.default).collect();
     let knobs = [
-        (at::TABLE, OWN as f32),
+        (at::TABLE, table as f32),
         (at::POSITION, 0.5),
         (at::LFO + at::RATE, -2.0),
         (at::LFO + at::SHAPE, 1.0),
@@ -82,32 +100,6 @@ fn own_table() -> InstrumentSpec {
         spec.params[i] = v;
     }
     spec
-}
-
-/// The order an arpeggio takes a chord's notes in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Arp {
-    #[default]
-    Off,
-    Up,
-    Down,
-    UpDown,
-    /// Shuffled, the same each time it plays.
-    Random,
-}
-
-impl Arp {
-    pub const ALL: [Arp; 5] = [Arp::Off, Arp::Up, Arp::Down, Arp::UpDown, Arp::Random];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Arp::Off => "Off",
-            Arp::Up => "Up",
-            Arp::Down => "Down",
-            Arp::UpDown => "Up-down",
-            Arp::Random => "Random",
-        }
-    }
 }
 
 /// How a channel plays the notes it is given.
@@ -135,6 +127,9 @@ pub struct Play {
     pub shift: i32,
     /// The chord each key plays, of [`Play::CHORDS`]; 0 for the key alone.
     pub chord: u8,
+    /// How the chord is laid out and struck, and the rest of what the arpeggio does.
+    pub voicing: Voicing,
+    pub run: Run,
     /// The most notes that sound at once, the oldest giving way; 0 for as many as there are.
     pub voices: u8,
     /// Every note glides from the one before, as if it slid.
@@ -146,10 +141,54 @@ pub struct Play {
     pub track_mid: u8,
 }
 
+/// How a channel's chord is laid out and struck.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Voicing {
+    pub lay: figure::Voicing,
+    /// Semitones over the key, a bit each, of a chord of the channel's own; 0 plays the one chosen by name.
+    pub own: u32,
+    /// Ticks from each tone to the next as it is strummed, which way, and how much softer one end is.
+    pub strum: u32,
+    pub way: Strum,
+    pub tilt: f32,
+}
+
+/// What a channel's arpeggio does past its order, step and octaves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Run {
+    pub repeats: u8,
+    /// How much of its step a note is held, in percent; over 100 it runs into the next.
+    pub gate: u8,
+    /// Each chord starts it over; else it goes on in step with the song.
+    pub restart: bool,
+    /// Keys played live go on when they are let go, until the next.
+    pub hold: bool,
+    /// The steps of its pattern in use, 0 for none.
+    pub count: u8,
+    pub steps: [figure::Step; figure::STEPS],
+}
+
+impl Default for Run {
+    fn default() -> Self {
+        let steps = [figure::Step::PLAIN; figure::STEPS];
+        Run { repeats: 1, gate: 100, restart: true, hold: false, count: 0, steps }
+    }
+}
+
+impl Run {
+    /// The most times each note is repeated.
+    pub const REPEATS: u8 = 8;
+
+    /// The steps of its pattern in use.
+    pub fn steps(&self) -> &[figure::Step] {
+        &self.steps[..usize::from(self.count).min(figure::STEPS)]
+    }
+}
+
 impl Play {
-    /// The chords a channel can make of every key: a name and the semitones over the key. The last two take
+    /// The chords a channel can make of every key: a name and the semitones over the key. The last three take
     /// theirs from the song's scale, so every key plays the chord that belongs on it.
-    pub const CHORDS: [(&'static str, &'static [i8]); 17] = [
+    pub const CHORDS: [(&'static str, &'static [i8]); 29] = [
         ("Off", &[0]),
         ("Octave", &[0, 12]),
         ("Fifth", &[0, 7]),
@@ -165,16 +204,31 @@ impl Play {
         ("Seventh", &[0, 4, 7, 10]),
         ("Major 9", &[0, 4, 7, 11, 14]),
         ("Minor 9", &[0, 3, 7, 10, 14]),
+        ("Ninth", &[0, 4, 7, 10, 14]),
+        ("Sixth", &[0, 4, 7, 9]),
+        ("Minor 6", &[0, 3, 7, 9]),
+        ("Add 9", &[0, 4, 7, 14]),
+        ("Minor add 9", &[0, 3, 7, 14]),
+        ("Seventh sus 4", &[0, 5, 7, 10]),
+        ("Half diminished", &[0, 3, 6, 10]),
+        ("Diminished 7", &[0, 3, 6, 9]),
+        ("Minor 11", &[0, 3, 7, 10, 14, 17]),
+        ("Fourths", &[0, 5, 10, 15]),
+        ("Fifths", &[0, 7, 14]),
         ("In key", &[]),
         ("Sevenths in key", &[]),
+        ("Ninths in key", &[]),
     ];
 
     pub fn chord_name(&self) -> &'static str {
         Self::CHORDS[usize::from(self.chord).min(Self::CHORDS.len() - 1)].0
     }
 
-    /// The semitones its chord puts over `key`, in a song of `scale` on `root`.
+    /// The semitones its chord puts over `key`, in a song of `scale` on `root`, before they are laid out.
     pub fn chord_over(&self, key: u8, root: u8, scale: usize) -> Vec<i32> {
+        if self.voicing.own != 0 {
+            return (0..OWN_KEYS).filter(|k| self.voicing.own & (1 << k) != 0).map(i32::from).collect();
+        }
         let shape = usize::from(self.chord).min(Self::CHORDS.len() - 1);
         let fixed = Self::CHORDS[shape].1;
         if !fixed.is_empty() {
@@ -186,9 +240,47 @@ impl Play {
         let steps = if steps.len() > 8 { super::SCALES[1].1 } else { steps };
         let over = (key + 12 - root % 12) % 12;
         let first = steps.iter().rposition(|s| *s <= over).unwrap_or(0);
-        let tones = if shape + 1 == Self::CHORDS.len() { 4 } else { 3 };
+        let tones = 3 + shape + 3 - Self::CHORDS.len();
         let step = |at: usize| i32::from(steps[at % steps.len()]) + 12 * (at / steps.len()) as i32;
         (0..tones).map(|k| step(first + 2 * k) - step(first)).collect()
+    }
+
+    /// Whether steps of its arpeggio slide.
+    pub fn slides(&self) -> bool {
+        self.arp != Arp::Off && self.run.steps().iter().any(|s| s.glide)
+    }
+
+    /// Whether its keys make chords.
+    pub fn chorded(&self) -> bool {
+        self.chord > 0 || self.voicing.own != 0
+    }
+
+    /// Its chord and arpeggio as the engine plays them, in a song of `scale` on `root` swung by `swing`; `pitched`
+    /// when the channel's keys are pitches.
+    pub fn figure(&self, (root, scale): (u8, usize), swing: f32, pitched: bool) -> Figure {
+        let v = &self.voicing;
+        let on = std::array::from_fn(|key| match self.chorded() {
+            true => v.lay.lay(&self.chord_over(key as u8, root, scale), key as u8),
+            false => figure::Tones::KEY,
+        });
+        let ticks = |t: u32| i64::from(t) * TICK;
+        Figure {
+            chord: figure::Chord { on, strum: ticks(v.strum), way: v.way, tilt: v.tilt },
+            arp: figure::Arpeggio {
+                order: self.arp,
+                step: ticks(self.arp_step.max(1)),
+                octaves: self.octaves,
+                repeats: self.run.repeats,
+                gate: f32::from(self.run.gate) / 100.0 * if self.gate > 0 { f32::from(self.gate) / 100.0 } else { 1.0 },
+                swing: swing * self.swing,
+                grid: ticks(STEP),
+                restart: self.run.restart,
+                hold: self.run.hold,
+                count: self.run.count,
+                steps: self.run.steps,
+            },
+            drums: !pitched,
+        }
     }
 }
 
@@ -213,6 +305,8 @@ impl Default for Play {
             root: 60,
             track: [0.0; 3],
             track_mid: 60,
+            voicing: Voicing::default(),
+            run: Run::default(),
         }
     }
 }
@@ -287,7 +381,7 @@ impl Channel {
             }
             Sound::Sample(..) => InstrumentSpec::new(Inst::Sampler { sample: 0, slices: Vec::new() }),
             Sound::Kit(_) | Sound::Multi(..) => InstrumentSpec::new(Inst::Zones { regions: Vec::new() }),
-            Sound::Table(_) => own_table(),
+            Sound::Table(_) | Sound::Wave(_) => own_table(),
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].spec(),
             Sound::Studio(spec) => spec.clone(),
             Sound::Plugin(_) | Sound::Midi(_) => return None,
@@ -324,6 +418,13 @@ impl Channel {
         }
     }
 
+    /// Every pad's own strip, put to where `at` says it is now; none goes with the channel.
+    pub fn pad_strips(&mut self, at: impl Fn(usize) -> Option<usize>) {
+        if let Sound::Kit(kit) = &mut self.sound {
+            kit.pads.iter_mut().for_each(|p| p.strip = p.strip.and_then(&at));
+        }
+    }
+
     /// The key a step plays: a kit's kick or its own drum, the first pad with a sound, a cut sample's first slice,
     /// a whole sample's root key, or the sound's own pitch.
     pub fn step_key(&self) -> u8 {
@@ -331,7 +432,7 @@ impl Channel {
             Sound::Drum(d) => DRUM_KEYS[PARTS[usize::from(*d).min(PARTS.len() - 1)]],
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
             Sound::Sample(..) => self.spec().map_or(60, |s| s.value(knob::ROOT) as u8),
-            Sound::Kit(kit) => Kit::key(kit.pads.iter().position(|p| !p.layers.is_empty()).unwrap_or(0)),
+            Sound::Kit(kit) => kit.key_of(kit.pads.iter().position(|p| !p.layers.is_empty()).unwrap_or(0)),
             _ if self.spec().is_some_and(|s| s.kind == Inst::Drums) => DRUM_KEYS[0],
             _ => 60,
         }
@@ -740,6 +841,19 @@ impl Project {
         made.len()
     }
 
+    /// What channel `c`'s chord and arpeggio play, written as its notes in every pattern in place of its steps and
+    /// notes; how many. The channel's own chord and arpeggio are left for the caller to take off.
+    pub fn figure_to_notes(&mut self, c: usize) -> usize {
+        let made: Vec<Vec<Note>> = self.patterns.iter().map(|q| super::play::worked_out(self, q, c)).collect();
+        let count = made.iter().map(Vec::len).sum();
+        for (q, notes) in self.patterns.iter_mut().zip(made) {
+            q.steps[c].fill(0);
+            q.hits[c].clear();
+            q.notes[c] = notes;
+        }
+        count
+    }
+
     /// Pattern `i` of `from` added here, its channels matched by name and sound and the missing ones added; its place.
     pub fn take_pattern(&mut self, from: &Project, i: usize) -> Option<usize> {
         let theirs = from.patterns.get(i)?;
@@ -754,6 +868,7 @@ impl Project {
                 // Its own way of playing comes along; what it was routed to and layered on does not.
                 let id = self.channels[to].id;
                 self.channels[to] = Channel { id, strip: 0, layers: Vec::new(), solo: false, ..ch.clone() };
+                self.channels[to].pad_strips(|_| None);
                 to
             });
             let p = &mut self.patterns[n];
