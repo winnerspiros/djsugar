@@ -151,6 +151,8 @@ pub enum Pr {
     Ghosts,
     /// The pattern's chords written along the ruler.
     Names,
+    /// The browser's picked sound drawn behind the notes.
+    Backdrop,
     Follow,
     Aloud,
     Typing,
@@ -380,6 +382,8 @@ pub struct Roll {
     /// frames.
     pub names: bool,
     pub chord_keys: Vec<u128>,
+    /// The browser's picked sound is drawn behind the notes.
+    pub backdrop: bool,
     pub follow: bool,
     /// Notes are heard as they are put down and moved.
     pub aloud: bool,
@@ -479,6 +483,7 @@ impl Default for Roll {
             ghosts: true,
             names: true,
             chord_keys: Vec::new(),
+            backdrop: false,
             follow: true,
             aloud: true,
             typing: false,
@@ -1275,6 +1280,7 @@ impl Create {
                 | Pr::Fold(_)
                 | Pr::Ghosts
                 | Pr::Names
+                | Pr::Backdrop
                 | Pr::Follow
                 | Pr::Replace
                 | Pr::LoopSpan
@@ -1455,6 +1461,12 @@ impl Create {
             Pr::Fold(n) => (self.roll.fold, self.roll.centre) = (n.into(), true),
             Pr::Ghosts => self.roll.ghosts ^= true,
             Pr::Names => self.roll.names ^= true,
+            Pr::Backdrop => {
+                self.roll.backdrop ^= true;
+                if self.roll.backdrop && self.picked.is_none() {
+                    self.roll.told = Some("Pick a sound in the browser: it is drawn behind the notes".into());
+                }
+            }
             Pr::Follow => self.roll.follow ^= true,
             Pr::Aloud => {
                 self.roll.aloud ^= true;
@@ -2909,6 +2921,40 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_sound_is_drawn_behind_the_notes() {
+        let dir = std::env::temp_dir().join(format!("dj-roll-backdrop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Loop.wav");
+        std::fs::write(&path, crate::sounds::wav(1, 8_000, &vec![0.5; 2 * 8_000])).unwrap();
+        let mut s = open(DESK, &[(0, 4, 60)]);
+        assert!(s.create.roll_backdrop().is_none(), "off, nothing is read");
+        swipe(&mut s, Pr::Menu(Menu::View), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.rect_of(Target::Create(Cr::Roll(Pr::Backdrop))).is_some(), "the list has it");
+        swipe(&mut s, Pr::Backdrop, &[(300.0, 300.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.toast.as_ref().is_some_and(|t| t.0.contains("browser")), "nothing picked, it says what to do");
+        s.create.picked = Some(("Loop".into(), path));
+        let from = Instant::now();
+        while s.create.roll_backdrop().is_none() && from.elapsed().as_secs() < 20 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let peaks = s.create.roll_backdrop().expect("the sound is read");
+        let secs = peaks.frames() as f32 / peaks.rate();
+        assert!((secs - 2.0).abs() < 0.05 && peaks.span(0, peaks.frames())[1] > 0.4, "{secs} s");
+        let mut p = paint_at(&mut s, DESK.0, DESK.1);
+        let mut shapes = |s: &mut State| {
+            p.begin(1.0);
+            crate::sugar::paint(&mut p, s, DESK.0, DESK.1);
+            p.quads().len()
+        };
+        let with = shapes(&mut s);
+        s.create.roll_do(Pr::Backdrop);
+        assert!(shapes(&mut s) + 40 < with, "its columns are drawn, and gone when it is off");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_key_is_found_from_the_notes_and_set() {
         let mut s = open(DESK, &[]);
         let was = (s.create.project.root, s.create.project.scale);
@@ -3516,6 +3562,15 @@ mod tests {
             shoot("melody", &|c| c.open_tool(Tool::Melody));
             shoot("tune", &|c| c.roll_do(Pr::WholeTune));
             shoot("notes", &|c| c.roll.menu = Some(Menu::Notes));
+            shoot("loop", &|c| {
+                c.roll.sel = vec![7, 8, 9];
+                c.roll_do(Pr::LoopSpan);
+            });
+            shoot("presets", &|c| {
+                c.open_tool(Tool::Arp);
+                c.roll.presets = vec![("My arpeggio 1".into(), Tool::Arp.start())];
+                c.roll.menu = Some(Menu::Presets);
+            });
         }
     }
 
