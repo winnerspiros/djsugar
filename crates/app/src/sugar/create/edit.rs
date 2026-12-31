@@ -1276,25 +1276,40 @@ impl Create {
         if t != Ed::Done {
             e.leaving = None;
         }
-        // The document waits for the work on it: only looking and hearing go on meanwhile.
+        // The document waits for the work on it: looking, hearing and how the next work is set go on meanwhile.
         let looks = matches!(
             t,
             Ed::Done
                 | Ed::Play
                 | Ed::Loop
+                | Ed::Scrub
+                | Ed::Overview
                 | Ed::Spectrum
                 | Ed::Snap
                 | Ed::Zoom
                 | Ed::All
-                | Ed::More
-                | Ed::Tab(_)
-                | Ed::Overview
-                | Ed::Scrub
                 | Ed::Flags
                 | Ed::FlagPage
+                | Ed::Scale(_)
+                | Ed::More
+                | Ed::Tab(_)
+                | Ed::Part(_)
+                | Ed::Dirt(_)
+                | Ed::KnobPage
                 | Ed::Step(..)
                 | Ed::Turn(_)
+                | Ed::Knob(_)
+                | Ed::Effect(_)
+                | Ed::Preset(_)
+                | Ed::Kind(_)
                 | Ed::First
+                | Ed::Smooth
+                | Ed::Side
+                | Ed::Curve
+                | Ed::Vowels
+                | Ed::Each
+                | Ed::Changing
+                | Ed::Overtones
         );
         if e.job.is_some() && !looks {
             return say(s, "Still working on the last one".into());
@@ -2334,7 +2349,7 @@ impl Create {
             Key::Char('m') if !m.ctrl => Ed::Mark,
             Key::Char('f') if !m.ctrl => Ed::Flags,
             Key::Char('n') if !m.ctrl => Ed::Region,
-            Key::Left | Key::Right if m.ctrl => {
+            Key::Left | Key::Right if m.ctrl && !m.shift => {
                 if let Some(e) = self.editor.open.as_deref_mut() {
                     e.step_flag(key == Key::Right);
                 }
@@ -2636,6 +2651,8 @@ mod tests {
         let of = ed(&mut s).hist.id();
         ed(&mut s).job = Some(Job { of, want: Want::Mark, label: "Slow".into(), span: 0..RATE, slot, since });
         press(&mut s, Ed::Do(Act::Reverse));
+        press(&mut s, Ed::Dirt(clean::Dirt::Hum));
+        assert_eq!(ed(&mut s).dirt, clean::Dirt::Hum, "what comes next can be set up meanwhile");
         assert!(ed(&mut s).job.take().is_some_and(|j| j.label == "Slow"), "one at a time");
         press(&mut s, Ed::Do(Act::Normalize));
         settle(&mut s);
