@@ -1,8 +1,8 @@
 //! The stereo picture: its width, balance, sides and spread.
 
-use super::kit::{Glide, Pole, Ring};
+use super::kit::{FLAT, Glide, Pole, Ring};
 use super::{Block, Effect, MOST, store};
-use crate::dsp::{Biquad, Shape, db_to_gain};
+use crate::dsp::{Svf, db_to_gain};
 use crate::param::{Desc, desc};
 
 pub const WIDTH_PARAMS: [Desc; 4] = [
@@ -17,13 +17,13 @@ pub const WIDTH_PARAMS: [Desc; 4] = [
 pub struct Width {
     rate: f32,
     p: [f32; 4],
-    low: Biquad,
+    low: Svf,
 }
 
 impl Width {
     pub fn new(rate: f32) -> Self {
-        let mut w = Self { rate, p: WIDTH_PARAMS.map(|d| d.default), low: Biquad::default() };
-        w.low.set(Shape::LowPass, w.p[1], 0.707, 0.0, rate);
+        let mut w = Self { rate, p: WIDTH_PARAMS.map(|d| d.default), low: Svf::default() };
+        w.low.set(w.p[1], FLAT, rate);
         w
     }
 }
@@ -31,7 +31,7 @@ impl Width {
 impl Effect for Width {
     fn set(&mut self, i: usize, v: f32) {
         if store(&mut self.p, &WIDTH_PARAMS, i, v) && i == 1 {
-            self.low.set(Shape::LowPass, self.p[1], 0.707, 0.0, self.rate);
+            self.low.set(self.p[1], FLAT, self.rate);
         }
     }
 
@@ -43,7 +43,7 @@ impl Effect for Width {
         for (l, r) in b.left.iter_mut().zip(b.right.iter_mut()) {
             let (m, s) = ((*l + *r) * 0.5, (*l - *r) * 0.5);
             // The side's lows are taken out so the bass stays centred.
-            let s = if cut { s - self.low.run(0, s) } else { s };
+            let s = if cut { s - self.low.run(0, s).low } else { s };
             let s = s * width;
             (*l, *r) = ((m + s) * gl, (m - s) * gr);
         }
