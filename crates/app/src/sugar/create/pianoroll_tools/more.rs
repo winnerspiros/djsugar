@@ -271,6 +271,18 @@ pub fn quick(m: More, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
     join(rest, part)
 }
 
+/// Time put in or taken out at `from`, `len` ticks of it. Put in, the notes from there on start that much later;
+/// taken out, the notes that start in it go and those after it come that much earlier.
+pub fn space(notes: &[Note], from: u32, len: u32, insert: bool) -> Vec<Note> {
+    let moved = |n: &Note| match (n.at >= from, insert) {
+        (false, _) => Some(*n),
+        (true, true) => Some(Note { at: n.at + len, ..*n }),
+        (true, false) if n.at >= from + len => Some(Note { at: n.at - len, ..*n }),
+        (true, false) => None,
+    };
+    notes.iter().filter_map(moved).collect()
+}
+
 /// The chord's lowest note goes up by octaves until it is its highest, or the other way; one that would leave
 /// the keyboard or land on another stays.
 fn invert(chord: &mut [Note], up: bool) {
@@ -431,6 +443,18 @@ mod tests {
         assert_eq!(at(&v), [(0, 24, 60), (0, 24, 72), (0, 24, 84), (0, 24, 120)], "none twice, none off the keys");
         assert_eq!(sel.len(), 4);
         assert_eq!(at(&run(More::OctaveUnder, &[n(0, 24, 5), n(9, 24, 60)], &[]).0)[1], (9, 24, 48));
+    }
+
+    #[test]
+    fn space_is_put_in_and_taken_out() {
+        let notes = [n(0, 500, 60), n(96, 24, 62), n(100, 24, 64), n(192, 24, 65)];
+        assert_eq!(at(&space(&notes, 96, 96, true)), [(0, 500, 60), (192, 24, 62), (196, 24, 64), (288, 24, 65)]);
+        assert_eq!(
+            at(&space(&notes, 96, 96, false)),
+            [(0, 500, 60), (96, 24, 65)],
+            "one that starts before stays whole"
+        );
+        assert_eq!(space(&notes, 600, 96, false), notes, "past the last note there is nothing to move");
     }
 
     #[test]

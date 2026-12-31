@@ -154,6 +154,8 @@ pub enum Pr {
     Delete,
     All,
     Invert,
+    /// Time put in, or taken out, where the chosen notes are, or a bar of it at the marker.
+    Space(bool),
 }
 
 /// The part of a note touched.
@@ -613,6 +615,7 @@ pub fn keys_of(t: Pr) -> Option<String> {
         Pr::Quick(Quick::More(More::KeyUp)) => Some("Alt+Up".into()),
         Pr::Quick(Quick::More(More::KeyDown)) => Some("Alt+Down".into()),
         Pr::Delete => Some("Del".into()),
+        Pr::Space(false) => Some(format!("{ctrl}+Del")),
         _ => TYPED.iter().find(|k| k.2 == t).map(|&(with, c, _)| {
             let c = c.to_ascii_uppercase();
             match with {
@@ -1179,6 +1182,7 @@ impl Create {
                 | Pr::Fold(_)
                 | Pr::Ghosts
                 | Pr::Follow
+                | Pr::Replace
                 | Pr::Aloud
                 | Pr::Typing
                 | Pr::Fit
@@ -1369,6 +1373,22 @@ impl Create {
             Pr::Invert => {
                 let sel = std::mem::take(&mut self.roll.sel);
                 self.roll.sel = (0..self.roll_notes().len()).filter(|i| sel.binary_search(i).is_err()).collect();
+            }
+            Pr::Space(insert) => {
+                let (snap, notes) = (ctx.snap.max(1), self.roll_notes());
+                let sel = || self.roll.sel.iter().filter_map(|&i| notes.get(i));
+                // As long as the chosen notes take, out to the snap on both sides.
+                let (from, len) = match sel().map(|n| n.at).min().zip(sel().map(|n| n.at + n.len).max()) {
+                    Some((a, b)) => (a / snap * snap, b.div_ceil(snap) * snap - a / snap * snap),
+                    None => (self.roll.marker, ctx.bar.max(snap)),
+                };
+                let done = tools::space(notes, from, len, insert);
+                if done != notes {
+                    // Put in, every note is still there and the chosen ones stay chosen.
+                    let sel = if insert { std::mem::take(&mut self.roll.sel) } else { Vec::new() };
+                    self.roll_edit();
+                    self.roll_put((done, sel));
+                }
             }
             Pr::Grid
             | Pr::Keys
@@ -2069,6 +2089,7 @@ impl Create {
                 return true;
             }
             Key::Enter if self.roll.open.is_some() => Pr::Done(true),
+            Key::Delete if m.ctrl => Pr::Space(false),
             Key::Delete | Key::Backspace => Pr::Delete,
             Key::Up | Key::Down if m.alt && !m.ctrl => {
                 Pr::Quick(Quick::More(if key == Key::Up { More::KeyUp } else { More::KeyDown }))
@@ -2629,6 +2650,25 @@ mod tests {
         assert!(s.create.roll.phrases.is_empty() && notes(&s).len() == 5);
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(here);
+    }
+
+    #[test]
+    fn space_is_put_in_and_taken_out_at_the_chosen_notes_or_the_marker() {
+        let mut s = open(DESK, &[(0, 2, 60), (4, 2, 62), (5, 2, 64), (12, 1, 65)]);
+        s.create.roll.sel = vec![1, 2];
+        swipe(&mut s, Pr::Menu(Menu::Tools), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.rect_of(Target::Create(Cr::Roll(Pr::Space(false)))).is_some(), "the list has it");
+        swipe(&mut s, Pr::Space(true), &[(300.0, 300.0)]);
+        assert_eq!(notes(&s), [(0, 2, 60), (7, 2, 62), (8, 2, 64), (15, 1, 65)], "as long as the chosen notes");
+        assert_eq!(s.create.roll.sel, [1, 2]);
+        s.create_key(Key::Delete, ctrl());
+        assert_eq!(notes(&s), [(0, 2, 60), (12, 1, 65)], "they go, and what came after closes up");
+        s.create.roll.marker = STEP;
+        s.create.roll_do(Pr::Space(true));
+        assert_eq!(notes(&s), [(0, 2, 60), (28, 1, 65)], "none chosen: a bar at the marker");
+        undo(&mut s);
+        assert_eq!(notes(&s), [(0, 2, 60), (12, 1, 65)]);
     }
 
     #[test]

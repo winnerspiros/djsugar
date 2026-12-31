@@ -387,6 +387,10 @@ impl Create {
                     ("AT ONCE", quicks),
                     ("FEEL", names(&feels, usize::MAX, Pr::Feel)),
                     ("MAKE NOTES", catch),
+                    (
+                        "TIME",
+                        vec![one("INSERT SPACE", false, Pr::Space(true)), one("DELETE SPACE", false, Pr::Space(false))],
+                    ),
                 ]
             }
             Menu::Phrases => {
