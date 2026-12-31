@@ -43,7 +43,7 @@ pub const EXPORT: u8 = 4;
 pub const DEVICES: u8 = 5;
 pub const TIED: u8 = 6;
 pub const SYNC: u8 = 7;
-const TABS: [&str; 8] = ["Project", "Parts", "Undo", "Backups", "Export", "Gear", "Tied", "Sync"];
+const TABS: [&str; 8] = ["Project", "Parts", "Undo", "Backups", "Export", "Gear", "Learned", "Sync"];
 const MARKS: [Icon; 8] =
     [Icon::Song, Icon::Clone, Icon::Undo, Icon::Save, Icon::Export, Icon::Piano, Icon::Link, Icon::Metre];
 /// From this wide the tabs stand in one row.
