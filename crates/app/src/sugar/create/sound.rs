@@ -159,6 +159,7 @@ impl Create {
         let key = match &self.project.channels[self.channel].sound {
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].audition_key(),
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
+            Sound::Kit(_) => self.pads.key(),
             _ => 60,
         };
         self.panel.heard = Some((self.channel, key, None));

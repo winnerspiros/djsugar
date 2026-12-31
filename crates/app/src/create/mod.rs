@@ -10,6 +10,7 @@ pub mod knobs;
 pub mod live;
 pub mod look;
 pub mod midi;
+pub mod pads;
 mod play;
 pub mod rack;
 pub mod render;

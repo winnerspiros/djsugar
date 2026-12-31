@@ -28,7 +28,7 @@ const SONG: [usize; 8] = [0, 1, 2, 3, 4, 2, 3, 5];
 fn part(p: &Project, c: usize) -> u8 {
     match &p.channels[c].sound {
         Sound::Drum(0) => KICK,
-        Sound::Drum(_) => PERC,
+        Sound::Drum(_) | Sound::Kit(_) => PERC,
         Sound::Bass808 => BASS,
         _ if p.channels[c].name.to_lowercase().contains("bass") => BASS,
         _ => LEAD,

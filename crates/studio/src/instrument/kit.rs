@@ -257,6 +257,27 @@ impl Kit {
         self.pads.get(i)?.layers.first().map(|l| l.part)
     }
 
+    /// The part of its file the loop is.
+    pub fn span(&self) -> Option<(f32, f32)> {
+        Some((self.slice(0)?.0, self.slice(self.pads.len() - 1)?.1))
+    }
+
+    /// Cuts the same loop anew into `parts`; a slice that starts where one did keeps that one's settings.
+    pub fn recut(&mut self, parts: &[(f32, f32)]) {
+        let Some(file) = self.cut.clone() else { return };
+        let new = Self::slices(&file, parts, self.bpm);
+        let old = std::mem::replace(&mut self.pads, new.pads);
+        for p in &mut self.pads {
+            let part = p.layers[0].part;
+            let same = |o: &&Pad| o.layers.first().is_some_and(|l| (l.part.0 - part.0).abs() < 1e-4);
+            if let Some(o) = old.iter().find(same) {
+                *p = o.clone();
+                p.layers[0].part = part;
+            }
+        }
+        self.number();
+    }
+
     fn number(&mut self) {
         for (i, p) in self.pads.iter_mut().enumerate() {
             if p.name.parse::<usize>().is_ok() {
@@ -303,21 +324,24 @@ impl Kit {
         }
     }
 
-    /// The slices as the loop played them, it being `seconds` long, at its own tempo or else at `bpm`.
+    /// The slices as the loop played them, its file being `seconds` long, at its own tempo or else at `bpm`.
     pub fn played(&self, seconds: f64, bpm: f64) -> Vec<Played> {
         let beats = seconds * self.bpm.map_or(bpm, f64::from) / 60.0;
+        let start = self.span().map_or(0.0, |s| s.0);
         (0..self.pads.len())
             .filter_map(|i| {
                 let (a, b) = self.slice(i)?;
-                let at = |share: f32| f64::from(share) * beats;
+                let at = |share: f32| f64::from(share - start) * beats;
                 Some(Played { beat: at(a), beats: at(b) - at(a), key: Self::key(i) })
             })
             .collect()
     }
 
-    /// Every sound the pads play.
-    pub fn sources(&self) -> impl Iterator<Item = &Source> {
-        self.pads.iter().flat_map(|p| &p.layers).map(|l| &l.source)
+    /// Every place that names a file, to be read or changed.
+    pub fn files(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        let layers = self.pads.iter_mut().flat_map(|p| &mut p.layers);
+        let files = layers.filter_map(|l| if let Source::File(f) = &mut l.source { Some(f) } else { None });
+        self.cut.iter_mut().chain(files)
     }
 
     /// The pads as a sampler's regions, `find` giving a source's place in the bank and its length in frames.
@@ -442,7 +466,12 @@ mod tests {
         let p = k.played(2.0, 90.0);
         assert_eq!((p[1].beat, p[1].beats, p[1].key), (1.0, 3.0, 37));
         assert_eq!(k.regions(|_| Some((1, 1000)))[1].bpm, Some(120.0));
-        assert_eq!(Kit { bpm: None, ..k }.played(2.0, 90.0)[1].beat, 0.75);
+        assert_eq!(Kit { bpm: None, ..k.clone() }.played(2.0, 90.0)[1].beat, 0.75);
+        let mut k = k;
+        k.pads[1].semis = 5.0;
+        k.recut(&[(0.125, 0.25), (0.25, 0.5), (0.5, 0.75)]);
+        assert_eq!(k.pads.iter().map(|p| p.semis).collect::<Vec<_>>(), [0.0, 5.0, 0.0], "kept where it starts");
+        assert_eq!((k.span(), k.played(2.0, 90.0)[1].beat), (Some((0.125, 0.75)), 0.5));
     }
 
     #[test]
