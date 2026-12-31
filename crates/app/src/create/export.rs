@@ -235,11 +235,7 @@ impl Options {
             }
             Parts::Channels => channels
                 .map(|c| Piece { name: p.channels[c].name.clone(), channels: vec![c], tracks: Vec::new() })
-                .chain(audio.iter().map(|&t| Piece {
-                    name: format!("Track {}", t + 1),
-                    channels: Vec::new(),
-                    tracks: vec![t],
-                }))
+                .chain(audio.iter().map(|&t| Piece { name: track_name(p, t), channels: Vec::new(), tracks: vec![t] }))
                 .collect(),
             Parts::Strips => {
                 let mut by: Vec<Piece> = p
@@ -248,7 +244,8 @@ impl Options {
                     .map(|s| Piece { name: s.name.clone(), channels: Vec::new(), tracks: Vec::new() })
                     .collect();
                 channels.for_each(|c| by[p.channels[c].strip.min(p.strips.len() - 1)].channels.push(c));
-                by[0].tracks = audio;
+                // Each track of audio plays into a strip of its own choosing.
+                audio.iter().for_each(|&t| by[p.track(t).strip.min(p.strips.len() - 1)].tracks.push(t));
                 by.retain(|x| !x.channels.is_empty() || !x.tracks.is_empty());
                 by
             }
@@ -261,6 +258,11 @@ struct Piece {
     name: String,
     channels: Vec<usize>,
     tracks: Vec<usize>,
+}
+
+/// Track `t` by its own name, or its number.
+fn track_name(p: &Project, t: usize) -> String {
+    Some(p.track(t).name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("Track {}", t + 1))
 }
 
 /// Whether pattern `i` has anything in it.
@@ -694,6 +696,8 @@ pub fn export(p: &Project, o: &Options, pattern: usize, dir: &Path, job: &Job) -
     let workers = djsugar_engine::background::threads(cores.min(most)).min(tasks.len());
     let next = AtomicUsize::new(0);
     let work = || {
+        // The decks and the screen come first.
+        djsugar_engine::background::lower_priority();
         let mut made = Vec::new();
         while let Some((k, t)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|k| Some((k, tasks.get(k)?))) {
             made.push((k, write_one(p, o, t, &dir, &bar, workers == 1)?));
