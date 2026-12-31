@@ -6,6 +6,8 @@ mod drive;
 mod dynamics;
 mod eq;
 mod filter;
+#[allow(dead_code)]
+mod kit;
 mod modulation;
 mod space;
 mod stereo;
@@ -17,6 +19,7 @@ use serde::{Deserialize, Serialize};
 pub use delay::*;
 pub use drive::*;
 pub use dynamics::*;
+use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
 pub use modulation::*;
@@ -148,7 +151,7 @@ macro_rules! effects {
             }
         }
 
-        /// The most knobs a built-in effect has.
+        /// The most knobs a built-in effect has; the app keeps 32 for each.
         pub const MAX_KNOBS: usize = {
             let mut most = 0;
             $(if $params.len() > most {
@@ -175,6 +178,7 @@ effects! {
     Transient "Punch" Dynamics TRANSIENT_PARAMS Transient;
     Eq "EQ" Eq EQ_PARAMS Eq;
     Duck "Duck" Dynamics DUCK_PARAMS Duck;
+    ParamEq "EQ 7" Eq PARAM_EQ_PARAMS ParamEq;
 }
 
 /// Which plugin, and the state it last saved.
@@ -223,11 +227,41 @@ impl EffectSpec {
     }
 
     /// The names of the places knob `i` steps through, from its lowest value up; none for a smooth knob.
-    pub fn choices(&self, i: usize) -> &'static [&'static str] {
-        match (&self.kind, i) {
+    pub fn choices(&self, i: usize) -> Option<&'static [&'static str]> {
+        Some(match (&self.kind, i) {
             (EffectKind::Distortion, 1) => &["Soft", "Hard", "Fold", "Crush"],
             (EffectKind::Filter, 0) => &["Low pass", "High pass", "Band pass"],
-            _ => &[],
+            (EffectKind::ParamEq, HEARS) => &EQ_SIDES,
+            (EffectKind::ParamEq, i) if i < HEARS - 1 && i % PARAM_EQ_BAND == 0 => &BAND_SHAPES,
+            _ => return None,
+        })
+    }
+
+    /// Whether knob `i` is laid out by ratio, as frequencies and long times are, rather than by distance.
+    pub fn curve(&self, i: usize) -> bool {
+        self.descs().get(i).is_some_and(|d| d.min > 0.0 && d.max / d.min >= 40.0)
+    }
+
+    /// Knob `i` at `v` as it is shown: a choice's name, else the number in its unit.
+    pub fn text(&self, i: usize, v: f32) -> String {
+        let Some(d) = self.descs().get(i) else { return String::new() };
+        if let Some(names) = self.choices(i) {
+            return names[(v.round().max(0.0) as usize).min(names.len() - 1)].into();
+        }
+        match unit(&self.kind, d) {
+            Unit::Share => format!("{:.0}%", v * 100.0),
+            Unit::Db => format!("{v:+.1} dB"),
+            Unit::Hz if v >= 1000.0 => format!("{:.1} kHz", v / 1000.0),
+            Unit::Hz if v >= 20.0 => format!("{v:.0} Hz"),
+            Unit::Hz => format!("{v:.2} Hz"),
+            Unit::Ms if v >= 1000.0 => format!("{:.2} s", v / 1000.0),
+            Unit::Ms if v >= 10.0 => format!("{v:.0} ms"),
+            Unit::Ms => format!("{v:.1} ms"),
+            Unit::Beats if v == 0.0 => "Off".into(),
+            Unit::Beats => format!("{v:.2} beats"),
+            Unit::Ratio => format!("{v:.1}:1"),
+            Unit::Octaves => format!("{v:+.1} oct"),
+            Unit::Number => format!("{v:.1}"),
         }
     }
 
@@ -242,6 +276,43 @@ impl EffectSpec {
             fx.set(i, self.value(i));
         }
         Some(fx)
+    }
+}
+
+/// What a knob counts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unit {
+    /// Of the whole, shown as a percentage.
+    Share,
+    Db,
+    Hz,
+    Ms,
+    Beats,
+    Ratio,
+    Octaves,
+    Number,
+}
+
+/// Knob names mean the same in every effect, so the name and range tell the unit.
+fn unit(kind: &EffectKind, d: &Desc) -> Unit {
+    let name = d.name.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ');
+    match name {
+        "Rate" => Unit::Hz,
+        "LFO depth" => Unit::Octaves,
+        "Depth" if *kind == EffectKind::Duck => Unit::Db,
+        "Depth" if *kind == EffectKind::Chorus => Unit::Ms,
+        "Q" => Unit::Number,
+        "Ratio" => Unit::Ratio,
+        "Beats" | "LFO beats" => Unit::Beats,
+        _ if d.min >= -1.0 && d.max <= 2.0 => Unit::Share,
+        "Attack" | "Release" | "Hold" | "Time" | "Pre-delay" | "Delay" | "Speed" => Unit::Ms,
+        "Freq" | "Low cut" | "Low freq" | "Mid freq" | "High freq" | "High cut" | "Tone" | "Cutoff" | "Centre"
+        | "Bass mono" => Unit::Hz,
+        "Threshold" | "Gain" | "Low gain" | "High gain" | "Makeup" | "Knee" | "Ceiling" | "Drive" | "Output"
+        | "Floor" => Unit::Db,
+        "Mid 1 freq" | "Mid 2 freq" => Unit::Hz,
+        "Mid 1 gain" | "Mid 2 gain" => Unit::Db,
+        _ => Unit::Number,
     }
 }
 
@@ -289,14 +360,22 @@ mod tests {
     }
 
     #[test]
-    fn stepped_knobs_name_every_step() {
+    fn every_knob_has_a_unit_and_every_step_a_name() {
         for k in EffectKind::ALL {
             let spec = EffectSpec::new(k.clone());
             for (i, d) in spec.descs().iter().enumerate() {
-                let n = spec.choices(i).len();
-                assert!(n == 0 || (d.min == 0.0 && d.max == (n - 1) as f32), "{k:?} {}", d.name);
+                if let Some(names) = spec.choices(i) {
+                    assert!(d.min == 0.0 && d.max == (names.len() - 1) as f32, "{k:?} {}", d.name);
+                    assert_eq!(spec.text(i, d.max), names[names.len() - 1]);
+                } else {
+                    let plain = d.name.ends_with('Q');
+                    assert!(plain || unit(k, d) != Unit::Number, "{k:?} {} has no unit", d.name);
+                }
             }
             assert!(spec.descs().len() <= MAX_KNOBS && !k.name().is_empty() && k.group().is_some());
         }
+        let eq = EffectSpec::new(EffectKind::ParamEq);
+        assert_eq!([eq.text(1, 1500.0), eq.text(2, -3.0), eq.text(0, 1.0)], ["1.5 kHz", "-3.0 dB", "Bell"]);
+        assert!(eq.curve(1) && !eq.curve(2));
     }
 }
