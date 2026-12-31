@@ -422,8 +422,10 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
                     still.push(c);
                 }
             }
-            // What a strip heard alone shuts out of the mix is out of the part, unless its own channel is heard alone.
-            if x.channels.iter().any(|&c| p.channels[c].solo) {
+            // What a strip heard alone shuts out of the mix is out of the part, unless a channel heard alone is on
+            // its strip, which opens that.
+            let open = |c: usize| p.channels.iter().any(|k| k.solo && k.strip == p.channels[c].strip);
+            if x.channels.iter().any(|&c| open(c)) {
                 q.strips.iter_mut().for_each(|s| s.solo = false);
             }
             q.add_strip("Unheard");

@@ -198,11 +198,17 @@ impl Project {
     /// Pad `i` of channel `c` taken out to a channel of its own with its notes; that channel.
     pub fn pad_to_channel(&mut self, c: usize, i: usize) -> Option<usize> {
         let Sound::Kit(kit) = &self.channels.get(c)?.sound else { return None };
-        // The channel's steps play its first pad, and go along with that.
-        let first = kit.pads.iter().position(|p| !p.layers.is_empty()) == Some(i);
         let key = kit.key_of(i);
         let twin = |k: usize| k != i && !kit.pads[k].layers.is_empty() && kit.key_of(k) == key;
         let shared = (0..kit.pads.len()).any(twin);
+        // The channel's steps play its first pad, and go along with that; where another is on its key, as notes,
+        // which stay for that one too.
+        let first = kit.pads.iter().position(|p| !p.layers.is_empty()) == Some(i);
+        if first && shared {
+            for p in 0..self.patterns.len() {
+                self.steps_to_notes(p, c);
+            }
+        }
         // Its notes stay for another pad on the key too, and what is layered under them hears them there.
         let n = self.part_pad(c, i, first, !shared)?;
         if first {
@@ -223,11 +229,12 @@ impl Project {
     pub fn pads_to_channels(&mut self, c: usize) -> usize {
         let Some(Sound::Kit(kit)) = self.channels.get(c).map(|ch| &ch.sound) else { return 0 };
         // The channel's steps play its first pad, and what is layered under it hears each key once.
-        let keys: Vec<Option<u8>> =
-            (0..kit.pads.len()).map(|i| (!kit.pads[i].layers.is_empty()).then(|| kit.key_of(i))).collect();
+        let solo = kit.pads.iter().any(|p| p.solo);
+        let heard = |i: usize| !kit.pads[i].layers.is_empty() && !kit.pads[i].mute && (kit.pads[i].solo || !solo);
+        let keys: Vec<Option<u8>> = (0..kit.pads.len()).map(|i| heard(i).then(|| kit.key_of(i))).collect();
         let mut made = 0;
         for i in 0..keys.len() {
-            let once = !keys[..i].contains(&keys[i]);
+            let once = keys[i].is_some() && !keys[..i].contains(&keys[i]);
             made += usize::from(self.part_pad(c, i, made == 0, once).is_some());
         }
         if made > 0 {
@@ -335,6 +342,22 @@ mod tests {
         let mut q = p.clone();
         let k = q.pad_to_channel(c, 0).unwrap();
         assert_eq!((q.patterns[0].steps[k][4], q.patterns[0].steps[c][4]), (77, 0), "or go where it goes");
+        // With two pads on a key and a bass layered under them, taking one out leaves the bass one set of notes.
+        let mut q = Project::default();
+        let mut kit = ready(0).unwrap();
+        kit.pads[1].key = Some(36);
+        let k = q.add_channel("Drums", Sound::Kit(kit));
+        q.channels[k].layers = vec![4];
+        q.patterns[0].steps[k][4] = 90;
+        let n = q.pad_to_channel(k, 0).unwrap();
+        assert_eq!((q.patterns[0].notes[k].len(), q.patterns[0].notes[n].len()), (1, 1));
+        assert!(q.channels[n].layers.is_empty() && q.channels[k].layers == [4]);
+        if let Sound::Kit(k) = &mut q.channels[k].sound {
+            k.pads[0] = Pad { mute: true, ..k.pads[1].clone() };
+        }
+        let before = q.channels.len();
+        q.pads_to_channels(k);
+        assert!(q.channels[before].layers.is_empty() && q.channels[before + 1].layers == [4], "the one that is heard");
         // A pad put on another key keeps its notes.
         p.set_pad_key(c, 0, Some(60));
         assert_eq!((p.patterns[0].notes[c][0].pitch, p.channels[c].step_key()), (60, 60));

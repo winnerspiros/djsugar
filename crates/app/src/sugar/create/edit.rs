@@ -428,6 +428,14 @@ fn pinned(d: &Doc) -> Vec<(f32, f32)> {
     d.pins.iter().map(|p| (share(p.start), share(p.end))).collect()
 }
 
+/// Where share `at` of a sound is after an edit that moved `places` (in order: a share before, and after), in
+/// proportion between the two about it.
+fn between(places: &[(f32, f32)], at: f32) -> f32 {
+    let i = places.partition_point(|p| p.0 < at).min(places.len().saturating_sub(1));
+    let (Some(&b), a) = (places.get(i), places[i.saturating_sub(1)]) else { return at };
+    if b.0 - a.0 < 1e-6 { b.1 } else { a.1 + (b.1 - a.1) * ((at - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) }
+}
+
 impl Session {
     fn new(home: Home, name: String, doc: Doc) -> Session {
         let mut doc = doc;
@@ -1288,18 +1296,26 @@ impl Create {
             }
             Home::Pads(was, parts, at) => {
                 let (now, slower) = (pinned(d), (d.slower / at) as f32);
+                let ends = |p: &(f32, f32)| [p.0, p.1];
+                let mut places: Vec<(f32, f32)> =
+                    parts.iter().flat_map(|p| ends(&p.part)).zip(now.iter().flat_map(ends)).collect();
+                places.extend([(0.0, 0.0), (1.0, 1.0)]);
+                places.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
                 let ids = self.project.engine_ids().0;
                 let kits = self.project.channels.iter_mut().zip(ids).filter_map(|(c, id)| match &mut c.sound {
                     Sound::Kit(k) => Some((k, id)),
                     _ => None,
                 });
                 let all = kits.filter_map(|(k, id)| {
-                    // One new since the sound was opened goes by another that plays the same part.
-                    let moved = |pad, layer, part| {
-                        let same = |p: &super::pads::Part| p.part == part;
-                        let own = |p: &super::pads::Part| same(p) && (p.channel, p.pad, p.layer) == (id, pad, layer);
-                        let at = parts.iter().position(own).or_else(|| parts.iter().position(same))?;
-                        now.get(at).copied()
+                    // A part new or moved since the sound was opened goes by where those about it went.
+                    let moved = |pad, layer, part: (f32, f32)| {
+                        let own =
+                            |p: &super::pads::Part| p.part == part && (p.channel, p.pad, p.layer) == (id, pad, layer);
+                        match parts.iter().position(own) {
+                            Some(at) => now.get(at).copied(),
+                            None if part == (0.0, 1.0) => None,
+                            None => Some((between(&places, part.0), between(&places, part.1))),
+                        }
                     };
                     k.play_instead(was, path, moved, slower).then_some(())
                 });
@@ -1366,8 +1382,11 @@ impl Create {
             (Ok(Got::Work(done)), _) => {
                 let mut d = e.doc().clone();
                 let n = done.sound.len();
-                // All of it, or all but its ends, slower is the loop at another tempo.
-                if job.span.len() * 10 >= d.len() * 9 {
+                // Nearly all of what the pads play of it slower is the loop at another tempo.
+                let loops = d.pins.iter().cloned().reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
+                let loops = loops.unwrap_or(0..d.len());
+                let worked = job.span.end.min(loops.end).saturating_sub(job.span.start.max(loops.start));
+                if worked * 10 >= loops.len() * 9 {
                     d.slower *= done.slower;
                 }
                 d.rework(job.span.clone(), doc::whole(done.sound), &done.moved);
@@ -1764,6 +1783,17 @@ mod tests {
             press(s, Ed::Delete);
         });
         assert_eq!((k.bpm, k.slice(3)), (Some(120.0), Some((1.0, 1.0))), "cut short, it is no faster");
+        // Cut anew while it is open, a slice still goes along with those beside it; a pad that plays all of it does.
+        let k = edited("pad-moved", &|s| {
+            if let Sound::Kit(k) = &mut s.create.project.channels[s.create.channel].sound {
+                k.move_cut(2, 0.625);
+                *k.pad_mut(5) = crate::create::pads::Pad::of("All", k.pads[0].layers[0].source.clone());
+            }
+            drag(s, 0.0, 0.25);
+            press(s, Ed::Delete);
+        });
+        near(&k, [(0.0, 0.0), (0.0, 0.5), (0.5, 2.0 * t), (2.0 * t, 1.0)]);
+        assert_eq!(k.pads[5].layers[0].part, (0.0, 1.0));
         // Twice as long: the same shares, at half the tempo.
         let k = edited("pad-stretch", &|s| {
             ed(s).vals[Par::Length as usize] = 200.0;

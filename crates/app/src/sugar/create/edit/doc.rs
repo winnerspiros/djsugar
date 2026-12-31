@@ -193,11 +193,14 @@ impl Doc {
         let inside = |p: &Range<usize>| p.start >= r.start && p.end <= r.end;
         for (p, was) in self.pins.iter_mut().zip(before).filter(|(_, was)| inside(was)) {
             let (a, b) = (was.start - r.start, was.end - r.start);
-            let from = moved.iter().find(|m| m.was.end > a).or(moved.last());
-            let end = moved.iter().find(|m| m.was.end >= b).or(moved.last());
-            if let (Some(from), Some(end)) = (from, end) {
-                let (x, y) = (r.start + from.to(a), r.start + end.to(b));
-                *p = x.min(y)..x.max(y);
+            // All the pieces it has a share of, from the first of them now to the last; the nearest when it has none.
+            let over = |m: &&Moved| m.was.start < b && m.was.end > a;
+            let near = moved.iter().min_by_key(|m| m.was.start.saturating_sub(b).max(a.saturating_sub(m.was.end)));
+            let over: Vec<&Moved> = moved.iter().filter(over).collect();
+            let own = if over.is_empty() { near.into_iter().collect() } else { over };
+            let ends = own.iter().flat_map(|m| [m.to(a), m.to(b)]);
+            if let (Some(x), Some(y)) = (ends.clone().min(), ends.max()) {
+                *p = r.start + x..r.start + y;
             }
         }
     }
@@ -444,6 +447,9 @@ mod tests {
         let halves = [moved(0..40, 0..10, false), moved(40..100, 10..70, false)];
         d.rework(0..100, whole(ramp(70)), &halves);
         assert_eq!(d.pins, [3..10, 10..60, 65..70], "each piece as it was worked");
+        d = was.clone();
+        d.rework(0..100, whole(ramp(100)), &[moved(0..50, 0..50, true), moved(50..100, 50..100, true)]);
+        assert_eq!(d.pins, [10..40, 0..100, 50..55], "one over two pieces is all of what it has of both");
         d = was;
         d.replace(40..40, whole(ramp(5)));
         assert_eq!(d.pins, [10..40, 45..95, 100..105], "put in between two, it is neither's");

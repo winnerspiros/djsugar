@@ -197,9 +197,14 @@ impl Kit {
 
     /// The slice that comes before slice `i` in the loop, whichever pad it is on.
     fn earlier(&self, i: usize) -> Option<usize> {
-        let start = |k: usize| self.slice(k).map_or(0.0, |p| p.0);
-        let from = self.slice(i)?.0;
-        self.places().into_iter().filter(|&k| start(k) < from).max_by(|a, b| start(*a).total_cmp(&start(*b)))
+        // An empty one that starts with it is before it.
+        let place = |k: usize| self.slice(k).map(|p| (p.0, p.1, k));
+        let order = |a: &(f32, f32, usize), b: &(f32, f32, usize)| {
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))
+        };
+        let own = place(i)?;
+        let all = self.places().into_iter().filter_map(place).filter(|p| order(p, &own).is_lt());
+        all.max_by(order).map(|p| p.2)
     }
 
     /// Takes away the cut slice `i` starts at: it goes to the slice before it in the loop, whose pad is given. The
@@ -355,6 +360,8 @@ mod tests {
         // It joins what comes before it in the loop, on the last pad, which then is one pad down.
         assert_eq!((k.join(1), k.sliced()), (Some(2), 3));
         assert_eq!((k.slice(2), k.slice(1), k.slice(0)), (Some((0.0, 0.5)), Some((0.5, 0.75)), Some((0.75, 0.9))));
+        let mut gone = Kit::slices(Path::new("a.wav"), &[(0.0, 0.0), (0.0, 0.5), (0.5, 1.0)], None);
+        assert_eq!((gone.join(1), gone.sliced(), gone.slice(0)), (Some(0), 2, Some((0.0, 0.5))), "an emptied one goes");
         // An empty pad's own strip and key are the slice's that comes onto it.
         (k.pad_mut(3).strip, k.pad_mut(3).key) = (Some(2), Some(70));
         k.cut_at(0.2);
