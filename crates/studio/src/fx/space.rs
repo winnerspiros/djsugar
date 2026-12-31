@@ -2,7 +2,7 @@
 
 use super::kit::{Glide, Line, Pole, Ring, bend, mix};
 use super::{Block, Effect, MOST, store};
-use crate::dsp::fast_sin;
+use crate::dsp::{coef, fast_sin};
 use crate::param::{Desc, desc};
 
 /// One number for each delay line.
@@ -175,20 +175,34 @@ impl Before {
     }
 }
 
-/// Puts the wet sound beside the dry: its lows cut, its width set.
+/// Puts the wet sound beside the dry: its lows cut, its width set, and ducked under the dry when asked.
 #[derive(Debug, Default)]
 struct Finish {
     cut: Pole,
     wet: Glide,
+    /// How loud the dry sound lately was.
+    heard: f32,
 }
 
+/// How quickly a ducked tail steps back when the dry sound comes, and how slowly it returns, in ms.
+const DUCKS: (f32, f32) = (8.0, 280.0);
+/// How many times over a full-level dry sound turns the tail down at Duck's most: 20 dB.
+const DUCK: f32 = 9.0;
+
 impl Finish {
-    /// Blends a block of `wet` into `b`.
-    fn run(&mut self, b: &mut Block<'_>, wet: &Wide, width: f32, blend: f32, level: f32) {
+    /// Blends a block of `wet` into `b`; `duck` of the way, the wet steps back while the dry sound plays.
+    fn run(&mut self, b: &mut Block<'_>, wet: &Wide, [width, blend, duck]: [f32; 3], level: f32, rate: f32) {
         let n = b.left.len();
         let blend = self.wet.to(blend, n);
+        let (comes, goes) = (1.0 - coef(DUCKS.0, rate), 1.0 - coef(DUCKS.1, rate));
         for i in 0..n {
             let x = self.cut.high([wet[0][i], wet[1][i]]);
+            let mut level = level;
+            if duck > 0.0 {
+                let dry = b.left[i].abs().max(b.right[i].abs());
+                self.heard += (dry - self.heard) * if dry > self.heard { comes } else { goes };
+                level /= 1.0 + duck * DUCK * self.heard;
+            }
             let (m, s) = ((x[0] + x[1]) * 0.5 * level, (x[0] - x[1]) * 0.5 * level * width);
             b.left[i] = mix(b.left[i], m + s, blend.at(i));
             b.right[i] = mix(b.right[i], m - s, blend.at(i));
@@ -196,7 +210,7 @@ impl Finish {
     }
 }
 
-pub const REVERB_PARAMS: [Desc; 8] = [
+pub const REVERB_PARAMS: [Desc; 9] = [
     desc("Size", 0.0, 1.0, 0.6),
     desc("Damping", 0.0, 1.0, 0.4),
     desc("Width", 0.0, 1.0, 1.0),
@@ -205,6 +219,7 @@ pub const REVERB_PARAMS: [Desc; 8] = [
     desc("Low cut", 20.0, 1000.0, 60.0),
     desc("Movement", 0.0, 1.0, 0.3),
     desc("Hold", 0.0, 1.0, 0.0),
+    desc("Duck", 0.0, 1.0, 0.0),
 ];
 
 /// The first echoes off a room's walls: when (as a share of the longest) and how loud, left and right.
@@ -221,7 +236,7 @@ const WALLS: [(f32, f32, f32, f32); 6] = [
 #[derive(Debug)]
 pub struct Reverb {
     rate: f32,
-    p: [f32; 8],
+    p: [f32; 9],
     before: Before,
     smear: Smear,
     tank: Tank,
@@ -258,7 +273,7 @@ impl Effect for Reverb {
     }
 
     fn process(&mut self, mut b: Block<'_>) {
-        let [size, damping, width, blend, pre, _, movement, hold] = self.p;
+        let [size, damping, width, blend, pre, _, movement, hold, duck] = self.p;
         let n = b.left.len();
         let room = 0.35 + 0.65 * size;
         let tail = Tail { decay: self.decay(), damping, size: room, movement, hold: hold >= 0.5 };
@@ -277,7 +292,7 @@ impl Effect for Reverb {
         for (w, walls) in wet.iter_mut().zip(&walls) {
             w.iter_mut().zip(walls).for_each(|(w, e)| *w += e);
         }
-        self.finish.run(&mut b, &wet, width, blend, 0.22);
+        self.finish.run(&mut b, &wet, [width, blend, duck], 0.22, self.rate);
     }
 
     fn reset(&mut self) {
@@ -292,7 +307,7 @@ impl Effect for Reverb {
     }
 }
 
-pub const PLATE_PARAMS: [Desc; 8] = [
+pub const PLATE_PARAMS: [Desc; 9] = [
     desc("Decay", 0.2, 20.0, 2.0),
     desc("Damping", 0.0, 1.0, 0.25),
     desc("Width", 0.0, 1.0, 1.0),
@@ -301,13 +316,14 @@ pub const PLATE_PARAMS: [Desc; 8] = [
     desc("Low cut", 20.0, 1000.0, 120.0),
     desc("Movement", 0.0, 1.0, 0.5),
     desc("Hold", 0.0, 1.0, 0.0),
+    desc("Duck", 0.0, 1.0, 0.0),
 ];
 
 /// A steel plate: thick from the first moment, bright, with no walls to hear.
 #[derive(Debug)]
 pub struct Plate {
     rate: f32,
-    p: [f32; 8],
+    p: [f32; 9],
     before: Before,
     smear: [Smear; 2],
     tank: Tank,
@@ -335,7 +351,7 @@ impl Effect for Plate {
     }
 
     fn process(&mut self, mut b: Block<'_>) {
-        let [decay, damping, width, blend, pre, _, movement, hold] = self.p;
+        let [decay, damping, width, blend, pre, _, movement, hold, duck] = self.p;
         let n = b.left.len();
         let mut wet = self.before.run(&b, pre * 0.001 * self.rate);
         self.smear[0].run(&mut wet, n, 0.7);
@@ -346,7 +362,7 @@ impl Effect for Plate {
         for (w, s) in wet.iter_mut().zip(&smeared) {
             w.iter_mut().zip(s).for_each(|(w, s)| *w += s * 0.8);
         }
-        self.finish.run(&mut b, &wet, width, blend, 0.26);
+        self.finish.run(&mut b, &wet, [width, blend, duck], 0.26, self.rate);
     }
 
     fn reset(&mut self) {
@@ -361,7 +377,7 @@ impl Effect for Plate {
     }
 }
 
-pub const SHIMMER_PARAMS: [Desc; 9] = [
+pub const SHIMMER_PARAMS: [Desc; 10] = [
     desc("Decay", 0.5, 20.0, 5.0),
     desc("Shimmer", 0.0, 1.0, 0.5),
     desc("Pitch", 0.0, 4.0, 2.0),
@@ -371,6 +387,7 @@ pub const SHIMMER_PARAMS: [Desc; 9] = [
     desc("Pre-delay", 0.0, 200.0, 20.0),
     desc("Low cut", 20.0, 1000.0, 150.0),
     desc("Movement", 0.0, 1.0, 0.6),
+    desc("Duck", 0.0, 1.0, 0.0),
 ];
 
 pub const SHIMMER_STEPS: [&str; 5] = ["Octave down", "Fifth", "Octave", "Octave and fifth", "Two octaves"];
@@ -380,7 +397,7 @@ const STEPS: [f32; 5] = [0.5, 1.498_307, 2.0, 2.996_614, 4.0];
 #[derive(Debug)]
 pub struct Shimmer {
     rate: f32,
-    p: [f32; 9],
+    p: [f32; 10],
     before: Before,
     smear: Smear,
     tank: Tank,
@@ -422,7 +439,7 @@ impl Effect for Shimmer {
     }
 
     fn process(&mut self, mut b: Block<'_>) {
-        let [decay, shimmer, pitch, damping, width, blend, pre, _, movement] = self.p;
+        let [decay, shimmer, pitch, damping, width, blend, pre, _, movement, duck] = self.p;
         let n = b.left.len();
         let mut wet = self.before.run(&b, pre * 0.001 * self.rate);
         let grain = Self::GRAIN * self.rate;
@@ -447,7 +464,7 @@ impl Effect for Shimmer {
             let soft = self.soft.low([wet[0][i], wet[1][i]]);
             (self.last[0][i], self.last[1][i]) = (bend(soft[1] * 0.25) * 0.9, bend(soft[0] * 0.25) * 0.9);
         }
-        self.finish.run(&mut b, &wet, width, blend, 0.22);
+        self.finish.run(&mut b, &wet, [width, blend, duck], 0.22, self.rate);
     }
 
     fn reset(&mut self) {
@@ -545,5 +562,21 @@ mod tests {
         // The grains blur the note a little, so its neighbourhood is measured.
         let near = |hz: f32| (-6..=6).map(|k| level_at(tail, hz + k as f32 * 3.0)).fold(0.0, f32::max);
         assert!(near(880.0) > near(660.0) * 4.0 && near(880.0) > 1e-3, "{} {}", near(880.0), near(660.0));
+    }
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn a_ducked_tail_stays_under_the_sound_and_comes_up_after_it() {
+        // A second of a note, then silence, with nothing heard but the wet: Duck is each reverb's last knob.
+        let mut x = vec![0.0; 96_000];
+        x[..48_000].copy_from_slice(&sine(440.0, 0.5, 48_000));
+        let power = |x: &[f32]| 10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).log10();
+        for (kind, mix, duck) in [(EffectKind::Reverb, 3, 8), (EffectKind::Plate, 3, 8), (EffectKind::Shimmer, 5, 9)] {
+            let play = |amount: f32| through(made(kind.clone(), &[(mix, 1.0), (duck, amount)]).as_mut(), &x).0;
+            let (plain, ducked) = (play(0.0), play(1.0));
+            let under = power(&ducked[24_000..48_000]) - power(&plain[24_000..48_000]);
+            // Three quarters of a second on, the tail is back.
+            let after = power(&ducked[84_000..]) - power(&plain[84_000..]);
+            assert!(under < -12.0 && after > -3.0, "{kind:?}: {under} {after}");
+        }
     }
 }

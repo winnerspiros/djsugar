@@ -1362,6 +1362,108 @@ fn an_edit_of_a_big_song_reaches_the_studio_within_a_frame() {
     assert!(ms < if cfg!(debug_assertions) { 60.0 } else { 8.0 }, "{ms:.1} ms");
 }
 
+/// Long presses, second fingers and launching anywhere on the page, in any order: nothing stays held once the fingers
+/// are up, what is chosen is there, and undo goes back to the song it was.
+#[test]
+fn fingers_held_joined_and_launching_leave_nothing_behind() {
+    let mut seed = 0x51f1_5e1fu32;
+    let mut roll = move |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 4) % n
+    };
+    let long = std::time::Duration::from_millis(crate::state::LONG_PRESS_MS as u64);
+    for (w, h) in [PHONE, (412.0, 915.0), DESK] {
+        let mut s = song((w, h));
+        let audio = Clip {
+            takes: vec!["/t/a.wav".into(), "/t/b.wav".into()],
+            ..Clip::new(1, 8, 24, Kind::Audio("/t/a.wav".into()))
+        };
+        let param = ParamId::new(0, Slot::Strip, STRIP_GAIN);
+        let line = Kind::Automation { param, points: playlist_auto::shape(4, 32, 16) };
+        let p = &mut s.create.project;
+        p.clips = vec![Clip::new(0, 0, 16, Kind::Pattern(0)), audio, Clip::new(2, 0, 32, line)];
+        (p.tempo, p.looped) = (vec![(16, 140.0)], Some((0, 32)));
+        [0, 32].into_iter().for_each(|at| p.toggle_marker(at));
+        s.create.history = crate::create::History::default();
+        // What is launched is no part of the song, and undo leaves it.
+        let plain = |s: &State| {
+            let p = s.create.project.clone();
+            let clips = p.clips.into_iter().map(|c| Clip { launched: false, ..c }).collect();
+            crate::create::Project { clips, stage: Vec::new(), ..p }
+        };
+        let began = plain(&s);
+        let (mut changed, mut lists) = (0, 0);
+        for round in 0..250 {
+            let before = plain(&s);
+            // What a touch leads to elsewhere is not this page's.
+            if s.view != View::Create || s.create.section != SONG {
+                (s.view, s.create.section) = (View::Create, SONG);
+            }
+            (s.create.files, s.create.bars.more) = (false, false);
+            if roll(12) == 0 {
+                s.create.launch_mode();
+            }
+            s.create.list.tool = [Tool::Draw, Tool::Draw, Tool::Select, Tool::Paint, Tool::Slip][roll(5) as usize];
+            paint_at(&mut s, w, h);
+            let top = s.create.ruler.y - 60.0;
+            let mut spot = || (roll(w as u32) as f32, top + roll((h - top) as u32) as f32);
+            let (mut a, mut b) = (spot(), spot());
+            let mut held = String::new();
+            s.pointer_down(1, a.0, a.1);
+            for _ in 0..roll(3) {
+                a = (a.0 + roll(160) as f32 - 80.0, a.1 + roll(120) as f32 - 60.0);
+                s.pointer_move(1, a.0, a.1);
+            }
+            if roll(3) == 0 {
+                crate::clock::pass(long * 2);
+                s.tick();
+                held += "held ";
+                paint_at(&mut s, w, h);
+            }
+            if roll(3) == 0 {
+                held += "with a second finger ";
+                s.pointer_down(2, b.0, b.1);
+                for _ in 0..1 + roll(3) {
+                    b = (b.0 + roll(160) as f32 - 80.0, b.1 + roll(120) as f32 - 60.0);
+                    s.pointer_move(2, b.0, b.1);
+                    a.0 += 9.0;
+                    s.pointer_move(1, a.0, a.1);
+                }
+                if roll(2) == 0 {
+                    s.pointer_up(2, b.1);
+                    s.pointer_move(1, a.0 + 30.0, a.1);
+                    s.pointer_up(1, a.1);
+                } else {
+                    s.pointer_up(1, a.1);
+                    s.pointer_move(2, b.0 + 30.0, b.1);
+                    s.pointer_up(2, b.1);
+                }
+            } else {
+                s.pointer_up(1, a.1);
+            }
+            crate::clock::pass(long * 2);
+            paint_at(&mut s, w, h);
+            let (c, what) = (&s.create, format!("{w} wide, round {round}: {held}from {a:?}"));
+            assert!(c.list.hold.is_none() && c.touch.pinch.is_none(), "{what} left {:?} held", c.list.hold);
+            assert!(c.chosen_clips().iter().all(|&i| i < c.project.clips.len()), "{what} chose what is not there");
+            assert!(c.song_px >= 0.25 && c.song_px <= 96.0 && c.song_x >= 0.0, "{what}: {} {}", c.song_px, c.song_x);
+            changed += usize::from(plain(&s) != before);
+            lists += usize::from(s.create.list.menu.is_some());
+            if s.create.naming.is_some() {
+                *s.create.typed_mut() = "12".into();
+                s.create.typed_end(roll(2) == 0);
+            }
+        }
+        assert!(changed > 25 && lists > 3, "{w} wide: {changed} touches changed the song, {lists} opened a list");
+        for _ in 0..s.create.history_len() {
+            s.create_key(Key::Char('z'), CTRL);
+        }
+        assert!(plain(&s) == began, "{w} wide: undone to the song it was");
+    }
+}
+
 /// The SONG view as pictures on a landscape phone and a desktop, written where CREATE_SHOTS names.
 #[test]
 #[ignore = "writes pictures"]

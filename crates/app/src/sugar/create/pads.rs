@@ -1586,9 +1586,9 @@ mod tests {
         // A step of the rack plays the first pad: it is shown here, and there is one of it once anything changes.
         let (pattern, c) = (s.create.pattern, s.create.channel);
         s.create.project.patterns[pattern].steps[c][3] = 90;
-        s.create.project.patterns[pattern].hit_mut(c, 3).shift = -4;
+        s.create.project.patterns[pattern].hit_mut(c, 3).shift = 14;
         assert_eq!(s.create.pad_step_at(3, 36), Some(90));
-        // Played early, it is still that step's, and a tap takes it away; a muted note there is struck again.
+        // Played late, it is still that step's, and a tap takes it away; a muted note there is struck again.
         press(&mut s, Pd::Cell(0, 3));
         assert_eq!((s.create.pad_step_at(2, 36), s.create.pad_step_at(3, 36)), (None, None));
         s.create.project.patterns[pattern].notes[c]
@@ -1599,7 +1599,7 @@ mod tests {
         s.create.project.patterns[pattern].steps[c][3] = 90;
         press(&mut s, Pd::Hit(2));
         take(&mut s, Menu::Fill, 6);
-        assert_eq!((s.create.pad_step_at(3, 36), s.create.project.patterns[pattern].steps[c][3]), (Some(90), 0));
+        assert_eq!(s.create.pad_step_at(3, 36), Some(90), "another pad was cleared");
         take(&mut s, Menu::Fill, 7);
         assert_eq!(s.create.pad_step_at(3, 36), None);
         take(&mut s, Menu::Fill, 1);
@@ -1676,7 +1676,7 @@ mod tests {
             .heard()
             .iter()
             .filter_map(|h| match h {
-                Heard::Rolled(c, n) if *c == s.create.channel => Some((n.at, n.pitch, n.vel)),
+                Heard::Rolled(c, n, _) if *c == s.create.channel => Some((n.at, n.pitch, n.vel)),
                 _ => None,
             })
             .collect();

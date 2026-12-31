@@ -10,11 +10,13 @@ use super::kit::{self, Look, S1, S2, S3, TOUCH};
 use super::pianoroll::{FOLDS, Hold, LANES, MODES, Menu, Mode, Pr, Roll, SNAPS, drum, keys_of, level, rest, unit};
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
 use super::pianoroll_tools::{CHOOSE, MORE, QUICK, Quick, Tool};
-use super::{Cr, Create, WIDE};
+use super::{Cr, Create, Named, WIDE};
 use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 
+mod backdrop;
+mod marks;
 mod names;
 
 /// The keyboard's width, the ruler's height, the overview's, and the seam's between notes and lane.
@@ -131,6 +133,7 @@ impl Create {
     fn roll_body(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let said = self.roll_chord_name();
         let looped = self.roll_looped();
+        let behind = self.roll_backdrop();
         let head = self.roll_head();
         let over = if r.h > 460.0 { OVER } else { 0.0 };
         let top = r.y + over + RULER;
@@ -154,6 +157,9 @@ impl Create {
         }
         rows(p, roll, &self.project, sound, r.x, open);
         lines(p, roll, &self.project, pat);
+        if let Some(peaks) = &behind {
+            backdrop::backdrop(p, roll, peaks, self.project.bpm);
+        }
         if roll.names {
             names::names(p, roll, &self.project, pat);
         }
@@ -181,6 +187,11 @@ impl Create {
         hit(s, Rect::new(g.x, g.y - RULER, g.w, RULER), t(Pr::Ruler));
         hit(s, Rect::new(r.x, g.y, KEYS - 2.0, g.h), t(Pr::Keys));
         hit(s, g, t(Pr::Grid));
+        let typed = match &self.naming {
+            Some((Named::RollMark(i), text)) => Some((*i, text.as_str())),
+            _ => None,
+        };
+        marks::marks(p, s, roll, pat, typed);
         if lane > 0.0 {
             levels(p, roll, open, look::hue(ch), v);
             hit(s, v, t(Pr::Lane));
@@ -380,6 +391,7 @@ impl Create {
                     one("Lock to scale", roll.lock, Pr::Lock),
                     one("Fit notes", false, Pr::Quick(Quick::ToScale)),
                     one("Find the key", false, Pr::FindKey),
+                    one("Notes move with the key", roll.rekey, Pr::Rekey),
                 ];
                 vec![
                     ("Key", names(&NAMES, self.project.root.into(), Pr::Root)),
@@ -423,7 +435,11 @@ impl Create {
                     ("Make notes", catch),
                     (
                         "Time",
-                        vec![one("Insert space", false, Pr::Space(true)), one("Delete space", false, Pr::Space(false))],
+                        vec![
+                            one("Insert space", false, Pr::Space(true)),
+                            one("Delete space", false, Pr::Space(false)),
+                            one("Marker at the cursor", false, Pr::MarkHere),
+                        ],
                     ),
                 ]
             }
@@ -481,6 +497,7 @@ impl Create {
                         one("Fit", false, Pr::Fit),
                         one("Ghost notes", roll.ghosts, Pr::Ghosts),
                         one("Chord names", roll.names, Pr::Names),
+                        one("A sound behind", roll.backdrop, Pr::Backdrop),
                         one("Follow", roll.follow, Pr::Follow),
                         one("Lane size", roll.lane_size > 0.0, Pr::LaneSize),
                     ],

@@ -610,6 +610,7 @@ impl Machine {
     /// Adds what goes with `events`, the clock's messages from now on; `ticking` between its Start and Stop.
     fn follow(&mut self, events: &mut Vec<Timed>, snap: Option<Snapshot>, on: bool, ticking: bool, now: f64) {
         let mut out = Vec::new();
+        let playing = snap.is_some_and(|s| s.playing());
         let place = |t: f64, out: &mut Vec<Timed>| {
             if let Some(s) = snap {
                 let at = (s.seconds + (t - s.heard_at) / 1e6).max(0.0);
@@ -621,7 +622,8 @@ impl Machine {
         };
         for &(t, m) in events.iter().filter(|_| on) {
             match m {
-                Message::Start | Message::Continue => {
+                // A clock started again while nothing plays starts no recorder.
+                Message::Start | Message::Continue if playing => {
                     place(t, &mut out);
                     self.rolling = true;
                 }
@@ -629,7 +631,6 @@ impl Machine {
                 _ => {}
             }
         }
-        let playing = snap.is_some_and(|s| s.playing());
         if self.rolling && !(on && playing) {
             out.push((now, Message::Machine(1)));
             self.rolling = false;
@@ -936,6 +937,7 @@ mod tests {
         assert_eq!(go(&[(3e6, Message::Clock)], true, true, 3e6).len(), 2);
         assert_eq!(go(&[(4e6, Message::Clock)], false, true, 4e6), [(4e6, Message::Machine(1))]);
         assert!(go(&[(5e6, Message::Clock)], false, true, 5e6).is_empty());
+        assert!(go(&[(5e6, Message::Start)], false, true, 5e6).is_empty(), "the clock alone starts again");
         assert_eq!(go(&[], true, true, 6e6).len(), 2);
         assert_eq!(go(&[], true, false, 7e6), [(7e6, Message::Machine(1))], "turned off while it rolls");
     }

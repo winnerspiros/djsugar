@@ -81,6 +81,11 @@ impl EffectKind {
             EffectKind::Carve => super::carve::CARVE_PRESETS,
             EffectKind::Opto => super::opto::OPTO_PRESETS,
             EffectKind::Harmony => super::harmony::HARMONY_PRESETS,
+            EffectKind::Looper => super::looper::LOOP_PRESETS,
+            EffectKind::Sweep => super::sweep::SWEEP_PRESETS,
+            EffectKind::Rise => super::rise::RISE_PRESETS,
+            EffectKind::Voice => super::voice::VOICE_PRESETS,
+            EffectKind::Drums => super::drums::DRUMS_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
@@ -117,6 +122,7 @@ const REVERB: &[Preset] = &[
     p("Big hall", &[(0, 0.85), (1, 0.3), (3, 0.35), (4, 25.0)]),
     p("Endless", &[(0, 1.0), (1, 0.2), (3, 0.5), (4, 40.0)]),
     p("Send, all wet", &[(3, 1.0)]),
+    p("Behind the voice", &[(0, 0.7), (3, 0.35), (4, 40.0), (8, 0.7)]),
 ];
 const CHORUS: &[Preset] = &[
     p("Gentle", &[(0, 0.4), (1, 1.5), (4, 0.35)]),

@@ -465,6 +465,8 @@ fn best(x: &[f32], wide: &[f32], middle: usize) -> usize {
 struct Voice {
     zone: usize,
     key: u8,
+    /// Its key is up, and it plays to its end all the same.
+    up: bool,
     velocity: f32,
     started: u64,
     track: Track,
@@ -631,11 +633,11 @@ impl Sampler {
             let r = &zones[v.zone].region;
             r.track != 0.0 && (r.keys.0..=r.keys.1).contains(&key)
         };
-        let mut held = self.voices.iter().filter(|v| !v.env.let_go()).peekable();
+        let mut held = self.voices.iter().filter(|v| !v.env.let_go() && !v.up).peekable();
         if held.peek().is_none() || !held.all(reaches) {
             return false;
         }
-        for v in self.voices.iter_mut().filter(|v| !v.env.let_go()) {
+        for v in self.voices.iter_mut().filter(|v| !v.env.let_go() && !v.up) {
             v.glide += (f32::from(v.key) - f32::from(key)) * self.zones[v.zone].region.track;
             v.key = key;
         }
@@ -837,6 +839,7 @@ impl Instrument for Sampler {
             self.voices[i] = Voice {
                 zone: zi,
                 key,
+                up: false,
                 velocity,
                 started: now,
                 track,
@@ -863,6 +866,7 @@ impl Instrument for Sampler {
         for v in self.voices.iter_mut().filter(|v| v.key == key && !v.env.let_go()) {
             // One that repeats would never end by itself.
             if (shot || self.zones[v.zone].region.one_shot) && !v.track.repeats() && !(frozen && v.grains.is_some()) {
+                v.up = true;
                 continue;
             }
             v.env.release();
@@ -1241,6 +1245,21 @@ mod tests {
         sm.set(knob::GLIDE, 0.0);
         sm.note_on(48, 1.0);
         assert!(jump(&play(&mut sm, 4800).0) < 0.05, "a voice taken over fades out");
+    }
+
+    #[test]
+    fn a_one_shot_whose_key_is_up_is_struck_again_not_slid() {
+        let mut sm = whole(sine(200.0, 48_000));
+        [(knob::VOICES, 1.0), (knob::GLIDE, 80.0), (knob::ONE_SHOT, 1.0)].into_iter().for_each(|(k, v)| sm.set(k, v));
+        let struck = |sm: &Sampler| sm.count;
+        sm.note_on(60, 1.0);
+        play(&mut sm, 480);
+        sm.note_on(62, 1.0);
+        assert_eq!(struck(&sm), 1, "over a held key it slides");
+        sm.note_off(62);
+        play(&mut sm, 480);
+        sm.note_on(60, 1.0);
+        assert_eq!(struck(&sm), 2, "still ringing, but with nothing held");
     }
 
     #[test]
