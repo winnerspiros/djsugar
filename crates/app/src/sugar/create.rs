@@ -725,7 +725,7 @@ impl Create {
                 }
                 self.project = moved.project;
             }
-            live.sync(&self.project, what);
+            live.sync(self.rec.heard(&self.project), what);
         }
         self.aim_keys();
         self.sound_tick(s);
