@@ -34,6 +34,20 @@ pub fn within(view: Rect, r: Rect) -> bool {
     r.y >= view.y - 0.5 && r.y + r.h <= view.y + view.h + 0.5
 }
 
+/// Cuts what was made to touch since `from` off at `foot`, under which something is drawn over it. What little is
+/// left of a control is not touched.
+pub fn cut_hits(s: &mut State, from: usize, foot: f32) {
+    let mut n = 0;
+    s.hits.retain_mut(|x| {
+        n += 1;
+        if n <= from || x.rect.y + x.rect.h <= foot {
+            return true;
+        }
+        x.rect.h = foot - x.rect.y;
+        x.rect.h >= TOUCH / 2.0
+    });
+}
+
 /// A caption over a row of choices, the picked one lit, set along `r` and onto more rows as they wrap; where they
 /// end. `h` is a button's height; what is not whole in `view`, scrolled out of it, is left out.
 pub fn choices<'a>(
@@ -44,7 +58,8 @@ pub fn choices<'a>(
     h: f32,
     items: impl IntoIterator<Item = (&'a str, bool, Target)>,
 ) -> f32 {
-    if within(view, Rect::new(r.x, r.y, 1.0, S4)) {
+    // With its first row or not at all: alone it would stand over a hole.
+    if within(view, Rect::new(r.x, r.y, 1.0, S4 + h)) {
         p.text(r.x, r.y + 11.0, CAPTION, caption);
     }
     let (mut x, mut y) = (r.x, r.y + S4);

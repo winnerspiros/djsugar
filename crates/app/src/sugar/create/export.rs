@@ -41,7 +41,7 @@ pub struct Sheet {
     options: Option<Options>,
     job: Option<Arc<Job>>,
     /// The files made last.
-    made: Vec<PathBuf>,
+    pub(super) made: Vec<PathBuf>,
 }
 
 impl Sheet {
@@ -179,13 +179,16 @@ impl Create {
         let w = if two { (body.w - kit::S5) / 2.0 } else { body.w };
         let scroll = self.sheet.scroll;
         self.sheet.ground(s, body);
+        // Rows run on under the foot, which is drawn over them: half a row there says that there is more.
+        let (from, view) = (s.hits.len(), body);
+        let body = Rect { h: body.h + foot, ..body };
         let mut left = Rect::new(body.x, body.y - scroll, w, body.h);
         // The left side: what is written.
         let range = Range::ALL.iter().enumerate().map(|(i, x)| (x.1, x.0 == o.range, t(Ex::Range(i as u8))));
         left.y = kit::choices(p, s, (left, body), "What", h, range);
         let parts = Parts::ALL.iter().enumerate().map(|(i, x)| (x.1, x.0 == o.parts, t(Ex::Parts(i as u8))));
         left.y = kit::choices(p, s, (left, body), "As", h, parts);
-        if kit::within(body, Rect::new(left.x, left.y, 1.0, kit::S4)) {
+        if kit::within(body, Rect::new(left.x, left.y, 1.0, kit::S4 + h)) {
             p.text(left.x, left.y + 11.0, kit::CAPTION, "Formats, all from one render");
         }
         // A card for each: its name writes it or not, its quality under it steps to the next.
@@ -193,7 +196,7 @@ impl Create {
         let fw = (w - (o.formats.len() - 1) as f32 * gap) / o.formats.len() as f32;
         for (i, (on, f)) in o.formats.iter().enumerate() {
             let card = Rect::new(left.x + i as f32 * (fw + gap), left.y + kit::S4, fw, 2.0 * h);
-            if kit::within(body, card) {
+            if kit::within(body, Rect { h, ..card }) {
                 format_card(p, s, card, (*on, *f), [t(Ex::Format(i as u8)), t(Ex::Quality(i as u8))]);
             }
         }
@@ -216,7 +219,9 @@ impl Create {
         let rates = RATES.iter().enumerate().map(|(i, x)| (rates[i], *x == o.rate, t(Ex::Rate(i as u8))));
         right.y = kit::choices(p, s, (right, body), "Sample rate", h, rates);
         let low = left.y.max(right.y) + scroll;
-        self.sheet.end(low - body.y, body.h);
+        self.sheet.end(low - view.y, view.h);
+        kit::cut_hits(s, from, view.y + view.h);
+        p.layer();
         self.export_foot(p, s, Rect::new(r.x, r.y + r.h - foot, r.w, foot), &o);
     }
 
@@ -238,7 +243,8 @@ impl Create {
             return;
         }
         let (secs, files, bytes) = o.size(&self.project, self.pattern);
-        let clock = format!("{}:{:02}", secs as u64 / 60, secs as u64 % 60);
+        let whole = secs.round() as u64;
+        let clock = if secs < 10.0 { format!("{secs:.1} s") } else { format!("{}:{:02}", whole / 60, whole % 60) };
         let size = match bytes as f64 / 1e6 {
             mb if mb < 1.0 => format!("{:.0} kB", mb * 1000.0),
             mb if mb < 1000.0 => format!("{mb:.0} MB"),
@@ -332,7 +338,9 @@ mod tests {
             let r = s.rect_of(Target::Create(Cr::Out(Ex::Go))).unwrap();
             assert!(r.x + r.w <= w && r.y + r.h <= h + 1.0, "{w}: {r:?}");
             for x in s.hits.iter().filter(|x| matches!(x.target, Target::Create(Cr::Out(_)))) {
-                assert!(x.rect.x >= 0.0 && x.rect.x + x.rect.w <= w + 1.0 && x.rect.h >= 40.0, "{w}: {x:?}");
+                assert!(x.rect.x >= 0.0 && x.rect.x + x.rect.w <= w + 1.0, "{w}: {x:?}");
+                let cut = x.rect.y + x.rect.h >= r.y - 60.0;
+                assert!(x.rect.h >= if cut { 24.0 } else { 40.0 }, "{w}: {x:?}");
             }
         }
     }
