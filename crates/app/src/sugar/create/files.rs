@@ -215,6 +215,7 @@ impl Create {
                 let launched = self.launched_patterns();
                 if self.history.jump(i, &mut self.project) {
                     self.patterns_went(launched);
+                    self.list.perf.relight(&mut self.project);
                     self.panel.keeping = None;
                     self.dirty = true;
                 }
@@ -279,6 +280,7 @@ impl Create {
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.look_for_sounds(false);
         self.midi.paused = None;
+        self.roll.part = None;
         self.saved();
         self.clamp();
     }

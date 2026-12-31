@@ -9,7 +9,9 @@ impl Create {
     /// plays starts again when that changes what goes round.
     pub(super) fn roll_loop(&mut self) {
         let was = self.roll_looped();
-        if self.roll.part.take().is_none() {
+        // A part the pattern has shrunk away from is no loop: the press takes a new one.
+        self.roll.part = None;
+        if was.is_none() {
             let (beat, bar) = ((16 / u32::from(self.project.sig.1.max(1))).max(1), self.project.bar_steps().max(1));
             let notes = self.roll_notes();
             let sel = || self.roll.sel.iter().filter_map(|&i| notes.get(i));
@@ -28,7 +30,8 @@ impl Create {
     /// The ticks that go round when the open pattern plays: none once the loop is let go or the pattern has
     /// shrunk under it.
     pub(in super::super) fn roll_looped(&self) -> Option<(u32, u32)> {
+        let (a, b) = self.roll.part?;
         let len = self.project.patterns.get(self.pattern)?.ticks();
-        self.roll.part.map(|(a, b)| (a, b.min(len))).filter(|(a, b)| a < b)
+        Some((a, b.min(len))).filter(|(a, b)| a < b)
     }
 }

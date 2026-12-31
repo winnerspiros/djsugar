@@ -1,6 +1,7 @@
 //! A multi-sample made from a folder's file names: `Piano_C4_v2_rr1.wav`.
 
 use super::{Multi, key_named};
+use crate::instrument::map::spread;
 use crate::instrument::region::Region;
 
 /// How loud a name says its sound was played: a number after `v` or `vel`, or music's own letters.
@@ -51,42 +52,33 @@ fn read(file: usize, name: &str) -> Option<Named> {
     Some(Named { file, key, loud, turn })
 }
 
-fn distinct(mut v: Vec<u32>) -> Vec<u32> {
-    v.sort_unstable();
-    v.dedup();
-    v
+/// The key a file's name says its sound was played at.
+pub fn key_in(name: &str) -> Option<u8> {
+    read(0, name).map(|n| n.key)
 }
 
 /// A multi-sample of `files` by the notes in their names, each stretched to halfway to its neighbours; louder
 /// takes on harder touches, takes numbered `rr` by turns. None when fewer than two of the names say their note.
 pub fn from_names(files: &[String]) -> Option<Multi> {
-    let named: Vec<Named> = files.iter().enumerate().filter_map(|(i, f)| read(i, f)).collect();
-    let keys = distinct(named.iter().map(|n| u32::from(n.key)).collect());
-    if keys.len() < 2 {
+    let mut named: Vec<Named> = files.iter().enumerate().filter_map(|(i, f)| read(i, f)).collect();
+    named.sort_by_key(|n| (n.key, n.loud, n.turn));
+    if named.first()?.key == named.last()?.key {
         return None;
     }
     let mut regions = Vec::with_capacity(named.len());
-    for (i, &key) in keys.iter().enumerate() {
-        let low = if i == 0 { 0 } else { (keys[i - 1] + key) / 2 + 1 };
-        let high = keys.get(i + 1).map_or(127, |next| (key + next) / 2);
-        let here: Vec<&Named> = named.iter().filter(|n| u32::from(n.key) == key).collect();
-        let louds = distinct(here.iter().map(|n| n.loud).collect());
-        for (k, &loud) in louds.iter().enumerate() {
-            let level = |k: usize| (k * 127 / louds.len()) as u8;
-            let takes: Vec<&&Named> = here.iter().filter(|n| n.loud == loud).collect();
-            let turns = distinct(takes.iter().map(|n| n.turn).collect());
-            for n in takes {
-                let at = turns.iter().position(|t| *t == n.turn).unwrap_or(0);
-                regions.push(Region {
-                    keys: (low as u8, high as u8),
-                    velocities: (level(k) + 1, level(k + 1)),
-                    root: Some(n.key),
-                    turn: (turns.len() > 1).then_some((at as u8, turns.len().min(255) as u8)),
-                    ..Region::new(n.file as u32)
-                });
-            }
+    for set in named.chunk_by(|a, b| (a.key, a.loud) == (b.key, b.loud)) {
+        let turns = set.chunk_by(|a, b| a.turn == b.turn).count();
+        for (at, takes) in set.chunk_by(|a, b| a.turn == b.turn).enumerate() {
+            regions.extend(takes.iter().map(|n| Region {
+                root: Some(n.key),
+                // Only their order counts until they are spread.
+                velocities: (n.loud.min(127) as u8, 127),
+                turn: (turns > 1).then_some((at as u8, turns.min(255) as u8)),
+                ..Region::new(n.file as u32)
+            }));
         }
     }
+    spread(regions.iter_mut());
     Some(Multi { regions, files: files.to_vec() })
 }
 

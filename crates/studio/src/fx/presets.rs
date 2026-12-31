@@ -92,6 +92,7 @@ impl EffectKind {
             EffectKind::Lush => super::lush::LUSH_PRESETS,
             EffectKind::Sift => super::sift::SIFT_PRESETS,
             EffectKind::Throw => super::throw::THROW_PRESETS,
+            EffectKind::Backwards => super::backwards::BACKWARDS_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
