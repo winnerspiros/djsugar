@@ -631,7 +631,7 @@ const TYPED: [(With, char, Pr); 52] = [
     (With::None, 's', Pr::Quick(Quick::Slide)),
     (With::None, 'k', Pr::Lock),
     (With::None, 'g', Pr::Ghosts),
-    (With::None, 'l', Pr::LoopSpan),
+    (With::Shift, 'l', Pr::LoopSpan),
     (With::None, 'm', Pr::MarkHere),
     (With::Shift, 'q', Pr::Quick(Quick::Starts)),
     (With::Shift, 'd', Pr::Quick(Quick::Short)),
@@ -3348,7 +3348,7 @@ mod tests {
         let mut s = open(PHONE, &[(0, 1, 60), (5, 2, 62), (12, 1, 64)]);
         assert_eq!(s.create.plan(true).region, None, "a pattern plays whole");
         s.create.roll.sel = vec![1];
-        s.create_key(Key::Char('l'), Mods::default());
+        s.create_key(Key::Char('l'), shift());
         assert_eq!(s.create.roll_looped(), Some((4, 8)), "the beat the note is in");
         let (mut live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
         live.plan(s.create.plan(true));
@@ -3367,15 +3367,18 @@ mod tests {
         };
         run(&mut s, 150);
         assert!(s.create.roll_head().is_some(), "and it is playing");
-        s.create_key(Key::Char('l'), Mods::default());
+        s.create_key(Key::Char('l'), shift());
         assert_eq!((s.create.roll_looped(), s.create.plan(true).region), (None, None), "let go");
         s.create.roll.sel.clear();
         s.create.roll.marker = 5 * STEP;
-        s.create_key(Key::Char('l'), Mods::default());
+        s.create_key(Key::Char('l'), shift());
         let bar = s.create.project.bar_steps();
         assert_eq!(s.create.roll_looped(), Some((0, bar)), "none chosen: the cursor's bar");
         s.create.pattern = s.create.project.add_pattern();
         assert_eq!(s.create.roll_looped(), None, "another pattern is not looped");
+        let was = s.create.song;
+        s.create_key(Key::Char('l'), Mods::default());
+        assert_ne!(s.create.song, was, "L alone is still pattern or song, as everywhere in Create");
     }
 
     #[test]

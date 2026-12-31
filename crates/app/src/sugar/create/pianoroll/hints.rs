@@ -51,7 +51,7 @@ pub fn hint(t: Pr) -> (&'static str, &'static str) {
         Pr::Aloud => ("Notes are heard as they are drawn and moved", ""),
         Pr::Typing => ("The computer's letters play notes in at the cursor", ""),
         Pr::Replace => ("A take clears the notes it comes to, rather than playing over them", ""),
-        Pr::LoopSpan => ("Plays the beats of the chosen notes round and round", "L"),
+        Pr::LoopSpan => ("Plays the beats of the chosen notes round and round", "Shift+L"),
         Pr::Fit => ("Fits all the notes in view", "F"),
         Pr::LaneKind(_) => ("What the lane under the notes shows and sets", ""),
         Pr::Line => ("A drag in the lane draws a straight line", ""),
