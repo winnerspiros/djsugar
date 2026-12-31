@@ -122,6 +122,8 @@ pub struct Links {
     /// Every song's ties, and the open song's own; those that work now are laid from both.
     every: Vec<Binding>,
     song: Vec<Binding>,
+    /// The open song's lines as they were last taken or told, however they were written.
+    lines: Vec<String>,
     /// What was tied last.
     learned: String,
 }
@@ -133,14 +135,16 @@ fn in_the_way(a: &Binding, b: &Binding, several: bool) -> bool {
     a.param == b.param || !several && a.source == b.source && meets
 }
 
-/// Whether what a surface is shown is for the control `b` is on: its light, its motor, the ring about its knob.
-pub fn shown_there(b: &Binding, m: &[u8]) -> bool {
+/// Whether what a surface is shown is for the control `b` is on: its light, its motor, the ring about its knob on a
+/// `mackie`, whose other controllers are its display.
+pub fn shown_there(b: &Binding, m: &[u8], mackie: bool) -> bool {
     let (Some(&status), Some(&a)) = (m.first(), m.get(1)) else { return false };
     match b.source {
         Source::Note { channel, note } => (status, a) == (0x90 | channel, note),
         Source::Bend { channel } => status == 0xe0 | channel,
         Source::Control { channel, number } => {
-            status == 0xb0 | channel && (a == number || (0x10..0x18).contains(&number) && a == number + RING)
+            let ring = (0x10..0x18).contains(&number) && a == number + RING;
+            status == 0xb0 | channel && if mackie { ring } else { a == number }
         }
         _ => false,
     }
@@ -227,15 +231,17 @@ impl Links {
     }
 
     /// The open song's ties, for it to keep.
-    pub fn song(&self) -> Vec<String> {
-        self.song.iter().map(Binding::line).collect()
+    pub fn song(&mut self) -> Vec<String> {
+        self.lines = self.song.iter().map(Binding::line).collect();
+        self.lines.clone()
     }
 
     /// Takes the ties of the song open now in place of the last one's; whether that changed any.
     pub fn open_song(&mut self, lines: &[String]) -> bool {
-        if self.song.iter().map(Binding::line).eq(lines.iter().cloned()) {
+        if self.lines == lines {
             return false;
         }
+        self.lines = lines.to_vec();
         self.song = lines.iter().filter_map(|l| Binding::parse(l)).collect();
         self.lay();
         true
@@ -287,8 +293,11 @@ impl Links {
 
     /// Puts `new` on the device `port` in place of its ties, and of what else is in their way.
     pub fn put_on(&mut self, port: &str, new: Vec<Binding>) {
-        self.song.retain(|b| b.port != port);
-        self.every.retain(|b| b.port != port);
+        // One of every song's that is lent out now is no tie of the device here: the other songs keep it.
+        let here = self.on(port);
+        let gone = |b: &Binding| !here.contains(b);
+        self.song.retain(gone);
+        self.every.retain(gone);
         for b in new {
             let own = Tie::parse(&b.param).is_some_and(|t| t.of_one_song());
             self.keep(b, own);
@@ -433,6 +442,10 @@ impl Links {
 mod tests {
     use super::*;
 
+    fn cc(n: u8) -> Binding {
+        Binding::parse(&format!("9\tcc 0 {n}\tabsolute\t0\t1")).unwrap()
+    }
+
     fn knob(n: u16) -> Tie {
         Tie::Knob(ParamId::new(n, Slot::Strip, 0))
     }
@@ -557,11 +570,17 @@ mod tests {
         assert_eq!(numbers(&l), [(strip.clone(), 74)]);
         learn(&mut l, knob(3), 76);
         assert_eq!(numbers(&l), [(master.clone(), 74), (strip.clone(), 76)]);
-        // A set of ties put on it with one that is in the way of every song's lends it again.
-        let mut put = l.on("Box")[1].clone();
-        put.source = Source::Control { channel: 0, number: 74 };
-        l.put_on("Box", vec![put]);
+        // The lent one is no part of the device's set, and is not lost by putting one on.
+        learn(&mut l, knob(3), 74);
+        let set = l.on("Box");
+        assert_eq!(set.len(), 1);
+        l.put_on("Box", set);
         assert_eq!(numbers(&l), [(strip, 74)]);
+        assert!(l.save().contains(&master));
+        // A line written otherwise than it would be now is taken once.
+        let odd = [format!("{}\tcc 0 1\tabsolute\t0.0\t1.0", knob(5).key()), "junk".into()];
+        assert!(l.open_song(&odd) && !l.open_song(&odd));
+        l.open_song(&song);
         assert!(l.owns("Box", &[0xb0, 74, 0]) && !l.owns("Box", &[0xb0, 75, 0]));
     }
 
@@ -570,10 +589,12 @@ mod tests {
         let b = |line: &str| Binding::parse(&format!("9\t{line}\tabsolute\t0\t1")).unwrap();
         let (fader, knob, button) = (b("bend 2"), b("cc 0 17"), b("note 0 16"));
         for (b, m) in [(&fader, &Mackie::fader(2, 0.3)), (&knob, &Mackie::ring(1, 1, 0.3)), (&button, &[0x90, 16, 0])] {
-            assert!(shown_there(b, m), "{b:?}");
-            assert_eq!([&fader, &knob, &button].iter().filter(|x| shown_there(x, m)).count(), 1);
+            assert!(shown_there(b, m, true), "{b:?}");
+            assert_eq!([&fader, &knob, &button].iter().filter(|x| shown_there(x, m, true)).count(), 1);
             assert!(on_surface(b, 0.3)[0][..2] == m[..2]);
         }
+        // A digit of the time display is no knob's.
+        assert!(!shown_there(&cc(71), &Mackie::digit(7, '1', false), true));
     }
 
     #[test]

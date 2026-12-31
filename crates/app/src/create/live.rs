@@ -662,8 +662,7 @@ impl Live {
                 };
                 let told: Vec<(Arc<str>, u8)> = to.iter().filter_map(|a| controls(&gear, a.channel, m)).collect();
                 let (which, up) = match m[0] & 0xf0 {
-                    // A pedal half way up is told of all the way.
-                    0xb0 => ([0xb0, m[1]], m[2] == 0),
+                    0xb0 => ([0xb0, m[1]], m[2] == 0 || m[1] == 64 && m[2] < 64),
                     0xd0 => ([0xd0, 0], m[1] == 0),
                     k => ([k, 0], m[1..] == [0, 64]),
                 };
@@ -679,6 +678,8 @@ impl Live {
                     // Let go of, it is let go of on every synth it was held on, whatever is open by then.
                     leaning.retain(|l| {
                         if same(l) && !told.iter().any(|(p, ch)| *p == l.port && *ch == l.channel) {
+                            // A pedal on its way up is up there: it may come to rest a little short of it.
+                            let m = if m[0] & 0xf0 == 0xb0 { [m[0], m[1], 0] } else { m };
                             straight(&gear, &l.port, l.channel, m);
                         }
                         !same(l)
@@ -1216,7 +1217,7 @@ mod tests {
         sink("Keys", [0xb0, 1, 9]);
         assert!(sent().is_empty(), "another goes to the open channel, one of the studio's own");
         // The pedal and wheel come up with another channel open: the synth is let go of all the same.
-        for m in [[0xb0, 64, 0], [0xe0, 0, 64], [0xe0, 0, 64], [0x80, 60, 0]] {
+        for m in [[0xb0, 64, 9], [0xb0, 64, 2], [0xe0, 0, 64], [0xe0, 0, 64], [0x80, 60, 0]] {
             sink("Keys", m);
         }
         let got: Vec<_> = sent().into_iter().map(|x| x.1).collect();

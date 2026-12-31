@@ -75,8 +75,10 @@ impl Mackie {
     }
 
     /// Whether a message is of a knob or the wheel, which send steps with bit 64 set for down.
-    pub fn steps([status, a, _]: [u8; 3]) -> bool {
-        matches!((status, a), (0xB0, 0x10..=0x17 | 0x3C))
+    /// A few at a time: a knob sending its place, as a box with only the name does, is told from it by a value no
+    /// hand steps by.
+    pub fn steps([status, a, v]: [u8; 3]) -> bool {
+        matches!((status, a), (0xB0, 0x10..=0x17 | 0x3C)) && matches!(v & 0x3F, 1..=15)
     }
 
     pub fn fader(strip: u8, value: f32) -> [u8; 3] {
