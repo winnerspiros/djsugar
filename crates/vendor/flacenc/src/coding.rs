@@ -399,7 +399,10 @@ fn encode_subframe(
 
         let too_short = samples.len() < MIN_BLOCK_SIZE_FOR_PREDICTION;
         let fixed = if !too_short && config.use_fixed {
+            // DJ Sugar: chosen by an estimate that knows no bound on the Rice parameter, which is 14. Loud
+            // 24-bit noise needs more, and was coded hundreds of times longer than verbatim.
             fixed_lpc(config, samples, bits_per_sample, baseline_bits)
+                .filter(|x| x.count_bits() < baseline_bits)
         } else {
             None
         };
