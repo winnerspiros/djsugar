@@ -5,7 +5,7 @@
 
 use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
 use super::{Instrument, VOICES, pick_voice};
-use crate::dsp::{Noise, coef, db_to_gain, fast_sin, fast_tanh, key_to_hz, wrapped};
+use crate::dsp::{Bite, Noise, coef, db_to_gain, fast_sin, fast_tanh, key_to_hz, wrapped};
 use crate::param::Desc;
 
 const MODELS: [&str; 3] = ["Tines", "Reeds", "Clavinet"];
@@ -91,6 +91,10 @@ struct Voice {
     bend: f32,
     /// The bend the pitch was last worked out at.
     bent: f32,
+    /// How bright the note is made, and how much longer it rings, 0 to 1; how much sooner it ends, let go.
+    slide: f32,
+    pressure: f32,
+    hurry: f32,
     /// Where the note and its bell are in their turns, and how far each goes a frame.
     turn: f32,
     step: f32,
@@ -167,7 +171,7 @@ impl Epiano {
         let bell = hz * make.bell;
         v.bell_step = if bell < rate * 0.4 { bell / rate } else { 0.0 };
         // A quarter to four times as long as it is by nature; low notes ring longer.
-        let longer = (4.0 * p[DECAY] - 2.0).exp2() * (262.0 / hz).powf(0.6);
+        let longer = (4.0 * p[DECAY] - 2.0).exp2() * (262.0 / hz).powf(0.6) * (1.0 + 2.0 * v.pressure);
         v.keeps = left_of(make.seconds * longer, rate);
         v.bell_keeps = left_of(make.ring * longer.sqrt(), rate);
         // A harder hit swings further past the pickup; high notes have less room for what that adds.
@@ -192,7 +196,7 @@ impl Instrument for Epiano {
         let to = (1.0 - p[VELOCITY] + p[VELOCITY] * velocity) * (1.0 + own(key, 2) * p[AGE] * 0.2);
         let frames = (STRIKE * self.rate).max(1.0);
         (v.key, v.on, v.held, v.started, v.velocity) = (key, true, true, self.count, velocity);
-        (v.bend, v.pan) = (0.0, 0.0);
+        (v.bend, v.pan, v.slide, v.pressure, v.hurry) = (0.0, 0.0, 0.0, 0.0, 0.0);
         (v.rise, v.rising) = ((to - v.level) / frames, frames as u32);
         v.bell = p[BELL] * 0.5 * to * (0.3 + 0.7 * velocity);
         v.knock = to;
@@ -208,8 +212,19 @@ impl Instrument for Epiano {
         self.voices.iter_mut().for_each(|v| v.held = false);
     }
 
-    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
-        self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.bend = bend);
+    fn hurry(&mut self, key: u8, by: f32) {
+        self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.hurry = by);
+    }
+
+    fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.key == key && v.held) {
+            let pressure = pressure.clamp(0.0, 1.0);
+            if pressure != v.pressure {
+                // How long it rings is worked out with its pitch.
+                v.bent = f32::NAN;
+            }
+            (v.bend, v.pressure, v.slide) = (bend, pressure, slide.clamp(0.0, 1.0));
+        }
     }
 
     fn pan(&mut self, key: u8, pan: f32) {
@@ -261,6 +276,8 @@ impl Instrument for Epiano {
                 if v.bend != v.bent {
                     Self::tune(&p, rate, v);
                 }
+                let lets_go = if v.hurry == 0.0 { lets_go } else { lets_go.powf(1.0 + v.hurry) };
+                let bite = Bite::new(v.slide);
                 let (keeps, bell_keeps) = if v.held { (v.keeps, v.bell_keeps) } else { (lets_go, lets_go) };
                 let inv = v.push.sqrt().recip();
                 let side = [(1.0 - v.pan).min(1.0), (1.0 + v.pan).min(1.0)];
@@ -284,7 +301,7 @@ impl Instrument for Epiano {
                     let heard = (fast_tanh(swing * v.push + lean) - leant) * inv;
                     let hiss = v.noise.white();
                     v.dull += (hiss - v.dull) * 0.04;
-                    let x = heard + v.knock * v.dull * p[KNOCK];
+                    let x = bite.run(heard + v.knock * v.dull * p[KNOCK]);
                     v.knock *= knocks;
                     all[0][i] += x * side[0];
                     all[1][i] += x * side[1];
