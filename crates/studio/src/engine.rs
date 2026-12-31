@@ -2,11 +2,14 @@
 //! a new graph is built on the caller's thread and swapped in whole, and the old one comes back to be freed there.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
 use crate::Setup;
-use crate::mixer::{Graph, SUB};
+use crate::graph::Graph;
+use crate::loudness::Meter;
+use crate::meters::Meters;
+use crate::mixer::SUB;
 use crate::param::ParamId;
 use crate::project::Project;
 use crate::sample::Bank;
@@ -40,16 +43,13 @@ pub enum Command {
     Graph(Box<Graph>),
 }
 
-/// Strips whose meters are kept, by id.
-pub const METERS: usize = 1024;
-
 /// What the engine reports, read from any thread.
 #[derive(Debug)]
 pub struct Telemetry {
     playing: AtomicBool,
     sample: AtomicU64,
     tick: AtomicU64,
-    meters: Box<[AtomicU32]>,
+    pub meters: Meters,
 }
 
 impl Telemetry {
@@ -58,7 +58,7 @@ impl Telemetry {
             playing: AtomicBool::new(false),
             sample: AtomicU64::new(0),
             tick: AtomicU64::new(0),
-            meters: (0..METERS).map(|_| AtomicU32::new(0)).collect(),
+            meters: Meters::default(),
         }
     }
 
@@ -76,7 +76,8 @@ impl Telemetry {
 
     /// The strip's loudest sample since the last read (1 is full scale).
     pub fn take_peak(&self, strip: u16) -> f32 {
-        self.meters.get(usize::from(strip)).map_or(0.0, |m| f32::from_bits(m.swap(0, Ordering::Relaxed)))
+        let [l, r] = self.meters.take(strip).peak;
+        l.max(r)
     }
 }
 
@@ -90,6 +91,8 @@ pub struct Engine {
     pos: u64,
     playing: bool,
     looping: bool,
+    /// The master's loudness; none when rendering to a file.
+    loudness: Option<Meter>,
     left: Vec<f32>,
     right: Vec<f32>,
 }
@@ -139,6 +142,7 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
         pos: 0,
         playing: false,
         looping: false,
+        loudness: (!setup.offline).then(|| Meter::new(setup.sample_rate)),
         left: vec![0.0; SUB],
         right: vec![0.0; SUB],
     };
@@ -220,6 +224,7 @@ impl Engine {
                 let tick = self.graph.tempo.tick_at(self.pos as f64);
                 self.pos = g.tempo.sample_at(tick).round().max(0.0) as u64;
                 g.seek(self.pos);
+                g.adopt(&mut self.graph);
                 std::mem::swap(&mut self.graph, &mut g);
                 // A full return queue means the app stopped collecting; keeping the graph beats freeing it here.
                 if let Err(TrySendError::Full(g) | TrySendError::Disconnected(g)) = self.trash.try_send(g) {
@@ -246,6 +251,7 @@ impl Engine {
             }
             done += n;
         }
+        self.graph.report(&self.telemetry.meters);
     }
 
     /// Fills two channel buffers of the same length.
@@ -257,6 +263,7 @@ impl Engine {
             right[done..done + n].copy_from_slice(&self.right[..n]);
             done += n;
         }
+        self.graph.report(&self.telemetry.meters);
     }
 
     /// Runs one step of at most `want` frames into the scratch buffers and returns its length.
@@ -286,15 +293,23 @@ impl Engine {
         t.playing.store(self.playing, Ordering::Relaxed);
         t.sample.store(self.pos, Ordering::Relaxed);
         t.tick.store(self.graph.tempo.tick_at(self.pos as f64).to_bits(), Ordering::Relaxed);
-        let meters = &t.meters;
-        self.graph.take_peaks(|id, p| {
-            if let Some(m) = meters.get(usize::from(id)) {
-                let old = f32::from_bits(m.load(Ordering::Relaxed));
-                if p > old {
-                    m.store(p.to_bits(), Ordering::Relaxed);
+        if let Some(live) = &mut self.loudness {
+            if t.meters.asked_to_reset() {
+                live.reset();
+            }
+            let (left, right) = (&self.left[..n], &self.right[..n]);
+            if let Some(now) = live.push(left, right) {
+                t.meters.put_loudness(now);
+            }
+            match t.meters.watched() {
+                0 => t.meters.put_scope(left, right),
+                id => {
+                    if let Some((l, r)) = self.graph.heard(id) {
+                        t.meters.put_scope(&l[..n], &r[..n]);
+                    }
                 }
             }
-        });
+        }
         n
     }
 

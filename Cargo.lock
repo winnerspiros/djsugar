@@ -1515,6 +1515,7 @@ version = "0.1.0"
 dependencies = [
  "djsugar-plugin-host",
  "djsugar-stretch",
+ "realfft",
  "serde",
  "serde_json",
 ]
