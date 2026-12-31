@@ -234,6 +234,24 @@ pub fn empty(p: &mut Painter, r: Rect, mark: Icon, title: &str, hint: &str) {
     centred(p, Rect::new(r.x, y + 14.0, r.w, 16.0), SMALL, hint);
 }
 
+/// A sentence in `r`, broken between words onto a second line where one is not enough, both in its middle's height.
+pub fn sentence(p: &mut Painter, r: Rect, ink: Style, text: &str) {
+    let step = ink.px + 4.0;
+    let whole = p.text_width(ink, text) <= r.w;
+    let first = if whole { text.len() } else { fitting(text, |t| p.text_width(ink, t) <= r.w) };
+    let y = r.y + r.h * 0.5 + ink.px * 0.35 - if whole { 0.0 } else { step * 0.5 };
+    p.text_in(r.x, y, r.w, ink, text[..first].trim_end());
+    if !whole {
+        p.text_in(r.x, y + step, r.w, ink, text[first..].trim_start());
+    }
+}
+
+/// Where a line of `text` ends, after the last word up to which it `fits`; all of it when no first word does.
+fn fitting(text: &str, fits: impl Fn(&str) -> bool) -> usize {
+    let ends = text.char_indices().filter(|c| c.1 == ' ').map(|c| c.0);
+    ends.take_while(|&k| fits(&text[..k])).last().unwrap_or(text.len())
+}
+
 /// A fader's groove along the middle of `r`, filled in `hue` from its foot to `u`, and its cap as wide as `r`: a
 /// sugar cube, the brightest thing on the strip, with a line in `hue` where the level is read.
 pub fn fader(p: &mut Painter, r: Rect, u: f32, hue: u32, push: f32) {
@@ -258,5 +276,12 @@ mod tests {
         let st = super::super::style::NUMBER;
         let end = digits(&mut p, 10.0, 30.0, st, "111.1.1");
         assert_eq!(end, digits(&mut p, 10.0, 30.0, st, "888.4.4"));
+    }
+
+    #[test]
+    fn a_line_ends_after_the_last_word_that_fits() {
+        let within = |n: usize| move |t: &str| t.len() <= n;
+        assert_eq!(fitting("a room for a voice", within(11)), 10, "after \"a room for\"");
+        assert_eq!(fitting("cathedral hall", within(4)), 14, "no word fits: the line is cut as it is");
     }
 }
