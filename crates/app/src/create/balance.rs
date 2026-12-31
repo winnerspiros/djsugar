@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use djsugar_studio as studio;
-use djsugar_studio::fx::{EffectKind, eq_curve};
+use djsugar_studio::fx::{EffectKind, Group, eq_curve};
 use djsugar_studio::instrument::Kind as Inst;
 use djsugar_studio::instrument::presets::{Family, PRESETS};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, Slot};
@@ -118,6 +118,8 @@ pub struct Part {
     /// Its strip has an equalizer, or something it ducks under, already: that is somebody's work and stays.
     shaped: bool,
     ducks: bool,
+    /// How many effects there is still a slot for; none where the strip's are switched off.
+    slots: usize,
 }
 
 /// How far the listening is, in thousandths, and whether to stop it.
@@ -247,9 +249,8 @@ fn reach(p: &Project, s: usize) -> f32 {
     way(p, s, 0)
 }
 
-/// The words of a name that say what it plays, before the browser's own.
-const WORDS: [(Role, &[&str]); 6] = [
-    (Role::Drums, &["drums", "drum", "kit", "beat", "breakbeat"]),
+/// Words of a name that say what it plays.
+const WORDS: [(Role, &[&str]); 5] = [
     (Role::Voice, &["vocals", "vocal", "voice", "sing", "rap", "verse", "hook", "speech", "mic"]),
     (Role::Lead, &["lead", "melody", "solo", "pluck", "arp", "bell", "bells", "flute", "sax", "trumpet", "theme"]),
     (Role::Pad, &["pad", "pads", "strings", "atmos", "ambient", "ambience", "drone", "choir", "texture"]),
@@ -257,26 +258,33 @@ const WORDS: [(Role, &[&str]); 6] = [
         Role::Chords,
         &["chord", "chords", "keys", "piano", "organ", "guitar", "stab", "stabs", "rhodes", "epiano", "brass", "other"],
     ),
-    (Role::Bass, &["bassline", "low"]),
+    (Role::Drums, &["drum"]),
 ];
+/// Those of a whole kit, whatever else is in the name.
+const KITS: [&str; 5] = ["drums", "kit", "beat", "beats", "breakbeat"];
 
-/// What `name` says the part does.
+/// What `name` says the part does: a whole kit, one drum or a bass, then the rest.
 fn named(name: &str) -> Option<Role> {
     let low = name.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let by_word = WORDS.iter().find(|(_, says)| words.iter().any(|w| says.contains(w)));
-    by_word.map(|x| x.0).or_else(|| {
-        let kind = browse::told(name, "").kind?;
-        Some(match browse::KINDS[usize::from(kind)].0 {
-            "Kick" => Role::Kick,
-            "Snare" | "Clap" => Role::Snare,
-            "Hat" | "Cymbal" => Role::Hat,
-            "Perc" => Role::Perc,
-            "808" | "Bass" => Role::Bass,
-            "Loop" => Role::Drums,
-            "Vocal" => Role::Voice,
-            _ => Role::Effect,
-        })
+    if words.iter().any(|w| KITS.contains(w)) {
+        return Some(Role::Drums);
+    }
+    let kind = browse::told(name, "").kind.map(|k| browse::KINDS[usize::from(k)].0);
+    match kind {
+        Some("Kick") => return Some(Role::Kick),
+        Some("Snare" | "Clap") => return Some(Role::Snare),
+        Some("Hat" | "Cymbal") => return Some(Role::Hat),
+        Some("Perc") => return Some(Role::Perc),
+        Some("808" | "Bass") => return Some(Role::Bass),
+        _ => {}
+    }
+    let word = WORDS.iter().find(|(_, says)| words.iter().any(|w| says.contains(w)));
+    word.map(|x| x.0).or(match kind {
+        Some("Vocal") => Some(Role::Voice),
+        Some("Loop") => Some(Role::Drums),
+        Some(_) => Some(Role::Effect),
+        None => None,
     })
 }
 
@@ -308,13 +316,18 @@ fn sounded(sound: &Plays) -> Option<Role> {
     })
 }
 
+/// Looks at the sound in about two seconds.
+const TWO_SECS: usize = 43;
+
 /// What a part does by the sound of it, `alone` when it plays one note at a time.
 fn by_ear(sound: &Sound, alone: bool) -> Role {
     let (low, high) = (sound.under(180.0), 1.0 - sound.under(5600.0));
     // Struck sounds are over long before the next: most looks are far under the loudest.
     let whole: Vec<f32> = sound.looks.iter().map(|b| b.iter().sum()).collect();
     let top = whole.iter().copied().fold(0.0, f32::max);
-    let held = whole.iter().filter(|&&p| p > top * 0.1).count() as f32 / whole.len().max(1) as f32;
+    // Only where it plays: a part of one verse is not struck for being silent in the others.
+    let plays = || whole.chunks(TWO_SECS).filter(|w| w.iter().any(|&p| p > top * 0.1));
+    let held = plays().flatten().filter(|&&p| p > top * 0.1).count() as f32 / plays().flatten().count().max(1) as f32;
     match () {
         () if low > 0.6 && held < 0.3 => Role::Kick,
         () if low > 0.6 => Role::Bass,
@@ -353,12 +366,16 @@ impl Part {
             placed: own.is_some_and(|s| p.strips[s].pan != 0.0),
             shaped: false,
             ducks: false,
+            slots: own.map_or(SLOTS, |s| match p.strips[s].fx_off {
+                true => 0,
+                false => p.strips[s].inserts.iter().filter(|x| x.is_empty()).count(),
+            }),
         };
         if let Some(s) = own {
             let on = p.strips[s].inserts.iter().filter(|x| !x.is_empty() && !x.off);
             for ins in on {
                 let kind = super::effect_kind(ins.kind);
-                part.shaped |= matches!(kind, Some(EffectKind::Eq | EffectKind::ParamEq | EffectKind::Graphic));
+                part.shaped |= kind.and_then(EffectKind::group) == Some(Group::Eq);
                 part.ducks |= ins.key.is_some() || matches!(kind, Some(EffectKind::Duck | EffectKind::Pump));
             }
         }
@@ -555,18 +572,21 @@ fn level(parts: &[Part], moves: &mut [Move], ear: &Bands) {
         .iter()
         .zip(&shaped)
         .map(|(x, w)| {
-            if x.rides {
+            let loud = heard::loudness(w);
+            // Too quiet to have a loudness, it says nothing of where it should be.
+            if x.rides || !loud.is_finite() {
                 return 0.0;
             }
             // Several that do the same share its place.
             let same = parts.iter().filter(|y| y.role == x.role).count() as f32;
-            x.role.level() - 1.5 * same.log2() - heard::loudness(w)
+            x.role.level() - 1.5 * same.log2() - loud
         })
         .collect();
     let plain: Vec<Vec<f32>> = parts.iter().map(|x| weighed(x, &[1.0; BANDS.len()])).collect();
     let before = whole(&vec![0.0; parts.len()], &plain);
-    let free: Vec<usize> = (0..parts.len()).filter(|&i| !parts[i].rides).collect();
-    if free.len() < 2 && parts.len() < 2 {
+    let plays = |i: usize| heard::loudness(&shaped[i]).is_finite();
+    let free: Vec<usize> = (0..parts.len()).filter(|&i| !parts[i].rides && plays(i)).collect();
+    if free.is_empty() || parts.len() < 2 {
         moves.iter_mut().for_each(|m| m.level = 0.0);
         return;
     }
@@ -639,7 +659,7 @@ fn room(parts: &[Part], moves: &mut [Move]) {
     };
     let lows = (0..parts.len()).filter(|&i| parts[i].role.low()).map(|i| lowest(i, moves)).fold(0.0, f32::max);
     for i in 0..parts.len() {
-        if parts[i].shaped {
+        if parts[i].shaped || parts[i].slots == 0 {
             continue;
         }
         let top = means[i].iter().copied().fold(0.0, f32::max);
@@ -654,7 +674,7 @@ fn room(parts: &[Part], moves: &mut [Move]) {
     for i in 0..parts.len() {
         let rank = |k: usize| Role::ALL.iter().position(|r| *r == parts[k].role).unwrap_or(0);
         let over: Vec<usize> = (0..parts.len()).filter(|&j| rank(j) < rank(i)).collect();
-        if parts[i].role == Role::Bass && !parts[i].ducks {
+        if parts[i].role == Role::Bass && !parts[i].ducks && parts[i].slots > usize::from(moves[i].low_cut.is_some()) {
             let kick = over.iter().copied().find(|&j| {
                 parts[j].role == Role::Kick
                     && matches!(parts[j].from, From::Channel(_))
@@ -662,7 +682,7 @@ fn room(parts: &[Part], moves: &mut [Move]) {
             });
             moves[i].duck = kick;
         }
-        if parts[i].shaped {
+        if parts[i].shaped || parts[i].slots <= usize::from(moves[i].duck.is_some()) {
             continue;
         }
         let mut covered = [(0.0f32, 0usize); BANDS.len()];
@@ -766,8 +786,15 @@ impl Before {
                 (ch.volume, ch.pan, ch.strip) = (volume, pan, strip);
             }
         }
-        for (t, k) in p.tracks.iter_mut().enumerate() {
-            k.strip = self.tracks.get(t).copied().unwrap_or(0);
+        for t in 0..p.tracks.len().max(self.tracks.len()) {
+            let strip = self.tracks.get(t).copied().unwrap_or(0);
+            if p.track(t).strip != strip {
+                p.track_mut(t).strip = strip;
+            }
+        }
+        // Plain tracks made only to have a strip go again.
+        while p.tracks.len() > self.tracks.len() && p.tracks.last() == Some(&super::Track::default()) {
+            p.tracks.pop();
         }
     }
 }
@@ -843,10 +870,12 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
             key: Some(key),
             ..insert(&EffectKind::Duck, &[(0, DUCK), (2, DUCK_BACK), (3, DUCK_FROM)])
         });
-        // After what the strip has already, while there is a slot left.
+        // After what the strip has already; when its last slot is taken, in those left free before.
         let slots = &mut p.strips[s].inserts;
         let next = slots.iter().rposition(|i| !i.is_empty()).map_or(0, |k| k + 1);
-        slots[next..].iter_mut().zip(eq.into_iter().chain(duck)).for_each(|(slot, ins)| *slot = ins);
+        let new: Vec<Insert> = eq.into_iter().chain(duck).collect();
+        let from = if slots.len() - next < new.len() { 0 } else { next };
+        slots[from..].iter_mut().filter(|x| x.is_empty()).zip(new).for_each(|(slot, ins)| *slot = ins);
     }
 }
 
@@ -1041,6 +1070,45 @@ mod tests {
     }
 
     #[test]
+    fn a_part_too_quiet_to_measure_leaves_the_others_their_levels() {
+        let voice = steady(Role::Voice, -20.0, (1000.0, 2500.0));
+        let pad = steady(Role::Pad, -20.0, (200.0, 4000.0));
+        let click = steady(Role::Hat, -90.0, (5000.0, 9000.0));
+        let moves = plan(&[voice, pad, click], ALL);
+        assert!(moves.iter().all(|m| m.level.is_finite()), "{moves:?}");
+        assert!(moves[2].level == 0.0 && moves[1].level < moves[0].level, "{moves:?}");
+    }
+
+    #[test]
+    fn a_part_of_one_verse_is_held_all_the_same() {
+        let mut bass = steady(Role::Pad, -20.0, (40.0, 100.0)).sound;
+        bass.looks.resize(43 * 12, [1e-12; BANDS.len()]);
+        assert_eq!(by_ear(&bass, false), Role::Bass);
+        let mut kick = bass;
+        kick.looks.iter_mut().enumerate().filter(|(i, _)| i % 10 > 1).for_each(|(_, b)| *b = [1e-12; BANDS.len()]);
+        assert_eq!(by_ear(&kick, false), Role::Kick);
+    }
+
+    #[test]
+    fn effects_go_in_the_slots_there_are_and_are_not_promised_without() {
+        let mut p = Project::default();
+        let last = SLOTS - 1;
+        p.strips[2].inserts[last] = insert(&EffectKind::Compressor, &[]);
+        let bass = Part::new(&p, From::Channel(p.engine_ids().0[4]));
+        assert_eq!(bass.slots, last);
+        let cut = Move { low_cut: Some(90.0), ..Move::default() };
+        apply(&mut p, std::slice::from_ref(&bass), &[cut]);
+        assert_eq!(super::super::insert_name(p.strips[2].inserts[0].kind), "EQ");
+        assert!(Part::new(&p, bass.from).shaped);
+        p.strips[2].fx_off = true;
+        let mut off = Part::new(&p, bass.from);
+        (off.shaped, off.role) = (false, Role::Pad);
+        off.sound = steady(Role::Pad, -20.0, (200.0, 4000.0)).sound;
+        let moves = plan(&[off, steady(Role::Voice, -20.0, (1000.0, 2500.0))], ALL);
+        assert!(!moves[0].makes_room(), "{:?}", moves[0]);
+    }
+
+    #[test]
     fn names_and_sounds_say_what_a_part_does() {
         for (name, role) in [
             ("Main Vox", Role::Voice),
@@ -1051,6 +1119,10 @@ mod tests {
             ("Song - drums", Role::Drums),
             ("Sub bass", Role::Bass),
             ("Riser", Role::Effect),
+            ("Kick Drum 01", Role::Kick),
+            ("Bass guitar", Role::Bass),
+            ("808 kit", Role::Drums),
+            ("Steel drum", Role::Drums),
         ] {
             assert_eq!(named(name), Some(role), "{name}");
         }

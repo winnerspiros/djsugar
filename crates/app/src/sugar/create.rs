@@ -520,7 +520,7 @@ impl Create {
     }
 
     fn edit(&mut self) {
-        self.history.keep(&self.project);
+        self.automix_step();
         self.dirty = true;
     }
 
@@ -719,13 +719,14 @@ impl Create {
             // Only the click follows while playing: the start and count-in hold until the next play.
             let held = if live.playing() { live.planned() } else { plan };
             live.plan(Plan { click, ..held });
-            if let Some(moved) = live.plugin_windows(&self.project) {
-                if moved.edit {
-                    self.history.keep(&self.project);
-                    self.dirty = true;
-                }
-                self.project = moved.project;
+        }
+        if let Some(moved) = self.live.as_mut().and_then(|l| l.plugin_windows(&self.project)) {
+            if moved.edit {
+                self.edit();
             }
+            self.project = moved.project;
+        }
+        if let Some(live) = &mut self.live {
             live.sync(&self.project, what);
         }
         self.aim_keys();
@@ -794,6 +795,7 @@ impl Create {
                 self.project.sig = SIGS[at % SIGS.len()];
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
+            Cr::Undo | Cr::Redo if self.automix_end() => say(s, "Auto mix let go: the mix is as it was".into()),
             Cr::Undo => {
                 self.history.undo(&mut self.project);
                 self.roll.sel.clear();

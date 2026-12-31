@@ -157,6 +157,7 @@ impl Create {
                 }
             }
             List::Steps => {
+                self.automix_end();
                 if self.history.jump(i, &mut self.project) {
                     self.dirty = true;
                 }
@@ -199,6 +200,7 @@ impl Create {
 
     /// Puts `p` in place of the project open; the edit before it can still be gone back to.
     pub(super) fn put_project(&mut self, p: Project, path: Option<PathBuf>) {
+        self.automix_end();
         self.edit();
         self.project = p;
         (self.path, self.files, self.cursor) = (path, false, 0);

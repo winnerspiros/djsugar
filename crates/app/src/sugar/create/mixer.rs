@@ -771,7 +771,9 @@ impl Create {
             ("Link", self.desk.linking, Cr::Mix(Mx::Link)),
             ("Compare", self.desk.other.is_some(), Cr::Mix(Mx::Compare)),
         ];
-        let head = self.tool_row(p, s, r, &tools).1;
+        // Its sheet covers what the others work on.
+        let tools = if self.desk.auto.is_some() { &tools[..1] } else { &tools[..] };
+        let head = self.tool_row(p, s, r, tools).1;
         let r = Rect::new(r.x, r.y + head, r.w, r.h - head);
         if let Some(auto) = self.desk.auto.take() {
             self.automix_sheet(p, s, r, &auto);
