@@ -2,6 +2,7 @@
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
 mod blur;
+mod carve;
 mod convolve;
 mod dehum;
 mod delay;
@@ -40,6 +41,7 @@ mod vocoder;
 use serde::{Deserialize, Serialize};
 
 pub use blur::*;
+pub use carve::*;
 pub use convolve::*;
 pub use dehum::*;
 pub use delay::*;
@@ -279,13 +281,14 @@ effects! {
     Formant "Formant" Pitch FORMANT_PARAMS Formant;
     Dehum "Dehum" Eq DEHUM_PARAMS Dehum;
     Tame "Tame" Eq TAME_PARAMS Tame;
+    Carve "Carve" Dynamics CARVE_PARAMS Carve;
 }
 
 impl EffectKind {
     /// Whether it listens to a sidechain, for the panel to offer one.
     pub fn keyed(&self) -> bool {
-        use EffectKind::{Compressor, Duck, Filter, Gate, LiveEq, Vocoder};
-        matches!(self, Compressor | Gate | Duck | Filter | LiveEq | Vocoder)
+        use EffectKind::{Carve, Compressor, Duck, Filter, Gate, LiveEq, Vocoder};
+        matches!(self, Compressor | Gate | Duck | Filter | LiveEq | Vocoder | Carve)
     }
 }
 
