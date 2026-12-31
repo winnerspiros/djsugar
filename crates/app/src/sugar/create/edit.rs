@@ -48,7 +48,7 @@ pub use ops::Lane;
 use ops::{Done, Drawn, Op, Time, Voices};
 use paint::{How, Mask, Scale, Sight, Stroke};
 pub use pick::Pick;
-use view::{EFFECT, KNOB, LEAST, OVER, PAINT, RULER, SLICE, TOLD};
+use view::{EFFECT, KNOB, LEAST, LEVEL, OVER, PAINT, RULER, SLICE, TIME, TOLD};
 use whence::{Followed, Played};
 
 /// What a press in the editor touched.
@@ -408,7 +408,7 @@ type Part = (u64, Range<usize>);
 /// The document's state, first frame, frames to a point and columns a waveform was drawn of.
 type Seen = (u64, f64, f64, usize);
 
-type Slot<T> = Arc<Mutex<Option<T>>>;
+pub(super) type Slot<T> = Arc<Mutex<Option<T>>>;
 type Opening = Slot<Result<Doc, String>>;
 
 struct Job {
@@ -607,7 +607,7 @@ impl std::fmt::Debug for Editor {
 }
 
 /// Runs `f` on a thread of its own and leaves its answer in the slot.
-fn away<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
+pub(super) fn away<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
     let slot: Slot<T> = Arc::default();
     let out = slot.clone();
     let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
@@ -619,7 +619,7 @@ fn away<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -
     slot
 }
 
-fn taken<T>(slot: &Slot<T>) -> Option<T> {
+pub(super) fn taken<T>(slot: &Slot<T>) -> Option<T> {
     slot.lock().ok()?.take()
 }
 
@@ -773,8 +773,11 @@ impl Session {
     /// A new state, the picture and readouts of the last gone with it.
     fn push(&mut self, label: impl Into<String>, doc: Doc) {
         self.picked.entry(self.hist.id()).or_insert_with(|| self.sel.clone());
+        // Notes heard stay open while only what is marked changes.
+        let notes = self.tune.take().filter(|_| self.doc().sounds_as(&doc));
         self.hist.push(label.into(), doc);
         self.settle();
+        self.tune = notes;
     }
 
     /// Takes down what is picked, to be picked again when this step is come back to.
@@ -789,6 +792,7 @@ impl Session {
         if !self.hist.go(i) {
             return;
         }
+        let notes = self.tune.take().filter(|_| self.doc().sounds_as(&was));
         if !self.doc().sounds_as(&was) {
             self.strokes.clear();
         }
@@ -798,6 +802,7 @@ impl Session {
             (self.sel, self.band) = (sel.clone(), None);
         }
         self.settle();
+        self.tune = notes;
     }
 
     /// Keeps the cursor, selection and view inside the document as it is now.
@@ -1177,6 +1182,11 @@ impl Create {
         self.section == SOUND && self.editor.is_open()
     }
 
+    /// Opens a sound that has no place of its own yet.
+    pub(super) fn ed_open_file(&mut self, name: &str, path: PathBuf) {
+        self.ed_open(Home::Nowhere, name.into(), path);
+    }
+
     fn ed_open(&mut self, home: Home, name: String, path: PathBuf) {
         self.editor.opening = Some((home, name, away("create-open", move || read(&path))));
         self.section = SOUND;
@@ -1276,25 +1286,40 @@ impl Create {
         if t != Ed::Done {
             e.leaving = None;
         }
-        // The document waits for the work on it: only looking and hearing go on meanwhile.
+        // The document waits for the work on it: looking, hearing and how the next work is set go on meanwhile.
         let looks = matches!(
             t,
             Ed::Done
                 | Ed::Play
                 | Ed::Loop
+                | Ed::Scrub
+                | Ed::Overview
                 | Ed::Spectrum
                 | Ed::Snap
                 | Ed::Zoom
                 | Ed::All
-                | Ed::More
-                | Ed::Tab(_)
-                | Ed::Overview
-                | Ed::Scrub
                 | Ed::Flags
                 | Ed::FlagPage
+                | Ed::Scale(_)
+                | Ed::More
+                | Ed::Tab(_)
+                | Ed::Part(_)
+                | Ed::Dirt(_)
+                | Ed::KnobPage
                 | Ed::Step(..)
                 | Ed::Turn(_)
+                | Ed::Knob(_)
+                | Ed::Effect(_)
+                | Ed::Preset(_)
+                | Ed::Kind(_)
                 | Ed::First
+                | Ed::Smooth
+                | Ed::Side
+                | Ed::Curve
+                | Ed::Vowels
+                | Ed::Each
+                | Ed::Changing
+                | Ed::Overtones
         );
         if e.job.is_some() && !looks {
             return say(s, "Still working on the last one".into());
@@ -1456,7 +1481,7 @@ impl Create {
             Ed::Knob(n) => e.grab = e.fx.knobs.get(usize::from(n)).map(|v| Grab::Knob(n, *v)),
             Ed::KnobPage => e.page += 1,
             Ed::Preset(by) => e.pick_preset(by),
-            Ed::Draw(lane) => e.drawing_level = (e.drawing_level != Some(lane)).then_some(lane),
+            Ed::Draw(lane) => (e.tab, e.drawing_level) = (LEVEL, (e.drawing_level != Some(lane)).then_some(lane)),
             Ed::Kind(by) => {
                 let n = Nature::ALL.len() as i32;
                 e.nature = Nature::ALL[(e.nature as i32 + i32::from(by)).rem_euclid(n) as usize];
@@ -1510,7 +1535,7 @@ impl Create {
                     return say(s, "Too long to hear its notes: crop it to a few minutes".into());
                 }
                 // A voice with its notes moved keeps its mouth, unless told otherwise.
-                (e.spectral, e.drawing_level, e.vowels) = (false, None, true);
+                (e.tab, e.spectral, e.drawing_level, e.vowels) = (TIME, false, None, true);
                 let listen = move || {
                     let s = d.read(0..d.len());
                     let note = |n: &djsugar_studio::pitch::Sung| Blob {
@@ -2334,7 +2359,7 @@ impl Create {
             Key::Char('m') if !m.ctrl => Ed::Mark,
             Key::Char('f') if !m.ctrl => Ed::Flags,
             Key::Char('n') if !m.ctrl => Ed::Region,
-            Key::Left | Key::Right if m.ctrl => {
+            Key::Left | Key::Right if m.ctrl && !m.shift => {
                 if let Some(e) = self.editor.open.as_deref_mut() {
                     e.step_flag(key == Key::Right);
                 }
@@ -2636,6 +2661,8 @@ mod tests {
         let of = ed(&mut s).hist.id();
         ed(&mut s).job = Some(Job { of, want: Want::Mark, label: "Slow".into(), span: 0..RATE, slot, since });
         press(&mut s, Ed::Do(Act::Reverse));
+        press(&mut s, Ed::Dirt(clean::Dirt::Hum));
+        assert_eq!(ed(&mut s).dirt, clean::Dirt::Hum, "what comes next can be set up meanwhile");
         assert!(ed(&mut s).job.take().is_some_and(|j| j.label == "Slow"), "one at a time");
         press(&mut s, Ed::Do(Act::Normalize));
         settle(&mut s);
@@ -3192,6 +3219,9 @@ mod tests {
         settle(&mut s);
         let keys: Vec<f32> = ed(&mut s).tune.as_ref().expect("its notes").iter().map(|b| b.key).collect();
         assert!(keys.len() == 3 && (keys[1] - 61.3).abs() < 0.15, "{keys:?}");
+        ed(&mut s).cursor = RATE / 4;
+        press(&mut s, Ed::Mark);
+        assert!(ed(&mut s).tune.is_some(), "a marker changes no note");
         press(&mut s, Ed::InKey);
         let to: Vec<f32> = ed(&mut s).tune.iter().flatten().map(|b| b.key + b.by).collect();
         assert_eq!(to.iter().map(|k| k.round()).collect::<Vec<_>>(), [60.0, 62.0, 64.0], "C sharp is not in C major");

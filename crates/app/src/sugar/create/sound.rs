@@ -17,7 +17,7 @@ use sugar_ui::{Painter, Style};
 use super::sound_shelf::Shelf;
 use super::{BODY, Cr, Create, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
 use crate::create::look;
-use crate::create::sound::{Edit, Heard, Slicing, hear, key_shift};
+use crate::create::sound::{Edit, Heard, Slicing, TUNE_MOST, fit_shift, hear};
 use crate::create::{Note, SCALES, STEP, Sound, ear};
 use crate::state::{State, Target};
 
@@ -72,6 +72,15 @@ pub enum Sp {
     ToNotes,
     /// The notes heard in the sample as a multi-sample on a new channel, each on its own key.
     ToKeys,
+    /// The sample editor's second row of tools, or back to the first.
+    More,
+    /// The trim put about the part that sounds.
+    TrimSilence,
+    Mono,
+    SwapSides,
+    Invert,
+    /// The wave's resting level brought to nought.
+    Level,
     /// The drum put on the song's root note, or back where it was made.
     InKey,
     /// The instrument's note kept as audio on a new channel.
@@ -84,22 +93,20 @@ pub enum Sp {
 /// Its file, peaks, seconds, tempo and key, and where it can be cut.
 type Look = (PathBuf, Vec<f32>, f32, Heard, Cuts);
 
-/// The hits found in a sample, the markers in its file, its length in frames and their rate; the one note it
-/// plays, when it has one, and the notes of the tune in it.
+/// The hits found in a sample, the markers in its file, its length in frames and their rate, and the notes of
+/// the tune in it.
 #[derive(Debug, Default)]
 struct Cuts {
     hits: usize,
     marks: Vec<usize>,
     frames: usize,
     rate: f32,
-    note: Option<f32>,
     tune: Vec<Sung>,
     /// The tune's notes from their attacks, each with the key heard in it.
     notes: Vec<ear::Found>,
+    /// The part of it that sounds, as shares of the whole.
+    sounds: (f32, f32),
 }
-
-/// Seconds of a sample listened to for a tune: longer is a song, not a take.
-const TUNE_MOST: f32 = 120.0;
 
 type Split = Result<Vec<(String, PathBuf)>, String>;
 
@@ -136,6 +143,8 @@ pub struct Panel {
     wave: Rect,
     /// The trim edge a drag on the waveform holds: start or end.
     holding_end: bool,
+    /// The sample editor shows its second row of tools.
+    more: bool,
 }
 
 impl std::fmt::Debug for Panel {
@@ -201,10 +210,23 @@ const KEEP_KBITS: u32 = 256;
 
 /// Writes `s` as an Opus file, at the 48 kHz it takes.
 pub(super) fn write_audio(path: &Path, s: &djsugar_studio::Sample) -> Result<(), String> {
-    use djsugar_engine::audio_out::{AudioFormat, write_file};
-    let flat: Vec<f32> = s.left.iter().zip(&s.right).flat_map(|(l, r)| [*l, *r]).collect();
-    write_file(path, AudioFormat::Opus(KEEP_KBITS), s.rate as u32, &flat)
-        .map_err(|e| format!("{}: {e}", path.display()))
+    use djsugar_engine::audio_out::{AudioFormat, ExportWriter};
+    let write = || -> std::io::Result<()> {
+        let mut w = ExportWriter::create(path, AudioFormat::Opus(KEEP_KBITS), s.rate as u32)?;
+        // A little at a time: minutes of sound are not held twice.
+        let mut flat = Vec::with_capacity(16_384);
+        for (l, r) in s.left.chunks(8_192).zip(s.right.chunks(8_192)) {
+            flat.clear();
+            flat.extend(l.iter().zip(r).flat_map(|(l, r)| [*l, *r]));
+            w.write(&flat)?;
+        }
+        w.finish()
+    };
+    write().map_err(|e| {
+        // Half a file is no sound.
+        let _ = std::fs::remove_file(path);
+        format!("{}: {e}", path.display())
+    })
 }
 
 /// Splits `song` on the chip (or takes the stems kept for it) into WAV files, one a stem.
@@ -324,6 +346,15 @@ impl Create {
                 self.edit();
             }
             Sp::Stems => self.split_picked(s),
+            Sp::More => self.panel.more = !self.panel.more,
+            Sp::TrimSilence => {
+                let Some(sounds) = self.silence() else { return };
+                self.edit();
+                if let Some(e) = self.sample_edit() {
+                    (e.start, e.end) = sounds;
+                }
+                self.audition();
+            }
             Sp::Tune => self.tune_by_ear(s),
             Sp::InKey => {
                 self.start(s);
@@ -338,7 +369,7 @@ impl Create {
             Sp::Table | Sp::Partials | Sp::Grains => {
                 let Sound::Sample(path, e) = &self.project.channels[ch].sound else { return };
                 let (path, from) = (path.clone(), e.start.min(e.end));
-                let note = self.looked().and_then(|l| l.2.note);
+                let note = self.looked().and_then(|l| l.1.note);
                 self.edit();
                 let into = match t {
                     Sp::Table => Sound::Table,
@@ -383,6 +414,10 @@ impl Create {
                     }
                     Sp::Gain(by) => e.gain = (e.gain + f32::from(by) * GAIN_STEP).clamp(-24.0, 24.0),
                     Sp::Reset => *e = Edit::default(),
+                    Sp::Mono => e.mono = !e.mono,
+                    Sp::SwapSides => e.swap = !e.swap,
+                    Sp::Invert => e.invert = !e.invert,
+                    Sp::Level => e.level = !e.level,
                     Sp::ToPattern => {
                         self.slices_to_pattern();
                         return;
@@ -496,17 +531,27 @@ impl Create {
         (file == path).then_some((*e, heard, cuts))
     }
 
+    /// The part of the open sample that sounds, when its trim is not about it already and there is silence
+    /// enough at an end to be worth cutting.
+    fn silence(&self) -> Option<(f32, f32)> {
+        let (e, _, cuts) = self.looked()?;
+        let (from, to) = cuts.sounds;
+        let worth = to > from && (from > 0.005 || to < 0.995);
+        let there = (e.start - from).abs() < 1e-4 && (e.end - to).abs() < 1e-4;
+        (worth && !there).then_some((from, to))
+    }
+
     /// Semitones the open sample's edit moves it: its pitch steps and its fit to the song's key.
-    fn sample_shift(&self, e: &Edit, heard: &Heard) -> i8 {
+    fn sample_shift(&self, e: &Edit, heard: &Heard) -> f32 {
         let p = &self.project;
         let minor = SCALES[p.scale.min(SCALES.len() - 1)].1.contains(&3);
-        e.semis + heard.key.filter(|_| e.fit_key).map_or(0, |k| key_shift(k, p.root % 12, minor))
+        f32::from(e.semis) + if e.fit_key { fit_shift(*heard, p.root % 12, minor) } else { 0.0 }
     }
 
     /// The one note the open sample plays as edited, as a key with cents after the point, when it has one.
     fn sample_note(&self) -> Option<f32> {
-        let (e, heard, cuts) = self.looked()?;
-        Some(cuts.note? + f32::from(self.sample_shift(&e, heard)))
+        let (e, heard, _) = self.looked()?;
+        Some(heard.note? + self.sample_shift(&e, heard))
     }
 
     /// Whether the open sample's root key and tune are the ones its own note asks for.
@@ -534,11 +579,19 @@ impl Create {
     fn tune_to_notes(&mut self, s: &mut State) {
         let Some((e, heard, cuts)) = self.looked() else { return };
         let (a, b) = (e.start.min(e.end), e.start.max(e.end));
-        let span = ((a * cuts.frames as f32) as usize, (b * cuts.frames as f32).ceil() as usize);
+        let mut span = ((a * cuts.frames as f32) as usize, (b * cuts.frames as f32).ceil() as usize);
+        // Played backwards, the tune runs from its last note to its first.
+        let mirror = |at: usize| cuts.frames.saturating_sub(at);
+        let backwards: Vec<Sung> =
+            cuts.tune.iter().rev().map(|n| Sung { from: mirror(n.to), to: mirror(n.from), ..*n }).collect();
+        let sung = if e.reverse { &backwards } else { &cuts.tune };
+        if e.reverse {
+            span = (mirror(span.1), mirror(span.0));
+        }
         // Fitted to the song's tempo, a beat heard in it is a beat of the song.
         let bpm = heard.bpm.filter(|_| e.fit_tempo).unwrap_or(f64::from(self.project.bpm));
-        let shift = self.sample_shift(&e, heard);
-        let mut notes = ear::notes(&cuts.tune, cuts.rate, bpm, span);
+        let shift = self.sample_shift(&e, heard).round() as i8;
+        let mut notes = ear::notes(sung, cuts.rate, bpm, span);
         if notes.is_empty() {
             return say(s, "No tune heard in it".to_owned());
         }
@@ -624,10 +677,12 @@ impl Create {
             // The hits of the whole sample, as many as fall in the part kept.
             Slicing::Hits => ((cuts.hits as f32 * (e.end - e.start).abs()).round() as usize).max(1),
             Slicing::Marks => e.marked(&cuts.marks, cuts.frames, cuts.frames).len(),
-            // The notes that start in the part kept.
+            // The notes heard for a tenth of a second or more in the part kept: one cut off by the trim is
+            // still a note there. (The slices themselves are heard again in the sample as edited.)
             Slicing::Notes => {
                 let (a, b) = (e.start.min(e.end), e.start.max(e.end));
-                let kept = |n: &&Sung| (a..b).contains(&(n.from as f32 / cuts.frames.max(1) as f32));
+                let (a, b) = (a * cuts.frames as f32, b * cuts.frames as f32);
+                let kept = |n: &&Sung| (n.to as f32).min(b) - (n.from as f32).max(a) >= 0.1 * cuts.rate;
                 cuts.tune.iter().filter(kept).count().max(1)
             }
         }
@@ -731,9 +786,10 @@ impl Create {
             let marks = crate::create::cue::read(&path);
             let tune = if secs <= TUNE_MOST { pitch::tune(&s) } else { Vec::new() };
             let onsets = Onsets::find(&s);
-            let (note, notes) = (pitch::note(&s, 0, s.len()), ear::found(&s, &tune, &onsets.at(0.6)));
+            let notes = ear::found(&s, &tune, &onsets.at(0.6));
             let hits = onsets.slices(0.6).len();
-            let cuts = Cuts { hits, marks, frames: s.len(), rate: s.rate, note, tune, notes };
+            let sounds = crate::create::sound::sounding(&s);
+            let cuts = Cuts { hits, marks, frames: s.len(), rate: s.rate, tune, notes, sounds };
             let heard = hear(&s);
             if let Ok(mut o) = out.lock() {
                 *o = Some((path, peaks, secs, heard, cuts));
@@ -952,9 +1008,9 @@ impl Create {
         let info = match &self.panel.look {
             Some((_, _, secs, h, _)) => {
                 let bpm = h.bpm.map_or_else(|| "no beat".to_owned(), |b| format!("{b:.0} BPM"));
-                let key = h.key.map_or_else(String::new, |(t, m)| {
-                    format!(" - {}", sugar_analysis::Key { tonic: t, minor: m }.name())
-                });
+                // One note is named as the note it is; anything else by its key.
+                let key = h.key.map(|(t, m)| sugar_analysis::Key { tonic: t, minor: m }.name());
+                let key = h.note.map(ear::name).or(key).map_or_else(String::new, |k| format!(" - {k}"));
                 format!("{secs:.1} s - {bpm}{key}")
             }
             None => "Listening...".to_owned(),
@@ -965,7 +1021,7 @@ impl Create {
         let tune = self.sample_note().map(|k| (format!("Tune {}", ear::name(k)), self.in_tune(), Sp::Tune));
         let sung = self.looked().is_some_and(|l| l.2.tune.len() > 1);
         let apart = self.looked().is_some_and(|l| ear::keys(&l.2.notes) > 1);
-        let toggles = [
+        let first = [
             Some(("Reverse".to_owned(), e.reverse, Sp::Reverse)),
             Some(("Normalize".to_owned(), e.normalize, Sp::Normalize)),
             Some(("Fit tempo".to_owned(), e.fit_tempo, Sp::FitTempo)),
@@ -978,8 +1034,20 @@ impl Create {
             Some(("To synth".to_owned(), false, Sp::Table)),
             Some(("To partials".to_owned(), false, Sp::Partials)),
             Some(("To grains".to_owned(), false, Sp::Grains)),
+            // Lit when a tool of the second row is on, so it is not forgotten there.
+            Some(("More".to_owned(), e.mono || e.swap || e.invert || e.level, Sp::More)),
             Some(("Reset".to_owned(), false, Sp::Reset)),
         ];
+        // The second row: what is done to a take once, and a sampler's small switches.
+        let second = [
+            self.silence().map(|_| ("Trim silence".to_owned(), false, Sp::TrimSilence)),
+            Some(("Mono".to_owned(), e.mono, Sp::Mono)),
+            Some(("Swap sides".to_owned(), e.swap, Sp::SwapSides)),
+            Some(("Invert".to_owned(), e.invert, Sp::Invert)),
+            Some(("Remove DC".to_owned(), e.level, Sp::Level)),
+            Some(("Back".to_owned(), false, Sp::More)),
+        ];
+        let toggles = if self.panel.more { &second[..] } else { &first[..] };
         // Each tool's place along its row and its width, and the row.
         let (mut x, mut row) = (8.0, 0);
         let mut places = Vec::with_capacity(toggles.len());
@@ -1350,8 +1418,13 @@ mod tests {
         let mut s = state();
         let c = sample(&mut s);
         press(&mut s, Sp::Slicing);
-        s.create.panel.look =
-            Some(("/x/loop.wav".into(), vec![0.5; 8], 2.0, Heard { bpm: Some(120.0), key: None }, Cuts::default()));
+        s.create.panel.look = Some((
+            "/x/loop.wav".into(),
+            vec![0.5; 8],
+            2.0,
+            Heard { bpm: Some(120.0), ..Heard::default() },
+            Cuts::default(),
+        ));
         press(&mut s, Sp::ToPattern);
         let notes = &s.create.project.patterns[s.create.pattern].notes[c];
         let keys: Vec<u8> = notes.iter().map(|n| n.pitch).collect();
@@ -1360,8 +1433,13 @@ mod tests {
     }
 
     fn looked(s: &mut State, cuts: Cuts) {
-        let heard = Heard { bpm: Some(120.0), key: None };
+        let heard = Heard { bpm: Some(120.0), ..Heard::default() };
         s.create.panel.look = Some(("/x/loop.wav".into(), vec![0.5; 8], 2.0, heard, cuts));
+    }
+
+    /// The sample looked at is heard to play the one note `note`.
+    fn heard_note(s: &mut State, note: f32) {
+        s.create.panel.look.as_mut().expect("looked at").3.note = Some(note);
     }
 
     #[test]
@@ -1374,7 +1452,8 @@ mod tests {
         };
         press(&mut s, Sp::Tune);
         assert_eq!(knobs(&s), (60.0, 0.0), "nothing heard yet, nothing done");
-        looked(&mut s, Cuts { note: Some(33.25), ..Cuts::default() });
+        looked(&mut s, Cuts::default());
+        heard_note(&mut s, 33.25);
         press(&mut s, Sp::Pitch(1));
         press(&mut s, Sp::Tune);
         let (root, tune) = knobs(&s);
@@ -1410,6 +1489,17 @@ mod tests {
         assert!(pat.notes[c].is_empty());
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert_eq!(s.create.project.channels.len(), c + 1);
+        // Reversed and with its first note cut off, the last note comes first and the first is left out.
+        s.create.channel = c;
+        press(&mut s, Sp::Reverse);
+        match &mut s.create.project.channels[c].sound {
+            Sound::Sample(_, e) => e.start = 31_000.0 / 130_000.0,
+            _ => unreachable!(),
+        }
+        press(&mut s, Sp::ToNotes);
+        let pat = &s.create.project.patterns[s.create.pattern];
+        let got: Vec<(u32, u32, u8)> = pat.notes[c + 1].iter().map(|n| (n.at / STEP, n.len / STEP, n.pitch)).collect();
+        assert_eq!(got, [(0, 12, 68), (12, 4, 65)]);
     }
 
     #[test]
@@ -1453,7 +1543,7 @@ mod tests {
     }
 
     #[test]
-    fn slicing_by_notes_counts_the_notes_that_start_in_the_part_kept() {
+    fn slicing_by_notes_counts_the_notes_heard_in_the_part_kept() {
         let mut s = state();
         let c = sample(&mut s);
         let sung = |from, key| Sung { from, to: from + 20_000, key, level: 1.0 };
@@ -1465,13 +1555,52 @@ mod tests {
         assert_eq!(edit_of(&s, c).slicing, Slicing::Notes);
         assert_eq!(s.create.slice_count(), 4);
         super::super::tests::paint_at(&mut s, 890.0, 411.0);
-        match &mut s.create.project.channels[c].sound {
-            Sound::Sample(_, e) => e.start = 0.5,
+        // Cut inside the second note: what is left of it (0.2 s) is still a note; a sliver would not be.
+        let start = |s: &mut State, at: f32| match &mut s.create.project.channels[c].sound {
+            Sound::Sample(_, e) => e.start = at / 120_000.0,
             _ => unreachable!(),
-        }
+        };
+        start(&mut s, 40_000.0);
+        assert_eq!(s.create.slice_count(), 3);
+        start(&mut s, 48_000.0);
         assert_eq!(s.create.slice_count(), 2);
         press(&mut s, Sp::Slicing);
         assert_eq!(edit_of(&s, c).slicing, Slicing::Whole, "and round again");
+    }
+
+    #[test]
+    fn the_second_row_trims_silence_and_has_the_small_switches() {
+        let mut s = state();
+        let c = sample(&mut s);
+        looked(&mut s, Cuts { sounds: (0.25, 0.75), ..Cuts::default() });
+        let drawn = |s: &mut State, t: Sp| {
+            super::super::tests::paint_at(s, 890.0, 411.0);
+            s.rect_of(Target::Create(Cr::Sound(t)))
+        };
+        assert!(drawn(&mut s, Sp::Mono).is_none() && drawn(&mut s, Sp::Reverse).is_some());
+        press(&mut s, Sp::More);
+        for t in [Sp::TrimSilence, Sp::Mono, Sp::SwapSides, Sp::Invert, Sp::Level, Sp::More] {
+            let r = drawn(&mut s, t).unwrap_or_else(|| panic!("{t:?}"));
+            assert!(r.h >= 36.0 && r.w >= TOUCH && r.x + r.w <= 890.5, "{t:?}: {r:?}");
+        }
+        assert!(drawn(&mut s, Sp::Reverse).is_none(), "one row at a time");
+        press(&mut s, Sp::TrimSilence);
+        let e = edit_of(&s, c);
+        assert_eq!((e.start, e.end), (0.25, 0.75));
+        assert!(drawn(&mut s, Sp::TrimSilence).is_none(), "nothing left to trim");
+        for t in [Sp::Mono, Sp::SwapSides, Sp::Invert, Sp::Level, Sp::Invert] {
+            press(&mut s, t);
+        }
+        let e = edit_of(&s, c);
+        assert_eq!((e.mono, e.swap, e.invert, e.level), (true, true, false, true));
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert!(edit_of(&s, c).invert, "each a step of undo");
+        press(&mut s, Sp::More);
+        assert!(drawn(&mut s, Sp::Reverse).is_some() && drawn(&mut s, Sp::Mono).is_none(), "and back");
+        // A sound with no silence about it has nothing to trim.
+        looked(&mut s, Cuts { sounds: (0.0, 1.0), ..Cuts::default() });
+        press(&mut s, Sp::More);
+        assert!(drawn(&mut s, Sp::TrimSilence).is_none() && drawn(&mut s, Sp::Mono).is_some());
     }
 
     #[test]
@@ -1485,7 +1614,8 @@ mod tests {
         looked(&mut s, Cuts::default());
         assert!(drawn(&mut s, Sp::Tune).is_none() && drawn(&mut s, Sp::ToNotes).is_none());
         let sung = |from, key| Sung { from, to: from + 9000, key, level: 1.0 };
-        looked(&mut s, Cuts { note: Some(45.0), tune: vec![sung(0, 60), sung(9000, 62)], ..Cuts::default() });
+        looked(&mut s, Cuts { tune: vec![sung(0, 60), sung(9000, 62)], ..Cuts::default() });
+        heard_note(&mut s, 45.0);
         for t in [Sp::Tune, Sp::ToNotes, Sp::Reset] {
             let r = drawn(&mut s, t).unwrap_or_else(|| panic!("{t:?}"));
             assert!(r.h >= 36.0 && r.w >= TOUCH && r.x + r.w <= 890.5, "{t:?}: {r:?}");
@@ -1494,7 +1624,8 @@ mod tests {
         // With every tool offered, none runs into another and the steppers still have room on a small phone.
         let f = |from, to, key| ear::Found { from, to, key, hold: None };
         let notes = vec![f(0, 9000, 60.0), f(9000, 18_000, 62.0)];
-        looked(&mut s, Cuts { note: Some(66.18), tune: vec![sung(0, 60), sung(9000, 62)], notes, ..Cuts::default() });
+        looked(&mut s, Cuts { tune: vec![sung(0, 60), sung(9000, 62)], notes, ..Cuts::default() });
+        heard_note(&mut s, 66.18);
         let knob_of_sound = |x: &&crate::state::Hit| matches!(x.target, Target::Create(Cr::Turn(id)) if id.slot == djsugar_studio::param::Slot::Source);
         for (w, h) in [(772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
             super::super::tests::paint_at(&mut s, w, h);
@@ -1528,7 +1659,8 @@ mod tests {
             let f = |from, to, key| ear::Found { from, to, key, hold: None };
             let notes = vec![f(0, 9000, 60.0), f(9000, 18_000, 62.0)];
             let tune = vec![sung(0, 60), sung(9000, 62)];
-            looked(&mut s, Cuts { note: Some(66.18), tune, notes, ..Cuts::default() });
+            looked(&mut s, Cuts { tune, notes, ..Cuts::default() });
+            heard_note(&mut s, 66.18);
             let wave = (0..512).map(|i| (i as f32 * 0.7).sin().abs() * (1.0 - (i % 128) as f32 / 140.0));
             s.create.panel.look.as_mut().unwrap().1 = wave.collect();
             let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));

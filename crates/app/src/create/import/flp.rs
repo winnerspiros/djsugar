@@ -138,7 +138,7 @@ struct Ins {
     levels: HashMap<usize, f32>,
 }
 
-/// An event about a mixer strip in [`PARAMS`] and automation links: 64 places a strip from one of these.
+/// An event about a mixer strip in `PARAMS` and automation links: 64 places a strip from one of these.
 fn strip_of(place: u16) -> Option<usize> {
     match place {
         0x7000.. => Some(usize::from(place - 0x7000) / 64),

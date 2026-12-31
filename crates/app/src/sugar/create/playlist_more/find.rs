@@ -184,6 +184,7 @@ fn also(act: Cr) -> &'static str {
             Mo::Alike | Mo::Others | Mo::Muted | Mo::After | Mo::Source(_) => "select",
             Mo::Loop(_) => "loop sample",
             Mo::Marks => "sections structure",
+            Mo::OnBar => "downbeat align phase grid beat",
             Mo::Chords(_) | Mo::PlayChords | Mo::PlayBass | Mo::ReadChords | Mo::NoChords => "harmony progression",
             _ => "",
         },

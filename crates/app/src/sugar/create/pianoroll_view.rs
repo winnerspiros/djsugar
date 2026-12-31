@@ -32,7 +32,7 @@ const COLUMN: f32 = 142.0;
 const NOTES: f32 = 300.0;
 /// With more notes than this in view they are drawn plain, without shadows and names.
 const MANY: usize = 600;
-const TINY: Style = Style::new(8.5, Weight::Bold, look::HEAD);
+const TINY: Style = Style::new(9.0, Weight::Bold, look::HEAD);
 
 /// Takes an open tool's panel of `n` knobs out of `body`, and says in how many columns they stand: beside the
 /// notes, as wide as the columns its height asks for but leaving the notes their share, or under them on an
@@ -438,7 +438,7 @@ impl Create {
                         vec![
                             one("Insert space", false, Pr::Space(true)),
                             one("Delete space", false, Pr::Space(false)),
-                            one("Marker at the cursor", false, Pr::MarkHere),
+                            one("Name this place", false, Pr::MarkHere),
                         ],
                     ),
                 ]

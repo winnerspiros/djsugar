@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use sugar_ui::{Painter, Style, Weight};
+use sugar_ui::{Painter, Style};
 
 use super::super::pianoroll::Roll;
 use super::super::pianoroll_chords::named;
@@ -13,7 +13,7 @@ use crate::sugar::fade;
 
 /// The least room, in pixels, a beat or a bar needs for its chord to be written in it.
 const ROOM: f32 = 40.0;
-const NAME: Style = Style::new(10.0, Weight::Semibold, kit::NOTE);
+const NAME: Style = Style { colour: kit::NOTE, ..kit::CAPTION };
 
 /// The keys that sound in each `unit` ticks of `pat` from unit `from` up to `to`, a bit each, into `out`: every
 /// pitched channel's that is not muted.
@@ -78,8 +78,10 @@ pub fn names(p: &mut Painter, roll: &mut Roll, project: &Project, pat: &Pattern)
     let mut free = r.x;
     for (i, name) in changes(&keys) {
         let tick = (from + i as u32) * unit;
-        let mut x = g.x_of(tick as f32) + 5.0;
-        if tick.is_multiple_of(every) {
+        // A chord that began before the view is named at its edge; a bar's number is only written in view.
+        let at = g.x_of(tick as f32);
+        let mut x = at.max(r.x) + 5.0;
+        if at >= r.x - 0.5 && tick.is_multiple_of(every) {
             roll.text.clear();
             let _ = write!(roll.text, "{}", tick / bar + 1);
             x += p.text_width(NAME, &roll.text) + 7.0;
@@ -93,11 +95,11 @@ pub fn names(p: &mut Painter, roll: &mut Roll, project: &Project, pat: &Pattern)
     roll.chord_keys = keys;
 }
 
-/// The steps of the pattern that go round while it plays, marked along the top of the ruler and lit a little
+/// The ticks of the pattern that go round while it plays, marked along the top of the ruler and lit a little
 /// over the notes.
 pub fn looped(p: &mut Painter, roll: &Roll, (from, to): (u32, u32)) {
     let (g, r) = (roll.grid, roll.grid.r);
-    let (a, b) = (g.x_of((from * STEP) as f32).max(r.x), g.x_of((to * STEP) as f32).min(r.x + r.w));
+    let (a, b) = (g.x_of(from as f32).max(r.x), g.x_of(to as f32).min(r.x + r.w));
     if b > a {
         p.rect(a, r.y - RULER, b - a, 3.0, 0.0, kit::PLAY);
         p.rect(a, r.y, b - a, r.h, 0.0, fade(kit::PLAY, 0x05));

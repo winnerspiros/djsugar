@@ -122,3 +122,35 @@ impl Mask {
         out.extend(before);
     }
 }
+
+/// Stretches of sound that one is held against to tell whether it is sudden.
+pub const PAST: usize = 6;
+
+/// Whether something starts so suddenly that a long window would smear noise out ahead of it, in any stretch of `x`
+/// of `N` samples past the first [`PAST`]. The first sample is the one before them all.
+pub fn sudden<const N: usize>(x: &[f32]) -> bool {
+    // What is new in each: the difference of neighbours leaves the bass out, which has no edges.
+    let mut before = x[0];
+    let power: Vec<f32> = x[1..]
+        .as_chunks::<N>()
+        .0
+        .iter()
+        .map(|s| s.iter().map(|v| (v - std::mem::replace(&mut before, *v)).powi(2)).sum())
+        .collect();
+    (PAST..power.len()).any(|i| power[i] > 10.0 * power[i - PAST..i].iter().sum::<f32>() / PAST as f32 + 1e-5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_is_sudden_wherever_it_falls_and_a_tone_is_not() {
+        for at in 6 * 96..15 * 96 {
+            let x: Vec<f32> = (0..=15 * 96).map(|i| if i > at { 0.5 } else { 0.0 }).collect();
+            assert!(sudden::<96>(&x), "{at}");
+        }
+        let tone: Vec<f32> = (0..=15 * 96).map(|i| (i as f32 * 0.2).sin()).collect();
+        assert!(!sudden::<96>(&tone));
+    }
+}

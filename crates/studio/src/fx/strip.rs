@@ -1,5 +1,6 @@
 //! A console channel in one slot: gate, equalizer, compressor and a little drive.
 
+use super::chain::play;
 use super::kit::{Glide, Over, bend};
 use super::presets::Preset;
 use super::{Block, Compressor, Effect, Eq, Gate, store};
@@ -179,19 +180,15 @@ impl Effect for Strip {
         part.set(knob, self.p[i]);
     }
 
-    fn process(&mut self, b: Block<'_>) {
+    fn process(&mut self, mut b: Block<'_>) {
         let n = b.left.len();
-        let transport = b.transport;
-        let mut run = |fx: &mut dyn Effect| {
-            fx.process(Block { left: &mut *b.left, right: &mut *b.right, key: None, transport });
-        };
-        run(&mut self.gate);
+        play(&mut b, &mut self.gate);
         if self.p[15] < 0.5 {
-            run(&mut self.eq);
-            run(&mut self.comp);
+            play(&mut b, &mut self.eq);
+            play(&mut b, &mut self.comp);
         } else {
-            run(&mut self.comp);
-            run(&mut self.eq);
+            play(&mut b, &mut self.comp);
+            play(&mut b, &mut self.eq);
         }
         let db = self.p[14];
         let gain = db_to_gain(db);

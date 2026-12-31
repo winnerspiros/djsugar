@@ -49,6 +49,8 @@ pub struct FlacWriter<W: Write + Seek> {
     window: Vec<f64>,
     eased: Vec<f64>,
     bits: Bits,
+    /// A block was not written whole.
+    broken: bool,
 }
 
 impl<W: Write + Seek> FlacWriter<W> {
@@ -69,6 +71,7 @@ impl<W: Write + Seek> FlacWriter<W> {
             window: predict::window(BLOCK),
             eased: Vec::new(),
             bits: Bits::default(),
+            broken: false,
         };
         w.out.write_all(b"fLaC")?;
         w.info()?;
@@ -89,8 +92,12 @@ impl<W: Write + Seek> FlacWriter<W> {
         self.out.write_all(&b)
     }
 
-    /// Adds interleaved stereo, each sample within the file's bits.
+    /// Adds interleaved stereo, each sample within the file's bits. After an error nothing more is written: half a
+    /// block at its end is less harm than another behind it.
     pub fn push(&mut self, samples: &[i32]) -> io::Result<()> {
+        if !samples.len().is_multiple_of(2) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "stereo comes in pairs"));
+        }
         let mut rest = samples;
         while !rest.is_empty() {
             let (now, after) = rest.split_at(rest.len().min(2 * BLOCK - self.pending.len()));
@@ -121,6 +128,10 @@ impl<W: Write + Seek> FlacWriter<W> {
     }
 
     fn block(&mut self) -> io::Result<()> {
+        if self.broken {
+            return Err(io::Error::other("the file broke off before"));
+        }
+        self.broken = true;
         let pairs = self.pending.as_chunks::<2>().0;
         let n = pairs.len();
         if n != self.window.len() {
@@ -163,6 +174,7 @@ impl<W: Write + Seek> FlacWriter<W> {
         self.blocks += 1;
         self.samples += n as u64;
         self.pending.clear();
+        self.broken = false;
         Ok(())
     }
 }
