@@ -1,5 +1,5 @@
-//! Pads, slices and multi-samples in Create: their sounds decoded once and handed to the studio, a song or loop
-//! cut across pads at its hits, and the multi-sample files a device holds.
+//! Pads, slices, multi-samples and zones laid out by hand in Create: their sounds decoded once and handed to
+//! the studio, a song or loop cut across pads at its hits, and the multi-sample files a device holds.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,9 @@ use studio::instrument::{DRUM_PARTS, drum_hit, kits::made};
 use studio::onsets::{Hit, Onsets, crossing, cut};
 
 pub use studio::instrument::kit::{BANK, Kit, LAYERS, Layer, Order, PADS, Pad, Played, Source, Turn};
+pub use studio::instrument::map::{Map, Zone};
 
+use super::cue;
 use super::render::{RATE, put};
 use super::sound::{Heard, hear};
 
@@ -34,6 +36,25 @@ pub fn read(path: &Path) -> Option<studio::Sample> {
 pub struct Loaded {
     pub regions: Vec<Region>,
     pub sounds: Vec<Arc<studio::Sample>>,
+    /// The file each sound is, where it has one of its own.
+    files: Vec<PathBuf>,
+}
+
+impl Loaded {
+    /// The same as zones to lay out by hand, this being preset `n` of the multi-sample at `path`.
+    pub fn map(&self, path: &Path, n: u16) -> Map {
+        let zone = |r: &Region| {
+            let own = self.files.get(r.sample as usize);
+            let name = own.map_or_else(|| format!("{}", r.sample + 1), |f| stem(f));
+            let of = || Source::Of { file: path.to_owned(), preset: n, sound: r.sample };
+            Zone { name, source: own.map_or_else(of, |f| Source::File(f.clone())), region: r.clone() }
+        };
+        Map { zones: self.regions.iter().map(zone).collect() }
+    }
+}
+
+fn stem(f: &Path) -> String {
+    f.file_stem().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 fn has(path: &Path, extension: &str) -> bool {
@@ -213,16 +234,21 @@ pub fn load(path: &Path, n: u16) -> Option<Loaded> {
         let font = SoundFont::open(&file).ok()?;
         let place = font.presets().get(usize::from(n)).or(font.presets().first())?.0;
         let (regions, sounds) = font.load(place);
-        return (!regions.is_empty()).then(|| Loaded { regions, sounds: sounds.into_iter().map(Arc::new).collect() });
+        return (!regions.is_empty()).then(|| Loaded {
+            regions,
+            sounds: sounds.into_iter().map(Arc::new).collect(),
+            files: Vec::new(),
+        });
     }
     let Said { mut regions, files, .. } = regions(path)?;
-    let mut sounds = Vec::new();
+    let (mut sounds, mut kept) = (Vec::new(), Vec::new());
     let mut places: Vec<Option<(u32, multi::Marks)>> = Vec::new();
     for f in &files {
         let sound = read(f);
         let marks = sound.as_ref().filter(|_| has(f, "wav")).and_then(|_| std::fs::read(f).ok());
         places.push(sound.map(|s| {
             sounds.push(Arc::new(s));
+            kept.push(f.clone());
             (sounds.len() as u32 - 1, marks.map(|b| multi::wav_marks(&b)).unwrap_or_default())
         }));
     }
@@ -238,7 +264,7 @@ pub fn load(path: &Path, n: u16) -> Option<Loaded> {
         }
         true
     });
-    (!regions.is_empty()).then_some(Loaded { regions, sounds })
+    (!regions.is_empty()).then_some(Loaded { regions, sounds, files: kept })
 }
 
 /// The keys and velocities each region of preset `n` covers, without decoding a sound.
@@ -252,7 +278,7 @@ pub fn map(path: &Path, n: u16) -> Vec<((u8, u8), (u8, u8))> {
 
 /// The names of the presets the multi-sample at `path` has; its own name when it is a single one.
 pub fn presets(path: &Path) -> Vec<String> {
-    let own = || vec![path.file_stem().unwrap_or_default().to_string_lossy().into_owned()];
+    let own = || vec![stem(path)];
     if !has(path, "sf2") {
         return own();
     }
@@ -291,6 +317,37 @@ impl Sounds {
         s
     }
 
+    fn load(&mut self, path: &Path, n: u16) -> Option<Arc<Loaded>> {
+        self.multis.entry((path.to_owned(), n)).or_insert_with(|| load(path, n).map(Arc::new)).clone()
+    }
+
+    /// `source`'s place in the bank and its length, put there if `placed` has it not yet; `raw` decodes a file.
+    fn place(
+        &mut self,
+        source: &Source,
+        placed: &mut HashMap<Source, Option<(u32, usize)>>,
+        (sp, bank): (&mut studio::Project, &mut studio::Bank),
+        raw: &mut dyn FnMut(&Path) -> Option<Arc<studio::Sample>>,
+    ) -> Option<(u32, usize)> {
+        if let Some(there) = placed.get(source) {
+            return *there;
+        }
+        let (sound, path) = match source {
+            Source::Drum(n) => (Some(self.drum(*n)), Path::new(part_name(*n))),
+            Source::Made(name) => (self.made(name), Path::new(name)),
+            Source::File(f) => (raw(f), f.as_path()),
+            Source::Of { file, preset, sound } => {
+                (self.load(file, *preset).and_then(|l| l.sounds.get(*sound as usize).cloned()), file.as_path())
+            }
+        };
+        let got = sound.map(|s| {
+            let len = s.len();
+            (put(sp, bank, path, s), len)
+        });
+        placed.insert(source.clone(), got);
+        got
+    }
+
     /// The regions `kit` plays, its sounds put in the bank; `raw` decodes a file.
     pub fn kit(
         &mut self,
@@ -299,18 +356,20 @@ impl Sounds {
         bank: &mut studio::Bank,
         mut raw: impl FnMut(&Path) -> Option<Arc<studio::Sample>>,
     ) -> Vec<Region> {
-        let mut placed: HashMap<Source, Option<(u32, usize)>> = HashMap::new();
-        kit.regions(|source| {
-            *placed.entry(source.clone()).or_insert_with(|| {
-                let (sound, path) = match source {
-                    Source::Drum(n) => (self.drum(*n), Path::new(part_name(*n))),
-                    Source::Made(name) => (self.made(name)?, Path::new(name)),
-                    Source::File(f) => (raw(f)?, f.as_path()),
-                };
-                let len = sound.len();
-                Some((put(sp, bank, path, sound), len))
-            })
-        })
+        let mut placed = HashMap::new();
+        kit.regions(|source| self.place(source, &mut placed, (sp, bank), &mut raw))
+    }
+
+    /// The regions of zones laid out by hand, as [`Sounds::kit`] has a kit's.
+    pub fn zones(
+        &mut self,
+        map: &Map,
+        sp: &mut studio::Project,
+        bank: &mut studio::Bank,
+        mut raw: impl FnMut(&Path) -> Option<Arc<studio::Sample>>,
+    ) -> Vec<Region> {
+        let mut placed = HashMap::new();
+        map.regions(|source| self.place(source, &mut placed, (sp, bank), &mut raw).map(|p| p.0))
     }
 
     /// The regions of the multi-sample at `path`, its sounds put in the bank.
@@ -321,7 +380,7 @@ impl Sounds {
         sp: &mut studio::Project,
         bank: &mut studio::Bank,
     ) -> Option<Vec<Region>> {
-        let made = self.multis.entry((path.to_owned(), n)).or_insert_with(|| load(path, n).map(Arc::new)).clone()?;
+        let made = self.load(path, n)?;
         let ids: Vec<u32> = made.sounds.iter().map(|s| put(sp, bank, path, s.clone())).collect();
         Some(made.regions.iter().map(|r| Region { sample: ids[r.sample as usize], ..r.clone() }).collect())
     }
@@ -332,6 +391,31 @@ pub fn part_name(n: u8) -> &'static str {
     DRUM_PARTS[usize::from(n).min(DRUM_PARTS.len() - 1)]
 }
 
+/// A sound picked for a zone: where it goes, from its name, the file's own word or its pitch as heard.
+#[derive(Debug)]
+pub struct Found {
+    pub sound: Arc<studio::Sample>,
+    /// Its key, its cents after the point.
+    pub key: f32,
+    pub looped: Option<(usize, usize)>,
+}
+
+/// Reads the file at `path` for a zone; `key` is where it goes when nothing tells.
+pub fn found(path: &Path, key: u8) -> Option<Found> {
+    let sound = read(path)?;
+    let marks = if has(path, "wav") { std::fs::read(path).map(|b| multi::wav_marks(&b)).ok() } else { None };
+    let marks = marks.unwrap_or_default();
+    let said = multi::key_in(&path.to_string_lossy()).or(marks.root).map(f32::from);
+    let heard = studio::pitch::note(&sound, 0, sound.len());
+    // The note heard says how far off a said one is, unless it is another note.
+    let key = match (said, heard) {
+        (Some(s), Some(h)) if (h - s).abs() < 0.6 => h,
+        (Some(s), _) => s,
+        (None, h) => h.unwrap_or(f32::from(key)),
+    };
+    Some(Found { sound: Arc::new(sound), key, looped: marks.looped })
+}
+
 /// Frames to a bar of the drawn wave.
 const BIN: usize = 256;
 
@@ -340,7 +424,7 @@ const BIN: usize = 256;
 pub struct Look {
     pub source: Source,
     peaks: Vec<f32>,
-    frames: usize,
+    pub frames: usize,
     pub seconds: f64,
     pub heard: Heard,
     pub onsets: Onsets,
@@ -350,14 +434,20 @@ pub struct Look {
     calm: Vec<u8>,
 }
 
+/// A source's sound by itself, for work beside the screen.
+pub fn sound(source: &Source) -> Option<Arc<studio::Sample>> {
+    Some(match source {
+        Source::Drum(n) => Arc::new(drum_hit(usize::from(*n), RATE as f32)),
+        Source::Made(name) => Arc::new(made(name, RATE as f32)?),
+        Source::File(f) => Arc::new(read(f)?),
+        Source::Of { file, preset, sound } => load(file, *preset)?.sounds.get(*sound as usize)?.clone(),
+    })
+}
+
 impl Look {
     pub fn of(source: &Source) -> Option<Self> {
-        let s = match source {
-            Source::Drum(n) => drum_hit(usize::from(*n), RATE as f32),
-            Source::Made(name) => made(name, RATE as f32)?,
-            Source::File(f) => read(f)?,
-        };
-        Some(Self::new(source.clone(), &s))
+        let sound = sound(source)?;
+        Some(Self::new(source.clone(), &sound))
     }
 
     fn new(source: Source, s: &studio::Sample) -> Self {
@@ -485,6 +575,12 @@ pub fn chop(path: &Path, sense: f32) -> Option<(Kit, Look, Arc<studio::Sample>)>
         look.heard.bpm = look.heard.bpm.map(|b| whole_beats(look.seconds, b));
     }
     let bpm = look.heard.bpm.map(|b| b as f32);
+    // A file that says itself where to cut is cut there.
+    let marks = cue::read(path);
+    if (1..PADS).contains(&marks.len()) {
+        let own = look.shares(&cut(&marks, look.frames, 0));
+        return Some((Kit::slices(path, &own, bpm), look, Arc::new(s)));
+    }
     Some((Kit::slices(path, &look.at_hits(span, sense), bpm), look, Arc::new(s)))
 }
 
@@ -664,7 +760,6 @@ mod tests {
         let (keys, kit) = (dir.join("Keys"), dir.join("Sfz").join("Samples"));
         std::fs::create_dir_all(&keys).unwrap();
         std::fs::create_dir_all(&kit).unwrap();
-        std::fs::create_dir_all(dir.join("Kept")).unwrap();
         for n in ["Keys C3.wav", "Keys C4.wav"] {
             write(&keys.join(n), 1000, |i| (i as f32 * 0.05).sin());
         }
@@ -679,6 +774,10 @@ mod tests {
         assert_eq!((l.regions.len(), l.sounds.len(), l.regions[0].sample), (1, 1, 0), "the one that is there");
         assert_eq!(load(&found[2], 0).unwrap().regions.len(), 2);
         assert_eq!(map(&found[2], 0), [((0, 54), (1, 127)), ((55, 127), (1, 127))]);
+        // Laid out by hand, it is the same regions over the same sounds.
+        let m = load(&found[2], 0).unwrap().map(&found[2], 0);
+        assert_eq!(m.zones[1].source, Source::File(keys.join("Keys C4.wav")));
+        assert_eq!((m.zones[1].name.as_str(), m.zones[1].region.root), ("Keys C4", Some(60)));
         assert!(load(&found[1], 0).is_none() && presets(&found[1]).is_empty());
         assert_eq!(presets(&found[2]), ["Keys"]);
         let _ = std::fs::remove_dir_all(dir);

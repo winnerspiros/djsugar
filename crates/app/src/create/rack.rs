@@ -12,7 +12,7 @@ use djsugar_studio::instrument::wavetable::{OWN, Sheet, TABLES};
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
-use super::pads::Kit;
+use super::pads::{Kit, Map};
 use super::render::TICK;
 use super::sound::{Edit, Slicing};
 use super::strips::Ear;
@@ -45,6 +45,8 @@ pub enum Sound {
     Table(PathBuf),
     /// The deep synth with a wavetable drawn or taken in, kept in the project itself.
     Wave(Arc<Sheet>),
+    /// A multi-sample laid out by hand.
+    Zones(Map),
 }
 
 /// Where a hardware channel's notes go.
@@ -380,7 +382,9 @@ impl Channel {
                 spec
             }
             Sound::Sample(..) => InstrumentSpec::new(Inst::Sampler { sample: 0, slices: Vec::new() }),
-            Sound::Kit(_) | Sound::Multi(..) => InstrumentSpec::new(Inst::Zones { regions: Vec::new() }),
+            Sound::Kit(_) | Sound::Multi(..) | Sound::Zones(_) => {
+                InstrumentSpec::new(Inst::Zones { regions: Vec::new() })
+            }
             Sound::Table(_) | Sound::Wave(_) => own_table(),
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].spec(),
             Sound::Studio(spec) => spec.clone(),

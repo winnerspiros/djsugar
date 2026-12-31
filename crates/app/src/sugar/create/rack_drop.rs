@@ -36,6 +36,8 @@ enum Land {
     Song,
     /// On a pad of the open kit.
     Pad(usize, Rect),
+    /// On the zones laid out by hand, at this key.
+    Zone(u8, Rect),
 }
 
 /// How far past the browser's edge a row is dragged before it lifts out.
@@ -72,6 +74,9 @@ impl Create {
             }
             SONG if self.bars.areas[2].hit(x, y) => Some(Land::Song),
             SOUND => {
+                if let Some((key, r)) = self.zones_under((x, y)) {
+                    return matches!(c.what, Browsed::File(_)).then_some(Land::Zone(key, r));
+                }
                 Self::pad_source(&c.what)?;
                 self.pad_under(s, (x, y)).map(|(i, r)| Land::Pad(i, r))
             }
@@ -85,6 +90,11 @@ impl Create {
             Some(Land::Pad(i, _)) => {
                 if let Some(source) = Self::pad_source(&c.what) {
                     self.onto_pad(s, i, &c.name, source);
+                }
+            }
+            Some(Land::Zone(key, _)) => {
+                if let Browsed::File(f) = c.what {
+                    self.add_zone(c.name, f, Some(key));
                 }
             }
             Some(Land::On(i, _)) => {
@@ -144,6 +154,7 @@ impl Create {
         let (text, lit) = match land {
             Some(Land::On(i, r)) => (format!("Replace {}", self.project.channels[i].name), Some(inner(r))),
             Some(Land::New) => ("New channel".into(), Some(inner(self.bars.areas[0]))),
+            Some(Land::Zone(_, r)) => ("Onto the keys".into(), Some(inner(r))),
             Some(Land::Pad(i, r)) => (format!("Onto pad {}", i + 1), Some(inner(r))),
             Some(Land::Song) => ("Onto the song".into(), Some(inner(self.bars.areas[2]))),
             None => ("Let go to put it back".into(), None),

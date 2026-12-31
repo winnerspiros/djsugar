@@ -135,7 +135,7 @@ fn source(ch: &Channel, slides: bool, made: Option<Inst>) -> Option<studio::Trac
         });
     };
     match &ch.sound {
-        Sound::Sample(..) | Sound::Kit(_) | Sound::Multi(..) => {
+        Sound::Sample(..) | Sound::Kit(_) | Sound::Multi(..) | Sound::Zones(_) => {
             spec.kind = made?;
             // A slid note carries the one before it over to its key.
             if slides {
@@ -588,6 +588,10 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             Sound::Kit(kit) => {
                 let Decoded { files, sounds, crew, build, .. } = &mut *decoded;
                 Some(sounds.kit(kit, &mut sp, &mut bank, |f| raw(files, crew, *build, f)))
+            }
+            Sound::Zones(map) => {
+                let Decoded { files, sounds, crew, build, .. } = &mut *decoded;
+                Some(sounds.zones(map, &mut sp, &mut bank, |f| raw(files, crew, *build, f)))
             }
             Sound::Multi(path, n) => decoded.multi(path, *n, &mut sp, &mut bank),
             _ => None,

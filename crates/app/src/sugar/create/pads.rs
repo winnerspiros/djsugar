@@ -24,6 +24,7 @@ use self::menu::source_name;
 use super::kit::{self, S1, S2};
 use super::rack_drop::Browsed;
 use super::style_icons::Icon;
+use super::zones::Zn;
 use super::{Cr, Create, DIM, LABEL, SMALL, STEP, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, own_dirs, say, stem};
 use crate::create::Channel;
 use crate::create::look;
@@ -106,9 +107,9 @@ const UPRIGHT: f32 = 640.0;
 const TWICE: Duration = Duration::from_millis(350);
 const BANKS: [&str; PADS / BANK] = ["A", "B", "C", "D"];
 /// Points a finger goes to turn a dial all the way.
-const TURN: f32 = 200.0;
+pub(super) const TURN: f32 = 200.0;
 /// How near a cut a finger takes hold of it.
-const NEAR: f32 = 24.0;
+pub(super) const NEAR: f32 = 24.0;
 /// How long a pad stays lit once hit.
 const FLASH: Duration = Duration::from_millis(220);
 /// Sounds whose looks are kept.
@@ -116,7 +117,7 @@ const LOOKS: usize = 12;
 /// The height of a row of tools, and of a layer's.
 const TOOL: f32 = 48.0;
 const LINE: f32 = 42.0;
-const DIAL_H: f32 = 62.0;
+pub(super) const DIAL_H: f32 = 62.0;
 const FILE_ROW: f32 = 48.0;
 /// The width of the switches under the pads, and of the one to the instrument's knobs.
 const LEVELS: f32 = 56.0;
@@ -160,6 +161,7 @@ struct Open {
     n: u16,
     names: Vec<String>,
     map: Vec<((u8, u8), (u8, u8))>,
+    loaded: Option<Arc<Loaded>>,
 }
 
 pub struct Panel {
@@ -304,8 +306,13 @@ impl Panel {
             || !self.ringing.is_empty()
     }
 
-    fn look(&self, of: &Source) -> Option<&Look> {
+    pub(super) fn look(&self, of: &Source) -> Option<&Look> {
         self.looks.iter().find(|l| l.0 == *of)?.1.as_ref()
+    }
+
+    /// The wave as last drawn, and the shares of the sound at its sides.
+    pub(super) fn wave_at(&self) -> (Rect, (f32, f32)) {
+        (self.wave, self.seen)
     }
 
     fn keep_look(&mut self, of: Source, look: Option<Look>) {
@@ -355,7 +362,10 @@ impl Create {
 
     /// Whether the open channel is pads or a multi-sample, which the SOUND section shows here.
     pub(super) fn pads_open(&self) -> bool {
-        self.project.channels.get(self.channel).is_some_and(|c| matches!(c.sound, Sound::Kit(_) | Sound::Multi(..)))
+        self.project
+            .channels
+            .get(self.channel)
+            .is_some_and(|c| matches!(c.sound, Sound::Kit(_) | Sound::Multi(..) | Sound::Zones(_)))
     }
 
     /// The chosen pad's key.
@@ -786,9 +796,19 @@ impl Create {
             self.chop(s, stem(f), f.to_owned());
         } else if self.kit().is_some() {
             self.add_layer(s, &stem(f), Source::File(f.to_owned()));
+        } else if self.zones_open() {
+            self.add_zone(stem(f), f.to_owned(), None);
         } else {
             self.new_channel(&stem(f), Browsed::File(f.to_owned()));
         }
+    }
+
+    /// The open multi-sample's zones to lay out by hand, once it is loaded.
+    pub(super) fn opened_map(&self) -> Option<pads::Map> {
+        let o = &self.pads.open;
+        let same =
+            matches!(&self.project.channels[self.channel].sound, Sound::Multi(p, n) if (p, *n) == (&o.path, o.n));
+        Some(o.loaded.as_ref().filter(|_| same)?.map(&o.path, o.n))
     }
 
     /// The loop the kit is cut from and pad `i`'s part of it.
@@ -832,12 +852,14 @@ impl Create {
         }
     }
 
-    /// On a channel of one sample: it cut across the pads of a new channel. Returns where the next button goes.
+    /// What else a channel's sound can become: one sample cut across pads or put on zones, an instrument recorded.
+    /// Returns where the next button goes.
     pub(super) fn to_pads_chip(&self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
         if !matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
-            return r.x;
+            return self.to_keys_chip(p, s, r);
         }
-        chip(p, s, r, "To pads", self.pads.chopping.is_some(), Cr::Pads(Pd::ChopOpen)) + 6.0
+        let x = chip(p, s, r, "To pads", self.pads.chopping.is_some(), Cr::Pads(Pd::ChopOpen)) + 6.0;
+        chip(p, s, Rect { x, ..r }, "To zones", false, Cr::Zones(Zn::OfSample)) + 6.0
     }
 
     fn chop(&mut self, s: &mut State, name: String, path: PathBuf) {
@@ -931,7 +953,7 @@ impl Create {
                 return say(s, format!("{} has nothing that can be played", stem(&path)));
             }
             if let Some(live) = &mut self.live {
-                live.decoded().keep_multi(&path, n, loaded);
+                live.decoded().keep_multi(&path, n, loaded.clone());
             }
             let name = names.get(usize::from(n)).cloned().unwrap_or_else(|| stem(&path));
             let sound = Sound::Multi(path.clone(), n);
@@ -941,7 +963,7 @@ impl Create {
                 self.project.channels[channel].name = name;
                 self.audition();
             }
-            self.pads.open = Open { path, n, names, map };
+            self.pads.open = Open { path, n, names, map, loaded };
         }
     }
 
@@ -956,8 +978,10 @@ impl Create {
     pub(super) fn pads_section(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let r = Rect::new(r.x + S2, r.y + S2, r.w - 2.0 * S2, r.h - 2.0 * S2);
         self.pads.lists = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
-        if self.kit().is_none() {
-            return self.multi_view(p, s, r);
+        match &self.project.channels[self.channel].sound {
+            Sound::Kit(_) => {}
+            Sound::Zones(_) => return self.zones_view(p, s, r),
+            _ => return self.multi_view(p, s, r),
         }
         (self.pads.step_box, self.pads.shelf.list) = (Rect::new(0.0, 0.0, 0.0, 0.0), None);
         // On a phone held upright the pads stand over their page, else beside it.
@@ -1095,7 +1119,14 @@ impl Create {
     }
 
     /// Draws `source` between shares `seen`, the parts in `bright` lit; what holds the picture is kept for touches.
-    fn draw_wave(&mut self, p: &mut Painter, r: Rect, source: &Source, seen: (f32, f32), bright: (f32, f32)) {
+    pub(super) fn draw_wave(
+        &mut self,
+        p: &mut Painter,
+        r: Rect,
+        source: &Source,
+        seen: (f32, f32),
+        bright: (f32, f32),
+    ) {
         self.want_look(source);
         (self.pads.wave, self.pads.seen) = (r, seen);
         p.rect(r.x, r.y, r.w, r.h, kit::R2, kit::INK0);
@@ -1270,8 +1301,12 @@ impl Create {
             self.pads.opening = Some((self.channel, path.clone(), n, aside("create-multi", work)));
         }
         let left = Rect::new(r.x, r.y, r.w * 0.4, r.h);
-        p.text_in(left.x, left.y + 24.0, left.w - KNOBS - 6.0, kit::CAPTION, "SFZ, soundfonts, folders of notes");
+        let room = left.w - 2.0 * KNOBS - 12.0;
+        p.text_in(left.x, left.y + 24.0, room, kit::CAPTION, "SFZ, soundfonts, folders of notes");
         self.knobs_chip(p, s, Rect::new(left.x + left.w - KNOBS, left.y, KNOBS, 40.0));
+        let own = Rect::new(left.x + left.w - 2.0 * KNOBS - 6.0, left.y, KNOBS, 40.0);
+        let (label, t) = if path.as_os_str().is_empty() { ("New zones", Zn::New) } else { ("Edit zones", Zn::Own) };
+        chip(p, s, own, label, false, Cr::Zones(t));
         let list = Rect::new(left.x, left.y + 46.0, left.w, left.h - 46.0);
         let files = self.pads.files.clone().unwrap_or_default();
         if files.is_empty() {
@@ -1895,7 +1930,8 @@ mod tests {
                             let keys = (20 + k * 9, 28 + k * 9);
                             [(keys, (1, 60)), (keys, (61, 127))]
                         });
-                        s.create.pads.open = Open { path: "/x/Piano.sf2".into(), n: 1, names, map: map.collect() };
+                        s.create.pads.open =
+                            Open { path: "/x/Piano.sf2".into(), n: 1, names, map: map.collect(), loaded: None };
                     }
                     _ => {
                         s.create.pads.page = KITS;

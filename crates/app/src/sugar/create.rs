@@ -72,6 +72,7 @@ mod style_icons;
 mod style_marks;
 mod wave;
 mod wave_draw;
+mod zones;
 use crate::create::arrange;
 use crate::create::ideas;
 use crate::create::live::Live;
@@ -199,6 +200,7 @@ pub enum Cr {
     Wave(wave::Wt),
     /// The pads, slices and multi-samples of the SOUND section.
     Pads(pads::Pd),
+    Zones(zones::Zn),
     /// An empty pattern's invite: the starter beat put in its steps.
     Starter,
     /// The next style's beat.
@@ -347,6 +349,7 @@ pub struct Create {
     panel: sound::Panel,
     wave: Box<wave::Page>,
     pads: Box<pads::Panel>,
+    zones: Box<zones::Panel>,
     editor: edit::Editor,
     rec: record::Recorder,
     /// The next beat its button gives; keys heard lately.
@@ -447,6 +450,7 @@ impl Default for Create {
             panel: sound::Panel::default(),
             wave: Box::default(),
             pads: Box::default(),
+            zones: Box::default(),
             editor: edit::Editor::default(),
             rec: record::Recorder::default(),
             beat: 0,
@@ -544,6 +548,7 @@ impl Create {
             || self.heard_note.busy()
             || self.shell_moves()
             || self.pads.busy()
+            || self.zones.busy()
             || self.desk.busy()
             || self.rec.busy()
             || self.editor.busy()
@@ -785,6 +790,7 @@ impl Create {
         self.roll_tick();
         self.roll_heard(s);
         self.pads_tick(s);
+        self.zones_tick(s);
         self.ed_tick(s);
         self.rec_tick(s);
         self.desk_tick(s);
@@ -824,6 +830,7 @@ impl Create {
             Cr::Wave(t) => self.wave_press(s, t),
             Cr::Rack(t) => self.rack_press(s, t),
             Cr::Pads(t) => self.pads_press(s, t),
+            Cr::Zones(t) => self.zones_press(s, t),
             Cr::Edit(t) => self.ed_press(s, t),
             Cr::Rec(t) => self.rec_press(s, t),
             Cr::Shell(t) => self.shell_press(t),
@@ -1048,6 +1055,7 @@ impl Create {
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Wave(t), _) => self.wave_drag(t, (x, y)),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
+            (Cr::Zones(t), _) => self.zones_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_) | sound::Sp::Own(_)), Some(Grab::Level(from))) => {
                 self.presets_drag(from, dy)
             }
@@ -1078,6 +1086,9 @@ impl Create {
         }
         if let Cr::Pads(t) = t {
             return self.pads_release(s, t, at);
+        }
+        if let Cr::Zones(t) = t {
+            return self.zones_release(t);
         }
         if let Cr::Rec(_) = t {
             self.rec_release();
@@ -1582,6 +1593,7 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         },
         Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
+        Sound::Zones(_) => (Icon::Keys, kit::AUDIO, "Zones"),
         Sound::Table(_) | Sound::Wave(_) => (Icon::Bass, kit::NOTE, "Table"),
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),

@@ -23,6 +23,22 @@ pub enum Source {
     /// One of the designed drums, by its preset's name.
     Made(String),
     File(PathBuf),
+    /// One of the sounds of a multi-sample, by its place there.
+    Of {
+        file: PathBuf,
+        preset: u16,
+        sound: u32,
+    },
+}
+
+impl Source {
+    /// The file it is in, to be read or changed.
+    pub fn file_mut(&mut self) -> Option<&mut PathBuf> {
+        match self {
+            Source::Drum(_) | Source::Made(_) => None,
+            Source::File(f) | Source::Of { file: f, .. } => Some(f),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -458,7 +474,7 @@ impl Kit {
     /// Every place that names a file, to be read or changed.
     pub fn files(&mut self) -> impl Iterator<Item = &mut PathBuf> {
         let layers = self.pads.iter_mut().flat_map(|p| &mut p.layers);
-        let files = layers.filter_map(|l| if let Source::File(f) = &mut l.source { Some(f) } else { None });
+        let files = layers.filter_map(|l| l.source.file_mut());
         self.cut.iter_mut().chain(files)
     }
 

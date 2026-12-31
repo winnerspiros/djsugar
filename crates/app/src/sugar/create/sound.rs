@@ -1470,7 +1470,8 @@ mod tests {
         // With every tool offered, none runs into another and the steppers still have room on a small phone.
         let f = |from, to, key| ear::Found { from, to, key, hold: None };
         let notes = vec![f(0, 9000, 60.0), f(9000, 18_000, 62.0)];
-        looked(&mut s, Cuts { note: Some(66.18), tune: vec![sung(0, 60), sung(9000, 62)], notes, ..Cuts::default() });
+        looked(&mut s, Cuts { tune: vec![sung(0, 60), sung(9000, 62)], notes, ..Cuts::default() });
+        heard_note(&mut s, 66.18);
         let knob_of_sound = |x: &&crate::state::Hit| matches!(x.target, Target::Create(Cr::Turn(id)) if id.slot == djsugar_studio::param::Slot::Source);
         for (w, h) in [(772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
             super::super::tests::paint_at(&mut s, w, h);
@@ -1504,7 +1505,8 @@ mod tests {
             let f = |from, to, key| ear::Found { from, to, key, hold: None };
             let notes = vec![f(0, 9000, 60.0), f(9000, 18_000, 62.0)];
             let tune = vec![sung(0, 60), sung(9000, 62)];
-            looked(&mut s, Cuts { note: Some(66.18), tune, notes, ..Cuts::default() });
+            looked(&mut s, Cuts { tune, notes, ..Cuts::default() });
+            heard_note(&mut s, 66.18);
             let wave = (0..512).map(|i| (i as f32 * 0.7).sin().abs() * (1.0 - (i % 128) as f32 / 140.0));
             s.create.panel.look.as_mut().unwrap().1 = wave.collect();
             let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
