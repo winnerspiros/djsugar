@@ -200,8 +200,18 @@ impl Create {
             || self.live.as_ref().is_some_and(|l| {
                 l.telemetry().voices() > 0
                     || self.desk.meters.first().is_some_and(|m| m.level() > 1e-3)
-                    || (t.load - l.telemetry().load().clamp(0.0, 1.0)).abs() > 0.01
+                    || t.load > 0.01
             })
+    }
+
+    /// The load shown follows the engine's, and goes to nothing once nothing sounds: at every screen, so that it
+    /// comes to rest where the meter is not drawn too.
+    pub(super) fn transport_tick(&mut self) {
+        let sounds = |l: &&Live| l.playing() || l.telemetry().voices() > 0;
+        let now = self.live.as_ref().filter(sounds).map_or(0.0, |l| l.telemetry().load().clamp(0.0, 9.99));
+        let t = &mut self.transport;
+        t.load += (now.min(1.0) - t.load) * 0.1;
+        t.peak = t.peak.max(now);
     }
 
     /// Steps counted in before playing, when counting in is on.
@@ -611,12 +621,8 @@ impl Create {
     pub(super) fn engine_well(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let t = Target::Create(Cr::Transport(Tp::Open(Sheet::Engine)));
         kit::well(p, r);
-        let told = self.live.as_ref().map(|l| (l.telemetry().load().clamp(0.0, 9.99), l.telemetry()));
-        let (now, voices, late) = told.map_or((0.0, 0, 0), |(l, t)| (l, t.voices(), t.late()));
-        let tp = &mut self.transport;
-        tp.load += (now.min(1.0) - tp.load) * 0.1;
-        tp.peak = tp.peak.max(now);
-        let load = tp.load;
+        let (voices, late) = self.live.as_ref().map_or((0, 0), |l| (l.telemetry().voices(), l.telemetry().late()));
+        let load = self.transport.load;
         let ink = kit::LEVELS[if load < 0.6 { 0 } else { usize::from(load >= 0.85) + 1 }];
         let mut line = std::mem::take(&mut self.bars.line);
         line.clear();
@@ -1272,22 +1278,25 @@ mod tests {
     fn the_bar_fits_every_width() {
         for w in [1000.0, 1100.0, 1280.0, 1366.0, 1536.0, 1700.0, 1839.0, 1840.0, 1920.0, 2560.0] {
             let s = open((w, 900.0));
-            let y = s.rect_of(Target::Create(Cr::Play)).unwrap().y;
-            let row: Vec<_> =
-                s.hits.iter().filter(|h| (h.rect.y - y).abs() < 1.0).map(|h| (h.rect, h.target)).collect();
+            let level = Cr::Turn(ParamId::new(0, Slot::Strip, STRIP_GAIN));
+            // The transport, and the second row where there is one.
+            let rows =
+                [Cr::Play, level].map(|t| s.rect_of(Target::Create(t)).unwrap_or_else(|| panic!("{t:?} at {w}")));
+            // The docked browser beside the second row has tabs of its own.
+            let bar = s.hits.iter().filter(|h| !matches!(h.target, Target::Create(Cr::BrowseTab(_) | Cr::Find)));
+            let row: Vec<_> = bar.map(|h| (h.rect, h.target)).collect();
+            let on = |y: f32| row.iter().filter(move |h| h.0.y < y + 40.0 && h.0.y + h.0.h > y + 8.0 && h.0.h <= TOUCH);
+            let row: Vec<_> = on(rows[0].y).chain(on(rows[1].y).filter(|_| rows[1].y > rows[0].y + 1.0)).collect();
             for (i, (a, t)) in row.iter().enumerate() {
                 assert!(a.x >= 0.0 && a.x + a.w <= w + 0.5, "at {w}: {t:?} {a:?}");
                 for (b, u) in &row[i + 1..] {
-                    assert!(a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5, "at {w}: {t:?} {a:?} covers {u:?} {b:?}");
+                    let beside = a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5;
+                    let apart = beside || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5;
+                    assert!(apart, "at {w}: {t:?} {a:?} covers {u:?} {b:?}");
                 }
             }
-            for t in [
-                press(Tp::Pause),
-                press(Tp::Mode(true)),
-                press(Tp::Bpm),
-                Cr::Sig,
-                Cr::Turn(ParamId::new(0, Slot::Strip, STRIP_GAIN)),
-            ] {
+            let engine = press(Tp::Open(Sheet::Engine));
+            for t in [press(Tp::Pause), press(Tp::Mode(true)), press(Tp::Bpm), Cr::Sig, engine] {
                 assert!(s.rect_of(Target::Create(t)).is_some(), "{t:?} at {w}");
             }
         }
@@ -1326,6 +1335,20 @@ mod tests {
         assert_eq!(x.s.create.transport.peak, 0.0);
     }
 
+    /// Stopped, the screen comes to rest, on a phone too where the meter is put away.
+    #[test]
+    fn stopped_nothing_moves_any_more() {
+        for size in [PHONE, DESK] {
+            let mut x = Studio::new(false, size);
+            tap(&mut x.s, Cr::Play);
+            x.run(30);
+            x.s.create.transport.load = 0.6;
+            tap(&mut x.s, Cr::Play);
+            x.run(400);
+            assert!(!x.s.create_moving(), "at {size:?}: load {}", x.s.create.transport.load);
+        }
+    }
+
     /// Each sheet and the bar at several widths, written where CREATE_SHOTS names.
     #[test]
     #[ignore = "writes pictures"]
@@ -1335,7 +1358,7 @@ mod tests {
         for (tag, w, h, scale) in [
             ("phone", 2316u32, 1080u32, 2.6f32),
             ("upright", 1080, 2316, 2.6),
-            ("small", 1200, 800, 1.0),
+            ("small", 1000, 700, 1.0),
             ("desk", 1920, 1080, 1.0),
         ] {
             let size = (w as f32 / scale, h as f32 / scale);
@@ -1359,6 +1382,12 @@ mod tests {
                 super::super::tests::shot(&mut x.s, (w, h, scale), &format!("{dir}/transport-{tag}-{}.ppm", of(k)));
             }
             x.s.create.transport.sheet = None;
+            tap(&mut x.s, Cr::Play);
+            (x.s.create.count_in, x.s.create.transport.ways.every) = (true, true);
+            x.run(2);
+            tap(&mut x.s, Cr::Play);
+            x.run(20);
+            super::super::tests::shot(&mut x.s, (w, h, scale), &format!("{dir}/transport-{tag}-count.ppm"));
             if size.0 < WIDE {
                 tap(&mut x.s, Cr::More);
                 x.s.create.bars.more_at = Some(crate::clock::now() - Duration::from_secs(1));

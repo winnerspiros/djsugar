@@ -732,6 +732,7 @@ impl Create {
             }
             live.sync(&self.project, what);
         }
+        self.transport_tick();
         self.aim_keys();
         self.sound_tick(s);
         self.roll_tick();
@@ -1237,8 +1238,14 @@ impl Create {
             // The master stands past the switcher, where a wider bar has it in the transport.
             let x = bar.x + tw + kit::S4;
             let end = body.x + body.w - kit::S2;
-            let w = Self::master_width(end - x);
+            // Narrower still, the engine's meter has no place in the transport either and stands before it.
+            let engine = Target::Create(Cr::Transport(transport::Tp::Open(transport::Sheet::Engine)));
+            let meter = if s.rect_of(engine).is_some() { 0.0 } else { ENGINE_W + kit::S2 };
+            let w = Self::master_width(end - x - meter);
             self.master_well(p, s, end - w, y, w, false);
+            if meter > 0.0 {
+                self.engine_well(p, s, Rect::new(end - w - meter, y, ENGINE_W, TOUCH));
+            }
             y += kit::SWITCHER;
         }
         Rect::new(body.x, y, body.w, r.y + r.h - y)

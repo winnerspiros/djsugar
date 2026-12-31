@@ -146,6 +146,8 @@ pub fn action_name(t: Cr) -> Option<String> {
         Cr::StripMute(i) => one("strip mute", i),
         Cr::StripSolo(i) => one("strip solo", i),
         Cr::Step(c, k) => Some(format!("step {} {}", c + 1, k + 1)),
+        // Either side of the switch: a button of the gear goes from one to the other.
+        Cr::Transport(Tp::Mode(_)) => action_name(Cr::Mode),
         _ => ACTIONS.iter().find(|a| a.1 == t).map(|a| a.0.to_owned()),
     }
 }
@@ -757,6 +759,7 @@ mod tests {
             for t in some.into_iter().chain(ACTIONS.map(|a| a.1)) {
                 assert_eq!(action_name(t).as_deref().and_then(action), Some(t));
             }
+            assert_eq!(action_name(Cr::Transport(Tp::Mode(true))).as_deref(), Some("song or pattern"));
             c.learning = false;
             c.do_action(s, "mute 1");
             c.do_action(s, "step 2 3");
