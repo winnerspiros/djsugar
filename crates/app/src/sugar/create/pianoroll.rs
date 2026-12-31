@@ -111,6 +111,10 @@ pub enum Pr {
     /// The seam between the notes and the lane, dragged to size it.
     Seam,
     Menu(Menu),
+    /// The list of modes, from a button that shows the one a touch does now.
+    Modes(Mode),
+    /// The list of the lane that is not the one last touched.
+    Other,
     /// The ground round an open list, which shuts it, and the list's own, which scrolls it.
     Away,
     List,
@@ -160,6 +164,10 @@ pub enum Pr {
     /// Drags in the lane draw a straight line; or move every level by as much.
     Line,
     Together,
+    /// Two lanes under the notes, one over the other.
+    Second,
+    /// An end pulled stretches all the chosen notes, their starts too.
+    Stretch,
     /// The lane tall, short or away.
     LaneSize,
     Copy,
@@ -384,6 +392,11 @@ pub struct Roll {
     pub lane: usize,
     pub line: bool,
     pub together: bool,
+    /// The other lane shown, whether it stands over the one last touched, and where it is.
+    pub second: Option<usize>,
+    pub low: bool,
+    pub other_r: Rect,
+    pub stretch: bool,
     /// The lane's share of the height; 0 is away.
     pub lane_size: f32,
     /// The list open, and where along the tool row its button is.
@@ -475,6 +488,10 @@ impl Default for Roll {
             lane: 0,
             line: false,
             together: false,
+            second: None,
+            low: false,
+            other_r: none,
+            stretch: false,
             lane_size: 0.2,
             menu: None,
             menu_x: 0.0,
@@ -1153,6 +1170,14 @@ impl Create {
 
     pub(super) fn roll_press(&mut self, s: &mut State, t: Pr) {
         let at = self.tap;
+        let t = match t {
+            Pr::Modes(_) => Pr::Menu(Menu::Mode),
+            Pr::Other => {
+                self.lanes_swap();
+                Pr::Menu(Menu::Lane)
+            }
+            t => t,
+        };
         // A second finger elsewhere leaves the first what it holds; a button it presses ends that.
         let slides =
             |t: Pr| matches!(t, Pr::Grid | Pr::Keys | Pr::Ruler | Pr::Overview | Pr::Lane | Pr::Seam | Pr::Knob(_));
@@ -1189,6 +1214,7 @@ impl Create {
                 self.roll_moved(at);
             }
             Pr::Lane => {
+                self.lane_under(at);
                 self.roll.before = self.roll_notes().to_vec();
                 self.roll.taken.clone_from(&self.roll.before);
                 self.roll.hold = Some(Hold::Lane { from: at });
@@ -1248,6 +1274,8 @@ impl Create {
                 | Pr::LaneSize
                 | Pr::Line
                 | Pr::Together
+                | Pr::Second
+                | Pr::Stretch
                 | Pr::Forget
         );
         if !beside {
@@ -1411,12 +1439,16 @@ impl Create {
             Pr::Round => self.roll_round(),
             Pr::FromMarker => self.roll.cue = Some(self.roll.marker),
             Pr::LaneKind(n) => {
-                self.roll.lane = usize::from(n) % LANES.len();
+                let was = std::mem::replace(&mut self.roll.lane, usize::from(n) % LANES.len());
+                // The one the other lane shows changes places with it.
+                self.roll.second = self.roll.second.map(|o| if o == self.roll.lane { was } else { o });
                 self.roll.lane_size = self.roll.lane_size.max(0.2);
                 self.run_tool();
             }
             Pr::Line => (self.roll.line, self.roll.together) = (!self.roll.line, false),
             Pr::Together => (self.roll.together, self.roll.line) = (!self.roll.together, false),
+            Pr::Second => self.lanes_two(),
+            Pr::Stretch => self.roll.stretch ^= true,
             Pr::LaneSize => {
                 self.roll.lane_size = match self.roll.lane_size {
                     s if s < 0.1 => 0.2,
@@ -1441,6 +1473,8 @@ impl Create {
             | Pr::Lane
             | Pr::Seam
             | Pr::Menu(_)
+            | Pr::Modes(_)
+            | Pr::Other
             | Pr::Away
             | Pr::List
             | Pr::Knob(_) => {}
@@ -1654,7 +1688,11 @@ impl Create {
         let (top, low) = r.sel.iter().map(|&k| row(&r.taken[k])).fold((127, 0), |(a, b), k| (a.min(k), b.max(k)));
         let rows = rows.clamp(-top, (r.rows.keys.len() as i32 - 1 - low).max(-top));
         let mut notes = r.taken.clone();
-        for &k in &r.sel {
+        let stretched = part != Part::Body && r.sel.len() > 1 && (r.stretch || r.mods.shift);
+        if stretched {
+            super::pianoroll_touch::stretch(&mut notes, &r.sel, i, part, by as f32);
+        }
+        for &k in r.sel.iter().filter(|_| !stretched) {
             let n = &mut notes[k];
             let end = i64::from(n.at + n.len);
             let least = i64::from(n.len.min(snap as u32).max(1));
@@ -1961,6 +1999,7 @@ impl Create {
                 }
             }
             Pr::Lane => {
+                self.lane_under(at);
                 self.roll.kept = false;
                 let u = level(&Note::new(0, 1, 60, 100), self.roll.lane).0;
                 let g = self.roll.grid;
@@ -2003,8 +2042,8 @@ impl Create {
         self.roll.zoom(at, by, 1.0);
     }
 
-    /// The wheel scrolls the keys, with Shift the time; with Ctrl it zooms time and with Alt the rows. Over a
-    /// tool's knob it turns it.
+    /// The wheel scrolls the keys, with Shift the time; with Ctrl it zooms time and with Alt the rows, or
+    /// over a note turns the level the lane shows. Over a tool's knob it turns it.
     pub(super) fn roll_wheel(&mut self, x: f32, y: f32, dy: f32, m: Mods) {
         if let Some(k) = self.roll.sliders.iter().position(|r| r.hit(x, y)) {
             return self.knob_by(k, if dy > 0.0 { 1 } else { -1 });
@@ -2012,14 +2051,17 @@ impl Create {
         if self.roll.menu.is_some() {
             return self.roll.list_scroll(self.roll.list_y - dy);
         }
-        if self.roll.lane_r.hit(x, y) && self.roll.lane_size >= 0.05 && !m.ctrl && !m.shift {
+        if !m.ctrl && !m.shift && self.lane_under((x, y)) {
             return self.lane_wheel(x, if dy > 0.0 { 1.0 } else { -1.0 }, m.alt);
         }
         let by = 1.1f32.powf((dy / 44.0).clamp(-3.0, 3.0));
         let g = self.roll.grid;
         match (m.ctrl, m.alt, m.shift) {
             (true, ..) => self.roll.zoom((x, y), by, 1.0),
-            (_, true, _) => self.roll.zoom((x, y), 1.0, by),
+            (_, true, _) => match self.note_at((x, y)) {
+                Some((i, _)) if g.r.hit(x, y) => self.note_wheel(i, if dy > 0.0 { 1.0 } else { -1.0 }),
+                _ => self.roll.zoom((x, y), 1.0, by),
+            },
             (_, _, true) => self.roll.go(g.x0 - dy / g.px, g.y0),
             _ => self.roll.scroll_to(g.x0, g.y0 - dy / g.row),
         }
@@ -3212,6 +3254,16 @@ pub(super) mod tests {
                 let g = c.roll.grid;
                 c.roll.hold = Some(Hold::Slice { from: (3.0 * STEP as f32, 50.0) });
                 c.roll.at = (g.x_of(6.0 * STEP as f32), g.y_of(70.0));
+            });
+            shoot("lanes", &|c| {
+                c.roll.mode = Mode::Slice;
+                c.roll_do(Pr::Second);
+                c.roll.hold = Some(Hold::Slice { from: (2.0 * STEP as f32, 50.0) });
+                let g = c.roll.grid;
+                c.roll.at = (g.x_of(8.0 * STEP as f32), g.y_of(58.0));
+                for (i, n) in c.project.patterns[0].notes[4].iter_mut().enumerate() {
+                    n.pan = [-40, 20, 0, 63, -10][i % 5];
+                }
             });
             shoot("colours", &|c| {
                 (c.roll.lane, c.roll.lane_size) = (COLOUR_LANE, 0.3);

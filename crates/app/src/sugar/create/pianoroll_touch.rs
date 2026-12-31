@@ -21,6 +21,28 @@ impl Roll {
     }
 }
 
+/// The notes `sel` of `notes` stretched as one, so that the end `part` of note `i` goes `by` ticks along while the
+/// far side of them all stays: their starts and lengths alike.
+pub(super) fn stretch(notes: &mut [Note], sel: &[usize], i: usize, part: Part, by: f32) {
+    let end = |n: &Note| n.at + n.len;
+    let first = sel.iter().map(|&k| notes[k].at).min().unwrap_or(0) as f32;
+    let last = sel.iter().map(|&k| end(&notes[k])).max().unwrap_or(0) as f32;
+    let (still, pulled) = if part == Part::Start { (last, notes[i].at as f32) } else { (first, end(&notes[i]) as f32) };
+    let was = pulled - still;
+    if was == 0.0 {
+        return;
+    }
+    // Neither turned about nor pushed before the start.
+    let most = if part == Part::Start && first < still { still / (still - first) } else { f32::MAX };
+    let k = ((was + by) / was).clamp(1.0 / 64.0, most.max(1.0 / 64.0));
+    for &n in sel {
+        let n = &mut notes[n];
+        let to = |t: u32| (still + (t as f32 - still) * k).round().max(0.0) as u32;
+        let (a, b) = (to(n.at), to(end(n)));
+        (n.at, n.len) = (a, (b.saturating_sub(a)).max(1));
+    }
+}
+
 impl Create {
     /// Zooms as entry `n` of [`ZOOMS`] says: about the middle, to bars from the one the view starts in, to the
     /// chosen notes with a little room round them, or to the view before that.
@@ -296,6 +318,24 @@ mod tests {
             swipe(&mut s, Pr::Grid, &[to]);
         }
         assert_eq!(s.create.roll.sel, [0, 2]);
+    }
+
+    #[test]
+    fn chosen_notes_stretch_as_one_from_either_side() {
+        let mut s = open(DESK, &[(4, 2, 60), (6, 1, 62), (8, 4, 64)]);
+        s.create.roll_do(Pr::All);
+        s.create.roll_do(Pr::Stretch);
+        let (a, b) = (at(&s, 11.9, 64), at(&s, 19.9, 64));
+        swipe(&mut s, Pr::Grid, &[a, b]);
+        assert_eq!(notes(&s), [(4, 4, 60), (8, 2, 62), (12, 8, 64)], "twice as long about their start");
+        // Back from the front, by Shift alone.
+        s.create.roll_do(Pr::Stretch);
+        s.wheel_mods = shift();
+        let (a, b) = (at(&s, 4.1, 60), at(&s, 12.1, 60));
+        swipe(&mut s, Pr::Grid, &[a, b]);
+        assert_eq!(notes(&s), [(12, 2, 60), (14, 1, 62), (16, 4, 64)]);
+        undo(&mut s);
+        assert_eq!(notes(&s)[0], (4, 4, 60), "one step");
     }
 
     #[test]

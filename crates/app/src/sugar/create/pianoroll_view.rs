@@ -101,7 +101,7 @@ impl Create {
             row.push((ch, false, c(Pr::Menu(Menu::Channel))));
             row.extend(MODES.iter().enumerate().map(|(k, m)| (m.0, k == mode, c(Pr::Mode(m.1)))));
         } else {
-            row.push((MODES[mode].0, true, c(Pr::Menu(Menu::Mode))));
+            row.push((MODES[mode].0, true, c(Pr::Modes(roll.mode))));
         }
         let edits =
             [("Del", false, c(Pr::Delete)), ("Dup", false, c(Pr::Dup)), ("Mute", muted, c(Pr::Quick(Quick::Mute)))];
@@ -136,6 +136,7 @@ impl Create {
         let room = r.y + r.h - top - SEAM;
         // Room for the palette over the colours.
         let least = if self.roll.lane == COLOUR_LANE { TOUCH * 1.75 } else { 56.0 };
+        let least = if self.roll.second.is_some() { TOUCH * 2.0 + S1 } else { least };
         let lane = if self.roll.lane_size < 0.05 { 0.0 } else { (room * self.roll.lane_size).max(least) };
         let g = Rect::new(r.x + KEYS, top, r.w - KEYS, (room - lane).max(TOUCH));
         let v = Rect::new(g.x, g.y + g.h + SEAM, g.w, lane);
@@ -178,15 +179,36 @@ impl Create {
         hit(s, Rect::new(g.x, g.y - RULER, g.w, RULER), t(Pr::Ruler));
         hit(s, Rect::new(r.x, g.y, KEYS - 2.0, g.h), t(Pr::Keys));
         hit(s, g, t(Pr::Grid));
+        roll.other_r = Rect::new(0.0, 0.0, 0.0, 0.0);
         if lane > 0.0 {
-            if roll.lane == COLOUR_LANE {
-                lanes::colours(p, s, roll, open, look::hue(ch));
-            } else {
-                levels(p, roll, open, look::hue(ch), v);
+            // Two lanes share the room where each has enough.
+            let half = (v.h - S1) * 0.5;
+            let second = roll.second.filter(|_| half >= TOUCH);
+            let at = |under: bool| match second {
+                Some(_) => Rect::new(v.x, if under { v.y + half + S1 } else { v.y }, v.w, half),
+                None => v,
+            };
+            if second.is_some() {
+                p.rect(corner.x, v.y + half, r.w, S1, 0.0, kit::INK2);
             }
-            hit(s, roll.lane_r, t(Pr::Lane));
-            let b = Rect::new(r.x + 1.0, v.y, KEYS - 4.0, v.h.min(TOUCH));
-            kit::button(p, s, b, LANES[roll.lane], Look::Plain, t(Pr::Menu(Menu::Lane)));
+            let shown = [Some((roll.lane, at(roll.low))), second.map(|l| (l, at(!roll.low)))];
+            for (n, (l, v)) in shown.into_iter().flatten().enumerate() {
+                let r = if l == COLOUR_LANE {
+                    lanes::colours(p, s, roll, open, look::hue(ch), v)
+                } else {
+                    levels(p, roll, l, open, look::hue(ch), v);
+                    v
+                };
+                hit(s, r, t(Pr::Lane));
+                let b = Rect::new(corner.x + 1.0, v.y, KEYS - 4.0, v.h.min(TOUCH));
+                if n == 0 {
+                    roll.lane_r = r;
+                    kit::button(p, s, b, LANES[l], Look::Plain, t(Pr::Menu(Menu::Lane)));
+                } else {
+                    roll.other_r = r;
+                    kit::button(p, s, b, LANES[l], Look::Quiet, t(Pr::Other));
+                }
+            }
         }
         let seam = Rect::new(r.x, g.y + g.h, r.w, SEAM);
         p.rect(seam.x, seam.y, seam.w, seam.h, 0.0, kit::INK2);
@@ -372,6 +394,7 @@ impl Create {
                     one("Duplicate", false, Pr::Dup),
                     one("Delete", false, Pr::Delete),
                     one("Properties", false, Pr::Tool(Tool::Props)),
+                    one("Ends stretch all", roll.stretch, Pr::Stretch),
                 ];
                 let among = CHOOSE.iter().map(|m| one(m.0, false, Pr::Quick(Quick::More(m.1)))).collect();
                 let mut parts = vec![("Chosen notes", chosen), ("Of them, choose", among), (COLOUR, colours())];
@@ -481,7 +504,10 @@ impl Create {
             Menu::Lane if roll.lane == COLOUR_LANE => vec![
                 ("Lane", lanes()),
                 ("A drag along the lane gives notes", colours()),
-                ("Draw", vec![one("Lane size", false, Pr::LaneSize)]),
+                (
+                    "Draw",
+                    vec![one("Two lanes", roll.second.is_some(), Pr::Second), one("Lane size", false, Pr::LaneSize)],
+                ),
             ],
             Menu::Lane => vec![
                 ("Lane", lanes()),
@@ -490,6 +516,7 @@ impl Create {
                     vec![
                         one("Straight lines", roll.line, Pr::Line),
                         one("Move together", roll.together, Pr::Together),
+                        one("Two lanes", roll.second.is_some(), Pr::Second),
                         one("Lane size", false, Pr::LaneSize),
                         one("Levels", false, Pr::Tool(Tool::Levels)),
                         one("LFO", false, Pr::Tool(Tool::Lfo)),
@@ -714,14 +741,14 @@ fn held(p: &mut Painter, roll: &Roll) {
 }
 
 /// The lane: each note's level as a stalk with a head, from the bottom or, for pan and pitch, the middle line.
-fn levels(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32, v: Rect) {
+fn levels(p: &mut Painter, roll: &mut Roll, lane: usize, open: &[Note], tint: u32, v: Rect) {
     let g = roll.grid;
     p.rect(v.x, v.y, v.w, v.h, 0.0, look::GROUND);
     for q in [0.25, 0.5, 0.75] {
         let ink = if q == 0.5 { look::BEAT } else { look::SIXTEENTH };
         p.rect(v.x, v.y + 6.0 + (v.h - 10.0) * q, v.w, 1.0, 0.0, ink);
     }
-    let (lane, mid) = (roll.lane, rest(roll.lane));
+    let mid = rest(lane);
     let y_of = |u: f32| v.y + 6.0 + (v.h - 10.0) * (1.0 - u);
     let mut said: Option<(f32, i32)> = None;
     let plain = roll.shown > MANY;
@@ -747,7 +774,9 @@ fn levels(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32, v: Rect) {
                 p.rect(x, y_of(u) - 0.5, tail.max(0.0), 1.0, 0.0, fade(ink, 0x50));
                 p.rect(x - 2.5, y_of(u) - 4.0, 8.0, 8.0, 4.0, look::mix(ink, look::HEAD, 0.25));
             }
-            let near = matches!(roll.hold, Some(Hold::Lane { .. })) && (x - roll.at.0).abs() < g.px.max(12.0);
+            let near = lane == roll.lane
+                && matches!(roll.hold, Some(Hold::Lane { .. }))
+                && (x - roll.at.0).abs() < g.px.max(12.0);
             if near || (over && roll.sel.len() == 1) {
                 said = Some((x, value));
             }
