@@ -337,16 +337,22 @@ impl Slotted {
 
     /// Brings it to what the project says now. `Err` when only a new start can.
     fn follow(&self, p: &PluginRef, params: &[f32]) -> Result<(), ()> {
+        let mut known = lock(&self.plugin);
         let mut spec = lock(&self.spec);
         for (i, v) in params.iter().enumerate().take(KNOBS) {
-            if spec.get(i) != Some(v) {
+            // A knob just given to a parameter leaves it where it is until it is turned.
+            if known.knobs.get(i) == p.knobs.get(i) && spec.get(i).is_some_and(|was| was != v) {
                 self.knobs[i].store(v.to_bits(), Ordering::Relaxed);
             }
         }
         *spec = params.to_vec();
         drop(spec);
-        let mut known = lock(&self.plugin);
         if known.knobs != p.knobs {
+            for (i, knob) in self.knobs.iter().enumerate() {
+                if known.knobs.get(i) != p.knobs.get(i) {
+                    knob.store(f32::NAN.to_bits(), Ordering::Relaxed);
+                }
+            }
             known.knobs.clone_from(&p.knobs);
             if let Some(h) = &*lock(&self.helper) {
                 let knobs = places(&p.knobs, &h.info().params);
