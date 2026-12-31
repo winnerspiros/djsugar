@@ -23,19 +23,14 @@ const MOST: f32 = 10.0;
 /// Under this it is over: seventy decibels down.
 const OVER: f32 = 3e-4;
 
-/// A note being kept as audio: the channel it is of and that one's pitch, its key, and its file once written.
+/// A note being kept as audio: the channel it is of, its pitch and the sampler's knobs on the new one, and its file
+/// once written.
 #[derive(Debug)]
 pub(super) struct Keeping {
     id: u16,
     name: String,
     pitch: f32,
-    /// It rings to its end whatever its key does.
-    rings: bool,
-    /// A new hit cuts the one before.
-    cuts: bool,
-    /// How much of a note's velocity is heard in how loud it is.
-    velocity: f32,
-    key: u8,
+    knobs: Vec<(usize, f32)>,
     file: Slot<Result<PathBuf, String>>,
 }
 
@@ -171,48 +166,67 @@ impl Create {
         }
     }
 
+    /// The key the open channel's sound is kept at, and whether it is as a step plays it: at the step's key where
+    /// it has steps; else in the middle of the notes written for it, so that they are least stretched; else where it
+    /// is best heard.
+    fn kept_key(&self) -> (u8, bool) {
+        let c = self.channel;
+        let steps = self.project.patterns.iter().any(|p| p.steps.get(c).is_some_and(|s| s.iter().any(|v| *v > 0)));
+        let notes = self.project.patterns.iter().filter_map(|p| p.notes.get(c)).flatten();
+        let mut keys: Vec<u8> = notes.map(|n| n.pitch).collect();
+        keys.sort_unstable();
+        match keys.get(keys.len() / 2) {
+            _ if steps => (self.project.channels[c].step_key(), keys.is_empty()),
+            Some(middle) => (*middle, false),
+            None => (self.audition_key(), false),
+        }
+    }
+
     fn keep_note_in(&mut self, dir: PathBuf) {
         let channel = &self.project.channels[self.channel];
         let Some(mut spec) = channel.spec().filter(|_| self.panel.keeping.is_none()) else { return };
-        let (id, name, key) = (channel.id, channel.name.clone(), self.audition_key());
+        let (id, name) = (channel.id, channel.name.clone());
+        let (mut key, stepped) = self.kept_key();
         let track = match spec.kind {
             Kind::Drum => spec.value(drum::TRACK),
             Kind::Boom => spec.value(boom::TRACK),
             _ => 1.0,
         };
         let pitch = self.moved(channel, track);
-        let whole = (channel.pitch + self.project.pitch).round() as i8;
-        let rings = match spec.kind {
-            Kind::Drum => spec.value(drum::KEY_UP) < 0.5,
-            Kind::Boom => spec.value(boom::KEY_UP) < 0.5,
-            _ => false,
+        // One that rings on is let go at once, to end as it does after a step; a step's is held for the step.
+        let (rings, one) = (spec.rings_on(), spec.single());
+        let held = match (rings, stepped) {
+            (true, _) => 0.0,
+            (_, true) => 15.0 / self.project.bpm.max(1.0),
+            _ => HELD,
         };
-        let cuts = match spec.kind {
-            Kind::Drum => spec.value(drum::AGAIN) < 0.5,
-            Kind::Boom => true,
-            _ => false,
-        };
-        let named = spec.descs().iter().position(|d| d.name == "Velocity");
-        let velocity = named.map_or(1.0, |i| spec.value(i).clamp(0.0, 1.0));
-        // One that rings on is let go at once, to end as it does after a step.
-        let held = if rings { 0.0 } else { HELD };
+        let velocity = spec.descs().iter().position(|d| d.name == "Velocity");
+        let velocity = velocity.map_or(1.0, |i| spec.value(i).clamp(0.0, 1.0));
+        let release = spec.release().unwrap_or(30.0);
         // At a key that plays as it stands, as high as a step on the channel sounds: the notes under it are then
         // where they were.
-        let key = if spec.kind == Kind::Boom {
+        if spec.kind == Kind::Boom {
+            let whole = (channel.pitch + self.project.pitch).round() as i8;
             let sounds = key.saturating_add_signed(whole);
-            let key = boom::unfolded(|i| spec.value(i), sounds).saturating_add_signed(-whole);
+            key = boom::unfolded(|i| spec.value(i), sounds).saturating_add_signed(-whole);
             // There it is made to sound what the channel does, less what the new channel's pitch will add.
             let heard = boom::sounds(|i| spec.value(i), f32::from(key) + f32::from(whole));
             let far = f32::from(whole) + f32::from(key) - f32::from(boom::HOME);
             spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
             spec.params[boom::PITCH] = heard - far * track;
             spec.params[boom::UNDER] = 127.0;
-            key
-        } else {
-            key
-        };
+        }
+        let mut knobs = vec![
+            (knob::ROOT, f32::from(key)),
+            (knob::ONE_SHOT, f32::from(rings || stepped)),
+            (knob::VELOCITY_VOLUME, velocity),
+            (knob::RELEASE, release),
+        ];
+        if one {
+            knobs.push((knob::VOICES, 1.0));
+        }
         let file = aside("create-keep", move || written(&dir, &note(&spec, key, held)));
-        self.panel.keeping = Some(Keeping { id, name, pitch, rings, cuts, velocity, key, file });
+        self.panel.keeping = Some(Keeping { id, name, pitch, knobs, file });
     }
 
     /// Puts the note kept as audio on a new channel once it is written, in tune on every key. That one is opened if
@@ -230,29 +244,20 @@ impl Create {
             None if over => Err("The sound could not be kept".to_owned()),
             None => return,
         };
-        let Some(Keeping { id, name, pitch, rings, cuts, velocity, key, .. }) = self.panel.keeping.take() else {
-            return;
-        };
+        let Some(Keeping { id, name, pitch, knobs, .. }) = self.panel.keeping.take() else { return };
         match done {
             Ok(path) => {
                 self.edit();
                 let c = self.project.add_channel(&format!("{name} audio"), Sound::Sample(path, Edit::default()));
-                self.project.channels[c].turn(knob::ROOT, f32::from(key));
-                self.project.channels[c].turn(knob::ONE_SHOT, f32::from(rings));
-                self.project.channels[c].turn(knob::VELOCITY_VOLUME, velocity);
                 // It takes the place in the mix of the channel it came from.
-                if let Some(of) = self.project.channels.iter().position(|x| x.id == id) {
-                    let (volume, pan, strip) = {
-                        let of = &self.project.channels[of];
-                        (of.volume, of.pan, of.strip)
-                    };
-                    let new = &mut self.project.channels[c];
-                    (new.volume, new.pan, new.strip) = (volume, pan, strip);
+                let of = self.project.channels.iter().find(|x| x.id == id);
+                let place = of.map(|x| (x.volume, x.pan, x.strip, x.solo, x.play.cut));
+                let new = &mut self.project.channels[c];
+                knobs.iter().for_each(|&(k, v)| new.turn(k, v));
+                new.pitch = pitch;
+                if let Some(place) = place {
+                    (new.volume, new.pan, new.strip, new.solo, new.play.cut) = place;
                 }
-                if cuts {
-                    self.project.channels[c].turn(knob::VOICES, 1.0);
-                }
-                self.project.channels[c].pitch = pitch;
                 say(s, format!("{name} is audio now, on a channel of its own"));
                 if self.section == SOUND && self.project.channels[self.channel].id == id {
                     self.channel = c;
@@ -377,6 +382,43 @@ mod tests {
     }
 
     #[test]
+    fn it_is_kept_as_its_channel_plays_it() {
+        let mut s = open("Nylon guitar");
+        let c = s.create.channel;
+        let clear = |s: &mut State| {
+            for p in &mut s.create.project.patterns {
+                p.steps[c].fill(0);
+                p.notes[c].clear();
+            }
+        };
+        clear(&mut s);
+        assert_eq!(s.create.kept_key(), (72, false), "with nothing to play, where it is best heard");
+        for pitch in [40, 45, 52] {
+            s.create.project.patterns[0].notes[c].push(crate::create::Note::new(0, 24, pitch, 100));
+        }
+        assert_eq!(s.create.kept_key(), (45, false), "amid its notes");
+        s.create.project.patterns[0].steps[c][0] = 100;
+        assert_eq!(s.create.kept_key(), (60, false), "at the steps' key where it has both");
+        clear(&mut s);
+        s.create.project.patterns[0].steps[c][0] = 100;
+        assert_eq!(s.create.kept_key(), (60, true));
+        let dir = std::env::temp_dir().join(format!("create-kept-step-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        s.create.project.channels[c].solo = true;
+        s.create.keep_note_in(dir.clone());
+        let knobs = s.create.panel.keeping.as_ref().unwrap().knobs.clone();
+        assert!(knobs.contains(&(knob::ONE_SHOT, 1.0)) && knobs.contains(&(knob::ROOT, 60.0)));
+        assert!(knobs.iter().any(|k| k.0 == knob::RELEASE && k.1 > 100.0), "{knobs:?}");
+        wait(&mut s);
+        assert!(s.create.project.channels.last().unwrap().solo, "heard beside the one it came from");
+        s.create.channel = c;
+        s.create.keep_note_in(dir.clone());
+        s.with_create(|c, s| c.press(s, Cr::Undo));
+        assert!(s.create.panel.keeping.is_none(), "nothing lands in what was gone back to");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn one_that_rings_on_is_kept_no_longer_than_after_a_step() {
         let mut spec = InstrumentSpec::new(Kind::Boom);
         spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
@@ -453,16 +495,8 @@ mod tests {
         assert!((sounds(path) - 36.0).abs() < 0.3, "{}", sounds(path));
         let was = was + 7;
         // One whose work ended with nothing says so and can be tried again.
-        s.create.panel.keeping = Some(Keeping {
-            id: 0,
-            name: String::new(),
-            pitch: 0.0,
-            rings: false,
-            cuts: false,
-            velocity: 1.0,
-            key: 60,
-            file: Slot::default(),
-        });
+        s.create.panel.keeping =
+            Some(Keeping { id: 0, name: String::new(), pitch: 0.0, knobs: Vec::new(), file: Slot::default() });
         s.with_create(|c, s| c.keep_tick(s));
         assert!(s.create.panel.keeping.is_none() && s.create.project.channels.len() == was + 1);
         // Whoever has gone on to another channel stays there, and another project gets nothing of this one's.

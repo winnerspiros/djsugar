@@ -246,6 +246,37 @@ impl InstrumentSpec {
         }
     }
 
+    /// Whether a new note takes the place of the one before, as the knobs stand.
+    pub fn single(&self) -> bool {
+        match self.kind {
+            Kind::Bass808 | Kind::Bass | Kind::Boom => true,
+            Kind::Drum => self.value(drum::AGAIN) < 0.5,
+            Kind::Synth => self.value(synth::GLIDE) > 0.0,
+            Kind::Deep { .. } => self.value(deep::at::MODE) >= 0.5,
+            Kind::Trio => self.value(trio::MODE) >= 0.5,
+            Kind::Sampler { .. } | Kind::Zones { .. } => self.value(sampler::knob::VOICES) < 1.5,
+            _ => false,
+        }
+    }
+
+    /// Whether a note plays to its end whatever its key does, as the knobs stand.
+    pub fn rings_on(&self) -> bool {
+        match self.kind {
+            Kind::Drums => true,
+            Kind::Drum => self.value(drum::KEY_UP) < 0.5,
+            Kind::Boom => self.value(boom::KEY_UP) < 0.5,
+            Kind::Sampler { .. } | Kind::Zones { .. } => self.value(sampler::knob::ONE_SHOT) >= 0.5,
+            _ => false,
+        }
+    }
+
+    /// Milliseconds a note takes to go once its key is up, where a knob says.
+    pub fn release(&self) -> Option<f32> {
+        let k = self.descs().iter().position(|d| matches!(d.name, "Release" | "Damping"))?;
+        let v = self.value(k);
+        Some(if self.shown(k) == Shown::Time { knobs::seconds(v) * 1000.0 } else { v })
+    }
+
     /// Knob `i`'s value.
     pub fn value(&self, i: usize) -> f32 {
         self.params.get(i).copied().unwrap_or_else(|| self.descs().get(i).map_or(0.0, |d| d.default))
@@ -444,6 +475,20 @@ mod tests {
         let (mut l, mut r) = (vec![0.0; 4800], vec![0.0; 4800]);
         s.render(&mut l, &mut r);
         assert!(l.iter().any(|v| v.abs() > 0.01) && r.iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn a_sound_says_how_it_ends_and_whether_it_plays_one_note_at_a_time() {
+        let of = |k: Kind| InstrumentSpec::new(k);
+        assert!(of(Kind::Bass808).single() && of(Kind::Boom).single() && !of(Kind::Organ).single());
+        assert!(of(Kind::Drum).rings_on() && !of(Kind::Boom).rings_on() && !of(Kind::Piano).rings_on());
+        assert_eq!(of(Kind::Synth).release(), Some(250.0));
+        assert!((of(Kind::Boom).release().unwrap() - 80.0).abs() < 0.1);
+        assert!(of(Kind::Struck).release().is_some() && of(Kind::Drum).release().is_none());
+        let mut deep = of(Kind::Deep { table: None });
+        assert!(!deep.single());
+        deep.slide();
+        assert!(deep.single());
     }
 
     #[test]

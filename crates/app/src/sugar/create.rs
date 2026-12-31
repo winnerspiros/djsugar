@@ -800,12 +800,14 @@ impl Create {
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
                 self.history.undo(&mut self.project);
+                self.panel.keeping = None;
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
             }
             Cr::Redo => {
                 self.history.redo(&mut self.project);
+                self.panel.keeping = None;
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);

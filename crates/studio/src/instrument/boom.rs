@@ -364,8 +364,8 @@ impl Boom {
         (h.left, h.key, h.held) = (h.key, key, true);
         if again {
             let was = curves.level(h.loud) + h.lift;
-            // Past the attack: it is sounding already.
-            h.loud = curves.attack;
+            // Past the attack, where it is sounding already; still in it, it goes on.
+            h.loud = h.loud.min(curves.attack);
             h.lift = was - curves.level(h.loud);
         }
     }
@@ -824,6 +824,16 @@ mod tests {
             assert!((1..100).all(|i| fall(i as f32 * 0.01, c) >= fall(i as f32 * 0.01 + 0.01, c)));
         }
         assert!(fall(0.5, 1.0) < fall(0.5, 0.0) && fall(0.5, 0.0) < 0.5 && fall(0.5, -1.0) > 0.5);
+    }
+
+    #[test]
+    fn a_note_over_one_still_swelling_goes_on_swelling() {
+        let mut b = bare(&[(ATTACK, 0.46), (OVER, 1.0)]);
+        b.note_on(36, 1.0);
+        render(&mut b, 4800);
+        b.note_on(43, 1.0);
+        let [l, _] = render(&mut b, 4800);
+        assert!(peak(&l) < 0.5, "a fifth of the way up in a fifth of a second: {}", peak(&l));
     }
 
     #[test]
