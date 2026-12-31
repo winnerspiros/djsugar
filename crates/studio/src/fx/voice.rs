@@ -1,8 +1,8 @@
 //! A voice made ready in one slot: cleaned, levelled, brightened, its S's tamed, doubled and given a room.
 
+use super::chain::{level, pedal, play, start};
 use super::kit::Glide;
 use super::presets::Preset;
-use super::rig::pedal;
 use super::{
     Block, DEESS_PARAMS, DOUBLE_PARAMS, DeEss, Double, Effect, GATE_PARAMS, Gate, OPTO_PARAMS, Opto, REVERB_PARAMS,
     RIDER_PARAMS, Reverb, Rider, TILT_PARAMS, Tilt, store,
@@ -74,13 +74,10 @@ impl Voice {
             late: 0,
         };
         // Each part starts as it does on its own, with every knob at its start.
-        let starts: [&[Desc]; 7] =
-            [&GATE_PARAMS, &TILT_PARAMS, &DEESS_PARAMS, &RIDER_PARAMS, &OPTO_PARAMS, &DOUBLE_PARAMS, &REVERB_PARAMS];
-        for (part, descs) in fx.parts().into_iter().zip(starts) {
-            for (i, d) in descs.iter().enumerate() {
-                part.set(i, d.default);
-            }
-        }
+        start(
+            fx.parts(),
+            [&GATE_PARAMS, &TILT_PARAMS, &DEESS_PARAMS, &RIDER_PARAMS, &OPTO_PARAMS, &DOUBLE_PARAMS, &REVERB_PARAMS],
+        );
         // The tilt turns about 1.2 kHz; the room is a small one, late, thin below and ducked under the words.
         fx.tone.set(1, 1200.0);
         for (knob, value) in [(0, 0.5), (4, 30.0), (5, 200.0), (8, 0.6)] {
@@ -131,23 +128,16 @@ impl Effect for Voice {
         self.parts().into_iter().for_each(|p| p.prepare());
     }
 
-    fn process(&mut self, b: Block<'_>) {
+    fn process(&mut self, mut b: Block<'_>) {
         let n = b.left.len();
-        let transport = b.transport;
-        let mut run = |fx: &mut dyn Effect| {
-            fx.process(Block { left: &mut *b.left, right: &mut *b.right, key: None, transport });
-        };
-        run(&mut self.gate);
-        run(&mut self.tone);
-        run(&mut self.esses);
-        run(&mut self.rider);
-        run(&mut self.leveler);
-        pedal(&mut run, &mut self.rests[0], &mut self.double, self.p[5]);
-        pedal(&mut run, &mut self.rests[1], &mut self.room, self.p[6]);
-        let out = self.out.to(db_to_gain(self.p[7]), n);
-        for (i, (l, r)) in b.left.iter_mut().zip(b.right.iter_mut()).enumerate() {
-            (*l, *r) = (*l * out.at(i), *r * out.at(i));
-        }
+        play(&mut b, &mut self.gate);
+        play(&mut b, &mut self.tone);
+        play(&mut b, &mut self.esses);
+        play(&mut b, &mut self.rider);
+        play(&mut b, &mut self.leveler);
+        pedal(&mut b, &mut self.rests[0], &mut self.double, self.p[5]);
+        pedal(&mut b, &mut self.rests[1], &mut self.room, self.p[6]);
+        level(&mut b, self.out.to(db_to_gain(self.p[7]), n));
     }
 
     fn reset(&mut self) {

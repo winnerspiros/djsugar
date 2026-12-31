@@ -1,9 +1,9 @@
 //! One knob of tone: the whole sound tipped towards its highs or its lows about a centre, with a cut at each end.
 
-use super::kit::{Glide, Pair};
+use super::kit::{FLAT, Glide, Pair};
 use super::presets::Preset;
 use super::{Block, Effect, store};
-use crate::dsp::{Biquad, Shape, db_to_gain};
+use crate::dsp::{Svf, db_to_gain};
 use crate::param::{Desc, desc};
 
 pub const TILT_PARAMS: [Desc; 5] = [
@@ -36,7 +36,7 @@ pub struct Tilt {
     low: Pair,
     whole: Glide,
     less: Glide,
-    cuts: [Biquad; 2],
+    cuts: [Svf; 2],
     out: Glide,
 }
 
@@ -49,7 +49,7 @@ impl Tilt {
             low: [0.0; 2],
             whole: Glide::default(),
             less: Glide::default(),
-            cuts: [Biquad::default(); 2],
+            cuts: [Svf::default(); 2],
             out: Glide::default(),
         };
         fx.tune();
@@ -60,8 +60,8 @@ impl Tilt {
         // The highs' gain as a ratio: with the low pass at that many times Centre, Centre itself stays as loud.
         let turn = (std::f32::consts::PI * (db_to_gain(self.p[0]) * self.p[1] / self.rate).min(0.49)).tan();
         self.pole = turn / (1.0 + turn);
-        self.cuts[0].set(Shape::HighPass, self.p[2], 0.707, 0.0, self.rate);
-        self.cuts[1].set(Shape::LowPass, self.p[3], 0.707, 0.0, self.rate);
+        self.cuts[0].set(self.p[2], FLAT, self.rate);
+        self.cuts[1].set(self.p[3], FLAT, self.rate);
     }
 }
 
@@ -88,16 +88,16 @@ impl Effect for Tilt {
             (*l, *r) = ((*l * whole - low[0] * less) * out, (*r * whole - low[1] * less) * out);
         }
         if self.p[2] > TILT_PARAMS[2].min {
-            self.cuts[0].process(b.left, b.right);
+            self.cuts[0].process(b.left, b.right, |o| o.high);
         }
         if self.p[3] < TILT_PARAMS[3].max {
-            self.cuts[1].process(b.left, b.right);
+            self.cuts[1].process(b.left, b.right, |o| o.low);
         }
     }
 
     fn reset(&mut self) {
         self.low = [0.0; 2];
-        self.cuts.iter_mut().for_each(Biquad::reset);
+        self.cuts.iter_mut().for_each(Svf::reset);
     }
 
     fn tail(&self) -> usize {

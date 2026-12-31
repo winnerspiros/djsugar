@@ -1,7 +1,7 @@
 //! The clip lists' actions by touch and keys, and the song view held to its promises on songs made by chance.
 
 use super::super::tests::{paint_at, tap};
-use super::chords::{CHORD_KEY, chord_of, section_of, voiced};
+use super::chords::{CHORD_KEY, chord_of, section_of, triad_of, voiced};
 use super::*;
 
 const DESK: (f32, f32) = (1600.0, 1000.0);
@@ -236,12 +236,12 @@ fn whatever_is_done_to_whatever_song_is_one_step_of_undo_and_leaves_it_whole() {
             21 => Mo::Bars(1 << roll(5)),
             22 => Mo::Chop(Grid::Sections),
             23 => Mo::Strip,
-            24 => Mo::Loop(0),
+            24 => [Mo::Loop(0), Mo::OnBar][roll(2) as usize],
             25 => Mo::Follow,
             26 => Mo::Only,
             27 => Mo::Unmute,
             28 => Mo::Chords(roll(6) as u8),
-            29 => [Mo::PlayChords, Mo::PlayBass][roll(2) as usize],
+            29 => [Mo::PlayChords, Mo::PlayBass, Mo::NoChords, Mo::HearChords][roll(4) as usize],
             _ => Mo::Close,
         };
         let before = s.create.project.clone();
@@ -614,6 +614,82 @@ fn a_session_of_anything_is_undone_step_by_step_to_the_song_it_began_with() {
     }
 }
 
+/// Everything the finder finds is pressed, on songs made by chance with clips chosen by chance: every row of every
+/// list of the song view does something or says why not, and none leaves the song broken.
+#[test]
+fn every_row_of_every_list_can_be_pressed_on_any_song() {
+    use super::super::playlist::{Ar, Mk};
+    let mut s = song(Vec::new());
+    s.create.project.add_pattern();
+    s.create.list.matching = false;
+    let mut dice = Dice(0x600d_f00d_cafe_0003);
+    let mut roll = |n: u64| (dice.next() >> 11) % n.max(1);
+    let (mut pressed, mut names) = (0, std::collections::BTreeSet::new());
+    for round in 0..14 {
+        let kind = |k: u64, n: u64| match k {
+            0 | 1 => Kind::Pattern(n as usize % 2),
+            2 => Kind::Audio(if n % 2 == 0 { "nowhere/a.wav" } else { "nowhere/b.wav" }.into()),
+            _ => Kind::Automation {
+                param: ParamId::new(n as u16 % 2, Slot::Strip, STRIP_GAIN),
+                points: (0..n % 4).map(|q| crate::create::Point::new(q as f32 / 4.0, 0.5)).collect(),
+            },
+        };
+        let clips: Vec<Clip> = (0..1 + roll(9))
+            .map(|_| {
+                let mut c = Clip::new(roll(4) as usize, roll(40) as u32, 1 + roll(24) as u32, kind(roll(4), roll(8)));
+                (c.group, c.mute, c.fit) = (roll(3) as u32, roll(5) == 0, roll(3) == 0);
+                c
+            })
+            .collect();
+        let markers: Vec<Marker> = (0..roll(3)).map(|k| Marker { at: 16 * k as u32, name: "Am".into() }).collect();
+        let (looped, cursor) = ((roll(2) == 0).then(|| (roll(20) as u32, 20 + roll(30) as u32)), roll(60) as u32);
+        // The song as each row finds it, the leading clip of every kind in turn.
+        let lead = round % clips.len();
+        let set = |s: &mut State| {
+            let p = &mut s.create.project;
+            (p.clips, p.markers, p.looped) = (clips.clone(), markers.clone(), looped);
+            p.tracks.clear();
+            p.arrangements.truncate(1);
+            p.arrangement = 0;
+            s.create.history = crate::create::History::default();
+            s.create.shut_menu();
+            (s.create.naming, s.create.launch, s.create.section, s.create.cursor) = (None, false, SONG, cursor);
+            s.create.choose((0..clips.len()).filter(|i| i % 2 == lead % 2).collect(), Some(lead));
+        };
+        set(&mut s);
+        let rows = s.create.found_rows(&s, &[]);
+        assert!(rows.len() > 60, "all there is to do: {}", rows.len());
+        for r in rows {
+            // What starts a thread, writes a file, opens another view or asks for typing has tests of its own.
+            let apart = match r.act {
+                Cr::Song(Sg::Clip(Ct::Bounce | Ct::Stems | Ct::Rename | Ct::Open)) => true,
+                Cr::Song(Sg::Track(_, Tr::Rename) | Sg::Marker(_, Mk::Rename) | Sg::Arr(Ar::Rename)) => true,
+                Cr::Song(Sg::More(Mo::Chop(Grid::Hits)) | Sg::Audio) => true,
+                Cr::Song(_)
+                | Cr::Loop
+                | Cr::Mark
+                | Cr::Metre
+                | Cr::NewArrangement
+                | Cr::AutoArrange
+                | Cr::NextSection => false,
+                _ => true,
+            };
+            if apart {
+                continue;
+            }
+            set(&mut s);
+            s.with_create(|c, s| c.press(s, r.act));
+            let clips = &s.create.project.clips;
+            let what = format!("round {round}: {}", r.label);
+            assert!(clips.iter().all(|c| c.len_ticks() >= 1), "{what} left a clip of no length");
+            assert!(s.create.chosen_clips().iter().all(|&i| i < clips.len()), "{what} chose a clip that is not there");
+            pressed += 1;
+            names.insert(r.label);
+        }
+    }
+    assert!(pressed > 900 && names.len() > 110, "{pressed} presses of {} rows", names.len());
+}
+
 #[test]
 fn deleted_clips_leave_no_gap_and_nothing_lands_on_a_clip_that_lay_under_them() {
     assert_eq!(apart(vec![(10, 20), (20, 30), (50, 60)], &[]), [(10, 30), (50, 60)]);
@@ -718,6 +794,13 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     assert_eq!(s.create.list.menu, Some(Menu::More(Page::Find)));
     assert!(s.create_typing(), "what is typed now goes to the finder");
     assert!(labels(&s).len() > 40, "with nothing typed, all there is to do: {}", labels(&s).len());
+    // Enter on no words, with nothing done from here before, does nothing.
+    let before = s.create.project.clone();
+    s.create.typed_end(true);
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert!(s.create.project == before && s.create.list.menu.is_none());
+    s.create_key(Key::Char('k'), ALT);
+    paint_at(&mut s, DESK.0, DESK.1);
     s.create.typed_mut().push_str("stut Half");
     paint_at(&mut s, DESK.0, DESK.1);
     assert_eq!(labels(&s), ["Find: stut Half|", "Chop: Stutter by the half beat"], "every word, in any case");
@@ -742,13 +825,14 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     assert!(s.create.project.track(1).mute && !s.create.project.clips[1].mute, "the track, not the clip found first");
     assert!(s.create.list.menu.is_none() && !s.create_typing());
 
-    // Enter on no words does nothing; a list too long to spell out is found as a list, and opens.
-    let before = s.create.project.clone();
+    // With no words, what was done last stands first as "Again", and Enter does it: the track is heard again.
     s.create_key(Key::Char('k'), ALT);
     paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(labels(&s)[..2], ["Find: |", "Again: Track: Mute"]);
     s.create.typed_end(true);
     paint_at(&mut s, DESK.0, DESK.1);
-    assert!(s.create.project == before && s.create.list.menu.is_none());
+    assert!(!s.create.project.track(1).mute && s.create.list.menu.is_none());
+    // A list too long to spell out is found as a list, and opens.
     s.create.choose(vec![0], Some(0));
     s.create.project.add_pattern();
     s.create_key(Key::Char('k'), ALT);
@@ -759,6 +843,29 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     paint_at(&mut s, DESK.0, DESK.1);
     assert_eq!(s.create.list.menu, Some(Menu::More(Page::Patterns)), "the list it names, to pick from");
     s.create.shut_menu();
+
+    // What other programs call a thing finds it too.
+    s.create.project.clips.push(Clip::new(2, 0, 16, Kind::Audio("nowhere/a.wav".into())));
+    s.create.choose(vec![2], Some(2));
+    for (word, found) in [("normalize", "Clip: Full level"), ("ripple", "Place: Delete and close the gap")] {
+        s.create_key(Key::Char('k'), ALT);
+        s.create.typed_mut().push_str(word);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(labels(&s)[1..], [found], "{word}");
+        s.create.shut_menu();
+        paint_at(&mut s, DESK.0, DESK.1);
+    }
+
+    // The buttons every view has are found as well: the mixer is two words away.
+    s.create_key(Key::Char('k'), ALT);
+    s.create.typed_mut().push_str("show mix");
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(labels(&s)[1..], ["Create: Show mixer"]);
+    s.create.typed_end(true);
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(s.create.section, MIXER);
+    s.create.section = SONG;
+    paint_at(&mut s, DESK.0, DESK.1);
 
     // Shut by a touch beside it, nothing is done and typing ends.
     let before = s.create.project.clone();
@@ -858,6 +965,12 @@ fn chords_are_written_along_the_song_as_markers_and_played_on_a_channel() {
     let n = s.create.project.patterns.len() - 1;
     let held = &s.create.project.patterns[n].notes[keys];
     assert!(held.len() == 3 && held.iter().all(|x| (x.at, x.len) == (0, 48 * STEP)), "{held:?}");
+    // Taken off again: a marker that only named a chord goes, a section keeps its name.
+    s.create.project.markers.push(Marker { at: 32, name: "Verse F#m7".into() });
+    pick(&mut s, Menu::More(Page::Chords), Mo::NoChords);
+    assert_eq!(names(&s), named(&[(16, "Drop"), (32, "Verse")]));
+    let left = s.create.more_rows(&s, Page::Chords);
+    assert!(!left.iter().any(|r| r.act == Cr::Song(Sg::More(Mo::PlayChords))), "and nothing is left to play");
 }
 
 #[test]
@@ -1009,7 +1122,15 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     let sections = vec![part(0, 4, Label::Intro), part(4, 8, Label::Verse), part(8, 16, Label::Drop)];
     let lp = |from, bars, take, score| structure::Loop { from, bars, take, score };
     let loops = vec![lp(4, 2, structure::Take::Full, 0.6), lp(8, 8, structure::Take::Drums, 0.9)];
-    let form = Arc::new(Structure { bar: 2.0, first: 0.0, sections, loops, ..Structure::default() });
+    // Four bars of C, four of A minor, four of nothing clear, four of F: the keys of each chord loud, the rest low.
+    let heard = |keys: &[usize]| std::array::from_fn(|k| if keys.contains(&k) { 230 } else { 40 });
+    let bars = [heard(&[0, 4, 7]), heard(&[9, 0, 4]), [128u8; 12], heard(&[5, 9, 0])];
+    let chroma: Vec<[u8; 12]> = bars.iter().flat_map(|b| [*b; 4]).collect();
+    assert_eq!(
+        (triad_of(&chroma[0]), triad_of(&chroma[4]), triad_of(&chroma[8])),
+        (Some((0, false)), Some((9, true)), None)
+    );
+    let form = Arc::new(Structure { bar: 2.0, first: 0.0, sections, loops, chroma, ..Structure::default() });
     let mut s = song(vec![Clip::new(0, 16, 256, Kind::Audio(path.clone())), pattern(1, 0, 16)]);
     s.create.project.bpm = 120.0;
     let from = std::time::Instant::now();
@@ -1030,6 +1151,19 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     pick(&mut s, Menu::Clip, Mo::Marks);
     assert_eq!(s.create.project.markers.len(), 3, "marked already, nothing is put twice");
 
+    // The chords heard in it, on the markers where they change; a section keeps its name before its chord.
+    pick(&mut s, Menu::More(Page::Chords), Mo::HearChords);
+    let marks: Vec<(u32, &str)> = s.create.project.markers.iter().map(|m| (m.at, m.name.as_str())).collect();
+    assert_eq!(marks, [(16, "Intro C"), (80, "Verse Am"), (144, "Drop"), (208, "F")], "no chord where none is clear");
+    s.create_key(Key::Char('z'), CTRL);
+    // Moved by the clip's pitch: two semitones up it is D, B minor and G.
+    s.create.project.clips[0].pitch = 2.0;
+    pick(&mut s, Menu::More(Page::Chords), Mo::HearChords);
+    let marks: Vec<(u32, &str)> = s.create.project.markers.iter().map(|m| (m.at, m.name.as_str())).collect();
+    assert_eq!(marks, [(16, "Intro D"), (80, "Verse Bm"), (144, "Drop"), (208, "G")]);
+    s.create_key(Key::Char('z'), CTRL);
+    s.create.project.clips[0].pitch = 0.0;
+
     pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Sections));
     let pieces = |s: &State| {
         let on = s.create.project.clips.iter().filter(|c| c.track == 0);
@@ -1041,6 +1175,18 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     assert_eq!(pieces(&s), named(&[(16, 64, "Intro"), (80, 64, "Verse"), (144, 128, "Drop")]));
     s.create_key(Key::Char('z'), CTRL);
     assert_eq!(pieces(&s), named(&[(16, 256, "")]), "the cut and the names are one step");
+
+    // Started somewhere in a bar of its song, it is put on the nearest bar line of it: where it plays from moves,
+    // the clip does not.
+    for (from, on) in [(5, 0), (11, 16), (38, 32), (16, 16)] {
+        s.create.project.clips[0].offset = from;
+        s.create.choose(vec![0, 1], Some(0));
+        pick(&mut s, Menu::Clip, Mo::OnBar);
+        let c = s.create.project.clips[0].clone();
+        assert_eq!((c.at, c.len, c.offset), (16, 256, on), "from {from} steps into the song");
+    }
+    s.create.project.clips[0].offset = 0;
+    s.create.history = crate::create::History::default();
 
     // Its loops, the best first: the clip is trimmed to one and stays where it starts.
     s.create.choose(vec![0], Some(0));

@@ -17,8 +17,10 @@ use crate::create::render::What;
 use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
 use crate::state::{Key, Mods, State, Target};
 
+mod hints;
 mod key;
 mod marks;
+pub use hints::hint;
 mod record;
 mod send;
 mod span;
@@ -70,8 +72,6 @@ const SIXTEENTHS: usize = 5;
 
 /// The lane under the notes: which of their levels it shows and sets.
 pub const LANES: [&str; 7] = ["Vel", "Pan", "Mod", "Pitch", "Chance", "Rel", "Colour"];
-/// The last colour a note can take, as the colour lane counts them: 0 is the channel's own.
-const LAST_COLOUR: f32 = (COLOURS.len() - 1) as f32;
 
 /// Which rows are shown: every key, the scale's, or those with notes.
 pub const FOLDS: [&str; 3] = ["All keys", "Scale keys", "Used keys, drums"];
@@ -378,6 +378,8 @@ pub struct Roll {
     pub slide: bool,
     /// Where typed notes, pasted ones and offered chords go, in ticks.
     pub marker: u32,
+    /// The ticks of the pattern played round, when that is not all of it.
+    pub part: Option<(u32, u32)>,
     copied: Vec<Note>,
     pub chord: usize,
     pub voicing: usize,
@@ -444,8 +446,7 @@ pub struct Roll {
     ticked: Option<Instant>,
     seen: bool,
     wipe: record::Wipe,
-    /// The pattern and its steps that go round while it plays, and whether what plays is to start again there.
-    span: Option<(usize, u32, u32)>,
+    /// What plays is to start again, in the part just taken or let go.
     replay: bool,
     /// Kept between frames so that painting one allocates nothing: which notes are chosen, where notes start
     /// in order, and a line of text.
@@ -481,6 +482,7 @@ impl Default for Roll {
             last: Note::new(0, 0, 60, 100),
             slide: false,
             marker: 0,
+            part: None,
             copied: Vec::new(),
             chord: 0,
             voicing: 0,
@@ -526,7 +528,6 @@ impl Default for Roll {
             spread: None,
             ticked: None,
             wipe: record::Wipe::default(),
-            span: None,
             replay: false,
             seen: true,
             chosen: Vec::new(),
@@ -563,7 +564,7 @@ pub fn level(n: &Note, lane: usize) -> (f32, i32) {
         3 => ((f32::from(n.fine) + 100.0) / 200.0, n.fine.into()),
         4 => (f32::from(n.chance) / 100.0, n.chance.into()),
         5 => (f32::from(n.release) / 127.0, n.release.into()),
-        6 => (f32::from(n.colour) / LAST_COLOUR, n.colour.into()),
+        6 => (f32::from(n.colour) / (COLOURS.len() - 1) as f32, n.colour.into()),
         _ => (f32::from(n.vel) / 127.0, n.vel.into()),
     }
 }
@@ -585,7 +586,7 @@ pub fn set_level(n: &mut Note, lane: usize, u: f32) {
         3 => n.fine = (u * 200.0 - 100.0).round().clamp(-100.0, 100.0) as i8,
         4 => n.chance = (u * 100.0).round().clamp(1.0, 100.0) as u8,
         5 => n.release = (u * 127.0).round() as u8,
-        6 => n.colour = (u * LAST_COLOUR).round().clamp(0.0, LAST_COLOUR) as u8,
+        6 => n.colour = (u.clamp(0.0, 1.0) * (COLOURS.len() - 1) as f32).round() as u8,
         _ => n.vel = (u * 127.0).round().clamp(1.0, 127.0) as u8,
     }
 }
@@ -629,7 +630,7 @@ const TYPED: [(With, char, Pr); 52] = [
     (With::None, 's', Pr::Quick(Quick::Slide)),
     (With::None, 'k', Pr::Lock),
     (With::None, 'g', Pr::Ghosts),
-    (With::None, 'l', Pr::LoopSpan),
+    (With::Shift, 'l', Pr::LoopSpan),
     (With::None, 'm', Pr::MarkHere),
     (With::Shift, 'q', Pr::Quick(Quick::Starts)),
     (With::Shift, 'd', Pr::Quick(Quick::Short)),
@@ -889,6 +890,9 @@ impl Create {
         if self.roll.on != on {
             let r = &mut self.roll;
             r.centre |= (r.on.0, r.on.1) != (on.0, on.1);
+            if r.on.0 != on.0 {
+                r.part = None;
+            }
             (r.on, r.hold, r.open, r.tapped) = (on, None, None, None);
             r.sel.clear();
             r.hush = r.hush.or_else(|| Some(crate::clock::now()));
@@ -2642,27 +2646,35 @@ mod tests {
     #[test]
     fn the_colour_lane_gives_notes_their_colours() {
         let mut s = open(DESK, &[(0, 1, 60), (4, 1, 62), (8, 1, 64)]);
-        s.create_key(Key::Char('['), Mods::default());
-        assert_eq!(LANES[s.create.roll.lane], "Colour", "the last lane, one back from the first");
+        let lane = LANES.iter().position(|l| *l == "Colour").expect("a lane of colours");
+        s.create.roll_do(Pr::LaneKind(lane as u8));
         paint_at(&mut s, DESK.0, DESK.1);
+        // Whatever the colours are counted to, the top of the lane is the last and half way up the middle one.
+        let at_height = |u: f32| {
+            let mut n = Note::new(0, 1, 60, 100);
+            set_level(&mut n, lane, u);
+            n.colour
+        };
+        let (top, mid) = (at_height(1.0), at_height(0.5));
+        assert!(top >= 8 && mid > 0 && mid < top, "{mid} of {top}");
         let v = s.create.roll.lane_r;
         let x = |s: &State, step: f32| at(s, step, 60).0;
         let colours = |s: &State| s.create.roll_notes().iter().map(|n| n.colour).collect::<Vec<_>>();
         let (first, second, third) = (x(&s, 0.0), x(&s, 4.0), x(&s, 8.0));
         swipe(&mut s, Pr::Lane, &[(first, v.y), (second, v.y)]);
-        assert_eq!(colours(&s), [8, 8, 0], "the top of the lane is the last colour");
+        assert_eq!(colours(&s), [top, top, 0], "the top of the lane is the last colour");
         swipe(&mut s, Pr::Lane, &[(third, v.y + 6.0 + (v.h - 10.0) * 0.5)]);
-        assert_eq!(colours(&s), [8, 8, 4], "half way up, the one in the middle");
+        assert_eq!(colours(&s), [top, top, mid], "half way up, the one in the middle");
         let foot = (x(&s, 0.0), v.y + v.h);
         swipe(&mut s, Pr::Lane, &[foot]);
-        assert_eq!(colours(&s), [0, 8, 4], "the foot is the channel's own");
+        assert_eq!(colours(&s), [0, top, mid], "the foot is the channel's own");
         undo(&mut s);
-        assert_eq!(colours(&s), [8, 8, 4], "one step of undo a stroke");
+        assert_eq!(colours(&s), [top, top, mid], "one step of undo a stroke");
         let mut n = Note::new(0, 1, 60, 100);
-        for c in 0..COLOURS.len() as u8 {
+        for c in 0..=top {
             n.colour = c;
-            let (u, written) = level(&n, 6);
-            set_level(&mut n, 6, u);
+            let (u, written) = level(&n, lane);
+            set_level(&mut n, lane, u);
             assert_eq!((n.colour, written), (c, i32::from(c)), "every colour has its place in the lane");
         }
     }
@@ -2824,6 +2836,31 @@ mod tests {
         );
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(here);
+    }
+
+    #[test]
+    fn every_tools_panel_fits_every_screen_with_room_left_for_the_notes() {
+        for size in [PHONE, DESK, UPRIGHT] {
+            for tool in Tool::ALL {
+                let mut s = open(size, &[(0, 4, 60), (0, 4, 64), (0, 4, 67), (8, 2, 72)]);
+                s.create.roll_do(Pr::Tool(tool));
+                assert_eq!(s.create.roll.open.as_ref().map(|o| o.tool), Some(tool), "{tool:?} opens on notes");
+                paint_at(&mut s, size.0, size.1);
+                let g = s.create.roll.grid.r;
+                assert!(g.w >= 240.0 && g.h >= 48.0, "{size:?} {tool:?}: the notes are still seen: {g:?}");
+                let inside = |r: Rect| r.y + r.h <= size.1 + 0.5 && r.x + r.w <= size.0 + 0.5 && r.x >= -0.5;
+                for k in 0..tool.knobs().len() {
+                    let r = s.rect_of(Target::Create(Cr::Roll(Pr::Knob(k as u8)))).expect("each knob is drawn");
+                    // A knob with a dice beside it gives the dice its square.
+                    assert!(inside(r) && r.h >= 47.5 && r.w >= 80.0, "{size:?} {tool:?} knob {k}: {r:?}");
+                }
+                let presets = s.rect_of(Target::Create(Cr::Roll(Pr::Menu(Menu::Presets))));
+                assert_eq!(presets.is_some(), tool.keeps(), "{tool:?}: a tool that keeps settings has the button");
+                assert!(presets.is_none_or(|r| inside(r) && r.h >= 47.5), "{size:?} {tool:?}: {presets:?}");
+                let keep = s.rect_of(Target::Create(Cr::Roll(Pr::Done(true)))).expect("Keep is there");
+                assert!(inside(keep) && keep.h >= 47.5, "{size:?} {tool:?}: {keep:?}");
+            }
+        }
     }
 
     #[test]
@@ -3344,10 +3381,11 @@ mod tests {
     #[test]
     fn the_beats_of_the_chosen_notes_go_round_while_the_pattern_plays() {
         let mut s = open(PHONE, &[(0, 1, 60), (5, 2, 62), (12, 1, 64)]);
-        assert_eq!(s.create.plan(true).region, None, "a pattern plays whole");
+        assert_eq!(s.create.plan(true).part, None, "a pattern plays whole");
         s.create.roll.sel = vec![1];
-        s.create_key(Key::Char('l'), Mods::default());
-        assert_eq!(s.create.roll_looped(), Some((4, 8)), "the beat the note is in");
+        s.create_key(Key::Char('l'), shift());
+        assert_eq!(s.create.roll_looped(), Some((4 * STEP, 8 * STEP)), "the beat the note is in");
+        assert_eq!(s.create.plan(true).part, Some((4 * STEP, 8 * STEP)));
         let (mut live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
         live.plan(s.create.plan(true));
         live.sync(&s.create.project, s.create.what());
@@ -3365,15 +3403,39 @@ mod tests {
         };
         run(&mut s, 150);
         assert!(s.create.roll_head().is_some(), "and it is playing");
-        s.create_key(Key::Char('l'), Mods::default());
-        assert_eq!((s.create.roll_looped(), s.create.plan(true).region), (None, None), "let go");
+        s.create_key(Key::Char('l'), shift());
+        assert_eq!((s.create.roll_looped(), s.create.plan(true).part), (None, None), "let go");
         s.create.roll.sel.clear();
         s.create.roll.marker = 5 * STEP;
-        s.create_key(Key::Char('l'), Mods::default());
+        s.create_key(Key::Char('l'), shift());
         let bar = s.create.project.bar_steps();
-        assert_eq!(s.create.roll_looped(), Some((0, bar)), "none chosen: the cursor's bar");
+        assert_eq!(s.create.roll_looped(), Some((0, bar * STEP)), "none chosen: the cursor's bar");
         s.create.pattern = s.create.project.add_pattern();
+        paint_at(&mut s, PHONE.0, PHONE.1);
         assert_eq!(s.create.roll_looped(), None, "another pattern is not looped");
+        let was = s.create.song;
+        s.create_key(Key::Char('l'), Mods::default());
+        assert_ne!(s.create.song, was, "L alone is still pattern or song, as everywhere in Create");
+    }
+
+    #[test]
+    fn a_take_that_replaces_clears_only_the_part_that_goes_round() {
+        let mut s = open(PHONE, &[(1, 1, 60), (5, 1, 62), (12, 1, 64)]);
+        s.create.roll.sel = vec![1];
+        s.create_key(Key::Char('l'), shift());
+        let (mut live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
+        live.plan(s.create.plan(true));
+        live.sync(&s.create.project, s.create.what());
+        live.play();
+        s.create.live = Some(live);
+        s.create.recording = true;
+        swipe(&mut s, Pr::Replace, &[(0.0, 0.0)]);
+        for _ in 0..150 {
+            let (mut l, mut r) = (vec![0.0f32; 800], vec![0.0f32; 800]);
+            voice.render(&mut l, &mut r);
+            paint_at(&mut s, PHONE.0, PHONE.1);
+        }
+        assert_eq!(notes(&s), [(1, 1, 60), (12, 1, 64)], "the note in the looped beat goes, those outside it stay");
     }
 
     #[test]

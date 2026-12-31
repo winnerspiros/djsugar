@@ -677,9 +677,16 @@ impl Bar<'_> {
     }
 }
 
-/// Renders and writes one task in every format; its files. `alone` renders have the processor to themselves.
-fn write_one(p: &Project, o: &Options, t: &Task, dir: &Path, bar: &Bar, alone: bool) -> Result<Vec<PathBuf>, String> {
-    let helpers = if alone { None } else { Some(0) };
+/// Renders and writes one task in every format; its files. `helpers` are the threads that render beside this one,
+/// as many as there is room for when none are named.
+fn write_one(
+    p: &Project,
+    o: &Options,
+    t: &Task,
+    dir: &Path,
+    bar: &Bar,
+    helpers: Option<usize>,
+) -> Result<Vec<PathBuf>, String> {
     let setup = studio::Setup { helpers, ..render::setup(o.rate as f32) };
     let ring = if o.tail == Tail::Cut { 0.05 } else { RING };
     let mut map = t.built.project.tempo.clone();
@@ -810,13 +817,15 @@ pub fn export(p: &Project, o: &Options, pattern: usize, dir: &Path, job: &Job) -
     let most = if cfg!(any(target_os = "android", target_os = "ios")) { 2 } else { 8 };
     let cores = std::thread::available_parallelism().map_or(2, usize::from);
     let workers = djsugar_engine::background::threads(cores.min(most)).min(tasks.len());
+    // Few renders on many cores: each has its share of them.
+    let helpers = (workers > 1).then(|| (djsugar_engine::background::threads(cores) / workers).saturating_sub(1));
     let next = AtomicUsize::new(0);
     let work = || {
         // The decks and the screen come first.
         djsugar_engine::background::lower_priority();
         let mut made = Vec::new();
         while let Some((k, t)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|k| Some((k, tasks.get(k)?))) {
-            made.push((k, write_one(p, o, t, &dir, &bar, workers == 1)?));
+            made.push((k, write_one(p, o, t, &dir, &bar, helpers)?));
         }
         Ok::<_, String>(made)
     };

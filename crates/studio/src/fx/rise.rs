@@ -1,8 +1,8 @@
 //! A build on one knob: the lows drain away, the room and the echoes swell, and a wind of noise climbs.
 
+use super::chain::{pedal, play, start};
 use super::kit::Glide;
 use super::presets::Preset;
-use super::rig::pedal;
 use super::{Block, DELAY_PARAMS, Delay, Effect, REVERB_PARAMS, Reverb, SWEEP_PARAMS, Sweep, store};
 use crate::dsp::{Noise, Svf};
 use crate::param::{Desc, desc};
@@ -58,13 +58,7 @@ impl Rise {
             gust: Glide::default(),
         };
         // Each part starts as it does on its own, with every knob at its start.
-        let starts: [(&mut dyn Effect, &[Desc]); 3] =
-            [(&mut fx.sweep, &SWEEP_PARAMS), (&mut fx.echo, &DELAY_PARAMS), (&mut fx.room, &REVERB_PARAMS)];
-        for (part, descs) in starts {
-            for (i, d) in descs.iter().enumerate() {
-                part.set(i, d.default);
-            }
-        }
+        start([&mut fx.sweep, &mut fx.echo, &mut fx.room], [&SWEEP_PARAMS, &DELAY_PARAMS, &REVERB_PARAMS]);
         // A big dark room, an echo from side to side with its lows cut, and a clean edge on the high pass.
         for (knob, value) in [(0, 0.85), (1, 0.5), (5, 250.0)] {
             fx.room.set(knob, value);
@@ -99,7 +93,7 @@ impl Effect for Rise {
         self.room.prepare();
     }
 
-    fn process(&mut self, b: Block<'_>) {
+    fn process(&mut self, mut b: Block<'_>) {
         let [rise, space, noise, beats] = self.p;
         let n = b.left.len();
         let gust = self.gust.to(GUST * noise * rise * rise, n);
@@ -112,13 +106,9 @@ impl Effect for Rise {
                 (*l, *r) = (*l + (both + 0.5 * apart) * gust.at(i), *r + (both - 0.5 * apart) * gust.at(i));
             }
         }
-        let transport = b.transport;
-        let mut run = |fx: &mut dyn Effect| {
-            fx.process(Block { left: &mut *b.left, right: &mut *b.right, key: None, transport });
-        };
-        run(&mut self.sweep);
-        pedal(&mut run, &mut self.rests[0], &mut self.echo, if beats > 0.0 { space * rise } else { 0.0 });
-        pedal(&mut run, &mut self.rests[1], &mut self.room, space * rise);
+        play(&mut b, &mut self.sweep);
+        pedal(&mut b, &mut self.rests[0], &mut self.echo, if beats > 0.0 { space * rise } else { 0.0 });
+        pedal(&mut b, &mut self.rests[1], &mut self.room, space * rise);
     }
 
     fn reset(&mut self) {

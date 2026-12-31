@@ -237,6 +237,8 @@ static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
         key(Piano, "Note properties", "alt+p"),
         key(Piano, "Echo tool", "alt+d"),
         key(Piano, "Euclid tool", "alt+h"),
+        key(Piano, "Loop the chosen notes", "shift+l"),
+        key(Piano, "Marker at the cursor", "m"),
         key(Song, "Find what the song can do", "alt+k"),
         key(Song, "Draw", "p"),
         key(Song, "Paint", "b"),
