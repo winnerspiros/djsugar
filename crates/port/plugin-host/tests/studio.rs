@@ -1,0 +1,211 @@
+//! The studio's plugin slots with the real helper and a real CLAP plugin (the `djsugar-test-clap` gain).
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use djsugar_studio::fx::{EffectKind, EffectSpec, PluginFormat, PluginRef};
+use djsugar_studio::plugin::{Phase, Place};
+use djsugar_studio::project::{Project, TrackSource};
+use djsugar_studio::{
+    Bank, Clip, ClipBody, Command, Engine, Note, PPQ, ParamId, Sample, Setup, Slot, Studio, Target, connect, render,
+};
+
+const RATE: f32 = 48_000.0;
+/// The test plugin's gain (0 to 2) and the switch that writes tempo and key into the sound.
+const GAIN: u32 = 1;
+const TEMPO_OUT: u32 = 2;
+
+fn helper() -> PathBuf {
+    env!("CARGO_BIN_EXE_djsugar-plugin-host").into()
+}
+
+fn test_plugin() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target = helper().parent().unwrap().parent().unwrap().to_path_buf();
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let mut build = std::process::Command::new(cargo);
+        build.args(["build", "-q", "-p", "djsugar-test-clap", "--target-dir"]).arg(&target);
+        assert!(build.status().expect("cargo runs").success(), "the test plugin builds");
+        let name = format!("{}djsugar_test_clap{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+        target.join("debug").join(name)
+    })
+    .clone()
+}
+
+fn gain(knobs: &[u32]) -> PluginRef {
+    PluginRef {
+        format: PluginFormat::Clap,
+        file: test_plugin(),
+        id: "io.github.winnerspiros.djsugar.test-gain".into(),
+        state: None,
+        knobs: knobs.to_vec(),
+    }
+}
+
+fn insert(p: PluginRef, params: &[f32]) -> EffectSpec {
+    EffectSpec { params: params.to_vec(), ..EffectSpec::new(EffectKind::Plugin(p)) }
+}
+
+fn setup() -> Setup {
+    Setup { plugin_helper: Some(helper()), ..Setup::new(RATE) }
+}
+
+/// A song of one steady level on one track, whose id comes with it.
+fn song(level: f32) -> (Project, Bank, u16) {
+    let mut bank = Bank::default();
+    bank.insert(1, Sample::mono(RATE, vec![level; 96_000]));
+    let mut p = Project::new("Plugins");
+    let t = p.add_track("Level", TrackSource::Audio);
+    let body = ClipBody::Audio { sample: 1, offset: 0, gain_db: 0.0 };
+    p.track_mut(t).unwrap().clips.push(Clip { start: 0, len: 4 * PPQ, body });
+    (p, bank, t)
+}
+
+fn at(strip: u16, slot: u8) -> Place {
+    Place { strip, slot: Slot::Insert(slot) }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn is_running(s: &Studio, place: Place) -> bool {
+    s.plugins().phase(place) == Some(Phase::Running)
+}
+
+/// Plays a little at about the speed of real time and gives the last level heard.
+fn play(e: &mut Engine) -> f32 {
+    let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
+    for _ in 0..12 {
+        e.process_planar(&mut l, &mut r);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    l[255]
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
+
+#[test]
+fn a_render_waits_for_every_block_of_the_plugin_and_its_sidechain() {
+    let (mut p, bank, t) = song(0.4);
+    p.track_mut(t).unwrap().strip.inserts.push(insert(gain(&[GAIN]), &[0.25]));
+    let level = |p: &Project| {
+        let out = render(p, &bank, &setup(), Target::Master, (0, 2 * PPQ), 0.0);
+        assert!(out.left[2000..].iter().all(|v| close(*v, out.left[2000])), "a block was lost");
+        out.left[2000]
+    };
+    assert!(close(level(&p), 0.2), "half the level: a quarter of the gain knob's 0 to 2");
+    p.track_mut(t).unwrap().strip.inserts[0].sidechain = Some(t);
+    assert!(close(level(&p), 0.6), "the track's own sound comes back through the sidechain");
+}
+
+#[test]
+fn an_edit_keeps_the_plugin_running_wherever_it_moves() {
+    let (mut p, bank, t) = song(0.4);
+    p.track_mut(t).unwrap().strip.inserts.push(insert(gain(&[GAIN]), &[]));
+    let (studio, mut engine) = connect(&p, &bank, setup());
+    studio.play();
+    until("the plugin loads", || is_running(&studio, at(t, 0)));
+    assert!(studio.plugins().changed() && studio.load(&p, &bank), "its delay is known now");
+    let id = studio.plugins().process(at(t, 0)).unwrap();
+    assert!(close(play(&mut engine), 0.4));
+
+    studio.set_param(ParamId::new(t, Slot::Insert(0), 0), 0.75);
+    assert!(close(play(&mut engine), 0.6), "{}", play(&mut engine));
+    until("the knob reads back", || close(studio.plugins().knobs(at(t, 0))[0].value, 0.75));
+    assert_eq!(studio.plugins().knobs(at(t, 0))[0].name, "Gain");
+
+    p.track_mut(t).unwrap().strip.inserts.insert(0, EffectSpec::new(EffectKind::Width));
+    studio.load(&p, &bank);
+    assert_eq!(studio.plugins().process(at(t, 1)), Some(id), "the same helper, a slot further");
+    assert!(close(play(&mut engine), 0.6), "with the sound it had");
+
+    // A sound the project brings back (undo, a preset) reaches the running plugin.
+    let state = studio.plugins().state(at(t, 1)).unwrap();
+    studio.set_param(ParamId::new(t, Slot::Insert(1), 0), 0.0);
+    assert!(close(play(&mut engine), 0.0));
+    studio.plugins().state(at(t, 1)).unwrap();
+    let EffectKind::Plugin(kept) = &mut p.track_mut(t).unwrap().strip.inserts[1].kind else { unreachable!() };
+    kept.state = Some(state);
+    studio.load(&p, &bank);
+    assert!(close(play(&mut engine), 0.6));
+    assert_eq!(studio.plugins().process(at(t, 1)), Some(id));
+
+    p.track_mut(t).unwrap().strip.inserts.clear();
+    studio.load(&p, &bank);
+    assert_eq!(studio.plugins().phase(at(t, 1)), None);
+    assert!(close(play(&mut engine), 0.4));
+}
+
+#[test]
+fn a_plugin_that_does_not_load_or_dies_leaves_the_sound_dry() {
+    let (mut p, bank, t) = song(0.4);
+    let missing = PluginRef { file: "/nowhere/at-all.clap".into(), ..gain(&[]) };
+    p.track_mut(t).unwrap().strip.inserts.extend([insert(missing, &[]), insert(gain(&[GAIN]), &[0.25])]);
+    let (studio, mut engine) = connect(&p, &bank, setup());
+    studio.play();
+    until("the plugin loads", || is_running(&studio, at(t, 1)));
+    until("the other fails", || matches!(studio.plugins().phase(at(t, 0)), Some(Phase::Stopped(_))));
+    assert!(close(play(&mut engine), 0.2));
+    let kill = |id: u32| {
+        let mut kill = std::process::Command::new(if cfg!(windows) { "taskkill" } else { "kill" });
+        if cfg!(windows) {
+            kill.args(["/F", "/PID"])
+        } else {
+            kill.arg("-9")
+        };
+        assert!(kill.arg(id.to_string()).status().unwrap().success());
+    };
+    // The first time it is started again, with the knob where it was.
+    let id = studio.plugins().process(at(t, 1)).unwrap();
+    kill(id);
+    assert!(close(play(&mut engine), 0.4), "dry, not silent");
+    until("it starts again", || {
+        studio.collect();
+        is_running(&studio, at(t, 1)) && studio.plugins().process(at(t, 1)) != Some(id)
+    });
+    assert!(close(play(&mut engine), 0.2));
+    // The second time it stays off until asked for.
+    kill(studio.plugins().process(at(t, 1)).unwrap());
+    until("it is stopped", || {
+        studio.collect();
+        matches!(studio.plugins().phase(at(t, 1)), Some(Phase::Stopped(_)))
+    });
+    assert!(close(play(&mut engine), 0.4));
+    studio.plugins().restart(at(t, 1));
+    until("it runs again", || is_running(&studio, at(t, 1)));
+    assert!(close(play(&mut engine), 0.2));
+}
+
+#[test]
+fn an_instrument_plugin_gets_its_notes_and_the_tempo() {
+    let mut p = Project::new("Synth");
+    p.tempo.set(0, 128.0);
+    let t = p.add_track("Plugin", TrackSource::Plugin(gain(&[TEMPO_OUT])));
+    let pat = p.add_pattern("Notes", PPQ, vec![Note::new(0, PPQ / 2, 64, 1.0)]);
+    let body = ClipBody::Pattern { id: pat, offset: 0 };
+    p.track_mut(t).unwrap().clips.push(Clip { start: PPQ, len: 4 * PPQ, body });
+    let bank = Bank::default();
+    let (studio, mut engine) = connect(&p, &bank, setup());
+    let place = Place { strip: t, slot: Slot::Source };
+    until("the plugin loads", || is_running(&studio, place));
+    studio.set_param(ParamId::new(t, Slot::Source, 0), 1.0);
+    studio.send(Command::Play);
+    let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
+    let mut heard = Vec::new();
+    for _ in 0..200 {
+        engine.process_planar(&mut l, &mut r);
+        heard.extend(l);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(heard.contains(&128.0), "the tempo");
+    assert!(heard.contains(&64.0), "the key");
+}

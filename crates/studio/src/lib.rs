@@ -35,11 +35,20 @@ pub struct Setup {
     pub plugin_helper: Option<std::path::PathBuf>,
     /// Rendering to a file: a plugin that is late is waited for, and nothing is measured for a screen.
     pub offline: bool,
+    /// The plugins that run; every studio [`connect`] makes has its own.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub plugins: std::sync::Arc<plugin::Plugins>,
 }
 
 impl Setup {
     pub fn new(sample_rate: f32) -> Self {
-        Self { sample_rate, plugin_helper: None, offline: false }
+        Self {
+            sample_rate,
+            plugin_helper: None,
+            offline: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            plugins: std::sync::Arc::default(),
+        }
     }
 }
 

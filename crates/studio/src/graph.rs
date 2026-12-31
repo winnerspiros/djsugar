@@ -7,7 +7,7 @@ use crate::instrument::Instrument;
 use crate::meters::Meters;
 use crate::mixer::{Key, SUB, Stereo, StripNode, build_strip, route};
 use crate::param::{ParamId, Slot};
-use crate::project::{Project, TrackSource};
+use crate::project::{Project, Track, TrackSource};
 use crate::sample::Bank;
 use crate::sequence::{Event, Span, events, spans};
 use crate::tempo::{PPQ, TempoMap};
@@ -44,14 +44,14 @@ pub struct Graph {
     pub(crate) tap: Tap,
 }
 
-fn source(t: &TrackSource, bank: &Bank, setup: &crate::Setup) -> Option<Box<dyn Instrument>> {
-    match t {
+fn source(t: &Track, bank: &Bank, setup: &crate::Setup) -> Option<Box<dyn Instrument>> {
+    match &t.source {
         TrackSource::Instrument(spec) => Some(spec.build(bank, setup.sample_rate)),
         TrackSource::Audio => None,
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        TrackSource::Plugin(p) => {
-            crate::plugin::Hosted::start(p, setup.plugin_helper.as_deref()?, setup.sample_rate, SUB)
-                .map(|h| Box::new(h) as Box<dyn Instrument>)
+        TrackSource::Plugin(_) => {
+            let place = crate::plugin::Place { strip: t.id, slot: Slot::Source };
+            setup.plugins.hosted(place).map(|h| Box::new(h) as Box<dyn Instrument>)
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         TrackSource::Plugin(_) => None,
@@ -60,6 +60,8 @@ fn source(t: &TrackSource, bank: &Bank, setup: &crate::Setup) -> Option<Box<dyn 
 
 impl Graph {
     pub fn build(p: &Project, bank: &Bank, setup: &crate::Setup) -> Self {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        setup.plugins.arrange(p, setup);
         let rate = setup.sample_rate;
         let mut tempo = p.tempo.clone();
         tempo.prepare(f64::from(rate));
@@ -68,7 +70,7 @@ impl Graph {
             .iter()
             .map(|t| TrackNode {
                 strip: build_strip(&t.strip, t.id, p, setup, None),
-                source: source(&t.source, bank, setup),
+                source: source(t, bank, setup),
                 events: events(t, &p.patterns, &tempo),
                 cursor: 0,
                 spans: spans(t, bank, &tempo, rate),

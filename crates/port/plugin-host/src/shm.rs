@@ -12,9 +12,11 @@ use memmap2::MmapMut;
 /// "DJ Sugar P" in ASCII, so a helper can tell it was handed the right file.
 pub const MAGIC: u64 = 0x6f70_656e_444a_2050;
 /// Bumped whenever the layout below changes.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 /// Two channels: decks and the main mix are stereo.
 pub const CHANNELS: usize = 2;
+/// Channels going in: the sound, then the sidechain.
+const INPUTS: usize = 2 * CHANNELS;
 /// Parameters a slot can set without a round trip.
 pub const MAX_PARAMS: usize = 32;
 /// MIDI events one block can carry (notes for an instrument).
@@ -38,6 +40,8 @@ pub struct Header {
     /// Beat position at the start of the block, as `f64` bits.
     pub beat: AtomicU64,
     pub playing: AtomicU32,
+    /// 1 when the block brings a sidechain.
+    pub side: AtomicU32,
     /// How long the helper took over the last block, in nanoseconds.
     pub process_ns: AtomicU64,
     /// Parameter values, as `f32` bits.
@@ -120,7 +124,7 @@ pub struct Shm {
 
 /// Bytes a mapping for `max_frames` takes.
 pub fn size_for(max_frames: usize) -> usize {
-    std::mem::size_of::<Header>() + 2 * CHANNELS * max_frames * std::mem::size_of::<f32>()
+    std::mem::size_of::<Header>() + (INPUTS + CHANNELS) * max_frames * std::mem::size_of::<f32>()
 }
 
 impl Shm {
@@ -175,13 +179,13 @@ impl Shm {
     }
 
     fn channel(&self, output: bool, ch: usize) -> *mut f32 {
-        assert!(ch < CHANNELS);
-        let i = (output as usize) * CHANNELS + ch;
+        let i = if output { INPUTS + ch } else { ch };
+        assert!(ch < CHANNELS || (!output && ch < INPUTS));
         // SAFETY: in bounds by `size_for`; the header size is a multiple of 8.
         unsafe { (self.map.as_ptr().add(std::mem::size_of::<Header>()) as *mut f32).add(i * self.max_frames) }
     }
 
-    /// Copies `data` into input (or output) channel `ch`.
+    /// Copies `data` into input (or output) channel `ch`; input [`CHANNELS`] and up are the sidechain's.
     pub fn write(&self, output: bool, ch: usize, data: &[f32]) {
         assert!(data.len() <= self.max_frames);
         // SAFETY: in bounds; only the side the protocol allows writes now.

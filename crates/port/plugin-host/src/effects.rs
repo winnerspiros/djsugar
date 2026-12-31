@@ -15,6 +15,9 @@ pub trait Effect: Send {
         transport: &Transport,
         events: &[Midi],
     );
+
+    /// The next block's sidechain; none comes for a block without one. Effects that listen to none ignore it.
+    fn sidechain(&mut self, _side: [&[f32]; CHANNELS]) {}
 }
 
 /// The part of a plugin that must stay on the helper's main thread
@@ -142,6 +145,8 @@ pub struct Info {
     pub all: Vec<(u32, String)>,
     /// Frames the plugin delays its output by.
     pub latency: u32,
+    /// It listens to a sidechain.
+    pub sidechain: bool,
 }
 
 /// A loaded effect: the audio half, the main-thread half, and its info.
