@@ -21,18 +21,18 @@ pub enum Tool {
 }
 
 pub const TOOLS: [(&str, Tool); 12] = [
-    ("QUANTIZE", Tool::Quantize),
-    ("CHOP", Tool::Chop),
-    ("STRUM", Tool::Strum),
-    ("ARP", Tool::Arpeggiate),
-    ("FLIP", Tool::Flip),
-    ("LEGATO", Tool::Legato),
-    ("HUMANIZE", Tool::Humanize),
-    ("DUPLICATE", Tool::Duplicate),
-    ("-OCT", Tool::Down12),
+    ("Quantize", Tool::Quantize),
+    ("Chop", Tool::Chop),
+    ("Strum", Tool::Strum),
+    ("Arp", Tool::Arpeggiate),
+    ("Flip", Tool::Flip),
+    ("Legato", Tool::Legato),
+    ("Humanize", Tool::Humanize),
+    ("Duplicate", Tool::Duplicate),
+    ("-Octave", Tool::Down12),
     ("-1", Tool::Down1),
     ("+1", Tool::Up1),
-    ("+OCT", Tool::Up12),
+    ("+Octave", Tool::Up12),
 ];
 
 /// The places in `notes` a tool works on: `picked` alone, else all.
@@ -196,12 +196,12 @@ pub enum Fill {
 }
 
 pub const FILLS: [(&str, Fill); 6] = [
-    ("FILL 2", Fill::Every(2)),
-    ("FILL 4", Fill::Every(4)),
-    ("FILL 8", Fill::Every(8)),
-    ("< ROTATE", Fill::Left),
-    ("ROTATE >", Fill::Right),
-    ("CLEAR", Fill::Clear),
+    ("Every 2", Fill::Every(2)),
+    ("Every 4", Fill::Every(4)),
+    ("Every 8", Fill::Every(8)),
+    ("Earlier", Fill::Left),
+    ("Later", Fill::Right),
+    ("Clear", Fill::Clear),
 ];
 
 /// Runs a step tool on one channel's steps.

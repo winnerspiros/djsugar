@@ -12,10 +12,13 @@ use djsugar_studio::instrument::presets::{Family, PRESETS};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
-use super::{BODY, Cr, Create, DIM, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
+use super::{BODY, Cr, Create, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, look, say};
 use crate::create::sound::{Edit, Heard, Slicing, hear};
 use crate::create::{Note, STEP, Sound};
 use crate::state::{State, Target};
+
+/// The families as they are named on the preset browser's tabs, in [`Family::ALL`]'s order.
+const FAMILIES: [&str; Family::ALL.len()] = ["Bass", "Lead", "Keys", "Pad", "Pluck", "Bell", "Kit"];
 
 /// What a press in the SOUND section touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -413,25 +416,35 @@ impl Create {
     }
 
     pub(super) fn sound_section(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let (mut x, y) = (r.x + 8.0, r.y + 4.0);
+        // The open channel, what is heard of it, and the microphone to put in its place.
+        let y = r.y + 6.0;
         let ch = &self.project.channels[self.channel];
-        let name = ch.name.clone();
-        p.text_in(x, y + 24.0, 160.0, Style { colour: TEXT, ..BODY }, &name);
-        x += 168.0;
-        x = chip(p, s, Rect::new(x, y, 84.0, 36.0), "HEAR", false, Cr::Sound(Sp::Hear)) + 6.0;
-        let rec = match &self.panel.mic {
-            Some((v, d, _)) => format!("STOP {:.1}s", d.len() as f32 / v.rate.max(1) as f32),
-            None => "REC MIC".to_owned(),
+        let (mark, _, kind) = super::sound_mark(&ch.sound);
+        let hue = look::hue(self.channel);
+        kit::badge(p, Rect::new(r.x + 8.0, y, 36.0, 36.0), mark, hue);
+        p.text_in(r.x + 54.0, y + 17.0, 130.0, kit::TITLE, &ch.name);
+        p.text_in(r.x + 54.0, y + 32.0, 130.0, kit::CAPTION, kind);
+        let mut x = r.x + 192.0;
+        let hear = Target::Create(Cr::Sound(Sp::Hear));
+        kit::tool(p, s, Rect::new(x, y, 84.0, 36.0), (Some(kit::Icon::Play), "Hear"), kit::Look::Main(SUGAR), hear);
+        x += 90.0;
+        let (rec, look) = match &self.panel.mic {
+            Some((v, d, _)) => {
+                (format!("Stop {:.1} s", d.len() as f32 / v.rate.max(1) as f32), kit::Look::Main(kit::REC))
+            }
+            None => ("Record".to_owned(), kit::Look::Plain),
         };
-        let rx = x;
-        x = chip(p, s, Rect::new(x, y, 104.0, 36.0), &rec, self.panel.mic.is_some(), Cr::Sound(Sp::Record)) + 6.0;
+        let mic = Rect::new(x, y, 116.0, 36.0);
+        kit::tool(p, s, mic, (Some(kit::Icon::Mic), &rec), look, Target::Create(Cr::Sound(Sp::Record)));
+        x += 122.0;
         if let Some((_, _, level)) = &self.panel.mic {
-            p.rect(rx + 4.0, y + 32.0, 96.0 * level.min(1.0), 3.0, 1.5, TEXT);
+            kit::meter(p, Rect::new(x, y + 2.0, 6.0, 32.0), (*level, 0.0));
+            x += 14.0;
         }
         if let Some((title, _)) = &self.panel.split {
-            p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
+            p.text_in(x, y + 23.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
-        let body = Rect::new(r.x, y + 42.0, r.w, r.h - 46.0);
+        let body = Rect::new(r.x, y + 46.0, r.w, r.h - 54.0);
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
             self.sample_editor(p, s, body);
         } else {
@@ -441,25 +454,14 @@ impl Create {
 
     fn presets(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let current = preset_of(&self.project.channels[self.channel].sound);
-        let (mut x, mut y) = (r.x + 8.0, r.y);
-        for (i, f) in Family::ALL.iter().enumerate() {
-            let w = (p.text_width(LABEL, f.name()) + 24.0).max(TOUCH + 8.0);
-            if x + w > r.x + r.w - 8.0 {
-                (x, y) = (r.x + 8.0, y + 42.0);
-            }
-            x = chip(
-                p,
-                s,
-                Rect::new(x, y, w, 36.0),
-                f.name(),
-                self.panel.family == i as u8,
-                Cr::Sound(Sp::Family(i as u8)),
-            );
-            x += 6.0;
+        let mut y = r.y;
+        let on = usize::from(self.panel.family);
+        let tb = Rect::new(r.x + 8.0, r.y, (r.w - 124.0).min(FAMILIES.len() as f32 * 84.0), 36.0);
+        kit::tabs(p, s, tb, &FAMILIES, (on, on as f32), |n| Target::Create(Cr::Sound(Sp::Family(n as u8))));
+        for (mark, by, x) in [(kit::Icon::Left, -1, 104.0), (kit::Icon::Right, 1, 54.0)] {
+            let b = Rect::new(r.x + r.w - x, y, TOUCH - 2.0, 36.0);
+            kit::icon_button(p, s, b, mark, kit::Look::Plain, Target::Create(Cr::Sound(Sp::Step(by))));
         }
-        let w = 48.0;
-        chip(p, s, Rect::new(r.x + r.w - 2.0 * w - 14.0, y, w, 36.0), "<", false, Cr::Sound(Sp::Step(-1)));
-        chip(p, s, Rect::new(r.x + r.w - w - 8.0, y, w, 36.0), ">", false, Cr::Sound(Sp::Step(1)));
         y += 44.0;
         let family = Family::ALL[usize::from(self.panel.family).min(Family::ALL.len() - 1)];
         // Big tiles, as many across as fit at a thumb's width.
@@ -472,9 +474,11 @@ impl Create {
             }
             let b = Rect::new(cx, cy, tw, ROW);
             let on = current == Some(i);
-            p.rect(b.x, b.y, b.w, b.h, 8.0, if on { SUGAR } else { kit::INK3 });
-            let ink = if on { super::ON_SUGAR } else { TEXT };
-            p.text_in(b.x + 12.0, b.y + b.h * 0.5 + 4.0, b.w - 24.0, Style { colour: ink, ..BODY }, preset.name);
+            let t = Target::Create(Cr::Sound(Sp::Preset(i as u16)));
+            let (d, _) = kit::face(p, s, b, if on { kit::Look::On(SUGAR) } else { kit::Look::Plain }, t);
+            let (mark, hue, _) = super::sound_mark(&Sound::Preset(i as u16));
+            kit::icon(p, (d.x + 20.0, d.y + d.h * 0.5), 8.0, mark, hue);
+            p.text_in(d.x + 38.0, d.y + d.h * 0.5 + 4.5, d.w - 46.0, BODY, preset.name);
             hit(s, b, Target::Create(Cr::Sound(Sp::Preset(i as u16))));
         }
         if current.is_none() {
@@ -500,18 +504,14 @@ impl Create {
         // The waveform: the part kept bright, slices and fades drawn over it.
         let wave = Rect::new(r.x + 8.0, r.y + 20.0, r.w - 16.0, (r.h * 0.4).clamp(96.0, 180.0));
         self.panel.wave = wave;
-        p.rect(wave.x, wave.y, wave.w, wave.h, 8.0, kit::INK0);
+        kit::well(p, wave);
         let (a, b) = (e.start.min(e.end), e.start.max(e.end));
         if let Some((_, peaks, secs, _, _)) = &self.panel.look {
-            let mid = wave.y + wave.h * 0.5;
-            let bw = wave.w / peaks.len() as f32;
-            for (i, &v) in peaks.iter().enumerate() {
-                let u = i as f32 / peaks.len() as f32;
+            let hue = look::hue(self.channel);
+            look::waveform(p, wave, peaks, |u| {
                 let at = if e.reverse { a + b - u } else { u };
-                let kept = (a..=b).contains(&at);
-                let h = (v.min(1.0) * wave.h * 0.45).max(1.0);
-                p.rect(wave.x + i as f32 * bw, mid - h, bw.max(1.0), h * 2.0, 0.0, if kept { SUGAR } else { DIM });
-            }
+                if (a..=b).contains(&at) { hue } else { kit::LINE }
+            });
             let span = (b - a) * secs;
             let fade_w = |ms: u16| (f32::from(ms) / 1000.0 / span.max(0.01)).min(1.0) * (b - a) * wave.w;
             let (x0, x1) = (wave.x + a * wave.w, wave.x + b * wave.w);
@@ -535,15 +535,15 @@ impl Create {
         }
         hit(s, wave, Target::Create(Cr::Sound(Sp::Wave)));
         let mut y = wave.y + wave.h + 6.0;
-        let slicing = format!("SLICE {}", e.slicing.name());
+        let slicing = format!("Slice {}", e.slicing.name());
         let toggles: [(&str, bool, Sp); 7] = [
-            ("REVERSE", e.reverse, Sp::Reverse),
-            ("NORMALIZE", e.normalize, Sp::Normalize),
-            ("FIT TEMPO", e.fit_tempo, Sp::FitTempo),
-            ("FIT KEY", e.fit_key, Sp::FitKey),
+            ("Reverse", e.reverse, Sp::Reverse),
+            ("Normalize", e.normalize, Sp::Normalize),
+            ("Fit tempo", e.fit_tempo, Sp::FitTempo),
+            ("Fit key", e.fit_key, Sp::FitKey),
             (&slicing, e.slicing != Slicing::Whole, Sp::Slicing),
-            ("TO PATTERN", false, Sp::ToPattern),
-            ("RESET", false, Sp::Reset),
+            ("To pattern", false, Sp::ToPattern),
+            ("Reset", false, Sp::Reset),
         ];
         let mut x = r.x + 8.0;
         for (label, on, t) in toggles {
@@ -555,10 +555,10 @@ impl Create {
         }
         y += 42.0;
         let steppers: [(String, Sp, Sp); 4] = [
-            (format!("PITCH {:+}", e.semis), Sp::Pitch(-1), Sp::Pitch(1)),
-            (format!("FADE IN {} ms", e.fade_in), Sp::FadeIn(-1), Sp::FadeIn(1)),
-            (format!("FADE OUT {} ms", e.fade_out), Sp::FadeOut(-1), Sp::FadeOut(1)),
-            (format!("GAIN {:+.0} dB", e.gain), Sp::Gain(-1), Sp::Gain(1)),
+            (format!("Pitch {:+}", e.semis), Sp::Pitch(-1), Sp::Pitch(1)),
+            (format!("Fade in {} ms", e.fade_in), Sp::FadeIn(-1), Sp::FadeIn(1)),
+            (format!("Fade out {} ms", e.fade_out), Sp::FadeOut(-1), Sp::FadeOut(1)),
+            (format!("Gain {:+.0} dB", e.gain), Sp::Gain(-1), Sp::Gain(1)),
         ];
         let cols = if r.w >= 760.0 { 4.0 } else { 2.0 };
         let cw = (r.w - 16.0 - (cols - 1.0) * 8.0) / cols;
@@ -568,8 +568,11 @@ impl Create {
             if cy + 36.0 > r.y + r.h {
                 break;
             }
-            chip(p, s, Rect::new(cx, cy, TOUCH, 36.0), "-", false, Cr::Sound(*down));
-            chip(p, s, Rect::new(cx + cw - TOUCH, cy, TOUCH, 36.0), "+", false, Cr::Sound(*up));
+            kit::well(p, Rect::new(cx, cy, cw, 36.0));
+            for (mark, x, t) in [(kit::Icon::Minus, cx, down), (kit::Icon::Plus, cx + cw - TOUCH, up)] {
+                let b = Rect::new(x, cy, TOUCH, 36.0);
+                kit::icon_button(p, s, b, mark, kit::Look::Quiet, Target::Create(Cr::Sound(*t)));
+            }
             let mid = Rect::new(cx + TOUCH, cy, cw - 2.0 * TOUCH, 36.0);
             kit::centred(p, mid, Style { colour: TEXT, ..LABEL }, label);
         }
@@ -679,7 +682,7 @@ mod tests {
 
     #[test]
     fn the_sound_section_is_drawn_for_presets_and_samples_with_room_to_touch() {
-        assert_eq!(SECTIONS[usize::from(SOUND)], "SOUND");
+        assert_eq!(SECTIONS[usize::from(SOUND)], "Sound");
         for (w, h) in [(772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
             let mut s = state();
             for sampled in [false, true] {

@@ -19,6 +19,10 @@ use super::{fade, hit};
 mod kit;
 mod mixer;
 mod sound;
+mod style;
+pub(crate) mod style_canvas;
+mod style_controls;
+mod style_icons;
 use crate::create::arrange;
 use crate::create::ideas;
 use crate::create::live::Live;
@@ -34,12 +38,11 @@ use crate::create::{
     TEMPLATES, WAVES, in_scale,
 };
 use crate::state::{Key, Mods, State, Target, View};
-use crate::theme;
 
-use kit::{BODY, LABEL, SMALL, SUGAR, TEXT, TOUCH};
+use kit::{BODY, Icon, LABEL, Look, SMALL, SUGAR, TEXT, TOUCH};
 const DIM: u32 = kit::TEXT2;
-const ON_SUGAR: u32 = kit::ON_ACCENT;
-const SECTIONS: [&str; 6] = ["RACK", "PIANO", "SONG", "MIXER", "SOUND", "BROWSE"];
+const SECTIONS: [&str; 6] = ["Rack", "Piano", "Song", "Mixer", "Sound", "Browse"];
+const SECTION_MARKS: [Icon; 6] = [Icon::Rack, Icon::Piano, Icon::Song, Icon::Mixer, Icon::Sound, Icon::Browse];
 const RACK: u8 = 0;
 const PIANO: u8 = 1;
 const SONG: u8 = 2;
@@ -48,8 +51,12 @@ const SOUND: u8 = 4;
 const BROWSE: u8 = 5;
 /// Wider than this, the browser keeps a column of its own.
 const WIDE: f32 = 1000.0;
+/// From this wide, the transport has room for the view switcher too, so it takes no row of its own.
+const ONE_BAR: f32 = 1500.0;
 const ROW: f32 = 48.0;
 const KEY_ROW: f32 = 16.0;
+/// The piano roll's ruler.
+const HEAD: f32 = 18.0;
 /// From this wide, each rack row has its own volume knob and route.
 const RACK_WIDE: f32 = 1100.0;
 /// Held this long still on empty rows, a touch draws a lasso instead of a note.
@@ -68,23 +75,19 @@ const RAMPS: [(&str, &[(f32, f32)]); 4] = [
 ];
 /// The computer keys played as a piano from C, for step input.
 const PLAY_KEYS: &str = "zsxdcvgbhnjm";
-const BROWSE_TABS: [&str; 3] = ["SOUNDS", "LIBRARY", "STEMS"];
+const BROWSE_TABS: [&str; 3] = ["Sounds", "Library", "Stems"];
 /// The piano roll's lower lane: what of each note it shows and sets.
-const LANES: [&str; 5] = ["VEL", "PAN", "MOD", "PITCH", "CHANCE"];
+const LANES: [&str; 5] = ["Vel", "Pan", "Mod", "Pitch", "Chance"];
 /// Edits are kept in the autosave this long after the last one written.
 const AUTOSAVE: std::time::Duration = std::time::Duration::from_secs(30);
 const AUTOSAVE_NAME: &str = "Autosave.json";
 /// The ruler over the playlist: dragged along for the loop region, tapped for where playing starts.
 const RULER: f32 = 34.0;
-// The song view's own shades: the bed, every other bar, beat lines, the loop and the section markers.
-const SONG_BED: u32 = rgb(0x121214);
-const SONG_ALT: u32 = rgb(0x161619);
-const SONG_BEAT: u32 = rgb(0x1c1c20);
-const FAINT: u32 = theme::FAINT;
-const LOOP: u32 = rgb(0x5fd4c8);
-const MARK: u32 = rgb(0x7fb8ff);
-const CUE: u32 = rgb(0xff7a1a);
-const CLIP_NAME: Style = Style::new(9.0, Weight::Bold, TEXT);
+// The song view's own marks: the loop, the sections, the tempo and an effect's cue.
+const LOOP: u32 = rgb(0x48ded3);
+const MARK: u32 = rgb(0x6ab3fd);
+const TEMPO: u32 = rgb(0xf8d64c);
+const CUE: u32 = rgb(0xffa54b);
 /// How deep folders are looked through for MIDI files, and how many entries at most.
 const MIDI_DEPTH: usize = 3;
 const MIDI_LOOK: usize = 4000;
@@ -93,7 +96,6 @@ const STEM_NAMES: [&str; 4] = ["drums", "bass", "other", "vocals"];
 const TEMPO_ROW: f32 = 30.0;
 const TEMPO_LO: f32 = 60.0;
 const TEMPO_HI: f32 = 200.0;
-const TEMPO: u32 = rgb(0xf5e663);
 
 /// The tempo at height `y` of the tempo lane `r`.
 fn tempo_of(r: Rect, y: f32) -> f32 {
@@ -2157,42 +2159,44 @@ impl Create {
         }
     }
 
-    /// A desktop's bars: the transport, the docked browser and the view switcher; returns the room under them.
+    /// A desktop's bars: the transport, the docked browser, and the view switcher where the transport has no room
+    /// for it; returns the room under them.
     fn desk_bar(&mut self, p: &mut Painter, s: &mut State, r: Rect, glide: f32) -> Rect {
-        let head = self.transport(p, s, r);
-        let mut y = r.y + head;
-        let shown = SECTIONS.len() - 1;
-        let bw = (r.w * 0.2).clamp(240.0, 300.0);
+        let mut y = r.y + self.transport(p, s, r, glide);
+        let bw = (r.w * 0.17).clamp(240.0, 300.0);
         let dock = Rect::new(r.x, y, bw, r.y + r.h - y);
         p.rect(dock.x, dock.y, dock.w, dock.h, 0.0, kit::INK2);
-        p.rect(dock.x + bw - 1.0, dock.y, 1.0, dock.h, 0.0, kit::LINE_SOFT);
-        let inner = kit::header(p, dock, "BROWSER");
-        self.browser(p, s, inner);
+        p.rect(dock.x + bw - 1.0, dock.y, 1.0, dock.h, 0.0, kit::INK0);
+        self.browser(p, s, dock);
         let body = Rect::new(r.x + bw, y, r.w - bw, dock.h);
-        // The view switcher: a segmented control kept to a readable width.
-        let tw = (shown as f32 * 112.0).min(body.w - 2.0 * kit::S2);
-        let bar = Rect::new(body.x + kit::S2, y + kit::S1, tw, kit::SWITCHER - kit::S2);
-        let on = (usize::from(self.section), glide);
-        kit::tabs(p, s, bar, &SECTIONS[..shown], on, |n| Target::Create(Cr::Section(n as u8)));
-        y += kit::SWITCHER;
-        p.rect(body.x, y - 1.0, body.w, 1.0, 0.0, kit::LINE_SOFT);
+        if r.w < ONE_BAR {
+            let tw = ((SECTIONS.len() - 1) as f32 * 104.0).min(body.w - 2.0 * kit::S2);
+            let bar = Rect::new(body.x + kit::S2, y + 6.0, tw, kit::SWITCHER - kit::S3);
+            self.switcher(p, s, bar, SECTIONS.len() - 1, glide);
+            y += kit::SWITCHER;
+        }
         Rect::new(body.x, y, body.w, r.y + r.h - y)
+    }
+
+    /// The switch between the first `shown` sections in `r`; where the browser is docked, it is left out.
+    fn switcher(&self, p: &mut Painter, s: &mut State, r: Rect, shown: usize, glide: f32) {
+        let items = SECTIONS.iter().zip(SECTION_MARKS).take(shown).map(|(&l, m)| (Some(m), l));
+        let on = (usize::from(self.section), glide);
+        kit::marked_tabs(p, s, r, items, on, |n| Target::Create(Cr::Section(n as u8)));
     }
 
     /// A phone's one bar: play and record, the sections, the open section's tools in the room left, undo and
     /// MORE for the rest. Too narrow for the tools beside them, they take a second row. Returns the room under.
     fn phone_bar(&mut self, p: &mut Painter, s: &mut State, r: Rect, glide: f32) -> Rect {
-        use kit::{Icon, Look};
         let row = TOUCH + 2.0 * kit::S1;
         let y = r.y + kit::S1;
         let roomy = r.w >= 640.0;
-        let lit = |on: bool, tint: u32| if on { Look::On(tint) } else { Look::Plain };
         let play = Rect::new(r.x + kit::S2, y, TOUCH, TOUCH);
         let rec = Rect::new(play.x + TOUCH + kit::S1, y, TOUCH, TOUCH);
         let x = if roomy { rec.x + TOUCH + kit::S2 } else { rec.x };
         let more = Rect::new(r.x + r.w - kit::S2 - TOUCH, y, TOUCH, TOUCH);
         let undo = Rect::new(more.x - kit::S1 - TOUCH, y, TOUCH, TOUCH);
-        let tw = (SECTIONS.len() as f32 * 52.0).min(more.x - kit::S1 - x);
+        let tw = (SECTIONS.len() as f32 * 50.0 + kit::S1).min(more.x - kit::S1 - x);
         let right = if roomy { undo.x } else { more.x } - kit::S2;
         let room = right - (x + tw + kit::S2);
         let (strip, h) = if room >= 3.0 * TOUCH {
@@ -2200,26 +2204,82 @@ impl Create {
         } else {
             (Rect::new(r.x + kit::S2, y + row, r.w - 2.0 * kit::S2, TOUCH), 2.0 * row)
         };
-        p.gradient(r.x, r.y, r.w, h, 0.0, kit::INK3, kit::INK2, 0.0, 0);
-        p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, kit::LINE);
-        let playing = self.playhead().is_some();
-        let mark = if playing { Icon::Stop } else { Icon::Play };
-        kit::icon_button(p, s, play, mark, lit(playing, kit::PLAY), Target::Create(Cr::Play));
+        p.rect(r.x, r.y, r.w, h, 0.0, kit::INK2);
+        p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, kit::INK0);
+        self.play_button(p, s, play);
         if roomy {
-            kit::icon_button(p, s, rec, Icon::Rec, lit(self.recording, kit::REC), Target::Create(Cr::Record));
-            kit::icon_button(p, s, undo, Icon::Undo, Look::Quiet, Target::Create(Cr::Undo));
+            self.record_button(p, s, rec);
+            let label = (Some(Icon::Undo), "Undo");
+            kit::tool(p, s, undo, label, Look::Quiet, Target::Create(Cr::Undo));
         }
-        let on = (usize::from(self.section), glide);
-        kit::tabs(p, s, Rect::new(x, y, tw, TOUCH), &SECTIONS, on, |n| Target::Create(Cr::Section(n as u8)));
-        kit::icon_button(p, s, more, Icon::More, lit(self.bars.more, SUGAR), Target::Create(Cr::More));
+        self.switcher(p, s, Rect::new(x, y, tw, TOUCH), SECTIONS.len(), glide);
+        let look = if self.bars.more { Look::On(SUGAR) } else { Look::Quiet };
+        kit::tool(p, s, more, (Some(Icon::More), "More"), look, Target::Create(Cr::More));
         self.bars.strip = Some(strip);
         Rect::new(r.x, r.y + h, r.w, r.h - h)
+    }
+
+    /// Play, solid in its own green while the studio runs.
+    fn play_button(&self, p: &mut Painter, s: &mut State, r: Rect) {
+        let playing = self.playhead().is_some();
+        let (mark, look) = if playing { (Icon::Stop, Look::Main(kit::PLAY)) } else { (Icon::Play, Look::Plain) };
+        kit::icon_button(p, s, r, mark, look, Target::Create(Cr::Play));
+    }
+
+    fn record_button(&self, p: &mut Painter, s: &mut State, r: Rect) {
+        let look = if self.recording { Look::Main(kit::REC) } else { Look::Plain };
+        kit::icon_button(p, s, r, Icon::Rec, look, Target::Create(Cr::Record));
+    }
+
+    /// The transport's less used switches and the project's buttons, as each stands now: `f` is given its word,
+    /// how it is drawn and what it does. Counting in, the beats to go stand on the count-in.
+    fn actions(&self, s: &State) -> [(Cow<'static, str>, Look, Cr); 8] {
+        let lit = |on: bool, tint: u32| if on { Look::On(tint) } else { Look::Quiet };
+        let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat).kind();
+        let mut format = format.to_owned();
+        if let Some(first) = format.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        let beat = 16.0 / f32::from(self.project.sig.1.max(1));
+        let left = self.live.as_ref().and_then(Live::counting);
+        let count = left.map_or(Cow::Borrowed("Count in"), |c| format!("{} to go", (c / beat).ceil()).into());
+        let armed = self.learn.as_ref().is_some_and(|l| l.armed().is_some());
+        [
+            ("Click".into(), lit(self.click, SUGAR), Cr::Click),
+            (count, lit(self.count_in, SUGAR), Cr::CountIn),
+            (if armed { "Move it" } else { "Learn" }.into(), lit(self.learning, kit::NOTE), Cr::Learn),
+            (if self.song { "Song" } else { "Pattern" }.into(), Look::Quiet, Cr::Mode),
+            ("Save".into(), Look::Quiet, Cr::Save),
+            ("Files".into(), Look::Quiet, Cr::Files),
+            (format.into(), Look::Quiet, Cr::Format),
+            (if self.job.is_some() { "Writing" } else { "Export" }.into(), Look::Main(SUGAR), Cr::Export),
+        ]
+    }
+
+    /// The tempo between its steps, and the metre after them, along `r` from its left; returns where they end.
+    fn tempo_set(&self, p: &mut Painter, s: &mut State, r: Rect, gap: f32) -> f32 {
+        let step = |x: f32| Rect::new(x, r.y, TOUCH, r.h);
+        kit::icon_button(p, s, step(r.x), Icon::Minus, Look::Quiet, Target::Create(Cr::Tempo(-1)));
+        let w = 40.0;
+        let x = r.x + TOUCH;
+        let mut line = String::with_capacity(8);
+        let _ = write!(line, "{:.0}", self.project.bpm);
+        kit::centred(p, Rect::new(x - 4.0, r.y + 4.0, w + 8.0, 24.0), kit::TITLE, &line);
+        kit::centred(p, Rect::new(x, r.y + 28.0, w, 12.0), kit::CAPTION, "BPM");
+        kit::icon_button(p, s, step(x + w), Icon::Plus, Look::Quiet, Target::Create(Cr::Tempo(1)));
+        let sig = step(x + w + TOUCH + gap);
+        line.clear();
+        let _ = write!(line, "{}/{}", self.project.sig.0, self.project.sig.1);
+        let (d, _) = kit::face(p, s, sig, Look::Quiet, Target::Create(Cr::Sig));
+        kit::centred(p, Rect::new(d.x, r.y + 4.0, d.w, 24.0), kit::TITLE, &line);
+        kit::centred(p, Rect::new(d.x, r.y + 28.0, d.w, 12.0), kit::CAPTION, "Metre");
+        hit(s, sig, Target::Create(Cr::Sig));
+        sig.x + sig.w
     }
 
     /// The MORE panel dropped under a phone's bar, easing open and shut: the tempo and metre, the transport's
     /// less used buttons, and the open section's tools the bar had no room for. A tap beside it shuts it.
     fn more_panel(&mut self, p: &mut Painter, s: &mut State, r: Rect, top: f32) {
-        use kit::{Icon, Look};
         let k = self.bars.more_at.map_or(1.0, |at| kit::ease(at, kit::OPEN));
         let k = if self.bars.more { k } else { 1.0 - k };
         if k <= 0.0 && !self.bars.more {
@@ -2228,183 +2288,126 @@ impl Create {
         if self.bars.more {
             hit(s, r, Target::Create(Cr::More));
         }
-        let roomy = r.w >= 640.0;
-        let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat).kind().to_uppercase();
-        let counting = self.live.as_ref().and_then(Live::counting);
-        let beats = counting.map(|c| format!("{}", (c / (16.0 / f32::from(self.project.sig.1.max(1)))).ceil()));
-        let armed = self.learn.as_ref().is_some_and(|l| l.armed().is_some());
-        let mut items: Vec<(&str, bool, Cr)> = Vec::new();
-        if !roomy {
-            items.extend([("REC", self.recording, Cr::Record), ("UNDO", false, Cr::Undo)]);
+        let mut items: Vec<(Cow<'static, str>, Look, Cr)> = Vec::new();
+        if r.w < 640.0 {
+            let rec = if self.recording { Look::On(kit::REC) } else { Look::Quiet };
+            items.extend([("Record".into(), rec, Cr::Record), ("Undo".into(), Look::Quiet, Cr::Undo)]);
         }
-        items.extend([
-            (beats.as_deref().unwrap_or("COUNT"), self.count_in, Cr::CountIn),
-            ("CLICK", self.click, Cr::Click),
-            (if armed { "MOVE" } else { "LEARN" }, self.learning, Cr::Learn),
-            (if self.song { "SONG" } else { "PAT" }, self.song, Cr::Mode),
-            ("REDO", false, Cr::Redo),
-            ("SAVE", false, Cr::Save),
-            ("FILE", false, Cr::Files),
-            (&format, false, Cr::Format),
-            (if self.job.is_some() { "..." } else { "EXPORT" }, true, Cr::Export),
-        ]);
+        items.push(("Redo".into(), Look::Quiet, Cr::Redo));
+        items.extend(self.actions(s));
         let spill = std::mem::take(&mut self.bars.spill);
         let spilt = std::mem::take(&mut self.bars.spilt);
-        let w = (r.w - 2.0 * kit::S2).min(400.0);
+        let w = (r.w - 2.0 * kit::S2).min(420.0);
         let x = r.x + r.w - kit::S2 - w;
-        let tempo_h = TOUCH + kit::S2;
-        let inner = Rect::new(x, top + tempo_h, w, r.h);
-        let own = lay(p, inner, items.iter().map(|i| i.0));
-        let low = own.last().map_or(inner.y, |b| b.y + b.h + kit::S1);
-        let theirs =
-            lay(p, Rect::new(x, low + kit::HEADER - kit::S1, w, r.h), spill.iter().map(|i| &spilt[i.0.clone()]));
-        let end = theirs.last().map_or(low, |b| b.y + b.h + kit::S1);
+        // Seven to a row, all as wide, so the panel reads as one block of keys; a long word takes two.
+        let cell = (w - 2.0 * kit::S2) / 7.0;
+        let place = |p: &Painter, from: f32, words: &mut dyn Iterator<Item = &str>| {
+            let (mut n, mut y) = (0, from);
+            let mut at = |word| {
+                let span = if kit::tool_width(p, Some(Icon::More), word, true) > cell { 2 } else { 1 };
+                if n + span > 7 {
+                    (n, y) = (0, y + 52.0);
+                }
+                n += span;
+                Rect::new(x + kit::S2 + (n - span) as f32 * cell, y, cell * span as f32 - 2.0, TOUCH)
+            };
+            words.map(&mut at).collect::<Vec<_>>()
+        };
+        let own = place(p, top + TOUCH + kit::S3, &mut items.iter().map(|i| &*i.0));
+        let low = own.last().map_or(top, |b| b.y + 52.0);
+        let theirs = place(p, low + kit::S5, &mut spill.iter().map(|i| &spilt[i.0.clone()]));
+        let end = theirs.last().map_or(low, |b| b.y + 52.0);
         // Its own layer, so the words of what lies under it stay under it.
         p.layer();
         let mark = p.mark();
-        p.glow(x, top + kit::S1, w, end - top, kit::R3, 18.0, fade(rgb(0x000000), 0xa0));
-        p.outlined(x, top, w, end + kit::S1 - top, kit::R3, kit::INK2, 1.0, kit::LINE);
-        hit(s, Rect::new(x, top, w, end + kit::S1 - top), Target::Create(Cr::Shield));
-        // The tempo between its steps, and the metre beside them.
-        let ty = top + kit::S1;
-        kit::icon_button(
-            p,
-            s,
-            Rect::new(x + kit::S2, ty, TOUCH, TOUCH),
-            Icon::Minus,
-            Look::Plain,
-            Target::Create(Cr::Tempo(-1)),
-        );
-        let tb = Rect::new(x + kit::S2 + TOUCH, ty, 72.0, TOUCH);
-        kit::centred(p, Rect::new(tb.x, tb.y + 2.0, tb.w, 26.0), kit::TITLE, &format!("{:.0}", self.project.bpm));
-        kit::centred(p, Rect::new(tb.x, tb.y + 26.0, tb.w, 16.0), kit::CAPTION, "BPM");
-        let plus = Rect::new(tb.x + tb.w, ty, TOUCH, TOUCH);
-        kit::icon_button(p, s, plus, Icon::Plus, Look::Plain, Target::Create(Cr::Tempo(1)));
-        let sig = format!("{}/{}", self.project.sig.0, self.project.sig.1);
-        kit::button(
-            p,
-            s,
-            Rect::new(plus.x + TOUCH + kit::S2, ty, 64.0, TOUCH),
-            &sig,
-            Look::Plain,
-            Target::Create(Cr::Sig),
-        );
-        for (b, &(label, on, t)) in own.into_iter().zip(&items) {
-            chip(p, s, b, label, on, t);
+        let sheet = Rect::new(x, top, w, end + kit::S1 - top);
+        kit::sheet(p, sheet);
+        hit(s, sheet, Target::Create(Cr::Shield));
+        self.tempo_set(p, s, Rect::new(x + kit::S2, top + kit::S1, w, TOUCH), kit::S2);
+        for (b, (label, look, t)) in own.into_iter().zip(&items) {
+            kit::tool(p, s, b, (mark_of(*t).map(|m| m.0), label), *look, Target::Create(*t));
         }
         if !spill.is_empty() {
-            p.text(x + kit::S3, low + kit::HEADER * 0.5 + 1.0, kit::CAPTION, "TOOLS");
+            p.rect(x + 1.0, low + 2.0, w - 2.0, 1.0, 0.0, kit::LINE_SOFT);
+            p.text(x + kit::S3, low + 18.0, kit::CAPTION, SECTIONS[usize::from(self.section)]);
         }
         for (b, (label, on, t)) in theirs.into_iter().zip(&spill) {
-            chip(p, s, b, &spilt[label.clone()], *on, *t);
+            let look = if *on { Look::On(SUGAR) } else { Look::Quiet };
+            let face = (mark_of(*t).map(|m| m.0), &spilt[label.clone()]);
+            kit::tool(p, s, b, face, look, Target::Create(*t));
         }
         (self.bars.spill, self.bars.spilt) = (spill, spilt);
         p.fade_since(mark, (0.0, (1.0 - k) * -kit::S4), k);
     }
 
-    /// The transport and project bar; returns its height. Three groups: playing (play, record, count-in, click,
-    /// learn, pattern or song), the display (where, tempo, metre), and the project (undo, redo, files, export).
-    fn transport(&mut self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
-        use kit::{Icon, Look};
+    /// The transport and project bar; returns its height. Playing at the left, the display (where, tempo, metre),
+    /// the view switcher in the room between when there is enough, and the project at the right.
+    fn transport(&mut self, p: &mut Painter, s: &mut State, r: Rect, glide: f32) -> f32 {
         let h = kit::BAR;
-        p.gradient(r.x, r.y, r.w, h, 0.0, kit::INK3, kit::INK2, 0.0, 0);
-        p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, kit::LINE);
+        p.rect(r.x, r.y, r.w, h, 0.0, kit::INK2);
+        p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, kit::INK0);
         let y = r.y + (h - TOUCH) * 0.5;
-        let playing = self.playhead().is_some();
-        // Counting in, the bars to go stand on the count-in button.
-        let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat).kind().to_uppercase();
-        let counting = self.live.as_ref().and_then(Live::counting);
-        let beats = counting.map(|c| format!("{}", (c / (16.0 / f32::from(self.project.sig.1.max(1)))).ceil()));
-        let armed = self.learn.as_ref().is_some_and(|l| l.armed().is_some());
-        let sig = format!("{}/{}", self.project.sig.0, self.project.sig.1);
-        let lit = |on: bool, tint: u32| if on { Look::On(tint) } else { Look::Plain };
-        let left = [
-            (beats.as_deref().unwrap_or("COUNT"), lit(self.count_in, SUGAR), Cr::CountIn),
-            (if armed { "MOVE" } else { "LEARN" }, lit(self.learning, kit::NOTE), Cr::Learn),
-            (if self.song { "SONG" } else { "PAT" }, lit(self.song, SUGAR), Cr::Mode),
-        ];
-        let export = if self.job.is_some() { "..." } else { "EXPORT" };
-        let own = [
-            ("SAVE", Look::Quiet, Cr::Save),
-            ("FILE", Look::Quiet, Cr::Files),
-            (&format, Look::Quiet, Cr::Format),
-            (export, Look::On(SUGAR), Cr::Export),
-        ];
-        // Labels padded then gaps shrunk to fit: nothing may cover its neighbour, nothing is under a touch wide.
-        let tempo_w = p.text_width(kit::TITLE, "000") + 4.0;
-        let sized = |pad: f32| {
-            let width = |l: &str| (p.text_width(kit::LABEL, l) + pad).max(TOUCH);
-            let lw: Vec<f32> = left.iter().map(|(l, ..)| width(l)).collect();
-            let rw: Vec<f32> = own.iter().map(|(l, ..)| width(l)).collect();
-            let sig_w = width(&sig);
-            let fixed = 7.0 * TOUCH + tempo_w + sig_w + lw.iter().sum::<f32>() + rw.iter().sum::<f32>();
-            (lw, rw, sig_w, fixed)
+        let actions = self.actions(s);
+        let word = |p: &Painter, t: Cr, l: &str| kit::tool_width(p, mark_of(t).map(|m| m.0), l, true);
+        let wide = |p: &Painter, of: &[(Cow<'static, str>, Look, Cr)]| -> f32 {
+            of.iter().map(|(l, _, t)| word(p, *t, l) + 2.0).sum()
         };
-        const GAPS: f32 = 14.0;
-        let fits = |pad: f32| sized(pad).3 + GAPS * kit::S1 + 2.0 * (kit::S2 + kit::S4) <= r.w;
-        let (lw, rw, sig_w, fixed) = sized([24.0, 16.0, 8.0].into_iter().find(|&pad| fits(pad)).unwrap_or(2.0));
+        let (left, own) = actions.split_at(4);
+        // The display gives way first: the position, then the air between the groups.
+        let set = 4.0 * TOUCH + kit::S1 + 40.0 - TOUCH;
+        let fixed = 2.0 * TOUCH + kit::S1 + wide(p, left) + set + 2.0 * TOUCH + wide(p, own) + 2.0 * kit::S2;
         let spare = r.w - fixed;
-        let gap = (spare / 24.0).clamp(1.0, kit::S1);
-        let margin = ((spare - GAPS * gap) / 2.0).clamp(1.0, kit::S2);
-        let group = ((spare - GAPS * gap - 2.0 * margin) / 2.0).clamp(gap, kit::S5);
-        let mut x = r.x + margin;
-        // Play and record lead, larger and lit in their own colours.
-        let mark = if playing { Icon::Stop } else { Icon::Play };
-        let play = Rect::new(x, y, TOUCH, TOUCH);
-        kit::icon_button(p, s, play, mark, lit(playing, kit::PLAY), Target::Create(Cr::Play));
-        x += play.w + gap;
-        let rec = Rect::new(x, y, TOUCH, TOUCH);
-        kit::icon_button(p, s, rec, Icon::Rec, lit(self.recording, kit::REC), Target::Create(Cr::Record));
-        x += TOUCH + gap;
-        let click = Rect::new(x, y, TOUCH, TOUCH);
-        kit::icon_button(p, s, click, Icon::Click, lit(self.click, SUGAR), Target::Create(Cr::Click));
-        x += TOUCH + gap;
-        for ((label, look, t), w) in left.into_iter().zip(lw) {
-            kit::button(p, s, Rect::new(x, y, w, TOUCH), label, look, Target::Create(t));
-            x += w + gap;
+        let clock = if spare >= 3.0 * kit::S2 + 110.0 { 110.0 } else { 0.0 };
+        let group = ((spare - clock) / 4.0).clamp(1.0, kit::S4);
+        let tool = |p: &mut Painter, s: &mut State, x: &mut f32, (label, look, t): &(Cow<'static, str>, Look, Cr)| {
+            let mark = mark_of(*t).map(|m| m.0);
+            let w = word(p, *t, label);
+            kit::tool(p, s, Rect::new(*x, y, w, TOUCH), (mark, label), *look, Target::Create(*t));
+            *x += w + 2.0;
+        };
+        let mut x = r.x + kit::S2;
+        self.play_button(p, s, Rect::new(x, y, TOUCH, TOUCH));
+        self.record_button(p, s, Rect::new(x + TOUCH + kit::S1, y, TOUCH, TOUCH));
+        x += 2.0 * TOUCH + 2.0 * kit::S1;
+        for a in left {
+            tool(p, s, &mut x, a);
         }
-        x += group - gap;
-        // The display: a dark well with where the playhead is, the tempo between its steps, and the metre.
-        let well = Rect::new(x, y, 2.0 * TOUCH + tempo_w + gap + sig_w, TOUCH);
-        p.outlined(well.x, well.y, well.w, well.h, kit::R2, kit::INK0, 1.0, kit::LINE_SOFT);
-        kit::icon_button(p, s, Rect::new(x, y, TOUCH, TOUCH), Icon::Minus, Look::Quiet, Target::Create(Cr::Tempo(-1)));
-        let bpm = format!("{:.0}", self.project.bpm);
-        let tb = Rect::new(x + TOUCH, y, tempo_w, TOUCH);
-        kit::centred(p, Rect::new(tb.x, tb.y + 2.0, tb.w, 26.0), kit::TITLE, &bpm);
-        kit::centred(p, Rect::new(tb.x, tb.y + 26.0, tb.w, 16.0), kit::CAPTION, "BPM");
-        let plus = Rect::new(tb.x + tb.w, y, TOUCH, TOUCH);
-        kit::icon_button(p, s, plus, Icon::Plus, Look::Quiet, Target::Create(Cr::Tempo(1)));
-        let sb = Rect::new(plus.x + TOUCH + gap, y, sig_w, TOUCH);
-        p.rect(sb.x - gap * 0.5 - 0.5, y + 10.0, 1.0, TOUCH - 20.0, 0.0, kit::LINE);
-        kit::button(p, s, sb, &sig, Look::Quiet, Target::Create(Cr::Sig));
-        x = sb.x + sb.w + gap;
-        let all: f32 = rw.iter().sum::<f32>() + 2.0 * TOUCH + gap * (own.len() + 2) as f32;
-        let mut bx = (r.x + r.w - margin - all).max(x - gap + group);
-        // Where the music is, large, in the room left; the project's name when stopped.
-        let free = bx - x - group;
-        if free > 72.0 {
-            let (text, st) = match self.playhead() {
-                Some(at) => {
-                    let bar = self.project.bar_steps() as f32;
-                    let t =
-                        format!("{}.{}.{}", (at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1, (at % 4.0) as u32 + 1);
-                    (t, Style { colour: kit::PLAY, ..kit::NUMBER })
-                }
-                None if free > 140.0 => (self.project.name.clone(), Style { colour: kit::TEXT2, ..kit::BODY }),
-                None => (String::new(), kit::BODY),
-            };
-            p.text_in(x + group, y + TOUCH * 0.5 + st.px * 0.36, free, st, &text);
+        x += group - 2.0;
+        let well = Rect::new(x, y, clock + set, TOUCH);
+        kit::well(p, well);
+        if clock > 0.0 {
+            self.position(p, Rect::new(x, y, clock, TOUCH));
+            p.rect(x + clock - 1.0, y + 10.0, 1.0, TOUCH - 20.0, 0.0, kit::LINE);
         }
-        for (mark, t) in [(Icon::Undo, Cr::Undo), (Icon::Redo, Cr::Redo)] {
-            kit::icon_button(p, s, Rect::new(bx, y, TOUCH, TOUCH), mark, Look::Quiet, Target::Create(t));
-            bx += TOUCH + gap;
+        x = self.tempo_set(p, s, Rect::new(x + clock, y, set, TOUCH), kit::S1);
+        let mut bx = r.x + r.w - kit::S2 - 2.0 * (TOUCH + 2.0) - wide(p, own) + 2.0;
+        if r.w >= ONE_BAR {
+            let tw = 5.0 * 92.0;
+            // In the middle of the bar when nothing is in its way, else in the middle of the room left.
+            let at = r.x + (r.w - tw) * 0.5;
+            let at = if at >= x + group && at + tw + group <= bx { at } else { x + (bx - x - tw) * 0.5 };
+            self.switcher(p, s, Rect::new(at, y + 4.0, tw, 40.0), SECTIONS.len() - 1, glide);
         }
-        bx += gap;
-        for ((label, look, t), w) in own.into_iter().zip(rw) {
-            kit::button(p, s, Rect::new(bx, y, w, TOUCH), label, look, Target::Create(t));
-            bx += w + gap;
+        for (label, t) in [("Undo", Cr::Undo), ("Redo", Cr::Redo)] {
+            tool(p, s, &mut bx, &(label.into(), Look::Quiet, t));
+        }
+        for a in own {
+            tool(p, s, &mut bx, a);
         }
         h
+    }
+
+    /// Where the music is, large in `r`, bar, beat and step: lit while it runs, waiting at the cursor when not.
+    fn position(&self, p: &mut Painter, r: Rect) {
+        let (at, ink) = match self.playhead() {
+            Some(at) => (at, kit::PLAY),
+            None => (if self.song { self.cursor as f32 } else { 0.0 }, TEXT),
+        };
+        let bar = self.project.bar_steps() as f32;
+        let mut line = String::with_capacity(12);
+        let _ = write!(line, "{}.{}.{}", (at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1, (at % 4.0) as u32 + 1);
+        kit::digits(p, r.x + kit::S3, r.y + 25.0, Style { colour: ink, ..kit::NUMBER }, &line);
+        p.text_in(r.x + kit::S3, r.y + 40.0, r.w - kit::S4, kit::CAPTION, &self.project.name);
     }
 
     /// A row of tool buttons along the top of `r`, onto more rows when narrow; on a phone they stand in the bar's
@@ -2417,84 +2420,79 @@ impl Create {
         // The open channel's fills and rotations in place of the patterns, while TOOLS is on.
         if self.note_tools {
             let solo = self.project.channels[self.channel].solo;
-            let mut row: Vec<(&str, bool, Cr)> = vec![("DONE", true, Cr::NoteTools), ("SOLO", solo, Cr::Solo)];
+            let mut row: Vec<(&str, bool, Cr)> = vec![("Done", true, Cr::NoteTools), ("Solo", solo, Cr::Solo)];
             row.extend(FILLS.iter().enumerate().map(|(k, (l, _))| (*l, false, Cr::Fill(k as u8))));
-            let beat = format!("{} BEAT", ideas::BEATS[self.idea[3] % ideas::BEATS.len()].0);
+            let beat = format!("{} beat", ideas::BEATS[self.idea[3] % ideas::BEATS.len()].0);
             row.push((beat.as_str(), false, Cr::Beat));
             return self.tool_row(p, s, r, &row).1;
         }
-        // On a phone: the pattern's name between its steps, the open channel's volume, the rest as tools.
-        if let Some(st) = self.bars.strip.take() {
-            let c = self.channel;
-            let mut x = chip(p, s, Rect::new(st.x, st.y, TOUCH, TOUCH), "<", false, Cr::Pattern(-1));
-            let name = &self.project.patterns[self.pattern].name;
-            p.text_in(x + kit::S2, st.y + 29.0, 64.0, Style { weight: Weight::Bold, ..BODY }, name);
-            x = chip(p, s, Rect::new(x + 72.0, st.y, TOUCH, TOUCH), ">", false, Cr::Pattern(1)) + kit::S1;
-            let ch = &self.project.channels[c];
-            let vb = Rect::new(x, st.y, TOUCH, TOUCH);
-            look::knob(p, vb.x + vb.w * 0.5, vb.y + vb.h * 0.5 - 4.0, 14.0, ch.volume, look::hue(c), "VOL");
+        // The pattern's name between its steps, the open channel's volume when its row has no room for it, and
+        // the rest as tools: in a phone's bar, or a row of their own.
+        let strip = self.bars.strip.take();
+        let c = self.channel;
+        let at = strip.unwrap_or(Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, TOUCH));
+        let name_w = if strip.is_some() { 72.0 } else { 108.0 };
+        let y = at.y + (TOUCH - 36.0) * 0.5;
+        let step = |x: f32| Rect::new(x, y, 32.0, 36.0);
+        kit::well(p, Rect::new(at.x, y, name_w + 64.0, 36.0));
+        for (x, by) in [(at.x, -1), (at.x + 32.0 + name_w, 1)] {
+            let mark = if by < 0 { Icon::Left } else { Icon::Right };
+            kit::icon_button(p, s, step(x), mark, Look::Quiet, Target::Create(Cr::Pattern(by)));
+        }
+        let name = &self.project.patterns[self.pattern].name;
+        kit::centred(p, Rect::new(at.x + 32.0, y, name_w, 36.0), Style { colour: TEXT, ..LABEL }, name);
+        let mut x = at.x + name_w + 64.0 + kit::S2;
+        let ch = &self.project.channels[c];
+        let own = strip.is_none() && r.w >= RACK_WIDE;
+        if !own {
+            let vb = Rect::new(x, at.y, TOUCH, TOUCH);
+            look::knob(p, vb.x + vb.w * 0.5, vb.y + 17.0, 13.0, ch.volume, look::hue(c), "Volume");
             hit(s, vb, Target::Create(Cr::Volume(c)));
             x += TOUCH + kit::S1;
-            let len = format!("{} STEPS", self.project.patterns[self.pattern].len);
-            let route = format!("MIX {}", ch.strip);
-            let rest = [
-                ("TOOLS", false, Cr::NoteTools),
-                ("NEW", false, Cr::NewPattern),
-                ("CLONE", false, Cr::ClonePattern),
-                (len.as_str(), false, Cr::Length),
-                (route.as_str(), false, Cr::Route(c)),
-            ];
-            self.bars.strip = Some(Rect::new(x, st.y, st.x + st.w - x, TOUCH));
-            self.tool_row(p, s, r, &rest);
-            return 0.0;
         }
-        let y = r.y + 4.0;
-        let mut x = chip(p, s, Rect::new(r.x + 8.0, y, TOUCH, TOUCH), "<", false, Cr::Pattern(-1));
-        let name = &self.project.patterns[self.pattern].name;
-        p.text_in(x + 10.0, y + 29.0, 100.0, Style { weight: Weight::Bold, ..BODY }, name);
-        x += 112.0;
-        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), ">", false, Cr::Pattern(1)) + 6.0;
-        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "NEW", false, Cr::NewPattern) + 6.0;
-        x = chip(p, s, Rect::new(x, y, 56.0, TOUCH), "CLONE", false, Cr::ClonePattern) + 6.0;
-        let len = format!("{} STEPS", self.project.patterns[self.pattern].len);
-        if x + 90.0 < r.x + r.w {
-            x = chip(p, s, Rect::new(x, y, 84.0, TOUCH), &len, false, Cr::Length) + 6.0;
+        let len = format!("{} steps", self.project.patterns[self.pattern].len);
+        let route = format!("Mix {}", ch.strip);
+        let mut rest = vec![
+            ("Tools", false, Cr::NoteTools),
+            ("New", false, Cr::NewPattern),
+            ("Clone", false, Cr::ClonePattern),
+            (len.as_str(), false, Cr::Length),
+        ];
+        if !own {
+            rest.push((route.as_str(), false, Cr::Route(c)));
         }
-        let w = (p.text_width(LABEL, "TOOLS") + 20.0).max(TOUCH);
-        // Narrow, the open channel's volume and route stand here instead of on every row.
-        let c = self.channel;
-        if r.w < RACK_WIDE && x + TOUCH * 2.0 + w + 20.0 < r.x + r.w {
-            let ch = &self.project.channels[c];
-            let vb = Rect::new(x, y, TOUCH, TOUCH);
-            look::knob(p, vb.x + vb.w * 0.5, vb.y + vb.h * 0.5 - 4.0, 14.0, ch.volume, look::hue(c), "VOL");
-            hit(s, vb, Target::Create(Cr::Volume(c)));
-            let route = format!("MIX {}", ch.strip);
-            x = chip(p, s, Rect::new(x + TOUCH + 4.0, y, TOUCH, TOUCH), &route, false, Cr::Route(c)) + 6.0;
-        }
-        chip(p, s, Rect::new(x.min(r.x + r.w - w - 8.0), y, w, TOUCH), "TOOLS", false, Cr::NoteTools);
-        TOUCH + 8.0
+        self.bars.strip = strip.map(|st| Rect::new(x, st.y, st.x + st.w - x, TOUCH));
+        self.tool_row(p, s, Rect::new(x - kit::S2, r.y, r.x + r.w - x + kit::S2, r.h), &rest).1
     }
 
     /// New from a template, the recent projects, and MIDI files to read in, side by side.
     fn files_panel(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let w = (r.w - 32.0) / 3.0;
-        let heads = ["NEW FROM", "RECENT", "MIDI FILES"];
-        for (k, head) in heads.iter().enumerate() {
-            let x = r.x + 8.0 + k as f32 * (w + 8.0);
-            p.text(x + 4.0, r.y + 28.0, Style { colour: DIM, ..SMALL }, head);
+        let w = (r.w - 4.0 * kit::S2) / 3.0;
+        let heads =
+            [("New from", Icon::Wand, SUGAR), ("Recent", Icon::Files, TEMPO), ("MIDI files", Icon::Learn, kit::NOTE)];
+        for (k, (head, mark, hue)) in heads.into_iter().enumerate() {
+            let x = r.x + kit::S2 + k as f32 * (w + kit::S2);
+            let whole = Rect::new(x, r.y + kit::S2, w, r.h - 2.0 * kit::S2);
+            kit::panel(p, whole);
+            p.text(x + kit::S3, whole.y + 27.0, kit::TITLE, head);
             // The open pattern written out as a MIDI file, beside the ones to read in.
             if k == 2 {
-                chip(p, s, Rect::new(x + w - 96.0, r.y + 4.0, 96.0, 36.0), "SAVE MIDI", false, Cr::MidiOut);
+                let b = Rect::new(x + w - 104.0, whole.y + 4.0, 100.0, 36.0);
+                kit::tool(p, s, b, (Some(Icon::Save), "Save MIDI"), Look::Quiet, Target::Create(Cr::MidiOut));
             }
-            let list = Rect::new(x, r.y + 44.0, w, r.h - 48.0);
+            let list = Rect::new(x + kit::S1, whole.y + 44.0, w - kit::S2, whole.h - TOUCH);
             let names: Vec<(String, String)> = match k {
                 0 => TEMPLATES.iter().map(|t| ((*t).to_owned(), String::new())).collect(),
                 1 => self.recent.iter().map(|p| (stem(p), String::new())).collect(),
                 _ => self.midis.iter().map(|p| (stem(p), p.parent().map(stem).unwrap_or_default())).collect(),
             };
             if names.is_empty() {
-                let why = if k == 1 { "Nothing kept yet: Save keeps a project" } else { "No .mid files found" };
-                p.text_in(x + 4.0, list.y + 20.0, w - 8.0, SMALL, why);
+                let (what, why) = if k == 1 {
+                    ("Nothing kept yet", "Save keeps a project here")
+                } else {
+                    ("No MIDI files", "Any .mid in your music or downloads shows here")
+                };
+                kit::empty(p, list, mark, what, why);
                 continue;
             }
             let room = (names.len() as f32 * ROW - list.h).max(0.0);
@@ -2505,17 +2503,19 @@ impl Create {
                 if ry + ROW > list.y + list.h {
                     break;
                 }
-                let b = Rect::new(x, ry.max(list.y) + 2.0, w, ROW - 4.0);
+                let b = Rect::new(list.x, ry.max(list.y), list.w, ROW);
                 let t = match k {
                     0 => Cr::Template(i as u8),
                     1 => Cr::Recent(i),
                     _ => Cr::MidiFile(i),
                 };
-                p.rect(b.x, b.y, b.w, b.h, 6.0, if s.pressed(Target::Create(t)) { kit::INK4 } else { kit::INK3 });
-                let y = if from.is_empty() { b.y + b.h * 0.5 + 5.0 } else { b.y + 19.0 };
-                p.text_in(b.x + 10.0, y, b.w - 20.0, BODY, name);
+                kit::row(p, s, b, false, Target::Create(t));
+                kit::badge(p, Rect::new(b.x + kit::S2, b.y + 10.0, 28.0, 28.0), mark, hue);
+                let (tx, room) = (b.x + 46.0, b.w - 54.0);
+                let y = if from.is_empty() { b.y + b.h * 0.5 + 4.5 } else { b.y + 21.0 };
+                p.text_in(tx, y, room, BODY, name);
                 if !from.is_empty() {
-                    p.text_in(b.x + 10.0, b.y + 36.0, b.w - 20.0, Style { colour: DIM, ..SMALL }, from);
+                    p.text_in(tx, b.y + 36.0, room, Style { colour: kit::TEXT3, ..SMALL }, from);
                 }
                 hit(s, b, Target::Create(t));
             }
@@ -2528,96 +2528,119 @@ impl Create {
         self.bars.areas[0] = r;
         // Narrow, a row is its name and light, the steps a finger wide; wide, a knob and the route join them.
         let wide = r.w >= RACK_WIDE;
-        let name_w = if wide { 150.0 } else { 60.0 };
-        let left = 2.0 + name_w + TOUCH + if wide { TOUCH * 2.0 + 8.0 } else { 0.0 } + 2.0;
+        let (edge, name_w) = if wide { (kit::S2, 160.0) } else { (kit::S1, 68.0) };
+        let left = edge + name_w + if wide { TOUCH * 3.0 + kit::S3 } else { 36.0 };
         let pat = &self.project.patterns[self.pattern];
         let len = pat.len as usize;
-        let room = r.w - left - 2.0;
+        let room = r.w - left - kit::S1;
         // As many steps as fit at a touchable size, a page of whole beats at a time.
         let fit = (((room / TOUCH) as usize) / 4 * 4).clamp(4, len.max(4));
         let pages = len.div_ceil(fit);
         let page = self.scroll[1] as usize % pages.max(1);
-        let cell = (room / fit as f32).min(64.0);
+        let cell = (room / fit as f32).min(96.0);
         let shown = page * fit..(page * fit + fit).min(len);
         let x0 = r.x + left - (page * fit) as f32 * cell;
         let playing = self.playhead().filter(|_| !self.song).map(|a| a as usize % len.max(1));
         // The ruler: each beat numbered, the bar's first brighter, the step playing lit.
-        let rule = 18.0;
+        let rule = 20.0;
         let bar = self.project.bar_steps() as usize;
         for k in shown.clone() {
             let cx = x0 + k as f32 * cell;
             if playing == Some(k) {
-                p.rect(cx + 2.0, r.y + 2.0, cell - 4.0, rule - 4.0, 3.0, fade(look::HEAD, 0x30));
+                p.rect(cx + 3.0, r.y + rule - 5.0, cell - 6.0, 3.0, 1.5, look::HEAD);
             }
             if k % 4 == 0 {
-                let ink = if k % bar.max(1) == 0 { TEXT } else { DIM };
-                let label = format!("{}", k / 4 + 1);
-                p.text(cx + 4.0, r.y + 13.0, Style::new(9.0, Weight::Bold, ink), &label);
+                look::ruled(p, (cx + 4.0, r.y + 12.0), k % bar.max(1) == 0, &format!("{}", k / 4 + 1));
             }
         }
         let rows_r = Rect::new(r.x, r.y + rule, r.w, r.h - rule);
         let rows = self.project.channels.len();
-        let room = (rows as f32 * ROW + ROW - rows_r.h).max(0.0);
+        // On a big screen the rows take the height there is, up to a comfortable pad.
+        let row = ((rows_r.h - ROW - kit::S2) / rows.max(1) as f32).clamp(ROW, if wide { 72.0 } else { ROW });
+        let room = (rows as f32 * row + ROW - rows_r.h).max(0.0);
         self.scroll[0] = self.scroll[0].min(room);
         for c in 0..rows {
-            let y = rows_r.y + c as f32 * ROW - self.scroll[0];
-            if y < rows_r.y - 0.5 || y + ROW > rows_r.y + rows_r.h + 0.5 {
+            let y = rows_r.y + c as f32 * row - self.scroll[0];
+            if y < rows_r.y - 0.5 || y + row > rows_r.y + rows_r.h + 0.5 {
                 continue;
             }
             let ch = &self.project.channels[c];
             let (on, tint) = (c == self.channel, look::hue(c));
-            if on {
-                p.rect(r.x, y + 1.0, left + cell * shown.len() as f32, ROW - 2.0, 4.0, fade(tint, 0x12));
+            let nb = Rect::new(r.x + edge, y + 3.0, name_w, row - 6.0);
+            let t = Target::Create(Cr::Channel(c));
+            let lit = kit::lift(s, t);
+            let fill = look::mix(kit::INK2, tint, if on { 0.24 } else { 0.0 } + 0.1 * lit);
+            p.outlined(nb.x, nb.y, nb.w, nb.h, kit::R2, fill, 1.0, if on { fade(tint, 0x90) } else { kit::LINE_SOFT });
+            let mut tx = nb.x + 10.0;
+            if wide {
+                kit::icon(p, (nb.x + 18.0, nb.y + nb.h * 0.5), 8.0, sound_mark(&ch.sound).0, tint);
+                tx += 24.0;
+            } else {
+                p.rect(nb.x + 3.0, nb.y + 10.0, 2.5, nb.h - 20.0, 1.25, tint);
             }
-            let nb = Rect::new(r.x + 2.0, y + 4.0, name_w, ROW - 8.0);
-            let fill = if on { look::mix(tint, rgb(0x161618), 0.55) } else { theme::RAISED };
-            p.rect(nb.x, nb.y, nb.w, nb.h, 6.0, fill);
-            p.rect(nb.x, nb.y + 6.0, 3.0, nb.h - 12.0, 1.5, tint);
-            p.text_in(nb.x + 10.0, nb.y + nb.h * 0.5 + 4.5, nb.w - 14.0, BODY, &ch.name);
-            hit(s, nb, Target::Create(Cr::Channel(c)));
-            let mb = Rect::new(nb.x + nb.w, y, TOUCH, ROW);
+            let ink = if ch.mute { kit::TEXT3 } else { TEXT };
+            let weight = if on { Weight::Semibold } else { Weight::Regular };
+            p.text_in(
+                tx,
+                nb.y + nb.h * 0.5 + 4.5,
+                nb.x + nb.w - tx - 6.0,
+                Style { colour: ink, weight, ..BODY },
+                &ch.name,
+            );
+            hit(s, nb, t);
+            let mb = Rect::new(nb.x + nb.w, y, if wide { TOUCH } else { 36.0 }, row);
             look::light(p, mb.x + mb.w * 0.5, mb.y + mb.h * 0.5, tint, !ch.mute, ch.solo);
             hit(s, mb, Target::Create(Cr::Mute(c)));
             if wide {
-                let vb = Rect::new(mb.x + mb.w, y, TOUCH, ROW);
-                look::knob(p, vb.x + vb.w * 0.5, vb.y + vb.h * 0.5 - 4.0, 14.0, ch.volume, tint, "VOL");
-                hit(s, vb, Target::Create(Cr::Volume(c)));
-                let route = format!("MIX {}", ch.strip);
-                chip(p, s, Rect::new(vb.x + vb.w + 4.0, y + 4.0, TOUCH, ROW - 8.0), &route, false, Cr::Route(c));
+                let vb = Rect::new(mb.x + mb.w, y, TOUCH, row);
+                let t = Target::Create(Cr::Volume(c));
+                look::dial(p, (vb.x + vb.w * 0.5, vb.y + vb.h * 0.5), 15.0, (0.0, ch.volume), tint, kit::lift(s, t));
+                hit(s, vb, t);
+                let route = format!("Mix {}", ch.strip);
+                let rb = Rect::new(vb.x + vb.w, y + 6.0, TOUCH + kit::S1, row - 12.0);
+                kit::button(p, s, rb, &route, Look::Quiet, Target::Create(Cr::Route(c)));
             }
             for (k, &v) in pat.steps[c].iter().enumerate() {
                 if !shown.contains(&k) {
                     continue;
                 }
                 let cx = x0 + k as f32 * cell;
-                let b = Rect::new(cx + 2.0, y + 4.0, cell - 4.0, ROW - 8.0);
-                look::pad(p, b, v, tint, k / 4, playing == Some(k));
-                hit(s, Rect::new(cx, y, cell, ROW), Target::Create(Cr::Step(c, k as u16)));
+                let b = Rect::new(cx + 1.5, y + 3.0, cell - 3.0, row - 6.0);
+                look::pad(
+                    p,
+                    b,
+                    v,
+                    if ch.mute { look::mix(kit::INK3, tint, 0.35) } else { tint },
+                    k / 4,
+                    playing == Some(k),
+                );
+                hit(s, Rect::new(cx, y, cell, row), Target::Create(Cr::Step(c, k as u16)));
             }
         }
         if rows > 0 && pat.steps.iter().flatten().all(|&v| v == 0) && pat.notes.iter().all(Vec::is_empty) {
-            let w = (r.w - left - 24.0).min(220.0);
+            let w = (r.w - left - 24.0).min(180.0);
             let b = Rect::new(
-                r.x + left + 4.0,
-                rows_r.y + (rows_r.h - TOUCH).min(ROW * rows as f32 - TOUCH).max(0.0) * 0.5,
+                r.x + left + (r.w - left - w) * 0.5,
+                rows_r.y + (rows_r.h - TOUCH).min(row * rows as f32 - TOUCH).max(0.0) * 0.5,
                 w,
                 TOUCH,
             );
-            p.glow(b.x, b.y + 2.0, b.w, b.h, 10.0, 10.0, fade(SUGAR, 0x50));
-            p.gradient(b.x, b.y, b.w, b.h, 10.0, look::mix(SUGAR, look::HEAD, 0.2), SUGAR, 0.0, 0);
-            theme::centred(p, b, Style { colour: ON_SUGAR, ..LABEL }, "MAKE A BEAT");
-            hit(s, b, Target::Create(Cr::Starter));
+            let face = (Some(Icon::Wand), "Make a beat");
+            kit::tool(p, s, b, face, Look::Main(SUGAR), Target::Create(Cr::Starter));
         }
-        let y = rows_r.y + rows as f32 * ROW - self.scroll[0];
+        let y = rows_r.y + rows as f32 * row - self.scroll[0];
         if y < r.y + r.h - 8.0 {
-            let mut x =
-                chip(p, s, Rect::new(r.x + 4.0, y + 4.0, 132.0, TOUCH), "REMOVE CHANNEL", false, Cr::RemoveChannel);
+            let name = format!("Remove {}", self.project.channels[self.channel].name);
+            let mut x = {
+                let at = Rect::new(r.x, y, r.w, TOUCH);
+                tool_row(&mut self.bars, p, s, at, &[(&name, false, Cr::RemoveChannel)]).0
+            };
             if pages > 1 {
-                let label = format!("STEPS {}-{}", shown.start + 1, shown.end);
-                x = chip(p, s, Rect::new(x + 6.0, y + 4.0, 100.0, TOUCH), &label, false, Cr::Page);
+                let label = format!("Steps {}-{}", shown.start + 1, shown.end);
+                x = chip(p, s, Rect::new(x + 6.0, y + 6.0, 110.0, 36.0), &label, false, Cr::Page);
             }
-            let hint = "Drag a step up or down for its velocity; add sounds from BROWSE";
-            p.text_in(x + 12.0, y + 32.0, r.x + r.w - x - 16.0, SMALL, hint);
+            let hint = "Drag a step up or down for its velocity; add sounds from the browser";
+            p.text_in(x + 12.0, y + 28.0, r.x + r.w - x - 16.0, Style { colour: kit::TEXT3, ..SMALL }, hint);
         }
     }
 
@@ -2636,29 +2659,29 @@ impl Create {
             (chord, self.chord > 0, Cr::Chord),
             (root, false, Cr::Root),
             (scale, false, Cr::Scale),
-            ("SLIDE", self.slide, Cr::Slide),
-            ("GHOST", self.ghost, Cr::Ghost),
-            ("SELECT", self.lasso, Cr::Select),
-            ("DUP", false, Cr::Dup),
-            ("MUTE", muted, Cr::NoteMute),
-            ("DEL", false, Cr::Delete),
-            ("TOOLS", false, Cr::NoteTools),
+            ("Slide", self.slide, Cr::Slide),
+            ("Ghosts", self.ghost, Cr::Ghost),
+            ("Select", self.lasso, Cr::Select),
+            ("Double", false, Cr::Dup),
+            ("Mute", muted, Cr::NoteMute),
+            ("Delete", false, Cr::Delete),
+            ("Tools", false, Cr::NoteTools),
         ];
-        let mut row: Vec<(&str, bool, Cr)> = vec![("DONE", true, Cr::NoteTools)];
+        let mut row: Vec<(&str, bool, Cr)> = vec![("Done", true, Cr::NoteTools)];
         row.extend(TOOLS.iter().enumerate().map(|(k, (l, _))| (*l, false, Cr::Tool(k as u8))));
-        row.push(("FIT SCALE", false, Cr::ToScale));
-        let feel = format!("{} FEEL", ideas::FEELS[self.idea[2] % ideas::FEELS.len()].0);
+        row.push(("Fit scale", false, Cr::ToScale));
+        let feel = format!("{} feel", ideas::FEELS[self.idea[2] % ideas::FEELS.len()].0);
         let prog = ideas::PROGRESSIONS[self.idea[0] % ideas::PROGRESSIONS.len()].0;
         row.extend([
             (prog, false, Cr::Progression),
-            ("MELODY", false, Cr::Melody),
+            ("Melody", false, Cr::Melody),
             (feel.as_str(), false, Cr::Feel),
-            ("CATCH LAST", !self.capture.is_empty(), Cr::Capture),
+            ("Catch last", !self.capture.is_empty(), Cr::Capture),
         ]);
         let (_, top) = self.tool_row(p, s, r, if self.note_tools { &row } else { &tools_of });
         let vel_h = ((r.h - top) * 0.16).clamp(64.0, 120.0);
         let keys = TOUCH + 2.0;
-        let g = Rect::new(r.x + keys, r.y + top + 14.0, r.w - keys, r.h - top - 14.0 - vel_h);
+        let g = Rect::new(r.x + keys, r.y + top + HEAD, r.w - keys, r.h - top - HEAD - vel_h);
         self.bars.areas[1] = Rect::new(r.x, g.y, r.w, g.h);
         let rows = f32::from(HIGH - LOW) + 1.0;
         self.piano_y = self.piano_y.min((rows - g.h / KEY_ROW).max(0.0));
@@ -2700,10 +2723,11 @@ impl Create {
                 p.rect(g.x, top + h - 1.0, g.w, 1.0, 0.0, fade(tint, 0x38));
             }
         }
-        p.rect(r.x + keys - 2.0, g.y, 2.0, g.h, 0.0, rgb(0x050506));
+        p.rect(r.x + keys - 2.0, g.y, 2.0, g.h, 0.0, kit::INK0);
         // The sixteenth, beat and bar lines, and the ruler's bar numbers.
         let bar = self.project.bar_steps() as f32;
-        p.rect(g.x, g.y - 14.0, g.w, 14.0, 0.0, theme::CONTROL);
+        p.rect(g.x, g.y - HEAD, g.w, HEAD, 0.0, kit::INK2);
+        p.rect(r.x, g.y - HEAD, keys, HEAD, 0.0, kit::INK2);
         let mut k = self.piano_x.floor();
         while k < self.piano_x + g.w / self.piano_px {
             let lx = g.x + (k - self.piano_x) * self.piano_px;
@@ -2720,11 +2744,10 @@ impl Create {
                 p.rect(lx, g.y, 1.0, g.h, 0.0, colour);
             }
             if k % bar == 0.0 {
-                p.rect(lx, g.y - 14.0, 1.0, 14.0, 0.0, look::BAR);
-                let label = format!("{}", (k / bar) as u32 + 1);
-                p.text(lx + 4.0, g.y - 3.0, Style::new(9.0, Weight::Bold, TEXT), &label);
+                p.rect(lx, g.y - HEAD, 1.0, HEAD, 0.0, look::BAR);
+                look::ruled(p, (lx + 5.0, g.y - 6.0), true, &format!("{}", (k / bar) as u32 + 1));
             } else if k % 4.0 == 0.0 {
-                p.rect(lx, g.y - 4.0, 1.0, 4.0, 0.0, look::BEAT);
+                p.rect(lx, g.y - 5.0, 1.0, 5.0, 0.0, look::BAR);
             }
             k += 1.0;
         }
@@ -2743,7 +2766,7 @@ impl Create {
                     let b = place(n);
                     if inside(&b) {
                         let b = clip(b);
-                        p.outlined(b.x, b.y, b.w, b.h, 3.0, fade(hue, 0x1c), 1.0, fade(hue, 0x50));
+                        p.rect(b.x, b.y, b.w, b.h, 3.0, fade(hue, 0x34));
                     }
                 }
             }
@@ -2753,7 +2776,8 @@ impl Create {
             if !inside(&b) {
                 continue;
             }
-            look::note(p, clip(b), tint, n.vel, n.chance, chosen[i], n.mute, n.pitch);
+            let tone = look::Tone { vel: n.vel, chance: n.chance, chosen: chosen[i], muted: n.mute };
+            look::note(p, clip(b), tint, tone, n.pitch);
             if n.slide {
                 p.line((b.x, b.y + b.h), (b.x + 8.0_f32.min(b.w), b.y), 1.5, look::HEAD);
             }
@@ -2766,19 +2790,20 @@ impl Create {
         if let Some(at) = self.playhead().filter(|_| !self.song) {
             let lx = g.x + (at - self.piano_x) * self.piano_px;
             if lx >= g.x && lx < g.x + g.w {
-                look::head(p, lx, g.y - 14.0, g.h + 14.0);
+                look::head(p, lx, g.y - HEAD, g.h + HEAD);
             }
         }
         let rec = g.x + (self.rec_at as f32 / STEP as f32 - self.piano_x) * self.piano_px;
         if rec >= g.x && rec < g.x + g.w {
-            p.tri([(rec - 5.0, g.y - 14.0), (rec + 5.0, g.y - 14.0), (rec, g.y - 7.0)], 0.5, SUGAR);
+            p.rect(rec - 1.0, g.y - HEAD, 2.0, HEAD, 0.0, SUGAR);
+            p.rect(rec - 4.0, g.y - HEAD, 8.0, 5.0, 2.0, SUGAR);
         }
         hit(s, g, Target::Create(Cr::Grid));
         // The lower lane: each note's velocity, pan, modulation, fine pitch or chance as a stalk with a head.
         // Pan and pitch stand from the middle line.
         let v = Rect::new(g.x, g.y + g.h + 2.0, g.w, vel_h - 4.0);
         self.vel_lane = v;
-        p.rect(v.x, v.y, v.w, v.h, 0.0, theme::WELL);
+        p.rect(v.x, v.y, v.w, v.h, 0.0, look::GROUND);
         for q in [0.25, 0.5, 0.75] {
             p.rect(v.x, v.y + v.h * q, v.w, 1.0, 0.0, if q == 0.5 { look::BEAT } else { look::SIXTEENTH });
         }
@@ -2801,9 +2826,11 @@ impl Create {
             } else {
                 tint
             };
-            p.rect(x, y0, 2.0, (y1 - y0).max(1.0), 1.0, ink);
+            // A bar with its handle at the value, as wide as a fingertip can aim at and the grid allows.
+            let w = (self.piano_px * 0.6).clamp(4.0, 10.0);
+            p.rect(x, y0, w, (y1 - y0).max(1.0), 2.0, fade(ink, 0x58));
             let hy = if centred && u < 0.5 { y1 } else { y0 };
-            p.disc(x + 1.0, hy, 4.0, look::mix(ink, look::HEAD, 0.35), ink);
+            p.rect(x, hy - 1.5, w, 3.0, 1.5, ink);
             if self.note == Some(i) {
                 said = Some((x, text));
             }
@@ -2812,7 +2839,7 @@ impl Create {
             p.text((x + 8.0).min(v.x + v.w - 40.0), v.y + 14.0, Style { colour: TEXT, ..SMALL }, &text);
         }
         let lb = Rect::new(r.x, v.y, keys - 2.0, v.h);
-        chip(p, s, lb, LANES[lane], false, Cr::LaneKind);
+        kit::button(p, s, lb, LANES[lane], Look::Plain, Target::Create(Cr::LaneKind));
         self.bars.areas[1] = Rect::new(r.x, g.y, r.w, g.h);
         hit(s, v, Target::Create(Cr::Velocity));
     }
@@ -2836,16 +2863,16 @@ impl Create {
             .is_some_and(|c| matches!(c.kind, Kind::Automation { .. }));
         let mut items = vec![(PLACE[self.place], true, Cr::Place)];
         if self.place == 0 {
-            items.extend([("<", false, Cr::Pattern(-1)), (">", false, Cr::Pattern(1))]);
+            items.extend([("Back", false, Cr::Pattern(-1)), ("Next", false, Cr::Pattern(1))]);
         }
         if self.place >= 2 || automation {
             items.push((ramp, false, Cr::Ramp));
         }
         let audio = self.clip.and_then(|i| self.project.clips.get(i)).filter(|c| matches!(c.kind, Kind::Audio(_)));
-        let take = audio.and_then(Clip::take_of).filter(|t| t.1 > 1).map(|(k, n)| format!("TAKE {k}/{n}"));
-        let shape = audio.map(|c| format!("FADE {}", CURVES[usize::from(c.curve).min(CURVES.len() - 1)]));
+        let take = audio.and_then(Clip::take_of).filter(|t| t.1 > 1).map(|(k, n)| format!("Take {k}/{n}"));
+        let shape = audio.map(|c| format!("Fade {}", CURVES[usize::from(c.curve).min(CURVES.len() - 1)]));
         if let Some(c) = audio {
-            items.extend([("REV", c.reverse, Cr::Reverse), ("FIT", c.fit, Cr::Fit)]);
+            items.extend([("Reverse", c.reverse, Cr::Reverse), ("Fit", c.fit, Cr::Fit)]);
         }
         if let Some(f) = &shape {
             items.push((f.as_str(), false, Cr::Curve));
@@ -2855,27 +2882,27 @@ impl Create {
         }
         if self.place == 1 || audio.is_some() {
             let on = self.panel.recording();
-            items.push((if on { "STOP TAKE" } else { "REC TAKE" }, on, Cr::Sound(sound::Sp::Record)));
+            items.push((if on { "Stop take" } else { "Record take" }, on, Cr::Sound(sound::Sp::Record)));
         }
         items.extend([
-            ("SPLIT", false, Cr::SplitClip),
-            ("COPY", false, Cr::CopyClip),
-            ("COLOUR", false, Cr::Colour),
-            ("DEL", false, Cr::Delete),
-            ("SONG", false, Cr::AutoArrange),
-            ("NEXT", false, Cr::NextSection),
-            ("MARK", false, Cr::Mark),
-            ("LOOP", looped, Cr::Loop),
-            ("LAUNCH", self.launch, Cr::Launch),
+            ("Split", false, Cr::SplitClip),
+            ("Copy", false, Cr::CopyClip),
+            ("Colour", false, Cr::Colour),
+            ("Delete", false, Cr::Delete),
+            ("Build", false, Cr::AutoArrange),
+            ("Next part", false, Cr::NextSection),
+            ("Marker", false, Cr::Mark),
+            ("Loop", looped, Cr::Loop),
+            ("Launch", self.launch, Cr::Launch),
+            ("Metre", false, Cr::Metre),
             (arr, false, Cr::Arrangement),
-            ("+", false, Cr::NewArrangement),
-            ("METRE", false, Cr::Metre),
-            ("STEMS", false, Cr::ExportParts(true)),
-            ("PATTERNS", false, Cr::ExportParts(false)),
+            ("New", false, Cr::NewArrangement),
+            ("Stems", false, Cr::ExportParts(true)),
+            ("Patterns", false, Cr::ExportParts(false)),
         ]);
         let (x, top) = tool_row(&mut self.bars, p, s, r, &items);
         if top > 0.0 && x + 60.0 < r.x + r.w {
-            p.text_in(x, r.y + top - 17.0, r.x + r.w - x - 8.0, Style { colour: DIM, ..BODY }, place);
+            p.text_in(x + kit::S2, r.y + top - 20.0, r.x + r.w - x - 16.0, Style { colour: DIM, ..SMALL }, place);
         }
         let head = RULER;
         let tracks = self.project.clips.iter().map(|c| c.track + 2).max().unwrap_or(0).max(8);
@@ -2893,7 +2920,8 @@ impl Create {
         let sx = move |step: f32| g.x + (step - song_x) * song_px;
         let ruler = Rect::new(g.x, g.y - head - lane, g.w, head);
         self.ruler = ruler;
-        p.rect(r.x, ruler.y, r.w, r.h - top, 0.0, SONG_BED);
+        p.rect(r.x, ruler.y, r.w, r.h - top, 0.0, look::GROUND);
+        p.rect(r.x, ruler.y, r.w, head, 0.0, kit::INK2);
         // Bars as the metre lane has them: every other a shade lighter, beats faint, every fourth strongest.
         let end = (self.song_x + g.w / self.song_px).ceil() as i64 + 1;
         let beats = self.project.beats(0, end.max(1));
@@ -2909,15 +2937,14 @@ impl Create {
                 continue;
             }
             if k % 2 == 1 && x1 > x0 {
-                p.rect(x0, g.y, x1 - x0, g.h, 0.0, SONG_ALT);
+                p.rect(x0, g.y, x1 - x0, g.h, 0.0, look::ROW_OUT);
             }
             let lx = sx(a as f32);
             if lx >= g.x && k % every == 0 {
                 let strong = k % 4 == 0;
-                p.rect(lx, g.y, 1.0, g.h, 0.0, if strong { theme::BORDER } else { theme::SEPARATOR });
-                p.rect(lx, ruler.y + head - 11.0, 1.0, 11.0, 0.0, if strong { DIM } else { FAINT });
-                let st = Style { colour: if strong { TEXT } else { DIM }, ..SMALL };
-                p.text(lx + 4.0, ruler.y + head - 4.0, st, number(&mut line, k + 1));
+                p.rect(lx, g.y, 1.0, g.h, 0.0, if strong { look::BAR } else { look::BEAT });
+                p.rect(lx, ruler.y + head - 12.0, 1.0, 12.0, 0.0, look::BAR);
+                look::ruled(p, (lx + 5.0, ruler.y + head - 5.0), strong, number(&mut line, k + 1));
             }
         }
         let beat = 16.0 / f32::from(self.project.sig_at(self.song_x as u32).1.max(1));
@@ -2925,8 +2952,8 @@ impl Create {
             for &(b, _) in beats.iter().filter(|b| !b.1) {
                 let bx = sx(b as f32);
                 if bx > g.x && bx < g.x + g.w {
-                    p.rect(bx, g.y, 1.0, g.h, 0.0, SONG_BEAT);
-                    p.rect(bx, ruler.y + head - 5.0, 1.0, 5.0, 0.0, FAINT);
+                    p.rect(bx, g.y, 1.0, g.h, 0.0, look::SIXTEENTH);
+                    p.rect(bx, ruler.y + head - 5.0, 1.0, 5.0, 0.0, look::BEAT);
                 }
             }
         }
@@ -2939,17 +2966,18 @@ impl Create {
                 if picked == Some(t) {
                     p.rect(g.x, ty.max(g.y), g.w, row, 0.0, fade(TEXT, 0x06));
                 }
-                p.rect(r.x, ty + row - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+                p.rect(r.x, ty + row - 1.0, r.w, 1.0, 0.0, look::SIXTEENTH);
             }
         }
         // The loop region: a bar across the ruler with a handle at each end and a line down from each.
         if let Some((a, b)) = self.project.looped {
             let (x0, x1) = (sx(a as f32).max(g.x), sx(b as f32).min(g.x + g.w));
             if x1 > x0 {
-                p.rect(x0, ruler.y + 15.0, x1 - x0, 5.0, 2.5, fade(LOOP, 0xc0));
+                p.rect(x0, ruler.y + 17.0, x1 - x0, 3.0, 1.5, LOOP);
+                p.rect(x0, g.y, x1 - x0, g.h, 0.0, fade(LOOP, 0x03));
                 for e in [sx(a as f32), sx(b as f32)] {
                     if e >= g.x && e <= g.x + g.w {
-                        p.rect(e - 1.0, ruler.y + 12.0, 2.0, 11.0, 1.0, LOOP);
+                        p.rect(e - 2.0, ruler.y + 14.0, 4.0, 9.0, 2.0, LOOP);
                         p.rect(e - 0.5, g.y, 1.0, g.h, 0.0, fade(LOOP, 0x60));
                     }
                 }
@@ -2962,18 +2990,18 @@ impl Create {
             }
             let first = self.project.clips.iter().filter(|c| c.track == t).min_by_key(|c| c.at);
             let (name, tint) =
-                first.map_or_else(|| (Cow::Owned(format!("Track {}", t + 1)), FAINT), |c| self.clip_look(s, c));
+                first.map_or_else(|| (Cow::Owned(format!("Track {}", t + 1)), kit::TEXT3), |c| self.clip_look(s, c));
             let lit = picked == Some(t);
-            p.rect(r.x, ty, names_w - 1.0, row - 1.0, 0.0, if lit { theme::RAISED } else { theme::PANEL });
-            p.rect(r.x + 6.0, ty + 10.0, 3.0, row - 21.0, 1.5, tint);
-            let st = Style { colour: if first.is_some() { TEXT } else { FAINT }, ..BODY };
-            p.text_in(r.x + 15.0, ty + 20.0, names_w - 21.0, st, &name);
-            p.text(r.x + 15.0, ty + 35.0, SMALL, number(&mut line, t + 1));
+            p.rect(r.x, ty, names_w - 1.0, row - 1.0, 0.0, if lit { kit::INK3 } else { kit::INK2 });
+            p.rect(r.x + 6.0, ty + 12.0, 3.0, row - 25.0, 1.5, if first.is_some() { tint } else { kit::LINE });
+            let ink = if first.is_some() { TEXT } else { kit::TEXT3 };
+            p.text_in(r.x + 16.0, ty + 22.0, names_w - 22.0, Style { colour: ink, ..BODY }, &name);
+            p.text(r.x + 16.0, ty + 36.0, kit::CAPTION, number(&mut line, t + 1));
         }
-        p.rect(g.x - 1.0, ruler.y, 1.0, r.h - top, 0.0, theme::BORDER);
+        p.rect(g.x - 1.0, ruler.y, 1.0, r.h - top, 0.0, kit::INK0);
         (self.bars.starts, self.bars.line) = (bars, line);
         self.shapes();
-        // Clips: a tinted body with what is inside drawn in it, a solid title bar, a lit edge when chosen.
+        // Clips: a body in the clip's colour sunk into the ground, what is inside drawn bright on it, its name over.
         for (i, c) in self.project.clips.iter().enumerate() {
             let cx = sx(c.at as f32);
             let cy = g.y + c.track as f32 * row - self.scroll[2];
@@ -2982,86 +3010,60 @@ impl Create {
                 continue;
             }
             let (name, colour) = self.clip_look(s, c);
-            let b = Rect::new(cx.max(g.x) + 0.5, cy + 2.0, cw - (cx.max(g.x) - cx) - 1.5, row - 5.0);
+            let b = Rect::new(cx.max(g.x) + 0.5, cy + 1.5, cw - (cx.max(g.x) - cx) - 1.5, row - 4.0);
             let dim = self.launch && !c.launched;
             let chosen = self.clip == Some(i);
-            if chosen {
-                p.glow(b.x, b.y, b.w, b.h, 4.0, 8.0, fade(colour, 0x70));
-            }
-            p.gradient(
-                b.x,
-                b.y,
-                b.w,
-                b.h,
-                4.0,
-                fade(colour, if dim { 0x22 } else { 0x48 }),
-                fade(colour, if dim { 0x14 } else { 0x30 }),
-                1.0,
-                fade(colour, 0x90),
-            );
-            let title = 14.0;
-            p.rect(b.x, b.y, b.w, title, 4.0, fade(colour, if dim { 0x60 } else { 0xd8 }));
-            p.rect(b.x, b.y + title - 4.0, b.w, 4.0, 0.0, fade(colour, if dim { 0x60 } else { 0xd8 }));
-            let body = Rect::new(b.x + 2.0, b.y + title + 2.0, b.w - 4.0, b.h - title - 4.0);
+            let body = look::clip(p, b, colour, chosen, dim);
+            let (words, ink) = look::clip_inks(colour, dim);
             match &c.kind {
-                Kind::Pattern(n) => self.pattern_preview(p, body, cx, c, *n, colour),
+                Kind::Pattern(n) => self.pattern_preview(p, body, cx, c, *n, ink),
                 Kind::Automation { points, .. } => {
-                    let at = |q: (f32, f32)| (cx + q.0 * cw, body.y + body.h - q.1 * body.h);
+                    let at = |q: (f32, f32)| (cx + q.0 * cw, body.y + body.h - 2.0 - q.1 * (body.h - 4.0));
                     for w in points.windows(2) {
                         let (a, z) = (at(w[0]), at(w[1]));
                         if z.0 >= body.x && a.0 <= body.x + body.w {
-                            p.line(a, z, 2.0, colour);
+                            p.line(a, z, 1.5, ink);
                         }
                     }
                     for q in points {
                         let (px, py) = at(*q);
                         if px >= body.x && px <= body.x + body.w {
-                            p.rect(px - 2.0, py - 2.0, 4.0, 4.0, 2.0, TEXT);
+                            p.outlined(px - 3.0, py - 3.0, 6.0, 6.0, 3.0, kit::INK1, 1.5, words);
                         }
                     }
                 }
-                Kind::Audio(_) => self.audio_look(p, b, body, (cx, cw), c, colour, chosen),
-                Kind::Cue(_) => {
-                    p.rect(body.x, body.y + body.h * 0.5, body.w, 1.0, 0.0, fade(colour, 0xa0));
-                }
+                Kind::Audio(_) => self.audio_look(p, b, body, (cx, cw), c, ink, chosen),
+                Kind::Cue(_) => kit::icon(p, (body.x + 12.0, body.y + body.h * 0.5), 7.0, Icon::Launch, ink),
             }
-            if chosen {
-                p.outlined(b.x, b.y, b.w, b.h, 4.0, 0, 1.5, TEXT);
-            }
-            let mut nx = b.x + 5.0;
+            let mut nx = b.x + 9.0;
             if c.launched {
-                p.tri([(nx, b.y + 3.0), (nx, b.y + 11.0), (nx + 7.0, b.y + 7.0)], 0.5, ON_SUGAR);
-                nx += 10.0;
+                kit::icon(p, (nx + 3.0, b.y + 7.5), 4.0, Icon::Play, words);
+                nx += 11.0;
                 if let Some(at) = self.playhead().filter(|_| self.what() == What::Launched) {
                     let f = (at % c.len.max(1) as f32) / c.len.max(1) as f32;
-                    p.rect(cx, b.y + b.h - 3.0, cw * f, 3.0, 1.5, TEXT);
+                    p.rect(b.x + 2.0, b.y + b.h - 3.5, (b.w - 4.0) * f, 2.0, 1.0, look::HEAD);
                 }
             }
-            let st = Style { colour: if dim { DIM } else { ON_SUGAR }, ..CLIP_NAME };
-            p.text_in(nx, b.y + 10.5, b.w - (nx - b.x) - 4.0, st, &name);
+            p.text_in(nx, b.y + 11.0, b.w - (nx - b.x) - 4.0, Style { colour: words, ..look::CLIP_NAME }, &name);
         }
         // Section markers: a flag in the ruler and a faint line down the song.
         for m in &self.project.markers {
             let mx = sx(m.at as f32);
             if mx >= g.x && mx < g.x + g.w {
-                p.rect(mx, g.y, 1.0, g.h, 0.0, fade(MARK, 0x50));
-                let w = p.text_width(CLIP_NAME, &m.name).min(110.0) + 10.0;
-                p.rect(mx, ruler.y + 1.0, w, 13.0, 3.0, MARK);
-                p.rect(mx, ruler.y + 1.0, 2.0, head - 1.0, 0.0, MARK);
-                p.text_in(mx + 5.0, ruler.y + 10.5, w - 8.0, Style { colour: ON_SUGAR, ..CLIP_NAME }, &m.name);
+                p.rect(mx, g.y, 1.0, g.h, 0.0, fade(MARK, 0x40));
+                look::flag(p, (mx, ruler.y), head, MARK, &m.name);
             }
         }
         let cx = sx(self.cursor as f32);
         if cx >= g.x && cx < g.x + g.w {
-            p.tri([(cx - 5.0, ruler.y + head - 8.0), (cx + 5.0, ruler.y + head - 8.0), (cx, ruler.y + head)], 0.5, DIM);
+            p.rect(cx - 1.0, ruler.y + head - 9.0, 2.0, 9.0, 0.0, SUGAR);
+            p.rect(cx - 4.0, ruler.y + head - 11.0, 8.0, 5.0, 2.0, SUGAR);
         }
         hit(s, ruler, Target::Create(Cr::Ruler));
         if let Some(at) = self.playhead().filter(|_| self.what() == What::Song) {
             let lx = sx(at);
             if lx >= g.x {
-                p.glow(lx - 1.0, g.y, 3.0, g.h, 0.0, 6.0, fade(SUGAR, 0x60));
-                p.rect(lx - 0.5, ruler.y, 2.0, g.h + head, 0.0, SUGAR);
-                p.tri([(lx - 6.0, ruler.y), (lx + 7.0, ruler.y), (lx + 0.5, ruler.y + 8.0)], 0.5, SUGAR);
+                look::head(p, lx, ruler.y, g.h + head + lane);
             }
         }
         hit(s, g, Target::Create(Cr::Lane));
@@ -3072,8 +3074,7 @@ impl Create {
         let (pr, px, x0) = (&self.project, self.song_px, self.song_x);
         let lane = Rect::new(x, r.y, r.w - (x - r.x), r.h);
         self.touch.tempo_lane = lane;
-        p.rect(lane.x, lane.y, lane.w, lane.h, 0.0, fade(TEMPO, 0x0a));
-        p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+        look::lane(p, r);
         let y = |bpm: f32| lane.y + lane.h - 3.0 - (bpm - TEMPO_LO) / (TEMPO_HI - TEMPO_LO) * (lane.h - 6.0);
         let y = |bpm: f32| y(bpm).clamp(lane.y + 2.0, lane.y + lane.h - 2.0);
         // Ramps are straight between the points, so the curve is a line from each to the next.
@@ -3088,20 +3089,25 @@ impl Create {
         for &(step, bpm) in &pr.tempo {
             let qx = lane.x + (step as f32 - x0) * px;
             if qx >= lane.x - 4.0 && qx <= lane.x + lane.w {
-                p.rect(qx - 4.0, y(bpm) - 4.0, 8.0, 8.0, 4.0, TEMPO);
-                p.text(qx + 6.0, lane.y + 10.0, Style { colour: TEMPO, ..SMALL }, &format!("{bpm:.0}"));
+                p.outlined(qx - 4.0, y(bpm) - 4.0, 8.0, 8.0, 4.0, kit::INK1, 2.0, TEMPO);
+                p.text(qx + 7.0, lane.y + 11.0, Style { colour: TEMPO, ..kit::CAPTION }, &format!("{bpm:.0}"));
             }
         }
         for &(step, (n, d)) in &pr.metre {
             let mx = lane.x + (step as f32 - x0) * px;
             if mx >= lane.x && mx < lane.x + lane.w {
                 p.rect(mx, lane.y, 2.0, lane.h, 0.0, MARK);
-                p.text(mx + 4.0, lane.y + lane.h - 4.0, Style { colour: MARK, ..CLIP_NAME }, &format!("{n}/{d}"));
+                p.text(mx + 5.0, lane.y + lane.h - 5.0, Style { colour: MARK, ..kit::CAPTION }, &format!("{n}/{d}"));
             }
         }
         let (bpm, sig) = (pr.bpm_at(self.cursor as f32), pr.sig_at(self.cursor));
-        p.text(r.x + 15.0, r.y + 12.0, LABEL, "TEMPO");
-        p.text(r.x + 15.0, r.y + 24.0, SMALL, &format!("{bpm:.0}  {}/{}", sig.0, sig.1));
+        p.text(r.x + 16.0, r.y + 13.0, kit::CAPTION, "Tempo");
+        p.text(
+            r.x + 16.0,
+            r.y + 25.0,
+            Style { colour: DIM, ..kit::CAPTION },
+            &format!("{bpm:.0}   {}/{}", sig.0, sig.1),
+        );
         hit(s, lane, Target::Create(Cr::TempoLane));
     }
 
@@ -3167,7 +3173,7 @@ impl Create {
     /// What a clip is called and the colour it is drawn in.
     fn clip_look(&self, s: &State, c: &Clip) -> (Cow<'_, str>, u32) {
         let (name, own) = match &c.kind {
-            Kind::Pattern(n) => (Cow::Borrowed(self.project.patterns[*n].name.as_str()), SUGAR),
+            Kind::Pattern(n) => (Cow::Borrowed(self.project.patterns[*n].name.as_str()), kit::NOTE),
             Kind::Audio(path) => {
                 let mut name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 for (on, tag) in [(c.reverse, "REV "), (c.fit, "FIT ")] {
@@ -3216,7 +3222,7 @@ impl Create {
         }
         let lane = body.h / used.len() as f32;
         let px = self.song_px;
-        let ink = fade(TEXT, 0xb0);
+        let ink = colour;
         let right = body.x + body.w;
         for (row, &k) in used.iter().enumerate() {
             let y = body.y + row as f32 * lane;
@@ -3250,40 +3256,33 @@ impl Create {
     fn browser(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         self.bars.areas[3] = r;
         let tb = Rect::new(r.x + kit::S2, r.y + kit::S2, r.w - 2.0 * kit::S2, 40.0);
-        kit::tabs(p, s, tb, &BROWSE_TABS, (usize::from(self.browse), f32::from(self.browse)), |n| {
+        let marks = [Icon::Drum, Icon::Note, Icon::Stems];
+        let items = BROWSE_TABS.iter().zip(marks).map(|(&l, m)| (Some(m), l));
+        kit::marked_tabs(p, s, tb, items, (usize::from(self.browse), f32::from(self.browse)), |n| {
             Target::Create(Cr::BrowseTab(n as u8))
         });
         // The search over the list: tapped to type into, the words shown in it.
-        let fb = Rect::new(r.x + kit::S2, tb.y + tb.h + kit::S2, r.w - 2.0 * kit::S2, 40.0);
-        let edge = if self.finding { SUGAR } else { kit::LINE_SOFT };
-        p.outlined(fb.x, fb.y, fb.w, fb.h, kit::R2, kit::INK0, 1.0, edge);
-        let (gx, gy) = (fb.x + 18.0, fb.y + fb.h * 0.5 - 1.0);
-        p.outlined(gx - 5.0, gy - 5.0, 10.0, 10.0, 5.0, 0, 1.5, kit::TEXT3);
-        p.line((gx + 4.0, gy + 4.0), (gx + 7.5, gy + 7.5), 1.5, kit::TEXT3);
+        let fb = Rect::new(tb.x, tb.y + tb.h + kit::S2, tb.w, 40.0);
+        let find = (self.find.as_str(), "Search");
+        kit::field(p, s, fb, Icon::Search, find, self.finding, Target::Create(Cr::Find));
         let mut line = std::mem::take(&mut self.bars.line);
-        line.clear();
-        if self.find.is_empty() && !self.finding {
-            line.push_str("Search");
-        } else {
-            line.push_str(&self.find);
-            line.push_str(if self.finding { "|" } else { "" });
-        }
-        let colour = if self.find.is_empty() { kit::TEXT3 } else { TEXT };
-        p.text_in(fb.x + 32.0, fb.y + fb.h * 0.5 + 4.5, fb.w - 44.0, Style { colour, ..BODY }, &line);
-        hit(s, kit::touch(fb), Target::Create(Cr::Find));
-        let mut y = fb.y + fb.h + 6.0;
+        let mut y = fb.y + fb.h + kit::S1;
+        // What a song or stem picked can become; a song split into stems is a channel each, in time with it.
         if self.browse > 0 {
             let name = self.picked.as_ref().map_or("Tap a sound to pick it", |p| p.0.as_str());
-            p.text_in(r.x + 10.0, y + 14.0, r.w - 20.0, Style { colour: DIM, ..BODY }, name);
+            p.text_in(tb.x + kit::S1, y + 15.0, tb.w - kit::S2, SMALL, name);
             y += 22.0;
-            let n = if self.browse == 1 { 3.0 } else { 2.0 };
-            let w = (r.w - 16.0 - 6.0 * (n - 1.0)) / n;
-            let on = self.picked.is_some();
-            chip(p, s, Rect::new(r.x + 8.0, y, w, 36.0), "+ CHANNEL", on, Cr::AddChannel);
-            chip(p, s, Rect::new(r.x + 14.0 + w, y, w, 36.0), "+ CLIP", on, Cr::AddClip);
-            // A song split into stems on the chip, each a channel in time with the song.
-            if self.browse == 1 {
-                chip(p, s, Rect::new(r.x + 20.0 + 2.0 * w, y, w, 36.0), "+ STEMS", on, Cr::Sound(sound::Sp::Stems));
+            let n = if self.browse == 1 { 3 } else { 2 };
+            let w = (tb.w - kit::S1 * (n - 1) as f32) / n as f32;
+            let look = if self.picked.is_some() { Look::On(SUGAR) } else { Look::Plain };
+            let to = [
+                (Icon::Rack, "Rack", Cr::AddChannel),
+                (Icon::Song, "Song", Cr::AddClip),
+                (Icon::Stems, "Stems", Cr::Sound(sound::Sp::Stems)),
+            ];
+            for (k, (mark, label, t)) in to.into_iter().take(n).enumerate() {
+                let b = Rect::new(tb.x + k as f32 * (w + kit::S1), y, w, 36.0);
+                kit::tool(p, s, b, (Some(mark), label), look, Target::Create(t));
             }
             y += 42.0;
         }
@@ -3312,12 +3311,12 @@ impl Create {
                 .extend(self.stems.iter().enumerate().filter(|(_, n)| found(&n.0)).map(|(i, n)| (i, i, picked(&n.1)))),
         }
         if rows.is_empty() {
-            let why = match self.browse {
-                _ if words.split_whitespace().next().is_some() => "Nothing found",
-                2 => "No song's stems are kept yet",
-                _ => "The library is empty",
+            let (what, why) = match self.browse {
+                _ if words.split_whitespace().next().is_some() => ("Nothing found", "Try fewer letters"),
+                2 => ("No stems yet", "Split a song from the library"),
+                _ => ("The library is empty", "Songs you add to it show here"),
             };
-            p.text(r.x + 10.0, y + 20.0, SMALL, why);
+            kit::empty(p, Rect::new(r.x, y, r.w, (r.y + r.h - y).min(240.0)), Icon::Search, what, why);
             (self.bars.rows, self.bars.line) = (rows, line);
             return;
         }
@@ -3330,38 +3329,17 @@ impl Create {
             if ry + ROW > list.y + list.h {
                 break;
             }
-            let b = Rect::new(r.x + kit::S1, ry + 1.0, r.w - 2.0 * kit::S1, ROW - 2.0);
+            let b = Rect::new(r.x + kit::S1, ry, r.w - 2.0 * kit::S1, ROW);
             let t = Target::Create(Cr::Item(i));
-            if chosen {
-                p.rect(b.x, b.y, b.w, b.h, kit::R2, fade(SUGAR, 0x30));
-                p.rect(b.x, b.y + 10.0, 2.0, b.h - 20.0, 1.0, SUGAR);
-            } else if s.lit(t) {
-                p.rect(b.x, b.y, b.w, b.h, kit::R2, kit::INK3);
-            }
-            if !chosen && row + 1 < rows.len() {
-                p.rect(b.x + kit::S3, b.y + b.h + 0.5, b.w - 2.0 * kit::S3, 1.0, 0.0, kit::LINE_SOFT);
-            }
-            let kind = match self.browse {
-                0 => match sounds().get(k) {
-                    Some((_, Sound::Synth { wave, .. })) => WAVES[usize::from(*wave).min(WAVES.len() - 1)],
-                    Some((_, Sound::Bass808)) => "808",
-                    Some((_, Sound::Preset(n))) => {
-                        djsugar_studio::instrument::presets::PRESETS[usize::from(*n)].family.name()
-                    }
-                    _ => "DRUM",
-                },
-                1 => "SONG",
-                _ => "STEM",
+            kit::row(p, s, b, chosen, t);
+            // A badge in the kind's own mark and colour leads each row, its word closes it.
+            let (mark, hue, kind) = match self.browse {
+                0 => sound_mark(&sounds()[k].1),
+                1 => (Icon::Note, kit::AUDIO, "Song"),
+                _ => (Icon::Stems, kit::AUDIO, "Stem"),
             };
-            // A tile in the kind's colour leads each row.
-            let tint = match kind {
-                "DRUM" => SUGAR,
-                "SONG" | "STEM" => kit::AUDIO,
-                _ => kit::NOTE,
-            };
-            let tile = Rect::new(b.x + kit::S2, b.y + b.h * 0.5 - 12.0, 24.0, 24.0);
-            p.rect(tile.x, tile.y, tile.w, tile.h, kit::R2, fade(tint, 0x2c));
-            p.rect(tile.x + 8.0, tile.y + 8.0, 8.0, 8.0, 4.0, tint);
+            let tile = Rect::new(b.x + kit::S2, b.y + b.h * 0.5 - 15.0, 30.0, 30.0);
+            kit::badge(p, tile, mark, hue);
             let name = match self.browse {
                 0 => sounds()[k].0.as_str(),
                 1 => {
@@ -3370,13 +3348,36 @@ impl Create {
                 }
                 _ => self.stems[k].0.as_str(),
             };
-            p.text_in(tile.x + tile.w + kit::S3, b.y + b.h * 0.5 + 4.0, b.w - 110.0, BODY, name);
-            let caption = Style { colour: kit::TEXT3, ..kit::CAPTION };
-            let kw = p.text_width(caption, kind);
-            p.text(b.x + b.w - kw - kit::S3, b.y + b.h * 0.5 + 3.5, caption, kind);
+            let kw = p.text_width(kit::CAPTION, kind);
+            let x = tile.x + tile.w + 10.0;
+            p.text_in(x, b.y + b.h * 0.5 + 4.5, b.x + b.w - kw - 20.0 - x, BODY, name);
+            p.text(b.x + b.w - kw - kit::S2, b.y + b.h * 0.5 + 3.5, kit::CAPTION, kind);
             hit(s, b, t);
         }
         (self.bars.rows, self.bars.line) = (rows, line);
+    }
+}
+
+/// What a sound is known by in lists: its mark, its colour and its kind's word.
+fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
+    use djsugar_studio::instrument::presets::{Family, PRESETS};
+    match sound {
+        Sound::Drum(_) => (Icon::Drum, kit::DRUMS, "Drum"),
+        Sound::Bass808 => (Icon::Bass, kit::LOWS, "808"),
+        Sound::Synth { wave, .. } => (Icon::Sound, kit::NOTE, WAVES[usize::from(*wave).min(WAVES.len() - 1)]),
+        Sound::Preset(n) => {
+            let family = PRESETS[usize::from(*n).min(PRESETS.len() - 1)].family;
+            match family {
+                Family::Bass => (Icon::Bass, kit::LOWS, "Bass"),
+                Family::Lead => (Icon::Sound, kit::NOTE, "Lead"),
+                Family::Keys => (Icon::Keys, kit::AUDIO, "Keys"),
+                Family::Pad => (Icon::Pad, kit::NOTE, "Pad"),
+                Family::Pluck => (Icon::Pluck, kit::AUTO, "Pluck"),
+                Family::Bell => (Icon::Bell, kit::AUTO, "Bell"),
+                Family::Kit => (Icon::Drum, kit::DRUMS, "Kit"),
+            }
+        }
+        Sound::Sample(..) => (Icon::Sound, kit::AUDIO, "Sample"),
     }
 }
 
@@ -3416,12 +3417,6 @@ fn say(s: &mut State, text: String) {
     s.toast = Some((text, crate::clock::now()));
 }
 
-/// Where chips for `labels` stand along `r`, a row after another as they wrap.
-fn lay<'a>(p: &Painter, r: Rect, labels: impl Iterator<Item = &'a str>) -> Vec<Rect> {
-    let mut f = Flow::new(r);
-    labels.map(|l| f.next(p, l)).collect()
-}
-
 /// `n` written into `line`, for a number painted each frame without a fresh String.
 fn number(line: &mut String, n: usize) -> &str {
     line.clear();
@@ -3429,35 +3424,74 @@ fn number(line: &mut String, n: usize) -> &str {
     line
 }
 
-/// Chips set along a rect one after another, onto a new row when the next would pass its end.
-struct Flow {
-    r: Rect,
-    x: f32,
-    y: f32,
+/// The mark a button is known by, and the group of a tool row it stands with: what is chosen or placed, what is
+/// done to it, how the view goes, and what goes out. None for those that show a value or a name instead.
+fn mark_of(t: Cr) -> Option<(Icon, u8)> {
+    Some(match t {
+        Cr::Record => (Icon::Rec, 0),
+        Cr::Undo => (Icon::Undo, 0),
+        Cr::Redo => (Icon::Redo, 0),
+        Cr::Click => (Icon::Click, 0),
+        Cr::CountIn => (Icon::Count, 0),
+        Cr::Learn => (Icon::Learn, 0),
+        Cr::Mode => (Icon::Pattern, 0),
+        Cr::Save => (Icon::Save, 0),
+        Cr::Files => (Icon::Files, 0),
+        Cr::Format => (Icon::Format, 0),
+        Cr::Export => (Icon::Export, 0),
+        Cr::Pattern(by) => (if by < 0 { Icon::Left } else { Icon::Right }, 0),
+        Cr::Section(_) => (Icon::Rack, 0),
+        Cr::Place => (Icon::Pattern, 0),
+        Cr::NewPattern | Cr::NewArrangement | Cr::NewStrip => (Icon::Plus, 0),
+        Cr::ClonePattern | Cr::CopyClip | Cr::Dup => (Icon::Clone, 1),
+        Cr::Length => (Icon::Length, 1),
+        Cr::Route(_) => (Icon::Route, 1),
+        Cr::Snap => (Icon::Snap, 1),
+        Cr::Chord => (Icon::Chord, 1),
+        Cr::Root => (Icon::Key, 1),
+        Cr::Scale => (Icon::Scale, 1),
+        Cr::Slide => (Icon::Slide, 2),
+        Cr::Ghost => (Icon::Ghost, 2),
+        Cr::Select => (Icon::Select, 2),
+        Cr::NoteMute => (Icon::Mute, 1),
+        Cr::Delete | Cr::RemoveChannel => (Icon::Delete, 1),
+        Cr::NoteTools => (Icon::Tools, 0),
+        Cr::Solo => (Icon::Solo, 1),
+        Cr::Fill(3 | 4) => (Icon::Rotate, 1),
+        Cr::Fill(5) => (Icon::Close, 1),
+        Cr::Fill(_) => (Icon::Steps, 1),
+        Cr::Tool(_) => (Icon::Tools, 1),
+        Cr::ToScale => (Icon::Scale, 1),
+        Cr::Beat | Cr::Melody | Cr::Progression | Cr::AutoArrange => (Icon::Wand, 2),
+        Cr::Feel => (Icon::Dice, 2),
+        Cr::Capture => (Icon::Reverse, 2),
+        Cr::Ramp | Cr::Curve => (Icon::Fade, 1),
+        Cr::Reverse => (Icon::Reverse, 1),
+        Cr::Fit => (Icon::Fit, 1),
+        Cr::Take => (Icon::Stems, 1),
+        Cr::Sound(sound::Sp::Record) => (Icon::Mic, 1),
+        Cr::SplitClip => (Icon::Split, 1),
+        Cr::Colour => (Icon::Colour, 1),
+        Cr::NextSection => (Icon::Next, 2),
+        Cr::Mark => (Icon::Mark, 3),
+        Cr::Loop => (Icon::Loop, 3),
+        Cr::Launch => (Icon::Launch, 3),
+        Cr::Metre => (Icon::Metre, 3),
+        Cr::Arrangement => (Icon::Song, 4),
+        Cr::ExportParts(stems) => (if stems { Icon::Stems } else { Icon::Pattern }, 5),
+        _ => return None,
+    })
 }
 
-impl Flow {
-    fn new(r: Rect) -> Self {
-        Self { r, x: r.x + 8.0, y: r.y + 4.0 }
-    }
-
-    fn next(&mut self, p: &Painter, label: &str) -> Rect {
-        let w = (p.text_width(LABEL, label) + 20.0).max(TOUCH);
-        if self.x + w > self.r.x + self.r.w - 8.0 && self.x > self.r.x + 8.0 {
-            (self.x, self.y) = (self.r.x + 8.0, self.y + TOUCH + 4.0);
-        }
-        let b = Rect::new(self.x, self.y, w, TOUCH);
-        self.x += w + 6.0;
-        b
-    }
-}
-
-/// A row of tool buttons (see [`Create::tool_row`]); where the last ended, and the height taken.
+/// A row of tools (see [`Create::tool_row`]), a hairline between one group and the next; where the last ended, and
+/// the height taken.
 fn tool_row(bars: &mut Bars, p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Cr)]) -> (f32, f32) {
+    let look = |on: bool| if on { Look::On(SUGAR) } else { Look::Quiet };
+    let face = |label, t| (mark_of(t).map(|m| m.0), label);
     if let Some(st) = bars.strip.take() {
         let mut x = st.x;
         for (k, &(label, on, t)) in items.iter().enumerate() {
-            let w = (p.text_width(LABEL, label) + 20.0).max(TOUCH);
+            let w = kit::tool_width(p, mark_of(t).map(|m| m.0), label, true);
             if x + w > st.x + st.w {
                 for &(l, on, t) in &items[k..] {
                     let from = bars.spilt.len();
@@ -3466,25 +3500,38 @@ fn tool_row(bars: &mut Bars, p: &mut Painter, s: &mut State, r: Rect, items: &[(
                 }
                 break;
             }
-            x = chip(p, s, Rect::new(x, st.y, w, TOUCH), label, on, t) + kit::S1;
+            kit::tool(p, s, Rect::new(x, st.y, w, TOUCH), face(label, t), look(on), Target::Create(t));
+            x += w + 2.0;
         }
         return (x, 0.0);
     }
-    let mut f = Flow::new(r);
-    let mut last = None;
+    let left = r.x + kit::S2;
+    let (mut x, mut y, mut group) = (left, r.y, None);
     for &(label, on, t) in items {
-        let b = f.next(p, label);
-        chip(p, s, b, label, on, t);
-        last = Some(b);
+        let mark = mark_of(t);
+        let w = kit::tool_width(p, mark.map(|m| m.0), label, false).max(TOUCH);
+        let of = mark.map_or(group, |m| Some(m.1));
+        let apart = if group.is_some() && of != group { kit::S3 } else { 0.0 };
+        if x + apart + w > r.x + r.w - kit::S2 && x > left {
+            (x, y) = (left, y + TOUCH);
+        } else if apart > 0.0 {
+            p.rect(x + kit::S1, y + 16.0, 1.0, 16.0, 0.0, kit::LINE);
+            x += apart;
+        }
+        group = of;
+        kit::tool(p, s, Rect::new(x, y + 6.0, w, 36.0), face(label, t), look(on), Target::Create(t));
+        x += w + 2.0;
     }
-    let (x, y) = last.map_or((r.x + 8.0, r.y + 4.0), |b: Rect| (b.x + b.w + 6.0, b.y));
-    (x, y + TOUCH + 4.0 - r.y)
+    (x, y + TOUCH - r.y)
 }
 
-/// A rounded button, lit when on; returns where it ends.
+/// A button by itself, lit when on, with the mark it is known by; returns where it ends.
 fn chip(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, t: Cr) -> f32 {
-    let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Plain };
-    kit::button(p, s, r, label, look, Target::Create(t));
+    let look = if on { Look::On(SUGAR) } else { Look::Plain };
+    match t {
+        Cr::Pattern(_) => kit::icon_button(p, s, r, mark_of(t).map_or(Icon::More, |m| m.0), look, Target::Create(t)),
+        _ => kit::tool(p, s, r, (mark_of(t).map(|m| m.0), label), look, Target::Create(t)),
+    }
     r.x + r.w
 }
 
@@ -4018,7 +4065,7 @@ mod tests {
         tap(&mut s, Cr::NoteMute);
         assert!(s.create.project.patterns[0].notes[ch][0].mute);
         tap(&mut s, Cr::LaneKind);
-        assert_eq!(LANES[s.create.lane], "PAN");
+        assert_eq!(LANES[s.create.lane], "Pan");
         paint_at(&mut s, 915.0, 412.0);
         let (g, v) = (s.create.piano, s.create.vel_lane);
         let x = g.r.x + (0.0 - g.x0) * g.px + 1.0;
@@ -4028,7 +4075,7 @@ mod tests {
         for _ in 0..3 {
             tap(&mut s, Cr::LaneKind);
         }
-        assert_eq!(LANES[s.create.lane], "CHANCE");
+        assert_eq!(LANES[s.create.lane], "Chance");
         s.create_press(Cr::Velocity, (x, v.y + v.h * 0.5));
         s.create_release(Cr::Velocity, (x, v.y + v.h * 0.5));
         assert!((45..=55).contains(&s.create.project.patterns[0].notes[ch][0].chance));
