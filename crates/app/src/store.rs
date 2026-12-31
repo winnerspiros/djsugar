@@ -108,9 +108,13 @@ impl Saved {
     }
 }
 
-/// Writes of `tracks.tsv` asked for, and the newest of them done.
+/// Writes of `tracks.tsv` asked for, and the numbers of those not yet done.
 static ASKED: AtomicU64 = AtomicU64::new(0);
-static WRITTEN: AtomicU64 = AtomicU64::new(0);
+static UNDONE: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+fn undone() -> std::sync::MutexGuard<'static, Vec<u64>> {
+    UNDONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[derive(Debug, Default)]
 pub struct Store {
@@ -165,6 +169,7 @@ impl Store {
                 }
             };
             newest(&d);
+            undone().push(mine);
             std::thread::spawn(move || {
                 let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let latest = NEWEST.lock().is_ok_and(|n| n.iter().any(|x| x.0 == d && x.1 == mine));
@@ -175,15 +180,15 @@ impl Store {
                         let _ = std::fs::rename(tmp, d.join("tracks.tsv"));
                     }
                 }
-                WRITTEN.fetch_add(1, Ordering::AcqRel);
+                undone().retain(|&n| n != mine);
             });
         }
     }
 
-    /// Waits until every change asked for so far is on the disk.
+    /// Waits until every change asked for so far is on the disk, however many asked for since are done.
     pub fn flush() {
         let asked = ASKED.load(Ordering::Acquire);
-        while WRITTEN.load(Ordering::Acquire) < asked {
+        while undone().iter().any(|&n| n <= asked) {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
