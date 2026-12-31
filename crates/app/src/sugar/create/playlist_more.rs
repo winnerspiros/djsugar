@@ -29,16 +29,19 @@ pub enum Grid {
     Half,
     Step,
     Snap,
+    /// The song's markers: a long take falls into its sections.
+    Marks,
     /// Where the sound of an audio clip hits: a drum, a note struck.
     Hits,
 }
 
-const GRIDS: [(&str, Grid); 6] = [
+const GRIDS: [(&str, Grid); 7] = [
     ("On every bar", Grid::Bar),
     ("On every beat", Grid::Beat),
     ("On every half beat", Grid::Half),
     ("On every step", Grid::Step),
     ("On the snap", Grid::Snap),
+    ("On every marker", Grid::Marks),
     ("On every hit of its sound", Grid::Hits),
 ];
 
@@ -73,6 +76,8 @@ pub enum Mo {
     Join,
     /// The chosen clips' starts put on the snap, their ends as well when true.
     Snap(bool),
+    /// The chosen clips moved so the first of them starts at the cursor.
+    Here,
     /// The chosen clips again and again, to the end of the loop region or of the song.
     Fill,
     /// The chosen pattern clips play this pattern; the chosen audio clips the sound picked in Browse.
@@ -103,6 +108,7 @@ impl Create {
             Mo::Stutter(g) => return self.chop_clips(s, &v, g, true),
             Mo::Join => return self.join(s, &v),
             Mo::Snap(ends) => return self.on_snap(s, &v, ends),
+            Mo::Here => return self.at_cursor(s, &v),
             Mo::Fill => return self.fill(s, &v),
             Mo::Play(n) => return self.swap(s, &v, &Kind::Pattern(usize::from(n))),
             Mo::Sound => {
@@ -300,6 +306,24 @@ impl Create {
         say(s, clips_of(off.len()) + " put on the snap");
     }
 
+    /// Moves clips `v` together so the earliest starts at the cursor: a long way is one tap, not a drag across
+    /// the song.
+    fn at_cursor(&mut self, s: &mut State, v: &[usize]) {
+        let clips = &self.project.clips;
+        let (from, to) = (v.iter().map(|&i| clips[i].at_ticks()).min().unwrap_or(0), self.cursor * STEP);
+        if from == to {
+            return say(s, "They start at the cursor already".into());
+        }
+        self.edit();
+        for &i in v {
+            let c = &mut self.project.clips[i];
+            c.set_ticks(c.at_ticks() - from + to, c.len_ticks(), c.offset_ticks());
+        }
+        if let Some(i) = self.clip {
+            self.show_clip(i);
+        }
+    }
+
     /// Where filling stops, in ticks, and what ends there: the loop region when it goes on past tick `to`, else
     /// the song.
     fn fill_end(&self, to: u32) -> (u32, &'static str) {
@@ -481,6 +505,7 @@ impl Create {
                 let lines = GRIDS.iter().filter(|g| match g.1 {
                     // With the snap off its lines are a tick apart: nothing to chop on.
                     Grid::Snap => self.move_snap() >= STEP / 2,
+                    Grid::Marks => !p.markers.is_empty(),
                     Grid::Hits => audio,
                     _ => true,
                 });
@@ -499,6 +524,7 @@ impl Create {
                 vec![
                     row("Start on the snap  (Q)", false, Sg::More(Mo::Snap(false))),
                     row("Start and end on the snap  (Shift+Q)", false, Sg::More(Mo::Snap(true))),
+                    row("Start at the cursor", false, Sg::More(Mo::Here)),
                     row(
                         format!("Repeat to the end of the {}", self.fill_end(to.unwrap_or(0)).1),
                         false,
@@ -620,6 +646,7 @@ fn cuts(p: &Project, c: &Clip, grid: Grid, snap: u32) -> Vec<u32> {
         Grid::Half => every(PPQ / 2),
         Grid::Step => every(STEP),
         Grid::Snap if snap >= STEP / 2 => every(snap),
+        Grid::Marks => p.markers.iter().map(|m| m.at * STEP).filter(|t| (from + 1..to).contains(t)).collect(),
         // Hits are listened for first: see `Create::find_hits`.
         Grid::Snap | Grid::Hits => Vec::new(),
     }
@@ -737,6 +764,16 @@ mod tests {
         s.create.choose(vec![1], Some(1));
         pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Beat));
         assert_eq!(places(&s).iter().filter(|c| c.0 == 1).count(), 4, "a bar of four is four beats");
+
+        // The song's markers, where it has any.
+        assert!(!s.create.more_rows(&s, Page::Chop).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Chop(Grid::Marks)))));
+        s.create.project.markers =
+            [0, 12, 30, 48].iter().map(|&at| crate::create::Marker { at, name: "Part".into() }).collect();
+        s.create.choose(vec![0], Some(0));
+        pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Marks));
+        let starts: Vec<u32> = places(&s).iter().filter(|c| c.0 == 0).map(|c| c.1 / STEP).collect();
+        assert_eq!(starts, [8, 12, 30], "a piece a section; the markers at its ends cut nothing");
+        s.create_key(Key::Char('z'), CTRL);
 
         // The snap's own lines, and none when it is off.
         s.create.list.snap = 2;
@@ -1055,6 +1092,16 @@ mod tests {
         assert_eq!(places(&s), [(0, 100, 400), (1, 40, 300), (2, 384, 384)]);
         s.create_key(Key::Char('y'), CTRL);
         s.create_key(Key::Char('y'), CTRL);
+
+        // To the cursor, together: the earliest starts there and the others keep their distance from it.
+        s.create.cursor = 64;
+        s.create.choose(vec![0, 2], Some(2));
+        pick(&mut s, Menu::More(Page::Place), Mo::Here);
+        assert_eq!(places(&s), [(0, 64 * STEP, 384), (1, 0, 288), (2, 64 * STEP + 288, 384)]);
+        pick(&mut s, Menu::More(Page::Place), Mo::Here);
+        s.create_key(Key::Char('z'), CTRL);
+        assert_eq!(places(&s), [(0, 96, 384), (1, 0, 288), (2, 384, 384)], "there already kept no step");
+        s.create.choose(vec![0, 1, 2], Some(0));
 
         // On the grid already, nothing is kept for undo; a clip shorter than half the snap stays one snap long.
         assert!(s.create_key(Key::Char('q'), NONE));
