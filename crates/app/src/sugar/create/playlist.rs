@@ -1481,7 +1481,7 @@ impl Create {
             return;
         }
         self.begin();
-        self.pin_fills();
+        self.pin_fills(&v);
         for i in v {
             self.project.cut_clip(i, t);
         }
