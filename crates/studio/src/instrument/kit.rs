@@ -335,7 +335,10 @@ impl Kit {
             };
             was == *p && p.layers.iter().all(|l| !l.reverse && !matches!(l.source, Source::Made(_)))
         };
-        self.more.is_empty() && self.pads.iter().all(plain)
+        // Those builds take every pad of a kit with a loop for a slice of it.
+        let one = self.cut.is_none()
+            || (0..self.pads.len()).all(|i| self.pads[i].layers.is_empty() || self.loop_of(i).is_some());
+        self.more.is_empty() && one && self.pads.iter().all(plain)
     }
 
     /// The strips its pads go to past the channel's own, each once: its outputs, in order.

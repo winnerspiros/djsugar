@@ -86,8 +86,8 @@ impl Kit {
     }
 
     /// Puts the slices of `new`, a loop just cut, on the pads with nothing on them, a bank of their own where one is
-    /// free, and opens it. The first pad and how many slices found room; none when no pad is free, or that very
-    /// loop is on the pads already.
+    /// free, and opens it. The first pad and how many slices found room; none when no pad is free, or one
+    /// plays that very sound: it would be taken for a slice.
     pub fn add_loop(&mut self, new: Self) -> Option<(usize, usize)> {
         let file = new.cut?;
         // Loops whose slices are all gone from the pads are forgotten.
@@ -97,7 +97,7 @@ impl Kit {
         if open {
             (self.cut, self.bpm, self.fit) = (None, None, false);
         }
-        if self.cut.as_ref() == Some(&file) || self.more.iter().any(|l| l.file == file) {
+        if self.plays(&file) {
             return None;
         }
         let free = |k: &Self, i: usize| k.pads.get(i).is_none_or(|p| p.layers.is_empty());

@@ -845,6 +845,10 @@ mod tests {
         let mut drums = pads::Kit::drums();
         q.channels.last_mut().unwrap().sound = Sound::Kit(drums.clone());
         assert_eq!(q.to_json().int("version"), 2);
+        let mut both = drums.clone();
+        both.add_loop(pads::Kit::slices(Path::new("a.wav"), &[(0.0, 0.5), (0.5, 1.0)], Some(120.0))).unwrap();
+        q.channels.last_mut().unwrap().sound = Sound::Kit(both);
+        assert_eq!(q.to_json().int("version"), 3, "or stretch its drums with the loop beside them");
         drums.pads[2].key = Some(60);
         q.channels.last_mut().unwrap().sound = Sound::Kit(drums);
         assert_eq!(q.to_json().int("version"), 3, "or play it on another key");
