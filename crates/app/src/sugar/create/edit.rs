@@ -2159,34 +2159,57 @@ impl Create {
                 let here = clips.iter().position(|c| c.at == *at && plays(c));
                 let alone = || clips.iter().position(plays).filter(|_| clips.iter().filter(|c| plays(c)).count() == 1);
                 let i = here.or_else(alone)?;
-                let song = f64::from(self.project.bpm_at(clips[i].at as f32));
+                let mut song = render::tempo_map(&self.project, 0);
+                song.prepare(f64::from(d.rate));
+                // The tempo a fitted sound goes by: its own, or the one heard in it.
+                let heard = self.list.waves.get(was, true).1;
                 let c = &mut self.project.clips[i];
+                let own = if c.tempo > 0.0 { Some(f64::from(c.tempo)) } else { heard };
                 *at = c.at;
                 for t in c.takes.iter_mut().filter(|t| *t == was) {
                     path.clone_into(t);
                 }
                 c.kind = Kind::Audio(path.to_owned());
-                // Frames of the sound to a tick of the clip; fitted by a tempo only heard in it, it is left as it is.
-                let bpm = match (c.fit, c.tempo > 0.0) {
-                    (false, _) => song,
-                    (true, true) => f64::from(c.tempo),
-                    (true, false) => return Some(""),
+                if c.fit && own.is_none() {
+                    // No beat is heard in it: it fills its clip, whatever it is.
+                    return Some("");
+                }
+                // Frames of the sound to its ticks on the song, as they are played: a fitted one goes by its beats, any
+                // other by the time there is from its start, counted by the tempo at the clip before the song's own.
+                let (at, off, len) = (f64::from(c.at_ticks()), f64::from(c.offset_ticks()), f64::from(c.len_ticks()));
+                let beat = |bpm: f64| 15.0 / bpm.max(20.0) * f64::from(d.rate) / f64::from(STEP);
+                let place = |tick: f64| song.sample_at(tick * render::TICK as f64);
+                let tick = |frame: f64| song.tick_at(frame) / render::TICK as f64;
+                let here = beat(song.bpm_at((at * render::TICK as f64) as i64));
+                let fast = f64::from(c.speed);
+                let fit = own.filter(|_| c.fit).map(beat);
+                let skipped = match fit {
+                    Some(per) => off * per,
+                    None if off <= at => place(at) - place(at - off),
+                    None => off * here,
                 };
-                let per = 15.0 / bpm.max(20.0) * f64::from(d.rate) * f64::from(c.speed) / f64::from(STEP);
-                let (off, len, long) = (f64::from(c.offset_ticks()), f64::from(c.len_ticks()), long as f64);
-                if off == 0.0 && (len - long / per).abs() <= f64::from(STEP) {
+                let shown = fit.map_or_else(|| place(at + len) - place(at), |per| len * per);
+                let to_off = |frames: f64| match fit {
+                    Some(per) => frames / per,
+                    None if frames <= place(at) => at - tick(place(at) - frames),
+                    None => frames / here,
+                };
+                let to_len = |frames: f64| fit.map_or_else(|| tick(place(at) + frames) - at, |per| frames / per);
+                let long = long as f64;
+                if off == 0.0 && (to_len(long / fast) - len).abs() <= f64::from(STEP) {
                     // One that showed all of the sound shows all of it still.
-                    c.set_ticks(c.at_ticks(), ((n / per / f64::from(STEP)).ceil() as u32 * STEP).max(STEP), 0);
+                    let steps = (to_len(n / fast) / f64::from(STEP) - 1e-6).ceil() as u32;
+                    c.set_ticks(c.at_ticks(), (steps * STEP).max(STEP), 0);
                 } else {
-                    let (a, b) = (off * per, (off + len) * per);
+                    let (a, b) = (skipped * fast, (skipped + shown) * fast);
                     // Backwards, it is counted from the end.
                     let of = if c.reverse { long - b..long - a } else { a..b };
                     if let (Some((was, _)), Some((now, true))) = (base.since(&base, &of), d.whence.since(&base, &of)) {
                         let by = if c.reverse { (n - now.end) - (long - was.end) } else { now.start - was.start };
                         let more = (now.end - now.start) - (was.end - was.start);
-                        let off = (off + by / per).round().max(0.0) as u32;
+                        let off = to_off((skipped + by / fast).max(0.0)).round() as u32;
                         let shifted = off != c.offset_ticks();
-                        c.set_ticks(c.at_ticks(), (len + more / per).round().max(1.0) as u32, off);
+                        c.set_ticks(c.at_ticks(), to_len((shown + more / fast).max(0.0)).round().max(1.0) as u32, off);
                         if shifted && c.takes.len() > 1 {
                             // Its other takes begin where it did, so they would be out of step with it.
                             c.takes = vec![path.to_owned()];
@@ -3032,6 +3055,38 @@ mod tests {
         press(&mut s, Ed::Delete);
         keep(&mut s);
         assert_eq!((shows(&s), s.create.project.clips[0].takes.len()), ((2, 24), 1));
+        done(dir);
+    }
+
+    #[test]
+    fn a_clip_past_a_change_of_tempo_or_fitted_to_it_plays_the_same_part() {
+        let (mut s, dir) = opened("tempo-clip", (0..RATE * 20).map(|i| (i as f32 * 0.05).sin() * 0.3).collect());
+        (s.create.project.bpm, s.create.project.tempo) = (120.0, vec![(0, 120.0), (32, 120.0), (33, 60.0)]);
+        // Cut two bars after the song halves its tempo: four seconds and four more into its file.
+        let mut c = crate::create::Clip::new(0, 48, 8, Kind::Audio(dir.join("loop.wav")));
+        c.offset = 48;
+        s.create.project.clips = vec![c];
+        s.create.clip = Some(0);
+        press(&mut s, Ed::Clip);
+        settle(&mut s);
+        let cut = |s: &mut State, r: Range<usize>| {
+            ed(s).sel = Some(r);
+            press(s, Ed::Delete);
+            press(s, Ed::Keep);
+            settle(s);
+            let c = &s.create.project.clips[0];
+            (c.offset_ticks(), c.len_ticks())
+        };
+        assert_eq!(cut(&mut s, RATE * 11..RATE * 12), (48 * STEP, 8 * STEP), "after what it shows");
+        let (off, len) = cut(&mut s, RATE..RATE * 2);
+        assert!(
+            off.abs_diff(40 * STEP) <= 1 && len.abs_diff(8 * STEP) <= 1,
+            "a second is eight steps at the start: {off} {len}"
+        );
+        let c = &mut s.create.project.clips[0];
+        (c.fit, c.tempo) = (true, 120.0);
+        c.set_ticks(48 * STEP, 8 * STEP, 32 * STEP);
+        assert_eq!(cut(&mut s, 0..RATE), (24 * STEP, 8 * STEP), "by its own beats");
         done(dir);
     }
 

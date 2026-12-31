@@ -50,7 +50,7 @@ impl From<(Range<usize>, Range<usize>)> for Moved {
 }
 
 /// A part a pad plays, and what it is of the sound as it was opened.
-pub type Followed = (Part, Range<f64>);
+pub type Followed = (Part, Vec<Range<f64>>);
 
 /// Where all of the sound as it was opened is now, in the order it was then.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -66,6 +66,11 @@ const MOST: f64 = 0.9;
 
 fn long(r: &Range<f64>) -> f64 {
     r.end - r.start
+}
+
+/// What two ranges have in common.
+fn shared(a: &Range<f64>, b: &Range<f64>) -> Option<Range<f64>> {
+    Some(a.start.max(b.start)..a.end.min(b.end)).filter(|r| long(r) >= NEAR)
 }
 
 impl Run {
@@ -160,20 +165,18 @@ impl Whence {
 
     /// Where the frames `of` of the sound as it was are now, from the first of them to the last, and how much slower
     /// each is with how many of them were so. Where none is left, the place they were at.
-    fn now(&self, of: &Range<f64>) -> (Range<f64>, Vec<(f64, f64)>) {
+    fn now(&self, of: &[Range<f64>]) -> (Range<f64>, Vec<(f64, f64)>) {
         let mut out: Option<Range<f64>> = None;
         let (mut gone, mut how) = (None, Vec::new());
-        for r in &self.0 {
-            let (a, b) = (of.start.max(r.was.start), of.end.min(r.was.end));
-            if b - a < NEAR {
-                continue;
-            }
-            let now = r.turned().part(a..b).was;
+        let both = self.0.iter().flat_map(|r| of.iter().filter_map(move |o| Some((r, shared(o, &r.was)?))));
+        for (r, was) in both {
+            let much = long(&was);
+            let now = r.turned().part(was).was;
             if long(&now) < NEAR {
                 gone.get_or_insert(now);
                 continue;
             }
-            how.push((b - a, r.slower));
+            how.push((much, r.slower));
             out = Some(out.map_or(now.clone(), |o| o.start.min(now.start)..o.end.max(now.end)));
         }
         let at = || self.0.iter().rfind(|r| r.was.start < NEW as f64).map_or(0.0, |r| r.now.end);
@@ -183,8 +186,6 @@ impl Whence {
     /// Where the frames `r` of the document as it was `then` are now, from the first to the last, and whether nothing
     /// that was beside them then lies among them now; none when nothing is left of them.
     pub fn since(&self, then: &Whence, r: &Range<f64>) -> Option<(Range<f64>, bool)> {
-        let shared =
-            |a: &Range<f64>, b: &Range<f64>| Some(a.start.max(b.start)..a.end.min(b.end)).filter(|r| long(r) >= NEAR);
         // How long what was at `was` lasts now in run `m`, and where.
         let lies = |m: &Run, was: &Range<f64>| {
             let was = shared(&m.was, was)?;
@@ -207,14 +208,11 @@ impl Whence {
         Some((out, all - own < 1.0))
     }
 
-    /// Where the frames `now` of the document were in the sound as it was opened.
-    fn before(&self, now: &Range<f64>) -> Range<f64> {
-        let of = |new: bool| {
-            let runs = self.0.iter().filter(|r| (r.was.start >= NEW as f64) == new);
-            Whence(runs.map(Run::turned).collect()).now(now).0
-        };
-        // Of a part with other sound in it, what is of the sound opened says where it was.
-        Some(of(false)).filter(|r| long(r) >= NEAR).unwrap_or_else(|| of(true))
+    /// Where the frames `now` of the document came from, piece by piece: places of the sound as it was opened, and of
+    /// what was put in since.
+    fn before(&self, now: &Range<f64>) -> Vec<Range<f64>> {
+        let part = |r: &Run| Some(shared(&r.now, now)?).map(|now| r.part(now).was);
+        self.0.iter().filter_map(part).collect()
     }
 }
 
@@ -239,12 +237,12 @@ pub struct Played {
 impl Played {
     pub fn new(file: PathBuf, parts: Vec<Part>, d: &Doc) -> Played {
         let n = d.len() as f64;
-        let of = |p: Part| (p, f64::from(p.part.0) * n..f64::from(p.part.1) * n);
+        let of = |p: Part| (p, vec![f64::from(p.part.0) * n..f64::from(p.part.1) * n]);
         Played { file, long: d.len(), whence: d.whence.clone(), parts: parts.into_iter().map(of).collect() }
     }
 
     /// What `part` of the file is of the sound as it was opened.
-    fn first(&self, of: Part) -> Range<f64> {
+    fn first(&self, of: Part) -> Vec<Range<f64>> {
         let same = |p: &Part| p.part == of.part;
         let own = |p: &Part| same(p) && (p.channel, p.pad, p.layer) == (of.channel, of.pad, of.layer);
         let known = self.parts.iter().find(|p| own(&p.0)).or_else(|| self.parts.iter().find(|p| same(&p.0)));
@@ -424,5 +422,24 @@ mod tests {
         assert_eq!(k.cut_at(0.75), Some(4), "and one cut between the two");
         assert!(second.put(&mut k, 1, &at_first, Path::new("c.wav"), &mut Vec::new()));
         near(&k, &[FOUR[0], FOUR[1], FOUR[2], (0.75, 0.875), (0.875, 1.0)]);
+    }
+
+    #[test]
+    fn a_pad_given_pasted_sound_plays_it_on_after_the_next_keep() {
+        let ((mut k, played), mut d) = (played(&FOUR), doc());
+        d.replace(1000..1000, sound(500));
+        let mut parts = Vec::new();
+        assert!(played.put(&mut k, 1, &d, Path::new("b.wav"), &mut parts));
+        let next = Played::kept("b.wav".into(), &d, parts);
+        k.pads[3].layers[0].part = (0.5, 1.0);
+        let mut parts = Vec::new();
+        let same = d.clone();
+        assert!(next.put(&mut k, 1, &same, Path::new("c.wav"), &mut parts));
+        assert_eq!(k.slice(3), Some((0.5, 1.0)), "what was pasted too");
+        let last = Played::kept("c.wav".into(), &same, parts);
+        d.replace(0..250, Vec::new());
+        assert!(last.put(&mut k, 1, &d, Path::new("e.wav"), &mut Vec::new()));
+        let (a, b) = k.slice(3).unwrap();
+        assert!((a - 0.4).abs() < 1e-3 && b == 1.0, "{a} {b}");
     }
 }

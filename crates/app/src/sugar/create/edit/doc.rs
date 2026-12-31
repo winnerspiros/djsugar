@@ -290,11 +290,18 @@ impl Doc {
         self.looped = c.looped.filter(|l| l.span.end <= n);
     }
 
+    /// `more` after the end; nothing that is marked moves for it.
+    pub fn grow(&mut self, more: Vec<Piece>) {
+        let n = self.len();
+        self.whence.replaced(&(n..n), length(&more), &[], 1.0);
+        self.pieces.extend(more);
+    }
+
     /// `s` summed onto the sound from `at`, the document made longer where it reaches past the end.
     pub fn mix(&mut self, at: usize, s: &Sample) {
         let (n, to) = (self.len(), at + s.len());
         if to > n {
-            self.pieces.extend(whole(silence(self.rate, to - n)));
+            self.grow(whole(silence(self.rate, to - n)));
         }
         let mut under = self.read(at..to);
         for (a, b) in under.left.iter_mut().zip(&s.left).chain(under.right.iter_mut().zip(&s.right)) {
