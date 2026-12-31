@@ -1,6 +1,7 @@
 //! Insert effects, a file per group: equalizers, dynamics, distortion, filters, echoes, reverbs, modulation and the
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
+mod convolve;
 mod delay;
 mod drive;
 mod dynamics;
@@ -20,6 +21,7 @@ mod vocoder;
 
 use serde::{Deserialize, Serialize};
 
+pub use convolve::*;
 pub use delay::*;
 pub use drive::*;
 pub use dynamics::*;
@@ -35,6 +37,7 @@ pub use stereo::*;
 pub use vocoder::*;
 
 use crate::param::{Desc, desc};
+use crate::sample::Sample;
 
 /// Where the music is, for effects that follow the beat.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -58,6 +61,9 @@ pub const MOST: usize = crate::mixer::SUB;
 
 pub trait Effect: Send + std::fmt::Debug {
     fn set(&mut self, index: usize, value: f32);
+
+    /// Called once the knobs are first set, off the audio thread: the time for slow work.
+    fn prepare(&mut self) {}
 
     /// Runs up to [`MOST`] frames in place.
     fn process(&mut self, block: Block<'_>);
@@ -215,6 +221,7 @@ effects! {
     Vowel "Vowel" Filter VOWEL_PARAMS Vowel;
     Resonator "Strings" Filter RESONATOR_PARAMS Resonator;
     Stereo "Stereo" Stereo STEREO_PARAMS Stereo;
+    Space "Space" Reverb SPACE_PARAMS Space;
 }
 
 impl EffectKind {
@@ -264,6 +271,9 @@ pub struct EffectSpec {
     pub sidechain: Option<u16>,
     #[serde(default)]
     pub key_tap: KeyTap,
+    /// The bank sample of a recorded space, for [`EffectKind::Space`] to play through instead of its own.
+    #[serde(default)]
+    pub impulse: Option<u32>,
 }
 
 fn whole() -> f32 {
@@ -294,6 +304,7 @@ impl EffectSpec {
             delta: false,
             sidechain: None,
             key_tap: KeyTap::PreFx,
+            impulse: None,
         }
     }
 
@@ -331,6 +342,7 @@ impl EffectSpec {
             (EffectKind::Vocoder, 2) | (EffectKind::Resonator, 1) => &CHORDS,
             (EffectKind::Vocoder, 3) => &BANDS_OF,
             (EffectKind::Stereo, 0) => &TAKES,
+            (EffectKind::Space, 0) => &SPACES,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
             _ => return None,
         })
@@ -377,10 +389,19 @@ impl EffectSpec {
 
     /// The running effect; `None` for a plugin, which [`crate::mixer`] starts itself.
     pub fn build(&self, rate: f32) -> Option<Box<dyn Effect>> {
-        let mut fx = self.kind.start(rate)?;
+        self.build_with(rate, None)
+    }
+
+    /// As [`Self::build`], with the sample [`Self::impulse`] names.
+    pub fn build_with(&self, rate: f32, impulse: Option<&Sample>) -> Option<Box<dyn Effect>> {
+        let mut fx = match impulse {
+            Some(s) if self.kind == EffectKind::Space => Box::new(Space::with(rate, Some(s))),
+            _ => self.kind.start(rate)?,
+        };
         for i in 0..self.descs().len() {
             fx.set(i, self.value(i));
         }
+        fx.prepare();
         Some(fx)
     }
 }
@@ -487,5 +508,65 @@ mod tests {
         let eq = EffectSpec::new(EffectKind::ParamEq);
         assert_eq!([eq.text(1, 1500.0), eq.text(2, -3.0), eq.text(0, 1.0)], ["1.5 kHz", "-3.0 dB", "Bell"]);
         assert!(eq.curve(1) && !eq.curve(2));
+    }
+
+    /// Something of everything: chords, hits and hiss, not the same on both sides.
+    fn music(n: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut noise = crate::dsp::Noise::default();
+        let (a, b, c) = (sine(220.0, 0.2, n), sine(331.0, 0.2, n), sine(70.0, 0.2, n));
+        (0..n)
+            .map(|i| {
+                let hit = 0.4 * (-((i % 6000) as f32) / 500.0).exp() * noise.white();
+                (a[i] + c[i] + hit, b[i] + c[i] - hit * 0.5)
+            })
+            .unzip()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn how_blocks_are_cut_changes_nothing_heard() {
+        // Live notes and clip ends cut the engine's steps anywhere.
+        let (l, r) = music(24_000);
+        for k in EffectKind::ALL {
+            let play = |cuts: &[usize]| {
+                let mut fx = EffectSpec::new(k.clone()).build(RATE).unwrap();
+                let (mut l, mut r) = (l.clone(), r.clone());
+                let (mut at, mut turn) = (0, 0);
+                while at < l.len() {
+                    let to = (at + cuts[turn % cuts.len()]).min(l.len());
+                    turn += 1;
+                    let transport = Transport { bpm: 120.0, beat: at as f64 / 24_000.0, playing: true };
+                    fx.process(Block { left: &mut l[at..to], right: &mut r[at..to], key: None, transport });
+                    at = to;
+                }
+                l.extend(r);
+                l
+            };
+            let (even, uneven) = (play(&[MOST]), play(&[MOST, 1, 30, MOST, 17]));
+            let off: f32 = even.iter().zip(&uneven).map(|(a, b)| (a - b).powi(2)).sum();
+            let all: f32 = even.iter().map(|v| v * v).sum();
+            assert!(off < all * 2e-3, "{k:?}: {:.1} dB apart", 10.0 * (off / all).log10());
+        }
+    }
+
+    #[test]
+    fn with_no_mix_every_effect_gives_the_sound_back_as_late_as_it_says() {
+        let (x, y) = music(9600);
+        // The bands of a multiband add back up to the same sound, but turned in phase.
+        for k in EffectKind::ALL.iter().filter(|k| **k != EffectKind::Multiband) {
+            let spec = EffectSpec::new(k.clone());
+            let Some(i) = spec.descs().iter().position(|d| d.name == "Mix") else { continue };
+            // Levels after the mix would change it.
+            let after = |(i, d): (usize, &Desc)| (d.name == "Output").then_some((i, 0.0));
+            let mut knobs: Vec<(usize, f32)> = spec.descs().iter().enumerate().filter_map(after).collect();
+            knobs.push((i, 0.0));
+            let mut fx = made(k.clone(), &knobs);
+            let (mut l, mut r) = (x.clone(), y.clone());
+            run(fx.as_mut(), &mut l, &mut r, None);
+            let late = fx.latency();
+            let off = l[late..].iter().zip(&x).chain(r[late..].iter().zip(&y));
+            let off = off.fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(off < 2e-3, "{k:?}: {off}");
+        }
     }
 }

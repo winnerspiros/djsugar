@@ -40,6 +40,8 @@ pub struct Envelope {
     at: f32,
     from: f32,
     pub level: f32,
+    /// The release goes this much faster than set: 0 as set, 1 twice as fast.
+    pub hurry: f32,
 }
 
 /// 0 to 1 along a slope `t` of the way, bent by -1 to 1.
@@ -51,7 +53,7 @@ pub fn bent(t: f32, bend: f32) -> f32 {
 
 impl Envelope {
     pub fn start(&mut self) {
-        (self.stage, self.at, self.from) = (Stage::Delay, 0.0, self.level);
+        (self.stage, self.at, self.from, self.hurry) = (Stage::Delay, 0.0, self.level, 0.0);
     }
 
     pub fn release(&mut self) {
@@ -78,7 +80,7 @@ impl Envelope {
                 Stage::Attack => (s.attack, Stage::Hold),
                 Stage::Hold => (s.hold, Stage::Decay),
                 Stage::Decay => (s.decay, Stage::Sustain),
-                Stage::Release => (s.release, Stage::Idle),
+                Stage::Release => (s.release / (1.0 + self.hurry), Stage::Idle),
             };
             if self.at < len {
                 let t = self.at / len;

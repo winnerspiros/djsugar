@@ -66,6 +66,11 @@ impl Ramp {
         Ramp { from: self.from + other.from, step: self.step + other.step }
     }
 
+    /// The same way, `by` further on: a delay read after a block of `by` frames has gone in.
+    pub fn past(&self, by: usize) -> Ramp {
+        Ramp { from: self.from + by as f32, step: self.step }
+    }
+
     /// The same way `by` times as far.
     pub fn times(&self, by: f32) -> Ramp {
         Ramp { from: self.from * by, step: self.step * by }

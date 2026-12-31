@@ -727,7 +727,9 @@ impl Effect for Amp {
         self.dry.run(1, b.right, &mut dry[1]);
         self.tight.process(b.left, b.right);
         scale(b.left, b.right, db_to_gain(first * gain), &mut self.drive);
-        let (second, rest, at_rest) = (db_to_gain(second * gain), coef(8.0, 4.0 * self.rate), bend(lean));
+        // More gain is more level: most of that is taken back.
+        let (back, second, rest, at_rest) =
+            (db_to_gain(-6.0 * gain), db_to_gain(second * gain), coef(8.0, 4.0 * self.rate), bend(lean));
         for (ch, x) in [&mut *b.left, &mut *b.right].into_iter().enumerate() {
             let centre = &mut self.centre[ch];
             self.over.run(ch, x, |x| {
@@ -736,7 +738,7 @@ impl Effect for Amp {
                     *centre = *x + (*centre - *x) * rest;
                     *x -= *centre;
                 }
-                x.iter_mut().for_each(|x| *x = bend(*x * second));
+                x.iter_mut().for_each(|x| *x = bend(*x * second) * back);
             });
         }
         let speaker = if self.p[6] >= 0.5 { &mut self.cone[..] } else { &mut [] };
@@ -746,7 +748,7 @@ impl Effect for Amp {
         let wet = self.wet.to(wet, n);
         blend(b.left, &dry[0], wet);
         blend(b.right, &dry[1], wet);
-        scale(b.left, b.right, db_to_gain(out - 6.0 * gain), &mut self.out);
+        scale(b.left, b.right, db_to_gain(out), &mut self.out);
     }
 
     fn reset(&mut self) {
