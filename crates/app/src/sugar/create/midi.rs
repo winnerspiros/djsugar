@@ -130,7 +130,7 @@ impl Desk {
 }
 
 /// Buttons MIDI learn and the maps of known gear can press, by name.
-const ACTIONS: [(&str, Cr); 32] = [
+pub(super) const ACTIONS: [(&str, Cr); 32] = [
     ("play", Cr::Play),
     ("record", Cr::Record),
     ("click", Cr::Click),

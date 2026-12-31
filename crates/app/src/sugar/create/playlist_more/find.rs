@@ -109,6 +109,18 @@ impl Create {
         for (name, menu) in tops {
             self.gather(s, (name, menu, 0), words, &mut out);
         }
+        // And what every view of Create has a button for, by the names a controller learns them by.
+        for (name, act) in super::super::midi::ACTIONS {
+            if words.iter().all(|w| format!("create: {name}").contains(w.as_str())) {
+                let first = name.chars().next().map_or(String::new(), |c| c.to_uppercase().collect());
+                out.push(Row {
+                    label: format!("Create: {first}{}", &name[first.len().min(name.len())..]),
+                    on: false,
+                    tint: 0,
+                    act,
+                });
+            }
+        }
         out
     }
 

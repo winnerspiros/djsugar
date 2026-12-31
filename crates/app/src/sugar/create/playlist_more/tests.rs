@@ -855,6 +855,17 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
         paint_at(&mut s, DESK.0, DESK.1);
     }
 
+    // The buttons every view has are found as well: the mixer is two words away.
+    s.create_key(Key::Char('k'), CTRL);
+    s.create.typed_mut().push_str("show mix");
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(labels(&s)[1..], ["Create: Show mixer"]);
+    s.create.typed_end(true);
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(s.create.section, MIXER);
+    s.create.section = SONG;
+    paint_at(&mut s, DESK.0, DESK.1);
+
     // Shut by a touch beside it, nothing is done and typing ends.
     let before = s.create.project.clone();
     s.create_key(Key::Char('k'), CTRL);
