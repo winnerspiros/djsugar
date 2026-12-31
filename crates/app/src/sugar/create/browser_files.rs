@@ -352,6 +352,7 @@ mod tests {
                 for z in [Zn::Add(false), Zn::Add(false), Zn::To(0, -1), Zn::Shift(0, -12)] {
                     c.midi_press(s, Md::Zone(z));
                 }
+                c.midi_press(s, Md::Template(4));
                 c.key_shown("Keystation 61 MK3", [0x90, 64, 90]);
             });
             picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-device.ppm"));
@@ -365,7 +366,10 @@ mod tests {
             picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-tie.ppm"));
             (s.create.files, s.create.learning, s.create.section) = (false, true, super::super::MIXER);
             picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-learning.ppm"));
-            s.create.learning = false;
+            (s.create.learning, s.create.section) = (false, super::super::SOUND);
+            super::super::tests::paint_at(&mut s, w as f32 / scale, h as f32 / scale);
+            s.create.channel = s.create.project.channels.len() - 1;
+            picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-hardware.ppm"));
             for (name, tab) in [("sounds", browser::SOUNDS), ("files", browser::FILES)] {
                 (s.create.section, s.create.browse) = (BROWSE, tab);
                 super::super::tests::paint_at(&mut s, w as f32 / scale, h as f32 / scale);

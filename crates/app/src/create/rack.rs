@@ -55,6 +55,8 @@ pub struct MidiOut {
     pub channel: u8,
     pub program: Option<u8>,
     pub bank: Option<u16>,
+    /// Its knobs: MIDI controllers, and where those turned stand. The others are not sent.
+    pub controls: Vec<(u8, Option<u8>)>,
 }
 
 pub const DRUMS: [&str; 6] = ["Kick", "Snare", "Clap", "Hat", "Open hat", "Tom"];

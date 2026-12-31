@@ -701,6 +701,10 @@ impl Create {
         if self.wave_shown() {
             return self.wave_page(p, s, body);
         }
+        self.hardware_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
+        if self.hardware_shown() {
+            return self.hardware(p, s, body);
+        }
         if self.knobs_shown() {
             return self.synth_panel(p, s, body);
         }

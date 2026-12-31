@@ -175,6 +175,16 @@ fn out(gear: &Gear, a: Aim, vel: u8) {
     }
 }
 
+/// Sends controller, wheel or pressure `m` to the hardware synth on `channel`, if it is one.
+fn controls(gear: &Gear, channel: u16, [status, a, b]: [u8; 3]) {
+    if let Ok(g) = gear.lock()
+        && let Some((synths, to)) = &*g
+        && let Some((port, ch)) = to.get(&channel)
+    {
+        synths.now(port, [status & 0xf0 | ch, a, b]);
+    }
+}
+
 /// A message a keyboard sent, and its port.
 pub type Sent = (Box<str>, [u8; 3]);
 
@@ -327,6 +337,16 @@ impl Live {
             return;
         }
         let set = |id: ParamId| {
+            // A hardware synth is told itself.
+            if id.slot == Slot::Source
+                && id.index >= CHANNEL_KNOB
+                && let Some(Sound::Midi(m)) = p.channels.get(usize::from(id.strip)).map(|c| &c.sound)
+            {
+                let cc = id.index - CHANNEL_KNOB;
+                let v = m.controls.iter().find(|c| c.0 == cc)?.1?;
+                controls(&self.gear, id.strip, [0xb0, cc, v]);
+                return Some(());
+            }
             let (id, v) = render::engine_knob(p, &self.tracks, &self.strips, id, p.learned(id)?)?;
             self.studio.set_param(id, v).then_some(())
         };
@@ -589,6 +609,12 @@ impl Live {
             if down && seat.and_then(|s| s.only).is_some_and(|only| only != c) {
                 return;
             }
+            // A hardware synth is sent the wheels, pedals and pressure as they are.
+            if matches!(m[0] & 0xf0, 0xb0 | 0xd0 | 0xe0) {
+                let open = |key| rules.of(m[0], key);
+                let to = seat.map_or_else(|| open(0).into_iter().collect(), |s| s.all(c, open));
+                to.iter().for_each(|a| controls(&gear, a.channel, m));
+            }
             hands.message(m, |p| match p {
                 Play::On { key, vel } => {
                     let aims = match seat {
@@ -782,6 +808,11 @@ fn turned(a: &Project, b: &Project) -> Vec<ParamId> {
         };
         put(x.volume != y.volume, CHANNEL_VOLUME);
         put(x.pan != y.pan, CHANNEL_PAN);
+        if let (Sound::Midi(u), Sound::Midi(v)) = (&x.sound, &y.sound)
+            && u.same_knobs(v)
+        {
+            u.controls.iter().zip(&v.controls).for_each(|(p, q)| put(p.1 != q.1, CHANNEL_KNOB + p.0));
+        }
         // An instrument's first turned knob writes them all down: only those that differ from the sound's own moved.
         let of = |c: &Channel| c.spec().map(|s| (0..c.descs().len()).map(|i| s.value(i)).collect::<Vec<_>>());
         if x.knobs != y.knobs
@@ -806,6 +837,11 @@ fn copy_knobs(to: &mut Project, from: &Project) {
     for (x, y) in to.channels.iter_mut().zip(&from.channels) {
         (x.volume, x.pan) = (y.volume, y.pan);
         x.knobs.clone_from(&y.knobs);
+        if let (Sound::Midi(u), Sound::Midi(v)) = (&mut x.sound, &y.sound)
+            && u.same_knobs(v)
+        {
+            u.controls.clone_from(&v.controls);
+        }
     }
 }
 
@@ -1025,6 +1061,32 @@ mod tests {
         q.strips[1].inserts[1] = super::super::Insert::new(1);
         q.strips[1].volume = 0.5;
         assert!(live.sync(&q, What::Pattern(0)), "another effect is another graph");
+    }
+
+    #[test]
+    fn a_hardware_synths_knob_and_wheels_reach_it_without_another_graph() {
+        let mut p = Project::default();
+        p.set_sound(4, Sound::Midi(super::super::MidiOut { channel: 2, ..super::super::MidiOut::on("Synth") }));
+        let (mut live, _voice) = Live::start(&p, What::Pattern(0), 48_000.0);
+        // In place of its thread, a list of what it is sent.
+        let (tap, sent) = Synths::tapped();
+        if let Some((s, _)) = live.gear.lock().unwrap().as_mut() {
+            *s = tap;
+        }
+        let mut q = p.clone();
+        q.set_learned(ParamId::new(4, Slot::Source, CHANNEL_KNOB + 74), 1.0);
+        assert!(!live.sync(&q, What::Pattern(0)) && !live.sync(&q, What::Pattern(0)), "told, not built anew");
+        live.aim(4);
+        let sink = live.sink(Arc::default());
+        for m in [[0xe0, 0, 80], [0xb0, 64, 127], [0x90, 60, 100], [0xd0, 9, 0]] {
+            sink("Keys", m);
+        }
+        let to = |b| ("Synth".to_owned(), b);
+        let want = [[0xb2, 74, 127], [0xe2, 0, 80], [0xb2, 64, 127], [0x92, 60, 100], [0xd2, 9, 0]].map(to);
+        assert_eq!(sent(), want);
+        live.aim(0);
+        sink("Keys", [0xe0, 0, 64]);
+        assert!(sent().is_empty(), "a channel of the studio's own");
     }
 
     /// What a turned knob costs the screen's thread, against making the graph anew.
