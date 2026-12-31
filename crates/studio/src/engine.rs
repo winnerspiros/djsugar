@@ -1,13 +1,14 @@
 //! The audio-thread [`Engine`] and the [`Studio`] handle the app keeps. Commands travel through a bounded queue;
 //! a new graph is built on the caller's thread and swapped in whole, and the old one comes back to be freed there.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::Instant;
 
 use crate::Setup;
-use crate::graph::{BLOCK, Clock, Graph, Mend};
+use crate::graph::{BLOCK, Clock, Graph, Laid, Mend};
 use crate::loudness::Meter;
 use crate::meters::{Meters, STRIPS};
 use crate::param::ParamId;
@@ -152,6 +153,7 @@ pub struct Studio {
     trash: Receiver<Box<Graph>>,
     telemetry: Arc<Telemetry>,
     setup: Setup,
+    laid: RefCell<Laid>,
     _helpers: Helpers,
 }
 
@@ -187,8 +189,9 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
     let telemetry = Arc::new(Telemetry::new());
     let count = setup.helpers.unwrap_or_else(helpers);
     let (pool, helpers) = pool(count, TASKS, setup.helper_start);
+    let mut laid = Laid::default();
     let engine = Engine {
-        graph: Box::new(Graph::build(project, bank, &setup)),
+        graph: Box::new(Graph::build_on(project, bank, &setup, &mut laid)),
         commands: rx,
         trash: trash_tx,
         telemetry: telemetry.clone(),
@@ -205,7 +208,7 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
         loudness: (!setup.offline).then(|| Meter::new(setup.sample_rate)),
         mend: Mend::default(),
     };
-    (Studio { commands: tx, trash: trash_rx, telemetry, setup, _helpers: helpers }, engine)
+    (Studio { commands: tx, trash: trash_rx, telemetry, setup, laid: RefCell::new(laid), _helpers: helpers }, engine)
 }
 
 impl Studio {
@@ -225,7 +228,8 @@ impl Studio {
 
     /// Rebuilds the graph for an edited project (here, not on the audio thread) and swaps it in.
     pub fn load(&self, project: &Project, bank: &Bank) -> bool {
-        self.send(Command::Graph(Box::new(Graph::build(project, bank, &self.setup))))
+        let graph = Graph::build_on(project, bank, &self.setup, &mut self.laid.borrow_mut());
+        self.send(Command::Graph(Box::new(graph)))
     }
 
     pub fn play(&self) -> bool {
