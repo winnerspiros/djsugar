@@ -446,6 +446,28 @@ mod tests {
     }
 
     #[test]
+    fn the_audio_thread_allocates_nothing_whatever_is_ordered() {
+        let (mut desk, mut v) = booth();
+        let mut d = Doc::new(Sample::mono(44_100.0, vec![0.5; 5_000]));
+        let head = d.slice(0..100);
+        d.replace(2_000..2_000, head);
+        let (mut tx, rx) = rtrb::RingBuffer::new(8_192);
+        (0..8_000).for_each(|_| assert!(tx.push([0.1; 2]).is_ok()));
+        desk.hear(Some(Hear::new(rx, 0.9)));
+        desk.loudness(1.0);
+        desk.note(Some(Arc::default()));
+        let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
+        for looped in [true, false, true] {
+            desk.play(&d.pieces, d.rate, 1_000..3_000, looped);
+            assert_eq!(crate::bench::allocs(|| (0..12).for_each(|_| v.render(&mut l, &mut r))), 0);
+        }
+        desk.stop();
+        desk.hear(None);
+        desk.note(None);
+        assert_eq!(crate::bench::allocs(|| (0..4).for_each(|_| v.render(&mut l, &mut r))), 0);
+    }
+
+    #[test]
     fn every_buffer_notes_where_the_input_and_the_mix_were() {
         let (mut desk, mut v) = booth();
         let came = Arc::new(AtomicU64::new(0));
