@@ -80,7 +80,10 @@ impl Create {
             Some((Named::Action, text)) if *text != self.list.finder.query => self.list.finder.query.clone_from(text),
             _ => {}
         }
-        if std::mem::take(&mut self.list.finder.run) && open {
+        // Enter waits for a finger that holds clips by their places to lift; with the list shut it asks nothing.
+        self.list.finder.run &= open;
+        if self.list.finder.run && self.list.hold.is_none() {
+            self.list.finder.run = false;
             let first = self.first_found(s);
             self.shut_menu();
             if let Some(row) = first {
