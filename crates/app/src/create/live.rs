@@ -247,11 +247,12 @@ pub struct Plan {
 
 impl Live {
     /// A studio for `p` at `rate`, and the voice to hand the main mix.
+    #[cfg(test)]
     pub fn start(p: &Project, what: What, rate: f32) -> (Live, Box<dyn djsugar_engine::Voice>) {
         Live::start_with(p, what, rate, Decoded::live())
     }
 
-    /// The same with the sounds in `decoded` made ready before.
+    /// A studio for `p` at `rate` with the sounds in `decoded` made ready before, and the voice to hand the main mix.
     pub fn start_with(
         p: &Project,
         what: What,
