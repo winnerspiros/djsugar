@@ -234,9 +234,12 @@ impl Decoded {
         let mut a = AudioClip { reverse: c.reverse, ..AudioClip::new(0) };
         let mut speed = f64::from(c.speed.clamp(0.25, 4.0));
         if c.fit && !raw.is_empty() {
-            let heard = *self.heard.entry(path.to_owned()).or_insert_with(|| hear(&raw));
             // At its own tempo's share of the song's, or else to fill the clip.
-            speed *= heard.bpm.map_or(raw.len() as f64 / rate / (before + len).max(0.01), |b| bpm / b);
+            let own = match c.tempo > 0.0 {
+                true => Some(f64::from(c.tempo)),
+                false => self.heard.entry(path.to_owned()).or_insert_with(|| hear(&raw)).bpm,
+            };
+            speed *= own.map_or(raw.len() as f64 / rate / (before + len).max(0.01), |b| bpm / b);
         }
         let speed = speed.clamp(0.05, 20.0);
         let tune = 12.0 * speed.log2();
@@ -330,12 +333,22 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     for (s, &id) in p.strips.iter().zip(&strips).skip(1) {
         sp.buses.push(studio::Bus { id, name: s.name.clone(), strip: studio::Strip::default() });
     }
+    // The recordings slots play through, by strip and slot.
+    let mut space = |ins: &Insert| {
+        let path = p.impulses.get(usize::from(ins.impulse?))?;
+        Some(put(&mut sp, &mut bank, path, decoded.raw(path)?))
+    };
+    let spaces: Vec<Vec<Option<u32>>> = p.strips.iter().map(|s| s.inserts.iter().map(&mut space).collect()).collect();
     for (i, st) in p.strips.iter().enumerate() {
         let Some(s) = sp.strip_mut(strips[i]) else { continue };
         (s.trim_db, s.gain_db, s.pan, s.width) = (st.trim, db(st.volume), st.pan, st.width);
         (s.flip, s.swap, s.mute, s.fx_off) = (st.flip, st.swap, st.mute, st.fx_off);
         let used = st.inserts.iter().rposition(|x| !x.is_empty()).map_or(0, |k| k + 1);
-        s.inserts = st.inserts[..used].iter().map(|x| effect(p, x)).collect();
+        s.inserts = st.inserts[..used]
+            .iter()
+            .zip(&spaces[i])
+            .map(|(x, &impulse)| EffectSpec { impulse, ..effect(p, x) })
+            .collect();
         // One that would come back to itself stays in its place, silent, so the others keep their numbers.
         s.sends = (st.sends.iter())
             .map(|x| match p.can_route(i, x.to) {
@@ -351,6 +364,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     }
     let into =
         |strip: usize| if strip == 0 { Output::Master } else { Output::Bus(strips[strip.min(strips.len() - 1)]) };
+    let whole: Vec<u32> = p.patterns.iter().map(|q| q.ticks() / STEP).collect();
     let alone = |strip: usize| p.strips.get(strip).is_some_and(|s| s.solo);
     let mut tracks = vec![None; p.channels.len()];
     for (ci, ch) in p.channels.iter().enumerate() {
@@ -376,12 +390,14 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
         t.strip.solo = ch.solo || alone(ch.strip);
         t.strip.output = into(ch.strip);
+        let voice = play::Voice::new(p, ci, ring);
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
             let Some(pat) = p.patterns.get(pi) else { continue };
             let ids = made.entry(pi).or_insert_with(|| {
-                let parts = from.iter().filter(|&&c| !pat.is_empty(c)).map(|&c| play::notes(p, pat, c, ci, ring));
+                let used = from.iter().filter(|&&c| !pat.is_empty(c));
+                let parts = used.map(|&c| play::notes(p, pat, whole[pi], c, voice));
                 parts.map(|(notes, len)| sp.add_pattern(&pat.name, len, notes)).collect()
             });
             for &id in ids.iter() {
@@ -758,6 +774,9 @@ mod tests {
         let (_, cut) = fast.halves(2 * STEP).unwrap();
         near(heard(&cut)(RATE as usize / 4), 0.5);
         near(heard(&Clip { gain: 0.5, ..Clip::new(1, 0, 16, Kind::Audio(path.clone())) })(RATE as usize / 2), 0.25);
+        // Told its tempo, it follows that and not what is heard: twice the song's plays at half the speed.
+        let told = Clip { fit: true, tempo: 248.0, ..Clip::new(1, 0, 16, Kind::Audio(path.clone())) };
+        near(heard(&told)(RATE as usize), 0.5);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -773,6 +792,11 @@ mod tests {
         let b = built(&p);
         let audio = b.project.tracks.iter().find(|t| t.name == "Audio").unwrap();
         assert_eq!((audio.strip.output, audio.id), (Output::Bus(b.strips[2]), AUDIO + 3));
+        let Kind::Audio(path) = p.clips[1].kind.clone() else { panic!() };
+        p.strips[1].inserts[2] = Insert { impulse: Some(p.add_impulse(path)), ..Insert::new(4) };
+        let b = built(&p);
+        let slots = &b.project.strip(b.strips[1]).unwrap().inserts;
+        assert!(slots[0].impulse.is_none() && slots[2].impulse.is_some_and(|id| b.bank.get(id).is_some()));
         p.track_mut(3).solo = true;
         assert!(built(&p).project.tracks[0].clips.is_empty(), "the beat's track is not soloed");
         p.track_mut(3).mute = true;
