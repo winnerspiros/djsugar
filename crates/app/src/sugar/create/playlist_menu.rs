@@ -103,7 +103,7 @@ impl Create {
         self.press(s, act);
     }
 
-    fn rows_of(&self, s: &State, menu: Menu) -> Vec<Row> {
+    pub(super) fn rows_of(&self, s: &State, menu: Menu) -> Vec<Row> {
         let p = &self.project;
         let list: &List = &self.list;
         match menu {
@@ -246,6 +246,7 @@ impl Create {
             }
             Menu::Look => {
                 let mut v = vec![
+                    row("Find an action  (Ctrl+K)", false, Sg::More(playlist_more::Mo::Find)),
                     row("Whole song  (Z)", false, Sg::Look(Lk::Fit)),
                     row("Chosen clips", false, Sg::Look(Lk::Chosen)),
                     row("Closer", false, Sg::Look(Lk::In)),

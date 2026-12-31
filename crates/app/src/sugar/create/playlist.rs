@@ -448,6 +448,8 @@ pub struct List {
     panned: Option<std::time::Instant>,
     /// The leading clip's song as Flow read its sections.
     pub(super) form: playlist_more::Form,
+    /// The words typed to find an action, and Enter pressed on them.
+    pub(super) finder: playlist_more::Finder,
 }
 
 impl Default for List {
@@ -497,6 +499,7 @@ impl Default for List {
             pan: Default::default(),
             panned: None,
             form: None,
+            finder: playlist_more::Finder::default(),
         }
     }
 }
@@ -1476,6 +1479,7 @@ impl Create {
                 'g' => Sg::Clip(Ct::Group),
                 'u' => Sg::Clip(Ct::Unique),
                 'e' => Sg::Clip(Ct::SplitHere),
+                'k' => Sg::More(Mo::Find),
                 'j' => Sg::Clip(Ct::Bounce),
                 _ => return false,
             },

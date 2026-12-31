@@ -25,6 +25,8 @@ pub enum Page {
     Loops,
     /// How many bars long the leading clip's sound is said to be.
     Bars,
+    /// Everything the song's lists do, narrowed by the words typed.
+    Find,
 }
 
 /// The lines a chopped clip is cut on.
@@ -99,6 +101,15 @@ const ENVELOPE: (usize, usize) = (4, 2048);
 const FALL: f64 = 0.1;
 const NEAR: f32 = 0.03;
 
+/// The words typed to find an action, kept while its list is open, and Enter pressed on them.
+#[derive(Debug, Default)]
+pub struct Finder {
+    pub(super) query: String,
+    run: bool,
+}
+/// The most actions found are listed: more words find fewer.
+const FOUND: usize = 60;
+
 /// The most clips one press makes: more than that was not meant, and would only slow the song.
 const MOST: usize = 2048;
 /// As loud as a clip's gain goes.
@@ -149,6 +160,9 @@ pub enum Mo {
     Bars(u8),
     /// The chosen clips deleted, and what comes after them on their tracks moved up to where they were.
     Close,
+    /// The list of everything the song's lists do, found by typing: opened anew, or typed on in.
+    Find,
+    FindOn,
 }
 
 impl Create {
@@ -165,6 +179,7 @@ impl Create {
             Mo::Others => all.filter(|i| !v.contains(i)).collect(),
             Mo::After => all.filter(|&i| clips[i].at >= self.cursor).collect(),
             Mo::Source(n) => return self.choose_source(s, usize::from(n)),
+            Mo::Find | Mo::FindOn => return self.find_action(s, m == Mo::FindOn),
             Mo::Only | Mo::Unmute => return self.mute_but(s, if m == Mo::Only { &v } else { &[] }, m == Mo::Only),
             _ if v.is_empty() => return,
             Mo::Chop(g) => return self.chop_clips(s, &v, g, false),
@@ -247,9 +262,104 @@ impl Create {
         self.cut_all(s, &cuts, again);
     }
 
+    /// Opens the list of everything the song's lists do, to be narrowed by typing; `on` keeps the words typed.
+    fn find_action(&mut self, s: &mut State, on: bool) {
+        if !on {
+            self.list.finder.query.clear();
+        }
+        let g = self.lanes.r;
+        let at = if self.list.menu.is_some() { self.list.menu_at } else { (g.x + 24.0, g.y + 8.0) };
+        self.open_menu(Menu::More(Page::Find), at);
+        self.rename(s, Named::Action);
+        s.caret = crate::edit::Caret::end(&self.list.finder.query);
+    }
+
+    /// Typing in the finder ended with `text`: by Enter when `keep`, which does the first thing found.
+    pub(super) fn found(&mut self, text: String, keep: bool) {
+        self.list.finder = Finder { query: text, run: keep };
+    }
+
+    /// The finder each frame: its words as they are typed, typing ended when its list is shut, and Enter doing
+    /// the first thing found.
+    fn finder_tick(&mut self, s: &mut State) {
+        let open = self.list.menu == Some(Menu::More(Page::Find));
+        match &self.naming {
+            Some((Named::Action, _)) if !open => self.typed_end(false),
+            Some((Named::Action, text)) if *text != self.list.finder.query => self.list.finder.query.clone_from(text),
+            _ => {}
+        }
+        if std::mem::take(&mut self.list.finder.run) && open {
+            let first = self.found_rows(s).into_iter().next();
+            self.shut_menu();
+            if let Some(row) = first {
+                self.press(s, row.act);
+            }
+        }
+    }
+
+    /// Everything the song's lists do that has every word typed in its name, each called by the lists it is found
+    /// through, in their order.
+    fn found_rows(&self, s: &State) -> Vec<Row> {
+        let words: Vec<String> = self.list.finder.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let track = self.clip.and_then(|i| self.project.clips.get(i)).map_or(0, |c| c.track);
+        let tops = [
+            ("Clip", Menu::Clip),
+            ("Time", Menu::Time),
+            ("View", Menu::Look),
+            ("Build", Menu::Build),
+            ("Arrangement", Menu::Arrangement),
+            ("Tool", Menu::Tool),
+            ("Snap", Menu::Snap),
+            ("Launch", Menu::Launch),
+            ("Track", Menu::Track(track.min(usize::from(u16::MAX)) as u16)),
+        ];
+        let mut out = Vec::new();
+        for (name, menu) in tops {
+            self.gather(s, (name, menu, 0), &words, &mut out);
+        }
+        out
+    }
+
+    /// Adds to `out` the rows of list `menu`, reached by `path`, and of the lists it opens, that have all `words`.
+    fn gather(&self, s: &State, (path, menu, depth): (&str, Menu, u8), words: &[String], out: &mut Vec<Row>) {
+        for r in self.rows_of(s, menu) {
+            if out.len() >= FOUND {
+                return;
+            }
+            match r.act {
+                Cr::Song(Sg::Menu(sub)) => {
+                    // Every knob, pattern and sound has a list of its own to be picked from.
+                    let long = matches!(
+                        sub,
+                        Menu::Knobs(_)
+                            | Menu::KnobsOf(..)
+                            | Menu::Patterns
+                            | Menu::More(Page::Find | Page::Sources | Page::Patterns)
+                    );
+                    if depth < 2 && !long {
+                        // A clip's own lists go by their names alone: "Chop", "Place".
+                        let name = r.label.trim_end_matches(" >");
+                        let path = if path == "Clip" { name.to_owned() } else { format!("{path}: {name}") };
+                        self.gather(s, (&path, sub, depth + 1), words, out);
+                    }
+                }
+                Cr::Song(Sg::More(Mo::Find | Mo::FindOn)) => {}
+                _ => {
+                    // Without its key: the words are what is looked for here.
+                    let label = format!("{path}: {}", r.label.split("  (").next().unwrap_or(&r.label));
+                    let low = label.to_lowercase();
+                    if words.iter().all(|w| low.contains(w.as_str())) {
+                        out.push(Row { label, ..r });
+                    }
+                }
+            }
+        }
+    }
+
     /// Each frame: hits found are cut on, and the form of the leading clip's song is looked up as the clip changes.
     pub(super) fn more_tick(&mut self, s: &mut State) {
         self.hits_tick(s);
+        self.finder_tick(s);
         let lead = self.clip.and_then(|i| self.project.clips.get(i));
         let Some(Kind::Audio(path)) = lead.map(|c| &c.kind) else { return };
         let now = crate::clock::now();
@@ -921,6 +1031,13 @@ impl Create {
                 ]);
                 v
             }
+            Page::Find => {
+                let caret = if matches!(self.naming, Some((Named::Action, _))) { "|" } else { "" };
+                let typed = format!("Find: {}{caret}", self.list.finder.query);
+                let mut v = vec![row(typed, false, Sg::More(Mo::FindOn))];
+                v.extend(self.found_rows(s));
+                v
+            }
             Page::Bars => {
                 let Some(c) = lead else { return Vec::new() };
                 let Kind::Audio(path) = &c.kind else { return Vec::new() };
@@ -1377,6 +1494,7 @@ mod tests {
                 ("chop", Menu::More(Page::Chop)),
                 ("place", Menu::More(Page::Place)),
                 ("patterns", Menu::More(Page::Patterns)),
+                ("find", Menu::More(Page::Find)),
             ];
             for (name, menu) in pages {
                 let size = (w as f32 / scale, h as f32 / scale);
@@ -1393,6 +1511,7 @@ mod tests {
                 paint_at(&mut s, size.0, size.1);
                 let lead = if name == "patterns" { 0 } else { 1 };
                 s.create.choose(vec![lead, 2], Some(lead));
+                s.create.list.finder.query = "end".into();
                 s.create.open_menu(menu, (size.0 * 0.3, size.1 * 0.25));
                 // As it stands once it has faded in.
                 s.create.list.menu_since = None;
@@ -1977,6 +2096,53 @@ mod tests {
             s.create_key(Key::Char('z'), CTRL);
         }
         assert_eq!(on(&s, 0), [(4, 2), (10, 6), (20, 3), (40, 8)], "ten steps back: as it began");
+    }
+
+    #[test]
+    fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
+        let mut s = song(vec![pattern(0, 0, 16), pattern(1, 0, 16)]);
+        s.create.choose(vec![0], Some(0));
+        let labels = |s: &State| s.create.list.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        assert!(s.create_key(Key::Char('k'), CTRL));
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(s.create.list.menu, Some(Menu::More(Page::Find)));
+        assert!(s.create_typing(), "what is typed now goes to the finder");
+        assert!(labels(&s).len() > 40, "with nothing typed, all there is to do: {}", labels(&s).len());
+        s.create.typed_mut().push_str("stut HALF");
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(labels(&s), ["Find: stut HALF|", "Chop: Stutter by the half beat"], "every word, in any case");
+        // Enter does the first thing found.
+        s.create.typed_end(true);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(s.create.project.clips.iter().filter(|c| c.track == 0).count(), 8, "stuttered by the half beat");
+        assert!(s.create.list.menu.is_none() && !s.create_typing());
+        s.create_key(Key::Char('z'), CTRL);
+
+        // A tap on a row does that row and no other; the words typed stay until the list shuts.
+        s.create.choose(vec![1], Some(1));
+        s.create_key(Key::Char('k'), CTRL);
+        s.create.typed_mut().push_str("mute");
+        paint_at(&mut s, DESK.0, DESK.1);
+        let rows = labels(&s);
+        assert_eq!(rows[0], "Find: mute|", "opened anew, the old words are gone");
+        let n = rows.iter().position(|l| l == "Track: Mute").expect("the track's own mute among them");
+        assert!(n > 1, "{rows:?}");
+        tap(&mut s, Cr::Song(Sg::Row(n as u16)));
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(
+            s.create.project.track(1).mute && !s.create.project.clips[1].mute,
+            "the track, not the clip found first"
+        );
+        assert!(s.create.list.menu.is_none() && !s.create_typing());
+
+        // Shut by a touch beside it, nothing is done and typing ends.
+        let before = s.create.project.clone();
+        s.create_key(Key::Char('k'), CTRL);
+        s.create.typed_mut().push_str("delete");
+        paint_at(&mut s, DESK.0, DESK.1);
+        tap(&mut s, Cr::Song(Sg::Shut));
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.create.project == before && s.create.list.menu.is_none() && !s.create_typing());
     }
 
     #[test]
