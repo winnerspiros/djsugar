@@ -643,7 +643,6 @@ impl Create {
             return say(s, format!("What it was made for is gone: the sound is {}", path.display()));
         };
         self.edit();
-        clip.gain = gain;
         self.in_arrangement(arrangement, |c| {
             // Those still there as they were, wherever they are among the clips now.
             for was in v {
@@ -652,7 +651,7 @@ impl Create {
                 }
             }
             clip.track = c.free_track(clip.at, clip.len).max(clip.track);
-            clip.kind = Kind::Audio(path);
+            (clip.kind, clip.gain) = (Kind::Audio(path), gain);
             c.project.clips.push(clip);
             let i = c.project.clips.len() - 1;
             c.choose(vec![i], Some(i));

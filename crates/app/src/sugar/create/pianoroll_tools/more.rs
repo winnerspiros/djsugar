@@ -1,6 +1,7 @@
 //! More of the piano roll's tools: a note's properties as numbers, echoes, a rhythm spread evenly over its steps,
 //! and commands done at once on chords, octaves, overlaps and what is chosen.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use super::super::pianoroll_chords::along;
@@ -143,13 +144,17 @@ pub fn props(part: &mut [Note], k: &[i32; KNOBS], c: &Ctx) {
     let Some(&lead) = part.first() else { return };
     let own = props_of(&lead, c);
     let turned = |i: usize| k[i] != own[i];
+    // By as much as the knobs were turned: a note later or longer than they can say keeps what is over.
     if (0..3).any(turned) {
-        let to = i64::from(k[0] - 1) * i64::from(c.bar.max(STEP)) + i64::from((k[1] - 1) * STEP as i32 + k[2]);
-        let by = to.max(0) - i64::from(lead.at);
+        let place = |k: &[i32; KNOBS]| {
+            i64::from(k[0] - 1) * i64::from(c.bar.max(STEP)) + i64::from((k[1] - 1) * STEP as i32 + k[2])
+        };
+        let by = (place(k) - place(&own)).max(-i64::from(lead.at));
         part.iter_mut().for_each(|n| n.at = (i64::from(n.at) + by).max(0) as u32);
     }
     if turned(3) || turned(4) {
-        let len = (k[3] * STEP as i32 + k[4]).max(1) as u32;
+        let long = |k: &[i32; KNOBS]| i64::from(k[3] * STEP as i32 + k[4]);
+        let len = (i64::from(lead.len) + long(k) - long(&own)).max(1) as u32;
         part.iter_mut().for_each(|n| n.len = len);
     }
     if turned(5) {
@@ -365,7 +370,8 @@ fn struck(part: &[Note], near: u32) -> Vec<Range<usize>> {
 
 /// Runs `m` on the chosen notes, or all.
 pub fn quick(m: More, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
-    let near = c.snap / 2;
+    // Together is within half a snap, and never as much as a step: a coarse snap makes no chord of a run.
+    let near = (c.snap / 2).min(STEP / 2);
     if m.chooses() {
         return (notes.to_vec(), choose(m, notes, sel, near));
     }
@@ -378,12 +384,19 @@ pub fn quick(m: More, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
         }
         More::KeyUp | More::KeyDown => {
             let by = if m == More::KeyUp { 1 } else { -1 };
-            part.iter_mut().for_each(|n| n.pitch = along(n.pitch, by, c.root, c.scale));
+            let to: Vec<u8> = part.iter().map(|n| along(n.pitch, by, c.root, c.scale)).collect();
+            // At the keyboard's end a step would fold a note back an octave: there they all stay.
+            if part.iter().zip(&to).all(|(n, to)| (i32::from(*to) - i32::from(n.pitch)) * by >= 0) {
+                part.iter_mut().zip(to).for_each(|(n, to)| n.pitch = to);
+            }
         }
         More::OctaveOver | More::OctaveUnder => {
             let by = if m == More::OctaveOver { 12 } else { -12 };
             // The notes are in time then key order: one already there is found by halving.
-            let there = |at: u32, key: u8| part.binary_search_by_key(&(at, key), |n| (n.at, n.pitch)).is_ok();
+            let others = places(&rest);
+            let there = |at: u32, key: u8| {
+                part.binary_search_by_key(&(at, key), |n| (n.at, n.pitch)).is_ok() || others.contains(&(at, key))
+            };
             let copy = |n: &Note| {
                 let key = u8::try_from(i32::from(n.pitch) + by).ok().filter(|k| *k < 128)?;
                 (!there(n.at, key)).then_some(Note { pitch: key, ..*n })
@@ -396,6 +409,11 @@ pub fn quick(m: More, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
         More::SameKeys | More::OnBeat | More::OffBeat => {}
     }
     join(rest, part)
+}
+
+/// Where `notes` start and on which keys: what a copy must not be laid on.
+pub fn places(notes: &[Note]) -> HashSet<(u32, u8)> {
+    notes.iter().map(|n| (n.at, n.pitch)).collect()
 }
 
 /// Time put in or taken out at `from`, `len` ticks of it. Put in, the notes from there on start that much later;
@@ -648,6 +666,37 @@ mod tests {
         assert_eq!(at(&v), [(0, 24, 60), (0, 24, 72), (0, 24, 84), (0, 24, 120)], "none twice, none off the keys");
         assert_eq!(sel.len(), 4);
         assert_eq!(at(&run(More::OctaveUnder, &[n(0, 24, 5), n(9, 24, 60)], &[]).0)[1], (9, 24, 48));
+    }
+
+    #[test]
+    fn the_keyboards_ends_coarse_snaps_far_notes_and_notes_not_chosen_are_minded() {
+        // A note in bar 150 and eight bars long is later and longer than Properties' knobs go.
+        let far = [n(PPQ * 4 * 149 + STEP, PPQ * 32 + 3, 60), n(PPQ * 4 * 150, 24, 64)];
+        let own = props_start(&far, &[], &C).expect("there are notes");
+        let run = |set: &[(&str, i32)]| Tool::Props.run(&far, &[], &knobs(Tool::Props, set, own), &C).0;
+        assert_eq!(run(&[]), far);
+        let longer = run(&[("And longer", 4)]);
+        assert_eq!((longer[0].len, longer[0].at), (PPQ * 32 + 4, far[0].at), "a tick longer, not cut to the knob");
+        let later = run(&[("Tick", 5)]);
+        assert_eq!((later[0].at, later[1].at), (far[0].at + 5, far[1].at + 5), "five ticks on, in its own bar");
+        // With a bar for the snap a run of quarters is still a run, and the beat is still the beat.
+        let coarse = Ctx { snap: PPQ * 4, ..C };
+        let line = [n(0, 24, 60), n(96, 24, 64), n(48, 24, 42), n(192, 24, 67)];
+        assert_eq!(quick(More::OffBeat, &line, &[], &coarse).1, [2]);
+        assert_eq!(quick(More::Tops, &line, &[], &coarse).1.len(), 4, "each is its own top");
+        // A step along the key that has no key to go to moves none of them.
+        let top = [n(0, 24, 120), n(0, 24, 127)];
+        assert_eq!(at(&quick(More::KeyUp, &top, &[], &C).0), at(&top));
+        let low = [n(0, 24, 0), n(0, 24, 4)];
+        assert_eq!(at(&quick(More::KeyDown, &low, &[], &C).0), at(&low));
+        assert_eq!(at(&quick(More::KeyUp, &low, &[], &C).0), [(0, 24, 2), (0, 24, 5)]);
+        // A copy is not laid on a note that is there and not chosen.
+        let pair = [n(0, 24, 60), n(0, 24, 72), n(0, 24, 64)];
+        assert_eq!(quick(More::OctaveOver, &pair, &[0], &C).0.len(), 3);
+        assert_eq!(quick(More::OctaveOver, &pair, &[2], &C).0.len(), 4);
+        let third = knobs(Tool::Harmony, &[], Tool::Harmony.start());
+        assert_eq!(Tool::Harmony.run(&pair, &[0], &third, &C).0.len(), 3, "the third over C is there already");
+        assert_eq!(Tool::Harmony.run(&pair, &[2], &third, &C).0.len(), 4);
     }
 
     #[test]

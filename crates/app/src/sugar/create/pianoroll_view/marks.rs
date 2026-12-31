@@ -19,7 +19,7 @@ const REACH: f32 = 8.0;
 pub fn marks(p: &mut Painter, s: &mut State, roll: &Roll, pat: &Pattern, typed: Option<(usize, &str)>) {
     let (g, r) = (roll.grid, roll.grid.r);
     for (i, m) in pat.marks.iter().enumerate() {
-        let x = g.x_of((m.at * STEP) as f32);
+        let x = g.x_of(m.at.saturating_mul(STEP) as f32);
         if x < r.x - 0.5 || x >= r.x + r.w {
             continue;
         }

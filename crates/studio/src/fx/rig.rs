@@ -11,7 +11,7 @@ use crate::dsp::db_to_gain;
 use crate::param::{Desc, desc};
 
 pub const RIG_PARAMS: [Desc; 15] = [
-    desc("Gate threshold", -80.0, 0.0, -65.0),
+    desc("Gate", -80.0, 0.0, -65.0),
     desc("Squeeze", 0.0, 1.0, 0.25),
     desc("Voice", 0.0, 3.0, 1.0),
     desc("Gain", 0.0, 1.0, 0.5),
