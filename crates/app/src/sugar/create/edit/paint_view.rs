@@ -38,7 +38,8 @@ impl Session {
 
     /// What is picked of the spectrum: what was painted, else the box.
     pub(super) fn mask(&self) -> Option<Mask> {
-        let band = self.band.filter(|_| self.strokes.is_empty());
+        // A box lies over what is picked: with nothing picked there is none.
+        let band = self.band.filter(|_| self.strokes.is_empty() && self.sel.is_some());
         Some(Mask { band, strokes: self.strokes.clone(), overtones: self.overtones }).filter(|m| !m.is_empty())
     }
 

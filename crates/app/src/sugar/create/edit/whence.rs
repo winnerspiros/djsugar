@@ -226,6 +226,13 @@ impl Whence {
         (out.unwrap_or(at..at), how)
     }
 
+    /// Where the frames `r` of the document as it was `then` are now; none when nothing is left of them.
+    pub fn since(&self, then: &Whence, r: &Range<f64>) -> Option<Range<f64>> {
+        let runs = then.0.iter().map(|x| (x, both(&x.now, r))).filter(|(_, b)| long(b) > NEAR);
+        let of = Whence(runs.map(|(x, b)| x.at(b)).collect());
+        Some(self.find(&of, then).0).filter(|r| long(r) >= NEAR)
+    }
+
     /// Whether `other` is of the same sound.
     fn is(&self, other: &Whence) -> bool {
         let same = |(a, b): (&Run, &Run)| {

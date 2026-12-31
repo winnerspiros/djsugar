@@ -1979,6 +1979,26 @@ pub(super) mod tests {
                     s.create.desk.report = Some(report.clone());
                 }),
             ),
+            (
+                "mixes".into(),
+                Box::new(|s| {
+                    for name in ["Verse", "Louder drums"] {
+                        s.create.project.keep_mix(name);
+                    }
+                    (s.create.desk.ask, s.create.desk.open) = (Some(Ask::Mixes), true);
+                }),
+            ),
+            (
+                "rooms".into(),
+                Box::new(|s| {
+                    s.create.project.strips[1].inserts[3] = Insert::new(of("Space"));
+                    let n = s.create.project.add_impulse("/r/Old church.wav".into());
+                    s.create.project.strips[1].inserts[3].impulse = Some(n);
+                    s.create.picked = Some(("Stairwell clap".into(), "/r/s.wav".into()));
+                    s.create.insert = Some((1, 3));
+                    s.with_create(|c, s| c.fx_press(s, Fx::Rooms));
+                }),
+            ),
             ("grid".into(), Box::new(|s| s.create.desk.routes = true)),
             ("map".into(), Box::new(|s| (s.create.desk.routes, s.create.desk.map) = (true, true))),
             (

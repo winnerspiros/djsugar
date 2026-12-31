@@ -288,12 +288,13 @@ pub fn harmony(part: &mut Vec<Note>, k: &[i32; KNOBS], c: &Ctx) {
         Some(steps) => Some(along(n.pitch, steps * v * way, c.root, c.scale)),
         None => u8::try_from(i32::from(n.pitch) + 12 * v * way).ok().filter(|key| *key < 128),
     };
-    let mut added = Vec::new();
+    let mut added: Vec<Note> = Vec::new();
     for n in part.iter() {
         for v in 1..=k[2].clamp(1, 3) {
-            let there = |x: &Note, key: u8| x.at == n.at && x.pitch == key;
+            // The notes come in time order, so a voice already added at this start is among the last added.
+            let added_here = |key: u8| added.iter().rev().take_while(|x| x.at == n.at).any(|x| x.pitch == key);
             let on_side = |key: u8| (i32::from(key) - i32::from(n.pitch)) * way > 0;
-            let key = voice(n, v).filter(|&key| on_side(key) && !added.iter().any(|x| there(x, key)));
+            let key = voice(n, v).filter(|&key| on_side(key) && !added_here(key));
             // The notes are in time then key order: one already there is found by halving.
             let free = |key: &u8| part.binary_search_by_key(&(n.at, *key), |x| (x.at, x.pitch)).is_err();
             if let Some(key) = key.filter(free) {

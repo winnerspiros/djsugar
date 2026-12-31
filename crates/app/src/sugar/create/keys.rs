@@ -386,8 +386,8 @@ impl Create {
     /// Where the keys go now, before they mean what they do everywhere.
     fn place(&self) -> At {
         match self.section {
-            _ if self.editing() => At::Wave,
             _ if self.files => At::All,
+            _ if self.editing() => At::Wave,
             RACK => At::Rack,
             PIANO => At::Piano,
             SONG => At::Song,

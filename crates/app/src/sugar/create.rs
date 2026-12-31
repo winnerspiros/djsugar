@@ -980,8 +980,10 @@ impl Create {
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
                 let lanes = self.lanes_mark();
+                let launched = self.launched_patterns();
                 self.dirty |= self.history.undo(&mut self.project);
                 self.lanes_find(lanes);
+                self.patterns_went(launched);
                 self.panel.keeping = None;
                 self.roll.sel.clear();
                 self.list.sel.clear();
@@ -989,8 +991,10 @@ impl Create {
             }
             Cr::Redo => {
                 let lanes = self.lanes_mark();
+                let launched = self.launched_patterns();
                 self.dirty |= self.history.redo(&mut self.project);
                 self.lanes_find(lanes);
+                self.patterns_went(launched);
                 self.panel.keeping = None;
                 self.roll.sel.clear();
                 self.list.sel.clear();

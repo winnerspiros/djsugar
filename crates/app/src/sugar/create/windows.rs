@@ -22,7 +22,9 @@ const LIFTED: (f32, f32) = (0.58, 0.6);
 /// A view's bar, for a pointer and for a finger; the gap two docked views are parted by, and how far about it is held.
 const BAR: (f32, f32) = (32.0, 44.0);
 const GAP: f32 = 4.0;
-const GRIP: f32 = 7.0;
+const GRIP: f32 = 8.0;
+/// The width the browser's edge is held by, and how much of it lies over the browser.
+const EDGE: (f32, f32) = (20.0, 12.0);
 /// A bar pressed is dragged once it has gone this far; two presses this near in time make its view fill the room.
 const DRAGGED: f32 = 8.0;
 const TWICE: std::time::Duration = std::time::Duration::from_millis(350);
@@ -343,6 +345,8 @@ pub struct Desk {
     areas: Vec<(u8, Rect)>,
     gaps: Vec<(Rect, Rect, bool)>,
     room: Rect,
+    /// Where the browser's edge is held.
+    edge: Option<Rect>,
     held: Option<Held>,
     /// The bar tapped last, for a second tap.
     tapped: Option<(u8, Instant)>,
@@ -365,6 +369,7 @@ impl Default for Desk {
             areas: Vec::new(),
             gaps: Vec::new(),
             room: none,
+            edge: None,
             held: None,
             tapped: None,
             turning: None,
@@ -538,6 +543,7 @@ impl Create {
         let whole = self.windows.whole.filter(|v| *v == now).or((!fits && !away).then_some(now));
         if let Some(v) = whole {
             self.pane(p, s, (v, body), self.split_now().then_some(bar), false);
+            self.edge_held(s);
         } else {
             let (mut views, mut gaps) = (Vec::new(), Vec::new());
             if fits {
@@ -553,11 +559,12 @@ impl Create {
             for v in views {
                 self.pane(p, s, v, titled.then_some(bar), false);
             }
+            self.edge_held(s);
             for (n, (gap, _, across)) in gaps.iter().enumerate() {
                 let t = Target::Create(Cr::Win(Wn::Seam(n as u8)));
                 let held = match across {
                     true => Rect::new(gap.x - GRIP, gap.y, gap.w + 2.0 * GRIP, gap.h),
-                    false => Rect::new(gap.x, gap.y - GRIP * 0.5, gap.w, gap.h + GRIP),
+                    false => Rect::new(gap.x, gap.y - GRIP, gap.w, gap.h + 2.0 * GRIP),
                 };
                 p.rect(gap.x, gap.y, gap.w, gap.h, 0.0, look::mix(kit::INK0, SUGAR, kit::lift(s, t)));
                 hit(s, held, t);
@@ -574,6 +581,13 @@ impl Create {
         self.section = now;
         self.drop_marks(p);
         self.turn_list(p, s, bar);
+    }
+
+    /// The browser's edge takes a touch before what the views have there, in a frame that has drawn the browser.
+    fn edge_held(&mut self, s: &mut State) {
+        if let Some(r) = self.windows.edge.take() {
+            hit(s, r, Target::Create(Cr::Win(Wn::Edge)));
+        }
     }
 
     /// The place of the lifted view `v`, kept in `room` and big enough to work in.
@@ -1039,6 +1053,7 @@ impl Create {
 
     /// The browser's column at its side of `r`, with its edge to drag; what is left beside it.
     pub(super) fn browser_column(&mut self, p: &mut Painter, s: &mut State, r: Rect) -> Rect {
+        self.windows.edge = None;
         if !self.has_column() {
             return r;
         }
@@ -1054,8 +1069,8 @@ impl Create {
         if k > 0.0 {
             p.rect(edge - 1.0, c.y, 3.0, c.h, 0.0, look::mix(kit::INK0, SUGAR, k));
         }
-        // Held from the views' side, where the list has nothing to touch.
-        hit(s, Rect::new(if right { edge - GRIP } else { edge }, c.y, GRIP, c.h), t);
+        let over = if right { EDGE.0 - EDGE.1 } else { EDGE.1 };
+        self.windows.edge = Some(Rect::new(edge - over, c.y, EDGE.0, c.h));
         Rect::new(if right { r.x } else { r.x + w }, r.y, r.w - w, r.h)
     }
 

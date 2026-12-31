@@ -124,6 +124,10 @@ impl Way {
     /// Where place `m` is now; none when it was cut out. One that `ends` something goes with what is before it.
     fn to(&self, m: usize, ends: bool) -> Option<usize> {
         let (r, was) = (&self.r, self.r.len());
+        // What is put in where something ends is not of it.
+        if r.is_empty() && ends && m == r.start {
+            return Some(m);
+        }
         if m > r.end || m == r.end && (self.ordered || !ends) {
             return Some(m - was + self.now);
         }
@@ -138,7 +142,16 @@ impl Way {
         // What is in none of them is as near as the next one is.
         let own = self.moved.iter().find(holds).or_else(|| self.moved.iter().find(|p| p.was.end > m));
         let all = Moved::from((0..was, 0..self.now));
-        Some(r.start + own.or(self.moved.last()).unwrap_or(&all).to(m))
+        let own = own.or(self.moved.last()).unwrap_or(&all);
+        // A piece turned round has its own edges where they were: what starts with it still does.
+        Some(
+            r.start
+                + match own {
+                    p if p.back && ends && m == p.was.end => p.now.end,
+                    p if p.back && !ends && m == p.was.start => p.now.start,
+                    p => p.to(m),
+                },
+        )
     }
 
     /// Where the stretch `s` is now, empty when nothing of it is left.
@@ -581,6 +594,24 @@ mod tests {
         assert_eq!((d.names[&20].as_str(), d.names[&50].as_str()), ("B", "A"));
         let spans: Vec<_> = d.parts.iter().map(|p| (p.span.clone(), p.name.as_str())).collect();
         assert_eq!(spans, [(20..50, "Part"), (20..80, "Both")]);
+    }
+
+    #[test]
+    fn slices_each_turned_round_stay_between_their_marks_and_a_part_ends_where_it_did() {
+        let mut d = Doc::new(ramp(90));
+        d.marks = vec![0, 30, 60];
+        d.names = BTreeMap::from([(30, "Two".into())]);
+        d.name_part(0..60, "Both".into());
+        let back = |r: Range<usize>| Moved { back: true, ..Moved::from((r.clone(), r)) };
+        d.rework(0..90, whole(ramp(90)), &[back(0..30), back(30..60), back(60..90)], 1.0);
+        assert_eq!((d.marks.clone(), d.parts[0].span.clone()), (vec![0, 30, 60], 0..60));
+        assert_eq!(d.names.get(&30).map(String::as_str), Some("Two"));
+        d.replace(60..60, whole(ramp(20)));
+        assert_eq!(
+            (d.marks.clone(), d.parts[0].span.clone()),
+            (vec![0, 30, 80], 0..60),
+            "what is put in after it is not its own"
+        );
     }
 
     #[test]

@@ -103,7 +103,10 @@ impl Session {
     pub(super) fn drop_fade(&mut self) {
         if let Some((out, span)) = self.drawn_in().filter(|_| self.job.is_none()) {
             let want = if self.first { Want::Try } else { Want::Apply };
+            // It is one fade, whatever is marked under it.
+            let each = std::mem::take(&mut self.each);
             self.work_on(Op::Fade(self.fade(out)), want, span);
+            self.each = each;
         }
     }
 
