@@ -169,6 +169,8 @@ impl Session {
             }
             5 => vec![
                 plain("Mark", ed(Ed::Mark)),
+                plain("Region", ed(Ed::Region)),
+                button("Markers", lit(self.flagging), ed(Ed::Flags)),
                 plain("Beats", ed(Ed::Beats)),
                 step(format!("Sense {:.0}%", v(Par::Sense)), Par::Sense),
                 plain("Hits", ed(Ed::Hits)),
@@ -188,6 +190,7 @@ impl Session {
                 plain("New channel", ed(Ed::NewChannel)),
                 plain("To song", ed(Ed::ToSong)),
                 plain("Save file", ed(Ed::ToFile)),
+                plain("Save each region", ed(Ed::Files)),
             ],
         }
     }
@@ -347,13 +350,7 @@ impl Session {
             line(p, l.span.start, 1.5, fade(kit::PLAY, 0xa0));
             line(p, l.span.end, 1.5, fade(kit::PLAY, 0xa0));
         }
-        for m in &self.doc().marks {
-            line(p, *m, 1.0, fade(kit::AUDIO, 0xc0));
-            let x = self.x_of(*m);
-            if x >= wave.x && x + 8.0 <= wave.x + wave.w {
-                p.tri([(x, wave.y), (x + 8.0, wave.y), (x, wave.y + 8.0)], 0.5, kit::AUDIO);
-            }
-        }
+        self.draw_flags(p, wave);
         match (&self.sel, self.band.filter(|_| self.spectral)) {
             (Some(q), Some((lo, hi))) => {
                 let (a, b) = (inside(self.x_of(q.start)), inside(self.x_of(q.end)));

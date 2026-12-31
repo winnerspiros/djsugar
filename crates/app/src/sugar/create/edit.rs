@@ -22,6 +22,7 @@ use crate::create::{CURVES, Insert, Kind, Note, STEP, Sound, cue, render};
 use crate::state::{Key, Mods, State, Target};
 
 pub mod doc;
+mod flags;
 mod ops;
 mod repair;
 pub mod row;
@@ -97,12 +98,21 @@ pub enum Ed {
     Picked,
     Bounce(u16),
     Unmark,
+    /// What is picked, or each slice, named as a part.
+    Region,
+    /// The list of markers and parts shown, its next page, one gone to, and one taken away.
+    Flags,
+    FlagPage,
+    Flag(u16),
+    Unflag(u16),
     Keys,
     Channels,
     Keep,
     NewChannel,
     ToSong,
     ToFile,
+    /// Each part, or slice, a file of its own in the library.
+    Files,
 }
 
 /// The work a button asks for, with the values as they stand.
@@ -238,6 +248,7 @@ enum Where {
     Channel,
     Song,
     File,
+    Files,
     Keys,
     Channels,
 }
@@ -271,6 +282,8 @@ enum Grab {
     Edge(bool),
     Overview(f64),
     Scrub,
+    /// A marker held, and where it has been brought.
+    Flag(usize, Option<usize>),
     /// The effect's knob, and where it stood.
     Knob(u8, f32),
     /// A point of the levels drawn, and whether it was only just put down.
@@ -331,6 +344,9 @@ pub struct Session {
     tapped: Option<(Instant, f32)>,
     pinch: Option<(f64, f64, f32)>,
     list: bool,
+    /// Whether the markers' list shows, and its page.
+    flagging: bool,
+    flag_page: usize,
     wave: Rect,
     over: Rect,
     /// The columns drawn last, with what they were drawn of.
@@ -388,10 +404,13 @@ fn read(path: &Path) -> Result<Doc, String> {
     let t = sugar_decode::file(path).map_err(|e| e.to_string())?;
     let (left, right) = t.frames.iter().map(|f| (f[0], f[1])).unzip();
     let mut d = Doc::new(Sample::stereo(t.rate as f32, left, right));
-    d.marks = cue::read(path);
-    d.marks.retain(|m| *m < t.frames.len());
-    d.looped = cue::looped(path).filter(|l| l.span.end <= t.frames.len());
+    d.mark_as(cue::cues(path));
     Ok(d)
+}
+
+/// `name` as a file may be called.
+fn tidy(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).take(60).collect()
 }
 
 /// Longer sound than this is not listened to for its tempo and key.
@@ -429,9 +448,7 @@ fn write(path: &Path, d: &Doc, r: Range<usize>) -> Result<(), String> {
         }
     }
     w.finish().map_err(err)?;
-    // A mark on the very start parts nothing.
-    own.marks.retain(|m| *m > 0);
-    cue::write(path, &own.marks, own.looped.as_ref()).map_err(err)
+    cue::write(path, &own.cues()).map_err(err)
 }
 
 impl Session {
@@ -474,6 +491,8 @@ impl Session {
             tapped: None,
             pinch: None,
             list: false,
+            flagging: false,
+            flag_page: 0,
             wave: Rect::new(0.0, 0.0, 0.0, 0.0),
             over: Rect::new(0.0, 0.0, 0.0, 0.0),
             cols: (None, Vec::new()),
@@ -776,7 +795,7 @@ const PICKS: f32 = 5.0;
 const NEAR: f32 = 16.0;
 const TWICE: Duration = Duration::from_millis(350);
 /// The most regions given channels of their own at once.
-const CHANNELS: usize = 16;
+const CHANNELS: usize = 32;
 
 impl Editor {
     pub fn busy(&self) -> bool {
@@ -894,6 +913,8 @@ impl Create {
                 | Ed::Tab(_)
                 | Ed::Overview
                 | Ed::Scrub
+                | Ed::Flags
+                | Ed::FlagPage
                 | Ed::Step(..)
         );
         if e.job.is_some() && !looks {
@@ -938,7 +959,22 @@ impl Create {
                 e.sel = Some(0..e.doc().len()).filter(|r| !r.is_empty());
                 e.band = None;
             }
-            Ed::History => e.list ^= true,
+            Ed::History => (e.list, e.flagging) = (!e.list, false),
+            Ed::Flags => (e.flagging, e.list) = (!e.flagging, false),
+            Ed::FlagPage => e.flag_page += 1,
+            Ed::Flag(i) => {
+                e.go_flag(usize::from(i));
+                // What plays goes on from there.
+                if self.booth.as_ref().is_some_and(|b| b.playing().is_some()) {
+                    self.ed_sound(s, None);
+                }
+            }
+            Ed::Unflag(i) => e.drop_flag(usize::from(i)),
+            Ed::Region => match e.add_parts() {
+                0 => say(s, "Drag over a part first, or mark some slices".into()),
+                1 => say(s, "A region: Markers names it".into()),
+                n => say(s, format!("{n} regions")),
+            },
             Ed::Go(i) => {
                 e.list = false;
                 if e.hist.go(usize::from(i)) {
@@ -1039,6 +1075,7 @@ impl Create {
                 };
                 self.editor.listening = Some((name, away("create-tone", tone)));
             }
+            Ed::Scrub if e.job.is_none() && e.take_flag(tap.0, tap.1) => {}
             Ed::Scrub => {
                 let at = e.frame_at(tap.0);
                 e.grab = Some(Grab::Scrub);
@@ -1054,6 +1091,7 @@ impl Create {
             Ed::NewChannel => self.ed_save(s, Where::Channel),
             Ed::ToSong => self.ed_save(s, Where::Song),
             Ed::ToFile => self.ed_save(s, Where::File),
+            Ed::Files => self.ed_save(s, Where::Files),
             Ed::Channel | Ed::Clip | Ed::Rec | Ed::Picked | Ed::Bounce(_) => {}
         }
     }
@@ -1173,8 +1211,27 @@ impl Create {
         if all.is_empty() {
             return say(s, "There is nothing in it".into());
         }
-        let safe: String =
-            e.name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).take(60).collect();
+        let safe = tidy(&e.name);
+        if to == Where::Files {
+            let parts = e.each_part();
+            if parts.len() < 2 {
+                return say(s, "Mark some slices or name some regions first".into());
+            }
+            let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat);
+            let (d, span) = (e.doc().clone(), e.span());
+            let slot = away("create-keep", move || {
+                let dir = crate::prepare::mix::export::default_dir();
+                let one = |(r, part): (Range<usize>, String)| {
+                    let s = d.read(r);
+                    let frames: Vec<f32> = s.left.iter().zip(&s.right).flat_map(|(l, r)| [*l, *r]).collect();
+                    render::keep(&dir, &format!("{safe} {}", tidy(&part)), format, d.rate as u32, &frames)
+                };
+                parts.into_iter().map(one).collect::<Result<_, _>>().map(Got::Files)
+            });
+            let since = crate::clock::now();
+            e.job = Some(Job { want: Want::Save(to), label: "Save each".into(), span, slot, since });
+            return;
+        }
         if to == Where::File {
             let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat);
             let (pieces, rate) = (e.doc().slice(e.span()), e.doc().rate);
@@ -1203,6 +1260,17 @@ impl Create {
         e.save(to, spans.into_iter().enumerate().map(|(k, r)| (file(k + 1), r)).collect());
     }
 
+    /// What marker or part `i` is called, to be typed over.
+    pub(super) fn ed_flag_name(&self, i: usize) -> Option<String> {
+        self.editor.open.as_deref()?.flag_name(i)
+    }
+
+    pub(super) fn ed_named(&mut self, i: usize, name: &str) {
+        if let Some(e) = self.editor.open.as_deref_mut().filter(|e| e.job.is_none()) {
+            e.name_flag(i, name);
+        }
+    }
+
     /// Puts what was written where it goes.
     fn ed_saved(&mut self, s: &mut State, to: Where, span: &Range<usize>, files: Vec<PathBuf>) {
         let Some(e) = self.editor.open.as_deref() else { return };
@@ -1212,6 +1280,10 @@ impl Create {
             let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             s.scan();
             return say(s, format!("Saved {file} to the library"));
+        }
+        if to == Where::Files {
+            s.scan();
+            return say(s, format!("Saved {} files to the library", files.len()));
         }
         self.edit();
         let per = self.project.seconds_per_step();
@@ -1250,9 +1322,8 @@ impl Create {
                 let regions = d.regions(span);
                 let len = self.project.patterns[self.pattern].len;
                 for (k, (f, r)) in files.iter().zip(&regions).enumerate() {
-                    let c = self
-                        .project
-                        .add_channel(&format!("{name} {}", k + 1), Sound::Sample(f.clone(), Default::default()));
+                    let own = d.name_of(r).map_or_else(|| format!("{name} {}", k + 1), str::to_owned);
+                    let c = self.project.add_channel(&own, Sound::Sample(f.clone(), Default::default()));
                     let step = (ticks(r.start - span.start) + STEP / 2) / STEP;
                     if step < len {
                         self.project.patterns[self.pattern].steps[c][step as usize] = 100;
@@ -1261,7 +1332,7 @@ impl Create {
                 self.section = super::RACK;
                 format!("{} slices, each a channel", regions.len())
             }
-            Where::Channel | Where::File => {
+            Where::Channel | Where::File | Where::Files => {
                 self.channel = self.project.add_channel(&name, Sound::Sample(path.clone(), Default::default()));
                 format!("{name} is a new channel")
             }
@@ -1368,7 +1439,7 @@ impl Create {
                 }
                 if done.starts.len() > 1 {
                     let to = job.span.start;
-                    d.set_marks(&(to..to + n), done.starts[1..].iter().map(|m| to + m));
+                    d.place_marks(&(to..to + n), &done.starts[1..].iter().map(|m| to + m).collect::<Vec<_>>());
                 }
                 if job.label == Op::Shape(Box::default()).name() {
                     (e.drawn, e.drawing_level) = (Drawn::default(), None);
@@ -1398,6 +1469,11 @@ impl Create {
         let Some(e) = self.editor.open.as_deref_mut() else { return };
         match (t, e.grab) {
             (Ed::Wave, _) => e.drag(tap, (x, y)),
+            (Ed::Scrub, Some(Grab::Flag(i, to))) => {
+                if to.is_some() || (x - tap.0).abs() >= PICKS {
+                    e.grab = Some(Grab::Flag(i, Some(e.snapped(e.frame_at(x)))));
+                }
+            }
             (Ed::Scrub, Some(Grab::Scrub)) => {
                 if let Some(b) = &self.booth {
                     b.hold(e.frame_at(x));
@@ -1429,7 +1505,30 @@ impl Create {
             }
             return;
         }
+        if let Some(Grab::Flag(i, to)) = grab {
+            match to {
+                Some(to) if e.job.is_none() => {
+                    let mut d = e.doc().clone();
+                    d.move_mark(i, to);
+                    e.push("Move marker", d);
+                }
+                // Touched and let go, the cursor goes to it.
+                _ => (e.cursor, e.sel, e.band) = (e.doc().marks.get(i).copied().unwrap_or(e.cursor), None, None),
+            }
+            return;
+        }
         if e.pinch.take().is_some() || t != Ed::Wave {
+            return;
+        }
+        // A part whose edge was pulled is as long as what is picked now.
+        if let (Some(Grab::Edge(_)), Some(was), Some(now)) = (&grab, e.was.clone(), e.sel.clone()) {
+            let name = e.doc().parts.iter().find(|p| p.span == was).map(|p| p.name.clone());
+            if let Some(name) = name.filter(|_| was != now && e.job.is_none()) {
+                let mut d = e.doc().clone();
+                d.parts.retain(|p| p.span != was);
+                d.name_part(now, name);
+                e.push("Move region", d);
+            }
             return;
         }
         // A tap on a point already there takes it away.
@@ -1440,6 +1539,10 @@ impl Create {
             return;
         }
         if (at.0 - tap.0).abs() >= PICKS || !matches!(grab, Some(Grab::Pick(..))) {
+            return;
+        }
+        if let Some(span) = e.part_at(at.0, at.1) {
+            (e.cursor, e.sel, e.band, e.tapped) = (span.start, Some(span), None, None);
             return;
         }
         let here = e.frame_at(at.0);
@@ -1517,6 +1620,14 @@ impl Create {
             Key::Delete | Key::Backspace if m.shift => Ed::Do(Act::Silence),
             Key::Delete | Key::Backspace => Ed::Delete,
             Key::Char('m') if !m.ctrl => Ed::Mark,
+            Key::Char('f') if !m.ctrl => Ed::Flags,
+            Key::Char('n') if !m.ctrl => Ed::Region,
+            Key::Left | Key::Right if m.ctrl => {
+                if let Some(e) = self.editor.open.as_deref_mut() {
+                    e.step_flag(key == Key::Right);
+                }
+                return true;
+            }
             Key::Char('l') if !m.ctrl => Ed::Loop,
             Key::Char('r') if !m.ctrl => Ed::Rec,
             Key::Char('s') if !m.ctrl => Ed::Spectrum,
@@ -1534,7 +1645,7 @@ impl Create {
                     Key::Right => (e.cursor + by).min(n),
                     _ => e.cursor,
                 };
-                (e.sel, e.band, e.list) = (None, None, false);
+                (e.sel, e.band, e.list, e.flagging) = (None, None, false, false);
                 // The view follows a cursor that leaves it.
                 let x = e.x_of(e.cursor);
                 if x < e.wave.x || x > e.wave.x + e.wave.w {
@@ -1607,6 +1718,13 @@ impl Create {
         e.sound(p, s, Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, tabs.y - r.y - kit::S1), playing);
         if e.list {
             e.steps(p, s, Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, tabs.y - r.y - kit::S1));
+        }
+        if e.flagging {
+            let typed = match &self.naming {
+                Some((super::Named::Flag(i), text)) => Some((*i, text.as_str())),
+                _ => None,
+            };
+            e.list_flags(p, s, Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, tabs.y - r.y - kit::S1), typed);
         }
         self.editor.open = Some(e);
     }
@@ -1862,6 +1980,52 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_is_moved_by_its_flag_and_a_part_is_named_listed_and_kept() {
+        let (mut s, dir) = opened("flags", (0..RATE).map(|i| (i as f32 * 0.21).sin() * 0.5).collect());
+        ed(&mut s).snap = Snap::Off;
+        ed(&mut s).cursor = RATE / 4;
+        press(&mut s, Ed::Mark);
+        let w = ed(&mut s).wave;
+        let flag = (ed(&mut s).x_of(RATE / 4), w.y + 4.0);
+        s.create_press(Cr::Edit(Ed::Scrub), flag);
+        s.create_drag(Cr::Edit(Ed::Scrub), w.x + w.w * 0.5, flag.1);
+        s.create_release(Cr::Edit(Ed::Scrub), (w.x + w.w * 0.5, flag.1));
+        let at = ed(&mut s).doc().marks[0];
+        assert!(at.abs_diff(RATE / 2) < 12, "{at}");
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert_eq!(ed(&mut s).doc().marks, [RATE / 4]);
+        drag(&mut s, 0.5, 0.75);
+        press(&mut s, Ed::Region);
+        press(&mut s, Ed::Flags);
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        let has = |s: &State, t: Cr| s.hits.iter().any(|h| h.target == Target::Create(t));
+        assert!(has(&s, Cr::Rename(crate::sugar::create::Named::Flag(1))) && has(&s, Cr::Edit(Ed::Unflag(0))));
+        s.create_press(Cr::Rename(crate::sugar::create::Named::Flag(1)), (0.0, 0.0));
+        s.type_text("Chorus");
+        s.key(Key::Enter, Mods::default());
+        assert_eq!(ed(&mut s).doc().parts[0].name, "Chorus");
+        // Its end pulled on, the part is longer; a tap on its bar picks it again.
+        drag(&mut s, 0.75, 0.9);
+        let part = ed(&mut s).doc().parts[0].span.clone();
+        assert!(part.end.abs_diff(RATE * 9 / 10) < 12, "{part:?}");
+        drag(&mut s, 0.01, 0.1);
+        let foot = (w.x + w.w * 0.6, w.y + w.h - 8.0);
+        s.create_press(Cr::Edit(Ed::Wave), foot);
+        s.create_release(Cr::Edit(Ed::Wave), foot);
+        assert_eq!(ed(&mut s).sel, Some(part.clone()));
+        press(&mut s, Ed::Keep);
+        settle(&mut s);
+        press(&mut s, Ed::Done);
+        press(&mut s, Ed::Channel);
+        settle(&mut s);
+        assert_eq!(ed(&mut s).doc().parts, [cue::Part { span: part, name: "Chorus".into() }]);
+        press(&mut s, Ed::Unflag(1));
+        press(&mut s, Ed::Region);
+        assert_eq!(ed(&mut s).doc().parts.len(), 2, "with nothing picked, each slice");
+        done(dir);
+    }
+
+    #[test]
     fn marks_go_on_a_grid_of_the_songs_tempo() {
         let (mut s, dir) = opened("grid", vec![0.1; RATE * 2]);
         s.create.project.bpm = 120.0;
@@ -1983,6 +2147,12 @@ mod tests {
         let (mut s, dir) = opened("shots", x.collect());
         press(&mut s, Ed::Hits);
         settle(&mut s);
+        ed(&mut s).name_flag(2, "Fill");
+        for (from, name) in [(0, "Verse"), (3, "Chorus")] {
+            let mut d = ed(&mut s).doc().clone();
+            d.name_part(RATE * from..RATE * (from + 2), name.into());
+            ed(&mut s).push("Region", d);
+        }
         for (tag, w, h, scale) in
             [("phone", 2316u32, 1080u32, 2.6f32), ("tall", 1080, 2316, 2.6), ("desktop", 1920, 1080, 1.0)]
         {
@@ -1998,6 +2168,12 @@ mod tests {
                     (w, h, scale),
                     &format!("{out}/{tag}-edit-{}.ppm", name.to_lowercase()),
                 );
+                if tab == 5 {
+                    press(&mut s, Ed::Flags);
+                    let to = format!("{out}/{tag}-edit-markers.ppm");
+                    super::super::tests::shot(&mut s, (w, h, scale), &to);
+                    press(&mut s, Ed::Flags);
+                }
             }
         }
         done(dir);

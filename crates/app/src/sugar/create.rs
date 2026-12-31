@@ -221,6 +221,8 @@ pub enum Named {
     Pattern(usize),
     /// A group channel `n` goes in.
     Group(usize),
+    /// A marker or part of the sound in the editor.
+    Flag(usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -548,6 +550,9 @@ impl Create {
         if !keep || name.is_empty() {
             return;
         }
+        if let Named::Flag(i) = what {
+            return self.ed_named(i, name);
+        }
         self.edit();
         let slot = match what {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
@@ -559,6 +564,7 @@ impl Create {
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
             Named::Pattern(i) => self.project.patterns.get_mut(i).map(|p| &mut p.name),
             Named::Group(i) => self.project.channels.get_mut(i).map(|c| &mut c.group),
+            Named::Flag(_) => None,
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -577,6 +583,7 @@ impl Create {
             Named::Channel(i) => self.project.channels.get(i).map(|c| c.name.clone()),
             Named::Pattern(i) => self.project.patterns.get(i).map(|p| p.name.clone()),
             Named::Group(i) => self.project.channels.get(i).map(|c| c.group.clone()),
+            Named::Flag(i) => self.ed_flag_name(i),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
