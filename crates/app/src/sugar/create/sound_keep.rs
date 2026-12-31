@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use djsugar_studio::fx::Transport;
 use djsugar_studio::instrument::sampler::knob;
 use djsugar_studio::instrument::{InstrumentSpec, Kind, boom, drum};
 use djsugar_studio::{Bank, Sample};
@@ -23,13 +24,14 @@ const MOST: f32 = 10.0;
 /// Under this it is over: seventy decibels down.
 const OVER: f32 = 3e-4;
 
-/// A note being kept as audio: the channel it is of, its pitch and the sampler's knobs on the new one, and its file
+/// A note being kept as audio: the channel it is of, the new one's pitch, gate and sampler's knobs, and its file
 /// once written.
 #[derive(Debug)]
 pub(super) struct Keeping {
     id: u16,
     name: String,
     pitch: f32,
+    gate: u8,
     knobs: Vec<(usize, f32)>,
     file: Slot<Result<PathBuf, String>>,
 }
@@ -43,8 +45,8 @@ pub(super) struct Keyed {
     was: f32,
 }
 
-/// `key` as `spec` plays it, held for `held` seconds, from its start to where it is over.
-fn note(spec: &InstrumentSpec, key: u8, held: f32) -> Sample {
+/// `key` as `spec` plays it in a song of `bpm`, held for `held` seconds, from its start to where it is over.
+fn note(spec: &InstrumentSpec, key: u8, held: f32, bpm: f32) -> Sample {
     let mut inst = spec.build(&Bank::default(), RATE);
     let (mut l, mut r) = (Vec::new(), Vec::new());
     inst.note_on(key, 1.0);
@@ -55,6 +57,8 @@ fn note(spec: &InstrumentSpec, key: u8, held: f32) -> Sample {
             down = false;
         }
         let from = l.len();
+        let beat = from as f64 / f64::from(RATE) * f64::from(bpm) / 60.0;
+        inst.transport(Transport { bpm: f64::from(bpm), beat, playing: true });
         l.resize(from + 256, 0.0);
         r.resize(from + 256, 0.0);
         inst.render(&mut l[from..], &mut r[from..]);
@@ -171,7 +175,8 @@ impl Create {
 
     /// The key the open channel's sound is kept at, and whether it is as a step plays it: at the step's key where
     /// it has steps; else in the middle of the notes written for it, so that they are least stretched; else where it
-    /// is best heard. With steps and a line both, it is as long as the line needs.
+    /// is best heard. With steps and a line both, it is as long as the line needs,
+    /// and the gate ends its steps.
     fn kept_key(&self) -> (u8, bool) {
         let c = self.channel;
         let steps = self.project.patterns.iter().any(|p| p.steps.get(c).is_some_and(|s| s.iter().any(|v| *v > 0)));
@@ -211,6 +216,7 @@ impl Create {
         let release = spec.release().unwrap_or(30.0);
         // At a key that plays as it stands, as high as a step on the channel sounds: the notes under it are then
         // where they were.
+        let mut tune = 0.0;
         if spec.kind == Kind::Boom {
             let whole = (channel.pitch + self.project.pitch).round() as i8;
             let sounds = key.saturating_add_signed(whole);
@@ -219,7 +225,10 @@ impl Create {
             let heard = boom::sounds(|i| spec.value(i), f32::from(key) + f32::from(whole));
             let far = f32::from(whole) + f32::from(key) - f32::from(boom::HOME);
             spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
-            spec.params[boom::PITCH] = heard - far * track;
+            // What the knob has no room for, the new channel is tuned by.
+            let asked = heard - far * track;
+            spec.params[boom::PITCH] = asked.clamp(boom::PARAMS[boom::PITCH].min, boom::PARAMS[boom::PITCH].max);
+            tune = asked - spec.params[boom::PITCH];
             spec.params[boom::UNDER] = 127.0;
         }
         let mut knobs = vec![
@@ -227,12 +236,16 @@ impl Create {
             (knob::ONE_SHOT, f32::from(rings)),
             (knob::VELOCITY_VOLUME, velocity),
             (knob::RELEASE, release),
+            (knob::TUNE, tune),
         ];
         if one {
             knobs.push((knob::VOICES, 1.0));
         }
-        let file = aside("create-keep", move || written(&dir, &note(&spec, key, held)));
-        self.panel.keeping = Some(Keeping { id, name, pitch, knobs, file });
+        let bpm = self.project.bpm;
+        let file = aside("create-keep", move || written(&dir, &note(&spec, key, held, bpm)));
+        // As written, which has a step end after a step, unless it is one that rings on.
+        let gate = if channel.play.gate == 0 && !rings { 100 } else { channel.play.gate };
+        self.panel.keeping = Some(Keeping { id, name, pitch, gate, knobs, file });
     }
 
     /// Puts the note kept as audio on a new channel once it is written, in tune on every key. That one is opened if
@@ -250,7 +263,7 @@ impl Create {
             None if over => Err("The sound could not be kept".to_owned()),
             None => return,
         };
-        let Some(Keeping { id, name, pitch, knobs, .. }) = self.panel.keeping.take() else { return };
+        let Some(Keeping { id, name, pitch, gate, knobs, .. }) = self.panel.keeping.take() else { return };
         match done {
             Ok(path) => {
                 self.edit();
@@ -260,7 +273,7 @@ impl Create {
                 let place = of.map(|x| (x.volume, x.pan, x.strip, x.solo, x.play.cut, x.play.mono));
                 let new = &mut self.project.channels[c];
                 knobs.iter().for_each(|&(k, v)| new.turn(k, v));
-                (new.pitch, new.play.follow) = (pitch, true);
+                (new.pitch, new.play.follow, new.play.gate) = (pitch, true, gate);
                 if let Some(place) = place {
                     (new.volume, new.pan, new.strip, new.solo, new.play.cut, new.play.mono) = place;
                 }
@@ -425,6 +438,7 @@ mod tests {
         assert!(knobs.iter().any(|k| k.0 == knob::RELEASE && k.1 > 100.0), "{knobs:?}");
         wait(&mut s);
         let new = s.create.project.channels.last().unwrap();
+        assert_eq!(new.play.gate, 100, "a step ends after a step");
         assert!(new.solo && new.play.mono, "heard beside the one it came from, and one note at a time as that is");
         // A plain synth plays chords, for all its glide.
         let soft = Sound::Synth { wave: 1, attack: 5, release: 120, glide: 80 };
@@ -439,11 +453,17 @@ mod tests {
     }
 
     #[test]
+    fn what_wobbles_in_time_is_kept_in_the_songs_time() {
+        let spec = PRESETS.iter().find(|p| p.name.to_lowercase().contains("wobble")).unwrap().spec();
+        assert!(note(&spec, 36, 1.0, 90.0).left != note(&spec, 36, 1.0, 174.0).left);
+    }
+
+    #[test]
     fn one_that_rings_on_is_kept_no_longer_than_after_a_step() {
         let mut spec = InstrumentSpec::new(Kind::Boom);
         spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
         (spec.params[boom::KEY_UP], spec.params[boom::SUSTAIN], spec.params[boom::DECAY]) = (0.0, 0.5, 0.3);
-        assert!(note(&spec, 36, 0.0).len() < note(&spec, 36, HELD).len() / 4);
+        assert!(note(&spec, 36, 0.0, 120.0).len() < note(&spec, 36, HELD, 120.0).len() / 4);
     }
 
     #[test]
@@ -519,7 +539,7 @@ mod tests {
         let was = was + 7;
         // One whose work ended with nothing says so and can be tried again.
         s.create.panel.keeping =
-            Some(Keeping { id: 0, name: String::new(), pitch: 0.0, knobs: Vec::new(), file: Slot::default() });
+            Some(Keeping { id: 0, name: String::new(), pitch: 0.0, gate: 0, knobs: Vec::new(), file: Slot::default() });
         s.with_create(|c, s| c.keep_tick(s));
         assert!(s.create.panel.keeping.is_none() && s.create.project.channels.len() == was + 1);
         // Whoever has gone on to another channel stays there, and another project gets nothing of this one's.

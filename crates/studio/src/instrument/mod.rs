@@ -232,8 +232,7 @@ impl InstrumentSpec {
             Kind::Deep { .. } => &[(deep::at::GLIDE, 0.2), (deep::at::MODE, 2.0)],
             Kind::Trio => &[(trio::GLIDE, 0.2), (trio::MODE, 2.0)],
             Kind::Bass => &[(bass::GLIDE, 0.2)],
-            // One that strikes again has a glide too, unused until now.
-            Kind::Boom if self.value(boom::OVER) >= 1.5 => &[(boom::OVER, 0.0), (boom::GLIDE, 0.2)],
+            Kind::Boom if self.value(boom::OVER) >= 1.5 => &[(boom::OVER, 0.0)],
             Kind::Boom => &[(boom::GLIDE, 0.2)],
             _ => return,
         };
@@ -243,6 +242,10 @@ impl InstrumentSpec {
         self.params = (0..self.descs().len()).map(|i| self.value(i)).collect();
         for &(i, v) in knobs {
             self.params[i] = v;
+        }
+        // One that struck again now slides, over its own glide or else this one.
+        if self.kind == Kind::Boom && self.value(boom::GLIDE) == 0.0 {
+            self.params[boom::GLIDE] = 0.2;
         }
     }
 
@@ -617,6 +620,13 @@ mod tests {
             let (l, _) = play(inst.as_mut(), 57, 1200);
             let hz = pitch(&l, 48_000.0);
             assert!(hz < 215.0, "{:?}: {hz}", spec.kind);
+        }
+        let mut boom = InstrumentSpec::new(Kind::Boom);
+        boom.params = (0..boom.descs().len()).map(|i| boom.value(i)).collect();
+        for (glide, slid) in [(0.5, 0.5), (0.0, 0.2)] {
+            (boom.params[boom::OVER], boom.params[boom::GLIDE]) = (2.0, glide);
+            boom.slide();
+            assert_eq!((boom.value(boom::OVER), boom.value(boom::GLIDE)), (0.0, slid));
         }
         let mut drums = InstrumentSpec::new(Kind::Drums);
         drums.slide();
