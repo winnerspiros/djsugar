@@ -212,7 +212,7 @@ impl Create {
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].audition_key(),
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
             Sound::Sample(..) => self.project.channels[self.channel].step_key(),
-            Sound::Kit(_) => self.pads.key(),
+            Sound::Kit(_) => self.pad_key(),
             _ => 60,
         };
         self.sound_key(key);

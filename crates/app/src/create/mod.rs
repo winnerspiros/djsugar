@@ -16,6 +16,7 @@ pub mod ideas;
 pub mod import;
 pub mod join;
 pub mod keys;
+pub mod kits;
 pub mod knobs;
 pub mod links;
 pub mod listen;

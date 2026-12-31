@@ -32,7 +32,7 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Browse(Br::Replace) => (Icon::Rotate, 0),
         Cr::Browse(Br::InTime) => (Icon::Tempo, 1),
         Cr::Browse(Br::Beat) => (Icon::Steps, 2),
-        Cr::Pads(Pd::Chop) => (Icon::Split, 2),
+        Cr::Pads(t) => pads(t)?,
         Cr::RemoveChannel => (Icon::Delete, 1),
         Cr::Solo => (Icon::Solo, 1),
         Cr::Fill(3 | 4) => (Icon::Rotate, 1),
@@ -274,6 +274,51 @@ fn rec(t: Rc) -> Option<(Icon, u8)> {
         Rc::Inputs => (Icon::Mic, 0),
         Rc::Hear => (Icon::Volume, 0),
         Rc::Loop => (Icon::Loop, 0),
+        _ => return None,
+    })
+}
+
+fn pads(t: Pd) -> Option<(Icon, u8)> {
+    use super::pads::Menu;
+    Some(match t {
+        Pd::Mute => (Icon::Mute, 0),
+        Pd::Solo => (Icon::Solo, 0),
+        Pd::Reverse | Pd::Turned => (Icon::Reverse, 0),
+        Pd::Held => (Icon::Length, 0),
+        Pd::Scope => (Icon::Select, 1),
+        Pd::Levels => (Icon::Steps, 1),
+        Pd::Part(0) => (Icon::Fade, 0),
+        Pd::Part(1) => (Icon::Spectrum, 0),
+        Pd::Part(_) => (Icon::Slide, 0),
+        Pd::Order => (Icon::Stems, 1),
+        Pd::AddPicked => (Icon::Browse, 0),
+        Pd::RemoveLayer => (Icon::Delete, 1),
+        Pd::Chop => (Icon::Split, 2),
+        Pd::CutHere => (Icon::Plus, 1),
+        Pd::Join => (Icon::Link, 1),
+        Pd::Fit => (Icon::Fit, 2),
+        Pd::Zoom => (Icon::Search, 1),
+        Pd::StepPage => (Icon::Next, 1),
+        Pd::KeepKit => (Icon::Save, 0),
+        Pd::EmptyKit => (Icon::Plus, 0),
+        Pd::Menu(m) => (
+            match m {
+                Menu::Edit => Icon::More,
+                Menu::Choke => Icon::Close,
+                Menu::Strip => Icon::Route,
+                Menu::Key => Icon::Key,
+                Menu::Colour => Icon::Brush,
+                Menu::Add | Menu::Change => Icon::Drum,
+                Menu::Filter => Icon::Filter,
+                Menu::Hits => Icon::Mic,
+                Menu::Slice => Icon::Split,
+                Menu::Tempo => Icon::Tempo,
+                Menu::Notes => Icon::Piano,
+                Menu::Fill => Icon::Pencil,
+                Menu::Beat => Icon::Wand,
+            },
+            1,
+        ),
         _ => return None,
     })
 }

@@ -207,6 +207,7 @@ impl Create {
             match h {
                 Heard::Down { key, vel, channel, playing } => {
                     self.capture.hear(now, key, vel);
+                    self.pads_heard(channel, key);
                     if self.recording && !playing {
                         self.roll_records();
                         self.edit();

@@ -421,7 +421,11 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         t.strip.solo = ch.solo || alone(ch.strip);
         t.strip.output = into(ch.strip);
         let voice = play::Voice::new(p, ci, ring);
-        t.outputs = ch.outputs.iter().map(|&o| strips.get(o).copied().unwrap_or(0)).collect();
+        let to = |&o: &usize| strips.get(o).copied().unwrap_or(0);
+        t.outputs = match &ch.sound {
+            Sound::Kit(kit) => kit.strips().iter().map(to).collect(),
+            _ => ch.outputs.iter().map(to).collect(),
+        };
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
@@ -742,6 +746,29 @@ mod tests {
         assert!(out.iter().any(|v| v.abs() > 0.2), "the kick is heard");
         p.channels[c].sound = Sound::Multi("/no/such.sf2".into(), 0);
         assert!(built(&p).tracks[c].is_none());
+    }
+
+    #[test]
+    fn a_pad_goes_to_its_own_strip_and_its_channel_still_turns_it_down() {
+        let mut p = Project::default();
+        let mut kit = super::super::kits::ready(0).unwrap();
+        kit.pads[2].strip = Some(3);
+        let c = p.add_channel("Pads", Sound::Kit(kit));
+        p.channels.iter_mut().take(c).for_each(|ch| ch.mute = true);
+        p.patterns[0].notes[c] = vec![Note::new(0, 24, 38, 127)];
+        let bar = (0, 16);
+        let peak = |p: &Project, strip: usize| {
+            let s = bounce(p, strip, bar, RATE);
+            s.left.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+        };
+        let b = built(&p);
+        assert_eq!(b.project.track(b.tracks[c].unwrap()).unwrap().outputs, [b.strips[3]]);
+        let loud = peak(&p, 3);
+        assert!(loud > 0.05 && peak(&p, 1) == 0.0, "the snare is on its strip alone: {loud}");
+        p.channels[c].volume *= 0.5;
+        assert!((peak(&p, 3) / loud - 0.5).abs() < 0.02, "{} of {loud}", peak(&p, 3));
+        p.channels[c].mute = true;
+        assert!(peak(&p, 3) < loud * 0.02);
     }
 
     #[test]

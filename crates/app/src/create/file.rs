@@ -512,6 +512,7 @@ impl Project {
             c.layers.retain(|&l| l < channels && l != i);
             let own = c.strip;
             c.outputs.iter_mut().filter(|o| **o >= strips).for_each(|o| *o = own);
+            c.pad_strips(|s| (s < strips).then_some(s));
         }
         for s in &mut self.strips {
             s.sends.retain(|x| x.to < strips);

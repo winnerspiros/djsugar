@@ -9,6 +9,7 @@ mod drums;
 pub mod epiano;
 mod front;
 pub mod kit;
+pub mod kits;
 pub mod knobs;
 pub mod multi;
 pub mod organ;
