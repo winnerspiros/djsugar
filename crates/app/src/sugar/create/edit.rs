@@ -48,7 +48,7 @@ pub use ops::Lane;
 use ops::{Done, Drawn, Op, Time, Voices};
 use paint::{How, Mask, Scale, Sight, Stroke};
 pub use pick::Pick;
-use view::{EFFECT, KNOB, LEAST, OVER, PAINT, RULER, SLICE, TOLD};
+use view::{EFFECT, KNOB, LEAST, LEVEL, OVER, PAINT, RULER, SLICE, TIME, TOLD};
 use whence::{Followed, Played};
 
 /// What a press in the editor touched.
@@ -773,8 +773,11 @@ impl Session {
     /// A new state, the picture and readouts of the last gone with it.
     fn push(&mut self, label: impl Into<String>, doc: Doc) {
         self.picked.entry(self.hist.id()).or_insert_with(|| self.sel.clone());
+        // Notes heard stay open while only what is marked changes.
+        let notes = self.tune.take().filter(|_| self.doc().sounds_as(&doc));
         self.hist.push(label.into(), doc);
         self.settle();
+        self.tune = notes;
     }
 
     /// Takes down what is picked, to be picked again when this step is come back to.
@@ -789,6 +792,7 @@ impl Session {
         if !self.hist.go(i) {
             return;
         }
+        let notes = self.tune.take().filter(|_| self.doc().sounds_as(&was));
         if !self.doc().sounds_as(&was) {
             self.strokes.clear();
         }
@@ -798,6 +802,7 @@ impl Session {
             (self.sel, self.band) = (sel.clone(), None);
         }
         self.settle();
+        self.tune = notes;
     }
 
     /// Keeps the cursor, selection and view inside the document as it is now.
@@ -1476,7 +1481,7 @@ impl Create {
             Ed::Knob(n) => e.grab = e.fx.knobs.get(usize::from(n)).map(|v| Grab::Knob(n, *v)),
             Ed::KnobPage => e.page += 1,
             Ed::Preset(by) => e.pick_preset(by),
-            Ed::Draw(lane) => e.drawing_level = (e.drawing_level != Some(lane)).then_some(lane),
+            Ed::Draw(lane) => (e.tab, e.drawing_level) = (LEVEL, (e.drawing_level != Some(lane)).then_some(lane)),
             Ed::Kind(by) => {
                 let n = Nature::ALL.len() as i32;
                 e.nature = Nature::ALL[(e.nature as i32 + i32::from(by)).rem_euclid(n) as usize];
@@ -1530,7 +1535,7 @@ impl Create {
                     return say(s, "Too long to hear its notes: crop it to a few minutes".into());
                 }
                 // A voice with its notes moved keeps its mouth, unless told otherwise.
-                (e.spectral, e.drawing_level, e.vowels) = (false, None, true);
+                (e.tab, e.spectral, e.drawing_level, e.vowels) = (TIME, false, None, true);
                 let listen = move || {
                     let s = d.read(0..d.len());
                     let note = |n: &djsugar_studio::pitch::Sung| Blob {
@@ -3214,6 +3219,9 @@ mod tests {
         settle(&mut s);
         let keys: Vec<f32> = ed(&mut s).tune.as_ref().expect("its notes").iter().map(|b| b.key).collect();
         assert!(keys.len() == 3 && (keys[1] - 61.3).abs() < 0.15, "{keys:?}");
+        ed(&mut s).cursor = RATE / 4;
+        press(&mut s, Ed::Mark);
+        assert!(ed(&mut s).tune.is_some(), "a marker changes no note");
         press(&mut s, Ed::InKey);
         let to: Vec<f32> = ed(&mut s).tune.iter().flatten().map(|b| b.key + b.by).collect();
         assert_eq!(to.iter().map(|k| k.round()).collect::<Vec<_>>(), [60.0, 62.0, 64.0], "C sharp is not in C major");

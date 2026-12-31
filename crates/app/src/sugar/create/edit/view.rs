@@ -15,7 +15,8 @@ use crate::state::{State, Target};
 use crate::sugar::fade;
 use kit::{Look, TOUCH};
 
-const TIME: usize = 2;
+pub(super) const LEVEL: usize = 1;
+pub(super) const TIME: usize = 2;
 pub(super) const CLEAN: usize = 3;
 pub(super) const PAINT: usize = 4;
 pub(super) const EFFECT: usize = 5;
@@ -93,14 +94,14 @@ impl Session {
                 all
             }
             // Drawing, only what is drawn is on hand.
-            1 if self.drawing_level.is_some() || !self.drawn.is_empty() => vec![
+            LEVEL if self.drawing_level.is_some() || !self.drawn.is_empty() => vec![
                 button("Draw volume", lit(self.drawing_level == Some(Lane::Volume)), ed(Ed::Draw(Lane::Volume))),
                 button("Draw pan", lit(self.drawing_level == Some(Lane::Pan)), ed(Ed::Draw(Lane::Pan))),
                 button("Draw pitch", lit(self.drawing_level == Some(Lane::Pitch)), ed(Ed::Draw(Lane::Pitch))),
                 plain("Hear", ed(Ed::Try(Act::Drawn))),
                 button("Put on", Look::Main(kit::SUGAR), ed(Ed::Do(Act::Drawn))),
             ],
-            1 => vec![
+            LEVEL => vec![
                 button(["Both sides", "Left only", "Right only"][side], lit(side > 0), ed(Ed::Side)),
                 button("Hear first", lit(self.first), ed(Ed::First)),
                 act("Gain", Act::Gain),
@@ -233,7 +234,7 @@ impl Session {
     /// A finger, or a pointer with Shift held or not, put down on the waveform.
     pub(super) fn press(&mut self, (x, y): (f32, f32), shift: bool) {
         self.was = self.sel.clone();
-        if let Some(all) = &self.tune {
+        if let Some(all) = self.tune.as_ref().filter(|_| self.tab == TIME) {
             let (at, row) = (self.frame_at(x), self.rows_of().1.max(NEAR));
             let near = |b: &&(usize, &Blob)| (b.1.from..b.1.to).contains(&at);
             let off = |b: &Blob| (self.key_y(b.key + b.by) - y).abs();
@@ -241,7 +242,7 @@ impl Session {
             self.grab = found.map(|(i, b)| Grab::Blob(i, b.by, y));
             return;
         }
-        if self.drawing_level.is_some() {
+        if self.drawing_level.is_some() && self.tab == LEVEL {
             let (at, high) = (self.frame_at(x), self.height_at(y));
             let near = (f64::from(NEAR) * self.per) as usize;
             let wave = self.wave;
@@ -379,7 +380,7 @@ impl Session {
             p.layer();
             self.pitches(p, wave);
         }
-        if self.tune.is_some() {
+        if self.tune.is_some() && self.tab == TIME {
             self.blobs(p, wave);
         } else if !seen || self.both {
             self.waveform(p, wave, seen);
