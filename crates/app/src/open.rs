@@ -153,35 +153,101 @@ pub fn pasted() -> Option<String> {
 
 /// Hands `text` to the app the DJ picks from the phone's share sheet.
 #[cfg(target_os = "android")]
-#[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
 pub fn send(text: &str) -> bool {
+    share_sheet("text/plain", &[text], false, "DJ Sugar log")
+}
+
+/// Hands sound files to the app the DJ picks from the phone's share sheet. Another app reads them by a link of our
+/// own folders, so one that lies elsewhere is copied into the exports first.
+#[cfg(target_os = "android")]
+pub fn send_sounds(files: &[std::path::PathBuf]) -> bool {
+    use crate::mods::folders::Folder;
+    let Some(exports) = Folder::Exports.path() else { return false };
+    let link = |f: &std::path::PathBuf| {
+        let name = f.file_name()?;
+        let own = exports.join(name);
+        if own != *f {
+            std::fs::copy(f, &own).ok()?;
+        }
+        let id = format!("{}/{}", Folder::Exports.name(), name.to_string_lossy());
+        Some(format!("content://app.djsugar.folders/document/{}", escaped(&id)))
+    };
+    let Some(links) = files.iter().map(link).collect::<Option<Vec<_>>>() else { return false };
+    let links: Vec<&str> = links.iter().map(String::as_str).collect();
+    !links.is_empty() && share_sheet("audio/*", &links, true, "Export")
+}
+
+/// `text` as one part of a link: every byte but plain letters, digits and a few signs written as its number.
+#[cfg(any(target_os = "android", test))]
+fn escaped(text: &str) -> String {
+    text.bytes().fold(String::new(), |out, b| match b {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+            out + char::from(b).encode_utf8(&mut [0])
+        }
+        _ => out + &format!("%{b:02X}"),
+    })
+}
+
+/// Opens the phone's share sheet with `what` of the type `kind`: one text, or links to things of ours, which the app
+/// picked may then read.
+#[cfg(target_os = "android")]
+#[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
+fn share_sheet(kind: &str, what: &[&str], links: bool, title: &str) -> bool {
     use jni::objects::{JObject, JValue};
     use jni::{jni_sig, jni_str};
+    const READ: i32 = 1;
     let Some(app) = crate::android::app() else { return false };
     let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
     vm.attach_current_thread(|env| -> jni::errors::Result<()> {
         let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-        let action = env.new_string("android.intent.action.SEND")?;
+        let action = if links { "android.intent.action.SEND_MULTIPLE" } else { "android.intent.action.SEND" };
+        let action = env.new_string(action)?;
         let intent = env.new_object(
             jni_str!("android/content/Intent"),
             jni_sig!("(Ljava/lang/String;)V"),
             &[JValue::Object(&action)],
         )?;
-        let kind = env.new_string("text/plain")?;
+        let kind = env.new_string(kind)?;
         env.call_method(
             &intent,
             jni_str!("setType"),
             jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
             &[JValue::Object(&kind)],
         )?;
-        let (key, body) = (env.new_string("android.intent.extra.TEXT")?, env.new_string(text)?);
-        env.call_method(
-            &intent,
-            jni_str!("putExtra"),
-            jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-            &[JValue::Object(&key), JValue::Object(&body)],
-        )?;
-        let title = env.new_string("DJ Sugar log")?;
+        if links {
+            let list = env.new_object(jni_str!("java/util/ArrayList"), jni_sig!("()V"), &[])?;
+            for link in what {
+                let link = env.new_string(link)?;
+                let uri = env
+                    .call_static_method(
+                        jni_str!("android/net/Uri"),
+                        jni_str!("parse"),
+                        jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+                        &[JValue::Object(&link)],
+                    )?
+                    .l()?;
+                let args = [JValue::Object(&uri)];
+                env.call_method(&list, jni_str!("add"), jni_sig!("(Ljava/lang/Object;)Z"), &args)?;
+            }
+            let key = env.new_string("android.intent.extra.STREAM")?;
+            env.call_method(
+                &intent,
+                jni_str!("putParcelableArrayListExtra"),
+                jni_sig!("(Ljava/lang/String;Ljava/util/ArrayList;)Landroid/content/Intent;"),
+                &[JValue::Object(&key), JValue::Object(&list)],
+            )?;
+            let args = [JValue::Int(READ)];
+            env.call_method(&intent, jni_str!("addFlags"), jni_sig!("(I)Landroid/content/Intent;"), &args)?;
+        } else {
+            let (key, body) = (env.new_string("android.intent.extra.TEXT")?, env.new_string(what.concat())?);
+            env.call_method(
+                &intent,
+                jni_str!("putExtra"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
+                &[JValue::Object(&key), JValue::Object(&body)],
+            )?;
+        }
+        let title = env.new_string(title)?;
         let chooser = env
             .call_static_method(
                 jni_str!("android/content/Intent"),
@@ -202,4 +268,12 @@ pub fn send(text: &str) -> bool {
         r.map(|_| ())
     })
     .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_files_name_is_one_part_of_a_link() {
+        assert_eq!(super::escaped("exports/My beat é.ogg"), "exports%2FMy%20beat%20%C3%A9.ogg");
+    }
 }

@@ -1595,15 +1595,6 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
     }
 }
 
-/// `word` with its first letter a capital.
-fn capital(word: &str) -> String {
-    let mut word = word.to_owned();
-    if let Some(first) = word.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    word
-}
-
 /// A file's name without its folder or ending.
 fn stem(p: &std::path::Path) -> String {
     p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
