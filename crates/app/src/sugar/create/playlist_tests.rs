@@ -714,6 +714,44 @@ fn a_slice_turned_round_or_fitted_plays_the_same_part_of_its_sound() {
 }
 
 #[test]
+fn copied_clips_find_their_pattern_again_and_stay_out_of_another_project() {
+    let mut s = song(DESK);
+    let p = &mut s.create.project;
+    let add = |p: &mut crate::create::Project, name: &str| {
+        p.patterns.push(crate::create::Pattern::new(name.into(), p.channels.len(), 16));
+        p.patterns.len() - 1
+    };
+    let (a, b) = (add(p, "A"), add(p, "B"));
+    p.clips = vec![Clip::new(0, 0, 16, Kind::Pattern(a)), Clip::new(1, 0, 16, Kind::Pattern(b))];
+    p.clips.push(Clip::new(2, 0, 16, Kind::Audio("/t/a.opus".into())));
+    p.track_mut(3).fixed = true;
+    s.create.choose(vec![0, 1, 2], Some(0));
+    s.create_key(Key::Char('c'), CTRL);
+    // The first pattern goes, so the second moves up; it is changed as well.
+    s.create.project.remove_pattern(a);
+    s.create.project.patterns[a].len = 32;
+    s.create.project.clips.clear();
+    s.create_key(Key::Char('v'), CTRL);
+    let p = &s.create.project;
+    assert_eq!(
+        p.clips.iter().map(|c| &c.kind).collect::<Vec<_>>(),
+        [&Kind::Pattern(a), &Kind::Audio("/t/a.opus".into())]
+    );
+    assert_eq!(p.patterns[a].name, "B");
+    s.create_key(Key::Char('v'), CTRL);
+    assert!(s.create.project.clips.iter().all(|c| c.track != 3), "never onto a locked track: {:?}", places(&s));
+    // Another project takes the sound, and nothing that is only this one's.
+    s.create.launch = true;
+    s.create.list.perf.launch(&mut s.create.project, 0, None);
+    s.create.put_project(crate::create::Project::default(), None);
+    let n = s.create.project.clips.len();
+    s.create_key(Key::Char('v'), CTRL);
+    let p = &s.create.project;
+    assert_eq!((p.clips.len(), &p.clips[n].kind), (n + 1, &Kind::Audio("/t/a.opus".into())));
+    assert!(!s.create.launch && s.create.list.perf.last().is_none());
+}
+
+#[test]
 fn a_line_stays_in_time_as_its_clip_is_pulled_and_goes_with_it_when_stretched() {
     let mut s = song(DESK);
     let param = ParamId::new(1, Slot::Strip, STRIP_PAN);
@@ -1102,7 +1140,8 @@ fn chosen_clips_bounce_to_audio_in_their_place() {
     let mut s = song(DESK);
     s.create.project = p;
     let made = Clip::new(0, 0, 32, Kind::Audio(PathBuf::new()));
-    s.create.list.bounce = Some((Arc::new(Mutex::new(Some(Ok(path.clone())))), vec![0, 1], made));
+    s.create.list.bounce =
+        Some((Arc::new(Mutex::new(Some(Ok(path.clone())))), s.create.project.clips[..2].to_vec(), made));
     paint_at(&mut s, DESK.0, DESK.1);
     let c = &s.create.project.clips;
     assert!(c[0].mute && c[1].mute && c[2].kind == Kind::Audio(path), "the clips it was made from stay, muted");

@@ -72,6 +72,9 @@ pub struct Doc {
     pub parts: Vec<Part>,
     /// The part a sampler goes round while a key is held.
     pub looped: Option<Looped>,
+    /// Places something else goes by, such as where a loop's slices start and end: each stays with its sound through
+    /// every edit, and one whose sound is cut out is where the cut was.
+    pub pins: Vec<usize>,
 }
 
 impl PartialEq for Doc {
@@ -154,6 +157,7 @@ impl Doc {
             m if m > r.start => Some(r.start + ((m - r.start) as f64 * now as f64 / was as f64) as usize),
             m => Some(m),
         };
+        self.pins.iter_mut().for_each(|p| *p = to(*p).unwrap_or(r.start));
         self.marks = self.marks.iter().filter_map(|m| to(*m)).collect();
         self.marks.dedup();
         self.names = std::mem::take(&mut self.names).into_iter().filter_map(|(m, n)| Some((to(m)?, n))).collect();
@@ -171,6 +175,7 @@ impl Doc {
         self.pieces = cut(&self.pieces, &r);
         self.marks.retain(|m| r.contains(m));
         self.marks.iter_mut().for_each(|m| *m -= r.start);
+        self.pins.iter_mut().for_each(|p| *p = (*p).clamp(r.start, r.end) - r.start);
         let names = self.names.range(r.clone()).map(|(m, n)| (m - r.start, n.clone())).collect();
         self.names = names;
         let span = |s: &Range<usize>| {
@@ -431,11 +436,12 @@ mod tests {
     #[test]
     fn cuts_and_pastes_move_sound_and_marks_without_copying_it() {
         let mut d = Doc::new(ramp(10));
-        d.marks = vec![2, 5, 8];
+        (d.marks, d.pins) = (vec![2, 5, 8], vec![0, 5, 8]);
         let clip = d.slice(3..6);
         d.replace(3..6, Vec::new());
         assert_eq!(heard(&d), [0.0, 1.0, 2.0, 6.0, 7.0, 8.0, 9.0]);
         assert_eq!(d.marks, [2, 5], "the one cut out goes, the one after moves");
+        assert_eq!(d.pins, [0, 3, 5], "a place cut out is where the cut was");
         d.replace(1..1, clip.clone());
         assert_eq!(heard(&d), [0.0, 3.0, 4.0, 5.0, 1.0, 2.0, 6.0, 7.0, 8.0, 9.0]);
         assert!(Arc::ptr_eq(&d.pieces[0].buf, &clip[0].buf), "still the same buffer");

@@ -14,6 +14,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod astray;
 mod audio_panel;
 mod browser;
 mod browser_beat;
@@ -243,6 +244,8 @@ pub enum Named {
     Group(usize),
     /// A pad of the open channel's kit.
     Pad(usize),
+    /// What is typed to find one of the song's actions by its name: no name of anything.
+    Action,
     /// The formula of a strip's follower.
     Formula(usize, usize),
     /// A marker or part of the sound in the editor.
@@ -549,6 +552,7 @@ impl Create {
             || self.live.as_ref().is_some_and(|l| l.listen().at().is_some())
             || self.list.waves.busy()
             || self.list.bounce.is_some()
+            || self.list.astray.is_some()
             || self.list.stems.is_some()
             || self.list.pan.moving()
             || self.live.as_ref().is_some_and(Live::loading)
@@ -595,6 +599,9 @@ impl Create {
     pub(crate) fn typed_end(&mut self, keep: bool) {
         self.finding = false;
         let Some((what, text)) = self.naming.take() else { return };
+        if what == Named::Action {
+            return self.found(text, keep);
+        }
         let name = text.trim();
         if keep && what == Named::Presets {
             return self.search_presets(name);
@@ -618,6 +625,7 @@ impl Create {
                 self.project.patterns.get_mut(self.pattern).and_then(|p| p.marks.get_mut(i)).map(|m| &mut m.name)
             }
             Named::Clip(i) => self.project.clips.get_mut(i).map(|c| &mut c.name),
+            Named::Action => None,
             Named::Arrangement(i) => self.project.arrangements.get_mut(i).map(|a| &mut a.name),
             Named::Value(id) => return self.knob_typed(id, name),
             Named::Song(t) => return self.song_typed(t, name),
@@ -649,6 +657,7 @@ impl Create {
                 self.project.patterns.get(self.pattern).and_then(|p| p.marks.get(i)).map(|m| m.name.clone())
             }
             Named::Clip(i) => (i < self.project.clips.len()).then(|| self.clip_name(i)),
+            Named::Action => Some(self.list.finder.query.clone()),
             Named::Arrangement(i) => self.project.arrangements.get(i).map(|a| a.name.clone()),
             Named::Value(id) => self.knob_value(id),
             Named::Song(t) => self.song_value(t),
@@ -747,7 +756,7 @@ impl Create {
 
     /// Plays or stops the studio in the main mix, beside whatever the decks play.
     fn play(&mut self, s: &mut State) {
-        self.midi.paused = false;
+        self.midi.paused = None;
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
@@ -845,8 +854,9 @@ impl Create {
     fn press_now(&mut self, s: &mut State, t: Cr) {
         (self.grab, self.touch.lane_edit) = (None, false);
         // A touch anywhere takes the name typed so far.
-        if self.naming.is_some() {
-            self.typed_end(true);
+        // (The words that find an action are no name: a touch picks from the list, it does not press Enter.)
+        if let Some(what) = self.naming.as_ref().map(|n| n.0) {
+            self.typed_end(what != Named::Action);
         }
         // An open tool of the roll is kept by whatever else is pressed; an undo only puts its notes back.
         if !matches!(t, Cr::Roll(_) | Cr::Play | Cr::Click | Cr::More | Cr::Shield) && self.roll_leave(t == Cr::Undo) {
@@ -957,6 +967,7 @@ impl Create {
                 };
             }
             Cr::NewArrangement => {
+                self.midi.paused = None;
                 self.edit();
                 self.project.add_arrangement();
                 self.choose(Vec::new(), None);
