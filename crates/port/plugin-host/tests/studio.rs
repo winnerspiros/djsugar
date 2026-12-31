@@ -143,6 +143,16 @@ fn an_edit_keeps_the_plugin_running_wherever_it_moves() {
     assert!(close(play(&mut engine), 0.6));
     assert_eq!(studio.plugins().process(at(t, 1)), Some(id));
 
+    // A sound just asked for is not loaded over itself when the project brings it: a knob turned since stays.
+    let state = studio.plugins().state(at(t, 1)).unwrap();
+    let EffectKind::Plugin(kept) = &mut p.track_mut(t).unwrap().strip.inserts[1].kind else { unreachable!() };
+    kept.state = Some(state);
+    studio.load(&p, &bank);
+    studio.set_param(ParamId::new(t, Slot::Insert(1), 0), 0.5);
+    assert!(close(play(&mut engine), 0.4));
+    studio.set_param(ParamId::new(t, Slot::Insert(1), 0), 0.75);
+    assert!(close(play(&mut engine), 0.6));
+
     // Another parameter on the knob keeps its value until the knob is turned.
     let slot = &mut p.track_mut(t).unwrap().strip.inserts[1];
     let EffectKind::Plugin(kept) = &mut slot.kind else { unreachable!() };

@@ -309,6 +309,9 @@ struct Slotted {
     plugin: Mutex<PluginRef>,
     /// The state the project last gave: a new one there is loaded, one only the plugin has is left alone.
     given: Mutex<Option<Vec<u8>>>,
+    /// Nothing was turned here since [`Plugins::state`], and the moves in its window counted then.
+    fresh: AtomicBool,
+    counted: AtomicU32,
     place: Mutex<Place>,
     effect: bool,
     /// Knob values asked for, as `f32` bits; NaN leaves the plugin's own.
@@ -367,6 +370,8 @@ impl Slotted {
         Arc::new(Self {
             plugin: Mutex::new(p.clone()),
             given: Mutex::new(p.state.clone()),
+            fresh: AtomicBool::new(false),
+            counted: AtomicU32::new(0),
             place: Mutex::new(place),
             effect,
             title: Mutex::default(),
@@ -453,6 +458,7 @@ impl Slotted {
         for (i, v) in params.iter().enumerate().take(KNOBS) {
             // A knob just given to a parameter leaves it where it is until it is turned.
             if known.knobs.get(i) == p.knobs.get(i) && spec.get(i).is_some_and(|was| was != v) {
+                self.fresh.store(false, Ordering::Relaxed);
                 self.knobs[i].store(v.to_bits(), Ordering::Relaxed);
             }
         }
@@ -479,8 +485,12 @@ impl Slotted {
         let mut given = lock(&self.given);
         if p.state.is_some() && *given != p.state {
             given.clone_from(&p.state);
+            // One that was just asked for is what the plugin has already.
+            let has = known.state == p.state && self.fresh.load(Ordering::Relaxed);
             known.state.clone_from(&p.state);
-            if let (Some(state), Some(h)) = (&p.state, &*lock(&self.helper)) {
+            if let (Some(state), Some(h)) = (&p.state, &*lock(&self.helper))
+                && !(has && h.touched().0 == self.counted.load(Ordering::Relaxed))
+            {
                 self.knobs.iter().for_each(|k| k.store(f32::NAN.to_bits(), Ordering::Relaxed));
                 if h.load_state(state).is_err() {
                     return Err(());
@@ -775,7 +785,13 @@ impl Plugins {
     /// that still has an older one leaves the running plugin as it is. Waits for the plugin, a few seconds at worst.
     pub fn state(&self, place: Place) -> Option<Vec<u8>> {
         let slot = self.at(place)?;
-        let state = lock(&slot.helper).as_ref()?.save_state().ok()?;
+        slot.fresh.store(true, Ordering::Relaxed);
+        let state = {
+            let helper = lock(&slot.helper);
+            let h = helper.as_ref()?;
+            slot.counted.store(h.touched().0, Ordering::Relaxed);
+            h.save_state().ok()?
+        };
         lock(&slot.plugin).state = Some(state.clone());
         Some(state)
     }
@@ -783,6 +799,7 @@ impl Plugins {
     /// Loads one of its own presets, by the reference `djsugar_plugin_host::presets` lists. False when it can't.
     pub fn load_preset(&self, place: Place, reference: &str) -> bool {
         let Some(slot) = self.at(place) else { return false };
+        slot.fresh.store(false, Ordering::Relaxed);
         slot.knobs.iter().for_each(|k| k.store(f32::NAN.to_bits(), Ordering::Relaxed));
         lock(&slot.helper).as_ref().is_some_and(|h| h.load_preset(reference).is_ok())
     }
@@ -819,6 +836,7 @@ impl Hosted {
 
     fn turn(&self, index: usize, value: f32) {
         if let Some(k) = self.slot.knobs.get(index) {
+            self.slot.fresh.store(false, Ordering::Relaxed);
             k.store(value.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         }
     }
