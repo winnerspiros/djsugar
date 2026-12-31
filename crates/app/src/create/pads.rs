@@ -192,6 +192,11 @@ impl Sounds {
         self.multis.insert((path.to_owned(), n), loaded);
     }
 
+    /// Whether the multi-sample at `path` has been loaded, or tried.
+    pub fn has(&self, path: &Path, n: u16) -> bool {
+        self.multis.contains_key(&(path.to_owned(), n))
+    }
+
     fn drum(&mut self, n: u8) -> Arc<studio::Sample> {
         self.drums.entry(n).or_insert_with(|| Arc::new(drum_hit(usize::from(n), RATE as f32))).clone()
     }

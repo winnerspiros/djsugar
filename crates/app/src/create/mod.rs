@@ -6,6 +6,7 @@ pub mod arrange;
 pub mod borrow;
 pub mod browse;
 pub mod bundle;
+mod crew;
 pub mod cue;
 pub mod ear;
 pub mod export;
