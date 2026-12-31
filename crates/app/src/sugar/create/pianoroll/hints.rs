@@ -13,7 +13,6 @@ pub fn hint(t: Pr) -> (&'static str, &'static str) {
         Pr::Overview => ("The whole pattern: drag to the part to see", ""),
         Pr::Seam => ("Drag to give the lane more room, or less", ""),
         Pr::Menu(m) => (menu(m), ""),
-        Pr::Away | Pr::List => ("", ""),
         Pr::Mode(m) => mode(m),
         Pr::Channel(_) => ("Opens this channel's notes", ""),
         Pr::Snap(_) => ("Notes land on this: a bar down to a sixty-fourth, triplets, or anywhere", ""),
@@ -73,6 +72,8 @@ pub fn hint(t: Pr) -> (&'static str, &'static str) {
         Pr::Copying => ("Notes sent to another channel also stay here", ""),
         Pr::FindKey => ("Tells the song's key from its notes, and sets it", ""),
         Pr::Rekey => ("When the key is changed, every channel's notes go with it", ""),
+        // The ground round a list and the list's own say nothing; nor does a button that has no line yet.
+        _ => ("", ""),
     }
 }
 
