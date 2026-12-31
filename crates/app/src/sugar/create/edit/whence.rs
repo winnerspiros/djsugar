@@ -153,18 +153,21 @@ impl Whence {
         Whence(if most.is_empty() { cut(0.0) } else { most })
     }
 
-    /// Where the stretches `of` are in this document, from the first of them to the last, and how much slower than
-    /// they were each is, with how much of it that is so of. Where none of them is left, the place they were at.
-    fn find(&self, of: &Whence) -> (Range<f64>, Vec<(f64, f64)>) {
+    /// Where the stretches `of` are in this document, from the first of them to the last; the same stretches as they
+    /// are here; and how much slower than they were each is, with how much of it that is so of. Where none of them is
+    /// left, the place they were at.
+    fn find(&self, of: &Whence) -> (Range<f64>, Whence, Vec<(f64, f64)>) {
         let mut out: Option<Range<f64>> = None;
-        let (mut gone, mut how) = (None, Vec::new());
+        let (mut gone, mut here, mut how) = (None, Vec::new(), Vec::new());
         for want in &of.0 {
+            let known = here.len();
             for r in self.0.iter().filter(|r| r.of == want.of) {
                 let was = both(&r.was, &want.was);
                 if long(&was) < NEAR {
                     continue;
                 }
                 let now = r.put(&was);
+                here.push(Run { was: was.clone(), now: now.clone(), ..*r });
                 if long(&now) < NEAR {
                     gone.get_or_insert(now.start);
                     continue;
@@ -172,9 +175,13 @@ impl Whence {
                 how.push((long(&want.put(&was)), r.slower / want.slower));
                 out = Some(out.map_or(now.clone(), |o| o.start.min(now.start)..o.end.max(now.end)));
             }
+            // One that has not come in here yet, before it was pasted.
+            if here.len() == known {
+                here.push(want.clone());
+            }
         }
         let at = gone.unwrap_or_else(|| self.0.iter().map(|r| r.now.end).fold(0.0, f64::max));
-        (out.unwrap_or(at..at), how)
+        (out.unwrap_or(at..at), Whence(here), how)
     }
 }
 
@@ -214,9 +221,9 @@ impl Played {
 
     /// What the part `of` the file is made of.
     fn made(&self, of: Part) -> Whence {
-        // One with nothing in it says no more than where it is: it goes by another that is there.
-        let empty = |p: &&Followed| p.0.part == of.part && p.0.part.0 == p.0.part.1;
-        let known = self.own(of).or_else(|| self.parts.iter().find(empty));
+        // On another pad now, it goes by its part; all of the file says too little for that.
+        let same = |p: &&Followed| p.0.part == of.part && of.part != (0.0, 1.0);
+        let known = self.own(of).or_else(|| self.parts.iter().find(same));
         known.map_or_else(|| self.whence.part(of.part, self.long), |p| p.1.clone())
     }
 
@@ -232,7 +239,7 @@ impl Played {
                 }
                 let of = Part { channel, pad, layer, part: l.part };
                 let made = self.made(of);
-                let (at, slower) = d.whence.find(&made);
+                let (at, made, slower) = d.whence.find(&made);
                 how.extend(slower);
                 // One that plays all of the file still does, unless it was a part of it when it was opened.
                 if l.part != (0.0, 1.0) || self.own(of).is_some() {
@@ -373,6 +380,11 @@ mod tests {
         assert_eq!(bpm(kept(&middle, all, |d| slow(d, 0..1000))), 60.0);
     }
 
+    /// The document as `p` was opened from it.
+    fn doc_of(p: &Played) -> Doc {
+        Doc { whence: p.whence.clone(), ..doc() }
+    }
+
     /// The document `d` kept, and what of it `k` plays then.
     fn again(k: &mut Kit, was: &Played, d: &Doc, file: &str) -> Played {
         let mut parts = Vec::new();
@@ -404,8 +416,16 @@ mod tests {
         slow(&mut d, 0..1000);
         let second = again(&mut k, &first, &d, "b.wav");
         assert_eq!(k.bpm, Some(60.0));
+        // Kept again with nothing slowed since, it stays; and it is what it was once that is undone and kept.
+        let slowed = d.clone();
+        d.rework(0..2000, sound(2000), &[], 1.0);
+        let third = again(&mut k, &second, &d, "c.wav");
+        assert_eq!(k.bpm, Some(60.0));
+        let fourth = again(&mut k, &third, &doc_of(&first), "d.wav");
+        assert_eq!(k.bpm, Some(120.0));
+        let fifth = again(&mut k, &fourth, &slowed, "e.wav");
         slow(&mut d, 0..1000);
-        again(&mut k, &second, &d, "c.wav");
+        again(&mut k, &fifth, &d, "f.wav");
         assert_eq!(k.bpm, Some(60.0));
     }
 
@@ -446,5 +466,13 @@ mod tests {
         assert_eq!(k.cut_at(0.75), Some(4), "and one cut between the two");
         again(&mut k, &second, &at_first, "c.wav");
         near(&k, &[FOUR[0], FOUR[1], FOUR[2], (0.75, 0.875), (0.875, 1.0)]);
+        // One half cut out and on another pad since has all of itself back too.
+        let (mut k, first, at_first) = played(&FOUR);
+        let mut d = at_first.clone();
+        d.replace(0..125, Vec::new());
+        let second = again(&mut k, &first, &d, "b.wav");
+        k.swap(0, 3);
+        again(&mut k, &second, &at_first, "c.wav");
+        near(&k, &[FOUR[3], FOUR[1], FOUR[2], FOUR[0]]);
     }
 }
