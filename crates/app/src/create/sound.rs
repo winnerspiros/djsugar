@@ -73,21 +73,38 @@ impl Default for Edit {
     }
 }
 
-/// What a sample was heard to be: its tempo and key, when found.
+/// What a sample was heard to be: its tempo and key, or the one note it plays, when found.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Heard {
     pub bpm: Option<f64>,
     /// Tonic 0 (C) to 11, and whether minor.
     pub key: Option<(u8, bool)>,
+    /// The note of a sound that is one note (an 808, a kick, a bell): its key, cents after the point.
+    pub note: Option<f32>,
 }
 
-/// Listens to a sample for its tempo and key.
+/// Listens to a sample for its tempo, its key and its one note.
 pub fn hear(s: &Sample) -> Heard {
     let frames: Vec<[f32; 2]> = s.left.iter().zip(&s.right).map(|(l, r)| [*l, *r]).collect();
     let rate = s.rate as u32;
     Heard {
         bpm: sugar_analysis::grid(rate, &frames).map(|g| g.bpm).filter(|b| (40.0..=240.0).contains(b)),
         key: sugar_analysis::key(rate, &frames).map(|k| (k.tonic, k.minor)),
+        note: pitch::note(s, 0, s.len()),
+    }
+}
+
+/// Semitones that fit a sound heard as `heard` to a song in `root` (`minor`). One note goes to the song's
+/// nearest root, the cents it is off with it, so an 808 or a kick is in tune with the song; anything else
+/// goes by its key.
+pub fn fit_shift(heard: Heard, root: u8, minor: bool) -> f32 {
+    match (heard.note, heard.key) {
+        (Some(note), _) => {
+            let up = (f32::from(root % 12) - note).rem_euclid(12.0);
+            if up > 6.0 { up - 12.0 } else { up }
+        }
+        (None, Some(key)) => f32::from(key_shift(key, root, minor)),
+        (None, None) => 0.0,
     }
 }
 
@@ -130,8 +147,7 @@ impl Edit {
         if self.reverse {
             out = out.reversed();
         }
-        let shift = f32::from(self.semis)
-            + if self.fit_key { heard.key.map_or(0.0, |k| f32::from(key_shift(k, root, minor))) } else { 0.0 };
+        let shift = f32::from(self.semis) + if self.fit_key { fit_shift(heard, root, minor) } else { 0.0 };
         let ratio = match heard.bpm {
             Some(from) if self.fit_tempo => from / bpm.max(20.0),
             _ => 1.0,
@@ -217,11 +233,42 @@ mod tests {
     }
 
     #[test]
+    fn one_note_is_fitted_to_the_songs_nearest_root_cents_and_all() {
+        let note = |n| Heard { note: Some(n), key: Some((4, true)), ..Heard::default() };
+        // An 808 a little sharp of A1 in a song in C goes up to C2; one on F# goes either way, so up.
+        assert!((fit_shift(note(33.2), 0, false) - 2.8).abs() < 1e-4);
+        assert!((fit_shift(note(38.9), 0, true) + 2.9).abs() < 1e-4, "D2 a little flat comes down");
+        assert_eq!(fit_shift(note(42.0), 0, false), 6.0);
+        assert_eq!(fit_shift(note(57.0), 9, true), 0.0, "already the root");
+        assert_eq!(fit_shift(note(57.0), 21, true), 0.0, "whatever octave the root is given in");
+        let chord = Heard { key: Some((2, false)), ..Heard::default() };
+        assert_eq!((fit_shift(chord, 0, false), fit_shift(Heard::default(), 0, false)), (-2.0, 0.0), "the rest by key");
+
+        // Heard and fitted for real: a tone a quarter tone under A2 comes out on the C nearest to it.
+        let rate = 48_000.0;
+        let tone = |key: f32| {
+            let hz = 440.0 * 2f32.powf((key - 69.0) / 12.0);
+            Sample::mono(
+                rate,
+                (0..24_000).map(|i| 0.4 * (std::f32::consts::TAU * hz * i as f32 / rate).sin()).collect(),
+            )
+        };
+        let s = tone(44.5);
+        let heard = hear(&s);
+        assert!(heard.note.is_some_and(|n| (n - 44.5).abs() < 0.05), "{heard:?}");
+        let e = Edit { fit_key: true, ..Edit::default() };
+        let (out, _) = e.apply(&s, heard, 120.0, 0, false);
+        let now = pitch::note(&out, 0, out.len());
+        assert!(now.is_some_and(|n| (n - 48.0).abs() < 0.08), "{now:?}");
+        assert!(out.len().abs_diff(s.len()) < 480, "as long as it was: {}", out.len());
+    }
+
+    #[test]
     fn an_edit_trims_reverses_and_slices_on_the_beat() {
         let rate = 1000.0;
         let s = Sample::mono(rate, (0..4000).map(|i| i as f32 / 4000.0).collect());
         let e = Edit { start: 0.5, reverse: true, slicing: Slicing::Beats, ..Edit::default() };
-        let heard = Heard { bpm: Some(120.0), key: None };
+        let heard = Heard { bpm: Some(120.0), ..Heard::default() };
         let (out, slices) = e.apply(&s, heard, 100.0, 0, false);
         assert_eq!(out.len(), 2000);
         assert!(out.left[0] > out.left[1999], "reversed");
@@ -233,7 +280,7 @@ mod tests {
         let rate = 8000.0;
         let s = Sample::mono(rate, (0..8000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect());
         let e = Edit { fit_tempo: true, ..Edit::default() };
-        let (out, _) = e.apply(&s, Heard { bpm: Some(120.0), key: None }, 60.0, 0, false);
+        let (out, _) = e.apply(&s, Heard { bpm: Some(120.0), ..Heard::default() }, 60.0, 0, false);
         assert!((out.len() as f32 / 16_000.0 - 1.0).abs() < 0.01, "{}", out.len());
     }
 

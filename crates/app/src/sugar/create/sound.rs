@@ -17,7 +17,7 @@ use sugar_ui::{Painter, Style};
 
 use super::{BODY, Cr, Create, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
 use crate::create::look;
-use crate::create::sound::{Edit, Heard, Slicing, TUNE_MOST, hear, key_shift};
+use crate::create::sound::{Edit, Heard, Slicing, TUNE_MOST, fit_shift, hear};
 use crate::create::{Note, SCALES, STEP, Sound, ear};
 use crate::state::{State, Target};
 
@@ -69,15 +69,14 @@ pub enum Sp {
 /// Its file, peaks, seconds, tempo and key, and where it can be cut.
 type Look = (PathBuf, Vec<f32>, f32, Heard, Cuts);
 
-/// The hits found in a sample, the markers in its file, its length in frames and their rate; the one note it
-/// plays, when it has one, and the notes of the tune in it.
+/// The hits found in a sample, the markers in its file, its length in frames and their rate, and the notes of
+/// the tune in it.
 #[derive(Debug, Default)]
 struct Cuts {
     hits: usize,
     marks: Vec<usize>,
     frames: usize,
     rate: f32,
-    note: Option<f32>,
     tune: Vec<Sung>,
     /// The tune's notes from their attacks, each with the key heard in it.
     notes: Vec<ear::Found>,
@@ -412,16 +411,16 @@ impl Create {
     }
 
     /// Semitones the open sample's edit moves it: its pitch steps and its fit to the song's key.
-    fn sample_shift(&self, e: &Edit, heard: &Heard) -> i8 {
+    fn sample_shift(&self, e: &Edit, heard: &Heard) -> f32 {
         let p = &self.project;
         let minor = SCALES[p.scale.min(SCALES.len() - 1)].1.contains(&3);
-        e.semis + heard.key.filter(|_| e.fit_key).map_or(0, |k| key_shift(k, p.root % 12, minor))
+        f32::from(e.semis) + if e.fit_key { fit_shift(*heard, p.root % 12, minor) } else { 0.0 }
     }
 
     /// The one note the open sample plays as edited, as a key with cents after the point, when it has one.
     fn sample_note(&self) -> Option<f32> {
-        let (e, heard, cuts) = self.looked()?;
-        Some(cuts.note? + f32::from(self.sample_shift(&e, heard)))
+        let (e, heard, _) = self.looked()?;
+        Some(heard.note? + self.sample_shift(&e, heard))
     }
 
     /// Whether the open sample's root key and tune are the ones its own note asks for.
@@ -460,7 +459,7 @@ impl Create {
         }
         // Fitted to the song's tempo, a beat heard in it is a beat of the song.
         let bpm = heard.bpm.filter(|_| e.fit_tempo).unwrap_or(f64::from(self.project.bpm));
-        let shift = self.sample_shift(&e, heard);
+        let shift = self.sample_shift(&e, heard).round() as i8;
         let mut notes = ear::notes(sung, cuts.rate, bpm, span);
         if notes.is_empty() {
             return say(s, "No tune heard in it".to_owned());
@@ -632,9 +631,9 @@ impl Create {
             let marks = crate::create::cue::read(&path);
             let tune = if secs <= TUNE_MOST { pitch::tune(&s) } else { Vec::new() };
             let onsets = Onsets::find(&s);
-            let (note, notes) = (pitch::note(&s, 0, s.len()), ear::found(&s, &tune, &onsets.at(0.6)));
+            let notes = ear::found(&s, &tune, &onsets.at(0.6));
             let hits = onsets.slices(0.6).len();
-            let cuts = Cuts { hits, marks, frames: s.len(), rate: s.rate, note, tune, notes };
+            let cuts = Cuts { hits, marks, frames: s.len(), rate: s.rate, tune, notes };
             let heard = hear(&s);
             if let Ok(mut o) = out.lock() {
                 *o = Some((path, peaks, secs, heard, cuts));
@@ -809,9 +808,9 @@ impl Create {
         let info = match &self.panel.look {
             Some((_, _, secs, h, _)) => {
                 let bpm = h.bpm.map_or_else(|| "no beat".to_owned(), |b| format!("{b:.0} BPM"));
-                let key = h.key.map_or_else(String::new, |(t, m)| {
-                    format!(" - {}", sugar_analysis::Key { tonic: t, minor: m }.name())
-                });
+                // One note is named as the note it is; anything else by its key.
+                let key = h.key.map(|(t, m)| sugar_analysis::Key { tonic: t, minor: m }.name());
+                let key = h.note.map(ear::name).or(key).map_or_else(String::new, |k| format!(" - {k}"));
                 format!("{secs:.1} s - {bpm}{key}")
             }
             None => "Listening...".to_owned(),
@@ -1157,8 +1156,13 @@ mod tests {
         let mut s = state();
         let c = sample(&mut s);
         press(&mut s, Sp::Slicing);
-        s.create.panel.look =
-            Some(("/x/loop.wav".into(), vec![0.5; 8], 2.0, Heard { bpm: Some(120.0), key: None }, Cuts::default()));
+        s.create.panel.look = Some((
+            "/x/loop.wav".into(),
+            vec![0.5; 8],
+            2.0,
+            Heard { bpm: Some(120.0), ..Heard::default() },
+            Cuts::default(),
+        ));
         press(&mut s, Sp::ToPattern);
         let notes = &s.create.project.patterns[s.create.pattern].notes[c];
         let keys: Vec<u8> = notes.iter().map(|n| n.pitch).collect();
@@ -1167,8 +1171,13 @@ mod tests {
     }
 
     fn looked(s: &mut State, cuts: Cuts) {
-        let heard = Heard { bpm: Some(120.0), key: None };
+        let heard = Heard { bpm: Some(120.0), ..Heard::default() };
         s.create.panel.look = Some(("/x/loop.wav".into(), vec![0.5; 8], 2.0, heard, cuts));
+    }
+
+    /// The sample looked at is heard to play the one note `note`.
+    fn heard_note(s: &mut State, note: f32) {
+        s.create.panel.look.as_mut().expect("looked at").3.note = Some(note);
     }
 
     #[test]
@@ -1181,7 +1190,8 @@ mod tests {
         };
         press(&mut s, Sp::Tune);
         assert_eq!(knobs(&s), (60.0, 0.0), "nothing heard yet, nothing done");
-        looked(&mut s, Cuts { note: Some(33.25), ..Cuts::default() });
+        looked(&mut s, Cuts::default());
+        heard_note(&mut s, 33.25);
         press(&mut s, Sp::Pitch(1));
         press(&mut s, Sp::Tune);
         let (root, tune) = knobs(&s);
@@ -1309,7 +1319,8 @@ mod tests {
         looked(&mut s, Cuts::default());
         assert!(drawn(&mut s, Sp::Tune).is_none() && drawn(&mut s, Sp::ToNotes).is_none());
         let sung = |from, key| Sung { from, to: from + 9000, key, level: 1.0 };
-        looked(&mut s, Cuts { note: Some(45.0), tune: vec![sung(0, 60), sung(9000, 62)], ..Cuts::default() });
+        looked(&mut s, Cuts { tune: vec![sung(0, 60), sung(9000, 62)], ..Cuts::default() });
+        heard_note(&mut s, 45.0);
         for t in [Sp::Tune, Sp::ToNotes, Sp::Reset] {
             let r = drawn(&mut s, t).unwrap_or_else(|| panic!("{t:?}"));
             assert!(r.h >= 36.0 && r.w >= TOUCH && r.x + r.w <= 890.5, "{t:?}: {r:?}");
