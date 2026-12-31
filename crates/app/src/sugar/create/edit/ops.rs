@@ -6,7 +6,7 @@ use djsugar_studio::dsp::db_to_gain;
 use djsugar_studio::fx::{Block, EffectSpec, MOST};
 use djsugar_studio::loudness::{BANDS, match_eq, measure};
 
-use super::{repair, spectrum};
+use super::{repair, spectrum, warp};
 use crate::create::curve;
 
 /// A stem of a split song kept alone, or taken out.
@@ -95,6 +95,14 @@ pub enum Op {
     Match(Box<[f32; BANDS.len()]>, f32),
     /// Its end led into its start by what comes before the start, so it goes round without a click.
     Round,
+    /// Each place pulled to another, all of it so many frames long after; drums keep their attacks.
+    Warp {
+        pulls: Vec<warp::Pull>,
+        end: usize,
+        drums: bool,
+    },
+    /// Notes moved to other keys.
+    Tune(Vec<warp::Shift>),
     /// The volume and pan drawn over the whole sound.
     Shape(Box<Drawn>),
     Voice(Voices),
@@ -148,6 +156,8 @@ impl Op {
             Op::Effect(i) => i.kind.name(),
             Op::Match(..) => "Match",
             Op::Round => "Smooth loop",
+            Op::Warp { .. } => "Warp",
+            Op::Tune(_) => "Tune notes",
             Op::Shape(_) => "Drawn levels",
             Op::Voice(Voices::Only) => "Voice only",
             Op::Voice(Voices::Without) => "No voice",
@@ -293,6 +303,12 @@ impl Op {
             Op::Effect(i) => return effect(i, &s, 0, 0),
             Op::Match(to, share) => return effect(&matched(&s, to, *share), &s, 0, 0),
             Op::Round => return round(&s, 0, 0),
+            Op::Warp { pulls, end, drums } => {
+                let sound = if *drums { warp::drums(&s, *end, pulls) } else { warp::bend(&s, *end, pulls, &[]) };
+                let starts = std::iter::once(0).chain(pulls.iter().map(|p| p.1)).collect();
+                return Ok(Done { starts, ..Done::new(sound) });
+            }
+            Op::Tune(notes) => warp::bend(&s, n, &[], notes),
             Op::Shape(d) => {
                 d.put_on(&mut s);
                 s
