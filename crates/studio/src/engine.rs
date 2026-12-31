@@ -41,6 +41,11 @@ pub enum Command {
         velocity: f32,
         every: Tick,
     },
+    /// A live note let go that an arpeggio's hold does not keep: one only heard for a moment.
+    LetGo {
+        track: u16,
+        key: u8,
+    },
     /// How a sounding note is played now (MPE): `bend` in semitones, `pressure` and `slide` 0 to 1.
     Expression {
         track: u16,
@@ -465,6 +470,7 @@ impl Engine {
             Command::Param(id, v) => self.graph.set_param(id, v),
             Command::Note { track, key, velocity } => self.graph.note(track, key, velocity),
             Command::Repeat { track, key, velocity, every } => self.repeat(track, key, velocity, every),
+            Command::LetGo { track, key } => self.graph.let_go(track, key),
             Command::Expression { track, key, bend, pressure, slide } => {
                 self.graph.expression(track, key, bend, pressure, slide)
             }

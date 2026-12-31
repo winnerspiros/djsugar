@@ -11,11 +11,11 @@ use studio::fx::{EffectKind, EffectSpec, KeyTap};
 use studio::instrument::sampler::knob;
 use studio::instrument::wavetable::Sheet;
 use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
-use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot};
+use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot, WHEEL, WHEEL_SONG};
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 
 use super::crew::{Crew, Kept};
-use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, of_song};
+use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, of_song};
 use super::pads::Sounds;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
@@ -518,6 +518,25 @@ fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Op
     Some((to, knob.scale, Box::new(move |place| knob.value(place))))
 }
 
+/// What a line of the song turns in the engine for knob `id`. A pitch is a wheel over notes laid out at the knob's own:
+/// the channel's, or one for each channel the song's pitch moves.
+fn ridden(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Vec<(ParamId, Scale, Reads)> {
+    let wheel = |n: usize, index: u8, own: f32| {
+        let (track, knob) = (tracks.get(n).copied().flatten()?, p.knob(id)?);
+        let read: Reads = Box::new(move |place| knob.value(place) - own);
+        Some((ParamId::new(track, Slot::Source, index), knob.scale, read))
+    };
+    if id == SONG_PITCH {
+        let tunes = p.channels.iter().enumerate().filter(|(_, c)| c.pitched());
+        return tunes.filter_map(|(n, _)| wheel(n, WHEEL_SONG, p.pitch)).collect();
+    }
+    if (id.slot, id.index) == (Slot::Source, CHANNEL_PITCH) {
+        let n = usize::from(id.strip);
+        return p.channels.get(n).and_then(|c| wheel(n, WHEEL, c.pitch)).into_iter().collect();
+    }
+    aimed(p, tracks, strips, id).into_iter().collect()
+}
+
 /// The engine's project for `clips`, the song's step `shift` before the engine's, reading sound files not yet in
 /// `decoded`. The clips are placed where the engine plays them.
 pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded) -> Built {
@@ -707,14 +726,16 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     }
     for c in clips.iter().filter(|c| !c.mute) {
         let Kind::Automation { param, points } = &c.kind else { continue };
-        let Some((to, scale, value)) = aimed(p, &tracks, &strips, *param) else { continue };
         let (at, len) = (fine(c.at_ticks()), fine(c.len_ticks()) as f64);
-        let mut lane = Lane::new(to);
-        lane.scale = scale;
         let tick = |share: f32| at + (f64::from(share) * len) as i64;
-        lane.points = points.iter().map(|q| Point { ease: q.ease, ..Point::new(tick(q.at), value(q.level)) }).collect();
-        if let Some(s) = sp.strip_mut(to.strip) {
-            s.automation.push(lane);
+        for (to, scale, value) in ridden(p, &tracks, &strips, *param) {
+            let mut lane = Lane::new(to);
+            lane.scale = scale;
+            let point = |q: &super::Point| Point { ease: q.ease, ..Point::new(tick(q.at), value(q.level)) };
+            lane.points = points.iter().map(point).collect();
+            if let Some(s) = sp.strip_mut(to.strip) {
+                s.automation.push(lane);
+            }
         }
     }
     decoded.settle();
@@ -1235,6 +1256,23 @@ mod tests {
         }
         assert!(engine_knob(&p, &b.tracks, &b.strips, TEMPO, 0.3).is_none());
         assert!(engine_knob(&p, &b.tracks, &b.strips, ParamId::new(4, Slot::Source, CHANNEL_PITCH), 0.3).is_none());
+    }
+
+    #[test]
+    fn a_line_on_a_pitch_turns_the_wheel_of_each_channel_it_moves() {
+        let mut p = Project::default();
+        (p.pitch, p.channels[4].pitch) = (2.0, 7.0);
+        for param in [ParamId::new(4, Slot::Source, CHANNEL_PITCH), SONG_PITCH] {
+            p.clips.push(Clip::new(1, 0, 16, Kind::Automation { param, points: vec![At::new(0.0, 0.5)] }));
+        }
+        let b = built(&p);
+        let lanes = |c: usize| -> Vec<(u8, f32)> {
+            let strip = b.project.strip(b.tracks[c].unwrap()).unwrap();
+            strip.automation.iter().map(|l| (l.param.index, l.points[0].value)).collect()
+        };
+        assert_eq!(lanes(4), [(WHEEL, -7.0), (WHEEL_SONG, -2.0)], "from where the notes were laid out");
+        let drums: Vec<usize> = (0..p.channels.len()).filter(|&c| !p.channels[c].pitched()).collect();
+        assert!(!drums.is_empty() && drums.iter().all(|&c| lanes(c).is_empty()), "drums stay as they are");
     }
 
     #[test]

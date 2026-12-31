@@ -13,6 +13,21 @@ pub struct Sync {
     pub timecode: bool,
     /// The clock runs on while nothing plays, for gear that drifts when it stops.
     pub keeps_on: bool,
+    /// Machine commands (MMC) go out with the clock, for recorders that know no clock.
+    pub mmc: bool,
+    /// Which transport buttons of the gear work Create's.
+    pub buttons: Buttons,
+}
+
+/// What of the gear's own transport is listened to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Buttons {
+    None,
+    /// Machine commands, which nothing sends by itself.
+    #[default]
+    Mmc,
+    /// A drum machine's Start and Stop too.
+    All,
 }
 
 fn file() -> Option<PathBuf> {
@@ -31,6 +46,9 @@ impl Sync {
                 ["follow", port] => s.follow = Some(port.to_owned()),
                 ["timecode"] => s.timecode = true,
                 ["keeps on"] => s.keeps_on = true,
+                ["mmc"] => s.mmc = true,
+                ["buttons", "none"] => s.buttons = Buttons::None,
+                ["buttons", "all"] => s.buttons = Buttons::All,
                 _ => {}
             }
         }
@@ -42,7 +60,14 @@ impl Sync {
         if let Some(p) = &self.follow {
             t += &format!("follow\t{p}\n");
         }
-        for (on, line) in [(self.timecode, "timecode\n"), (self.keeps_on, "keeps on\n")] {
+        let lines = [
+            (self.timecode, "timecode\n"),
+            (self.keeps_on, "keeps on\n"),
+            (self.mmc, "mmc\n"),
+            (self.buttons == Buttons::None, "buttons\tnone\n"),
+            (self.buttons == Buttons::All, "buttons\tall\n"),
+        ];
+        for (on, line) in lines {
             t += if on { line } else { "" };
         }
         t
@@ -82,7 +107,13 @@ mod tests {
 
     #[test]
     fn what_keeps_time_is_kept_as_it_was() {
-        let mut s = Sync { follow: Some("Drum box".into()), timecode: true, ..Sync::default() };
+        let mut s = Sync {
+            follow: Some("Drum box".into()),
+            timecode: true,
+            mmc: true,
+            buttons: Buttons::All,
+            ..Sync::default()
+        };
         s.toggle("Synth A");
         s.toggle("Synth\u{a0}B");
         s.nudge("Synth A", -12.0);

@@ -4,10 +4,12 @@
 mod boom;
 mod deep;
 mod fm;
+mod heard;
 mod more;
 mod pluck;
 mod quick;
 mod tables;
+pub mod tags;
 
 use super::deep::at;
 use super::{InstrumentSpec, Kind};

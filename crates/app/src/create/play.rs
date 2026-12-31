@@ -95,6 +95,13 @@ pub fn worked_out(p: &Project, pat: &Pattern, c: usize) -> Vec<Note> {
     figure.run(figure.chords(given)).into_iter().map(note).collect()
 }
 
+/// The step of channel `c`'s arpeggio pattern heard `at` steps into `pat` as it plays round.
+pub fn arp_step(p: &Project, pat: &Pattern, c: usize, at: f32) -> Option<usize> {
+    let (given, round) = given(p, pat, pat.ticks() / STEP, c, Voice::new(p, c, None));
+    let figure = p.channels[c].play.figure((p.root, p.scale), 0.0, p.channels[c].pitched());
+    figure.step_at(&given, (at * STEPS as f32) as i64 % round.max(1))
+}
+
 /// Channel `from`'s part of pattern `pat`, `whole` steps long, as channel `v` plays it, itself or one layered under
 /// it, and the engine's ticks it repeats after.
 pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (Vec<studio::Note>, i64) {
@@ -305,6 +312,20 @@ mod tests {
         assert_eq!(heard(&p, 4), [(0, 28, 60), (24, 12, 72), (48, 28, 60), (72, 12, 72)]);
         p.channels[4].play.gate = 50;
         assert_eq!(heard(&p, 4)[1], (24, 6, 72), "the channel's gate shortens it further");
+    }
+
+    #[test]
+    fn the_step_of_the_pattern_heard_is_known_as_the_pattern_plays_round() {
+        let mut p = bass(&[Note::new(0, 192, 60, 100), Note::new(240, 96, 55, 80)]);
+        let play = &mut p.channels[4].play;
+        (play.arp, play.arp_step, play.run.count) = (Arp::Up, STEP, 3);
+        let at = |p: &Project, step: f32| p.arp_step(0, 4, step);
+        assert_eq!(
+            [0.5, 1.2, 4.0, 9.0, 10.1, 11.9, 17.5].map(|s| at(&p, s)),
+            [Some(0), Some(1), Some(1), None, Some(0), Some(1), Some(1)]
+        );
+        p.channels[4].play.arp = Arp::Off;
+        assert_eq!(at(&p, 0.5), None);
     }
 
     #[test]

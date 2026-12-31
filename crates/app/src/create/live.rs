@@ -165,13 +165,13 @@ pub struct Moved {
 /// The channels that play hardware synths: each one's port and MIDI channel, and the synths' handle.
 type Gear = Arc<Mutex<Option<(Synths, HashMap<u16, (Arc<str>, u8)>)>>>;
 
-/// Plays a key on `a`'s channel out of its port, if it is a hardware synth.
-fn out(gear: &Gear, a: Aim, vel: u8) {
+/// Plays a key on `a`'s channel out of its port, if it is a hardware synth; `held` as its arpeggio may hold it on.
+fn out(gear: &Gear, a: Aim, vel: u8, held: bool) {
     if let Ok(g) = gear.lock()
         && let Some((synths, to)) = &*g
-        && let Some((port, ch)) = to.get(&a.channel)
+        && to.contains_key(&a.channel)
     {
-        synths.now(port, if vel > 0 { [0x90 | ch, a.key, vel] } else { [0x80 | ch, a.key, 64] });
+        synths.key(a.channel, a.key, vel, held);
     }
 }
 
@@ -281,6 +281,11 @@ impl Live {
     pub fn sync(&mut self, p: &Project, what: What) -> bool {
         self.studio.collect();
         let plan = self.plan;
+        // Who plays what and which gear turns it change nothing of the sound.
+        if let Some((b, ..)) = self.built.as_mut().filter(|(b, ..)| b.zones != p.zones || b.ties != p.ties) {
+            b.zones.clone_from(&p.zones);
+            b.ties.clone_from(&p.ties);
+        }
         self.turn(p, what);
         // A plugin that finished loading or stopped changes how late its strip is: the graph is made anew.
         // So is it once a long sound is ready that the last one played without.
@@ -504,6 +509,9 @@ impl Live {
     /// Every note let go of, whatever holds it.
     pub fn panic(&self) {
         self.studio.send(Command::Panic);
+        if let Some(s) = &self.synths {
+            s.panic();
+        }
     }
 
     pub fn playing(&self) -> bool {
@@ -537,8 +545,11 @@ impl Live {
     /// Plays `key` on `channel`'s track at `velocity`, or lets it go at 0: to hear a sound as it is picked.
     pub fn audition(&self, channel: usize, key: u8, velocity: f32) {
         if let Some(track) = self.tracks.get(channel).copied().flatten() {
-            self.studio.notes().note(track, key, velocity);
-            out(&self.gear, Aim { channel: channel as u16, track, key }, (velocity * 127.0) as u8);
+            self.studio.send(match velocity > 0.0 {
+                true => Command::Note { track, key, velocity },
+                false => Command::LetGo { track, key },
+            });
+            out(&self.gear, Aim { channel: channel as u16, track, key }, (velocity * 127.0) as u8, false);
         }
     }
 
@@ -609,11 +620,14 @@ impl Live {
             // A key tied while it was down is still let go of.
             let off = m[0] & 0xf0 == 0x80 || m[0] & 0xf0 == 0x90 && m[2] == 0;
             let ends = off && sounding.iter().any(|s| (s.0, s.1) == (part, m[1] & 0x7f));
-            if !ends && (rules.is_quiet(device, m) || map.is_some_and(|x| x.message(m).is_some())) {
+            // One whose knobs work nothing here plays with all of them, as a keyboard's own.
+            let works = seat.is_none_or(|s| s.knobs);
+            if works && !ends && (rules.is_quiet(device, m) || map.is_some_and(|x| x.message(m).is_some())) {
                 return;
             }
-            // Keys on a channel not listened to are not struck, but one held from before is let go of.
-            if down && seat.and_then(|s| s.only).is_some_and(|only| only != c) {
+            // What is on a channel not listened to does nothing, but a key held from before is let go of.
+            let held = matches!(m[0] & 0xf0, 0x80 | 0x90) && !down;
+            if !held && seat.and_then(|s| s.only).is_some_and(|only| only != c) {
                 return;
             }
             // A hardware synth is sent the wheels, pedals and pressure as they are.
@@ -638,7 +652,7 @@ impl Live {
                             continue;
                         }
                         notes.note(a.track, a.key, f32::from(vel) / 127.0);
-                        out(&gear, a, vel);
+                        out(&gear, a, vel, true);
                         let tick = notes.telemetry().tick();
                         let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel, tick, along: n > 0 });
                     }
@@ -650,7 +664,7 @@ impl Live {
                         }
                         notes.repeat(a.track, a.key, 0.0, 0);
                         notes.note(a.track, a.key, 0.0);
-                        out(&gear, a, 0);
+                        out(&gear, a, 0, true);
                         let tick = notes.telemetry().tick();
                         let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick, along: false });
                         false
@@ -1108,7 +1122,9 @@ mod tests {
             sink("Keys", m);
         }
         let to = |b| ("Synth".to_owned(), b);
-        let want = [[0xb2, 74, 127], [0xe2, 0, 80], [0xb2, 64, 127], [0x92, 60, 100], [0xd2, 9, 0]].map(to);
+        let mut want = [[0xb2, 74, 127], [0xe2, 0, 80], [0xb2, 64, 127], [0x90, 60, 100], [0xd2, 9, 0]].map(to);
+        // The key goes by way of the channel's chord and arpeggio.
+        want[3].0 = "channel 4".into();
         assert_eq!(sent(), want);
         live.aim(0);
         sink("Keys", [0xe0, 0, 64]);
@@ -1211,6 +1227,20 @@ mod tests {
             })
             .collect();
         let want = [(3, 60, 100, false), (4, 60, 90, false), (0, 72, 90, true)];
+        // Set to play one key's channel elsewhere: no graph is made for that, and it is so at once.
+        let mut q = p.clone();
+        q.zones[0].to = To::Open;
+        assert!(!live.sync(&q, What::Pattern(0)));
+        // Its pads are a map's buttons, until its knobs are told to work nothing.
+        d.set("Upper", |x| (x.only, x.template) = (None, super::super::devices::Template::Named("MIDImix".into())));
+        for (knobs, plays) in [(true, false), (false, true)] {
+            d.set("Upper", |x| x.knobs = knobs);
+            live.seat(&d, super::super::gear::built_in());
+            sink("Upper", [0x90, 1, 90]);
+            let heard = live.heard();
+            let to = heard.iter().any(|h| matches!(h, Heard::Down { channel: 0, key: 1, .. }));
+            assert_eq!(to, plays, "{heard:?}");
+        }
         assert_eq!(got, want, "a fixed touch, a layer an octave up, and a channel not listened to left out");
     }
 }

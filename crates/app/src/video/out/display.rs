@@ -2,7 +2,7 @@
 //! each one's newest picture here; what draws on this platform's displays takes it at the display's own rate.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::Frame;
 
@@ -79,7 +79,7 @@ pub fn post(display: u32, f: &Frame, level: f32, plain: bool, rate: u32) {
 /// The displays posted to lately, each with its rate: those still wanted open.
 pub fn wanted() -> Vec<(u32, u32)> {
     let mut b = board();
-    b.posts.retain(|p| p.at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)));
+    b.posts.retain(|p| p.at.is_some_and(|t| t.elapsed().as_secs() < 2));
     b.posts.iter().map(|p| (p.display, p.rate)).collect()
 }
 

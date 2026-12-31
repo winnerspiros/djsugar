@@ -7,8 +7,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use djsugar_controllers::port::Port;
+use djsugar_studio::figure::{Figure, Player};
 use djsugar_studio::param::Slot;
-use djsugar_studio::{Telemetry, automation, sequence};
+use djsugar_studio::{Telemetry, TempoMap, automation, sequence};
 
 use super::render::Built;
 use super::{MidiOut, Project, Sound};
@@ -43,6 +44,19 @@ pub struct Score {
     pub rate: f64,
     /// Where the music starts and comes round to.
     pub from: u64,
+    /// The channels keys are played live on.
+    pub live: Vec<Way>,
+    pub tempo: Option<TempoMap>,
+}
+
+/// Where keys played live on a channel go, and what its chord and arpeggio make of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+    /// The channel's place in the rack, its port's among the score's, and the MIDI channel.
+    pub channel: u16,
+    pub port: u16,
+    pub on: u8,
+    pub figure: Figure,
 }
 
 /// Bank and program changes that set a synth up, and its knobs that were turned.
@@ -60,17 +74,21 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
     let mut tempo = b.project.tempo.clone();
     tempo.prepare(f64::from(rate));
     let mut s = Score { rate: f64::from(rate), from: tempo.sample_at(from as f64) as u64, ..Score::default() };
-    for (ch, id) in p.channels.iter().zip(&b.tracks) {
+    for (place, (ch, id)) in (0..).zip(p.channels.iter().zip(&b.tracks)) {
         let (Sound::Midi(m), Some(t)) = (&ch.sound, id.and_then(|id| b.project.track(id))) else { continue };
-        if m.port.is_empty() || t.strip.mute {
+        if m.port.is_empty() {
             continue;
         }
         let port = s.ports.iter().position(|x| *x == m.port).unwrap_or_else(|| {
             s.ports.push(m.port.clone());
             s.ports.len() - 1
         }) as u16;
-        s.set.extend(set_up(port, m));
         let c = m.channel & 0xf;
+        s.live.push(Way { channel: place, port, on: c, figure: t.figure });
+        s.set.extend(set_up(port, m));
+        if t.strip.mute {
+            continue;
+        }
         for e in sequence::events(t, &b.project.patterns, &tempo) {
             let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
             let bytes = match e.velocity > 0.0 {
@@ -93,6 +111,7 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
     // Notes are let go of before others start, and the knobs turned in between.
     let turn = |l: &Line| [0x80, 0xb0, 0x90].iter().position(|k| *k == l.bytes[0] & 0xf0);
     s.lines.sort_by_key(|l| (l.at, turn(l)));
+    s.tempo = Some(tempo);
     s
 }
 
@@ -115,6 +134,9 @@ fn news<'a>(old: &'a Score, new: &'a Score) -> impl Iterator<Item = (&'a str, [u
 enum Say {
     Score(Score),
     Now(Arc<str>, [u8; 3]),
+    /// A key of a channel, let go at velocity 0; whether its arpeggio may hold it on.
+    Key(u16, u8, u8, bool),
+    Panic,
 }
 
 /// Where the engine is between its buffers.
@@ -251,12 +273,17 @@ impl Synths {
         Synths(tx)
     }
 
-    /// Synths that only note what they are sent, and what tells it since it was last asked.
+    /// Synths that only note what they are sent, and what tells it since it was last asked; a key by the channel of
+    /// the rack it was played on.
     #[cfg(test)]
     pub fn tapped() -> (Synths, impl Fn() -> Vec<(String, [u8; 3])>) {
         let (tx, rx) = channel();
         let sent = move || {
-            let one = |say| if let Say::Now(p, b) = say { Some((p.to_string(), b)) } else { None };
+            let one = |say| match say {
+                Say::Now(p, b) => Some((p.to_string(), b)),
+                Say::Key(c, key, vel, _) => Some((format!("channel {c}"), [if vel > 0 { 0x90 } else { 0x80 }, key, vel])),
+                _ => None,
+            };
             rx.try_iter().filter_map(one).collect()
         };
         (Synths(tx), sent)
@@ -266,9 +293,19 @@ impl Synths {
         let _ = self.0.send(Say::Score(s));
     }
 
-    /// Sends a message now: a key played live.
+    /// Sends a message now, as it is.
     pub fn now(&self, port: &Arc<str>, bytes: [u8; 3]) {
         let _ = self.0.send(Say::Now(port.clone(), bytes));
+    }
+
+    /// Plays a key live on a channel now, or lets it go at velocity 0; `held` as its arpeggio may hold it on.
+    pub fn key(&self, channel: u16, key: u8, vel: u8, held: bool) {
+        let _ = self.0.send(Say::Key(channel, key, vel, held));
+    }
+
+    /// Every key played live let go.
+    pub fn panic(&self) {
+        let _ = self.0.send(Say::Panic);
     }
 }
 
@@ -303,36 +340,123 @@ impl Ports {
     }
 }
 
+/// Keys played live on the hardware channels, each through its own chord and arpeggio.
+#[derive(Debug, Default)]
+struct Fingers {
+    on: Vec<(Way, Player)>,
+    /// When they were last played, and the frame of the song then.
+    at: Option<Instant>,
+    frame: Option<u64>,
+}
+
+impl Fingers {
+    fn busy(&self) -> bool {
+        self.on.iter().any(|(_, p)| p.busy())
+    }
+
+    /// The channels as an edited score has them: one that still plays the same synth goes on, the others let go.
+    fn follow(&mut self, s: &Score, was: &[String], mut out: impl FnMut(&str, [u8; 3])) {
+        let Some(tempo) = &s.tempo else { return };
+        let mut old = std::mem::take(&mut self.on);
+        for way in &s.live {
+            let port = &s.ports[usize::from(way.port)];
+            let same = |w: &Way| w.channel == way.channel && w.on == way.on && was[usize::from(w.port)] == *port;
+            let player = match old.iter().position(|(w, _)| same(w)) {
+                Some(k) => {
+                    let mut player = old.swap_remove(k).1;
+                    player.take_up(way.figure, tempo.clone());
+                    player
+                }
+                None => Player::new(way.figure, tempo.clone()),
+            };
+            self.on.push((*way, player));
+        }
+        for (w, mut p) in old {
+            p.stop(|key, _| out(&was[usize::from(w.port)], [0x80 | w.on, key, 64]));
+        }
+    }
+
+    fn key(&mut self, channel: u16, key: u8, vel: u8, held: bool) {
+        if let Some((_, p)) = self.on.iter_mut().find(|(w, _)| w.channel == channel) {
+            p.key(key, f32::from(vel) / 127.0, held);
+        }
+    }
+
+    /// Plays what is due up to `now`; `frame` is where the song is while it plays.
+    fn play(&mut self, now: Instant, frame: Option<u64>, rate: f64, mut out: impl FnMut(u16, [u8; 3])) {
+        let least = (TICK.as_secs_f64() * rate) as u64;
+        let since = self.at.map_or(0.0, |t| now.duration_since(t).as_secs_f64() * rate) as u64;
+        // On from the frame before, or from here where the song jumped or nothing played lately.
+        let (from, frames) = match (self.frame, frame) {
+            (Some(a), Some(b)) if b >= a && b - a < least * 50 => (Some(a), b - a),
+            (_, Some(b)) => (Some(b.saturating_sub(least)), least),
+            _ => (None, since.min(least * 50)),
+        };
+        (self.at, self.frame) = (Some(now), frame);
+        for (w, p) in &mut self.on {
+            p.run(from, frames.max(1) as usize, |key, v| {
+                let bytes = match v > 0.0 {
+                    true => [0x90 | w.on, key, ((v * 127.0).round() as u8).clamp(1, 127)],
+                    false => [0x80 | w.on, key, 64],
+                };
+                out(w.port, bytes);
+            });
+        }
+    }
+
+    fn stop(&mut self, mut out: impl FnMut(u16, [u8; 3])) {
+        for (w, p) in &mut self.on {
+            p.stop(|key, _| out(w.port, [0x80 | w.on, key, 64]));
+        }
+    }
+}
+
 fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
     let (mut ports, mut score, mut hand) = (Ports::default(), Score::default(), Hand::default());
-    let mut ear = Ear::default();
+    let (mut ear, mut fingers) = (Ear::default(), Fingers::default());
+    let mut sounded = false;
     loop {
-        let wait = if telemetry.playing() && !score.lines.is_empty() { TICK } else { IDLE };
-        match say.recv_timeout(wait) {
+        let playing = telemetry.playing();
+        let busy = playing && !score.lines.is_empty() || fingers.busy();
+        match say.recv_timeout(if busy { TICK } else { IDLE }) {
             Ok(Say::Now(port, bytes)) => ports.send(&port, bytes),
+            Ok(Say::Key(channel, key, vel, held)) => fingers.key(channel, key, vel, held),
+            Ok(Say::Panic) => fingers.stop(|p, b| ports.send(&score.ports[usize::from(p)], b)),
             Ok(Say::Score(s)) => {
                 // The same synths go on with the edited song from where it is; notes held are let go of.
                 let was = std::mem::replace(&mut score, s);
                 hand.seek(&was, 0, |p, b| ports.send(&was.ports[usize::from(p)], b));
+                fingers.follow(&score, &was.ports, |p, b| ports.send(p, b));
                 news(&was, &score).for_each(|(p, b)| ports.send(p, b));
                 let from = ear.now.map_or(score.from, |p| p.frame as u64);
                 hand.next = score.lines.partition_point(|l| l.at < from);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                return hand.seek(&score, 0, |p, b| ports.send(&score.ports[usize::from(p)], b));
+                let mut out = |p: u16, b: [u8; 3]| ports.send(&score.ports[usize::from(p)], b);
+                fingers.stop(&mut out);
+                return hand.seek(&score, 0, out);
             }
         }
-        if !telemetry.playing() || score.lines.is_empty() {
+        let (now, playing) = (Instant::now(), telemetry.playing());
+        let mut out = |p: u16, b: [u8; 3]| ports.send(&score.ports[usize::from(p)], b);
+        // As the engine does, a stop lets go of the keys too.
+        if std::mem::replace(&mut sounded, playing) && !playing {
+            fingers.stop(&mut out);
+        }
+        if !playing {
             if std::mem::take(&mut ear).now.is_some() {
-                hand.seek(&score, 0, |p, b| ports.send(&score.ports[usize::from(p)], b));
+                hand.seek(&score, 0, &mut out);
             }
+            fingers.play(now, None, score.rate, &mut out);
             continue;
         }
-        let (read, now) = (telemetry.sample(), Instant::now());
+        if score.lines.is_empty() && !fingers.busy() {
+            ear = Ear::default();
+            continue;
+        }
         let late = djsugar_engine::output_delay() * score.rate;
-        let mut out = |p: u16, b: [u8; 3]| ports.send(&score.ports[usize::from(p)], b);
-        let to = match ear.hear(read, now, score.rate, late, score.from) {
+        let to = match ear.hear(telemetry.sample(), now, score.rate, late, score.from) {
             Go::On(to) => to,
             Go::Anew(from, to) => {
                 hand.seek(&score, from, &mut out);
@@ -340,6 +464,7 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
             }
         };
         hand.play(&score, to, &mut out);
+        fingers.play(now, Some(to), score.rate, &mut out);
     }
 }
 
@@ -401,6 +526,7 @@ mod tests {
         // The bass is a little under full on its fader.
         assert_eq!(s.lines[0], Line { at: 24_000, port: 0, bytes: [0x92, 40, 111] });
         assert_eq!((s.lines[1].at, s.lines[1].bytes[0], s.lines.len()), (36_000, 0x82, 2));
+        assert_eq!((s.live.len(), s.live[0].channel, s.live[0].on), (1, 4, 2));
         p.channels[4].mute = true;
         let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
         assert!(score(&p, &b, 0, 48_000.0).lines.is_empty());
@@ -440,6 +566,52 @@ mod tests {
         assert_eq!(news(&old, &knob).collect::<Vec<_>>(), [("Synth", [0xb0, 74, 80])]);
         assert_eq!(news(&old, &sound).count(), 2);
         assert_eq!(news(&old, &old).count(), 0);
+    }
+
+    #[test]
+    fn keys_on_a_hardware_channel_make_its_chord_and_arpeggio() {
+        use super::super::render::{Decoded, What, clips, to_studio};
+        let mut p = Project { bpm: 120.0, ..Project::default() };
+        let m = |channel| Sound::Midi(MidiOut { port: "Synth".into(), channel, ..MidiOut::default() });
+        p.set_sound(4, m(2));
+        let made = |p: &Project| {
+            let b = to_studio(p, &clips(p, What::Pattern(0)), 0, &mut Decoded::default());
+            score(p, &b, 0, 48_000.0)
+        };
+        let chord = |p: &mut Project, name: &str| {
+            p.channels[4].play.chord = super::super::Play::CHORDS.iter().position(|c| c.0 == name).unwrap() as u8;
+        };
+        chord(&mut p, "Major");
+        let (s, t, ms) = (made(&p), Instant::now(), |n: u64| Duration::from_millis(n));
+        let (mut f, mut got) = (Fingers::default(), Vec::new());
+        f.follow(&s, &[], |_, _| panic!("nothing sounds yet"));
+        f.key(4, 60, 127, true);
+        f.play(t, None, s.rate, |_, b| got.push(b));
+        assert_eq!(got, [[0x92, 60, 127], [0x92, 64, 127], [0x92, 67, 127]]);
+        f.key(4, 60, 0, true);
+        got.clear();
+        f.play(t + ms(1), None, s.rate, |_, b| got.push(b));
+        assert_eq!(got.iter().map(|b| (b[0], b[1])).collect::<Vec<_>>(), [(0x82, 60), (0x82, 64), (0x82, 67)]);
+        // A sixteenth lasts 125 ms at 120 BPM: with the song, the notes fall on its steps.
+        super::super::figures::ARPS[0].put(&mut p.channels[4].play);
+        let was = s.ports;
+        let s = made(&p);
+        f.follow(&s, &was, |_, _| panic!("nothing sounds now"));
+        f.key(4, 60, 100, true);
+        let mut on = Vec::new();
+        for k in 0..400u64 {
+            let at = t + ms(1000 + k);
+            f.play(at, Some(1000 + k * 48), s.rate, |_, b| on.extend((b[0] == 0x92).then_some((k, b[1]))));
+        }
+        let steps: Vec<u64> = on.iter().map(|n| (n.0 * 48 + 1000) / 48).collect();
+        assert_eq!(on.iter().map(|n| n.1).collect::<Vec<_>>(), [60, 64, 67, 72], "{on:?}");
+        assert!(steps[1..].iter().zip([125, 250, 375]).all(|(a, b)| a.abs_diff(b) <= 2), "{steps:?}");
+        // On another MIDI channel, what sounds on the old one is let go of there.
+        p.set_sound(4, m(5));
+        let mut left = Vec::new();
+        f.play(t + ms(1410), Some(24_000), s.rate, |_, _| {});
+        f.follow(&made(&p), &s.ports, |port, b| left.push((port.to_owned(), b[0])));
+        assert!(left.iter().all(|l| *l == ("Synth".to_owned(), 0x82)) && !left.is_empty(), "{left:?}");
     }
 
     #[test]

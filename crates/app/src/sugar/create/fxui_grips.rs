@@ -140,6 +140,12 @@ fn found(spec: &InstrumentSpec, n: usize, k: usize, tall: bool, to: f32) -> Opti
         let at = grips(&tried)[n].at;
         if tall { at.1 } else { at.0 }
     };
+    let now = stands(d.to_unit(spec.value(k)));
+    // Where it stands already, or past the picture's edge with the finger there: what it is past that edge is kept.
+    let edge = |at: f32| at <= 1e-4 || at >= 1.0 - 1e-4;
+    if (now - to).abs() < if edge(now) && edge(to) { 1e-3 } else { 1e-5 } {
+        return None;
+    }
     let (first, last) = (stands(0.0), stands(1.0));
     if (first - last).abs() < 1e-3 {
         return None;
@@ -336,6 +342,22 @@ mod tests {
 
     fn now(s: &State) -> InstrumentSpec {
         s.create.project.channels[s.create.channel].spec().unwrap()
+    }
+
+    #[test]
+    fn what_is_past_the_edge_stays_until_the_finger_leaves_it() {
+        let mut s = open(Kind::Boom);
+        let c = s.create.channel;
+        s.create.project.channels[c].turn(boom::DECAY, 1.0);
+        paint_at(&mut s, 1920.0, 1080.0);
+        let (g, t) = (s.create.fx.graph, Cr::Fx(Fx::Grip));
+        let from = point(g, grips(&now(&s)).last().unwrap());
+        s.create_press(t, from);
+        s.create_drag(t, from.0 + 6.0, from.1 - 40.0);
+        assert_eq!(now(&s).value(boom::DECAY), 1.0, "ten seconds still");
+        assert!(now(&s).value(boom::SUSTAIN) > 0.1, "up for the sustain");
+        s.create_drag(t, from.0 - 40.0, from.1 - 40.0);
+        assert!(now(&s).value(boom::DECAY) < 0.8, "then shorter with the finger");
     }
 
     #[test]
