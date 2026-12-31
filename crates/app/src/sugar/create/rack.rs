@@ -7,11 +7,13 @@ use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
+use super::rack_card::{Card, wipe};
+use super::rack_pick::{Picks, groups};
 use super::rack_steps::{self as steps, Lane, PLAIN, Row, Sweep, Work};
 use super::rack_tracker::Tracker;
 use super::{
-    BODY, BROWSE, Cr, Create, DIM, LABEL, Named, PIANO, RACK, RACK_WIDE, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade,
-    hit, kit, say,
+    BODY, BROWSE, Cr, Create, LABEL, Named, PIANO, RACK, RACK_WIDE, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit,
+    kit, say,
 };
 use crate::create::tools::{FILLS, Fill, fill};
 use crate::create::{
@@ -41,8 +43,11 @@ pub enum Rk {
     Skip,
     /// The next page of steps, when they do not all fit.
     Flip,
-    /// Shows the channels of the next group, or all.
-    Filter,
+    /// What the rack shows, by its place in the list of that page.
+    Show(u8),
+    /// Names tapped are chosen beside each other, or no longer; every channel shown chosen.
+    Many,
+    Everyone,
     /// The notes a channel shows in place of steps: they open in the piano roll.
     Notes(usize),
     /// The song's swing, dragged.
@@ -56,8 +61,23 @@ pub enum Rk {
     PatternEmpty,
     /// Every channel of it but the drums moved by semitones.
     PatternPitch(i8),
-    /// The pattern made this many steps longer.
+    /// The pattern made this many steps longer; its length, dragged; so many bars; twice as long with what is in it
+    /// again, half, or as long as what is in it.
     Longer(i16),
+    Length,
+    LongAs(u8),
+    Twice,
+    Half,
+    Fit,
+    /// The song's swing, in percent.
+    SwingAs(u8),
+    /// The card of one step: its ground, a knob of its, the step on beside, all plain, the step off, and shut.
+    Card,
+    CardKnob(u8),
+    CardGo(i8),
+    CardPlain,
+    CardOff,
+    CardShut,
     /// The step tools: turned round, spread evenly by more hits or turned, thrown, turned inside out, pitched.
     Turn(i8),
     Hits(i8),
@@ -79,16 +99,27 @@ pub enum Rk {
     Arp(u8),
     Mono,
     Layer(usize),
-    /// The channel itself.
+    /// The channel itself, and all chosen with it.
+    Mute,
+    Solo,
     Colour(u8),
+    /// A colour, or a strip, of its own for each; the strips from the first one's on, one each; the strip named and
+    /// coloured after its channel.
+    EachColour,
+    EachStrip,
+    InARow,
+    NameStrip,
     Clone,
     Move(i8),
     Strip(usize),
     NewStrip,
-    /// Of the groups there are, or none (0).
+    /// Of the groups there are, or none (0); a group's channels muted, soloed, or in no group any more.
     Group(u8),
+    GroupMute(u8),
+    GroupSolo(u8),
+    GroupGone(u8),
     Replace,
-    /// Sorted by name, colour or strip.
+    /// Sorted by name, colour, strip or group.
     Sort(u8),
     /// Channels no pattern plays, removed.
     Unused,
@@ -101,6 +132,8 @@ pub enum Page {
     Steps,
     Play,
     Channel,
+    /// What the rack shows, over the tabs of the others.
+    Show,
 }
 
 const PAGES: [(&str, Page); 4] =
@@ -114,7 +147,7 @@ const PITCHES: [(&str, i8); 4] = [("-Oct", -12), ("-1", -1), ("+1", 1), ("+Oct",
 /// The ruler over the steps.
 const RULE: f32 = 18.0;
 /// The graph editor's lanes and tools over its bars, from this wide each lane its own button.
-const LANES_WIDE: f32 = 760.0;
+const LANES_WIDE: f32 = 900.0;
 /// The widest and narrowest a step is drawn.
 const CELL: (f32, f32) = (TOUCH, 84.0);
 /// The step lengths an arpeggio and an echo take, in ticks.
@@ -269,9 +302,10 @@ pub struct Panel {
     at: Rect,
     graph: bool,
     lane: Lane,
-    /// The group shown alone.
-    filter: Option<String>,
+    /// The channels chosen, and those shown.
+    pub(super) picks: Picks,
     pub(super) shown: Vec<usize>,
+    pub(super) card: Card,
     flip: usize,
     /// Hits spread evenly, and the steps they are turned by.
     even: (u8, u8),
@@ -300,8 +334,9 @@ impl Default for Panel {
             at: none,
             graph: false,
             lane: Lane::Velocity,
-            filter: None,
+            picks: Picks::default(),
             shown: Vec::new(),
+            card: Card::default(),
             flip: 0,
             even: (4, 0),
             seed: 0,
@@ -346,17 +381,6 @@ impl Create {
         &mut self.project.patterns[self.pattern]
     }
 
-    /// The groups channels are in, each once, in the order they come.
-    fn groups(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for g in self.project.channels.iter().map(|c| &c.group).filter(|g| !g.is_empty()) {
-            if !out.contains(g) {
-                out.push(g.clone());
-            }
-        }
-        out
-    }
-
     /// Whether the browser stands beside the section open, for a sound to be dragged from.
     fn docked(&self) -> bool {
         self.section != BROWSE && self.bars.areas[3].w > 0.0
@@ -371,7 +395,7 @@ impl Create {
     /// Opens the sheet on `page`, or shuts it when it is there already.
     fn sheet(&mut self, page: Page) {
         self.rack.sheet = (self.rack.sheet != Some(page)).then_some(page);
-        if page != Page::Pattern {
+        if !matches!(page, Page::Pattern | Page::Show) {
             self.rack.tools = page;
         }
         self.rack.scroll = 0.0;
@@ -389,12 +413,6 @@ impl Create {
             Rk::Put | Rk::Wipe | Rk::Nudge(_) | Rk::Octave | Rk::Skip => self.tracker_edit(s, t),
             Rk::Lane(n) => self.rack.lane = Lane::ALL[usize::from(n) % Lane::ALL.len()].1,
             Rk::Flip => self.rack.flip += 1,
-            Rk::Filter => {
-                let all = self.groups();
-                let at = self.rack.filter.as_ref().and_then(|f| all.iter().position(|g| g == f));
-                self.rack.filter = all.into_iter().nth(at.map_or(0, |i| i + 1));
-                self.scroll[0] = 0.0;
-            }
             // Opened when the finger lifts, so the rows can be dragged along.
             Rk::Notes(_) => self.grab = Some(super::Grab::Level(self.scroll[0])),
             Rk::Pick(i) => {
@@ -439,9 +457,13 @@ impl Create {
                 self.edit();
                 self.rack.hold = Some(Hold::Turn((KNOBS[usize::from(n)].get)(&self.project.channels[c])));
             }
+            _ if self.pick_press(t) || self.card_press(s, t) => {}
             _ => {
                 self.edit();
-                self.rack_edit(s, t);
+                if !self.pick_edit(s, t) {
+                    self.rack_edit(s, t);
+                }
+                self.clamp();
             }
         }
     }
@@ -523,7 +545,6 @@ impl Create {
                     None => l.push(k),
                 }
             }
-            Rk::Colour(n) => self.project.channels[c].colour = n,
             Rk::Clone => self.channel = self.project.clone_channel(c),
             Rk::Move(by) => {
                 // Past the channels a group filter hides, to the next one shown.
@@ -533,15 +554,6 @@ impl Create {
                     self.project.move_channel(c, to);
                     self.channel = to;
                 }
-            }
-            Rk::Strip(n) => self.project.channels[c].strip = n,
-            Rk::NewStrip => {
-                let name = self.project.channels[c].name.clone();
-                self.project.channels[c].strip = self.project.add_strip(&name);
-            }
-            Rk::Group(n) => {
-                let name = usize::from(n).checked_sub(1).and_then(|k| self.groups().into_iter().nth(k));
-                self.project.channels[c].group = name.unwrap_or_default();
             }
             Rk::Sort(by) => self.sort(by),
             Rk::Unused => {
@@ -566,7 +578,6 @@ impl Create {
             }
             _ => {}
         }
-        self.clamp();
     }
 
     fn work(&mut self, w: Work) {
@@ -593,12 +604,14 @@ impl Create {
         }
     }
 
-    /// Channels put in order of name, colour or strip, those alike staying as they are.
+    /// Channels put in order of name, colour, strip or group, those alike staying as they are.
     fn sort(&mut self, by: u8) {
         let key = |c: &Channel| match by {
             0 => (0, c.name.to_lowercase()),
             1 => (usize::from(c.colour), String::new()),
-            _ => (c.strip, String::new()),
+            2 => (c.strip, String::new()),
+            // Those in no group last.
+            _ => (usize::from(c.group.is_empty()), c.group.to_lowercase()),
         };
         for to in 0..self.project.channels.len() {
             let Some(from) = (to..self.project.channels.len()).min_by_key(|&k| key(&self.project.channels[k])) else {
@@ -672,8 +685,10 @@ impl Create {
 
     /// A drag of what a press in the rack took; false when it took nothing.
     pub(super) fn rack_drag(&mut self, t: Cr, x: f32, y: f32) -> bool {
-        let Some(hold) = self.rack.hold else { return self.tracker_drag(x, y) };
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
+        let Some(hold) = self.rack.hold else {
+            return self.card_drag(dx, dy) || self.route_drag(dy) || self.tracker_drag(x, y);
+        };
         match hold {
             // The way it first goes says what it does: along the row paints, up and down sets the velocity.
             Hold::Step { c, k, fresh, vel } => {
@@ -726,14 +741,17 @@ impl Create {
     pub(super) fn rack_release(&mut self, s: &mut State, t: Cr, still: bool) -> bool {
         let hold = self.rack.hold.take();
         match (t, hold) {
+            _ if self.card_release(still) || self.route_release(still) => {}
             (_, Some(Hold::Step { c, k, fresh: false, .. })) => self.pat().steps[c][k] = 0,
             (Cr::Rack(Rk::Notes(c)), _) if still && self.grab.take().is_some() => {
                 (self.channel, self.section, self.roll.centre) = (c, PIANO, true);
             }
             // A name tapped is heard.
-            (Cr::Channel(_), None) if still && self.grab.take().is_some() => {
-                self.start(s);
-                self.audition();
+            (Cr::Channel(c), None) if still && self.grab.take().is_some() => {
+                if !self.pick_tap(c) {
+                    self.start(s);
+                    self.audition();
+                }
             }
             _ => return self.tracker_release() || hold.is_some(),
         }
@@ -749,6 +767,16 @@ impl Create {
                 self.channel = c;
                 self.rack_open(Page::Channel);
             }
+            Cr::Route(c) => self.route_show(c),
+            // The other button wipes a step; held, it shows all it has.
+            Cr::Step(c, k) if s.right_clicked() => {
+                self.edit();
+                let k = self.own(c, usize::from(k));
+                self.channel = c;
+                wipe(self.pat(), c, k);
+            }
+            Cr::Step(c, k) => self.card_open(c, usize::from(k)),
+            Cr::Rack(Rk::CardKnob(n)) => self.card_back(n),
             Cr::Rack(Rk::Pick(i)) => {
                 self.pattern = i;
                 self.rename(s, Named::Pattern(i));
@@ -769,12 +797,16 @@ impl Create {
 
     /// Whether the rack does something of its own when `t` is held.
     pub(super) fn rack_holds(t: Cr) -> bool {
-        matches!(t, Cr::Channel(_) | Cr::Rack(Rk::Pick(_) | Rk::Swing | Rk::Knob(_)))
+        matches!(t, Cr::Channel(_) | Cr::Route(_) | Cr::Step(..))
+            || matches!(t, Cr::Rack(Rk::Pick(_) | Rk::Swing | Rk::Knob(_) | Rk::CardKnob(_)))
     }
 
     /// The rack's keys; whether `key` is one.
     pub(super) fn rack_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         if self.rack.tracker.on && self.tracker_key(s, key, m) {
+            return true;
+        }
+        if key == Key::Escape && self.card_shut() || self.pick_key(s, key, m) {
             return true;
         }
         let t = match key {
@@ -788,6 +820,7 @@ impl Create {
                 let at = all.iter().position(|&k| k == self.channel).unwrap_or(0);
                 let to = if key == Key::Up { at.saturating_sub(1) } else { (at + 1).min(all.len().max(1) - 1) };
                 self.channel = all.get(to).copied().unwrap_or(0);
+                self.rack.picks.leave();
                 self.follow(to);
                 return true;
             }
@@ -805,16 +838,6 @@ impl Create {
             Key::Char('i') if m.ctrl => Rk::Invert,
             Key::Char('g') if !m.ctrl => Rk::Graph,
             Key::Char('t') if !m.ctrl => Rk::Tracker,
-            Key::Char('m' | 's') if !m.ctrl => {
-                self.edit();
-                let ch = &mut self.project.channels[self.channel];
-                if key == Key::Char('m') {
-                    ch.mute ^= true
-                } else {
-                    ch.solo ^= true
-                }
-                return true;
-            }
             Key::F(2) => {
                 self.rename(s, Named::Channel(self.channel));
                 return true;
@@ -875,10 +898,10 @@ impl Create {
         let flips = to > 0 && to - from < self.project.patterns[self.pattern].len as usize && !self.rack.tracker.on;
         line.clear();
         let _ = write!(line, "{}-{} >", from + 1, to);
-        let all = self.rack.filter.as_deref().unwrap_or("All").to_owned();
-        let grouped = !self.groups().is_empty();
-        let (graph, tools) =
-            (self.rack.graph && !self.rack.tracker.on, self.rack.sheet.is_some_and(|g| g != Page::Pattern));
+        let show = self.show_name().to_owned();
+        let graph = self.rack.graph && !self.rack.tracker.on;
+        let tools = self.rack.sheet.is_some_and(|g| !matches!(g, Page::Pattern | Page::Show));
+        let many = self.rack.picks.many;
         let mut items: Vec<(&str, bool, Cr)> = Vec::with_capacity(10);
         if phone.is_some() {
             // The steps' next page, else the open channel's volume, which its narrow row has no room for: in the
@@ -899,9 +922,8 @@ impl Create {
         if flips && phone.is_none() {
             items.push((&line, false, Cr::Rack(Rk::Flip)));
         }
-        if grouped {
-            items.push((&all, self.rack.filter.is_some(), Cr::Rack(Rk::Filter)));
-        }
+        items.push((&show, show != "Filter", Cr::Rack(Rk::Sheet(Page::Show))));
+        items.push(("Choose", many, Cr::Rack(Rk::Many)));
         items.extend([("New", false, Cr::NewPattern), ("Clone", false, Cr::ClonePattern)]);
         let mut took = 0.0;
         if phone.is_some() {
@@ -929,8 +951,16 @@ impl Create {
                 self.volume_knob(p, s, Rect::new(x, y, TOUCH, TOUCH), c);
                 x += TOUCH + kit::S1;
             }
-            if x + 60.0 < end {
-                p.text_in(x + kit::S2, y + 29.0, end - x - kit::S2, Style { colour: DIM, ..BODY }, &long);
+            if r.w < RACK_WIDE && x + TOUCH <= end {
+                self.pan_knob(p, s, Rect::new(x, y, TOUCH, TOUCH), c);
+                x += TOUCH + kit::S1;
+            }
+            // Dragged along, the length changes; a tap opens the rest of it.
+            let lw = p.text_width(LABEL, &long) + 38.0;
+            if x + lw <= end {
+                let look = if self.rack.card.sizing() { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
+                let b = Rect::new(x, y + 6.0, lw, 36.0);
+                kit::tool(p, s, b, (Some(kit::Icon::Length), &long), look, Target::Create(Cr::Rack(Rk::Length)));
             }
             took = TOUCH + 2.0 * kit::S1;
         }
@@ -942,6 +972,12 @@ impl Create {
         let (cx, cy) = (b.x + b.w * 0.5, b.y + b.h * 0.5 - 4.0);
         look::knob(p, cx, cy, 14.0, self.project.channels[c].volume, self.tint(c), "Vol");
         hit(s, b, knob_of(c, CHANNEL_VOLUME));
+    }
+
+    fn pan_knob(&self, p: &mut Painter, s: &mut State, b: Rect, c: usize) {
+        let at = (b.x + b.w * 0.5, b.y + b.h * 0.5 - 4.0);
+        look::small_dial(p, at, 14.0, (0.5, (self.project.channels[c].pan + 1.0) * 0.5), self.tint(c), "Pan");
+        hit(s, b, knob_of(c, CHANNEL_PAN));
     }
 
     fn swing_knob(&self, p: &mut Painter, s: &mut State, b: Rect) {
@@ -961,15 +997,8 @@ impl Create {
             (page, Rect::new(full.x + full.w - w, full.y, w, full.h))
         });
         self.bars.areas[0] = r;
-        // The rows a group filter lets through; one left with none shows them all.
-        let (chs, f) = (&self.project.channels, &self.rack.filter);
-        if f.as_ref().is_some_and(|f| !chs.iter().any(|c| c.group == *f)) {
-            self.rack.filter = None;
-        }
         let mut shown = std::mem::take(&mut self.rack.shown);
-        shown.clear();
-        let f = self.rack.filter.as_deref();
-        shown.extend((0..chs.len()).filter(|&c| f.is_none_or(|f| chs[c].group == f)));
+        self.channels_shown(&mut shown);
         let graph_h = if self.rack.graph && !self.rack.tracker.on {
             TOUCH + kit::S2 + (r.h * 0.3).clamp(72.0, 170.0)
         } else {
@@ -987,6 +1016,7 @@ impl Create {
         if let Some((page, at)) = sheet {
             self.sheet_page(p, s, at, page);
         }
+        self.draw_card(p, s, full);
     }
 
     /// How far the steps start from the left, and whether the knobs and route stand in each row.
@@ -1070,7 +1100,9 @@ impl Create {
             x += remove.w;
             let hint = match docked {
                 true => "Drag a sound here from the browser; drag along a row to paint steps, up or down for velocity",
-                false => "Drag along a row to paint steps, up or down for velocity; hold a name for its channel",
+                false => {
+                    "Drag along a row to paint steps, up or down for velocity; hold a step for all it has, a name for its channel"
+                }
             };
             p.text_in(x + 12.0, y + 28.0, r.x + r.w - x - 16.0, Style { colour: kit::TEXT3, ..SMALL }, hint);
         }
@@ -1103,6 +1135,7 @@ impl Create {
         let weight = if on { Weight::Semibold } else { Weight::Regular };
         let st = Style { colour: if ch.mute { kit::TEXT3 } else { TEXT }, weight, ..BODY };
         p.text_in(x, nb.y + nb.h * 0.5 + 4.5, nb.x + nb.w - x - 4.0, st, &name);
+        self.pick_ring(p, nb, c);
         hit(s, nb, t);
         let mb = Rect::new(nb.x + nb.w, r.y, TOUCH, ROW);
         look::light(p, mb.x + mb.w * 0.5, mb.y + mb.h * 0.5, tint, !ch.mute, ch.solo);
@@ -1111,14 +1144,9 @@ impl Create {
             return;
         }
         let pan = Rect::new(mb.x + mb.w, r.y, TOUCH, ROW);
-        let at = (pan.x + pan.w * 0.5, pan.y + pan.h * 0.5 - 4.0);
-        look::small_dial(p, at, 14.0, (0.5, (ch.pan + 1.0) * 0.5), tint, "Pan");
-        hit(s, pan, knob_of(c, CHANNEL_PAN));
+        self.pan_knob(p, s, pan, c);
         self.volume_knob(p, s, Rect::new(pan.x + TOUCH, r.y, TOUCH, ROW), c);
-        line.clear();
-        let _ = write!(line, "Mix {}", ch.strip);
-        let route = Rect::new(pan.x + 2.0 * TOUCH, r.y + 6.0, TOUCH + 6.0, ROW - 12.0);
-        kit::button(p, s, route, line, kit::Look::Quiet, Target::Create(Cr::Route(c)));
+        self.route_button(p, s, Rect::new(pan.x + 2.0 * TOUCH, r.y + 5.0, TOUCH + 6.0, ROW - 10.0), c, line);
     }
 
     /// A row's steps from `seen`, its loop's repeats dimmed; a channel with notes and no steps shows those.
@@ -1255,12 +1283,15 @@ impl Create {
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK2);
         p.rect(r.x, r.y, 1.0, r.h, 0.0, kit::LINE);
         hit(s, r, Target::Create(Cr::Rack(Rk::Ground)));
-        let on = PAGES.iter().position(|g| g.1 == page).unwrap_or(0);
-        let tabs = Rect::new(r.x + kit::S1, r.y + 2.0, r.w - TOUCH - 3.0 * kit::S1, TOUCH);
-        kit::tabs(p, s, tabs, &PAGES.map(|g| g.0), (on, on as f32), |n| {
-            // The open page's own tab keeps it open.
-            Target::Create(Cr::Rack(if n == on { Rk::Ground } else { Rk::Sheet(PAGES[n].1) }))
-        });
+        if let Some(on) = PAGES.iter().position(|g| g.1 == page) {
+            let tabs = Rect::new(r.x + kit::S1, r.y + 2.0, r.w - TOUCH - 3.0 * kit::S1, TOUCH);
+            kit::tabs(p, s, tabs, &PAGES.map(|g| g.0), (on, on as f32), |n| {
+                // The open page's own tab keeps it open.
+                Target::Create(Cr::Rack(if n == on { Rk::Ground } else { Rk::Sheet(PAGES[n].1) }))
+            });
+        } else {
+            p.text(r.x + kit::S3, r.y + 32.0, kit::TITLE, "Channels shown");
+        }
         let shut = Rect::new(r.x + r.w - TOUCH - kit::S1, r.y + 2.0, TOUCH, TOUCH);
         kit::button(p, s, shut, "Done", kit::Look::Quiet, Target::Create(Cr::Rack(Rk::Sheet(page))));
         let top = r.y + TOUCH + kit::S1;
@@ -1271,6 +1302,7 @@ impl Create {
             Page::Steps => self.steps_page(p, s, &mut f),
             Page::Play => self.play_page(p, s, &mut f),
             Page::Channel => self.channel_page(p, s, &mut f),
+            Page::Show => self.show_page(p, s, &mut f),
         }
         let tall = f.end() + self.rack.scroll - top;
         self.rack.over = (tall - room.h).max(0.0);
@@ -1306,14 +1338,30 @@ impl Create {
         f.word(p, &long, 92.0);
         f.chip(p, s, "+", false, longer(1));
         f.chip(p, s, "Add bar", false, longer(bar));
+        f.line();
+        for bars in [1u8, 2, 4, 8, 16] {
+            if u32::from(bars) * bar as u32 <= MOST_STEPS {
+                let label = steps::length(u32::from(bars) * bar as u32, bar as u32);
+                f.chip(p, s, &label, pat.len == u32::from(bars) * bar as u32, Cr::Rack(Rk::LongAs(bars)));
+            }
+        }
+        f.line();
+        f.chip(p, s, "Double", false, Cr::Rack(Rk::Twice));
+        f.chip(p, s, "Half", false, Cr::Rack(Rk::Half));
+        f.chip(p, s, "Fit to what is in it", false, Cr::Rack(Rk::Fit));
         f.title(p, "Pitch, drums left as they are");
         for (label, by) in PITCHES {
             f.chip(p, s, label, false, Cr::Rack(Rk::PatternPitch(by)));
         }
-        f.title(p, "Song swing and colour");
+        f.title(p, &format!("Song swing: {:.0}%", self.project.swing * 100.0));
         if let Some(b) = f.place(TOUCH, TOUCH) {
             self.swing_knob(p, s, b);
         }
+        for (label, by) in [("Straight", 0u8), ("Light", 25), ("Shuffle", 50), ("Triplet", 67)] {
+            let on = (self.project.swing * 100.0).round() == f32::from(by);
+            f.chip(p, s, label, on, Cr::Rack(Rk::SwingAs(by)));
+        }
+        f.title(p, "Colour");
         self.swatches(p, s, f, pat.colour, SUGAR, Rk::PatternColour);
         f.title(p, "Patterns");
         for (i, q) in self.project.patterns.iter().enumerate() {
@@ -1416,7 +1464,7 @@ impl Create {
     fn channel_page(&self, p: &mut Painter, s: &mut State, f: &mut Leaf) {
         let c = self.channel;
         let ch = &self.project.channels[c];
-        f.title(p, &self.named(Named::Channel(c), &ch.name));
+        self.pick_title(p, s, f);
         for (label, on, t) in [
             ("Name", false, Cr::Rename(Named::Channel(c))),
             ("Replace sound", self.rack.replacing, Cr::Rack(Rk::Replace)),
@@ -1429,20 +1477,28 @@ impl Create {
         }
         f.title(p, "Colour");
         self.swatches(p, s, f, ch.colour, look::hue(c), Rk::Colour);
+        if self.one_of_many(c) {
+            f.chip(p, s, "One each", false, Cr::Rack(Rk::EachColour));
+        }
         f.title(p, "Mixer strip");
         for (i, st) in self.project.strips.iter().enumerate() {
             f.chip(p, s, &st.name, i == ch.strip, Cr::Rack(Rk::Strip(i)));
         }
         f.chip(p, s, "New", false, Cr::Rack(Rk::NewStrip));
+        if self.one_of_many(c) {
+            f.chip(p, s, "New for each", false, Cr::Rack(Rk::EachStrip));
+            f.chip(p, s, "One each from the first", false, Cr::Rack(Rk::InARow));
+        }
+        f.chip(p, s, "Named as the channel", false, Cr::Rack(Rk::NameStrip));
         f.title(p, "Group");
         f.chip(p, s, "None", ch.group.is_empty(), Cr::Rack(Rk::Group(0)));
-        for (i, g) in self.groups().iter().enumerate() {
+        for (i, g) in groups(&self.project).iter().enumerate() {
             f.chip(p, s, g, *g == ch.group, Cr::Rack(Rk::Group(i as u8 + 1)));
         }
         let new = self.named(Named::Group(c), "New");
         f.chip(p, s, &new, false, Cr::Rename(Named::Group(c)));
         f.title(p, "All channels");
-        for (n, label) in ["Sort by name", "By colour", "By strip"].iter().enumerate() {
+        for (n, label) in ["Sort by name", "By colour", "By strip", "By group"].iter().enumerate() {
             f.chip(p, s, label, false, Cr::Rack(Rk::Sort(n as u8)));
         }
         f.chip(p, s, "Remove unused", false, Cr::Rack(Rk::Unused));
@@ -1468,7 +1524,7 @@ impl Create {
 
 /// The sheet's page as it is laid out: things set along it one after another, onto a new row when the next would
 /// pass its end, and only those wholly on the screen drawn.
-struct Leaf {
+pub(super) struct Leaf {
     r: Rect,
     x: f32,
     y: f32,
@@ -1482,14 +1538,14 @@ impl Leaf {
     }
 
     /// Starts a new row, unless this one is empty.
-    fn line(&mut self) {
+    pub(super) fn line(&mut self) {
         if self.row > 0.0 {
             (self.x, self.y, self.row) = (self.r.x, self.y + self.row + kit::S1, 0.0);
         }
     }
 
     /// Room for a thing `w` by `h`; none when it would not show whole.
-    fn place(&mut self, w: f32, h: f32) -> Option<Rect> {
+    pub(super) fn place(&mut self, w: f32, h: f32) -> Option<Rect> {
         if self.x + w > self.r.x + self.r.w + 0.5 {
             self.line();
         }
@@ -1498,7 +1554,7 @@ impl Leaf {
         (b.y >= self.r.y - 0.5 && b.y + h <= self.r.y + self.r.h + 0.5).then_some(b)
     }
 
-    fn chip(&mut self, p: &mut Painter, s: &mut State, label: &str, on: bool, t: Cr) {
+    pub(super) fn chip(&mut self, p: &mut Painter, s: &mut State, label: &str, on: bool, t: Cr) {
         let w = (p.text_width(LABEL, label) + 20.0).clamp(TOUCH, self.r.w);
         if let Some(b) = self.place(w, TOUCH) {
             chip(p, s, b, label, on, t);
@@ -1513,12 +1569,16 @@ impl Leaf {
     }
 
     /// A caption over what follows it, on rows of their own.
-    fn title(&mut self, p: &mut Painter, text: &str) {
+    pub(super) fn title(&mut self, p: &mut Painter, text: &str) {
         self.line();
         if let Some(b) = self.place(self.r.w, 20.0) {
             p.text_in(b.x + kit::S1, b.y + 14.0, b.w - kit::S2, kit::CAPTION, text);
         }
         self.line();
+    }
+
+    pub(super) fn width(&self) -> f32 {
+        self.r.w
     }
 
     /// Where the last row ends.
@@ -1528,36 +1588,36 @@ impl Leaf {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::paint_at;
     use super::*;
     use crate::create::{Hit, Note, Sound};
     use crate::state::View;
 
-    const DESK: (f32, f32) = (1600.0, 1000.0);
-    const PHONE: (f32, f32) = (890.0, 411.0);
+    pub const DESK: (f32, f32) = (1600.0, 1000.0);
+    pub const PHONE: (f32, f32) = (890.0, 411.0);
 
-    fn state((w, h): (f32, f32)) -> State {
+    pub fn state((w, h): (f32, f32)) -> State {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
         paint_at(&mut s, w, h);
         s
     }
 
-    fn mid(s: &State, t: Cr) -> (f32, f32) {
+    pub fn mid(s: &State, t: Cr) -> (f32, f32) {
         let r = s.rect_of(Target::Create(t)).unwrap_or_else(|| panic!("{t:?} is on the screen"));
         (r.x + r.w * 0.5, r.y + r.h * 0.5)
     }
 
     /// The finger down on `from`, through each of `to`, and up.
-    fn drag(s: &mut State, from: (f32, f32), to: &[(f32, f32)]) {
+    pub fn drag(s: &mut State, from: (f32, f32), to: &[(f32, f32)]) {
         s.pointer_down(1, from.0, from.1);
         to.iter().for_each(|p| s.pointer_move(1, p.0, p.1));
         s.pointer_up(1, to.last().unwrap_or(&from).1);
     }
 
     /// The sheet's control `t` tapped, scrolled to when it lies under the edge, and the screen drawn again.
-    fn tap(s: &mut State, size: (f32, f32), t: Cr) {
+    pub fn tap(s: &mut State, size: (f32, f32), t: Cr) {
         for _ in 0..12 {
             paint_at(s, size.0, size.1);
             if s.rect_of(Target::Create(t)).is_some() {
@@ -1570,7 +1630,7 @@ mod tests {
         paint_at(s, size.0, size.1);
     }
 
-    fn rk(s: &mut State, t: Rk) {
+    pub fn rk(s: &mut State, t: Rk) {
         tap(s, DESK, Cr::Rack(t));
     }
 
@@ -1673,11 +1733,13 @@ mod tests {
         assert_eq!((ch.colour, ch.strip, ch.group.as_str()), (4, 3, "Hits"));
         rk(&mut s, Rk::NewStrip);
         assert_eq!(s.create.project.strips.last().unwrap().name, "Snare copy", "a strip of its own, by its name");
-        rk(&mut s, Rk::Filter);
+        rk(&mut s, Rk::Sheet(Page::Show));
+        rk(&mut s, Rk::Show(5));
         assert_eq!(s.create.rack.shown, [1], "only the group");
         assert!(s.rect_of(Target::Create(Cr::Channel(0))).is_none());
-        rk(&mut s, Rk::Filter);
+        rk(&mut s, Rk::Show(0));
         assert_eq!(s.create.rack.shown.len(), s.create.project.channels.len());
+        rk(&mut s, Rk::Sheet(Page::Show));
         open(&mut s, Page::Play);
         rk(&mut s, Rk::Layer(5));
         assert_eq!(s.create.project.channels[1].layers, [5]);
