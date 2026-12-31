@@ -1,7 +1,6 @@
-//! A reverb that plays every sound through the answer of a space: a made one, or any recording of one.
-//!
-//! The answer is cut into short parts and long ones, each multiplied as spectra with the sound that is as old as the
-//! part. A long part's work is spread over the time until it is heard, so no block pays for it alone.
+//! A reverb that plays every sound through the answer of a space: a made one, or any recording of one. The answer is
+//! cut into short and long parts, each multiplied as spectra with the sound as old as itself, and a long part's work
+//! is spread over the time until it is heard.
 
 use std::ops::Range;
 use std::sync::Arc;
