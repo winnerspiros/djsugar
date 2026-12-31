@@ -748,7 +748,7 @@ impl Create {
 
     /// Plays or stops the studio in the main mix, beside whatever the decks play.
     fn play(&mut self, s: &mut State) {
-        self.midi.paused = false;
+        self.midi.paused = None;
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
@@ -959,6 +959,7 @@ impl Create {
                 };
             }
             Cr::NewArrangement => {
+                self.midi.paused = None;
                 self.edit();
                 self.project.add_arrangement();
                 self.choose(Vec::new(), None);
