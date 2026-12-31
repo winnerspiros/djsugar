@@ -259,7 +259,7 @@ impl Create {
                 v.push(row("Clip knobs", self.clip_knobs_shown(), Sg::Look(Lk::Knobs)));
                 v.push(row("Fit audio to the tempo and key as it lands", list.matching, Sg::Look(Lk::Match)));
                 v.push(row("Crossfade audio dropped over audio", list.crossfade, Sg::Look(Lk::Crossfade)));
-                v.push(row("Stretch audio from its edge", list.stretch, Sg::Clip(Ct::Stretch)));
+                v.push(row("Stretch from the edge", list.stretch, Sg::Clip(Ct::Stretch)));
                 v
             }
             Menu::Arrangement => {
@@ -530,12 +530,10 @@ impl Create {
         let nw = (r.w * 0.16).clamp(70.0, 180.0);
         p.rect(r.x + 8.0, r.y + 14.0, 3.0, r.h - 28.0, 1.5, tint);
         p.text_in(r.x + 18.0, r.y + r.h * 0.5 - 2.0, nw - 24.0, Style { weight: Weight::Bold, ..BODY }, &name);
-        let (at, len) = (c.at_ticks(), c.len_ticks());
-        // Where it starts and how long it lasts, in bars, with the beats when they are not whole.
-        let bar = self.project.bar_steps().max(1) * STEP;
-        let beats = |t: u32| if t.is_multiple_of(bar) { String::new() } else { format!(".{}", t % bar / PPQ) };
-        let bars = if len / bar == 1 && len % bar == 0 { "bar" } else { "bars" };
-        let text = format!("Bar {}{}, {}{} {bars}", at / bar + 1, beats(at), len / bar, beats(len));
+        // Where it starts and how long it lasts, or where alone in a narrow strip.
+        let at = self.place_words(c.at_ticks());
+        let both = format!("{at}, {}", self.length_words(c.len_ticks()));
+        let text = if p.text_width(SMALL, &both) > nw - 24.0 { at } else { both };
         p.text_in(r.x + 18.0, r.y + r.h * 0.5 + 13.0, nw - 24.0, SMALL, &text);
         let mut x = r.x + nw;
         let y = r.y + (r.h - TOUCH) * 0.5;
