@@ -59,6 +59,7 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
 }
 
 fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
+    use super::pianoroll_tools::Tool;
     use pianoroll::{Menu, Mode, Pr};
     Some(match t {
         Pr::Menu(Menu::Mode) => (Icon::Pencil, 0),
@@ -68,6 +69,13 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Menu(Menu::Key) => (Icon::Key, 1),
         Pr::Menu(Menu::Chord) => (Icon::Chord, 1),
         Pr::Menu(Menu::Tools) => (Icon::Tools, 2),
+        Pr::Menu(Menu::Ideas) => (Icon::Wand, 2),
+        Pr::Tool(Tool::Chords) => (Icon::Chord, 2),
+        Pr::Tool(Tool::Melody) => (Icon::Note, 2),
+        Pr::Tool(Tool::Bass) => (Icon::Bass, 2),
+        Pr::Tool(Tool::Voices) => (Icon::Piano, 2),
+        Pr::WholeTune => (Icon::Wand, 2),
+        Pr::FindKey => (Icon::Key, 2),
         Pr::Menu(Menu::View) => (Icon::Eye, 3),
         Pr::Menu(Menu::Phrases) => (Icon::Note, 2),
         Pr::Menu(Menu::Lane) => (Icon::Steps, 3),
@@ -106,6 +114,7 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Done(true) => (Icon::Check, 0),
         Pr::Done(false) => (Icon::Close, 0),
         Pr::Reset => (Icon::Rotate, 0),
+        Pr::Another => (Icon::Dice, 0),
         _ => return None,
     })
 }
