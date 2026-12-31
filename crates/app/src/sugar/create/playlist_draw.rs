@@ -92,7 +92,7 @@ impl Create {
         let row = g.h / fit;
         let used = self.project.clips.iter().map(|c| c.track + 2).max().unwrap_or(0);
         let tracks = used.max(self.project.tracks.len() + 1).max(fit as usize);
-        let top_track = self.lay_tracks(tracks, row, g.h);
+        let (top_track, tracks) = self.lay_tracks(tracks, row, g.h);
         self.lanes = Grid { r: g, px: self.song_px, x0: self.song_x, row };
         let (song_x, song_px) = (self.song_x, self.song_px);
         let sx = move |step: f32| g.x + (step - song_x) * song_px;
@@ -268,12 +268,16 @@ impl Create {
     }
 
     /// Lays `tracks` tracks out from the first one shown, each `row` tall by its own size and those of a folded
-    /// group with no height at all; gives that first one. They scroll a whole track at a time.
-    fn lay_tracks(&mut self, tracks: usize, row: f32, room: f32) -> usize {
+    /// group with no height at all; gives that first one and how many there are, with as many more as fill the view.
+    /// They scroll a whole track at a time.
+    fn lay_tracks(&mut self, least: usize, row: f32, room: f32) -> (usize, usize) {
         let mut tops = std::mem::take(&mut self.list.tops);
         tops.clear();
         let (mut y, mut folded) = (0.0f32, false);
-        for t in 0..tracks {
+        for t in 0.. {
+            if t >= least && y > room - 0.5 {
+                break;
+            }
             tops.push(y);
             let track = self.project.tracks.get(t);
             if !track.is_some_and(|t| t.under) {
@@ -283,6 +287,7 @@ impl Create {
             }
             y += row * f32::from(track.map_or(100, |t| t.size)) / 100.0;
         }
+        let tracks = tops.len();
         tops.push(y);
         let per = row / self.list.row;
         // The last tracks end at the view's end, or as near over it as a whole one allows.
@@ -295,7 +300,7 @@ impl Create {
         let from = tops[first];
         tops.iter_mut().for_each(|t| *t -= from);
         self.list.tops = tops;
-        first
+        (first, tracks)
     }
 
     /// A clip of a group folded away: a thin bar along the foot of its head's row.
@@ -356,7 +361,7 @@ impl Create {
             let strip = self.project.strips.get(track.strip).filter(|_| track.strip > 0);
             let sub = strip.map_or_else(|| format!("{}", t + 1), |x| format!("{} to {}", t + 1, x.name));
             let lock = if track.fixed { "  locked" } else { "" };
-            let sub = if head { format!("   {sub}{lock}") } else { format!("{sub}{lock}") };
+            let sub = if head { format!("     {sub}{lock}") } else { format!("{sub}{lock}") };
             p.text_in(x, mid + 12.0, wide, kit::CAPTION, &sub);
             if head {
                 let (ax, ay) = (x, mid + 8.5);
