@@ -1249,7 +1249,10 @@ impl Create {
             e.kept = e.hist.id();
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
-                Home::Pads(..) if next.anywhere() => Home::Pads(path, Some(Box::new(next))),
+                Home::Pads(_, before) if next.anywhere() => {
+                    next.before = before.clone();
+                    Home::Pads(path, Some(Box::new(next)))
+                }
                 _ => Home::Channel(path),
             };
         }
@@ -1282,11 +1285,14 @@ impl Create {
             Home::Pads(_, None) => false,
             Home::Pads(_, Some(played)) => {
                 let ids = self.project.engine_ids().0;
-                let all = self.project.channels.iter_mut().zip(ids).filter_map(|(c, id)| match &mut c.sound {
-                    Sound::Kit(k) => played.put(k, id, d, next).then_some(()),
-                    _ => None,
-                });
-                all.count() > 0
+                // As it was last kept, or as before that where the song was taken back.
+                std::iter::successors(Some(played), |p| p.before.as_ref()).any(|played| {
+                    let all = self.project.channels.iter_mut().zip(&ids).filter_map(|(c, id)| match &mut c.sound {
+                        Sound::Kit(k) => played.put(k, *id, d, next).then_some(()),
+                        _ => None,
+                    });
+                    all.count() > 0
+                })
             }
             Home::Clip(was, at) => {
                 let steps = |secs: f64| (secs / self.project.seconds_per_step()).ceil().max(1.0) as u32;
@@ -1729,6 +1735,29 @@ mod tests {
                 assert!((p.0 - w.0).abs() < 0.01 && (p.1 - w.1).abs() < 0.01, "slice {i}: {p:?}, not {w:?}");
             }
         };
+        // Kept, taken back in the song and kept again, the pads play it still.
+        let (mut s, dir) = opened("pad-back", vec![0.25; RATE]);
+        press(&mut s, Ed::Done);
+        let kit = Kit::slices(&dir.join("loop.wav"), &parts, Some(120.0));
+        s.create.channel = s.create.project.add_channel("Loop", Sound::Kit(kit));
+        press(&mut s, Ed::Pad);
+        settle(&mut s);
+        let (c, n) = (s.create.channel, s.create.project.channels.len());
+        let cut =
+            |s: &State| if let Sound::Kit(k) = &s.create.project.channels[c].sound { k.cut.clone() } else { None };
+        for back in [true, false] {
+            press(&mut s, Ed::Do(Act::Reverse));
+            settle(&mut s);
+            press(&mut s, Ed::Keep);
+            settle(&mut s);
+            assert!(cut(&s).unwrap().starts_with(dir.join("create")), "{:?}", cut(&s));
+            if back {
+                s.create.history.undo(&mut s.create.project);
+                assert_eq!(cut(&s), Some(dir.join("loop.wav")));
+            }
+        }
+        assert_eq!(s.create.project.channels.len(), n);
+        done(dir);
         // With no pad left to play it, it is a channel, and that one from then on.
         let (mut s, dir) = opened("pad-gone", vec![0.25; RATE]);
         press(&mut s, Ed::Done);
