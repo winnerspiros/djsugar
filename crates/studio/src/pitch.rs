@@ -32,6 +32,8 @@ const STEP: f32 = 0.01;
 const SETTLE: usize = 3;
 const REST: usize = 3;
 const SHORTEST: usize = 6;
+/// Seconds at most of the window a pitch that moves is followed by.
+const QUICK: f32 = 0.045;
 /// Semitones a note may wander from its key and still be that note.
 const WANDER: f32 = 0.7;
 /// A note said again without a rest: its level falls to this share of its loudest and comes back to twice that.
@@ -230,6 +232,38 @@ pub fn note(s: &Sample, from: usize, to: usize) -> Option<f32> {
     let (sum, held) = near.fold((0.0, 0.0), |(sum, held), k| (sum + k.0 * k.1, held + k.1));
     // One note is most of the sound that has a note, and no small part of the sound.
     (held >= 0.6 * clear && held >= 0.25 * weight).then_some(sum / held).filter(|k| (0.0..=127.0).contains(k))
+}
+
+/// The pitch of a tune as it moves: a key with cents after the point for every `hop` frames of `s`, none where no
+/// one note is clear.
+pub fn contour(s: &Sample, hop: usize) -> Vec<Option<f32>> {
+    let sound = mono(s, 0, s.len());
+    // A short window keeps up with a wavering voice; what is too low to be heard in one is heard in a long one.
+    let (quick, long) = std::thread::scope(|t| {
+        let quick = t.spawn(|| followed(s.rate, &sound, hop, (s.rate * QUICK) as usize));
+        let long = followed(s.rate, &sound, hop, sound.len());
+        (quick.join().unwrap_or_else(|_| vec![None; long.len()]), long)
+    });
+    quick
+        .into_iter()
+        .zip(long)
+        .map(|(q, l)| q.filter(|q| l.is_none_or(|l| (q - l).abs() < WANDER * 2.0)).or(l))
+        .collect()
+}
+
+/// [`contour`] by windows no longer than `most` frames.
+fn followed(rate: f32, sound: &[f32], hop: usize, most: usize) -> Vec<Option<f32>> {
+    let (hop, n) = (hop.max(1), sound.len().div_ceil(hop.max(1)));
+    let Some(mut ear) = Ear::new(rate, most) else { return vec![None; n] };
+    // A look is of its window's middle: half a window of quiet either side has one for every hop.
+    let half = ear.window() / 2;
+    let quiet = |n: usize| std::iter::repeat_n(0.0, n);
+    let sound: Vec<f32> = quiet(half).chain(sound.iter().copied()).chain(quiet(half + hop)).collect();
+    let all = looks(&mut ear, &sound, hop);
+    let loudest = all.iter().map(|l| l.level).fold(0.0f32, f32::max);
+    let mut out: Vec<Option<f32>> = all.iter().map(|l| l.key.filter(|_| l.level >= QUIET * loudest)).collect();
+    out.resize(n, None);
+    out
 }
 
 /// How far from the keys a tune's notes lie as a whole, -0.5 to 0.5 semitones: a singer a little flat all along
@@ -688,5 +722,24 @@ mod tests {
         let t = std::time::Instant::now();
         let notes = tune(&s).len();
         println!("note of 12 s: {one:?} ({key:?}); tune of 30 s: {:?} ({notes} notes)", t.elapsed());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn a_contour_follows_a_glide_look_by_look() {
+        let rate = 16_000.0;
+        let mut turn = 0.0f32;
+        // A second on A3, then a second up a whole tone.
+        let x = (0..32_000).map(|i| {
+            let key = 57.0 + 2.0 * ((i as f32 - 16_000.0) / 16_000.0).max(0.0);
+            turn += hz_of(key) / rate;
+            (turn * std::f32::consts::TAU).sin() * 0.5
+        });
+        let got = contour(&Sample::mono(rate, x.collect()), 160);
+        assert_eq!(got.len(), 200);
+        for (i, want) in [(20, 57.0), (80, 57.0), (150, 58.0), (175, 58.5)] {
+            assert!(got[i].is_some_and(|k| (k - want).abs() < 0.1), "{i}: {:?}", got[i]);
+        }
+        assert!(contour(&Sample::mono(rate, vec![0.0; 1_600]), 160).iter().all(Option::is_none));
     }
 }

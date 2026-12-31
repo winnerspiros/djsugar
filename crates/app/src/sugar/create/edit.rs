@@ -157,6 +157,8 @@ pub enum Ed {
     Tune,
     InKey,
     InTune,
+    /// Every note back on the pitch it was sung at.
+    AsSung,
     /// What is picked, or each slice, named as a part.
     Region,
     /// The list of markers and parts shown, its next page, one gone to, and one taken away.
@@ -279,10 +281,12 @@ pub enum Par {
     Tight,
     /// Percent of the way sharp esses are brought down to the voice.
     Esses,
+    /// Percent of a note's wavering about its pitch taken out.
+    Steady,
 }
 
 /// Each value's start, step and ends.
-const PARS: [(f32, f32, f32, f32); 33] = [
+const PARS: [(f32, f32, f32, f32); 34] = [
     (-3.0, 1.0, -48.0, 48.0),
     (-1.0, 1.0, -24.0, 0.0),
     (-14.0, 1.0, -40.0, -6.0),
@@ -316,6 +320,7 @@ const PARS: [(f32, f32, f32, f32); 33] = [
     (4.0, 1.0, 1.0, 7.0),
     (100.0, 10.0, 10.0, 100.0),
     (50.0, 10.0, 10.0, 100.0),
+    (0.0, 10.0, 0.0, 100.0),
 ];
 
 /// How long a cut may be led over: a moment for a click, longer to blend two parts.
@@ -968,12 +973,14 @@ impl Session {
             Act::Effect => Op::Effect(Box::new(render::effect(song, &self.fx))),
             Act::Round => Op::Round,
             Act::Tune => {
-                let moved = self.tune.iter().flatten().filter(|b| b.by != 0.0);
-                let notes: Vec<_> = moved.map(|b| tune::Shift { from: b.from, to: b.to, by: b.by }).collect();
+                let steady = v(Par::Steady) / 100.0;
+                let moved = self.tune.iter().flatten().filter(|b| b.by != 0.0 || steady > 0.0);
+                let shift = |b: &Blob| tune::Shift { from: b.from, to: b.to, key: b.key, by: b.by };
+                let notes: Vec<_> = moved.map(shift).collect();
                 if notes.is_empty() {
-                    return Err("Drag a note up or down first".into());
+                    return Err("Drag a note up or down, or turn Steady up, first".into());
                 }
-                Op::Tune { notes, vowels: self.vowels }
+                Op::Tune { notes, steady, vowels: self.vowels }
             }
             // It needs the tone kept outside the document: see [`Create::ed_op`].
             Act::Match => return Err("Pick a sound to be like, and tap Like this".into()),
@@ -1694,6 +1701,10 @@ impl Create {
                     let to = all.filter(ok).min_by(|a, b| near(a).total_cmp(&near(b)));
                     b.by = to.map_or(0.0, |k| (k as f32 - b.key) * pull);
                 }
+            }
+            Ed::AsSung => {
+                e.tune.iter_mut().flatten().for_each(|b| b.by = 0.0);
+                e.vals[Par::Steady as usize] = PARS[Par::Steady as usize].0;
             }
             Ed::SetLoop => {
                 let mut d = e.doc().clone();
@@ -3690,6 +3701,12 @@ mod tests {
         press(&mut s, Ed::InKey);
         let to: Vec<f32> = ed(&mut s).tune.iter().flatten().map(|b| b.key + b.by).collect();
         assert_eq!(to.iter().map(|k| k.round()).collect::<Vec<_>>(), [60.0, 62.0, 64.0], "C sharp is not in C major");
+        ed(&mut s).vals[Par::Steady as usize] = 50.0;
+        press(&mut s, Ed::AsSung);
+        assert!(ed(&mut s).tune.iter().flatten().all(|b| b.by == 0.0) && ed(&mut s).val(Par::Steady) == 0.0);
+        press(&mut s, Ed::Do(Act::Tune));
+        assert!(ed(&mut s).job.is_none(), "nothing is asked for");
+        press(&mut s, Ed::InKey);
         super::super::tests::paint_at(&mut s, 900.0, 420.0);
         // The last note taken up by three rows.
         let (r, row) = (ed(&mut s).wave, ed(&mut s).rows_of().1);

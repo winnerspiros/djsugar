@@ -152,9 +152,11 @@ pub enum Op {
     Match(Box<[f32; BANDS.len()]>, f32),
     /// Its end led into its start by what comes before the start, so it goes round without a click.
     Round,
-    /// Notes moved to other keys, the vowels left where they were or gone along.
+    /// Notes moved to other keys, so much (0 to 1) of their wavering taken out, the vowels left where they were or
+    /// gone along.
     Tune {
         notes: Vec<tune::Shift>,
+        steady: f32,
         vowels: bool,
     },
     /// The volume and pan drawn over the whole sound.
@@ -487,7 +489,7 @@ impl Op {
             Op::Effect(i) => return effect(i, &s, 0, 0),
             Op::Match(to, share) => return effect(&matched(&s, to, *share), &s, 0, 0),
             Op::Round => return round(&s, 0, 0),
-            Op::Tune { notes, vowels } => tune::tuned(&s, notes, *vowels),
+            Op::Tune { notes, steady, vowels } => tune::tuned(&s, notes, *steady, *vowels),
             Op::Shape(d) => {
                 if !d.lanes[Lane::Pitch as usize].is_empty() {
                     holds(n, 1.0, OCTAVE)?;
