@@ -292,6 +292,9 @@ impl Kn {
     }
 }
 
+/// An arrangement by its place and name.
+pub(super) type Home = (usize, String);
+
 /// A number typed on the song: where the open automation clip's point is, a point of the tempo lane, a knob of the
 /// chosen audio clips.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -456,7 +459,7 @@ pub struct List {
     tapped: Option<(Kn, std::time::Instant)>,
     /// The playhead was on the screen at the last frame, so the view goes with it.
     pub(super) follows: bool,
-    pub(super) bounce: Option<(Job, Vec<Clip>, Clip, usize)>,
+    pub(super) bounce: Option<(Job, Vec<Clip>, Clip, Home)>,
     /// Audio is fitted to the tempo and key as it lands; files put down and not yet listened to, with their length
     /// in seconds; a song being split into its stems.
     pub(super) matching: bool,
