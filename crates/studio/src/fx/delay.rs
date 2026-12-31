@@ -1,6 +1,6 @@
 //! Echoes.
 
-use super::kit::{Glide, Line, Pole, Ramp, Ring, Split, bend, follow, mix};
+use super::kit::{Glide, Pole, Ramp, Ring, Split, bend, follow, mix};
 use super::{Block, Effect, MOST, Transport, store};
 use crate::dsp::{Biquad, Shape, coef, fast_sin, pan_gains};
 use crate::param::{Desc, desc};
@@ -26,9 +26,11 @@ impl Slide {
     }
 }
 
-/// The frames `beats` last, or `other` when nothing tells the tempo.
+/// The whole frames `beats` last, so a still echo is not dulled by reads between samples; `other` when nothing tells
+/// the tempo.
 fn beats(beats: f32, t: &Transport, rate: f32, other: f32) -> f32 {
-    if beats > 0.0 && t.bpm > 0.0 { (f64::from(beats) * 60.0 / t.bpm) as f32 * rate } else { other }
+    let frames = if beats > 0.0 && t.bpm > 0.0 { (f64::from(beats) * 60.0 / t.bpm) as f32 * rate } else { other };
+    frames.round()
 }
 
 pub const DELAY_PARAMS: [Desc; 9] = [
@@ -52,7 +54,7 @@ const LONGEST: f32 = 4.0;
 pub struct Delay {
     rate: f32,
     p: [f32; 9],
-    line: Line,
+    lines: [Ring; 2],
     time: Slide,
     tone: Biquad,
     cut: Pole,
@@ -67,7 +69,7 @@ impl Delay {
         let mut d = Self {
             rate,
             p: DELAY_PARAMS.map(|d| d.default),
-            line: Line::new((rate * (LONGEST + 0.01)) as usize),
+            lines: [0, 1].map(|_| Ring::new((rate * (LONGEST + 0.01)) as usize)),
             time: Slide::default(),
             tone: Biquad::default(),
             cut: Pole::default(),
@@ -81,7 +83,7 @@ impl Delay {
     }
 
     fn frames(&self, t: &Transport) -> f32 {
-        beats(self.p[1], t, self.rate, self.p[0] * 0.001 * self.rate).clamp(1.0, self.rate * LONGEST)
+        beats(self.p[1], t, self.rate, self.p[0] * 0.001 * self.rate).clamp(4.0, self.rate * LONGEST)
     }
 }
 
@@ -105,32 +107,54 @@ impl Effect for Delay {
         self.phase = (self.phase + 0.7 * n as f32 / self.rate).fract();
         let sway = (fast_sin(self.phase) + 0.3 * fast_sin(self.phase * 9.0)) * wear * 0.0012 * self.rate;
         let drift = self.drift.to(sway, n);
-        let (up, down) = (coef(5.0, self.rate), coef(250.0, self.rate));
-        for (i, (l, r)) in b.left.iter_mut().zip(b.right.iter_mut()).enumerate() {
-            let d = (time.at(i) + drift.at(i)).max(2.0);
-            // Read before this frame goes in, so the newest in the line is one frame old already.
-            let (el, er) = (self.line.read(0, d - 1.0), self.line.read(1, d - 1.0));
-            let mut back = [self.tone.run(0, el), self.tone.run(1, er)];
+        let (mut el, mut er) = ([0.0; MOST], [0.0; MOST]);
+        let mut from = 0;
+        // As many frames at a time as the echo is long, for the block after hears this one's.
+        while from < n {
+            let d = time.after(from).plus(drift.after(from));
+            let least = d.at(0).min(d.at(n - 1 - from));
+            let to = (from + (least as usize).saturating_sub(2).max(1)).min(n);
+            let (el, er) = (&mut el[from..to], &mut er[from..to]);
+            self.lines[0].read(d, el);
+            self.lines[1].read(d, er);
+            let (mut fl, mut fr) = ([0.0; MOST], [0.0; MOST]);
+            let (fl, fr) = (&mut fl[..to - from], &mut fr[..to - from]);
+            fl.copy_from_slice(el);
+            fr.copy_from_slice(er);
+            self.tone.process(fl, fr);
             if cut > DELAY_PARAMS[6].min {
-                back = self.cut.high(back);
+                fl.iter_mut().zip(fr.iter_mut()).for_each(|(l, r)| [*l, *r] = self.cut.high([*l, *r]));
             }
             if wear > 0.0 {
-                back = back.map(|v| mix(v, bend(v * 1.5) * 0.72, wear));
+                fl.iter_mut().chain(fr.iter_mut()).for_each(|v| *v = mix(*v, bend(*v * 1.5) * 0.72, wear));
             }
-            let [fl, fr] = back.map(|v| v * fb);
-            // Ping-pong crosses the feedback and feeds the input to one side.
-            let (il, ir) = (*l * (1.0 - ping) + (*l + *r) * 0.5 * ping, *r * (1.0 - ping));
-            self.line.push([il + mix(fl, fr, ping), ir + mix(fr, fl, ping)]);
-            self.env = follow(self.env, l.abs().max(r.abs()), up, down);
-            let g = wet.at(i);
-            let quiet = 1.0 - duck * (self.env * 4.0).min(1.0);
-            *l = *l * (1.0 - g) + el * g * quiet;
-            *r = *r * (1.0 - g) + er * g * quiet;
+            for (i, (fl, fr)) in fl.iter_mut().zip(fr.iter_mut()).enumerate() {
+                let (l, r) = (b.left[from + i], b.right[from + i]);
+                // Ping-pong crosses the feedback and feeds the input to one side.
+                let (x, y) = (*fl * fb, *fr * fb);
+                *fl = l * (1.0 - ping) + (l + r) * 0.5 * ping + mix(x, y, ping);
+                *fr = r * (1.0 - ping) + mix(y, x, ping);
+            }
+            self.lines[0].put(fl);
+            self.lines[1].put(fr);
+            from = to;
+        }
+        if duck > 0.0 {
+            let (up, down) = (coef(5.0, self.rate), coef(250.0, self.rate));
+            for i in 0..n {
+                self.env = follow(self.env, b.left[i].abs().max(b.right[i].abs()), up, down);
+                let quiet = 1.0 - duck * (self.env * 4.0).min(1.0);
+                (el[i], er[i]) = (el[i] * quiet, er[i] * quiet);
+            }
+        }
+        for i in 0..n {
+            b.left[i] = mix(b.left[i], el[i], wet.at(i));
+            b.right[i] = mix(b.right[i], er[i], wet.at(i));
         }
     }
 
     fn reset(&mut self) {
-        self.line.clear();
+        self.lines.iter_mut().for_each(Ring::clear);
         self.tone.reset();
         self.cut.clear();
         self.env = 0.0;

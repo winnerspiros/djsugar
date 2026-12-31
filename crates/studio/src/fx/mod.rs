@@ -193,6 +193,8 @@ effects! {
     Shimmer "Shimmer" Reverb SHIMMER_PARAMS Shimmer;
     Taps "Taps" Delay TAPS_PARAMS Taps;
     Bands "Bands" Delay BANDS_PARAMS Bands;
+    Tremolo "Tremolo" Modulation TREMOLO_PARAMS Tremolo;
+    Rotary "Rotary" Modulation ROTARY_PARAMS Rotary;
 }
 
 impl EffectKind {
@@ -264,6 +266,10 @@ impl EffectSpec {
             (EffectKind::Amp, 6) => &SPEAKERS,
             (EffectKind::Reverb | EffectKind::Plate, 7) => &SWITCH,
             (EffectKind::Shimmer, 2) => &SHIMMER_STEPS,
+            (EffectKind::Chorus, 5) => &VOICES,
+            (EffectKind::Phaser, 6) => &STAGES,
+            (EffectKind::Tremolo, 3) => &kit::WAVES,
+            (EffectKind::Rotary, 0) => &SPEEDS,
             _ => return None,
         })
     }

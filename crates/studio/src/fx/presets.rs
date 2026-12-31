@@ -46,6 +46,8 @@ impl EffectKind {
             EffectKind::Shimmer => SHIMMER,
             EffectKind::Taps => TAPS,
             EffectKind::Bands => BANDS,
+            EffectKind::Tremolo => TREMOLO,
+            EffectKind::Rotary => ROTARY,
             EffectKind::Plugin(_) => &[],
         }
     }
@@ -84,6 +86,7 @@ const REVERB: &[Preset] = &[
 const CHORUS: &[Preset] = &[
     p("Gentle", &[(0, 0.4), (1, 1.5), (4, 0.35)]),
     p("Wide pad", &[(0, 0.25), (1, 5.0), (2, 18.0), (4, 0.8)]),
+    p("Ensemble", &[(0, 0.6), (1, 2.0), (2, 9.0), (4, 0.9), (5, 3.0)]),
     p("Vibrato", &[(0, 5.0), (1, 0.6), (2, 5.0), (3, 0.0), (4, 1.0)]),
 ];
 const COMP: &[Preset] = &[
@@ -244,6 +247,19 @@ const BANDS: &[Preset] = &[
     p("Highs fly", &[(8, 0.0), (10, 0.5), (11, 0.7), (12, 1.0)]),
     p("Rolling lows", &[(2, 0.75), (3, 0.4), (4, 0.6), (8, 0.3), (12, 0.2)]),
     p("Three clocks", &[(2, 1.0), (3, 0.3), (4, 0.5), (6, 0.75), (10, 0.333)]),
+];
+const TREMOLO: &[Preset] = &[
+    p("Eighths", &[(1, 0.5), (2, 0.6)]),
+    p("Side to side", &[(1, 2.0), (2, 1.0), (4, 1.0)]),
+    p("Old amp", &[(0, 5.5), (1, 0.0), (2, 0.5)]),
+    p("Chopped sixteenths", &[(1, 0.25), (2, 1.0), (3, 2.0)]),
+    p("Pump", &[(1, 1.0), (2, 0.9), (3, 3.0)]),
+];
+const ROTARY: &[Preset] = &[
+    p("Slow organ", &[]),
+    p("Fast organ", &[(0, 2.0)]),
+    p("Growling", &[(0, 2.0), (1, 16.0), (2, 0.8)]),
+    p("Guitar", &[(1, 2.0), (3, -0.4), (4, 0.7)]),
 ];
 
 #[cfg(test)]

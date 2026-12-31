@@ -3,7 +3,7 @@
 
 use std::f32::consts::{PI, SQRT_2, TAU};
 
-use super::MOST;
+use super::{MOST, Transport};
 use crate::dsp::fast_sin;
 
 /// The soft knee of a valve: near `x` when small, exactly +-1 from +-3 on, within 3% of tanh between.
@@ -55,6 +55,15 @@ impl Ramp {
     /// Nothing from end to end.
     pub fn is_silent(&self) -> bool {
         self.from == 0.0 && self.step == 0.0
+    }
+
+    /// The way from frame `i` on.
+    pub fn after(&self, i: usize) -> Ramp {
+        Ramp { from: self.from + self.step * i as f32, step: self.step }
+    }
+
+    pub fn plus(&self, other: Ramp) -> Ramp {
+        Ramp { from: self.from + other.from, step: self.step + other.step }
     }
 
     /// The same way `by` times as far.
@@ -375,11 +384,7 @@ impl Line {
         let d = delay.clamp(1.0, (self.buf.len() - 3) as f32);
         let i = d as usize;
         let f = d - i as f32;
-        let [a, b, c, e] = [i - 1, i, i + 1, i + 2].map(|k| self.whole(k)[ch]);
-        // Hermite: through both neighbours at the slope of theirs.
-        let (c1, c3) = (0.5 * (c - a), 1.5 * (b - c) + 0.5 * (e - a));
-        let c2 = a - 2.5 * b + 2.0 * c - 0.5 * e;
-        ((c3 * f + c2) * f + c1) * f + b
+        hermite([i - 1, i, i + 1, i + 2].map(|k| self.whole(k)[ch]), f)
     }
 
     pub fn clear(&mut self) {
@@ -397,7 +402,7 @@ pub struct Ring {
 }
 
 impl Ring {
-    const GUARD: usize = MOST + 2;
+    const GUARD: usize = MOST + 4;
 
     pub fn new(frames: usize) -> Self {
         let len = (frames + 2 * Self::GUARD).next_power_of_two();
@@ -439,9 +444,36 @@ impl Ring {
         }
     }
 
+    /// As [`Self::read`], on a smooth curve through the frames each side, for a delay that is always on the move.
+    /// The delay is 2 or more past the frames asked for.
+    pub fn sweep(&self, delay: Ramp, out: &mut [f32]) {
+        let mut i = 0;
+        while i < out.len() {
+            // A stretch over which the whole part of the delay stays the same reads frames in a row.
+            let whole = delay.at(i) as usize;
+            let mut end = i + 1;
+            while end < out.len() && delay.at(end) as usize == whole {
+                end += 1;
+            }
+            let x = self.from(whole + 2 - i.min(whole), end - i + 3);
+            for ((k, o), x) in out[i..end].iter_mut().enumerate().zip(x.windows(4)) {
+                *o = hermite([x[3], x[2], x[1], x[0]], delay.at(i + k) - whole as f32);
+            }
+            i = end;
+        }
+    }
+
     pub fn clear(&mut self) {
         self.buf.fill(0.0);
     }
+}
+
+/// Between the middle two of four frames at `f` of the way, through both at the slope of their neighbours.
+#[inline]
+fn hermite([a, b, c, d]: [f32; 4], f: f32) -> f32 {
+    let (c1, c3) = (0.5 * (c - a), 1.5 * (b - c) + 0.5 * (d - a));
+    let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
+    ((c3 * f + c2) * f + c1) * f + b
 }
 
 /// Two chains of all-passes a quarter turn apart over almost the whole band (after Olli Niemitalo's design), so a
@@ -469,6 +501,27 @@ impl Quadrature {
             }
         }
         (std::mem::replace(&mut self.late, out[0]), out[1])
+    }
+}
+
+/// The phase of a slow wave, in turns: free at a rate, or tied to the beat.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Turn(f32);
+
+impl Turn {
+    /// Where the wave stands at each frame of a block (not wrapped); with `beats` over 0 it takes that many a turn
+    /// and starts where the song has it.
+    pub fn over(&mut self, hz: f32, beats: f32, t: &Transport, n: usize, rate: f32) -> Ramp {
+        let mut hz = hz;
+        if beats > 0.0 && t.bpm > 0.0 {
+            hz = (t.bpm / 60.0) as f32 / beats;
+            if t.playing {
+                self.0 = (t.beat / f64::from(beats)).rem_euclid(1.0) as f32;
+            }
+        }
+        let (from, step) = (self.0, hz / rate);
+        self.0 = (from + step * n as f32).fract();
+        Ramp { from, step }
     }
 }
 
@@ -590,6 +643,10 @@ mod tests {
                     r.read(ramp, &mut out);
                     for (i, o) in out.iter().enumerate() {
                         assert!((o - at(now + i as f32 - ramp.at(i))).abs() < 1e-3, "{k} {from} {i}");
+                    }
+                    r.sweep(ramp, &mut out);
+                    for (i, o) in out.iter().enumerate() {
+                        assert!((o - at(now + i as f32 - ramp.at(i))).abs() < 1e-4, "sweep {k} {from} {i}");
                     }
                 }
             }
