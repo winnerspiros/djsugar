@@ -56,6 +56,8 @@ pub enum Rk {
     PatternColour(u8),
     PatternRemove,
     PatternEmpty,
+    /// Every channel of it but the drums moved by semitones.
+    PatternPitch(i8),
     /// The pattern made this many steps longer.
     Longer(i16),
     /// The step tools: turned round, spread evenly by more hits or turned, thrown, turned inside out, pitched.
@@ -109,6 +111,8 @@ const PAGES: [(&str, Page); 4] =
 /// The sheet's width; with this much beside it, a beat of steps, the rows make room instead of lying under it.
 const SHEET: f32 = 380.0;
 const BESIDE: f32 = 310.0;
+/// The semitones a tap moves pitches by.
+const PITCHES: [(&str, i8); 4] = [("-OCT", -12), ("-1", -1), ("+1", 1), ("+OCT", 12)];
 /// The ruler over the steps.
 const RULE: f32 = 18.0;
 /// The graph editor's lanes and tools over its bars, from this wide each lane its own button.
@@ -488,7 +492,13 @@ impl Create {
                 self.work(Work::Random(self.rack.seed));
             }
             Rk::Invert => self.work(Work::Invert),
-            Rk::Pitch(by) => self.work(Work::Pitch(by)),
+            Rk::Pitch(by) => self.work(Work::Pitch { by, keys: self.project.channels[c].pitched() }),
+            // The whole pattern in another key: drums stay as they are.
+            Rk::PatternPitch(by) => {
+                for (c, _) in self.project.channels.iter().enumerate().filter(|(_, ch)| ch.pitched()) {
+                    steps::work(&mut self.project.patterns[i], c, Work::Pitch { by, keys: true });
+                }
+            }
             Rk::Cut => {
                 let pat = &mut self.project.patterns[i];
                 let row = Row::of(pat, c);
@@ -1287,6 +1297,10 @@ impl Create {
         f.word(p, &long, 92.0);
         f.chip(p, s, "+", false, longer(1));
         f.chip(p, s, "+ BAR", false, longer(bar));
+        f.title(p, "PITCH, DRUMS LEFT AS THEY ARE");
+        for (label, by) in PITCHES {
+            f.chip(p, s, label, false, Cr::Rack(Rk::PatternPitch(by)));
+        }
         f.title(p, "SONG SWING AND COLOUR");
         if let Some(b) = f.place(TOUCH, TOUCH) {
             self.swing_knob(p, s, b);
@@ -1350,7 +1364,7 @@ impl Create {
         for (label, t) in [("CUT", Rk::Cut), ("COPY", Rk::Copy), ("PASTE", Rk::Paste)] {
             f.chip(p, s, label, t == Rk::Paste && self.rack.copied.is_some(), rk(t));
         }
-        for (label, by) in [("-OCT", -12), ("-1", -1), ("+1", 1), ("+OCT", 12)] {
+        for (label, by) in PITCHES {
             f.chip(p, s, label, false, rk(Rk::Pitch(by)));
         }
         if pat.steps[c].iter().any(|&v| v > 0) {
@@ -1704,6 +1718,10 @@ mod tests {
         assert_eq!((s.create.project.patterns[1].len, s.create.project.patterns[1].steps[0].len()), (33, 33));
         rk(&mut s, Rk::PatternSplit);
         assert_eq!(s.create.project.patterns.len(), 5, "kick, snare and hat apart");
+        s.create.project.patterns[1].notes[4] = vec![Note::new(0, STEP, 40, 90)];
+        rk(&mut s, Rk::PatternPitch(1));
+        assert_eq!(s.create.project.patterns[1].notes[4][0].pitch, 41);
+        assert_eq!(s.create.project.patterns[1].hit(0, 0), Hit::default(), "the kick stays as it is");
         rk(&mut s, Rk::PatternEmpty);
         assert_eq!(s.create.pattern, 0, "the one still empty");
         rk(&mut s, Rk::PatternRemove);

@@ -152,8 +152,8 @@ pub enum Work {
     Random(u32),
     /// Turned round by this many steps, notes with them.
     Turn(i8),
-    /// Moved by semitones, steps and notes.
-    Pitch(i8),
+    /// Moved by semitones: the steps, and the notes too where keys are pitches.
+    Pitch { by: i8, keys: bool },
 }
 
 /// Whether step `k` of `n` is one of `hits` spread as evenly as they go, the first on step 0.
@@ -197,12 +197,12 @@ pub fn work(p: &mut Pattern, c: usize, w: Work) {
             }
             row.put(p, c);
         }
-        Work::Pitch(by) => {
+        Work::Pitch { by, keys } => {
             for k in (0..p.steps[c].len()).filter(|&k| p.steps[c][k] > 0).collect::<Vec<_>>() {
                 let h = p.hit_mut(c, k);
                 h.pitch = h.pitch.saturating_add(by).clamp(-REACH as i8, REACH as i8);
             }
-            for m in &mut p.notes[c] {
+            for m in p.notes[c].iter_mut().filter(|_| keys) {
                 m.pitch = (i16::from(m.pitch) + i16::from(by)).clamp(0, 127) as u8;
             }
         }
@@ -450,7 +450,7 @@ mod tests {
         to_steps(&mut p, 0, key, false);
         assert_eq!((p.steps[0][1], p.steps[0][2], p.notes[0].len()), (90, 0, 1), "another drum's hit stays a note");
         (p.steps[0][1], p.notes[0]) = (0, Vec::new());
-        work(&mut p, 0, Work::Pitch(12));
+        work(&mut p, 0, Work::Pitch { by: 12, keys: true });
         assert_eq!((p.hit(0, 0).pitch, p.hit(0, 6).pitch, p.hit(0, 1).pitch), (12, 15, 0));
         work(&mut p, 0, Work::Random(1));
         assert!(on(&p) != [0, 6]);
