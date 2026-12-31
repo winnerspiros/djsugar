@@ -58,6 +58,8 @@ pub enum Md {
     KeepTies,
     PutTies(u8),
     DropTies(u8),
+    /// The page of a channel that plays a hardware synth.
+    Hard(super::hardware::Hw),
 }
 
 /// How long a light stays on after a message.
@@ -73,7 +75,10 @@ pub struct Panel {
     devices: Vec<(String, String)>,
     outs: Vec<String>,
     ins: Vec<String>,
-    synths: Vec<String>,
+    pub(super) synths: Vec<String>,
+    /// The synth's channel, by its id, whose other sounds are shown; and whether its knobs are being picked.
+    pub(super) sounds: Option<u16>,
+    pub(super) choosing: bool,
     pub(super) device: super::midi_device::Page,
     /// The tie whose settings are open.
     pub(super) tie: Option<usize>,
@@ -159,6 +164,7 @@ impl Create {
             }
             Md::Shut => self.show_device(None),
             Md::Zone(z) => self.zone_press(z),
+            Md::Hard(h) => self.hardware_press(h),
             Md::Template(_) | Md::KeepTies | Md::PutTies(_) | Md::DropTies(_) => self.template_press(s, t),
             Md::Only(_) | Md::Touch(_) | Md::Knobs(_) => {
                 let Some(port) = self.midi.panel.device.port.clone() else { return };
@@ -199,7 +205,7 @@ impl Create {
                 self.edit();
                 let port = self.midi.panel.synths.first().cloned().unwrap_or_default();
                 let name = if port.is_empty() { "Synth".to_owned() } else { port.clone() };
-                self.channel = self.project.add_channel(&name, Sound::Midi(MidiOut { port, ..MidiOut::default() }));
+                self.channel = self.project.add_channel(&name, Sound::Midi(MidiOut::on(&port)));
                 self.clamp();
             }
             Md::Port(c) | Md::Channel(c, _) | Md::Program(c, _) => {
@@ -495,7 +501,7 @@ mod tests {
         for m in [Md::AddSynth, Md::Port(5), Md::Channel(5, -1), Md::Program(5, 1), Md::Program(5, 1)] {
             tap(&mut s, m);
         }
-        let want = MidiOut { port: "Two".into(), channel: 15, program: Some(1), bank: None };
+        let want = MidiOut { channel: 15, program: Some(1), ..MidiOut::on("Two") };
         assert_eq!(s.create.project.channels[5].sound, Sound::Midi(want));
         s.create.sheet.tab = SYNC;
         for m in [Md::ClockTo(1), Md::Nudge(1, 1), Md::FollowIn(0), Md::TimeCode] {

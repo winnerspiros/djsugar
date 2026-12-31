@@ -23,6 +23,7 @@ pub mod listen;
 pub mod live;
 pub mod look;
 pub mod midi;
+pub mod outside;
 pub mod pads;
 mod play;
 pub mod plugins;

@@ -25,6 +25,7 @@ mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fxui_plug;
 mod fxui_synth;
+mod hardware;
 mod kit;
 mod midi;
 mod midi_device;
@@ -1131,6 +1132,10 @@ impl Create {
         if self.files && !self.bars.areas[3].hit(x, y) {
             self.sheet.wheel(dy);
             self.file_wheel((x, y), dy);
+            return true;
+        }
+        if self.section == SOUND && self.hardware_shown() && !self.bars.areas[3].hit(x, y) {
+            self.sheet.wheel(dy);
             return true;
         }
         if self.rack_wheel(x, y, dy)

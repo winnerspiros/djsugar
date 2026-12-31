@@ -633,6 +633,10 @@ impl Create {
         }
         self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
         let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
+        self.hardware_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
+        if self.hardware_shown() {
+            return self.hardware(p, s, body);
+        }
         if self.knobs_shown() {
             return self.synth_panel(p, s, body);
         }
