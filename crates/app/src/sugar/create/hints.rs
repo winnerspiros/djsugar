@@ -273,9 +273,12 @@ fn browse(t: Br) -> Hint {
 fn roll(t: Pr) -> Hint {
     use pianoroll::Menu;
     match t {
-        Pr::Grid => ("Draw notes; pull an end for the length; hold for a box", ""),
+        Pr::Grid => (
+            "Draw notes, right drag to erase; pull an end for the length, with Shift for all chosen; Alt and the wheel for the level; hold for a box",
+            "",
+        ),
         Pr::Keys => ("Hear a key; drag to scroll, with Ctrl to zoom", ""),
-        Pr::Ruler => ("Where playing starts and pasted notes go", ""),
+        Pr::Ruler => ("Tap for the marker, twice to play from it; drag for the part that loops", ""),
         Pr::Overview => ("The whole pattern; drag to go along it", ""),
         Pr::Lane => ("Draw how loud each note is, or what the lane shows", ""),
         Pr::Seam => ("Drag for the lane's height", ""),
