@@ -53,6 +53,10 @@ impl EffectKind {
             EffectKind::PitchShift => PITCH,
             EffectKind::Tune => TUNE,
             EffectKind::FreqShift => SHIFT,
+            EffectKind::Vocoder => VOCODER,
+            EffectKind::Vowel => VOWEL,
+            EffectKind::Resonator => STRINGS,
+            EffectKind::Stereo => STEREO,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
@@ -70,6 +74,8 @@ const FILTER: &[Preset] = &[
     p("Thin", &[(0, 1.0), (1, 600.0)]),
     p("Wobble", &[(1, 400.0), (2, 0.6), (3, 0.5), (4, 2.5)]),
     p("Slow sweep", &[(1, 1200.0), (2, 0.4), (3, 16.0), (4, 3.0)]),
+    p("Touch wah", &[(0, 2.0), (1, 350.0), (2, 0.7), (8, 3.5)]),
+    p("Acid", &[(1, 300.0), (2, 0.85), (3, 2.0), (4, 2.0), (6, 1.0), (7, 9.0)]),
     p("Telephone", &[(0, 2.0), (1, 1500.0), (2, 0.4)]),
 ];
 const DELAY: &[Preset] = &[
@@ -317,6 +323,30 @@ const SHIFT: &[Preset] = &[
     p("Slow swirl", &[(0, 0.0), (1, 0.4), (2, 1.0), (5, 0.5)]),
     p("Radio", &[(0, 150.0)]),
 ];
+const VOCODER: &[Preset] = &[
+    p("Robot", &[(0, 1.0), (1, 45.0)]),
+    p("Choir of saws", &[(0, 1.0), (2, 4.0), (3, 3.0), (6, 80.0), (8, 0.8)]),
+    p("Whisper", &[(0, 2.0), (3, 3.0), (7, 0.6)]),
+    p("Old and rough", &[(0, 1.0), (2, 2.0), (3, 0.0), (5, 1.0), (6, 15.0)]),
+];
+const VOWEL: &[Preset] = &[
+    p("Talking bass", &[(3, 1.0), (4, 0.5), (2, 0.8)]),
+    p("Yah", &[(0, 0.5), (5, -1.0)]),
+    p("Small mouth", &[(1, 6.0)]),
+    p("Slow words", &[(3, 8.0), (4, 1.0), (6, 0.7)]),
+];
+const STRINGS: &[Preset] = &[
+    p("Drone", &[(1, 2.0), (2, 5.0)]),
+    p("Drums to chords", &[(1, 4.0), (2, 0.8), (3, 0.2), (5, 0.6)]),
+    p("Metal pipe", &[(0, 60.0), (1, 0.0), (2, 0.4), (3, 0.0)]),
+    p("Harp behind", &[(1, 6.0), (2, 2.5), (5, 0.25)]),
+];
+const STEREO: &[Preset] = &[
+    p("Mono to wide", &[(5, 0.6)]),
+    p("One side late", &[(3, 14.0)]),
+    p("Swap the sides", &[(0, 1.0)]),
+    p("Only the sides", &[(0, 5.0), (2, 1.0)]),
+];
 
 #[cfg(test)]
 mod tests {
@@ -335,9 +365,12 @@ mod tests {
                 }
                 let knobs: Vec<_> = preset.knobs.iter().map(|&(i, v)| (usize::from(i), v)).collect();
                 let mut fx = made(kind.clone(), &knobs);
-                let x: Vec<f32> =
-                    sine(500.0, 0.3, 4800).iter().zip(sine(70.0, 0.3, 4800)).map(|(a, b)| a + b).collect();
-                let (l, r) = through(fx.as_mut(), &x);
+                // Not the same on both sides, for what plays only their difference.
+                let two = |a: f32, b: f32| -> Vec<f32> {
+                    sine(a, 0.3, 4800).iter().zip(sine(b, 0.3, 4800)).map(|(a, b)| a + b).collect()
+                };
+                let (mut l, mut r) = (two(500.0, 70.0), two(1100.0, 70.0));
+                run(fx.as_mut(), &mut l, &mut r, None);
                 assert!(peak(&l).max(peak(&r)) > 0.001, "{kind:?} {}", preset.name);
             }
         }

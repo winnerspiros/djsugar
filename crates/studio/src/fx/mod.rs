@@ -16,6 +16,7 @@ mod space;
 mod stereo;
 #[cfg(test)]
 mod testkit;
+mod vocoder;
 
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,7 @@ pub use presets::Preset;
 pub use rhythm::*;
 pub use space::*;
 pub use stereo::*;
+pub use vocoder::*;
 
 use crate::param::{Desc, desc};
 
@@ -209,13 +211,17 @@ effects! {
     Tune "Tune" Pitch TUNE_PARAMS Tune;
     FreqShift "Shift Hz" Pitch SHIFT_PARAMS FreqShift;
     Tuner "Tuner" Pitch TUNER_PARAMS Tuner;
+    Vocoder "Vocoder" Filter VOCODER_PARAMS Vocoder;
+    Vowel "Vowel" Filter VOWEL_PARAMS Vowel;
+    Resonator "Strings" Filter RESONATOR_PARAMS Resonator;
+    Stereo "Stereo" Stereo STEREO_PARAMS Stereo;
 }
 
 impl EffectKind {
     /// Whether it listens to a sidechain, for the panel to offer one.
     pub fn keyed(&self) -> bool {
-        use EffectKind::{Compressor, Duck, Gate};
-        matches!(self, Compressor | Gate | Duck)
+        use EffectKind::{Compressor, Duck, Filter, Gate, Vocoder};
+        matches!(self, Compressor | Gate | Duck | Filter | Vocoder)
     }
 }
 
@@ -268,7 +274,8 @@ impl EffectSpec {
     pub fn choices(&self, i: usize) -> Option<&'static [&'static str]> {
         Some(match (&self.kind, i) {
             (EffectKind::Distortion, 1) => &["Soft", "Hard", "Fold", "Crush"],
-            (EffectKind::Filter, 0) => &["Low pass", "High pass", "Band pass"],
+            (EffectKind::Filter, 0) => &FILTER_MODES,
+            (EffectKind::Filter, 6) => &SLOPES,
             (EffectKind::ParamEq, HEARS) => &EQ_SIDES,
             (EffectKind::ParamEq, i) if i < HEARS - 1 && i % PARAM_EQ_BAND == 0 => &BAND_SHAPES,
             (EffectKind::Compressor, 8) => &FOLLOWS,
@@ -289,6 +296,11 @@ impl EffectSpec {
             (EffectKind::Tune, 1) => &TUNE_SCALES,
             (EffectKind::FreqShift, 2) => &SHIFT_DOES,
             (EffectKind::Tuner, 1) => &SWITCH,
+            (EffectKind::Vocoder, 0) => &CARRIERS,
+            (EffectKind::Vocoder, 2) | (EffectKind::Resonator, 1) => &CHORDS,
+            (EffectKind::Vocoder, 3) => &BANDS_OF,
+            (EffectKind::Stereo, 0) => &TAKES,
+            (EffectKind::Stereo, 1 | 2) => &SWITCH,
             _ => return None,
         })
     }
@@ -320,6 +332,10 @@ impl EffectSpec {
             Unit::Octaves => format!("{v:+.1} oct"),
             Unit::Semitones => format!("{v:+.1} st"),
             Unit::Cents => format!("{v:+.0} ct"),
+            Unit::Key => {
+                let key = v.round() as i32;
+                format!("{}{}", NOTES[key.rem_euclid(12) as usize], key.div_euclid(12) - 1)
+            }
             Unit::Number => format!("{v:.1}"),
         }
     }
@@ -352,6 +368,7 @@ enum Unit {
     Octaves,
     Semitones,
     Cents,
+    Key,
     Number,
 }
 
@@ -359,7 +376,7 @@ enum Unit {
 fn unit(kind: &EffectKind, d: &Desc) -> Unit {
     match d.name.rsplit(' ').next().unwrap_or_default().to_ascii_lowercase().as_str() {
         "rate" => Unit::Hz,
-        "depth" if d.name == "LFO depth" => Unit::Octaves,
+        "depth" if d.name == "LFO depth" || d.name == "Follow depth" => Unit::Octaves,
         "depth" if *kind == EffectKind::Duck => Unit::Db,
         "depth" if *kind == EffectKind::Chorus => Unit::Ms,
         "ratio" => Unit::Ratio,
@@ -367,6 +384,7 @@ fn unit(kind: &EffectKind, d: &Desc) -> Unit {
         "decay" => Unit::Seconds,
         "semitones" | "formant" => Unit::Semitones,
         "cents" => Unit::Cents,
+        "note" => Unit::Key,
         _ if d.min >= -1.0 && d.max <= 2.0 => Unit::Share,
         "attack" | "release" | "hold" | "time" | "pre-delay" | "delay" | "speed" => Unit::Ms,
         "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" | "shift" | "fine" | "is" => {
