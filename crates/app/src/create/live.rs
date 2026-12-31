@@ -1122,7 +1122,9 @@ mod tests {
             sink("Keys", m);
         }
         let to = |b| ("Synth".to_owned(), b);
-        let want = [[0xb2, 74, 127], [0xe2, 0, 80], [0xb2, 64, 127], [0x92, 60, 100], [0xd2, 9, 0]].map(to);
+        let mut want = [[0xb2, 74, 127], [0xe2, 0, 80], [0xb2, 64, 127], [0x90, 60, 100], [0xd2, 9, 0]].map(to);
+        // The key goes by way of the channel's chord and arpeggio.
+        want[3].0 = "channel 4".into();
         assert_eq!(sent(), want);
         live.aim(0);
         sink("Keys", [0xe0, 0, 64]);

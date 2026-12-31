@@ -292,7 +292,7 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
                 Act::Mono | Act::Centre => Icon::Link,
                 Act::Silence => Icon::Mute,
                 Act::Stretch | Act::Speed => Icon::Length,
-                Act::FitTempo => Icon::Tempo,
+                Act::FitTempo | Act::FitBeats => Icon::Tempo,
                 Act::FitKey => Icon::Key,
                 Act::Denoise | Act::Declick | Act::Declip | Act::Dehum => Icon::Wand,
                 Act::Gate => Icon::Filter,

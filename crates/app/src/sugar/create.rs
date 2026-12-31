@@ -601,6 +601,9 @@ impl Create {
         if !keep || (name.is_empty() && !matches!(what, Named::Formula(..))) {
             return;
         }
+        if let Named::Tag(n) = what {
+            return self.tag_preset(n, name);
+        }
         if let Named::Flag(i) = what {
             return self.ed_named(i, name);
         }
@@ -1614,6 +1617,15 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }
+}
+
+/// `word` with its first letter a capital.
+fn capital(word: &str) -> String {
+    let mut word = word.to_owned();
+    if let Some(first) = word.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    word
 }
 
 /// A file's name without its folder or ending.

@@ -273,12 +273,17 @@ impl Synths {
         Synths(tx)
     }
 
-    /// Synths that only note what they are sent, and what tells it since it was last asked.
+    /// Synths that only note what they are sent, and what tells it since it was last asked; a key by the channel of
+    /// the rack it was played on.
     #[cfg(test)]
     pub fn tapped() -> (Synths, impl Fn() -> Vec<(String, [u8; 3])>) {
         let (tx, rx) = channel();
         let sent = move || {
-            let one = |say| if let Say::Now(p, b) = say { Some((p.to_string(), b)) } else { None };
+            let one = |say| match say {
+                Say::Now(p, b) => Some((p.to_string(), b)),
+                Say::Key(c, key, vel, _) => Some((format!("channel {c}"), [if vel > 0 { 0x90 } else { 0x80 }, key, vel])),
+                _ => None,
+            };
             rx.try_iter().filter_map(one).collect()
         };
         (Synths(tx), sent)
