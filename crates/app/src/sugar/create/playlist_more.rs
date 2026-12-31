@@ -434,10 +434,12 @@ impl Create {
             return say(s, "Its tempo is not known yet: try again when it has been listened to".into());
         };
         // It is given the steps the same sound takes at the new tempo and plain speed: by what a step played of it
-        // till now, as its picture is drawn; with its sound not read yet, by its own speed and the song's tempo.
+        // till now, as its picture is drawn; with its sound not read or not listened to yet, by its own speed and
+        // the song's tempo.
+        let answered = self.list.waves.heard(&path).is_some();
         let c = &self.project.clips[i];
         let by = match self.list.waves.get(&path, c.fit) {
-            (Some(w), heard) => {
+            (Some(w), heard) if !c.fit || c.tempo > 0.0 || answered => {
                 let was = playlist_wave::frames_per_step(&self.project, c, &w, heard);
                 was * f64::from(bpm) / (15.0 * f64::from(w.rate())).max(1e-9)
             }
