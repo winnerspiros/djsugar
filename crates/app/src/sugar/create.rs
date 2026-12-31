@@ -27,6 +27,7 @@ mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fxui_plug;
 mod fxui_synth;
+mod hardware;
 mod kit;
 mod midi;
 mod midi_device;
@@ -63,6 +64,7 @@ mod rack_tracker;
 mod record;
 mod shell;
 mod sound;
+mod sound_keep;
 mod style;
 pub(crate) mod style_canvas;
 mod style_controls;
@@ -477,6 +479,7 @@ fn sounds() -> &'static [(String, Sound)] {
             v.push((name.to_owned(), Sound::Synth { wave, attack, release, glide: 80 }));
         }
         v.push(("808".to_owned(), Sound::Bass808));
+        v.push(("Wavetable synth".to_owned(), Sound::Studio(crate::create::rack::moving_table())));
         // The studio's synths as they start, to be made into anything with their knobs.
         for (name, kind) in [
             ("Boom", Inst::Boom),
@@ -559,7 +562,9 @@ impl Create {
         let taking = self.rec.span();
         let counts = self.count_in && (self.recording || taking.is_some());
         let lead = if starting && counts { self.project.bar_steps() } else { 0 };
-        Plan { region: taking.or(self.project.looped), from: self.cursor, click: self.click, lead }
+        // The song goes round its loop region, a pattern round the part of it the piano roll loops.
+        let region = if self.what() == What::Song { taking.or(self.project.looped) } else { self.roll_looped() };
+        Plan { region, from: self.cursor, click: self.click, lead }
     }
 
     /// The words typed now: a new name, else the browser's search.
@@ -1163,8 +1168,8 @@ impl Create {
         if self.section == RACK && !self.files && self.rack_key(s, key, m) {
             return true;
         }
-        let pads = self.section == SOUND && !self.files && self.pads_open() && !self.knobs_shown() && !m.ctrl;
-        if pads && self.pads_key(s, key) {
+        let pads = self.section == SOUND && !self.files && self.pads_open() && !self.knobs_shown();
+        if pads && !(m.ctrl || m.alt || m.meta) && self.pads_key(s, key) {
             return true;
         }
         if self.section == PIANO && !self.files && self.roll_key(s, key, m) {
@@ -1198,10 +1203,14 @@ impl Create {
             self.file_wheel((x, y), dy);
             return true;
         }
+        if self.section == SOUND && self.hardware_shown() && !self.bars.areas[3].hit(x, y) {
+            self.sheet.wheel(dy);
+            return true;
+        }
         if self.rack_wheel(x, y, dy)
             || self.ed_wheel(x, y, dy, m.ctrl)
             || self.pads_wheel(x, y, dy)
-            || self.wave_wheel(dy)
+            || self.wave_wheel(x, y, dy)
             || self.strip_wheel(x, y, dy)
             || self.sound_wheel(x, y, dy)
             || self.section == MIXER && self.mix_wheel(x, y, dy)
@@ -1562,7 +1571,15 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
             }
         }
         Sound::Sample(..) => (Icon::Sound, kit::AUDIO, "Sample"),
-        Sound::Studio(_) => (Icon::Sound, kit::NOTE, "Synth"),
+        Sound::Studio(spec) => match spec.kind {
+            Inst::Boom => (Icon::Bass, kit::LOWS, "Boom"),
+            Inst::Bass808 => (Icon::Bass, kit::LOWS, "808"),
+            Inst::Bass => (Icon::Bass, kit::LOWS, "Bass"),
+            Inst::Drum | Inst::Drums => (Icon::Drum, kit::DRUMS, "Drum"),
+            Inst::Organ | Inst::Piano | Inst::Epiano => (Icon::Keys, kit::AUDIO, "Keys"),
+            Inst::Struck => (Icon::Pluck, kit::AUTO, "Pluck"),
+            _ => (Icon::Sound, kit::NOTE, "Synth"),
+        },
         Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
         Sound::Table(_) | Sound::Wave(_) => (Icon::Bass, kit::NOTE, "Table"),

@@ -25,6 +25,44 @@ pub enum Goal {
 }
 
 impl Goal {
+    /// Its place among those like it, from 0; none for one there is one of.
+    fn nth(&self) -> Option<u8> {
+        match self {
+            Goal::Knob(n)
+            | Goal::Volume(n)
+            | Goal::Pan(n)
+            | Goal::Mute(n)
+            | Goal::Solo(n)
+            | Goal::Select(n)
+            | Goal::Send(n) => Some(*n),
+            Goal::Master | Goal::Level | Goal::Balance | Goal::Do(_) => None,
+        }
+    }
+
+    /// What it works, in words.
+    fn what(&self) -> String {
+        match self {
+            Goal::Knob(_) => "Knob",
+            Goal::Volume(_) => "Volume",
+            Goal::Pan(_) => "Pan",
+            Goal::Mute(_) => "Mute",
+            Goal::Solo(_) => "Solo",
+            Goal::Select(_) => "Open channel",
+            Goal::Send(_) => "Send",
+            Goal::Master => "Master volume",
+            Goal::Level => "The open channel's volume",
+            Goal::Balance => "The open channel's pan",
+            Goal::Do(name) => {
+                let mut name = name.clone();
+                if let Some(first) = name.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                return name;
+            }
+        }
+        .to_owned()
+    }
+
     /// Whether it is pressed rather than turned.
     pub fn button(&self) -> bool {
         matches!(self, Goal::Mute(_) | Goal::Solo(_) | Goal::Select(_) | Goal::Do(_))
@@ -198,6 +236,47 @@ impl Map {
         Some((&r.goal, moved))
     }
 
+    /// What each of its controls does, in words: the controls, then what they work.
+    pub fn says(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut rest = &self.rules[..];
+        while let Some(first) = rest.first() {
+            // One line's rules stand together, each the next one along.
+            let along = |(k, r): (usize, &Rule)| {
+                let n = first.goal.nth().map(|n| usize::from(n) + k);
+                (r.kind, r.channel) == (first.kind, first.channel)
+                    && r.goal.what() == first.goal.what()
+                    && r.goal.nth().map(usize::from) == n
+                    && (k == 0 || n.is_some())
+            };
+            let n = rest.iter().enumerate().take_while(|x| along(*x)).count().max(1);
+            let (group, after) = rest.split_at(n);
+            rest = after;
+            let on: Vec<u8> = group.iter().map(|r| r.number).collect();
+            let name = |v: u8| match first.kind {
+                0x90 => format!("{}{}", super::NAMES[usize::from(v % 12)], i16::from(v) / 12 - 1),
+                _ => v.to_string(),
+            };
+            let row = on.windows(2).all(|w| w[1] == w[0] + 1);
+            let numbers = match on[..] {
+                [a, .., b] if row => format!("{} to {}", name(a), name(b)),
+                _ => on.iter().map(|v| name(*v)).collect::<Vec<_>>().join(", "),
+            };
+            let channel = first.channel.map_or(String::new(), |c| format!(" ch {}", c + 1));
+            let control = match first.kind {
+                0xe0 => format!("Bend{channel}"),
+                0xb0 => format!("CC {numbers}{channel}"),
+                _ => format!("{numbers}{channel}"),
+            };
+            let place = first.goal.nth().map(|a| match n {
+                1 => format!(" {}", a + 1),
+                _ => format!(" {} to {}", a + 1, usize::from(a) + n),
+            });
+            out.push((control, first.goal.what() + &place.unwrap_or_default()));
+        }
+        out
+    }
+
     /// What shows `goal` at `v` on the unit's own lights and rings.
     pub fn echo(&self, goal: &Goal, v: f32) -> Option<[u8; 3]> {
         let r = self.rules.iter().find(|r| r.goal == *goal && r.kind != 0xe0)?;
@@ -213,13 +292,20 @@ mod tests {
     fn the_maps_that_come_with_it_all_read_and_find_their_ports() {
         let (maps, bad) = read(include_str!("gear.maps"));
         assert!(bad.is_empty(), "lines {bad:?}");
-        assert!(maps.iter().all(|m| !m.ports.is_empty() && !m.rules.is_empty()));
+        assert!(maps.iter().all(|m| !m.rules.is_empty()));
+        // Those no port finds are named for what they are, to be picked by hand.
+        assert!(maps.iter().all(|m| m.ports.is_empty() == m.name.contains(" on CC ")));
+        let mut names: Vec<&str> = maps.iter().map(|m| m.name.as_str()).collect();
+        names.sort();
+        assert!(names.windows(2).all(|w| w[0] != w[1]), "a map is picked by its name");
         let name = |p: &str| find(built_in(), p).map(|m| m.name.as_str());
         assert_eq!(name("nanoKONTROL2 SLIDER/KNOB"), Some("nanoKONTROL2"));
         assert_eq!(name("Launchkey Mini MK3 MIDI 1"), Some("Launchkey"));
         assert_eq!(name("Launch Control XL"), Some("Launch Control XL"));
         assert_eq!(name("Arturia MiniLab mkII"), Some("MiniLab mkII"));
         assert_eq!(name("Digital Piano"), None);
+        assert_eq!(name("nanoKONTROL SLIDER/KNOB"), Some("nanoKONTROL"));
+        assert_eq!(name("Arturia BeatStep"), Some("BeatStep"));
     }
 
     #[test]
@@ -231,6 +317,12 @@ mod tests {
         assert_eq!(m.message([0xb0, 1 + 100, 5]), None);
         assert_eq!(m.message([0x90, 60, 100]), None, "keys play");
         assert_eq!(m.echo(&Goal::Mute(2), 1.0), Some([0xb0, 50, 127]));
+        let says = m.says();
+        assert_eq!(says[0], ("CC 0 to 7".into(), "Volume 1 to 8".into()));
+        assert!(says.contains(&("CC 41".into(), "Play".into())));
+        let says = find(built_in(), "MIDI Mix").unwrap().says();
+        assert_eq!(says[1], ("CC 62".into(), "Master volume".into()));
+        assert!(says[0].0.starts_with("CC 19, 23, 27") && says.iter().any(|x| x.0 == "C#1" && x.1 == "Bank left"));
     }
 
     #[test]

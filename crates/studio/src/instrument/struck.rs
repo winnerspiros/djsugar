@@ -207,7 +207,8 @@ impl Str {
     #[inline]
     fn bowed(&mut self, amount: f32, slow: f32) -> f32 {
         self.slow += (self.last - self.slow) * slow;
-        fast_tanh((self.last - self.slow) * 3.0) * (amount * (self.lost * 3.0 + 0.004) / 3.0)
+        let swing = ((self.last - self.slow) * 3.0).clamp(-1.0, 1.0);
+        swing * (1.0 - swing * swing * (1.0 / 3.0)) * amount * (self.lost + 0.0013)
     }
 
     /// The string heard `gap` frames along it as well, as a pickup does.
@@ -826,6 +827,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_strum_reaches_the_strings_one_by_one_up_or_down() {
         let order = |strum: f32| {
             let mut s = struck(&[(STRUM, strum)]);

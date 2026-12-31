@@ -216,9 +216,27 @@ impl Links {
         self.learn.change(n, change);
     }
 
-    /// Puts ties kept elsewhere among these, in place of what drove the same controls.
-    pub fn take(&mut self, new: Vec<Binding>) {
+    /// The ties on the device `port`.
+    pub fn on(&self, port: &str) -> Vec<Binding> {
+        self.all().iter().filter(|b| b.port == port).cloned().collect()
+    }
+
+    /// Puts `new` on the device `port` in place of its ties, and of what else drove the same controls.
+    pub fn put_on(&mut self, port: &str, new: Vec<Binding>) {
+        for b in self.on(port).iter().chain(&new) {
+            self.forget_key(&b.param);
+        }
+        for b in &new {
+            if Tie::parse(&b.param).is_some_and(|t| t.of_one_song()) {
+                self.song.push(b.line());
+            }
+        }
         self.learn.take(new);
+    }
+
+    fn forget_key(&mut self, key: &str) {
+        self.learn.forget(key);
+        self.song.retain(|l| key_of(l) != key);
     }
 
     /// Whether `key` waits for a control to be tied to.
@@ -312,7 +330,7 @@ impl Links {
 
     pub fn forget(&mut self, n: usize) {
         if let Some(key) = self.learn.bindings().get(n).map(|b| b.param.clone()) {
-            self.learn.forget(&key);
+            self.forget_key(&key);
         }
     }
 }
@@ -369,6 +387,21 @@ mod tests {
         assert_eq!(Tie::at(TEMPO, 4, 1), TEMPO, "the song's tempo is on no strip");
         let old = ParamId::new(u16::MAX, Slot::Source, 9).pack().to_string();
         assert_eq!(Tie::parse(&old), Some(Tie::Knob(ParamId::new(OPEN, Slot::Source, 9))));
+    }
+
+    #[test]
+    fn a_devices_ties_are_put_in_place_of_what_it_had() {
+        let mut l = Links::default();
+        for (port, t, cc) in [("A", knob(3), 1), ("A", Tie::Do("play".into()), 2), ("B", knob(4), 1)] {
+            l.arm(&t);
+            l.message(port, &[0xb0, cc, 9], |_| None);
+        }
+        let new = Binding { port: "A".into(), ..l.on("B")[0].clone() };
+        l.put_on("A", vec![new.clone()]);
+        assert_eq!(l.song().len(), 1);
+        assert_eq!(l.all(), [new]);
+        l.forget(0);
+        assert!(l.all().is_empty() && l.song().is_empty());
     }
 
     #[test]

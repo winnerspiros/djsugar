@@ -23,6 +23,8 @@ pub(super) struct Shelf {
     own: Option<Vec<(String, PathBuf)>>,
     folders: Option<Vec<PathBuf>>,
     finding: Option<Slot<Vec<PathBuf>>>,
+    /// The tile whose files are being read, and its name.
+    reading: Option<(usize, String, Slot<Option<kits::Read>>)>,
     /// The kit last put on the pads, by its place among the tiles.
     on: Option<usize>,
     pub scroll: f32,
@@ -31,11 +33,17 @@ pub(super) struct Shelf {
 
 impl Shelf {
     pub fn busy(&self) -> bool {
-        self.finding.is_some()
+        self.finding.is_some() || self.reading.is_some()
+    }
+
+    /// `folders` as the only ones there, and none of the player's own.
+    #[cfg(test)]
+    pub fn show(&mut self, folders: Vec<PathBuf>) {
+        (self.own, self.folders, self.finding) = (Some(Vec::new()), Some(folders), None);
     }
 
     /// Takes in the folders found; none are looked for until the page is seen.
-    pub fn tick(&mut self) {
+    fn tick(&mut self) {
         if let Some(found) = self.finding.as_ref().and_then(answer) {
             (self.folders, self.finding) = (Some(found), None);
         }
@@ -59,6 +67,16 @@ enum Tile<'a> {
     Folder(&'a Path),
 }
 
+impl Tile<'_> {
+    fn name(self) -> String {
+        match self {
+            Tile::Ready(_, name) => name.to_owned(),
+            Tile::Own(name, _) => name.to_owned(),
+            Tile::Folder(dir) => dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        }
+    }
+}
+
 impl Shelf {
     fn tiles(&self) -> impl Iterator<Item = Tile<'_>> {
         let ready = kits::names().enumerate().map(|(n, name)| Tile::Ready(n, name));
@@ -68,38 +86,66 @@ impl Shelf {
 }
 
 impl Create {
-    /// Tile `n` put on the pads. A pad keeps its key, strip and colour, so the pattern and the mix stay as they are.
+    /// Tile `n` put on the pads, once its files are read beside the screen.
     pub(super) fn put_kit(&mut self, s: &mut State, n: usize) {
-        let Some((name, got)) = self.pads.shelf.tiles().nth(n).map(|t| match t {
-            Tile::Ready(k, name) => (name.to_owned(), kits::ready(k)),
-            Tile::Own(name, path) => (name.to_owned(), kits::load(path)),
-            Tile::Folder(dir) => (stem(dir), Some(kits::of_files(&audio_in(dir)))),
-        }) else {
-            return;
-        };
-        let Some(mut new) = got.filter(|k| !k.pads.is_empty()) else {
+        let Some(tile) = self.pads.shelf.tiles().nth(n) else { return };
+        let name = tile.name();
+        match tile {
+            Tile::Ready(k, _) => {
+                if let Some(kit) = kits::ready(k) {
+                    self.take_kit(s, n, &name, kit);
+                }
+            }
+            Tile::Own(_, path) => {
+                let path = path.to_owned();
+                self.pads.shelf.reading =
+                    Some((n, name, aside("create-kit", move || kits::load(&path).map(kits::Read::of))));
+            }
+            Tile::Folder(dir) => {
+                let dir = dir.to_owned();
+                let work = move || Some(kits::Read::of(kits::of_files(&audio_in(&dir))));
+                self.pads.shelf.reading = Some((n, name, aside("create-kit", work)));
+            }
+        }
+    }
+
+    /// Takes in a kit whose files have been read.
+    pub(super) fn kits_tick(&mut self, s: &mut State) {
+        self.pads.shelf.tick();
+        let Some(got) = self.pads.shelf.reading.as_ref().and_then(|r| answer(&r.2)) else { return };
+        let Some((n, name, _)) = self.pads.shelf.reading.take() else { return };
+        let Some(kits::Read { kit, sounds, gone }) = got.filter(|g| !g.kit.pads.is_empty()) else {
             return say(s, format!("{name} could not be read"));
         };
+        if let Some(live) = &mut self.live {
+            sounds.into_iter().for_each(|(path, sound)| live.decoded().keep(&path, sound));
+        }
+        self.take_kit(s, n, &name, kit);
+        if gone > 0 {
+            say(s, format!("{gone} of the sounds of {name} cannot be read"));
+        }
+    }
+
+    /// Puts `new`, tile `n`, on the open channel's pads. A pad keeps its key, strip and colour, so the pattern and
+    /// the mix stay as they are.
+    fn take_kit(&mut self, s: &mut State, n: usize, name: &str, mut new: Kit) {
+        if self.kit().is_none() {
+            return;
+        }
         self.edit();
-        let c = self.channel;
+        let was = self.pads.shelf.on.and_then(|n| self.pads.shelf.tiles().nth(n)).map(|t| t.name());
         let Some(old) = self.kit_mut() else { return };
         for (p, was) in new.pads.iter_mut().zip(&old.pads) {
             (p.strip, p.key) = (was.strip, p.key.or(was.key));
             p.colour = if p.colour == 0 { was.colour } else { p.colour };
         }
         *old = new;
-        let ch = &mut self.project.channels[c];
         // A channel still named for the pads or its last kit takes the new one's name.
-        let was = self.pads.shelf.on.and_then(|n| self.pads.shelf.tiles().nth(n)).map(|t| match t {
-            Tile::Ready(_, name) => name.to_owned(),
-            Tile::Own(name, _) => name.to_owned(),
-            Tile::Folder(dir) => stem(dir),
-        });
+        let ch = &mut self.project.channels[self.channel];
         if ch.name == "Drum pads" || was.is_some_and(|w| w == ch.name) {
-            ch.name = name;
+            name.clone_into(&mut ch.name);
         }
-        self.pads.shelf.on = Some(n);
-        self.pads.view = None;
+        (self.pads.shelf.on, self.pads.view) = (Some(n), None);
         self.choose_pad(self.pads.chosen);
         self.sound_pad(s);
     }

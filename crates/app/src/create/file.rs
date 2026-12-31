@@ -108,7 +108,7 @@ impl Sound {
             Sound::Studio(spec) => json!({"studio": spec}),
             Sound::Plugin(p) => json!({"plugin": p}),
             Sound::Midi(m) => {
-                json!({"midi": {"port": m.port, "channel": m.channel, "program": m.program, "bank": m.bank}})
+                json!({"midi": {"port": m.port, "channel": m.channel, "program": m.program, "bank": m.bank, "knobs": m.controls}})
             }
         }
     }
@@ -139,6 +139,11 @@ impl Sound {
                 channel: m.int("channel").min(15) as u8,
                 program: small("program").map(|n| n.min(127) as u8),
                 bank: small("bank").map(|n| n.min(16_383) as u16),
+                controls: match m.get("knobs") {
+                    Some(_) => m.list("knobs").iter().filter_map(control).collect(),
+                    // Kept before it had any: those a new one has.
+                    None => MidiOut::on("").controls,
+                },
             })
         } else if v.get("wave").is_some() {
             Sound::Synth {
@@ -391,6 +396,12 @@ impl Pattern {
         }
         p
     }
+}
+
+/// One of a hardware synth's knobs as it is kept: its controller and where it stands, if it was turned.
+fn control(v: &Value) -> Option<(u8, Option<u8>)> {
+    let n = u8::try_from(v.get(0)?.as_u64()?).ok().filter(|n| *n < super::outside::CONTROLS)?;
+    Some((n, v.get(1).and_then(Value::as_u64).map(|x| x.min(127) as u8)))
 }
 
 impl Zone {
@@ -771,7 +782,13 @@ mod tests {
         sheet.draw(1, (0.0, -1.0), (0.5, 0.25));
         p.add_channel("Drawn", Sound::Wave(Arc::new(sheet)));
         p.add_channel("Own", Sound::Studio(InstrumentSpec { params: vec![1.5], ..InstrumentSpec::new(Inst::Bass808) }));
-        let midi = MidiOut { port: "Minitaur".into(), channel: 3, program: Some(7), bank: Some(130) };
+        let midi = MidiOut {
+            port: "Minitaur".into(),
+            channel: 3,
+            program: Some(7),
+            bank: Some(130),
+            controls: vec![(74, Some(90)), (1, None)],
+        };
         p.add_channel("Hard", Sound::Midi(midi));
         let plugin = PluginRef {
             format: PluginFormat::Clap,

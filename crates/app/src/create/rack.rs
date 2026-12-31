@@ -8,7 +8,7 @@ use djsugar_studio::figure::{self, Arp, Figure, Strum};
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::instrument::sampler::knob;
-use djsugar_studio::instrument::wavetable::Sheet;
+use djsugar_studio::instrument::wavetable::{OWN, Sheet, TABLES};
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
@@ -55,6 +55,8 @@ pub struct MidiOut {
     pub channel: u8,
     pub program: Option<u8>,
     pub bank: Option<u16>,
+    /// Its knobs: MIDI controllers, and where those turned stand. The others are not sent.
+    pub controls: Vec<(u8, Option<u8>)>,
 }
 
 pub const DRUMS: [&str; 6] = ["Kick", "Snare", "Clap", "Hat", "Open hat", "Tom"];
@@ -72,13 +74,21 @@ pub const OWN_KEYS: u8 = 24;
 
 /// The deep synth with its first oscillator on its own table, a slow LFO moving through it.
 fn own_table() -> InstrumentSpec {
+    moving(OWN)
+}
+
+/// The same on a ready-made table, to start a wavetable sound from.
+pub fn moving_table() -> InstrumentSpec {
+    moving(TABLES.iter().position(|t| *t == "Formant").unwrap_or(0))
+}
+
+fn moving(table: usize) -> InstrumentSpec {
     use djsugar_studio::instrument::deep::at;
     use djsugar_studio::instrument::deep::patch::{source, target};
-    use djsugar_studio::instrument::wavetable::OWN;
     let mut spec = InstrumentSpec::new(Inst::Deep { table: None });
     spec.params = spec.descs().iter().map(|d| d.default).collect();
     let knobs = [
-        (at::TABLE, OWN as f32),
+        (at::TABLE, table as f32),
         (at::POSITION, 0.5),
         (at::LFO + at::RATE, -2.0),
         (at::LFO + at::SHAPE, 1.0),

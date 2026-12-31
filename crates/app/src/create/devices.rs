@@ -244,6 +244,23 @@ impl Seat {
         self.zones.iter().any(|z| z.0.to == To::Each)
     }
 
+    /// Every place MIDI channel `c` of it plays, one for each channel of the rack.
+    pub fn all(&self, c: u8, open: impl Fn(u8) -> Option<Aim>) -> Vec<Aim> {
+        if self.zones.is_empty() {
+            return open(0).into_iter().collect();
+        }
+        let mut out: Vec<Aim> = Vec::new();
+        for (_, to) in &self.zones {
+            let aim = match to {
+                Sounds::Open => open(0),
+                Sounds::One(a) => *a,
+                Sounds::Each(all) => all[usize::from(c & 0xf)],
+            };
+            out.extend(aim.filter(|a| out.iter().all(|x| x.channel != a.channel)));
+        }
+        out
+    }
+
     /// Where `key` of a message on MIDI channel `c` sounds, `open` told for the stretches that play what is open.
     pub fn aims(&self, c: u8, key: u8, open: impl Fn(u8) -> Option<Aim>) -> Vec<Aim> {
         if self.zones.is_empty() {
@@ -350,6 +367,9 @@ mod tests {
         };
         assert_eq!(play(&p, 0, 40), [(4, 52)], "the left hand, an octave up");
         assert_eq!(play(&p, 0, 60), [(1, 60)], "the right hand plays what is open");
+        let all = seats(&p, &tracks, &Devices::default(), &[]);
+        let to: Vec<u16> = all[0].all(0, open).iter().map(|a| a.channel).collect();
+        assert_eq!(to, [4, 1], "its wheels go to both");
         assert!(p.add_zone("Keys", true));
         p.zones[2].to = To::Each;
         assert_eq!(play(&p, 2, 72), [(1, 72), (2, 72)]);

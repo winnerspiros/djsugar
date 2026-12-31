@@ -27,6 +27,7 @@ pub mod listen;
 pub mod live;
 pub mod look;
 pub mod midi;
+pub mod outside;
 pub mod pads;
 mod play;
 pub mod plugins;
@@ -41,6 +42,7 @@ pub mod surface;
 pub mod sync;
 pub mod synths;
 pub mod tables;
+pub mod tie_sets;
 pub mod tools;
 
 use djsugar_studio::fx::PluginRef;
@@ -51,7 +53,7 @@ pub use file::{LoadError, file_name, next_version, projects_dir};
 pub use history::History;
 pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, SONG_PITCH, TEMPO, of_song};
 pub use rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
-pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at};
+pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at, reframed};
 pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
 /// Ticks to a beat.
