@@ -32,6 +32,8 @@ pub enum Shown {
     /// 0 to 1 for a whole turn, in degrees.
     Turn,
     Times,
+    /// Whole times a note's pitch, nought being the octave below.
+    Harmonic,
 }
 
 /// The seconds a [`Shown::Time`] knob stands for.
@@ -127,6 +129,8 @@ impl Shown {
             Shown::Octaves => format!("{v:+.1} octaves"),
             Shown::Turn => format!("{:.0} degrees", v * 360.0),
             Shown::Times => format!("x{}", figures(v)),
+            Shown::Harmonic if v < 0.5 => "x0.5".to_owned(),
+            Shown::Harmonic => format!("x{v:.0}"),
         }
     }
 }
@@ -145,6 +149,7 @@ mod tests {
         assert_eq!(Shown::Pan.text(-0.25), "25 left");
         assert_eq!(Shown::Choice(&["A", "B"]).text(1.0), "B");
         assert_eq!(Shown::Decibels.text(-60.0), "Off");
+        assert_eq!([0.0, 1.2, 14.0].map(|v| Shown::Harmonic.text(v)), ["x0.5", "x1", "x14"]);
         assert_eq!(groups([("a", 3), ("b", 2)])[1], Group { name: "b", first: 3, count: 2 });
     }
 }

@@ -231,7 +231,7 @@ fn fx(t: Fx) -> Option<(Icon, u8)> {
         Fx::On => (Icon::Power, 0),
         Fx::Keep | Fx::KeepChain => (Icon::Save, 1),
         Fx::Presets | Fx::Chains => (Icon::Browse, 1),
-        Fx::Keys => (Icon::Route, 1),
+        Fx::Keys | Fx::Layouts => (Icon::Route, 1),
         Fx::Knobs => (Icon::Tools, 1),
         Fx::Step(by) => (if by < 0 { Icon::Left } else { Icon::Right }, 1),
         Fx::Page => (Icon::Next, 1),

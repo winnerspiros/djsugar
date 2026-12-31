@@ -11,6 +11,7 @@ use sugar_ui::{Painter, Style};
 
 use super::fxui::{Fx, Item, Over};
 use super::fxui_pics::{peaks, trace};
+use super::fxui_shape::Envelope;
 use super::kit::{self, S1, S2, S3};
 use super::mixer::{TINY, cut};
 use super::{Cr, Create, SMALL, TOUCH, chip, fade, hit, sound};
@@ -74,7 +75,8 @@ impl Create {
     /// The switch between the open channel's presets and its knobs, where it has any.
     pub(super) fn knobs_chip(&self, p: &mut Painter, s: &mut State, r: Rect) {
         if !self.project.channels[self.channel].descs().is_empty() {
-            chip(p, s, r, "Knobs", self.fx.knobs, Cr::Fx(Fx::Knobs));
+            let word = if r.w < 60.0 { "" } else { "Knobs" };
+            chip(p, s, r, word, self.fx.knobs, Cr::Fx(Fx::Knobs));
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.plug_chip(p, s, Rect::new(r.x - r.w - S2, r.y, r.w, r.h));
@@ -111,15 +113,20 @@ impl Create {
             let names = spec.choices(usize::from(id.index.saturating_sub(CHANNEL_KNOB)));
             return self.place_list(p, s, body, id, names);
         }
+        if self.fx.over == Over::Layouts {
+            return self.layout_list(p, s, body, &spec, tint);
+        }
         let turned = !self.project.channels[c].knobs.is_empty();
         if parts.len() > 1 || turned {
-            let side = Rect::new(body.x, body.y, PARTS, body.h);
+            // On a phone held upright the knobs need the room more.
+            let wide = if r.w < 480.0 { 108.0 } else { PARTS };
+            let side = Rect::new(body.x, body.y, wide, body.h);
             hit(s, side, Target::Create(Cr::Fx(Fx::Ground)));
             let rows = parts.len() + usize::from(turned);
             let most = (rows as f32 * (TOUCH + S1) - side.h).max(0.0);
             self.fx.scroll_to(most);
             for n in 0..rows {
-                let b = Rect::new(side.x, side.y + n as f32 * (TOUCH + S1) - self.fx.scrolled_by(), PARTS, TOUCH);
+                let b = Rect::new(side.x, side.y + n as f32 * (TOUCH + S1) - self.fx.scrolled_by(), wide, TOUCH);
                 if cut(b, side).is_none_or(|c| c.h < TOUCH - 0.5) {
                     continue;
                 }
@@ -128,9 +135,12 @@ impl Create {
                     None => chip(p, s, b, "As it came", false, Cr::Fx(Fx::Plain)),
                 };
             }
-            body = Rect::new(body.x + PARTS + S3, body.y, body.w - PARTS - S3, body.h);
+            body = Rect::new(body.x + wide + S3, body.y, body.w - wide - S3, body.h);
         }
         let (_, first, count) = parts[part];
+        if Self::has_matrix(&spec, first) {
+            return self.matrix_board(p, s, body, &spec, first, tint);
+        }
         let items: Vec<Item> = (first..(first + count).min(descs.len()))
             .filter_map(|n| {
                 let id = ParamId::new(c as u16, Slot::Source, CHANNEL_KNOB.checked_add(u8::try_from(n).ok()?)?);
@@ -146,14 +156,18 @@ impl Create {
             })
             .collect();
         // The picture beside the knobs on a phone held across, over them where it is tall.
+        let shape = Envelope::of(&spec, first, count);
         let (pic, board) = if body.h < 420.0 {
-            let w = (body.w * 0.34).floor();
+            let w = (body.w * if shape.is_some() { 0.46 } else { 0.34 }).floor();
             (Rect::new(body.x + body.w - w, body.y, w, body.h), Rect::new(body.x, body.y, body.w - w - S2, body.h))
         } else {
             let h = (body.h * 0.36).floor();
             (Rect::new(body.x, body.y, body.w, h), Rect::new(body.x, body.y + h + S2, body.w, body.h - h - S2))
         };
-        self.note_heard(p, s, pic, &spec, tint);
+        match shape {
+            Some(e) => self.envelope_picture(p, s, pic, &e, tint),
+            None => self.note_heard(p, s, pic, &spec, tint),
+        }
         self.board(p, s, board, &items, tint);
     }
 
@@ -224,7 +238,7 @@ mod tests {
     #[test]
     fn every_knob_of_every_instrument_is_on_a_page_a_finger_can_turn() {
         let older = [Kind::Synth, Kind::Drums, Kind::Bass808, Kind::Trio, Kind::Bass, Kind::Deep { table: None }];
-        for kind in older.into_iter().chain([Kind::Organ, Kind::Drum, Kind::Epiano, Kind::Piano]) {
+        for kind in older.into_iter().chain([Kind::Organ, Kind::Drum, Kind::Epiano, Kind::Piano, Kind::Six]) {
             let spec = InstrumentSpec::new(kind.clone());
             let parts = spec.groups().len().max(1);
             for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {

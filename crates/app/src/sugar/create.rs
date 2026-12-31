@@ -24,6 +24,7 @@ mod fxui;
 mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fxui_plug;
+mod fxui_shape;
 mod fxui_synth;
 mod kit;
 mod midi;
@@ -462,6 +463,7 @@ fn sounds() -> &'static [(String, Sound)] {
         for (name, kind) in [
             ("Deep synth", Inst::Deep { table: None }),
             ("Trio", Inst::Trio),
+            ("FM synth", Inst::Six),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
             ("Organ", Inst::Organ),

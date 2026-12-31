@@ -81,6 +81,11 @@ pub enum Fx {
     Plain,
     /// A dragged handle on a picture that turns two knobs: across and down.
     Pad(u8, u8),
+    /// A corner of an instrument's envelope, by the knobs it turns: across, and up.
+    Env(u8, u8),
+    /// The operators' classic layouts to choose from, and one of them.
+    Layouts,
+    Layout(u8),
     /// The strip's whole chain kept, the list of those kept, one put on the strip.
     KeepChain,
     Chains,
@@ -117,6 +122,8 @@ pub(super) enum Over {
     Instruments,
     /// The places of this stepped knob.
     Places(ParamId),
+    /// The operators' classic layouts.
+    Layouts,
 }
 
 /// A setting kept by the user: a preset of one effect, by the effect's name, or a strip's whole chain.
@@ -299,6 +306,11 @@ impl Panel {
 
     pub(super) fn scrolled_by(&self) -> f32 {
         self.scroll
+    }
+
+    /// How many pages the knobs were drawn on.
+    pub(super) fn paged(&mut self, pages: u8) {
+        self.pages = pages;
     }
 
     pub(super) fn band(&self) -> u8 {
@@ -523,6 +535,8 @@ impl Create {
             Fx::Presets => self.show(Over::Presets),
             Fx::Keys => self.show(Over::Keys),
             Fx::Places(n) => self.show(Over::Places(n)),
+            Fx::Layouts => self.show(Over::Layouts),
+            Fx::Layout(n) => self.lay_out(n),
             Fx::Shut => {
                 self.fx.over = Over::None;
                 // Shut with nothing picked, an empty slot has no panel to go back to.
@@ -610,6 +624,7 @@ impl Create {
                 self.fx.over = Over::None;
             }
             Fx::Pad(a, b) => self.pad_press(a, b),
+            Fx::Env(a, b) => self.env_press(a, b),
             Fx::Draw => {
                 self.edit();
                 self.fx.pen = Some(self.tap);
@@ -659,6 +674,7 @@ impl Create {
             Fx::Ground => self.fx.scroll = (self.fx.was - (y - self.tap.1)).max(0.0),
             Fx::Node(b) => self.node_drag(b, x, y),
             Fx::Pad(a, b) => self.pad_drag(a, b, x, y),
+            Fx::Env(a, b) => self.env_drag(a, b, x, y),
             Fx::Draw => {
                 let from = self.fx.pen.replace((x, y));
                 self.draw_columns(from, (x, y));
@@ -868,7 +884,8 @@ impl Create {
         let mut y = r.y;
         // Where the board is narrow, stepped knobs stand two in a row and step only.
         let low = r.w < NARROW;
-        let across = if low { 2 } else { 1 };
+        // Two arrows and a word between them take this much.
+        let across = if low && r.w >= 2.0 * (TOUCH * 2.0 + 72.0) { 2 } else { 1 };
         let sw = (r.w - S1 * (across - 1) as f32) / across as f32;
         let bar = |y: f32, m: usize| {
             Rect::new(r.x + (m % across) as f32 * (sw + S1), y + (m / across) as f32 * (TOUCH + S1), sw, TOUCH)

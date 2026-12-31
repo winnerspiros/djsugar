@@ -82,6 +82,8 @@ const TUNE_MOST: f32 = 120.0;
 
 type Split = Result<Vec<(String, PathBuf)>, String>;
 
+/// Under this width the section is on a phone held upright.
+const UPRIGHT: f32 = 480.0;
 /// Peaks drawn across the waveform.
 const PEAKS: usize = 400;
 /// Milliseconds a fade steps by, and decibels the gain does.
@@ -610,28 +612,33 @@ impl Create {
         let name = ch.name.clone();
         let (mark, _, kind) = super::sound_mark(&self.project.channels[self.channel].sound);
         kit::badge(p, Rect::new(x, y, 36.0, 36.0), mark, look::hue(self.channel));
-        p.text_in(x + 46.0, y + 17.0, 114.0, kit::TITLE, &name);
-        p.text_in(x + 46.0, y + 32.0, 114.0, kit::CAPTION, kind);
-        x += 168.0;
+        // On a phone held upright the marks say it without their words.
+        let small = r.w < UPRIGHT;
+        let room = if small { 64.0 } else { 114.0 };
+        p.text_in(x + 46.0, y + 17.0, room, kit::TITLE, &name);
+        p.text_in(x + 46.0, y + 32.0, room, kit::CAPTION, kind);
+        x += room + 54.0;
         let hear = Target::Create(Cr::Sound(Sp::Hear));
-        let face = (Some(kit::Icon::Play), "Hear");
-        kit::tool(p, s, Rect::new(x, y, 84.0, 36.0), face, kit::Look::Main(SUGAR), hear);
-        x += 90.0;
+        let (w, word) = if small { (TOUCH, "") } else { (84.0, "Hear") };
+        kit::tool(p, s, Rect::new(x, y, w, 36.0), (Some(kit::Icon::Play), word), kit::Look::Main(SUGAR), hear);
+        x += w + 6.0;
         let on = self.rec.recording();
-        let rec = if on { format!("Stop {:.1}s", self.rec.seconds()) } else { "Record".to_owned() };
+        let rec = if on { format!("Stop {:.1}s", self.rec.seconds()) } else { word.replace("Hear", "Record") };
         let rx = x;
-        x = chip(p, s, Rect::new(x, y, 104.0, 36.0), &rec, on, Cr::Sound(Sp::Record)) + 6.0;
+        let w = if small && !on { TOUCH } else { 104.0 };
+        x = chip(p, s, Rect::new(x, y, w, 36.0), &rec, on, Cr::Sound(Sp::Record)) + 6.0;
         if on {
             p.rect(rx + 4.0, y + 32.0, 96.0 * self.rec.level().min(1.0), 3.0, 1.5, TEXT);
         }
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
             x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "Edit", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
         }
-        x = self.to_pads_chip(p, s, Rect::new(x, y, 84.0, 36.0));
+        x = self.to_pads_chip(p, s, Rect::new(x, y, if small { 56.0 } else { 84.0 }, 36.0));
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
-        self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
+        let w = if small { TOUCH } else { 84.0 };
+        self.knobs_chip(p, s, Rect::new(r.x + r.w - w - 8.0, y, w, 36.0));
         let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
         if self.knobs_shown() {
             return self.synth_panel(p, s, body);

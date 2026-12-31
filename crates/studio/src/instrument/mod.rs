@@ -1,6 +1,7 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
 //! synth with the trio and the bass in front of it; strings and bars worked out from how they move; a drawbar
-//! organ; one drum designed from the ground up; an electric piano; and a piano.
+//! organ; one drum designed from the ground up; an electric piano; a piano; and six operators pushing
+//! one another.
 
 mod bass;
 pub mod deep;
@@ -8,14 +9,17 @@ pub mod drum;
 mod drums;
 pub mod epiano;
 mod front;
+mod held;
 pub mod kit;
 pub mod knobs;
 pub mod multi;
 pub mod organ;
 pub mod piano;
+mod poly;
 pub mod presets;
 pub mod region;
 pub mod sampler;
+pub mod six;
 mod struck;
 mod synth;
 mod trio;
@@ -116,6 +120,8 @@ pub enum Kind {
     Epiano,
     /// A piano from its strings: a grand, an upright or a honky-tonk.
     Piano,
+    /// Six operators in a free matrix: FM, with the classic layouts and banks.
+    Six,
 }
 
 impl Kind {
@@ -154,6 +160,7 @@ impl InstrumentSpec {
             Kind::Drum => &drum::PARAMS,
             Kind::Epiano => &epiano::PARAMS,
             Kind::Piano => &piano::PARAMS,
+            Kind::Six => &six::PARAMS,
         }
     }
 
@@ -168,6 +175,7 @@ impl InstrumentSpec {
             Kind::Drum => &drum::KNOBS,
             Kind::Epiano => &epiano::KNOBS,
             Kind::Piano => &piano::KNOBS,
+            Kind::Six => &six::KNOBS,
             _ => &[],
         }
     }
@@ -183,6 +191,7 @@ impl InstrumentSpec {
             Kind::Drum => &drum::GROUPS,
             Kind::Epiano => &epiano::GROUPS,
             Kind::Piano => &piano::GROUPS,
+            Kind::Six => &six::GROUPS,
             Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
@@ -226,6 +235,7 @@ impl InstrumentSpec {
             Kind::Deep { .. } => &[(deep::at::GLIDE, 0.2), (deep::at::MODE, 2.0)],
             Kind::Trio => &[(trio::GLIDE, 0.2), (trio::MODE, 2.0)],
             Kind::Bass => &[(bass::GLIDE, 0.2)],
+            Kind::Six => &[(six::at::GLIDE, 0.2), (six::at::MODE, 2.0)],
             _ => return,
         };
         if self.value(knobs[0].0) > 0.0 {
@@ -260,6 +270,7 @@ impl InstrumentSpec {
             Kind::Drum => Box::new(drum::Drum::new(rate)),
             Kind::Epiano => Box::new(epiano::Epiano::new(rate)),
             Kind::Piano => Box::new(piano::Piano::new(rate)),
+            Kind::Six => Box::new(six::new(rate)),
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -366,6 +377,7 @@ mod tests {
             Kind::Drum,
             Kind::Epiano,
             Kind::Piano,
+            Kind::Six,
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);
@@ -544,7 +556,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn slid_notes_glide_on_every_synth_that_can() {
-        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Trio, Kind::Bass] {
+        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Trio, Kind::Bass, Kind::Six] {
             let mut spec = InstrumentSpec::new(kind);
             spec.slide();
             let mut inst = spec.build(&Bank::default(), 48_000.0);
