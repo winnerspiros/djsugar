@@ -4,7 +4,7 @@
 use super::playlist::{Ar, Ct, Hold, Kn, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, Tm, Tr};
 use super::playlist_perf::{MOTIONS, SYNC};
 use super::*;
-use crate::create::Track;
+use crate::create::{SIZES, Track};
 
 impl Create {
     pub(super) fn song_do(&mut self, s: &mut State, g: Sg) {
@@ -138,6 +138,12 @@ impl Create {
         let v = self.chosen_clips();
         let audio = |c: &Clip| matches!(c.kind, Kind::Audio(_));
         match c {
+            Ct::Rename => {
+                if let Some(i) = self.clip {
+                    self.rename(s, Named::Clip(i));
+                }
+                return;
+            }
             Ct::All => return self.choose((0..self.project.clips.len()).collect(), self.clip),
             Ct::Stretch => {
                 self.list.stretch ^= true;
@@ -161,6 +167,7 @@ impl Create {
                 return self.cut_at((at * STEP as f32) as u32, |i, _| v.is_empty() || v.contains(&i));
             }
             Ct::Bounce => return self.bounce(s),
+            Ct::Stems => return self.split_stems(s),
             _ if v.is_empty() => return,
             Ct::Open => {
                 if let Some(Kind::Pattern(n)) = self.clip.map(|i| &self.project.clips[i].kind) {
@@ -332,8 +339,20 @@ impl Create {
         self.edit();
         let p = &mut self.project;
         match t {
-            Tr::Mute => p.track_mut(n).mute ^= true,
-            Tr::Solo => p.track_mut(n).solo ^= true,
+            // A group's head takes its tracks with it.
+            Tr::Mute | Tr::Solo => {
+                let now = p.track(n);
+                let end = (n + 1..p.tracks.len()).find(|&k| now.under || !p.tracks[k].under).unwrap_or(p.tracks.len());
+                for k in n..end.max(n + 1) {
+                    let one = p.track_mut(k);
+                    if t == Tr::Mute { one.mute = !now.mute } else { one.solo = !now.solo }
+                }
+            }
+            Tr::Size(z) => p.track_mut(n).size = z.clamp(SIZES.0, SIZES.1),
+            Tr::Lock => p.track_mut(n).fixed ^= true,
+            Tr::Content => p.track_mut(n).content ^= true,
+            Tr::Under if n > 0 => p.track_mut(n).under ^= true,
+            Tr::Fold => p.track_mut(n).folded ^= true,
             Tr::Strip(i) => p.track_mut(n).strip = usize::from(i).min(p.strips.len() - 1),
             Tr::Colour(c) => p.track_mut(n).colour = c,
             Tr::Insert => insert_track(p, n, Track::default()),
@@ -347,7 +366,7 @@ impl Create {
             Tr::Remove => remove_track(p, n),
             Tr::Up if n > 0 => swap_tracks(p, n - 1),
             Tr::Down => swap_tracks(p, n),
-            Tr::Up | Tr::Rename | Tr::Choose => {}
+            Tr::Up | Tr::Under | Tr::Rename | Tr::Choose => {}
         }
         if matches!(t, Tr::Remove) {
             self.choose(Vec::new(), None);
@@ -461,6 +480,7 @@ impl Create {
             }
             Lk::Knobs => self.list.knobs = Some(!self.clip_knobs_shown()),
             Lk::Crossfade => self.list.crossfade ^= true,
+            Lk::Match => self.list.matching ^= true,
         }
     }
 
@@ -530,6 +550,7 @@ impl Create {
     /// What clip `i` plays, by name.
     pub(super) fn clip_name(&self, i: usize) -> String {
         match &self.project.clips[i].kind {
+            _ if !self.project.clips[i].name.is_empty() => self.project.clips[i].name.clone(),
             Kind::Pattern(n) => self.project.patterns[*n].name.clone(),
             Kind::Audio(path) => stem(path),
             Kind::Automation { param, .. } => self.knob_name(*param),
@@ -566,7 +587,9 @@ pub(super) fn render_bounce(
 }
 
 /// Opens an empty track at `n`, those from there on moving down.
-fn insert_track(p: &mut crate::create::Project, n: usize, t: Track) {
+pub(super) fn insert_track(p: &mut crate::create::Project, n: usize, t: Track) {
+    // Put inside a group it is of the group.
+    let t = Track { under: t.under || p.track(n).under, ..t };
     p.clips.iter_mut().filter(|c| c.track >= n).for_each(|c| c.track += 1);
     if n < p.tracks.len() {
         p.tracks.insert(n, t);
@@ -579,7 +602,11 @@ fn remove_track(p: &mut crate::create::Project, n: usize) {
     p.clips.retain(|c| c.track != n);
     p.clips.iter_mut().filter(|c| c.track > n).for_each(|c| c.track -= 1);
     if n < p.tracks.len() {
-        p.tracks.remove(n);
+        // A group that loses its head goes on under the next of its tracks.
+        let gone = p.tracks.remove(n);
+        if let Some(t) = p.tracks.get_mut(n).filter(|t| t.under && !gone.under) {
+            (t.under, t.folded) = (false, gone.folded);
+        }
     }
 }
 
@@ -592,4 +619,6 @@ fn swap_tracks(p: &mut crate::create::Project, n: usize) {
     }
     p.track_mut(n + 1);
     p.tracks.swap(n, n + 1);
+    // The first track has none above to be grouped with.
+    p.tracks[0].under = false;
 }

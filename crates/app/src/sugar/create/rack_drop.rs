@@ -97,7 +97,7 @@ impl Create {
             Some(Land::New) => self.new_channel(&c.name, c.what),
             Some(Land::Song) => match c.what {
                 Browsed::File(path) => {
-                    self.drop_audio(&c.name, path, at);
+                    self.drop_audio(s, &c.name, path, at);
                 }
                 sound => {
                     let name = c.name.clone();
@@ -178,7 +178,7 @@ impl State {
             if midi {
                 c.midi_in(s, f);
             } else if c.section == SONG {
-                c.audio_at_cursor(&stem(f), f.to_owned());
+                c.audio_at_cursor(s, &stem(f), f.to_owned());
             } else {
                 c.new_channel(&stem(f), Browsed::File(f.to_owned()));
                 c.section = RACK;
