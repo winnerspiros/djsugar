@@ -24,6 +24,8 @@ pub enum Shown {
     /// Octaves above one a second, shown in Hz.
     Rate,
     Hz,
+    /// -1 to 1 for a little to a lot below or above, see [`offset`].
+    Offset,
     Milliseconds,
     Decibels,
     Cents,
@@ -37,6 +39,11 @@ pub enum Shown {
 /// The seconds a [`Shown::Time`] knob stands for.
 pub fn seconds(t: f32) -> f32 {
     10.0 * t * t * t
+}
+
+/// The Hz a [`Shown::Offset`] knob stands for: finely near none, 5 kHz at its ends.
+pub fn offset(t: f32) -> f32 {
+    5000.0 * t * t * t
 }
 
 /// A knob and how it reads.
@@ -119,6 +126,7 @@ impl Shown {
             Shown::Time => ms(seconds(v) * 1000.0),
             Shown::Rate => hz(v.exp2()),
             Shown::Hz => hz(v),
+            Shown::Offset => format!("{}{}", if v < 0.0 { "-" } else { "+" }, hz(offset(v.abs()))),
             Shown::Milliseconds => ms(v),
             Shown::Decibels if v <= -60.0 => "Off".to_owned(),
             Shown::Decibels => format!("{v:+.1} dB"),
@@ -142,6 +150,8 @@ mod tests {
         assert_eq!(Shown::Time.text(0.1), "10.0 ms");
         assert_eq!(Shown::Time.text(1.0), "10.0 s");
         assert_eq!(Shown::Rate.text(1.0), "2.00 Hz");
+        assert_eq!(Shown::Offset.text(-0.1), "-5.00 Hz");
+        assert_eq!(Shown::Offset.text(1.0), "+5.00 kHz");
         assert_eq!(Shown::Pan.text(-0.25), "25 left");
         assert_eq!(Shown::Choice(&["A", "B"]).text(1.0), "B");
         assert_eq!(Shown::Decibels.text(-60.0), "Off");
