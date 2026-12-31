@@ -72,7 +72,7 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
 }
 
 fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
-    use super::pianoroll_tools::Tool;
+    use super::pianoroll_tools::{Quick, Tool};
     use pianoroll::{Menu, Mode, Pr};
     Some(match t {
         Pr::Menu(Menu::Mode) => (Icon::Pencil, 0),
@@ -92,8 +92,8 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Menu(Menu::View) => (Icon::Eye, 3),
         Pr::Menu(Menu::Phrases) => (Icon::Note, 2),
         Pr::Menu(Menu::Lane) => (Icon::Steps, 3),
-        Pr::Quick(super::pianoroll_tools::Quick::Mute) => (Icon::Mute, 1),
-        Pr::Quick(super::pianoroll_tools::Quick::Slide) => (Icon::Slide, 1),
+        Pr::Quick(Quick::Mute) => (Icon::Mute, 1),
+        Pr::Quick(Quick::Slide) => (Icon::Slide, 1),
         Pr::Mode(m) => {
             let mark = match m {
                 Mode::Draw => Icon::Pencil,
@@ -134,6 +134,16 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Done(false) => (Icon::Close, 0),
         Pr::Reset => (Icon::Rotate, 0),
         Pr::Another => (Icon::Dice, 0),
+        Pr::Quick(Quick::More(m)) if m.chooses() => (Icon::Select, 1),
+        Pr::SendTo(_) => (Icon::Route, 1),
+        Pr::Copying => (Icon::Clone, 1),
+        Pr::Rekey => (Icon::Link, 1),
+        Pr::Names => (Icon::Chord, 3),
+        Pr::Backdrop => (Icon::Sound, 3),
+        Pr::LaneSize => (Icon::Length, 3),
+        Pr::LoopSpan => (Icon::Loop, 3),
+        Pr::MarkHere => (Icon::Mark, 3),
+        Pr::KeepKnobs => (Icon::Save, 2),
         _ => return None,
     })
 }
