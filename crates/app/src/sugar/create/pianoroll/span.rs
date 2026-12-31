@@ -6,9 +6,8 @@ use crate::create::STEP;
 
 impl Create {
     /// Loops the beats the chosen notes take (the marker's bar with none chosen), or lets the loop go. What
-    /// plays starts again when that changes what goes round.
+    /// plays goes on, round that part or round all of it.
     pub(super) fn roll_loop(&mut self) {
-        let was = self.roll_looped();
         if self.roll.part.take().is_none() {
             let (beat, bar) = ((16 / u32::from(self.project.sig.1.max(1))).max(1), self.project.bar_steps().max(1));
             let notes = self.roll_notes();
@@ -21,8 +20,6 @@ impl Create {
             let part = (from * STEP, (to * STEP).min(len));
             self.roll.part = (part.0 < part.1).then_some(part);
         }
-        // Only a loop taken or let go is worth starting again for.
-        self.roll.replay = self.roll_looped() != was;
     }
 
     /// The ticks that go round when the open pattern plays: none once the loop is let go or the pattern has

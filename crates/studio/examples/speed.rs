@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use djsugar_studio::fx::{EffectKind, EffectSpec};
 use djsugar_studio::instrument::{InstrumentSpec, Kind};
-use djsugar_studio::project::Send;
+use djsugar_studio::project::{Output, Send};
 use djsugar_studio::{Bank, Clip, Note, PPQ, Project, Sample, Setup, Target, TrackSource, connect, render};
 
 const RATE: f32 = 48_000.0;
@@ -118,11 +118,19 @@ fn songs() -> Vec<(&'static str, Project, Bank)> {
     for p in idle.patterns.iter_mut().skip(1) {
         p.notes.clear();
     }
+    // A full desk, 125 inserts with ten effects each: one channel into every insert, and only one of them played.
+    let desk = desk();
+    let mut one = desk.clone();
+    for p in one.patterns.iter_mut().skip(1) {
+        p.notes.clear();
+    }
     vec![
         ("beat, 3 tracks", small, bank.clone()),
         ("big, 32 tracks", big, bank.clone()),
         ("big, 31 silent", idle, bank.clone()),
-        ("huge, 128 tracks", huge, bank),
+        ("huge, 128 tracks", huge, bank.clone()),
+        ("desk, 125 by 10", desk, bank.clone()),
+        ("desk, 1 played", one, bank),
     ]
 }
 
@@ -153,4 +161,19 @@ fn band(tracks: usize) -> Project {
         }
     }
     big
+}
+
+/// A bass into each of 125 inserts, each with a chain of ten.
+fn desk() -> Project {
+    use EffectKind::{Chorus, Compressor, DeEss, Delay, Distortion, Eq, Filter, Gate, ParamEq, Width};
+    let mut desk = Project::new("Desk");
+    for i in 0..125 {
+        let to = desk.add_bus(&format!("Insert {}", i + 1));
+        insert(&mut desk, to, &[Gate, Eq, Compressor, DeEss, Distortion, ParamEq, Filter, Chorus, Delay, Width]);
+        let t = part(&mut desk, "Bass", Kind::Bass808, &[33 + i % 24], PPQ, PPQ / 2);
+        if let Some(t) = desk.track_mut(t) {
+            t.strip.output = Output::Bus(to);
+        }
+    }
+    desk
 }

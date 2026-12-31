@@ -3,6 +3,7 @@
 
 use crate::Setup;
 use crate::engine::{Command, connect};
+use crate::instrument::Kind;
 use crate::project::{Clip, Frozen, Project, SampleRef, TrackSource};
 use crate::sample::{Bank, Sample};
 use crate::tempo::Tick;
@@ -31,10 +32,29 @@ pub fn renders(
     bank: &Bank,
     setup: &Setup,
     targets: &[Target],
-    (from, to): (Tick, Tick),
+    span: (Tick, Tick),
     tail: f32,
     step: &mut dyn FnMut(f32) -> bool,
 ) -> Option<Vec<Sample>> {
+    let mut out = None;
+    takes(p, bank, setup, targets, (&[span], tail), step, &mut |all| out = Some(all)).then_some(out).flatten()
+}
+
+/// The longest one span rings on before the next of [`takes`], in seconds.
+const RING: f32 = 8.0;
+
+/// Renders several spans of the song one after another as [`renders`] does each, with its plugins started once. `got`
+/// is handed the targets of each span as it is done, and `step` hears the share done of the span at hand. False when
+/// stopped.
+pub fn takes(
+    p: &Project,
+    bank: &Bank,
+    setup: &Setup,
+    targets: &[Target],
+    (spans, tail): (&[(Tick, Tick)], f32),
+    step: &mut dyn FnMut(f32) -> bool,
+    got: &mut dyn FnMut(Vec<Sample>),
+) -> bool {
     let rate = setup.sample_rate;
     let (studio, mut engine) = connect(p, bank, Setup { offline: true, ..setup.clone() });
     let graph = engine.graph_mut();
@@ -43,34 +63,60 @@ pub fn renders(
     graph.looped = None;
     let mut tempo = p.tempo.clone();
     tempo.prepare(f64::from(rate));
-    let a = tempo.sample_at(from as f64);
-    let frames = (tempo.sample_at(to.max(from) as f64) - a + f64::from(tail * rate)).max(0.0) as usize;
-    let silent = || Sample { rate, left: vec![0.0; frames], right: vec![0.0; frames] };
-    let mut out: Vec<Sample> = targets.iter().map(|_| silent()).collect();
-    let all = frames + engine.graph().tapped().map(|(_, late)| late).max().unwrap_or(0);
-    studio.send(Command::Locate(from));
-    studio.send(Command::Play);
-    let (mut done, mut told) = (0, 0);
-    while done < all {
-        let n = engine.step(all - done);
-        let heard = out.iter_mut().zip(&known).filter(|(_, known)| **known).map(|(s, _)| s);
-        for (s, (sound, late)) in heard.zip(engine.graph().tapped()) {
-            // This block's frames within the target's own time.
-            let (a, b) = (done.max(late), (done + n).min(frames + late));
-            if a < b {
-                s.left[a - late..b - late].copy_from_slice(&sound.l[a - done..b - done]);
-                s.right[a - late..b - late].copy_from_slice(&sound.r[a - done..b - done]);
+    let strips = p.tracks.iter().map(|t| &t.strip).chain(p.buses.iter().map(|b| &b.strip)).chain([&p.master]);
+    let wet = strips.flat_map(|s| &s.inserts).any(|e| !e.bypass)
+        || p.tracks.iter().any(|t| match &t.source {
+            TrackSource::Plugin(_) => true,
+            // It has an echo of its own.
+            TrackSource::Instrument(i) => matches!(i.kind, Kind::Deep { .. }),
+            TrackSource::Audio => false,
+        });
+    for (n, &(from, to)) in spans.iter().enumerate() {
+        if n > 0 {
+            // What still rings of the span before is let die away first.
+            studio.send(Command::Stop);
+            // Echoes leave gaps of up to four beats or two seconds: only a longer quiet is the end of them.
+            let slow = tempo.bpm_at(spans[n - 1].1).min(tempo.bpm_at(from)).max(1.0);
+            let gap = if wet { (240.0 / slow).max(2.0) as f32 + 0.2 } else { 0.2 };
+            let (mut left, mut still) = ((RING * rate) as usize, 0);
+            while left > 0 && still < (gap * rate) as usize {
+                let n = engine.step(left);
+                let quiet = |x: &[f32]| x[..n].iter().all(|v| v.abs() < 1e-4);
+                let all = engine.graph().tapped().all(|(sound, _)| quiet(&sound.l) && quiet(&sound.r));
+                still = if all { still + n } else { 0 };
+                left -= n.min(left);
             }
         }
-        done += n;
-        if (done - told) as f32 >= rate * 0.05 || done == all {
-            told = done;
-            if !step(done as f32 / all as f32) {
-                return None;
+        let a = tempo.sample_at(from as f64);
+        let frames = (tempo.sample_at(to.max(from) as f64) - a + f64::from(tail * rate)).max(0.0) as usize;
+        let silent = || Sample { rate, left: vec![0.0; frames], right: vec![0.0; frames] };
+        let mut out: Vec<Sample> = targets.iter().map(|_| silent()).collect();
+        let all = frames + engine.graph().tapped().map(|(_, late)| late).max().unwrap_or(0);
+        studio.send(Command::Locate(from));
+        studio.send(Command::Play);
+        let (mut done, mut told) = (0, 0);
+        while done < all {
+            let n = engine.step(all - done);
+            let heard = out.iter_mut().zip(&known).filter(|(_, known)| **known).map(|(s, _)| s);
+            for (s, (sound, late)) in heard.zip(engine.graph().tapped()) {
+                // This block's frames within the target's own time.
+                let (a, b) = (done.max(late), (done + n).min(frames + late));
+                if a < b {
+                    s.left[a - late..b - late].copy_from_slice(&sound.l[a - done..b - done]);
+                    s.right[a - late..b - late].copy_from_slice(&sound.r[a - done..b - done]);
+                }
+            }
+            done += n;
+            if (done - told) as f32 >= rate * 0.05 || done == all {
+                told = done;
+                if !step(done as f32 / all as f32) {
+                    return false;
+                }
             }
         }
+        got(out);
     }
-    Some(out)
+    true
 }
 
 /// Replaces the track's sound with a rendering of it, keeping what made it for [`unfreeze`]. Returns the new sample id.
@@ -112,7 +158,7 @@ pub fn unfreeze(p: &mut Project, track: u16) -> bool {
 mod tests {
     use super::*;
     use crate::fx::{EffectKind, EffectSpec};
-    use crate::instrument::{InstrumentSpec, Kind};
+    use crate::instrument::InstrumentSpec;
     use crate::project::Note;
     use crate::{PPQ, Setup};
 
@@ -154,5 +200,25 @@ mod tests {
         let half = render(&p, &bank, &setup, Target::Stem(t), (0, PPQ), 0.0);
         let peak = |s: &Sample| s.left[1000..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!((peak(&half) / peak(&full) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn spans_taken_in_one_go_sound_as_they_do_alone() {
+        let (mut p, t) = song();
+        p.track_mut(t).unwrap().strip.inserts.push(EffectSpec::new(EffectKind::Delay));
+        let (bank, setup) = (Bank::default(), Setup::new(48_000.0));
+        // The last is past the song's end, where nothing of the others is left.
+        let spans = [(2 * PPQ, 3 * PPQ), (0, PPQ), (40 * PPQ, 41 * PPQ)];
+        let mut got = Vec::new();
+        let all = takes(&p, &bank, &setup, &[Target::Stem(t)], (&spans, 0.0), &mut |_| true, &mut |x| got.extend(x));
+        assert!(all && got.len() == 3);
+        assert!(got[2].left.iter().all(|v| v.abs() < 1e-3), "silence between");
+        for (s, span) in got.iter().zip(spans).take(2) {
+            let alone = render(&p, &bank, &setup, Target::Stem(t), span, 0.0);
+            let level = |s: &Sample| (s.left.iter().map(|v| v * v).sum::<f32>() / s.left.len() as f32).sqrt();
+            assert!(s.left.len() == alone.left.len() && (level(s) / level(&alone) - 1.0).abs() < 0.1, "{span:?}");
+        }
+        assert!(!takes(&p, &bank, &setup, &[Target::Stem(t)], (&spans, 0.0), &mut |_| false, &mut |_| {}));
     }
 }

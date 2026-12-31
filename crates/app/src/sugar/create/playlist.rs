@@ -293,7 +293,7 @@ impl Kn {
 }
 
 /// An arrangement by the song it is of, as the history counts them, and its number there.
-pub(super) type Home = (u64, u32);
+pub(super) type Home = (usize, u32);
 
 /// A number typed on the song: where the open automation clip's point is, a point of the tempo lane, a knob of the
 /// chosen audio clips.
@@ -1225,7 +1225,7 @@ impl Create {
                 let hi = tempo.get(i + 1).map_or(u32::MAX, |q| q.0 - 1);
                 let to = ((step as f32 + dx / g.px) / 4.0).round() * 4.0;
                 let per = (TEMPO_HI - TEMPO_LO) / self.touch.tempo_lane.h.max(1.0);
-                tempo[i] = ((to.max(0.0) as u32).clamp(lo, hi.max(lo)), (bpm - dy * per).clamp(40.0, 240.0).round());
+                tempo[i] = ((to.max(0.0) as u32).clamp(lo, hi.max(lo)), pulse::tempo((bpm - dy * per).round()));
             }
             Hold::Rows(from) => self.scroll[2] = (from - dy).max(0.0),
             Hold::List(from, _) => self.list.menu_scroll = (from - dy).max(0.0),
@@ -1471,7 +1471,7 @@ impl Create {
     fn undo_touch(&mut self) {
         // With an edit of the gear's on top of the touch's own, that is not the one to take back.
         if self.touch.lane_edit && !self.midi.edited {
-            self.history.undo(&mut self.project);
+            self.history.take_back(&mut self.project);
             (self.clip, self.list.sel) = (None, Vec::new());
         }
         (self.list.hold, self.list.loose, self.touch.lane_edit) = (None, false, false);
@@ -1509,7 +1509,7 @@ impl Create {
     /// Moves where playing starts to `step`; while the song plays it goes on from there.
     pub(super) fn go(&mut self, s: &mut State, step: u32) {
         self.cursor = step;
-        self.midi.paused = None;
+        self.unpause();
         if self.live.as_ref().is_some_and(Live::playing) && self.what() == What::Song {
             self.play_from(s, self.plan(false));
         }

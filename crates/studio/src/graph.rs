@@ -29,6 +29,8 @@ pub const BLOCK: usize = 512;
 const STEPS: usize = BLOCK.div_ceil(SUB);
 /// Below this (-120 dB) a tail has rung out.
 const SILENT: f32 = 1e-6;
+/// Frames of silence a strip waits at most for its effects to let go: a gate never does.
+const SETTLES: usize = 144_000;
 /// How much of a jump in the sound is left after each frame: gone in about 3 ms.
 const FADE: f32 = 0.96;
 /// How many events back to look for notes that still sound at a place played from.
@@ -129,9 +131,13 @@ struct Source {
     extras: Vec<Stereo>,
     /// The track's own fader over each of those, which never pass its strip, and the automation of its knobs.
     faders: Vec<StripNode>,
+    /// All its outputs together before any fader, where there are more than one: what a sidechain on it hears.
+    whole: Option<Stereo>,
     rides: Vec<Compiled>,
     /// `out` and `extras` are all zeros.
     quiet: bool,
+    /// Audio clips heard in the last block.
+    clips: usize,
     /// The clips' own cuts: a stop, a jump, or an edit of the one that sounds.
     mend: Mend,
 }
@@ -163,6 +169,13 @@ impl Wheels {
         }
     }
 
+    /// The sounding note of `e`'s key, moved to where a slide has it.
+    fn slide(&mut self, i: &mut dyn Instrument, e: &Event) {
+        self.moves[usize::from(e.key & 127)] = [e.bend, e.mod_y, e.modulation];
+        self.tell(i, e.key);
+        i.pan(e.key, e.pan);
+    }
+
     fn turn(&mut self, i: &mut dyn Instrument, wheel: usize, v: f32) {
         if self.by[wheel] == v {
             return;
@@ -183,6 +196,8 @@ enum From {
     Source(usize),
     /// The second number of the outputs past the first of a track's instrument.
     Extra(usize, usize),
+    /// All the outputs of a track's instrument.
+    Whole(usize),
     /// What a strip hears, before its effects.
     Input(usize),
     /// After its effects, before its fader.
@@ -193,12 +208,12 @@ enum From {
 impl From {
     /// Straight from a track's instrument, before any strip.
     fn raw(self) -> bool {
-        matches!(self, Self::Source(_) | Self::Extra(..))
+        matches!(self, Self::Source(_) | Self::Extra(..) | Self::Whole(_))
     }
 
     fn strip(self) -> usize {
         match self {
-            Self::Source(i) | Self::Extra(i, _) | Self::Input(i) | Self::Dry(i) | Self::Out(i) => i,
+            Self::Source(i) | Self::Extra(i, _) | Self::Whole(i) | Self::Input(i) | Self::Dry(i) | Self::Out(i) => i,
         }
     }
 }
@@ -402,12 +417,12 @@ fn routes(strips: &[(u16, &Strip)], nodes: &[Node]) -> (Vec<Route>, Vec<KeyRoute
     for (i, node) in nodes.iter().enumerate() {
         for (ear, k) in node.strip.ears() {
             let from = match k.tap {
-                KeyTap::PreFx if k.from < node_tracks(nodes) => From::Source(k.from),
+                KeyTap::PreFx if k.from < node_tracks(nodes) => From::Whole(k.from),
                 KeyTap::PreFx => From::Input(k.from),
                 KeyTap::PostFx => From::Dry(k.from),
                 KeyTap::PostFader => From::Out(k.from),
             };
-            if matches!(from, From::Source(_)) || joins(k.from, i) {
+            if from.raw() || joins(k.from, i) {
                 keys.push(KeyRoute { from, to: i, ear });
             }
         }
@@ -482,8 +497,10 @@ impl Graph {
                     out: Stereo::new(BLOCK),
                     extras: t.outputs.iter().map(|_| Stereo::new(BLOCK)).collect(),
                     faders: t.outputs.iter().map(|_| bare_fader(t, p, bank, setup)).collect(),
+                    whole: (!t.outputs.is_empty()).then(|| Stereo::new(BLOCK)),
                     rides: Vec::new(),
                     quiet: true,
+                    clips: 0,
                     mend: Mend::default(),
                 }
             })
@@ -501,7 +518,8 @@ impl Graph {
                 lanes: Vec::new(),
                 late: 0,
                 heard: true,
-                still: 0,
+                // Nothing was in it yet, so it sleeps unless it sounds by itself.
+                still: usize::MAX / 2,
                 quiet: true,
                 passing: Stereo::new(BLOCK),
             })
@@ -568,7 +586,7 @@ impl Graph {
     /// How late the sound at `f` is, once its strip's own lateness is known.
     fn late_at(&self, f: From) -> usize {
         match f {
-            From::Source(i) | From::Extra(i, _) => self.sources[i].late,
+            From::Source(i) | From::Extra(i, _) | From::Whole(i) => self.sources[i].late,
             From::Input(i) => self.nodes[i].late,
             From::Dry(i) | From::Out(i) => self.nodes[i].late + self.nodes[i].strip.latency(),
         }
@@ -698,7 +716,7 @@ impl Graph {
             }
             for f in self.nodes[i].inputs.iter().map(|x| x.from).chain(self.nodes[i].keys.iter().map(|k| k.from)) {
                 match f {
-                    From::Source(s) | From::Extra(s, _) => self.needed[s] = true,
+                    From::Source(s) | From::Extra(s, _) | From::Whole(s) => self.needed[s] = true,
                     _ => open.push(f.strip()),
                 }
             }
@@ -837,7 +855,7 @@ impl Graph {
                     k.quiet = o.quiet;
                 }
             }
-            new.strip.adopt(&mut was.strip);
+            whole &= new.strip.adopt(&mut was.strip) || was.quiet;
             new.still = was.still;
             was.quiet = true;
             whole &= was.inputs.iter().all(|y| y.quiet > 0);
@@ -881,6 +899,11 @@ impl Graph {
             Some(m) => (&mut m.strip.buf.l[..n], &mut m.strip.buf.r[..n]),
             None => Default::default(),
         }
+    }
+
+    /// The voices and audio clips sounding now, on every track together.
+    pub(crate) fn voices(&self) -> usize {
+        self.sources.iter().map(|s| s.clips + s.play.as_ref().map_or(0, |(i, _)| i.voices())).sum()
     }
 
     /// The nanoseconds of work in the last block, on all cores together.
@@ -969,7 +992,11 @@ impl Parts<'_> {
             unsafe {
                 if f.raw() {
                     let s = self.sources.add(f.strip());
-                    let at = if let From::Extra(_, k) = f { &(&(*s).extras)[k] } else { &(*s).out };
+                    let at = match f {
+                        From::Extra(_, k) => &(&(*s).extras)[k],
+                        From::Whole(_) => (*s).whole.as_ref().unwrap_or(&(*s).out),
+                        _ => &(*s).out,
+                    };
                     return (!(*s).quiet).then_some((at, None));
                 }
                 let from = self.nodes.add(f.strip());
@@ -1008,10 +1035,13 @@ fn transport(tempo: &TempoMap, clock: Clock, offset: usize, late: usize) -> Tran
     }
 }
 
-/// Plays the note `e` starts, with its own bend, modulation and pan.
+/// Plays the note `e` starts, with its own bend, modulations and pan, on its own channel.
 fn start(src: &mut dyn Instrument, wheels: &mut Wheels, e: &Event) {
+    if e.channel > 0 {
+        src.channel(e.key, e.channel - 1);
+    }
     src.note_on(e.key, e.velocity);
-    wheels.strike(src, e.key, [e.bend, 0.0, e.modulation]);
+    wheels.strike(src, e.key, [e.bend, e.mod_y, e.modulation]);
     if e.pan != 0.0 {
         src.pan(e.key, e.pan);
     }
@@ -1056,6 +1086,7 @@ impl Source {
     }
 
     fn run(&mut self, tempo: &TempoMap, clock: Clock, n: usize) {
+        self.clips = 0;
         if !self.sounds(clock, n) {
             if !self.quiet {
                 self.hush(BLOCK);
@@ -1088,6 +1119,10 @@ impl Source {
                     self.ride(self.rides[i].param, v);
                 }
             }
+            if let Some(whole) = &mut self.whole {
+                whole.set(&self.out, from..to);
+                self.extras.iter().for_each(|x| whole.add(x, from..to, (1.0, 1.0)));
+            }
             for (x, f) in self.extras.iter_mut().zip(&mut self.faders) {
                 std::mem::swap(x, &mut f.buf);
                 f.fader(from..to, true);
@@ -1096,14 +1131,14 @@ impl Source {
         }
         self.mend.run(&mut self.out.l[..n], &mut self.out.r[..n]);
         let silent = |s: &Stereo| peak_of(&s.l[..n]).max(peak_of(&s.r[..n])) == 0.0;
-        self.quiet = silent(&self.out) && self.extras.iter().all(silent);
+        self.quiet = silent(&self.out) && self.extras.iter().chain(&self.whole).all(silent);
         if self.quiet {
             self.hush(BLOCK);
         }
     }
 
     fn hush(&mut self, n: usize) {
-        self.extras.iter_mut().chain([&mut self.out]).for_each(|s| s.clear(n));
+        self.extras.iter_mut().chain(&mut self.whole).chain([&mut self.out]).for_each(|s| s.clear(n));
     }
 
     /// Lets every note of the instrument go.
@@ -1141,7 +1176,9 @@ impl Source {
                 continue;
             }
             let Some(e) = e else { break };
-            if e.velocity > 0.0 {
+            if e.moves {
+                self.wheels.slide(src.as_mut(), e);
+            } else if e.velocity > 0.0 {
                 start(src.as_mut(), &mut self.wheels, e);
                 self.held |= 1 << (e.key & 127);
             } else {
@@ -1162,18 +1199,30 @@ impl Source {
     /// The audio clips from sample `pos` of the song, over the frames `from..to`.
     fn clips(&mut self, pos: u64, from: usize, to: usize) {
         let end = pos + (to - from) as u64;
+        let mut heard = 0;
         for s in self.spans.iter().take_while(|s| s.start < end).filter(|s| s.end > pos) {
             s.mix(pos, &mut self.out.l[from..to], &mut self.out.r[from..to]);
+            heard += 1;
         }
+        self.clips = self.clips.max(heard);
     }
 
     fn chase(&mut self, pos: u64) {
         let Some((src, _)) = &mut self.play else { return };
         let mut seen = 0u128;
+        // Where a slide has a key by then.
+        let mut slid: [Option<&Event>; 128] = [None; 128];
         for e in self.events[..self.cursor].iter().rev().take(CHASED) {
-            let bit = 1 << (e.key & 127);
+            let (bit, slid) = (1 << (e.key & 127), &mut slid[usize::from(e.key & 127)]);
+            if e.moves {
+                *slid = slid.or(Some(e));
+                continue;
+            }
             if seen & bit == 0 && e.velocity > 0.0 && e.at < pos {
                 start(src.as_mut(), &mut self.wheels, e);
+                if let Some(e) = slid {
+                    self.wheels.slide(src.as_mut(), e);
+                }
                 self.held |= bit;
             }
             seen |= bit;
@@ -1189,7 +1238,10 @@ impl Source {
         if !(pos == was && a.clone().count() == b.clone().count() && a.zip(b).all(|(a, b)| a.same(b))) {
             self.mend.cut();
         }
-        self.faders.iter_mut().zip(&mut old.faders).for_each(|(f, o)| f.adopt(o));
+        for (f, o) in self.faders.iter_mut().zip(&mut old.faders) {
+            // They hold no effects, so there is always all of it to take over.
+            f.adopt(o);
+        }
         self.voices(old);
     }
 
@@ -1337,7 +1389,7 @@ impl Node {
         }
         if fed {
             self.still = 0;
-        } else if self.still >= self.strip.tail() {
+        } else if self.still >= self.strip.tail() && (self.still >= SETTLES || self.strip.settled()) {
             if !self.quiet {
                 self.quiet = true;
                 let copies = self.input.iter_mut().chain(&mut self.dry);
@@ -1663,6 +1715,49 @@ mod tests {
         let out = play(&mut e, 480_000);
         let echo = 960_000 + 18_000 - 528_000;
         assert!(out[echo].abs() > 0.1, "awake for the next");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_compressor_lets_go_while_nothing_plays() {
+        // A hit two seconds after a loud sound is as loud as one with nothing before it.
+        let hit = |after_loud: bool| {
+            let mut p = Project::new("Let go");
+            let t = audio(&mut p, "Hit", 1, 4 * PPQ, PPQ / 8);
+            if after_loud {
+                p.track_mut(t).unwrap().clips.insert(0, Clip::audio(0, PPQ / 2, 3));
+            }
+            let mut comp = EffectSpec::new(EffectKind::Compressor);
+            // Every sound turned far down, and let go in a tenth of a second or so.
+            comp.params = vec![-50.0, 20.0, 1.0, 100.0, 0.0, 0.0, 1.0, 20.0, 0.0, 0.0];
+            p.track_mut(t).unwrap().strip.inserts.push(comp);
+            let (_s, mut e) = live(&p, &bank());
+            let out = play(&mut e, 240_000);
+            assert!(quiet(&e, t), "and it sleeps in the end");
+            out[95_000..100_000].iter().fold(0.0f32, |m, x| m.max(x.abs()))
+        };
+        let (alone, after) = (hit(false), hit(true));
+        assert!(alone > 0.0 && (after / alone - 1.0).abs() < 0.02, "{after} for {alone}");
+    }
+
+    #[test]
+    fn a_strip_nothing_ever_went_into_sleeps_from_the_start_unless_it_sounds_by_itself() {
+        let mut p = Project::new("Idle");
+        let [idle, noisy] = [("Idle", EffectKind::Delay), ("Noisy", EffectKind::Vinyl)].map(|(name, kind)| {
+            let b = p.add_bus(name);
+            p.strip_mut(b).unwrap().inserts.push(EffectSpec::new(kind));
+            b
+        });
+        let (s, mut e) = live(&p, &Bank::default());
+        let out = play(&mut e, 512);
+        assert!(quiet(&e, idle), "not run until its echoes would have ended");
+        assert!(!quiet(&e, noisy) && out.iter().any(|x| *x != 0.0));
+        // One more, added while it plays, sleeps as well.
+        let new = p.add_bus("New");
+        p.strip_mut(new).unwrap().inserts.push(EffectSpec::new(EffectKind::Reverb));
+        s.load(&p, &Bank::default());
+        play(&mut e, 512);
+        assert!(quiet(&e, new) && quiet(&e, idle) && !quiet(&e, noisy));
     }
 
     /// A held chord on a synth.

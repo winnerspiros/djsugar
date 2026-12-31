@@ -9577,6 +9577,8 @@ impl State {
         if let (Some(action), Some(chord)) = (self.binding, self.capture.pending.take()) {
             self.bind_to(action, chord);
         }
+        self.create_key_up(key);
+        self.create.letters_up(key);
         let c = crate::chord::Chord::of(key, Mods::default()).key;
         while let Some(i) = self.held_keys.iter().position(|h| h.0 == c) {
             let (_, h) = self.held_keys.swap_remove(i);
@@ -9586,6 +9588,7 @@ impl State {
 
     /// The window lost the keyboard: every key held ends as if let go.
     pub fn keys_released(&mut self) {
+        self.create.letters_let_go();
         for (_, h) in std::mem::take(&mut self.held_keys) {
             self.let_go(h);
         }
@@ -12584,6 +12587,7 @@ impl State {
         self.keys_released();
         self.create_quiet();
         self.create.goes_away();
+        self.create_side_up();
         for d in &mut self.drags {
             d.moved = true;
         }
@@ -13912,7 +13916,7 @@ impl State {
         // A move with no drag hovers only for the pen or mouse (id u64::MAX): a finger the pen's hand rested
         // with was never let down, and lit nothing would put it out when it lifts.
         let Some(i) = self.drags.iter().position(|d| d.id == id) else {
-            if id == u64::MAX {
+            if id == u64::MAX && !self.create_side_move(x, y) {
                 self.hovered = self.hit(x, y);
             }
             return;
@@ -15036,12 +15040,15 @@ impl State {
 
     /// Tempo the FX station follows: the playing deck, the focused one otherwise.
     fn master_bpm(&self) -> f64 {
+        self.deck_tempo().unwrap_or(120.0)
+    }
+
+    /// The tempo of the deck that plays, the focused one otherwise; none with no song of a known tempo on it.
+    pub(crate) fn deck_tempo(&self) -> Option<f64> {
         let pick = (0..2).find(|&d| self.telemetry.decks[d].playing).unwrap_or(self.focus.min(1));
         let deck = &self.decks[pick];
-        deck.loaded
-            .as_ref()
-            .and_then(|l| l.grid)
-            .map_or(120.0, |g| g.bpm * (1.0 + f64::from(deck.rate) * self.settings.rate_range()))
+        let grid = deck.loaded.as_ref().and_then(|l| l.grid)?;
+        Some(grid.bpm * (1.0 + f64::from(deck.rate) * self.settings.rate_range()))
     }
 }
 

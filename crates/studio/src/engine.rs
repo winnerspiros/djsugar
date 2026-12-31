@@ -35,7 +35,8 @@ pub enum Command {
         velocity: f32,
     },
     /// A note struck again and again while it is held, on the song's lines `every` ticks apart, or as fast by itself
-    /// while the song stands still. Sent again it takes the new velocity; 0 lets it go.
+    /// while the song stands still. Sent again it takes the new velocity; 0 lets it go. With no `every`
+    /// it is struck no more and rings on, held.
     Repeat {
         track: u16,
         key: u8,
@@ -97,6 +98,7 @@ pub struct Telemetry {
     tick: AtomicU64,
     load: AtomicU32,
     late: AtomicU32,
+    voices: AtomicU32,
     shares: Box<[AtomicU32]>,
     pub meters: Meters,
 }
@@ -109,6 +111,7 @@ impl Telemetry {
             tick: AtomicU64::new(0),
             load: AtomicU32::new(0),
             late: AtomicU32::new(0),
+            voices: AtomicU32::new(0),
             shares: (0..STRIPS).map(|_| AtomicU32::new(0)).collect(),
             meters: Meters::default(),
         }
@@ -135,6 +138,16 @@ impl Telemetry {
     /// How many buffers took longer to make than they last, so far.
     pub fn late(&self) -> u32 {
         self.late.load(Ordering::Relaxed)
+    }
+
+    /// Starts the count of late buffers anew.
+    pub fn forget_late(&self) {
+        self.late.store(0, Ordering::Relaxed);
+    }
+
+    /// The voices and audio clips sounding now.
+    pub fn voices(&self) -> u32 {
+        self.voices.load(Ordering::Relaxed)
     }
 
     /// Strip `id`'s part of the work, its instrument's included, as a share of one core.
@@ -170,20 +183,25 @@ struct Repeated {
     velocity: f32,
     every: Tick,
     left: usize,
+    /// The ticks since its last strike.
+    since: f64,
     /// Not struck yet.
     new: bool,
     /// Let go before its first strike: a tap, heard once.
     tap: bool,
 }
 
+/// Frames within which a place is on a line: places are whole samples, and lines fall between them.
+const HAIR: f64 = 1.5;
+
 /// How long a tap is held, in seconds.
 const TAP: f32 = 0.03;
 
-/// A line closer than this part of the way after the first strike is passed by: the two would be a stumble.
+/// A line closer than this part of the way after a strike off the lines is passed by: the two would be a stumble.
 const STUMBLE: f64 = 0.35;
 
-/// The most notes repeated at once: a finger each.
-const REPEATS: usize = 10;
+/// The most notes repeated at once: every pad of a kit, held by a pedal. One more is struck once.
+const REPEATS: usize = 64;
 
 /// The audio thread's half.
 #[derive(Debug)]
@@ -259,6 +277,11 @@ impl Notes {
     /// A note on `track` (velocity 0 lets it go); false when the queue is full.
     pub fn note(&self, track: u16, key: u8, velocity: f32) -> bool {
         self.commands.try_send(Command::Note { track, key, velocity }).is_ok()
+    }
+
+    /// Lets a note go that no arpeggio is to hold on; false when the queue is full.
+    pub fn let_go(&self, track: u16, key: u8) -> bool {
+        self.commands.try_send(Command::LetGo { track, key }).is_ok()
     }
 
     /// A note repeated while it is held: see [`Command::Repeat`]. False when the queue is full.
@@ -394,22 +417,25 @@ impl Studio {
 }
 
 impl Engine {
+    /// How many frames `ticks` last at the tempo at `here`.
+    fn frames(&self, ticks: f64, here: f64) -> f64 {
+        ticks / crate::PPQ as f64 * 60.0 / self.graph.tempo.bpm_at(here as Tick) * f64::from(self.rate)
+    }
+
     /// The song's first line `every` ticks apart from sample `pos` on, past it unless `there` counts one just there.
     fn line(&self, pos: u64, every: f64, there: bool) -> u64 {
         let (tempo, origin) = (&self.graph.tempo, -self.graph.tempo.origin as f64);
-        // A hair past a line is on it: places are whole samples.
-        let on = (tempo.tick_at(pos as f64) - origin) / every;
-        let next = if there { (on - 0.01).ceil() } else { (on + 0.01).floor() + 1.0 };
+        let here = tempo.tick_at(pos as f64);
+        let (on, hair) = ((here - origin) / every, HAIR / self.frames(every, here));
+        let next = if there { (on - hair).ceil() } else { (on + hair).floor() + 1.0 };
         (tempo.sample_at(next * every + origin).round() as u64).max(pos)
     }
 
     /// The frames from here to the song's next line `every` ticks apart, round the loop's end, or what those last
-    /// while it stands still. A `new` note passes by a line so close that the two would be a stumble: that line's
-    /// sample is given too.
-    fn to_line(&self, every: Tick, new: bool) -> (usize, Option<u64>) {
+    /// while it stands still. A line less than `near` ticks away is passed by: that line's sample is given too.
+    fn to_line(&self, every: Tick, near: f64) -> (usize, Option<u64>) {
         let step = every.max(1) as f64;
-        let here = self.graph.tempo.tick_at(self.pos as f64) as Tick;
-        let long = step / crate::PPQ as f64 * 60.0 / self.graph.tempo.bpm_at(here) * f64::from(self.rate);
+        let long = self.frames(step, self.graph.tempo.tick_at(self.pos as f64));
         if !self.playing {
             return ((long as usize).max(1), None);
         }
@@ -427,7 +453,7 @@ impl Engine {
             }
         };
         let (mut frames, at) = next(self.pos);
-        let close = new && (frames as f64) < STUMBLE * long;
+        let close = (frames as f64) < near / step * long;
         if close {
             frames += next(at).0;
         }
@@ -437,7 +463,12 @@ impl Engine {
     fn repeat(&mut self, track: u16, key: u8, velocity: f32, every: Tick) {
         let ours = |r: &Option<Repeated>| r.is_some_and(|r| (r.track, r.key) == (track, key));
         let there = self.repeats.iter().position(ours);
-        if velocity <= 0.0 {
+        if every <= 0 && velocity > 0.0 {
+            let Some(r) = there.and_then(|i| self.repeats[i].take()) else { return };
+            if r.new {
+                self.graph.note(track, key, velocity);
+            }
+        } else if velocity <= 0.0 {
             let Some(r) = there.and_then(|i| self.repeats[i].as_mut()) else { return };
             if r.new {
                 r.tap = true;
@@ -452,7 +483,9 @@ impl Engine {
                 (r.left, r.new) = (0, true);
             }
         } else if let Some(free) = self.repeats.iter_mut().find(|r| r.is_none()) {
-            *free = Some(Repeated { track, key, velocity, every, left: 0, new: true, tap: false });
+            *free = Some(Repeated { track, key, velocity, every, left: 0, since: 0.0, new: true, tap: false });
+        } else {
+            self.graph.note(track, key, velocity);
         }
     }
 
@@ -467,11 +500,11 @@ impl Engine {
             let tempo = &self.graph.tempo;
             let (step, origin) = (every.max(1) as f64, -self.graph.tempo.origin as f64);
             let here = tempo.tick_at(self.pos as f64);
-            let behind = (((here - origin) / step + 0.01).floor() * step + origin).round();
+            let behind = (((here - origin) / step + HAIR / self.frames(step, here)).floor() * step + origin).round();
             // A loop that starts between two lines has none before its first.
             let start = self.graph.looped.filter(|&(a, b)| self.looping && (a..b).contains(&self.pos));
             let start = start.map_or(f64::MIN, |l| tempo.tick_at(l.0 as f64).round());
-            match self.to_line(every, true).1 {
+            match self.to_line(every, STUMBLE * step).1 {
                 Some(ahead) => tempo.tick_at(ahead as f64).round(),
                 None if behind >= start => behind,
                 None => tick,
@@ -494,8 +527,9 @@ impl Engine {
             }
             if r.left == 0 {
                 self.sound(r);
-                let hold = if r.tap { (TAP * self.rate) as usize } else { self.to_line(r.every, r.new).0 };
-                (r.left, r.new) = (hold, false);
+                let near = if r.new { STUMBLE * r.every as f64 } else { 0.0 };
+                let hold = if r.tap { (TAP * self.rate) as usize } else { self.to_line(r.every, near).0 };
+                (r.left, r.since, r.new) = (hold, 0.0, false);
                 self.repeats[i] = Some(r);
             }
             next = next.min(r.left);
@@ -503,12 +537,23 @@ impl Engine {
         next
     }
 
-    /// The song starts, stops or jumps: what is repeated goes on from its next line there.
-    fn again(&mut self) {
+    /// The lines may be elsewhere now: what is repeated while the song plays keeps to them.
+    fn lines_moved(&mut self) {
+        if self.playing {
+            self.again(false);
+        }
+    }
+
+    /// The song starts, stops or jumps: what is repeated goes on from the line it is on now, or else the next. One due
+    /// this moment still is, and a tap ends when it was to. Where the song did not `jump`, the line its last strike stood
+    /// for has had it.
+    fn again(&mut self, jump: bool) {
         for i in 0..REPEATS {
-            if let Some(r) = self.repeats[i] {
-                self.repeats[i] = Some(Repeated { left: if r.new { 0 } else { self.to_line(r.every, false).0 }, ..r });
-            }
+            let Some(r) = self.repeats[i].filter(|r| !r.new && !r.tap && r.left > 0) else { continue };
+            let near = if jump { 0.0 } else { (STUMBLE * r.every as f64 - r.since).max(0.0) };
+            let here = self.playing && near == 0.0 && self.line(self.pos, r.every.max(1) as f64, true) <= self.pos + 1;
+            let left = if here { 0 } else { self.to_line(r.every, near).0 };
+            self.repeats[i] = Some(Repeated { left, ..r });
         }
     }
 
@@ -518,7 +563,7 @@ impl Engine {
                 if !std::mem::replace(&mut self.playing, true) {
                     self.since = 0;
                     self.graph.chase(self.pos);
-                    self.again();
+                    self.again(true);
                 }
             }
             Command::Stop => {
@@ -526,7 +571,7 @@ impl Engine {
                     self.graph.cut();
                 }
                 self.graph.quiet();
-                self.again();
+                self.again(true);
             }
             Command::Locate(t) => {
                 self.pos = self.graph.tempo.sample_at(t.max(0) as f64).round() as u64;
@@ -537,9 +582,12 @@ impl Engine {
                 }
                 self.wrapped = None;
                 self.since = 0;
-                self.again();
+                self.again(true);
             }
-            Command::Looping(on) => self.looping = on,
+            Command::Looping(on) => {
+                self.looping = on;
+                self.lines_moved();
+            }
             Command::Param(id, v) => self.graph.set_param(id, v),
             Command::Note { track, key, velocity } => self.graph.note(track, key, velocity),
             Command::Repeat { track, key, velocity, every } => self.repeat(track, key, velocity, every),
@@ -569,6 +617,7 @@ impl Engine {
                     self.mend.cut();
                 }
                 std::mem::swap(&mut self.graph, &mut g);
+                self.lines_moved();
                 self.spend(Spent::Graph(g));
             }
             Command::Capture(to) => {
@@ -658,6 +707,7 @@ impl Engine {
     fn report(&mut self, frames: usize, took: f32) {
         let t = &self.telemetry;
         self.graph.report(&t.meters);
+        t.voices.store(self.graph.voices() as u32, Ordering::Relaxed);
         let load = took * self.rate / frames as f32;
         if load > 1.0 {
             t.late.fetch_add(1, Ordering::Relaxed);
@@ -698,7 +748,10 @@ impl Engine {
         self.graph.run(clock, n, self.shared.then_some(&mut self.pool));
         self.keep(clock, n);
         self.weigh(n);
-        self.repeats.iter_mut().flatten().for_each(|r| r.left -= n);
+        if self.repeats.iter().any(Option::is_some) {
+            let ticks = n as f64 / self.frames(1.0, self.graph.tempo.tick_at(self.pos as f64));
+            self.repeats.iter_mut().flatten().for_each(|r| (r.left, r.since) = (r.left - n, r.since + ticks));
+        }
         if self.playing {
             self.pos += n as u64;
             self.since += n as u64;
@@ -727,6 +780,7 @@ impl Engine {
             if let Some(now) = live.push(&left[..n], &right[..n]) {
                 t.meters.put_loudness(now);
             }
+            t.meters.put_master(&left[..n], &right[..n]);
             if let Some((l, r)) = self.graph.heard(t.meters.watched()) {
                 t.meters.put_scope(&l[..n], &r[..n]);
             }
@@ -902,6 +956,33 @@ mod tests {
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
         assert_eq!(onsets(&render(&mut e, 10_000, 256)), [0, 6_500]);
         assert_eq!(s.struck().map(|x| x.line).collect::<Vec<_>>(), [240.0, 480.0], "each line has one strike");
+        // A new tempo under it moves its lines: at 60 a sixteenth is 12,000 frames.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.play();
+        s.notes().repeat(track, 60, 1.0, PPQ / 4);
+        assert_eq!(onsets(&render(&mut e, 3_000, 256)), [0]);
+        let mut q = p.clone();
+        q.tempo = crate::TempoMap::new(60.0);
+        s.load(&q, &bank);
+        let x = render(&mut e, 20_000, 256);
+        // The first sound after an edit is led in over its first few samples.
+        assert_eq!((x[6_000], onsets(&x)[1]), (0.0, 18_000));
+        assert!(x[5_000..6_000].iter().all(|v| *v == 0.0) && x[6_001] > 0.0);
+        // However often the graph is made anew, every line has its strike, and one only.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.play();
+        s.notes().repeat(track, 60, 1.0, PPQ / 4);
+        for _ in 0..240 {
+            render(&mut e, 100, 100);
+            s.load(&p, &bank);
+        }
+        assert_eq!(s.struck().map(|x| x.tick).collect::<Vec<_>>(), [0.0, 240.0, 480.0, 720.0]);
+        // Held while the song stands, it is there on the first beat once that plays.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.notes().repeat(track, 60, 1.0, PPQ);
+        render(&mut e, 5_000, 256);
+        s.play();
+        assert_eq!(onsets(&render(&mut e, 30_000, 256)), [0, 24_000]);
         // Let go before the engine came to it, it is struck once.
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
@@ -914,6 +995,18 @@ mod tests {
         render(&mut e, 23_500, 100);
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
         assert_eq!(onsets(&render(&mut e, 10_000, 256)), [0, 6_500]);
+        // Nor does an edit bring back the line passed by, or the one just struck.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.send(Command::Looping(true));
+        s.play();
+        render(&mut e, 5_500, 100);
+        s.notes().repeat(track, 60, 1.0, PPQ / 4);
+        render(&mut e, 100, 100);
+        s.load(&p, &bank);
+        assert_eq!(onsets(&render(&mut e, 6_401, 6_401)), [6_400]);
+        s.load(&p, &bank);
+        render(&mut e, 6_100, 256);
+        assert_eq!(s.struck().map(|x| x.line).collect::<Vec<_>>(), [240.0, 480.0, 720.0]);
         // Played from a sixteenth into a beat, quarters are still the song's.
         let mut q = p.clone();
         (q.tempo.origin, q.looped) = (PPQ / 4, Some((0, 2 * PPQ)));
@@ -932,6 +1025,14 @@ mod tests {
         s.notes().repeat(track, 60, 1.0, PPQ);
         assert_eq!(onsets(&render(&mut e, 27_000, 256)), [0, 25_200]);
         assert_eq!(s.struck().map(|x| x.line).collect::<Vec<_>>(), [0.0, 960.0]);
+        // Every pad held by a pedal is struck, and one that is to ring on is struck no more.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        (0..70).for_each(|k| assert!(s.notes().repeat(track, k, 1.0, PPQ / 4)));
+        render(&mut e, 256, 256);
+        assert_eq!(s.struck().count(), REPEATS);
+        (0..70).for_each(|k| assert!(s.notes().repeat(track, k, 1.0, 0)));
+        render(&mut e, 13_000, 256);
+        assert_eq!(s.struck().count(), 0);
         // Stopped, it goes by its own time, without a hitch in the sound's thread.
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
@@ -995,5 +1096,29 @@ mod tests {
         render(&mut e, 4096, 256);
         assert!(e.telemetry.playing());
         s.collect();
+    }
+
+    #[test]
+    fn the_voices_sounding_are_counted_and_audio_clips_with_them() {
+        let mut p = Project::new("Voices");
+        let mut bank = Bank::default();
+        bank.insert(9, Sample::mono(48_000.0, vec![0.5; 96_000]));
+        let pat = p.add_pattern("Chord", PPQ * 4, [60, 64, 67].map(|k| Note::new(0, PPQ, k, 1.0)).to_vec());
+        let t = p.add_track("Synth", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        p.track_mut(t).unwrap().clips.push(Clip::pattern(0, PPQ * 4, pat));
+        let a = p.add_track("Audio", TrackSource::Audio);
+        p.track_mut(a).unwrap().clips.push(Clip::audio(0, PPQ * 2, 9));
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        render(&mut e, 512, 256);
+        assert_eq!(s.telemetry().voices(), 0, "nothing plays yet");
+        s.play();
+        render(&mut e, 4096, 256);
+        assert_eq!(s.telemetry().voices(), 4, "three keys and a clip");
+        // The clip ends after two beats and the chord has died away long before four.
+        render(&mut e, 90_000, 256);
+        assert_eq!(s.telemetry().voices(), 0);
+        s.telemetry().late.store(3, Ordering::Relaxed);
+        s.telemetry().forget_late();
+        assert_eq!(s.telemetry().late(), 0);
     }
 }

@@ -1379,7 +1379,7 @@ fn a_big_song_scrolls_fast_at_every_zoom() {
     if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("create-song-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("create-scroll-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.wav");
     let flat: Vec<f32> = (0..44_100 * 8).flat_map(|i| [(i as f32 * 0.02).sin() * 0.7; 2]).collect();

@@ -137,11 +137,16 @@ pub struct Organ {
     p: [f32; KNOBS.len()],
     /// How hard each key is held; 0 when up.
     keys: [f32; 128],
+    /// How far each is leant on past that, 0 to 1.
+    leant: [f32; 128],
     held: u32,
     /// The keys or drawbars changed, the pitch did.
     dirty: bool,
     retune: bool,
     bend: f32,
+    /// Where the last key placed the organ and how bright it made it, asked for and on the way there.
+    wants: [f32; 2],
+    place: [f32; 2],
     /// Each wheel's loudness: asked for, on its way there, and as last heard with the percussion on top.
     want: [f32; WHEELS],
     amp: [f32; WHEELS],
@@ -180,10 +185,13 @@ impl Organ {
             rate,
             p: PARAMS.map(|d| d.default),
             keys: [0.0; 128],
+            leant: [0.0; 128],
             held: 0,
             dirty: true,
             retune: true,
             bend: 0.0,
+            wants: [0.0; 2],
+            place: [0.0; 2],
             want: [0.0; WHEELS],
             amp: [0.0; WHEELS],
             now: [0.0; WHEELS],
@@ -260,7 +268,7 @@ impl Organ {
                 continue;
             }
             for (bar, over) in bars.iter().zip(STEPS) {
-                want[fold(key as i32 - LOWEST + over)] += gain * bar;
+                want[fold(key as i32 - LOWEST + over)] += gain * (1.0 + self.leant[key]) * bar;
             }
         }
         // A little of every wheel finds its way through the wiring, more the more is played.
@@ -276,11 +284,21 @@ impl Organ {
 impl Instrument for Organ {
     fn note_on(&mut self, key: u8, velocity: f32) {
         let key = usize::from(key.min(127));
+        // A phrase begins with the wheels at their own speed, however the last one left them.
+        if self.held == 0 && self.bend != 0.0 {
+            (self.bend, self.retune) = (0.0, true);
+        }
         if self.retune {
             self.tune();
         }
         let gain = 1.0 - self.p[VELOCITY] + self.p[VELOCITY] * velocity.clamp(0.0, 1.0);
         // The percussion speaks when a phrase begins, and for the keys that join while it still rings.
+        if self.held == 0 {
+            if self.bend != 0.0 {
+                (self.bend, self.retune) = (0.0, true);
+            }
+            self.wants = [0.0; 2];
+        }
         // The pedals have none.
         let pedal = self.pedal(key);
         if !pedal && !self.on_manual() {
@@ -290,7 +308,7 @@ impl Instrument for Organ {
         if self.keys[key] == 0.0 {
             self.held += 1;
         }
-        self.keys[key] = gain.max(1e-3);
+        (self.keys[key], self.leant[key]) = (gain.max(1e-3), 0.0);
         let harmonic = [0, 12, 19][(self.p[PERC].round() as usize).min(2)];
         if harmonic > 0 && self.struck > 1e-3 && !pedal {
             let w = fold(key as i32 - LOWEST + harmonic);
@@ -326,17 +344,29 @@ impl Instrument for Organ {
         self.dirty = true;
     }
 
-    /// The wheels are everybody's: a bent key bends them all.
-    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, slide: f32) {
-        if self.keys[usize::from(key.min(127))] == 0.0 {
+    fn pan(&mut self, key: u8, pan: f32) {
+        if self.keys[usize::from(key.min(127))] > 0.0 {
+            self.wants[0] = pan.clamp(-1.0, 1.0);
+        }
+    }
+
+    /// The wheels are everybody's: a bent key bends them all, and one made bright brightens them all. Leant on, a
+    /// key alone is louder.
+    fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
+        let key = usize::from(key.min(127));
+        if self.keys[key] == 0.0 {
             return;
         }
         if bend != self.bend {
-            self.bend = bend;
-            self.retune = true;
+            (self.bend, self.retune) = (bend, true);
         }
+        let leant = pressure.clamp(0.0, 1.0);
+        if leant != self.leant[key] {
+            (self.leant[key], self.dirty) = (leant, true);
+        }
+        self.wants[1] = slide.clamp(0.0, 1.0);
         // Only the keys that asked for it take it back: the others' own slides say nothing of it.
-        let bit = 1 << key.min(127);
+        let bit = 1 << key;
         if slide > FASTER {
             self.asked |= self.fast == 0;
             self.fast |= bit;
@@ -349,6 +379,10 @@ impl Instrument for Organ {
 
     fn idle(&self) -> bool {
         self.quiet >= self.tail()
+    }
+
+    fn voices(&self) -> usize {
+        self.held as usize
     }
 
     fn set(&mut self, index: usize, value: f32) {
@@ -396,6 +430,7 @@ impl Instrument for Organ {
         let reach = [0.0, 0.0033, 0.0066, 0.01][(vibrato + 2) % 3 + 1] * self.rate / (std::f32::consts::TAU * SCAN);
         let drive = db_to_gain(p[DRIVE] * 24.0);
         let back = drive.powf(-0.7);
+        let ease = coef(3.0, self.rate);
         let mask = self.line.len() - 1;
         for (left, right) in left.chunks_mut(STEP).zip(right.chunks_mut(STEP)) {
             let n = left.len();
@@ -459,7 +494,9 @@ impl Instrument for Organ {
                     self.scan += SCAN / self.rate;
                     self.scan -= f32::from(self.scan >= 1.0);
                 }
-                let x = fast_tanh(x * drive) * back;
+                let bright = self.wants[1] + (self.place[1] - self.wants[1]) * ease;
+                self.place[1] = bright;
+                let x = fast_tanh(x * drive * (1.0 + 5.0 * bright)) * back / (1.0 + 1.5 * bright);
                 wet[0][i] = x;
                 wet[1][i] = x;
             }
@@ -473,8 +510,9 @@ impl Instrument for Organ {
                 });
             }
             for i in 0..n {
-                left[i] += l[i] * gain;
-                right[i] += r[i] * gain;
+                left[i] += l[i] * gain * (1.0 - self.place[0]).min(1.0);
+                right[i] += r[i] * gain * (1.0 + self.place[0]).min(1.0);
+                self.place[0] = self.wants[0] + (self.place[0] - self.wants[0]) * ease;
             }
         }
     }

@@ -1,5 +1,6 @@
 //! What each control of the piano roll does, in a line, for the hint bar: said as the pointer comes over it.
 
+use super::super::pianoroll_step::St;
 use super::super::pianoroll_tools::{More, Quick, Tool};
 use super::{Menu, Mode, Pr};
 
@@ -17,6 +18,7 @@ pub fn hint(t: Pr) -> (&'static str, &'static str) {
         Pr::Seam => ("Drag to give the lane more room, or less", ""),
         Pr::Menu(m) => (menu(m), ""),
         Pr::Mode(m) => mode(m),
+        Pr::Modes(m) => (menu(Menu::Mode), mode(m).1),
         Pr::Channel(_) => ("Opens this channel's notes", ""),
         Pr::Snap(_) => ("Notes land on this: a bar down to a sixty-fourth, triplets, or anywhere", ""),
         Pr::Root(_) => ("The song's key starts on this note", ""),
@@ -77,6 +79,21 @@ pub fn hint(t: Pr) -> (&'static str, &'static str) {
         Pr::Copying => ("Notes sent to another channel also stay here", ""),
         Pr::FindKey => ("Tells the song's key from its notes, and sets it", ""),
         Pr::Rekey => ("When the key is changed, every channel's notes go with it", ""),
+        Pr::Together => ("A drag moves every level by as much, their shape kept", ""),
+        Pr::Second => ("Two lanes under the notes, one over the other", ""),
+        Pr::Other => ("What the other lane shows and sets", ""),
+        Pr::Stretch => ("An end pulled stretches all the chosen notes, their starts too", ""),
+        Pr::Zoom(_) => ("That much of the pattern across the view", ""),
+        Pr::FromMarker => ("Plays the pattern from the marker", "Shift Space"),
+        Pr::Step(t) => match t {
+            St::On => ("Notes put in a step at a time, from any keyboard", "Shift T"),
+            St::Len(_) => ("How long a step is", ""),
+            St::Dot => ("The step half as long again", ""),
+            St::Triplet => ("Three steps in the time of two", ""),
+            St::Rest => ("A step with nothing in it", "Right"),
+            St::Tie => ("The last step lasts one longer", "="),
+            St::Back => ("Takes the last step back", "Backspace"),
+        },
         // The ground round a list and the list's own say nothing; nor does a button that has no line yet.
         _ => ("", ""),
     }
@@ -103,6 +120,7 @@ fn mode(m: Mode) -> (&'static str, &'static str) {
     match m {
         Mode::Draw => ("A touch puts a note down; a drag moves it", "P"),
         Mode::Paint => ("A drag lays notes one after another", "B"),
+        Mode::Hits => ("A touch puts a drum hit in a cell of the grid, or takes it away; a drag does a row", "N"),
         Mode::Erase => ("A sweep takes away every note it crosses", "D"),
         Mode::Mute => ("A sweep mutes notes, or brings them back", "T"),
         Mode::Slice => ("A line cuts every note it crosses", "C"),
@@ -129,7 +147,8 @@ fn quick(q: Quick) -> (&'static str, &'static str) {
         Quick::Up(_) => ("An octave down", ""),
         Quick::ToScale => ("Moves the notes onto the song's scale", ""),
         Quick::Mute => ("Mutes the chosen notes, or brings them back", "Alt M"),
-        Quick::Slide => ("The chosen notes glide in from the note before; with none chosen, new ones do", "S"),
+        Quick::Carry => ("The chosen notes slide those they are over to their key; with none chosen, new ones do", "S"),
+        Quick::Slide => ("The chosen notes glide in from the note before; with none chosen, new ones do", "Shift S"),
         Quick::More(More::InvertUp) => ("Each chord's lowest note goes over its highest", ""),
         Quick::More(More::InvertDown) => ("Each chord's highest note goes under its lowest", ""),
         Quick::More(More::KeyUp) => ("A step up the song's scale", "Alt Up"),

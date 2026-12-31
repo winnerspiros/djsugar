@@ -125,6 +125,8 @@ struct Stream {
     quiet: usize,
     /// How each key was last bent, pressed and slid, to send only what changed.
     played: Box<[[f32; 3]; 128]>,
+    /// The MIDI channel each key was last struck on, for it to be let go on the same.
+    on: Box<[u8; 128]>,
 }
 
 impl Stream {
@@ -153,6 +155,7 @@ impl Stream {
             keys: 0,
             quiet: 0,
             played: Box::new([[0.0; 3]; 128]),
+            on: Box::new([0; 128]),
         }
     }
 
@@ -881,7 +884,8 @@ fn seven(v: f32) -> u8 {
 impl Instrument for Hosted {
     fn note_on(&mut self, key: u8, velocity: f32) {
         if let Some(mut s) = self.stream() {
-            s.event([0x90, key & 127, seven(velocity).max(1)]);
+            let on = s.on[usize::from(key & 127)];
+            s.event([0x90 | on, key & 127, seven(velocity).max(1)]);
             s.keys |= 1 << (key & 127);
             s.played[usize::from(key & 127)] = [0.0; 3];
         }
@@ -889,8 +893,15 @@ impl Instrument for Hosted {
 
     fn note_off(&mut self, key: u8) {
         if let Some(mut s) = self.stream() {
-            s.event([0x80, key & 127, 0]);
+            let on = std::mem::take(&mut s.on[usize::from(key & 127)]);
+            s.event([0x80 | on, key & 127, 0]);
             s.keys &= !(1 << (key & 127));
+        }
+    }
+
+    fn channel(&mut self, key: u8, channel: u8) {
+        if let Some(mut s) = self.stream() {
+            s.on[usize::from(key & 127)] = channel & 15;
         }
     }
 
@@ -898,11 +909,17 @@ impl Instrument for Hosted {
         if let Some(mut s) = self.stream() {
             // Every key by itself too: not every plugin knows the message for all.
             let mut keys = std::mem::take(&mut s.keys);
+            let mut heard = 1u16;
             while keys != 0 {
-                s.event([0x80, keys.trailing_zeros() as u8, 0]);
+                let key = keys.trailing_zeros() as u8;
+                let on = std::mem::take(&mut s.on[usize::from(key)]);
+                heard |= 1 << on;
+                s.event([0x80 | on, key, 0]);
                 keys &= keys - 1;
             }
-            s.event([0xB0, 123, 0]);
+            for on in (0..16u8).filter(|c| heard >> c & 1 == 1) {
+                s.event([0xB0 | on, 123, 0]);
+            }
         }
     }
 
@@ -938,6 +955,11 @@ impl Instrument for Hosted {
     fn idle(&self) -> bool {
         // While the song plays a plugin may start by itself.
         !self.transport.playing && self.stream().is_some_and(|s| s.events.is_empty() && s.quiet > s.rate as usize)
+    }
+
+    /// The keys it was told to hold: what it makes of them is its own business.
+    fn voices(&self) -> usize {
+        self.stream().map_or(0, |s| s.keys.count_ones() as usize)
     }
 
     fn latency(&self) -> usize {
@@ -1015,6 +1037,20 @@ mod tests {
                 assert!(l.iter().chain(&r).all(|v| *v == 0.5), "an instrument that is not there is silent");
             }
         });
+        // A key is let go on the channel it was struck on; the next is on the first again.
+        inst.stream().expect("it is free").events.clear();
+        inst.channel(60, 4);
+        inst.note_on(60, 1.0);
+        inst.note_off(60);
+        inst.note_on(60, 1.0);
+        inst.channel(64, 9);
+        inst.note_on(64, 1.0);
+        inst.all_off();
+        let sent: Vec<[u8; 2]> =
+            inst.stream().expect("it is free").events.iter().map(|e| [e.data[0], e.data[1]]).collect();
+        let all_off = [[0x80, 60], [0x89, 64], [0xB0, 123], [0xB9, 123]];
+        assert_eq!(sent[..4], [[0x94, 60], [0x84, 60], [0x90, 60], [0x99, 64]]);
+        assert_eq!(sent[4..], all_off);
     }
 
     #[test]

@@ -41,8 +41,30 @@ pub struct Frame<'a> {
     pub height: u32,
 }
 
+/// A window beside the main one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Beside {
+    pub id: u32,
+    pub title: String,
+    /// The size it opens at.
+    pub size: (u32, u32),
+    /// Off the screen for now when not.
+    pub shown: bool,
+    /// Grows each time it is asked to the front, and may fall back to 0 once another is.
+    pub front: u32,
+}
+
 pub trait App {
     fn event(&mut self, event: Event) -> bool;
+    /// Which window the events after this are in, by its id; the main one when none.
+    fn aim(&mut self, _window: Option<u32>) {}
+    /// The windows there should be beside the main one, asked after each batch of events. A [`Event::Close`] in
+    /// one asks the app to want it no longer.
+    fn beside(&mut self) -> Vec<Beside> {
+        Vec::new()
+    }
+    /// Draws window `id`, after the main one.
+    fn draw_beside(&mut self, _id: u32, _present: &mut dyn FnMut(Frame<'_>)) {}
     /// Files dragged from a file manager and let go on the window; true when it is to be drawn again.
     fn dropped(&mut self, files: Vec<std::path::PathBuf>) -> bool;
     fn animating(&self) -> bool;

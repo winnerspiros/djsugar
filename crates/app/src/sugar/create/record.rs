@@ -881,7 +881,7 @@ impl Create {
         if song && region.is_none() && (r.looped || punch != (false, false)) {
             return say(s, "Drag along the ruler for the part to record".into());
         }
-        let lead = if song && self.count_in { bar } else { 0 };
+        let lead = if song { self.count_steps() } else { 0 };
         let rate = self.booth.as_ref().map_or(48_000.0, |b| b.rate);
         let clock = Clock::new(p, from, lead, rate);
         let (way, bars, looped) = (self.rec.way, self.rec.lead as u32, self.rec.looped);
@@ -922,7 +922,11 @@ impl Create {
         let (what, plan) = (self.what(), self.plan(true));
         if let Some(live) = &mut self.live {
             live.plan(plan);
-            live.sync(self.rec.heard(super::mixer_auto::played(&mut self.desk.auto, &self.project), self.clip), what);
+            live.sync(
+                self.rec
+                    .heard(super::mixer_auto::played(&mut self.desk.auto, &self.project, self.history.song), self.clip),
+                what,
+            );
             live.play();
         }
         self.hear_back();

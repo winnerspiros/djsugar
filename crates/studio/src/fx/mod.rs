@@ -154,6 +154,12 @@ pub trait Effect: Send + std::fmt::Debug {
         0.0
     }
 
+    /// Whether it has let go of what it heard before the silence. Put to sleep earlier, it would wake up with the sound
+    /// turned down by a hit long gone.
+    fn settled(&self) -> bool {
+        self.reduction() > -0.01
+    }
+
     /// The note heard in the last block, in MIDI keys with cents as the fraction; 0 for none.
     fn pitch(&self) -> f32 {
         0.0

@@ -27,6 +27,8 @@ pub enum Am {
 }
 
 const JOBS: [(&str, Icon); 3] = [("Levels", Icon::Volume), ("Pan", Icon::Route), ("Room", Icon::Filter)];
+/// How long a knob rests before the mix is worked out for where it stands: too much work for every frame of a turn.
+const REST: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 0 } else { 150 });
 const ROW_H: f32 = 52.0;
 /// No wider than the eye can follow from a name to its numbers.
 const ROW_MOST: f32 = 960.0;
@@ -45,11 +47,19 @@ pub(super) struct Auto {
     /// What each move says in the list: its level, and what makes room.
     said: Vec<(String, String)>,
     jobs: Jobs,
-    /// The mix heard is the one after it: the project it was last put on, and with it.
+    /// What was to be played but not heard as it listened, where, by the pattern's name when it is one, and whether
+    /// something else plays by now.
+    cast: (Vec<From>, What, String),
+    joined: bool,
+    /// The mix heard is the one after it.
     after: bool,
     /// The song it is for, as the history tells them apart.
-    song: u64,
-    heard: Option<(Project, Project)>,
+    song: usize,
+    /// The project it was last worked out for, and that with it.
+    seen: Option<Project>,
+    mixed: Option<Project>,
+    /// When the project last changed, until the mix is worked out for that.
+    turned: Option<std::time::Instant>,
     asking: Option<usize>,
 }
 
@@ -57,17 +67,56 @@ impl Auto {
     pub(super) fn listening(&self) -> bool {
         self.job.is_some()
     }
+
+    /// Listening, or about to work the mix out again: the screen is drawn until it is done.
+    pub(super) fn busy(&self) -> bool {
+        self.listening() || self.turned.is_some()
+    }
+
+    /// Works the mix out, for other roles or jobs too.
+    fn plan(&mut self) {
+        self.moves = balance::plan(&self.parts, self.jobs);
+        self.said = self.moves.iter().zip(&self.parts).map(|(m, x)| words(m, x, &self.parts, self.jobs)).collect();
+        self.mixed = None;
+    }
+
+    /// Works it out again where the song's mixer has changed under it: once a knob rests, or `at_once`.
+    fn follow(&mut self, p: &Project, at_once: bool) {
+        if self.seen.as_ref() != Some(p) {
+            (self.seen, self.mixed, self.turned) = (Some(p.clone()), None, Some(crate::clock::now()));
+        }
+        if self.turned.is_some_and(|at| at_once || crate::clock::elapsed(at) >= REST) {
+            self.turned = None;
+            let known = balance::found(&self.parts, p).unwrap_or_default();
+            // A pattern may have another place by now, and is told by its name where only one has it.
+            let is = |i: &usize| p.patterns.get(*i).is_some_and(|q| q.name == self.cast.2);
+            let what = match self.cast.1 {
+                What::Pattern(i) if !is(&i) => {
+                    let mut named = (0..p.patterns.len()).filter(is);
+                    named.next().filter(|_| named.next().is_none()).map(What::Pattern)
+                }
+                what => Some(what),
+            };
+            let now = what.map(|what| balance::cast(p, what)).unwrap_or_default();
+            self.joined = now.iter().any(|x| !known.contains(x) && !self.cast.0.contains(x));
+            // With the levels left alone, room is made for where the faders are.
+            if balance::look_again(&mut self.parts, p) || !self.jobs.levels {
+                self.plan();
+            }
+        }
+    }
 }
 
-/// What the engine plays: the project, or a copy of it with the auto mix that is being heard.
-pub(super) fn played<'a>(auto: &'a mut Option<Box<Auto>>, p: &'a Project) -> &'a Project {
-    let Some(a) = auto.as_mut().filter(|a| a.after && !a.moves.is_empty()) else { return p };
-    if a.heard.as_ref().is_none_or(|h| h.0 != *p) {
+/// What the engine plays: the project, which is of `song`, or a copy of it with the auto mix that is being heard.
+pub(super) fn played<'a>(auto: &'a mut Option<Box<Auto>>, p: &'a Project, song: usize) -> &'a Project {
+    let Some(a) = auto.as_mut().filter(|a| a.after && a.song == song && !a.moves.is_empty()) else { return p };
+    a.follow(p, false);
+    let Auto { parts, moves, mixed, .. } = &mut **a;
+    mixed.get_or_insert_with(|| {
         let mut mixed = p.clone();
-        balance::apply(&mut mixed, &a.parts, &a.moves);
-        a.heard = Some((p.clone(), mixed));
-    }
-    a.heard.as_ref().map_or(p, |h| &h.1)
+        balance::apply(&mut mixed, parts, moves);
+        mixed
+    })
 }
 
 /// A frequency as it is read: "315 Hz", "2.5 kHz".
@@ -103,7 +152,7 @@ impl Create {
                 let j = &mut a.jobs;
                 *[&mut j.levels, &mut j.pan, &mut j.room][usize::from(n.min(2))] ^= true;
                 a.after = true;
-                self.automix_plan();
+                a.plan();
             }
             Am::Hear(n) => {
                 a.after = n > 0;
@@ -114,18 +163,20 @@ impl Create {
                 if let (Some(part), Some(role)) = (part, Role::ALL.get(usize::from(n))) {
                     part.role = *role;
                     a.after = true;
-                    self.automix_plan();
+                    a.plan();
                 }
             }
             Am::Keep => {
-                let Some(a) = self.desk.auto.take() else { return };
-                let moved = a.moves.iter().filter(|m| !m.is_nothing()).count();
-                let word = if a.after && moved > 0 {
-                    self.edit();
-                    balance::apply(&mut self.project, &a.parts, &a.moves);
-                    format!("Mixed: {moved} of {} parts moved. Undo brings the old mix back", a.parts.len())
+                let Some(mut a) = self.desk.auto.take() else { return };
+                a.follow(&self.project, true);
+                let mut mixed = self.project.clone();
+                balance::apply(&mut mixed, &a.parts, &a.moves);
+                let word = if mixed == self.project {
+                    "The mix is right as it is".into()
                 } else {
-                    "The mix stays as it was".into()
+                    self.edit();
+                    self.project = mixed;
+                    format!("Mixed: {} parts set. Undo brings the old mix back", a.parts.len())
                 };
                 say(s, word);
             }
@@ -139,16 +190,28 @@ impl Create {
         }
     }
 
-    /// Its sheet's keys: the arrows go between before and after, Enter keeps the mix, Escape leaves it. The strips
-    /// under it are out of reach.
-    pub(super) fn automix_key(&mut self, s: &mut State, key: Key) -> bool {
-        let there = self.desk.auto.as_ref().is_some_and(|a| !a.listening());
+    /// The mixer section's keys: the strips', or the sheet's while there is an auto mix.
+    pub(super) fn mixer_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        if self.desk.auto.is_some() { self.automix_key(s, key, m) } else { self.mix_key(s, key, m) }
+    }
+
+    /// Its sheet's keys: the arrows go between before and after, Enter uses the mix, Escape shuts the roles, then
+    /// leaves the mix. The strips under it are out of reach of their own keys.
+    fn automix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        // The files over it have their own.
+        let Some(a) = self.desk.auto.as_mut().filter(|_| !self.files) else { return false };
+        let there = !a.listening();
         match key {
+            Key::Escape | Key::Enter if a.asking.is_some() => a.asking = None,
             Key::Escape => self.automix_press(s, Am::Go),
-            Key::Left | Key::Right if there => self.automix_press(s, Am::Hear(u8::from(key == Key::Right))),
+            Key::Left | Key::Right if there && !m.alt => {
+                self.automix_press(s, Am::Hear(u8::from(key == Key::Right)));
+            }
             Key::Enter if there => self.automix_press(s, Am::Keep),
-            Key::Char('1'..='5') => return false,
-            _ => {}
+            Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter | Key::Delete => {}
+            Key::Char('m' | 's' | 'r') if !m.ctrl => {}
+            Key::Char('c' | 'v' | 'd') if m.ctrl => {}
+            _ => return false,
         }
         true
     }
@@ -156,6 +219,8 @@ impl Create {
     fn automix_start(&mut self) {
         let watch = Arc::new(Watch::default());
         let (p, what, told) = (self.whole(), self.measured_part(), watch.clone());
+        let name = if let What::Pattern(i) = what { p.patterns[i].name.clone() } else { String::new() };
+        let cast = (balance::cast(&p, what), what, name);
         let slot = aside("create-automix", move || balance::listen(&p, what, &told));
         self.desk.auto = Some(Box::new(Auto {
             job: Some((watch, slot)),
@@ -163,9 +228,13 @@ impl Create {
             moves: Vec::new(),
             said: Vec::new(),
             jobs: Jobs { levels: true, pan: true, room: true },
+            cast,
+            joined: false,
             after: true,
-            song: self.history.song(),
-            heard: None,
+            song: self.history.song,
+            seen: None,
+            mixed: None,
+            turned: None,
             asking: None,
         }));
     }
@@ -174,7 +243,7 @@ impl Create {
     pub(super) fn automix_tick(&mut self, s: &mut State) {
         let Some(a) = &self.desk.auto else { return };
         // Another song may be open by now, by undo too, and a part be gone or play something else.
-        if a.song != self.history.song() {
+        if a.song != self.history.song {
             return self.automix_end();
         }
         if balance::found(&a.parts, &self.project).is_none() {
@@ -182,7 +251,7 @@ impl Create {
             return say(s, "The song's parts changed. Start Auto mix again".into());
         }
         let Some(a) = &mut self.desk.auto else { return };
-        let Some((_, slot)) = &a.job else { return };
+        let Some((_, slot)) = &a.job else { return a.follow(&self.project, false) };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         a.job = None;
         let parts = got.unwrap_or_default();
@@ -190,16 +259,9 @@ impl Create {
             self.desk.auto = None;
             return say(s, "Auto mix needs at least two parts that play".into());
         }
+        a.cast.0.retain(|x| parts.iter().all(|q| q.from != *x));
         a.parts = parts;
-        self.automix_plan();
-    }
-
-    /// Works the mix out again, for other roles or jobs, and has it heard.
-    fn automix_plan(&mut self) {
-        let Some(a) = &mut self.desk.auto else { return };
-        a.moves = balance::plan(&a.parts, a.jobs);
-        a.said = a.moves.iter().zip(&a.parts).map(|(m, x)| words(m, x, &a.parts, a.jobs)).collect();
-        a.heard = None;
+        a.plan();
     }
 
     /// A part's colour in the rack or the song.
@@ -213,7 +275,16 @@ impl Create {
         }
     }
 
-    pub(super) fn automix_sheet(&mut self, p: &mut Painter, s: &mut State, r: Rect, a: &Auto) {
+    /// The mixer while there is an auto mix: its tool alone, as the sheet covers what the others work on, and the sheet.
+    pub(super) fn automix_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let Some(auto) = self.desk.auto.take() else { return };
+        p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
+        let head = self.tool_row(p, s, r, &[("Auto mix", true, Cr::Mix(Mx::Auto(Am::Go)))]).1;
+        self.automix_sheet(p, s, Rect::new(r.x, r.y + head, r.w, r.h - head), &auto);
+        self.desk.auto = Some(auto);
+    }
+
+    fn automix_sheet(&mut self, p: &mut Painter, s: &mut State, r: Rect, a: &Auto) {
         let t = |x: Am| Target::Create(Cr::Mix(Mx::Auto(x)));
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         if let Some((watch, _)) = &a.job {
@@ -253,7 +324,11 @@ impl Create {
         let drop = Rect::new(keep.x - 88.0 - kit::S2, keep.y, 88.0, TOUCH);
         let room = drop.x - foot.x - 2.0 * kit::S3;
         p.text_in(foot.x + kit::S3, foot.y + 28.0, room, BODY, "Play, and switch Before and After to hear it");
-        p.text_in(foot.x + kit::S3, foot.y + 46.0, room, SMALL, "A part heard wrong? Touch its role to change it");
+        let (hint, ink) = match a.joined {
+            true => ("A part joined since: start Auto mix again to mix it too", kit::AUTO),
+            false => ("A part heard wrong? Touch its role to change it", kit::TEXT2),
+        };
+        p.text_in(foot.x + kit::S3, foot.y + 46.0, room, Style { colour: ink, ..SMALL }, hint);
         kit::button(p, s, drop, "Cancel", Look::Plain, t(Am::Go));
         kit::tool(p, s, keep, (Some(Icon::Check), "Use this mix"), Look::Main(SUGAR), t(Am::Keep));
     }
@@ -351,7 +426,7 @@ mod tests {
     /// Whether what the engine plays is the project as it is.
     fn plain(s: &mut State) -> bool {
         let c = &mut s.create;
-        *played(&mut c.desk.auto, &c.project) == c.project
+        *played(&mut c.desk.auto, &c.project, c.history.song) == c.project
     }
 
     #[test]
@@ -381,8 +456,22 @@ mod tests {
         tap(&mut s, am(Am::Job(0)));
         let heard = {
             let c = &mut s.create;
-            played(&mut c.desk.auto, &c.project).strips.clone()
+            played(&mut c.desk.auto, &c.project, c.history.song).strips.clone()
         };
+        // With the files open over it, no key goes to it.
+        s.create.files = true;
+        s.create_key(Key::Enter, Mods::default());
+        s.create.files = false;
+        // Back shuts the roles alone; the button uses the mix whichever side is heard.
+        tap(&mut s, am(Am::Ask(0)));
+        s.create_key(Key::Escape, Mods::default());
+        assert!(s.create.desk.auto.as_ref().is_some_and(|a| a.asking.is_none()));
+        tap(&mut s, am(Am::Ask(0)));
+        s.create_key(Key::Enter, Mods::default());
+        assert!(s.create.desk.auto.as_ref().is_some_and(|a| a.asking.is_none()));
+        assert!(!s.create_key(Key::Char('q'), Mods { ctrl: true, ..Mods::default() }), "not ours to take");
+        paint_at(&mut s, 890.0, 411.0);
+        tap(&mut s, am(Am::Hear(0)));
         tap(&mut s, am(Am::Keep));
         assert!(s.create.desk.auto.is_none() && s.create.project.strips == heard, "what was heard is what stays");
         tap(&mut s, Cr::Undo);
@@ -400,12 +489,29 @@ mod tests {
             c.project.track_mut(4).name = "Later".into();
         });
         let c = &mut s.create;
-        let now = played(&mut c.desk.auto, &c.project);
+        let now = played(&mut c.desk.auto, &c.project, c.history.song);
         assert!(now.patterns[0].steps[0][1] == 90 && now.strips != c.project.strips, "both are heard");
+        // A ride drawn for the kick meanwhile is left to it, and the sheet says so.
+        let knob = ParamId::new(0, djsugar_studio::param::Slot::Source, crate::create::CHANNEL_VOLUME);
+        let points = vec![crate::create::Point::new(0.0, 0.5)];
+        c.edit();
+        c.project.clips.push(Clip::new(1, 0, 16, Kind::Automation { param: knob, points }));
+        played(&mut c.desk.auto, &c.project, c.history.song);
+        let a = c.desk.auto.as_ref().unwrap();
+        assert!(a.moves[0].level == 0.0 && a.said[0].1.contains("automated"), "{:?}", a.said[0]);
+        s.with_create(|c, _| c.history.undo(&mut c.project));
         tap(&mut s, Cr::Undo);
         assert!(s.create.desk.auto.is_some() && s.create.project == Project::default());
         tap(&mut s, am(Am::Go));
         assert!(s.create.desk.auto.is_none() && s.create.project == Project::default(), "let go without a trace");
+        // One that starts to play meanwhile is told of, for as long as it does.
+        let mut s = mixed();
+        s.with_create(|c, _| c.project.patterns[0].steps[3][4] = 90);
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.desk.auto.as_ref().unwrap().joined, "the clap had no step before");
+        s.with_create(|c, _| c.project.patterns[0].steps[3][4] = 0);
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(!s.create.desk.auto.as_ref().unwrap().joined);
         // A part that plays something else by now needs hearing again.
         let mut s = mixed();
         s.with_create(|c, _| c.project.set_sound(0, Sound::Drum(5)));

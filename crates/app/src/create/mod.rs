@@ -35,6 +35,7 @@ mod play;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod plugins;
 pub mod presets;
+pub mod pulse;
 pub mod rack;
 pub mod render;
 pub mod resample;
@@ -42,6 +43,7 @@ mod ride;
 pub mod song;
 pub mod sound;
 mod starts;
+pub mod strike;
 pub mod strips;
 pub mod suggest;
 pub mod surface;
@@ -51,6 +53,7 @@ pub mod tables;
 pub mod takes;
 pub mod tie_sets;
 pub mod tools;
+mod wheel;
 
 use djsugar_studio::fx::PluginRef;
 use std::path::PathBuf;
@@ -60,9 +63,11 @@ pub use file::{file_name, next_version, projects_dir};
 pub use groups::Group;
 pub use history::History;
 pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, STRIP_DELAY, TEMPO};
-pub use rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
+pub use rack::{Channel, DRUMS, Hit, Layering, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
 pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, level_at, reframed};
-pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
+pub use strips::{
+    Ear, Follow, INSERTS, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name,
+};
 
 /// Ticks to a beat.
 pub const PPQ: u32 = 96;
@@ -70,6 +75,20 @@ pub const PPQ: u32 = 96;
 pub const STEP: u32 = PPQ / 4;
 /// The colours a clip can be given, after its kind's own.
 pub const COLOURS: [u32; 9] = [0, 0xff7b7b, 0xffa54b, 0xf8d64c, 0x69e189, 0x48ded3, 0x6ab3fd, 0xb092fe, 0xfe7fc0];
+
+/// The colours a note can be given, after its channel's own. Each is also the MIDI channel, one to sixteen, the note
+/// goes out on, to a plugin or a synth that plays several parts: the clips' eight, then the same eight paler.
+pub const NOTE_COLOURS: [u32; 17] = {
+    let mut all = [0; 17];
+    let pale = [0xffc3bf, 0xffd8b0, 0xfcedb0, 0xbdf3c8, 0xaeefea, 0xbddcfe, 0xdacdfe, 0xfec5e3];
+    let mut k = 0;
+    while k < 8 {
+        all[k + 1] = COLOURS[k + 1];
+        all[k + 9] = pale[k];
+        k += 1;
+    }
+    all
+};
 
 /// A named place on the playlist's ruler, in steps.
 #[derive(Clone, Debug, PartialEq)]
@@ -377,13 +396,6 @@ impl Project {
     /// Steps to a bar.
     pub fn bar_steps(&self) -> u32 {
         u32::from(self.sig.0) * 16 / u32::from(self.sig.1.max(1))
-    }
-
-    /// A note played in from a keyboard: put on the channel's notes of the pattern, a step long.
-    pub fn record(&mut self, pattern: usize, channel: usize, pitch: u8, vel: u8, at: u32) {
-        if let Some(notes) = self.patterns.get_mut(pattern).and_then(|p| p.notes.get_mut(channel)) {
-            notes.push(Note::new(at, STEP, pitch, vel));
-        }
     }
 
     /// Steps the song lasts, at least one bar.

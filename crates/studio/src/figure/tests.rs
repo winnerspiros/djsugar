@@ -443,3 +443,19 @@ fn ties_are_short_for_a_tap_too() {
     let late = live(f, Clock { pos: 400, ..SONG }, &[(0, 60, true), (3, 60, false)], 9000);
     assert_eq!(late, [(80, 560, 60)]);
 }
+
+#[test]
+fn keys_echo_as_long_as_they_were_held_and_an_arpeggio_note_by_note() {
+    let echoes = Echoes { count: 2, step: 240, fall: 0.5, pitch: 12 };
+    let mut f = Figure { echoes, ..Figure::default() };
+    let hands = [(0, 60, true), (192, 60, false)];
+    assert_eq!(live(f, STILL, &hands, 2000), [(0, 192, 60), (480, 672, 72), (960, 1152, 84)]);
+    // Let go only after its echoes began, they still last as long.
+    let long = [(0, 60, true), (640, 60, false)];
+    assert_eq!(live(f, STILL, &long, 2000), [(0, 640, 60), (480, 1120, 72), (960, 1600, 84)]);
+    f.echoes.fall = 0.01;
+    assert_eq!(live(f, STILL, &hands, 2000).len(), 1, "too soft to hear, none comes");
+    let mut f = arp(Arp::Up);
+    (f.arp.gate, f.echoes) = (0.5, Echoes { count: 1, step: 120, ..echoes });
+    assert_eq!(live(f, STILL, &[(0, 60, true), (64, 60, false)], 2000), [(0, 240, 60), (240, 480, 72)]);
+}

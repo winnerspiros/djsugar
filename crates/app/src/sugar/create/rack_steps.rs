@@ -1,4 +1,4 @@
-//! What the rack does to a channel's steps: the graph editor's lanes, fills, the cut and pasted row, repeats
+//! What the rack does to a channel's steps: the graph editor's lanes, hits spread, the cut and pasted row, repeats
 //! written out. Plain edits of a [`Pattern`], with nothing of the screen in them.
 
 use crate::create::{Hit, Note, PPQ, Pattern, STEP};
@@ -16,29 +16,31 @@ pub enum Lane {
     #[default]
     Velocity,
     Pan,
+    Release,
     Pitch,
     Fine,
-    Shift,
     Mod,
+    ModY,
+    Shift,
     Chance,
-    Release,
 }
 
 impl Lane {
-    pub const ALL: [(&str, Lane); 8] = [
+    pub const ALL: [(&str, Lane); 9] = [
         ("Velocity", Lane::Velocity),
         ("Pan", Lane::Pan),
+        ("Release", Lane::Release),
         ("Pitch", Lane::Pitch),
         ("Fine", Lane::Fine),
+        ("Mod X", Lane::Mod),
+        ("Mod Y", Lane::ModY),
         ("Shift", Lane::Shift),
-        ("Mod", Lane::Mod),
         ("Chance", Lane::Chance),
-        ("Release", Lane::Release),
     ];
 
     /// Whether its bars stand from the middle, where nothing is changed.
     pub fn centred(self) -> bool {
-        matches!(self, Lane::Pan | Lane::Pitch | Lane::Fine | Lane::Shift | Lane::Release)
+        matches!(self, Lane::Pan | Lane::Release | Lane::Pitch | Lane::Fine | Lane::Shift)
     }
 
     /// A step's value, 0 to 1 up the lane.
@@ -50,8 +52,9 @@ impl Lane {
             Lane::Fine => (f32::from(h.fine) + 100.0) / 200.0,
             Lane::Shift => (f32::from(h.shift) + LATE) / (2.0 * LATE),
             Lane::Mod => f32::from(h.modulation) / 127.0,
-            Lane::Chance => f32::from(h.chance) / 100.0,
+            Lane::ModY => f32::from(h.mod_y) / 127.0,
             Lane::Release => f32::from(h.release) / 128.0,
+            Lane::Chance => f32::from(h.chance) / 100.0,
         };
         u.clamp(0.0, 1.0)
     }
@@ -66,14 +69,32 @@ impl Lane {
             Lane::Fine => h.fine = (u * 200.0 - 100.0).round() as i8,
             Lane::Shift => h.shift = ((u * 2.0 - 1.0) * LATE).round() as i8,
             Lane::Mod => h.modulation = (u * 127.0).round() as u8,
-            Lane::Chance => h.chance = (u * 100.0).round().max(1.0) as u8,
+            Lane::ModY => h.mod_y = (u * 127.0).round() as u8,
             Lane::Release => h.release = (u * 128.0).round().min(127.0) as u8,
+            Lane::Chance => h.chance = (u * 100.0).round().max(1.0) as u8,
         }
     }
 
     /// The value a step starts with.
     pub fn plain(self) -> f32 {
         self.get(PLAIN, &Hit::default())
+    }
+
+    /// A step's value in as few letters as say it.
+    pub fn short(self, vel: u8, h: &Hit) -> String {
+        let share = |v: f32| match v.round() {
+            0.0 => "0%".into(),
+            v => format!("{v:+}%"),
+        };
+        match self {
+            Lane::Pan if h.pan == 0 => "C".into(),
+            Lane::Pitch if h.pitch == 0 => "0".into(),
+            Lane::Fine if h.fine == 0 => "0".into(),
+            Lane::Fine => format!("{:+}", h.fine),
+            Lane::Release => share(f32::from(h.release) / 64.0 * 100.0 - 100.0),
+            Lane::Shift => share(f32::from(h.shift) / STEP as f32 * 100.0),
+            lane => lane.text(vel, h),
+        }
     }
 
     /// A step's value in words.
@@ -93,8 +114,13 @@ impl Lane {
                 v => format!("{v:.0}% late"),
             },
             Lane::Mod => format!("{}", h.modulation),
+            Lane::ModY => format!("{}", h.mod_y),
+            Lane::Release => match (f32::from(h.release) / 64.0 * 100.0).round() - 100.0 {
+                0.0 => "As the sound has it".into(),
+                v if v < 0.0 => format!("{:.0}% slower", -v),
+                v => format!("{v:.0}% faster"),
+            },
             Lane::Chance => format!("{}%", h.chance),
-            Lane::Release => format!("{}", h.release),
         }
     }
 }
@@ -153,8 +179,6 @@ pub enum Work {
     Invert,
     /// `hits` spread as evenly as they go, turned round by `turn` steps.
     Even { hits: u8, turn: u8 },
-    /// Steps thrown down anew, fuller on the beat, from a seed.
-    Random(u32),
     /// Turned round by this many steps, notes with them.
     Turn(i8),
     /// Moved by semitones: the steps, and the notes too where keys are pitches.
@@ -168,7 +192,7 @@ pub fn even(k: usize, n: usize, hits: usize) -> bool {
 }
 
 /// A repeatable throw from 0 to 1 for `seed` and `k`.
-fn throw(seed: u32, k: usize) -> f32 {
+pub fn throw(seed: u32, k: usize) -> f32 {
     let mut z = (u64::from(seed) << 32 | k as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -184,13 +208,6 @@ pub fn work(p: &mut Pattern, c: usize, w: Work) {
             for (k, v) in p.steps[c][..n].iter_mut().enumerate() {
                 let on = even((k + n - usize::from(turn) % n) % n, n, usize::from(hits));
                 *v = if on { (*v).max(PLAIN) } else { 0 };
-            }
-        }
-        Work::Random(seed) => {
-            for (k, v) in p.steps[c][..n].iter_mut().enumerate() {
-                let odds = [0.7, 0.2, 0.45, 0.25][k % 4];
-                let hard = if k % 4 == 0 { 100.0 } else { 78.0 };
-                *v = if throw(seed, k) < odds { (hard + throw(seed ^ 0x5bd1, k) * 27.0) as u8 } else { 0 };
             }
         }
         Work::Turn(by) => {
@@ -254,59 +271,21 @@ pub fn to_steps(p: &mut Pattern, c: usize, key: u8, pitched: bool) {
             pitch: (i16::from(n.pitch) - i16::from(key)).clamp(-(REACH as i16), REACH as i16) as i8,
             shift,
             modulation: n.modulation,
+            mod_y: n.mod_y,
             chance: n.chance,
             release: n.release,
         };
     }
 }
 
-/// Lane `l` of channel `c` drawn from (step, value) `a` to `z`: every step on between them takes the line's value.
-pub fn draw(p: &mut Pattern, c: usize, l: Lane, a: (f32, f32), z: (f32, f32)) {
-    let (a, z) = if a.0 <= z.0 { (a, z) } else { (z, a) };
-    for k in a.0.max(0.0) as usize..=z.0.max(0.0) as usize {
-        let Some(&v) = p.steps[c].get(k).filter(|&&v| v > 0) else { continue };
-        let u = match z.0 - a.0 {
-            w if w > 1.0 => a.1 + (z.1 - a.1) * ((k as f32 + 0.5 - a.0) / w).clamp(0.0, 1.0),
-            _ => z.1,
-        };
-        put_lane(p, (c, k), l, v, u);
-    }
-}
-
-fn put_lane(p: &mut Pattern, (c, k): (usize, usize), l: Lane, mut v: u8, u: f32) {
+/// Step `k` of channel `c`, one that is on, at `u` of lane `l`.
+pub fn put_lane(p: &mut Pattern, (c, k): (usize, usize), l: Lane, u: f32) {
+    let mut v = p.steps[c][k];
     if l == Lane::Velocity {
         l.set(&mut v, &mut Hit::default(), u);
         p.steps[c][k] = v;
     } else {
         l.set(&mut v, p.hit_mut(c, k), u);
-    }
-}
-
-/// What a tap over the graph does to its whole lane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sweep {
-    /// Back to what a step starts with.
-    Reset,
-    /// A straight line from the first step on to the last.
-    Ramp,
-    /// Each nudged up or down a little, from a seed.
-    Vary(u32),
-}
-
-/// Runs `w` over lane `l` of channel `c`'s steps on.
-pub fn sweep(p: &mut Pattern, c: usize, l: Lane, w: Sweep) {
-    let on: Vec<usize> = (0..span(p, c)).filter(|&k| p.steps[c][k] > 0).collect();
-    let (Some(&a), Some(&z)) = (on.first(), on.last()) else { return };
-    let at = |p: &Pattern, k: usize| l.get(p.steps[c][k], &p.hit(c, k));
-    let (from, to) = (at(p, a), at(p, z));
-    for k in on {
-        let u = match w {
-            Sweep::Reset => l.plain(),
-            Sweep::Ramp => from + (to - from) * (k - a) as f32 / (z - a).max(1) as f32,
-            Sweep::Vary(seed) => at(p, k) + (throw(seed, k) - 0.5) * 0.3,
-        };
-        let v = p.steps[c][k];
-        put_lane(p, (c, k), l, v, u);
     }
 }
 
@@ -354,8 +333,9 @@ mod tests {
                 assert!(v > 0, "a step never goes off by its lane");
             }
             assert!(!l.text(PLAIN, &Hit::default()).is_empty());
+            assert!(!l.short(PLAIN, &Hit::default()).contains('+'), "{name}: nothing is not more");
         }
-        assert_eq!((Lane::Pan.plain(), Lane::Pitch.plain(), Lane::Chance.plain()), (0.5, 0.5, 1.0));
+        assert_eq!([Lane::Pan, Lane::Release, Lane::Pitch, Lane::Chance].map(Lane::plain), [0.5, 0.5, 0.5, 1.0]);
     }
 
     #[test]
@@ -417,32 +397,14 @@ mod tests {
     }
 
     #[test]
-    fn a_line_across_the_graph_sets_the_steps_on_and_sweeps_shape_the_lane() {
-        let mut p = pattern(&[0, 4, 8, 12]);
-        draw(&mut p, 0, Lane::Velocity, (0.0, 0.0), (15.9, 1.0));
-        let v: Vec<u8> = on(&p).iter().map(|&k| p.steps[0][k]).collect();
-        assert!(v.windows(2).all(|w| w[0] < w[1]), "{v:?}");
-        assert_eq!(on(&p), [0, 4, 8, 12], "steps off stay off");
-        draw(&mut p, 0, Lane::Pan, (4.5, 0.0), (4.6, 0.0));
-        assert_eq!((p.hit(0, 4).pan, p.hit(0, 8).pan), (-64, 0));
-        sweep(&mut p, 0, Lane::Pan, Sweep::Reset);
-        assert_eq!(p.hit(0, 4).pan, 0);
-        *p.hit_mut(0, 12) = Hit { pitch: 12, ..Hit::default() };
-        sweep(&mut p, 0, Lane::Pitch, Sweep::Ramp);
-        assert_eq!([0, 4, 8, 12].map(|k| p.hit(0, k).pitch), [0, 4, 8, 12]);
-        let before = p.clone();
-        sweep(&mut p, 0, Lane::Velocity, Sweep::Vary(3));
-        assert_ne!(p, before);
-    }
-
-    #[test]
     fn steps_become_notes_and_come_back() {
         let mut song = Project::default();
         song.patterns[0] = pattern(&[0, 6]);
         song.set_sound(0, crate::create::Sound::Bass808);
         let key = song.channels[0].step_key();
         let mut p = song.patterns[0].clone();
-        *p.hit_mut(0, 6) = Hit { pan: 9, fine: -5, pitch: 3, shift: -6, modulation: 11, chance: 50, release: 90 };
+        *p.hit_mut(0, 6) =
+            Hit { pan: 9, fine: -5, pitch: 3, shift: -6, modulation: 11, mod_y: 12, chance: 50, release: 90 };
         let before = p.clone();
         song.patterns[0] = p;
         song.steps_to_notes(0, 0);
@@ -458,11 +420,9 @@ mod tests {
         (p.steps[0][1], p.notes[0]) = (0, Vec::new());
         work(&mut p, 0, Work::Pitch { by: 12, keys: true });
         assert_eq!((p.hit(0, 0).pitch, p.hit(0, 6).pitch, p.hit(0, 1).pitch), (12, 15, 0));
-        work(&mut p, 0, Work::Random(1));
-        assert!(on(&p) != [0, 6]);
-        let some = on(&p);
+        let were = on(&p);
         work(&mut p, 0, Work::Invert);
-        assert!(some.iter().all(|k| !on(&p).contains(k)));
+        assert!(on(&p).len() == 16 - were.len() && were.iter().all(|k| !on(&p).contains(k)));
     }
 
     #[test]

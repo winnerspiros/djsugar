@@ -9,6 +9,8 @@ use crate::tempo::{PPQ, TempoMap, Tick, swing};
 /// The most keys held, notes sounding or about to, and notes told of at once.
 const KEYS: usize = 24;
 const NOTES: usize = 128;
+/// Marks the key an echo came from: it goes its own way once struck.
+const ECHO: u8 = 0x80;
 /// The ticks after a step a key may still join it by.
 const LATE: f64 = PPQ as f64 / 12.0;
 
@@ -33,8 +35,9 @@ struct Waiting {
     key: u8,
     bend: f32,
     velocity: f32,
-    /// The key that asked for it.
+    /// The key that asked for it, with [`ECHO`] for one that comes again, and which time that is.
     of: u8,
+    nth: u8,
 }
 
 /// A note sounding, and the frames it has left.
@@ -44,6 +47,7 @@ struct Sounding {
     key: u8,
     bend: f32,
     of: u8,
+    nth: u8,
 }
 
 /// A note to start or let go (velocity 0) at a frame.
@@ -221,7 +225,7 @@ impl Keys {
         self.waiting.retain(|w| w.of != key);
         for (to, tones, weight) in c.over(key, c.way.down(self.struck)) {
             let (ticks, velocity) = (tones as f64 * c.strum.max(0) as f64, velocity * weight);
-            self.waiting.push(Waiting { wait: 0.0, ticks, len: f64::INFINITY, key: to, bend: 0.0, velocity, of: key });
+            self.sound(Waiting { wait: 0.0, ticks, len: f64::INFINITY, key: to, bend: 0.0, velocity, of: key, nth: 0 });
         }
         self.struck += 1;
     }
@@ -248,6 +252,32 @@ impl Keys {
             });
         }
         self.sounding.iter_mut().filter(|s| s.of == key && s.left.is_infinite()).for_each(|s| s.left = 0.0);
+        // Its echoes last as long as it did, each from when it came.
+        let (of, per, step) = (key | ECHO, self.per, self.figure.echoes.step.max(1) as f64);
+        let after = |nth: u8| f64::from(nth) * step * per;
+        for w in self.waiting.iter_mut().filter(|w| w.of == of && w.len.is_infinite()) {
+            w.len = (after(w.nth) - w.wait - w.ticks * per).max(1.0);
+        }
+        let held = self.sounding.iter_mut().filter(|s| s.of == of && s.left.is_infinite());
+        held.for_each(|s| s.left = after(s.nth));
+    }
+
+    /// Has `w` played, and its echoes after it. They take half the room at most, so that notes always find some.
+    fn sound(&mut self, w: Waiting) {
+        self.waiting.push(w);
+        let (e, mut velocity) = (self.figure.echoes, w.velocity);
+        for nth in 1..=e.count {
+            velocity *= e.fall;
+            let by = i32::from(e.pitch) * i32::from(nth);
+            let to = i32::from(w.key) + by;
+            let off = !self.figure.drums && !(0..128).contains(&to);
+            if velocity <= 0.01 || off || self.waiting.len >= NOTES / 2 {
+                break;
+            }
+            let (key, bend) = if self.figure.drums { (w.key, w.bend + by as f32) } else { (to as u8, w.bend) };
+            let ticks = w.ticks + f64::from(nth) * e.step.max(1) as f64;
+            self.waiting.push(Waiting { ticks, key, bend, velocity, of: w.of | ECHO, nth, ..w });
+        }
     }
 
     /// What the arpeggio made of `key` ends within a step, however long its ties would hold it.
@@ -300,7 +330,7 @@ impl Keys {
             }
             for &(key, velocity, of) in pool.all[from..to].iter().flatten().filter(|n| only.is_none_or(|o| o == n.2)) {
                 let (key, bend) = self.figure.moved(key, octave * 12 + i32::from(s.shift));
-                self.waiting.push(Waiting {
+                self.sound(Waiting {
                     wait: wait + (on - past).max(0.0) * self.per,
                     ticks: 0.0,
                     len: ((off - on.max(past)) * self.per).max(1.0),
@@ -308,6 +338,7 @@ impl Keys {
                     bend,
                     velocity: (velocity * f32::from(s.level) / 100.0).clamp(0.001, 1.0),
                     of,
+                    nth: 0,
                 });
             }
         }
@@ -413,7 +444,7 @@ impl Keys {
             let moves = held.iter().find(|h| h.key == w.of).map_or([0.0; 3], |h| h.moves);
             let moves = [moves[0] + w.bend, moves[1], moves[2]];
             due.push(Due { at, key: w.key, velocity: w.velocity, moves });
-            sounding.push(Sounding { left: w.wait + w.len, key: w.key, bend: w.bend, of: w.of });
+            sounding.push(Sounding { left: w.wait + w.len, key: w.key, bend: w.bend, of: w.of, nth: w.nth });
             false
         });
         sounding.retain(|s| {

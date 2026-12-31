@@ -7,8 +7,8 @@ use sugar_ui::Painter;
 use super::super::kit::{self, S1, S2};
 use super::super::style_icons::Icon;
 use super::super::{Cr, Create, Note, SMALL, STEP, fade, hit, say};
-use super::menu::{BEAT_CUTS, EVEN, Menu, source_name};
-use super::{Edge, NEAR, Pd, TOOL, aside, stem, tools};
+use super::menu::{BEAT_CUTS, EVEN, GROUPS, Menu, source_name};
+use super::{Edge, NEAR, Pd, SLICES, TOOL, aside, stem, tools};
 use crate::create::look;
 use crate::create::pads::{self, Look, Played, Source, Turn};
 use crate::state::{State, Target};
@@ -17,8 +17,6 @@ use crate::state::{State, Target};
 const SNAP: f32 = 7.0;
 /// The least of the sound the wave shows, as a share of what is cut.
 const CLOSEST: f32 = 0.002;
-/// Slices cut each other off in this group once they play in another order than the loop's.
-const OWN_CHOKE: u8 = 8;
 
 impl Create {
     /// The look of the loop the open kit is cut from, once it is made.
@@ -98,9 +96,8 @@ impl Create {
         // Close cuts leave no room between them: there the middle of a slice still chooses it.
         let narrow = under.map_or(NEAR, |(_, part)| ((place(part.1) - place(part.0)) * 0.3).min(NEAR));
         if let Some((edge, _)) = near.filter(|c| c.1 < narrow) {
-            self.edit();
             self.choose_pad(if let Edge::Cut(n) = edge { n } else { last });
-            self.pads.edge = Some(edge);
+            self.hold_edge(edge);
         } else if let Some((n, _)) = under {
             self.choose_pad(n);
             self.sound_pad(s);
@@ -149,7 +146,14 @@ impl Create {
 
     /// Two fingers on the wave: what was under each stays under it.
     pub(in crate::sugar::create) fn pads_pinch(&mut self, a: (f32, f32), b: (f32, f32)) {
-        self.pads.edge = None;
+        // What the first finger pulled before the second came is as it was.
+        let before = self.pads.before.take();
+        if self.pads.edge.take().is_some() && self.kit() != before.as_deref() {
+            self.history.undo(&mut self.project);
+        }
+        if self.pads.page != SLICES {
+            return;
+        }
         let (w, seen) = (self.pads.wave, self.pads.seen);
         let share = |x: f32| seen.0 + (x - w.x) / w.w.max(1.0) * (seen.1 - seen.0);
         let (lo, hi) = (a.0.min(b.0), a.0.max(b.0));
@@ -178,9 +182,14 @@ impl Create {
         if turn != Turn::AsPlayed
             && let Some(k) = self.kit_mut()
         {
+            // In a group no other pad is in.
             let slices: Vec<usize> = (0..k.pads.len()).filter(|&i| k.slice(i).is_some()).collect();
-            for i in slices.into_iter().filter(|&i| k.pads[i].choke == 0).collect::<Vec<_>>() {
-                k.pads[i].choke = OWN_CHOKE;
+            let others = |g: u8| (0..k.pads.len()).any(|i| k.pads[i].choke == g && !slices.contains(&i));
+            let own = (1..=GROUPS).rev().find(|&g| !others(g)).unwrap_or(GROUPS);
+            for i in slices {
+                if k.pads[i].choke == 0 {
+                    k.pads[i].choke = own;
+                }
             }
         }
         // The rack's steps play the first pad: they go only where that is one of the slices.
@@ -196,8 +205,13 @@ impl Create {
         row.extend(notes.iter().map(of));
         if !others.contains(&first) {
             pat.steps[channel].fill(0);
+            pat.hits[channel].clear();
         }
         let end = pat.notes[channel].iter().map(|n| n.at + n.len).max().unwrap_or(0);
+        // A channel that goes round fewer steps would leave the rest out.
+        if pat.loops[channel] * STEP < end {
+            pat.loops[channel] = 0;
+        }
         // Room for the whole loop, in bars.
         let bars = end.saturating_sub(STEP / 2).div_ceil(STEP * 16).max(1);
         if bars * 16 > pat.len {

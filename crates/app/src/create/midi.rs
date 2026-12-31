@@ -3,6 +3,7 @@
 
 use djsugar_studio::instrument::Kind as Inst;
 use djsugar_studio::instrument::presets::{Family, PRESETS, of};
+use djsugar_studio::slides::{Held, ramps};
 
 use super::render::{self, TICK, What};
 use super::ride::{self, Ride, Wheels};
@@ -105,14 +106,18 @@ struct Told {
     bend: f32,
     pan: f32,
     modulation: u8,
+    /// What slides it: its clip and colour.
+    group: u32,
 }
 
 /// The notes channel `c` plays over `clips`, on the song's timeline: arpeggios, echoes and swing played out, loops
-/// repeated to fill their clips and cut at their ends, no two of a key overlapping.
-fn notes_of(p: &Project, clips: &[Clip], c: usize) -> Vec<Told> {
+/// repeated to fill their clips and cut at their ends, no two of a key overlapping. With them where its slides turn
+/// the wheel, in semitones: one wheel for all, so of notes that part the lowest leads.
+fn notes_of(p: &Project, clips: &[Clip], c: usize) -> (Vec<Told>, Vec<(u32, f32)>) {
     let mut out: Vec<Told> = Vec::new();
+    let mut slides: Vec<Told> = Vec::new();
     let voice = super::play::Voice::new(p, c, None);
-    for clip in clips.iter().filter(|x| !x.mute) {
+    for (place, clip) in clips.iter().enumerate().filter(|(_, x)| !x.mute) {
         let Kind::Pattern(i) = clip.kind else { continue };
         let Some(pat) = p.patterns.get(i).filter(|x| !x.is_empty(c)) else { continue };
         let (notes, round) = super::play::notes(p, pat, pat.ticks() / STEP, c, voice);
@@ -121,12 +126,16 @@ fn notes_of(p: &Project, clips: &[Clip], c: usize) -> Vec<Told> {
         let round = round.max(1);
         // Each repeat in the clip, the first from the clip's offset into it.
         for rep in skip / round..=(skip + to - from) / round {
-            out.extend(notes.iter().filter(|n| !n.mute && n.start < round).filter_map(|n| {
-                let at = Some(from + rep * round + n.start - skip).filter(|&at| at >= from && at < to)?;
+            for n in notes.iter().filter(|n| !n.mute && n.start < round) {
+                let at = from + rep * round + n.start - skip;
+                if at < from || at >= to {
+                    continue;
+                }
                 let ours = |t: i64| ((t + TICK / 2) / TICK) as u32;
                 let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
-                let end = (at + n.len).min(to);
-                Some(Told {
+                let end = if n.carry { at + n.len } else { (at + n.len).min(to) };
+                let of = if n.carry { &mut slides } else { &mut out };
+                of.push(Told {
                     at: ours(at),
                     len: ours(end).saturating_sub(ours(at)).max(1),
                     key: n.key & 0x7f,
@@ -135,8 +144,9 @@ fn notes_of(p: &Project, clips: &[Clip], c: usize) -> Vec<Told> {
                     bend: n.bend,
                     pan: n.pan,
                     modulation: seven(n.modulation),
-                })
-            }));
+                    group: (place as u32) << 8 | u32::from(n.group),
+                });
+            }
         }
     }
     out.sort_by_key(|n| (n.key, n.at));
@@ -147,6 +157,31 @@ fn notes_of(p: &Project, clips: &[Clip], c: usize) -> Vec<Told> {
         }
     }
     out.sort_by_key(|n| n.at);
+    slides.sort_by_key(|n| n.at);
+    let turns = turns(&out, &slides);
+    (out, turns)
+}
+
+/// Where the wheel stands, in semitones, each time it moves: at every note's own bend as it starts, and on the way
+/// `slides` take those that sound.
+fn turns(notes: &[Told], slides: &[Told]) -> Vec<(u32, f32)> {
+    let held = |n: &Told| {
+        let (at, end) = (u64::from(n.at), u64::from(n.at + n.len));
+        Held { at, end, key: n.key, group: n.group, bend: n.bend, pan: 0.0, modulation: 0.0 }
+    };
+    let held = |v: &[Told]| v.iter().map(held).collect::<Vec<_>>();
+    let mut out: Vec<(u32, f32)> = Vec::new();
+    for r in ramps(&held(notes), &held(slides)) {
+        out.extend(r.steps(2).map(|(t, l)| (t as u32, l[0])));
+    }
+    out.sort_by_key(|t| t.0);
+    // Of notes that part the lowest leads.
+    out.dedup_by_key(|t| t.0);
+    // A note that starts has the wheel to itself, whatever a slide did with it until then.
+    out.extend(notes.iter().map(|n| (n.at, n.bend)));
+    out.sort_by_key(|t| t.0);
+    let mut now = 0.0;
+    out.retain(|t| std::mem::replace(&mut now, t.1) != t.1);
     out
 }
 
@@ -179,10 +214,10 @@ fn key_of(sharps: i8, minor: bool) -> (u8, usize) {
     (tonic.rem_euclid(12) as u8, if minor { MINOR } else { MAJOR })
 }
 
-/// The pitch wheel, modulation and pan its notes ask for on MIDI channel `mc`, each where it changes, and the
-/// controllers that ride it.
-fn wheels(t: &mut Track, mc: u8, notes: &[Told], pan: f32, rides: Vec<(u32, u8, u8)>) {
-    let most = notes.iter().map(|n| n.bend.abs()).fold(0.0, f32::max);
+/// The pitch wheel as it `turns`, and the modulation and pan its notes ask for on MIDI channel `mc`, each where it
+/// changes, and the controllers that ride it.
+fn wheels(t: &mut Track, mc: u8, (notes, turns): (&[Told], &[(u32, f32)]), pan: f32, rides: Vec<(u32, u8, u8)>) {
+    let most = turns.iter().map(|t| t.1.abs()).fold(0.0, f32::max);
     if most > 0.005 {
         let range = ride::range(most);
         // The wheel's range is parameter 0; after it none is aimed at, so later data entry changes nothing.
@@ -190,10 +225,10 @@ fn wheels(t: &mut Track, mc: u8, notes: &[Told], pan: f32, rides: Vec<(u32, u8, 
             t.0.push((0, 1, vec![0xb0 | mc, cc, v]));
         }
         let mut now = ride::wheel(0.0, range);
-        for n in notes {
-            let [low, high] = ride::wheel(n.bend, range);
+        for &(at, bend) in turns {
+            let [low, high] = ride::wheel(bend, range);
             if std::mem::replace(&mut now, [low, high]) != now {
-                t.0.push((n.at, 3, vec![0xe0 | mc, low, high]));
+                t.0.push((at, 3, vec![0xe0 | mc, low, high]));
             }
         }
     }
@@ -255,7 +290,7 @@ pub fn write(p: &Project, what: What) -> Vec<u8> {
     let mut chunks = vec![lead.bytes(end)];
     let mut melodic = (0..16u8).filter(|&c| c != DRUMS).cycle();
     for (c, ch) in p.channels.iter().enumerate() {
-        let notes = notes_of(p, &clips, c);
+        let (notes, turns) = notes_of(p, &clips, c);
         if notes.is_empty() {
             continue;
         }
@@ -273,7 +308,7 @@ pub fn write(p: &Project, what: What) -> Vec<u8> {
             t.0.push((0, 1, vec![0xb0 | mc, ride::PAN, seven_pan(ch.pan)]));
         }
         if !drum {
-            wheels(&mut t, mc, &notes, ch.pan, ride::written(p, &clips, c));
+            wheels(&mut t, mc, (&notes, &turns), ch.pan, ride::written(p, &clips, c));
         }
         for n in notes {
             t.0.push((n.at, 4, vec![0x90 | mc, n.key, n.vel]));
@@ -373,6 +408,13 @@ impl Strip {
                         self.close(k, at, PLAIN);
                     }
                 }
+                // All sound off, controllers home, all notes off.
+                120 | 121 | 123 => {
+                    self.pedal = false;
+                    while let Some(k) = self.open.iter().position(|o| o.3 || a != 121) {
+                        self.close(k, at, PLAIN);
+                    }
+                }
                 7 if self.unplayed() => self.part.volume = Some((f32::from(b) / 127.0).powi(2)),
                 10 if self.unplayed() => self.part.pan = Some(((f32::from(b) - 64.0) / 63.0).max(-1.0)),
                 _ => {}
@@ -460,8 +502,7 @@ fn read_track(body: &[u8], ours: &impl Fn(u64) -> u32, leads: bool, file: &mut F
                     }
                     (0x59, &[sharps, minor]) if leads && file.key.is_none() => {
                         let sharps = (sharps as i8).clamp(-7, 7);
-                        // C major is what programs write that know no key.
-                        file.key = ((sharps, minor) != (0, 0)).then(|| key_of(sharps, minor == 1));
+                        file.key = Some(key_of(sharps, minor == 1));
                     }
                     (0x06, _) if leads => file.markers.push((at, text(data))),
                     (0x2f, _) => return None,
@@ -716,7 +757,8 @@ pub fn song(bytes: &[u8], name: &str) -> Option<Project> {
     if let Some(q) = file.tempo.first() {
         p.bpm = bpm(q.1);
     }
-    if let Some((root, scale)) = file.key {
+    // C major is what programs write that know no key.
+    if let Some((root, scale)) = file.key.filter(|k| *k != (0, MAJOR)) {
         (p.root, p.scale) = (root, scale);
     }
     // The lane ramps between its points: a jump is held by a point a step before it.
@@ -797,6 +839,22 @@ mod tests {
         // A pattern alone keeps to its own length.
         let one = read(&write(&p, What::Pattern(0))).unwrap();
         assert_eq!(one.parts.iter().find(|t| t.name == "Bass").unwrap().notes.len(), 2);
+    }
+
+    #[test]
+    fn a_slide_is_written_as_a_turn_of_the_wheel_put_back_for_the_next_note() {
+        let mut p = super::super::template(0);
+        let slide = Note { carry: true, ..Note::new(48, 24, 62, 90) };
+        p.patterns[0].notes[4] = vec![Note::new(0, 96, 50, 90), slide, Note::new(96, 24, 50, 90)];
+        let b = write(&p, What::Pattern(0));
+        let back = &read(&b).unwrap().parts[0].notes;
+        let slid = back.iter().find(|n| n.carry).expect("the slide is read back as one");
+        assert_eq!((back.len(), slid.pitch, slid.at + slid.len), (3, 62, 72));
+        let (notes, turns) = notes_of(&p, &render::clips(&p, What::Pattern(0)), 4);
+        assert_eq!((notes.len(), turns[0].0 > 48, turns.last()), (2, true, Some(&(96, 0.0))));
+        assert_eq!(turns[turns.len() - 2], (72, 12.0), "there as the slide ends");
+        let has = |m: &[u8]| b.windows(m.len()).any(|w| w == m);
+        assert!(has(&[0xb0, 6, 12]) && has(&[0xe0, 127, 127]) && has(&[0xe0, 0, 64]), "all of the way up, and back");
     }
 
     #[test]
@@ -891,7 +949,7 @@ mod tests {
             for scale in [MAJOR, MINOR] {
                 let p = Project { root, scale, ..Project::default() };
                 let q = song(&write(&p, What::Song), "x").unwrap();
-                // C major is not told from no key at all.
+                // C major is not told from no key at all, whatever comes after it.
                 let want = if (root, scale) == (0, MAJOR) { (plain.root, plain.scale) } else { (root, scale) };
                 assert_eq!((q.root, q.scale), want);
             }

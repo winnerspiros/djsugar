@@ -17,6 +17,7 @@ use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 use super::crew::{Crew, Kept};
 use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, STRIP_DELAY, of_song};
 use super::pads::Sounds;
+use super::pulse::Click;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
 use super::sound::{Edit, Heard, Slicing, hear};
@@ -31,6 +32,11 @@ pub const TICK: i64 = studio::PPQ / super::PPQ as i64;
 /// project's own, and the same in every build, as what keeps its id sounds on through an edit.
 const CLICK: u16 = 1023;
 pub(super) const AUDIO: u16 = 900;
+
+/// The engine's track for the audio of the playlist's track `t`.
+pub(super) fn audio_id(t: usize) -> u16 {
+    AUDIO + (t % usize::from(CLICK - AUDIO)) as u16
+}
 
 /// What to play: the whole playlist, one pattern, or what the launcher has laid on its timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,20 +55,13 @@ pub fn clips(p: &Project, what: What) -> Vec<Clip> {
     }
 }
 
-/// A click on every beat over `steps` from the engine's step `at`, the first of each bar louder, its bars as
-/// the metre lane has them with the song's step `shift` before the engine's: the metronome and count-in.
-pub fn click(sp: &mut studio::Project, p: &Project, shift: i64, at: u32, steps: u32) {
+/// The metronome `how` over `steps` from the engine's step `at`, its bars as the metre lane has them with the song's
+/// step `shift` before the engine's: heard as it plays, and counting in.
+pub fn click(sp: &mut studio::Project, p: &Project, shift: i64, at: u32, steps: u32, how: &Click) {
     let from = i64::from(at) - shift;
-    let notes = p
-        .beats(from, from + i64::from(steps))
-        .into_iter()
-        .map(|(b, bar)| {
-            let t = (b - from) * i64::from(STEP) * TICK;
-            studio::Note::new(t, ticks(1), DRUM_KEYS[1], if bar { 1.0 } else { 0.55 })
-        })
-        .collect();
-    let pat = sp.add_pattern("Click", ticks(steps), notes);
-    let mut t = track(CLICK, "Click", studio::TrackSource::Instrument(InstrumentSpec::new(Inst::Drums)));
+    let pat = sp.add_pattern("Click", ticks(steps), how.notes(p, from, from + i64::from(steps)));
+    let mut t = track(CLICK, "Click", studio::TrackSource::Instrument(how.voice().0));
+    t.strip.gain_db = how.db;
     t.clips.push(studio::Clip::pattern(ticks(at), ticks(steps), pat));
     sp.tracks.push(t);
 }
@@ -571,6 +570,9 @@ pub fn engine_knob(
     Some((to, if scale == Scale::Level { db(v) } else { v }))
 }
 
+/// The shape's knob for how many voices it has.
+const VOICES: u8 = studio::instrument::shape::at::VOICES as u8;
+
 /// Reads a place on a knob as a value for the engine.
 type Reads = Box<dyn Fn(f32) -> f32>;
 
@@ -579,6 +581,9 @@ fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Op
     let n = usize::from(id.strip);
     let to = match (id.slot, id.index) {
         (Slot::Source, CHANNEL_PITCH) | (Slot::Strip, STRIP_DELAY) => return None,
+        // How many voices there are is settled as they are made.
+        (Slot::Shape, VOICES) => return None,
+        (Slot::Shape, _) => ParamId { strip: tracks.get(n).copied().flatten()?, ..id },
         (Slot::Source, k) => {
             let track = tracks.get(n).copied().flatten()?;
             match k {
@@ -699,8 +704,10 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         });
         rings[ci] = ring;
         // Its own notes and those of the channels it is layered under.
-        let from =
-            (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
+        let from = (0..p.channels.len()).filter(|&c| match c == ci {
+            true => ch.sounds(),
+            false => p.channels[c].layers.contains(&ci) && !p.channels[c].mute,
+        });
         let from: Vec<usize> = from.collect();
         let slid = |pat: &super::Pattern| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide));
         let slides = ch.play.glide || ch.play.slides() || p.patterns.iter().any(slid);
@@ -725,8 +732,10 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let id = tracks_of[ci];
         tracks[ci] = Some(id);
         let mut t = track(id, &ch.name, source);
-        t.figure = ch.play.figure((p.root, p.scale), p.swing, ch.pitched());
+        t.figure = play::live_figure(p, ci);
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
+        // Heard alone, a channel is heard with those that play its notes for it.
+        let over = p.channels.iter().any(|o| o.solo && o.layers.contains(&ci));
         t.strip.output = into(ch.strip);
         let voice = play::Voice::new(p, ci, ring);
         let to = |&o: &usize| strips.get(o).copied().unwrap_or(0);
@@ -735,7 +744,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             _ => ch.outputs.iter().map(to).collect(),
         };
         // Its strip heard alone lets in what goes there; heard alone itself, all it plays is in, wherever it goes.
-        t.strip.solo = ch.solo;
+        t.strip.solo = ch.solo || over;
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
@@ -799,7 +808,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             fade_out: if goes_on { line } else { (ticks(c.fades.1), ease) },
             ..a
         };
-        let id = AUDIO + (c.track % usize::from(CLICK - AUDIO)) as u16;
+        let id = audio_id(c.track);
         if sp.track(id).is_none() {
             let to = p.track(c.track);
             let mut t = track(id, "Audio", studio::TrackSource::Audio);
@@ -1264,6 +1273,29 @@ mod tests {
     }
 
     #[test]
+    fn what_ducks_to_a_kit_hears_the_pads_on_other_strips_too() {
+        let mut p = Project::default();
+        let c = p.add_channel("Pads", Sound::Kit(super::super::kits::ready(0).unwrap()));
+        p.patterns[0].notes[c] = vec![Note::new(0, 24, 36, 127)];
+        // A kick gates another drum: nothing of it is let through but while the kick is heard.
+        p.patterns[0].steps.iter_mut().for_each(|row| row.fill(0));
+        p.patterns[0].steps[0][0] = 100;
+        p.channels[0].strip = 2;
+        let gate = (0..).find(|&n| super::super::effect_kind(n) == Some(&EffectKind::Gate)).unwrap();
+        p.strips[2].inserts[0] =
+            super::super::Insert { key: Some(super::super::Ear::Channel(c)), ..super::super::Insert::new(gate) };
+        let peak = |p: &Project| bounce(p, 2, (0, 16), RATE).left.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let open = peak(&p);
+        let Sound::Kit(kit) = &mut p.channels[c].sound else { panic!("pads") };
+        kit.pads[0].strip = Some(3);
+        assert!(open > 0.05 && (peak(&p) - open).abs() < open * 0.01, "{} of {open}", peak(&p));
+        p.channels[c].mute = true;
+        assert!((peak(&p) - open).abs() < open * 0.01, "muted it is heard there as well: {}", peak(&p));
+        p.patterns[0].notes[c].clear();
+        assert!(peak(&p) < open * 0.1, "{} of {open}", peak(&p));
+    }
+
+    #[test]
     fn a_cut_clip_plays_on_from_the_cut_and_solo_reaches_the_engine() {
         let mut p = Project::default();
         p.clips[0] = Clip { offset: 8, len: 8, ..p.clips[0].clone() };
@@ -1282,7 +1314,7 @@ mod tests {
         let shifted = tempo_map(&p, 4);
         assert_eq!(shifted.bpm_at(ticks(20)), 140.0, "moved with the song");
         let mut sp = studio::Project::new("c");
-        click(&mut sp, &p, 0, 0, 28);
+        click(&mut sp, &p, 0, 0, 28, &Click::default());
         let accents = sp.patterns[0].notes.iter().filter(|n| n.velocity == 1.0).count();
         assert_eq!((sp.patterns[0].notes.len(), accents), (7, 2), "a bar of four then of three");
         p.tempo.clear();

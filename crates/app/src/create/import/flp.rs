@@ -11,8 +11,8 @@ use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 
 use super::{Finder, Read, colour};
 use crate::create::{
-    CHANNEL_PAN, CHANNEL_VOLUME, Channel, Clip, Insert, Kind, Marker, Note, PPQ, Pattern, Point, Project, SLOTS, STEP,
-    SendTo, Sound, Strip, Track, sound,
+    CHANNEL_PAN, CHANNEL_VOLUME, Channel, Clip, Hit, Insert, Kind, Marker, Note, PPQ, Pattern, Point, Project, SLOTS,
+    STEP, SendTo, Sound, Strip, Track, sound,
 };
 
 /// One event: its number, its value when it is a number, and its bytes when it is longer.
@@ -113,6 +113,8 @@ struct Chan {
     children: Vec<usize>,
     /// The channels' cut groups: what cuts it and what it cuts.
     cut: u32,
+    /// The place among the rack's filters of the one it is shown under.
+    group: u32,
     /// An automation's points: beats after the last one, level and bend.
     points: Vec<(f64, f64, f32)>,
 }
@@ -252,6 +254,8 @@ struct Song {
     bpm: f32,
     sig: (u32, u32),
     swing: f32,
+    /// The rack's filters by name.
+    groups: Vec<String>,
     channels: BTreeMap<usize, Chan>,
     patterns: BTreeMap<usize, Pat>,
     arrangements: Vec<Arr>,
@@ -333,6 +337,7 @@ fn listen(b: &mut Bytes, ppq: u32) -> Song {
             194 => song.title = named(&e),
             207 => song.author = named(&e),
             195 => song.comments = named(&e),
+            231 => song.groups.push(named(&e)),
             156 => song.bpm = e.value as f32 / 1000.0,
             66 => song.bpm = e.value as f32,
             11 => song.swing = e.value as f32 / 128.0,
@@ -453,6 +458,7 @@ fn channel(c: &mut Chan, e: &Event, wide: bool, plugin: &mut String) {
         104 => c.strip = e.value as u16 as i16,
         94 => c.children.push(e.value as usize),
         132 => c.cut = e.value,
+        145 => c.group = e.value,
         219 => {
             c.pan = (u32_at(e.data, 0) as f32 / 6400.0 - 1.0).clamp(-1.0, 1.0);
             c.volume = u32_at(e.data, 4) as f32 / UNITY;
@@ -466,18 +472,24 @@ fn channel(c: &mut Chan, e: &Event, wide: bool, plugin: &mut String) {
     }
 }
 
-/// A note record: place, flags, channel, length, key, group, then a byte each of fine pitch, release, pan, velocity
-/// and two controls.
+/// A note record: place, flags, channel, length, key, group, then a byte each of fine pitch, release, MIDI channel,
+/// pan, velocity and two controls.
 fn note(d: &[u8; 24], ppq: u32) -> (usize, Note) {
     let at = tick(u32_at(d, 0), ppq);
     // A step of the rack is a note with no length.
     let len = u32_at(d, 8);
     let n = Note {
-        slide: u16_at(d, 4) & 8 != 0,
+        carry: u16_at(d, 4) & 8 != 0,
         fine: (i16::from(d[16]) - 120).clamp(-100, 100) as i8,
         release: d[18].min(127),
+        // Its colour is its channel; the first of the sixteen is what a note has when none was picked.
+        colour: match d[19] & 0xf {
+            0 => 0,
+            c => c + 1,
+        },
         pan: (i16::from(d[20]) - 64).clamp(-64, 63) as i8,
         modulation: d[22].saturating_sub(128).min(127),
+        mod_y: d[23].saturating_sub(128).min(127),
         ..Note::new(at, if len == 0 { 0 } else { tick(len, ppq).max(1) }, d[12].min(127), d[21].min(127))
     };
     (usize::from(u16_at(d, 6)), n)
@@ -570,6 +582,11 @@ fn ours(mut song: Song, ppq: u32, path: &Path) -> Read {
         (ch.pan, ch.mute) = (c.pan, c.off);
         ch.strip = usize::try_from(c.strip).ok().and_then(|n| strips.get(&n)).copied().unwrap_or(0);
         ch.colour = colour(c.colour.swap_bytes() >> 8);
+        // Those every project starts with say no more than what a channel is.
+        let group = song.groups.get(c.group as usize).map_or("", |g| g.trim());
+        if !["Unsorted", "Audio", "Audio clips", "Automation", "Automation clips", "Generators"].contains(&group) {
+            ch.group = group.to_owned();
+        }
         // Only a channel that cuts its own group is cut by it here.
         let (cut, by) = (c.cut & 0xffff, c.cut >> 16);
         ch.play.cut = if cut == by { cut.min(99) as u8 } else { 0 };
@@ -717,9 +734,11 @@ fn patterns(p: &mut Project, song: &Song, place: &HashMap<usize, usize>, ppq: u3
             let step = n.len == 0 && n.pitch == 60 && n.at.is_multiple_of(STEP);
             if step && k < pat.steps[c].len() && pat.steps[c][k] == 0 {
                 pat.steps[c][k] = n.vel.max(1);
-                if n.pan != 0 || n.fine != 0 || n.modulation != 0 {
-                    let h = pat.hit_mut(c, k);
-                    (h.pan, h.fine, h.modulation) = (n.pan, n.fine, n.modulation);
+                let plain = Hit::default();
+                let Note { pan, fine, modulation, mod_y, release, .. } = *n;
+                let h = Hit { pan, fine, modulation, mod_y, release, ..plain };
+                if h != plain {
+                    *pat.hit_mut(c, k) = h;
                 }
             } else {
                 pat.notes[c].push(Note { len: if n.len == 0 { STEP } else { n.len }, ..*n });
@@ -777,7 +796,7 @@ fn clip(
 
 /// The knob as our project names it.
 fn ours_of(id: ParamId, place: &HashMap<usize, usize>, strips: &HashMap<usize, usize>) -> Option<ParamId> {
-    let from = if id.slot == Slot::Source { place } else { strips };
+    let from = if crate::create::knobs::of_channel(id) { place } else { strips };
     from.get(&usize::from(id.strip)).map(|&n| ParamId { strip: n as u16, ..id })
 }
 
@@ -863,6 +882,17 @@ mod tests {
         d
     }
 
+    #[test]
+    fn a_notes_colour_comes_along_as_its_channel() {
+        let mut d = note(0, 0, 0, 48, 60, 100);
+        let mut of = |channel: u8| {
+            d[19] = channel;
+            super::note(d.as_slice().try_into().unwrap(), 96).1.colour
+        };
+        // The bit over the sixteen says the note glides, not where it goes.
+        assert_eq!([of(0), of(1), of(15), of(16), of(17)], [0, 2, 16, 0, 2]);
+    }
+
     fn clip(at: u32, item: u16, len: u32, track: u16, window: [u8; 4]) -> Vec<u8> {
         let mut d = vec![0u8; 60];
         d[..4].copy_from_slice(&at.to_le_bytes());
@@ -909,6 +939,8 @@ mod tests {
             .n(156, 128_000)
             .n(11, 64)
             .text(194, "Test song")
+            .text(231, "Unsorted")
+            .text(231, "Drums")
             .n(65, 1)
             .data(224, &notes)
             .text(193, "Groove")
@@ -916,6 +948,7 @@ mod tests {
             .n(21, 0)
             .text(201, "")
             .text(203, "Kick")
+            .n(145, 1)
             .n(104, 1)
             .data(219, &levels(0, 12_800))
             .text(196, "C:\\Samples\\Kick 1.wav")
@@ -993,9 +1026,10 @@ mod tests {
         assert_eq!(kick, &dir.join("audio/kick 1.WAV"), "found by its name, whatever its letters' case");
         assert_eq!((p.channels[0].pan, p.channels[0].volume, p.channels[0].strip), (-1.0, 1.0, 1));
         assert_eq!(p.channels[2].layers, [0, 1]);
+        assert_eq!((p.channels[0].group.as_str(), p.channels[1].group.as_str()), ("Drums", ""));
         let pat = &p.patterns[0];
         assert_eq!((pat.name.as_str(), &pat.steps[0][..3], pat.len), ("Groove", &[100, 80, 0][..], 16));
-        assert_eq!(pat.notes[1], [Note { slide: true, ..Note::new(0, 48, 43, 90) }]);
+        assert_eq!(pat.notes[1], [Note { carry: true, ..Note::new(0, 48, 43, 90) }]);
         let at: Vec<(usize, u32, u32, u32)> = p.clips.iter().map(|c| (c.track, c.at, c.len, c.offset)).collect();
         assert_eq!(
             at,

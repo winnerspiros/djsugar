@@ -8,9 +8,6 @@ use super::{Channel, Clip, Kind, Note, Project, STEP, song};
 
 /// A wheel turned all the way bends this many semitones until a file says otherwise.
 const RANGE: f32 = 2.0;
-/// A bend held this many ticks is a pitch of its own, and one this far (in semitones) from the note before.
-const HELD: u32 = 6;
-const APART: f32 = 0.5;
 /// How often automation is read to be written as controllers, in ticks.
 const EVERY: u32 = 3;
 /// How far, in places of a knob, a line drawn through controllers may be off them.
@@ -88,14 +85,20 @@ impl Wheels {
             MODULATION => set(&mut self.mods, at, v),
             101 => self.aimed.0 = v,
             100 => self.aimed.1 = v,
+            // Another maker's own parameter is aimed at: data entry is no longer the wheel's.
+            98 | 99 => self.aimed = (127, 127),
             6 if self.aimed == (0, 0) => {
                 self.range = f32::from(v.max(1));
                 if !self.bends.is_empty() {
                     set(&mut self.bends, at, self.turned * self.range);
                 }
             }
-            // The wheels go home; the levels stay, as the standard asks.
+            // The wheels go home and expression up; volume and pan stay, as the standard asks.
             121 => {
+                self.aimed = (127, 127);
+                if self.level.1 != 127 {
+                    self.control(at, EXPRESSION, 127);
+                }
                 self.turned = 0.0;
                 set(&mut self.bends, at, 0.0);
                 set(&mut self.mods, at, 0);
@@ -129,36 +132,15 @@ impl Wheels {
     }
 
     /// `notes` with the wheels as they were while each sounded: the pitch it starts at, the most modulation it has,
-    /// and a note slid to for every other pitch it is bent to and held at.
-    pub fn onto(&self, notes: Vec<Note>) -> Vec<Note> {
-        if self.bends.is_empty() && self.mods.is_empty() {
-            return notes;
-        }
-        let mut out = Vec::with_capacity(notes.len());
-        for n in notes {
+    /// and slides to every other pitch they are bent to and held at.
+    pub fn onto(&self, mut notes: Vec<Note>) -> Vec<Note> {
+        for n in &mut notes {
             let end = n.at + n.len;
-            let inside = |at: u32| at > n.at && at < end;
             let mods = self.mods.iter().skip(self.mods.partition_point(|m| m.0 <= n.at)).take_while(|m| m.0 < end);
-            let modulation = mods.map(|m| m.1).chain(now(&self.mods, n.at)).max().unwrap_or(0);
-            let mut pitch = now(&self.bends, n.at).unwrap_or(0.0);
-            let mut parts = vec![(n.at, pitch)];
-            let first = self.bends.partition_point(|b| b.0 <= n.at);
-            for (i, b) in self.bends.iter().enumerate().skip(first).take_while(|(_, b)| inside(b.0)) {
-                let holds = self.bends.get(i + 1).map_or(end, |x| x.0).min(end) - b.0;
-                if holds >= HELD && (b.1 - pitch).abs() >= APART {
-                    pitch = b.1;
-                    parts.push((b.0, pitch));
-                }
-            }
-            for (k, &(at, bend)) in parts.iter().enumerate() {
-                let to = parts.get(k + 1).map_or(end, |p| p.0);
-                let whole = bend.round();
-                let pitch = (f32::from(n.pitch) + whole).clamp(0.0, 127.0) as u8;
-                let fine = ((bend - whole) * 100.0).round() as i8;
-                out.push(Note { at, len: to - at, pitch, fine, modulation, slide: n.slide || k > 0, ..n });
-            }
+            n.modulation = mods.map(|m| m.1).chain(now(&self.mods, n.at)).max().unwrap_or(n.modulation);
         }
-        out
+        super::wheel::slide(&self.bends, &mut notes);
+        notes
     }
 }
 
@@ -292,8 +274,25 @@ mod tests {
         }
         w.control(10, MODULATION, 90);
         let n = w.onto(vec![Note::new(0, 96, 60, 100)]);
-        let got: Vec<_> = n.iter().map(|n| (n.at, n.len, n.pitch, n.fine, n.slide, n.modulation)).collect();
-        assert_eq!(got, [(0, 54, 60, -25, false, 90), (54, 42, 62, 0, true, 90)]);
+        let got: Vec<_> = n.iter().map(|n| (n.at, n.len, n.pitch, n.fine, n.carry, n.modulation)).collect();
+        assert_eq!(got, [(0, 96, 60, -25, false, 90), (48, 6, 62, 0, true, 90)]);
+        // A chord stays one and is taken along by its lowest note.
+        let mut w = Wheels::default();
+        let [l, h] = wheel(2.0, 2);
+        w.wheel(48, l, h);
+        let chord = vec![Note::new(0, 96, 60, 100), Note::new(0, 96, 64, 100)];
+        let slide = Note { carry: true, ..Note::new(48, 1, 62, 100) };
+        assert_eq!(w.onto(chord.clone()), [chord[0], chord[1], slide]);
+        // Vibrato is no string of notes, and another parameter's data no range.
+        let mut w = Wheels::default();
+        for (cc, v) in [(101, 0), (100, 0), (99, 1), (98, 8), (6, 40)] {
+            w.control(0, cc, v);
+        }
+        for k in 0..48u32 {
+            let [l, h] = wheel((k as f32 * 0.8).sin(), 2);
+            w.wheel(k * 2, l, h);
+        }
+        assert_eq!(w.onto(vec![Note::new(0, 96, 60, 100)]).len(), 1);
         // An octave's range, as the file sets it.
         let mut w = Wheels::default();
         for (cc, v) in [(101, 0), (100, 0), (6, 12)] {

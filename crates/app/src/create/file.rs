@@ -9,17 +9,22 @@ use djsugar_studio::figure::{self, Arp, Does, Spread, Strum};
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::InstrumentSpec;
 use djsugar_studio::instrument::presets::PRESETS;
+use djsugar_studio::instrument::shape;
 use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
 use serde_json::{Value, json};
 
 use super::devices::{SHIFT, To, Zone};
-use super::rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, OWN_KEYS, Pattern, Play, Run, Sound, Voicing};
+use super::pulse;
+use super::rack::{
+    Channel, DRUMS, Hit, Layering, MOST_STEPS, MidiOut, Note, OWN_KEYS, Pattern, Play, Run, Sound, Voicing,
+};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
-use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, sound, tables};
+use super::{Arrangement, COLOURS, Marker, NOTE_COLOURS, PPQ, Project, SCALES, STEP, sound, tables};
 
-/// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
-pub const VERSION: u64 = 2;
+/// The newest format this build reads: 2 has automation of any knob, tracks, and slots by effect name; 3 the ready
+/// kits' drums, which builds before it would open as empty pads.
+pub const VERSION: u64 = 3;
 
 /// Why a project was not opened.
 #[derive(Debug, PartialEq, Eq)]
@@ -178,13 +183,16 @@ impl Play {
             "voices": self.voices,
             "glide": self.glide, "root": self.root, "track": self.track, "track_mid": self.track_mid,
             "voicing": self.voicing.to_json(), "run": self.run.to_json(),
-            "follow": self.follow,
+            "follow": self.follow, "keys": [self.keys.0, self.keys.1], "layering": self.layering.name(),
+            "own": self.own,
         })
     }
 
     fn from_json(v: &Value) -> Self {
         let (d, arp, chord) = (Play::default(), v.text("arp"), v.text("chord"));
         let int = |k: &str, or: i64, a: i64, b: i64| v.get(k).and_then(Value::as_i64).unwrap_or(or).clamp(a, b);
+        let (layering, keys) = (v.text("layering"), v.list("keys"));
+        let key = |n: usize, or: u8| keys.get(n).and_then(Value::as_u64).map_or(or, |k| k.min(127) as u8);
         Play {
             arp: Arp::ALL.into_iter().find(|a| a.name() == arp).unwrap_or_default(),
             arp_step: int("arp_step", d.arp_step.into(), i64::from(PPQ) / 16, i64::from(PPQ) * 4) as u32,
@@ -210,6 +218,9 @@ impl Play {
             track_mid: int("track_mid", 60, 0, 127) as u8,
             voicing: v.get("voicing").map(Voicing::from_json).unwrap_or_default(),
             run: v.get("run").map(Run::from_json).unwrap_or_default(),
+            keys: (key(0, 0), key(1, 127)),
+            layering: Layering::ALL.into_iter().find(|l| l.name() == layering).unwrap_or_default(),
+            own: v.get("own").and_then(Value::as_bool).unwrap_or(true),
         }
     }
 }
@@ -295,11 +306,18 @@ impl Channel {
         if self.play != Play::default() {
             v["play"] = self.play.to_json();
         }
+        let turned = shape::PARAMS.iter().zip(&self.shape).filter(|(d, v)| **v != d.default);
+        let turned: serde_json::Map<String, Value> = turned.map(|(d, v)| (d.name.to_owned(), json!(v))).collect();
+        if !turned.is_empty() {
+            v["shape"] = Value::Object(turned);
+        }
         v
     }
 
     pub fn from_json(v: &Value) -> Self {
         let knobs: Vec<f32> = v.list("knobs").iter().filter_map(Value::as_f64).map(|x| x as f32).collect();
+        let shaped =
+            |all: &Value| shape::PARAMS.iter().map(|d| all.num(d.name, d.default).clamp(d.min, d.max)).collect();
         Channel {
             id: v.int("id").min(65_535) as u16,
             volume: v.num("volume", 0.8).clamp(0.0, 1.0),
@@ -310,6 +328,7 @@ impl Channel {
             colour: v.colour(),
             group: v.text("group"),
             knobs,
+            shape: v.get("shape").map(shaped).unwrap_or_default(),
             pitch: v.num("pitch", 0.0).clamp(-24.0, 24.0),
             layers: v.list("layers").iter().filter_map(Value::as_u64).map(|l| l as usize).collect(),
             outputs: v.list("outputs").iter().filter_map(Value::as_u64).map(|l| l as usize).collect(),
@@ -326,7 +345,8 @@ impl Note {
             self.len,
             self.pitch,
             self.vel,
-            self.slide,
+            // How it joins the others: false alone, true gliding in, 2 carrying them.
+            if self.carry { json!(2) } else { json!(self.slide) },
             self.mute,
             self.chance,
             self.pan,
@@ -334,6 +354,7 @@ impl Note {
             self.modulation,
             self.release,
             self.colour,
+            self.mod_y,
         ])
     }
 
@@ -343,13 +364,15 @@ impl Note {
         let ticks = i64::from(u32::MAX / 2);
         Some(Note {
             slide: on(4),
+            carry: v.get(4).and_then(Value::as_u64) == Some(2),
             mute: on(5),
             chance: item(v, 6, 100, (1, 100)) as u8,
             pan: item(v, 7, 0, (-64, 63)) as i8,
             fine: item(v, 8, 0, (-100, 100)) as i8,
             modulation: item(v, 9, 0, (0, 127)) as u8,
             release: item(v, 10, 64, (0, 127)) as u8,
-            colour: item(v, 11, 0, (0, COLOURS.len() as i64 - 1)) as u8,
+            colour: item(v, 11, 0, (0, NOTE_COLOURS.len() as i64 - 1)) as u8,
+            mod_y: item(v, 12, 0, (0, 127)) as u8,
             ..Note::new(
                 item(v, 0, 0, (0, ticks)) as u32,
                 item(v, 1, 1, (1, ticks)) as u32,
@@ -362,12 +385,15 @@ impl Note {
 
 impl Pattern {
     fn to_json(&self) -> Value {
-        // Only the steps that have something besides velocity: [step, pan, fine, pitch, shift, modulation, chance, release].
+        // Only the steps that have something besides velocity: [step, pan, fine, pitch, shift, modulation, chance,
+        // release, mod_y].
         let hits = |row: &Vec<Hit>| {
             let odd = row.iter().enumerate().filter(|(_, h)| **h != Hit::default());
             Value::Array(
-                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.release]))
-                    .collect(),
+                odd.map(|(k, h)| {
+                    json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.release, h.mod_y])
+                })
+                .collect(),
             )
         };
         json!({
@@ -406,6 +432,7 @@ impl Pattern {
                     modulation: item(h, 5, 0, (0, 127)) as u8,
                     chance: item(h, 6, 100, (1, 100)) as u8,
                     release: item(h, 7, 64, (0, 127)) as u8,
+                    mod_y: item(h, 8, 0, (0, 127)) as u8,
                 };
             }
         }
@@ -537,6 +564,14 @@ impl Clip {
 }
 
 impl Project {
+    /// The format of its file: no newer than what is in it, so that builds before this one open what they can play.
+    fn version(&self) -> u64 {
+        let made = |k: &super::pads::Kit| {
+            k.pads.iter().flat_map(|p| &p.layers).any(|l| matches!(l.source, super::pads::Source::Made(_)))
+        };
+        if self.channels.iter().any(|c| matches!(&c.sound, Sound::Kit(k) if made(k))) { VERSION } else { 2 }
+    }
+
     pub fn to_json(&self) -> Value {
         let arrangement = |id: u32, name: &str, clips: &[Clip], markers: &[Marker], looped: Option<(u32, u32)>| {
             json!({
@@ -549,7 +584,7 @@ impl Project {
             false => arrangement(a.id, &a.name, &a.clips, &a.markers, a.looped),
         });
         json!({
-            "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "pitch": self.pitch, "sig": self.sig,
+            "version": self.version(), "name": self.name, "about": self.about, "bpm": self.bpm, "pitch": self.pitch, "sig": self.sig,
             "swing": self.swing, "root": self.root, "scale": self.scale, "compensate": self.compensate,
             "channels": list(&self.channels, Channel::to_json), "patterns": list(&self.patterns, Pattern::to_json),
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
@@ -608,7 +643,7 @@ impl Project {
             under: t.on("under"),
             folded: t.on("folded"),
         };
-        let point = |q: &Value| Some((whole(q.get(0)?)?, q.get(1)?.as_f64()?.clamp(20.0, 300.0) as f32));
+        let point = |q: &Value| Some((whole(q.get(0)?)?, q.get(1)?.as_f64()? as f32)).map(|q| (q.0, pulse::tempo(q.1)));
         let mut tempo: Vec<(u32, f32)> = v.list("tempo").iter().filter_map(point).collect();
         tempo.sort_by_key(|q| q.0);
         tempo.dedup_by_key(|q| q.0);
@@ -620,7 +655,7 @@ impl Project {
         let mut p = Project {
             name: v.text("name"),
             about: v.text("about"),
-            bpm: v.num("bpm", 124.0).clamp(20.0, 300.0),
+            bpm: pulse::tempo(v.num("bpm", 124.0)),
             pitch: v.num("pitch", 0.0).clamp(-12.0, 12.0),
             sig: v.get("sig").map_or((4, 4), |s| sig(s, 0)),
             swing: v.num("swing", 0.0).clamp(0.0, 1.0),
@@ -781,7 +816,7 @@ mod tests {
     /// A project with every kind of thing in it, none at its default.
     fn full() -> Project {
         let mut p = Project::default();
-        p.record(0, 4, 36, 90, STEP * 3);
+        p.patterns[0].notes[4].push(Note::new(STEP * 3, STEP, 36, 90));
         let cut = sound::Edit { fade_out: 40, slicing: sound::Slicing::Hits, fit_key: true, ..sound::Edit::default() };
         p.add_channel("Kit", Sound::Sample("/music/a.wav".into(), cut));
         p.add_channel("Pad", Sound::Preset(17));
@@ -829,7 +864,7 @@ mod tests {
             echo_step: 36,
             echo_fall: 0.5,
             echo_pitch: 12,
-            gate: 40,
+            gate: 150,
             cut: 2,
             mono: true,
             swing: 0.25,
@@ -853,7 +888,12 @@ mod tests {
                 run
             },
             follow: true,
+            keys: (20, 100),
+            layering: Layering::Random,
+            own: false,
         };
+        ch.turn_shape(2, shape::PARAMS[2].max);
+        ch.turn_shape(shape::PARAMS.len() - 1, shape::PARAMS[shape::PARAMS.len() - 1].min);
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {
             slide: true,
@@ -862,11 +902,13 @@ mod tests {
             pan: -20,
             fine: 30,
             modulation: 90,
+            mod_y: 70,
             release: 10,
             colour: 4,
             ..pat.notes[4][0]
         };
-        *pat.hit_mut(1, 4) = Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, chance: 44, release: 100 };
+        *pat.hit_mut(1, 4) =
+            Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, mod_y: 6, chance: 44, release: 100 };
         (pat.loops[2], pat.colour) = (12, 5);
         p.clips.push(Clip { offset: 3, colour: 2, ..Clip::new(1, 16, 16, Kind::Audio("/music/b.flac".into())) });
         let points = vec![Point { ease: Ease::Steps(3), ..Point::new(0.0, 0.2) }, Point::new(1.0, 0.9)];
@@ -1001,6 +1043,11 @@ mod tests {
         p.save(&dir.join("Song v3.json")).unwrap();
         assert_eq!(next_version(&dir.join("Song v2.json")), dir.join("Song v4.json"));
         let mut v = p.to_json();
+        assert_eq!(v.int("version"), 2, "older builds open it");
+        let mut q = p.clone();
+        q.add_channel("808", Sound::Kit(super::super::kits::ready(0).unwrap()));
+        assert_eq!(q.to_json().int("version"), 3, "they would lose its drums");
+        assert_eq!(Project::from_json(&q.to_json()), Some(q));
         v["version"] = json!(VERSION + 1);
         std::fs::write(&song, v.to_string()).unwrap();
         assert_eq!(Project::load(&song), Err(LoadError::Newer(VERSION + 1)));

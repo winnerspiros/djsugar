@@ -55,20 +55,53 @@ pub struct Meters {
     loudness: [Cell; 6],
     reset: AtomicBool,
     watched: AtomicU16,
-    ring: [Box<[Cell]>; 2],
+    /// The watched strip's newest samples, and the master's.
+    rings: [Ring; 2],
+}
+
+/// The newest samples of one strip by side, and how many were ever written.
+#[derive(Debug)]
+struct Ring {
+    sides: [Box<[Cell]>; 2],
     written: AtomicU64,
+}
+
+impl Ring {
+    fn new() -> Self {
+        let side = || (0..RING).map(|_| Cell::default()).collect();
+        Self { sides: [side(), side()], written: AtomicU64::new(0) }
+    }
+
+    fn read(&self, left: &mut [f32], right: &mut [f32]) -> u64 {
+        let written = self.written.load(Ordering::Acquire);
+        let from = written.wrapping_sub(left.len().min(RING / 2) as u64);
+        for (ring, out) in self.sides.iter().zip([left, right]) {
+            for (i, v) in out.iter_mut().enumerate() {
+                *v = ring[(from.wrapping_add(i as u64) % RING as u64) as usize].get();
+            }
+        }
+        written
+    }
+
+    fn write(&self, left: &[f32], right: &[f32]) {
+        let at = self.written.load(Ordering::Relaxed);
+        for (ring, x) in self.sides.iter().zip([left, right]) {
+            for (i, v) in x.iter().enumerate() {
+                ring[((at + i as u64) % RING as u64) as usize].set(*v);
+            }
+        }
+        self.written.store(at + left.len() as u64, Ordering::Release);
+    }
 }
 
 impl Default for Meters {
     fn default() -> Self {
-        let ring = || (0..RING).map(|_| Cell::default()).collect();
         let m = Self {
             strips: (0..STRIPS).map(|_| Strip::default()).collect(),
             loudness: Default::default(),
             reset: AtomicBool::new(false),
             watched: AtomicU16::new(0),
-            ring: [ring(), ring()],
-            written: AtomicU64::new(0),
+            rings: [Ring::new(), Ring::new()],
         };
         m.put_loudness(Live::default());
         m
@@ -124,14 +157,12 @@ impl Meters {
     /// Fills `left` and `right`, of one length up to 8192, with the watched strip's newest samples, oldest first.
     /// Returns how many have been played in all, so a reader can tell whether anything is new.
     pub fn scope(&self, left: &mut [f32], right: &mut [f32]) -> u64 {
-        let written = self.written.load(Ordering::Acquire);
-        let from = written.wrapping_sub(left.len().min(RING / 2) as u64);
-        for (ring, out) in self.ring.iter().zip([left, right]) {
-            for (i, v) in out.iter_mut().enumerate() {
-                *v = ring[(from.wrapping_add(i as u64) % RING as u64) as usize].get();
-            }
-        }
-        written
+        self.rings[0].read(left, right)
+    }
+
+    /// [`Meters::scope`] of the master, whichever strip is watched.
+    pub fn master_scope(&self, left: &mut [f32], right: &mut [f32]) -> u64 {
+        self.rings[1].read(left, right)
     }
 
     pub(crate) fn put_strip(&self, strip: &mut StripNode, late: usize) {
@@ -160,13 +191,11 @@ impl Meters {
     }
 
     pub(crate) fn put_scope(&self, left: &[f32], right: &[f32]) {
-        let at = self.written.load(Ordering::Relaxed);
-        for (ring, x) in self.ring.iter().zip([left, right]) {
-            for (i, v) in x.iter().enumerate() {
-                ring[((at + i as u64) % RING as u64) as usize].set(*v);
-            }
-        }
-        self.written.store(at + left.len() as u64, Ordering::Release);
+        self.rings[0].write(left, right);
+    }
+
+    pub(crate) fn put_master(&self, left: &[f32], right: &[f32]) {
+        self.rings[1].write(left, right);
     }
 }
 
@@ -191,6 +220,9 @@ mod tests {
         let (mut l, mut r) = ([0.0; 500], [0.0; 500]);
         assert_eq!(m.scope(&mut l, &mut r), next as u64);
         assert_eq!((l[0], l[499], r[499]), (next - 499.0, next, -next));
+        assert_eq!(m.master_scope(&mut l, &mut r), 0, "the master's is its own");
+        m.put_master(&[0.25; 500], &[0.5; 500]);
+        assert_eq!((m.master_scope(&mut l, &mut r), l[499], r[0]), (500, 0.25, 0.5));
     }
 
     #[test]
