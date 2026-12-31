@@ -4,12 +4,14 @@
 use std::f32::consts::{PI, SQRT_2, TAU};
 
 use super::MOST;
-use crate::dsp::{fast_exp2, fast_sin};
+use crate::dsp::fast_sin;
 
+/// The soft knee of a valve: near `x` when small, exactly +-1 from +-3 on, within 3% of tanh between.
 #[inline]
-pub fn tanh(x: f32) -> f32 {
-    let x = x.clamp(-9.0, 9.0);
-    1.0 - 2.0 / (fast_exp2(x * 2.885_39) + 1.0)
+pub fn bend(x: f32) -> f32 {
+    let x = x.clamp(-3.0, 3.0);
+    let q = x * x;
+    x * (27.0 + q) / (27.0 + 9.0 * q)
 }
 
 /// `a` to `b` by `t`.
@@ -138,10 +140,12 @@ impl<const K: usize> Lane<K> {
     fn sides(&self, c: &[f32; K], out: &mut [f32]) {
         let n = out.len();
         out.fill(0.0);
-        for (j, &c) in c.iter().enumerate() {
-            let (a, b) = (&self.0[K - 1 - j..][..n], &self.0[K + j..][..n]);
-            for ((o, a), b) in out.iter_mut().zip(a).zip(b) {
-                *o += c * (a + b);
+        let pair = |j: usize| (&self.0[K - 1 - j..][..n], &self.0[K + j..][..n]);
+        // Two taps a pass, so the sums stay in registers longer.
+        for (j, c) in c.as_chunks::<2>().0.iter().enumerate() {
+            let ((a0, b0), (a1, b1)) = (pair(2 * j), pair(2 * j + 1));
+            for i in 0..n {
+                out[i] += c[0] * (a0[i] + b0[i]) + c[1] * (a1[i] + b1[i]);
             }
         }
     }
@@ -436,11 +440,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_quick_tanh_is_close() {
+    fn the_knee_follows_tanh_and_ends_at_one() {
         for k in -1000..1000 {
             let x = k as f32 * 0.013;
-            assert!((tanh(x) - x.tanh()).abs() < 1e-6, "tanh {x}");
+            assert!((bend(x) - x.tanh()).abs() < 0.03 && bend(x).abs() <= 1.000_001, "{x}");
         }
+        assert_eq!(bend(3.0), 1.0);
     }
 
     /// Runs `x` through `f` a block at a time.
@@ -464,7 +469,7 @@ mod tests {
     fn oversampling_keeps_a_shaper_from_folding() {
         // The third overtone of 11 kHz lands at 33 kHz, which folds to 15 kHz.
         let x = sine(11_000.0, 1.0, 9600);
-        let shape = |b: &mut [f32]| b.iter_mut().for_each(|v| *v = tanh(*v * 3.0));
+        let shape = |b: &mut [f32]| b.iter_mut().for_each(|v| *v = bend(*v * 3.0));
         let plain = blocks(&x, shape);
         let mut o = Over::new();
         let over = blocks(&x, |b| o.run(0, b, shape));

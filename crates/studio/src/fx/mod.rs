@@ -183,6 +183,12 @@ effects! {
     ParamEq "EQ 7" Eq PARAM_EQ_PARAMS ParamEq;
     Multiband "Multiband" Dynamics MULTI_PARAMS Multiband;
     DeEss "De-ess" Dynamics DEESS_PARAMS DeEss;
+    Air "Air" Drive AIR_PARAMS Air;
+    Bass "Bass" Drive BASS_PARAMS Bass;
+    Crush "Crush" Drive CRUSH_PARAMS Crush;
+    Tape "Tape" Drive TAPE_PARAMS Tape;
+    Amp "Amp" Drive AMP_PARAMS Amp;
+    Shaper "Shaper" Drive SHAPER_PARAMS Shaper;
 }
 
 impl EffectKind {
@@ -249,6 +255,9 @@ impl EffectSpec {
             (EffectKind::Limiter, 3) | (EffectKind::DeEss, 5) => &SWITCH,
             (EffectKind::Multiband, 21) => &SOLOS,
             (EffectKind::DeEss, 4) => &DEESS_WHAT,
+            (EffectKind::Bass, 4) | (EffectKind::Crush, 3 | 4) => &SWITCH,
+            (EffectKind::Amp, 0) => &AMP_VOICES,
+            (EffectKind::Amp, 6) => &SPEAKERS,
             _ => return None,
         })
     }
@@ -378,7 +387,7 @@ mod tests {
                     assert!(d.min == 0.0 && d.max == (names.len() - 1) as f32, "{k:?} {}", d.name);
                     assert_eq!(spec.text(i, d.max), names[names.len() - 1]);
                 } else {
-                    let plain = d.name.ends_with('Q');
+                    let plain = d.name.ends_with('Q') || d.name == "Bits";
                     assert!(plain || unit(k, d) != Unit::Number, "{k:?} {} has no unit", d.name);
                 }
             }

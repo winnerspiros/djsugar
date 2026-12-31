@@ -36,6 +36,12 @@ impl EffectKind {
             EffectKind::ParamEq => EQ7,
             EffectKind::Multiband => MULTI,
             EffectKind::DeEss => DEESS,
+            EffectKind::Air => AIR,
+            EffectKind::Bass => BASS,
+            EffectKind::Crush => CRUSH,
+            EffectKind::Tape => TAPE,
+            EffectKind::Amp => AMP,
+            EffectKind::Shaper => SHAPER,
             EffectKind::Plugin(_) => &[],
         }
     }
@@ -171,6 +177,43 @@ const DEESS: &[Preset] = &[
     p("Firm", &[(1, -14.0), (2, 14.0)]),
     p("Low voice", &[(0, 4200.0)]),
     p("Cymbals", &[(0, 8000.0), (1, -12.0), (2, 8.0), (3, 90.0)]),
+];
+const AIR: &[Preset] = &[
+    p("Vocal sheen", &[(0, 7000.0), (1, 0.3), (3, 3.0)]),
+    p("Open the mix", &[(0, 10_000.0), (1, 0.15), (3, 1.5)]),
+    p("Dull sample", &[(0, 4000.0), (1, 0.9), (3, 6.0)]),
+];
+const BASS: &[Preset] = &[
+    p("Small speakers", &[(1, 0.0), (3, 0.7)]),
+    p("Sub under", &[(0, 80.0), (1, 2.0), (2, 0.6), (3, 0.0)]),
+    p("Big", &[(0, 70.0), (1, 7.0), (2, 0.25), (3, 0.3), (5, -3.0)]),
+];
+const CRUSH: &[Preset] = &[
+    p("Old sampler", &[(0, 12.0), (1, 26_040.0), (4, 1.0)]),
+    p("Game console", &[(0, 4.0), (1, 8000.0)]),
+    p("Broken clock", &[(0, 8.0), (1, 6000.0), (2, 0.8)]),
+];
+const TAPE: &[Preset] = &[
+    p("Studio reel", &[(0, 4.0), (2, 0.1), (3, 0.03), (4, 0.03)]),
+    p("Cassette", &[(0, 9.0), (2, 0.6), (3, 0.35), (4, 0.4), (5, 0.3)]),
+    p("Lo-fi beat", &[(0, 10.0), (1, 3.0), (2, 0.75), (3, 0.6), (4, 0.3), (5, 0.35)]),
+    p("Seasick", &[(2, 0.5), (3, 1.0), (4, 0.5)]),
+];
+const AMP: &[Preset] = &[
+    p("Clean keys", &[(0, 0.0), (1, 0.35), (6, 2.0)]),
+    p("Crunch", &[(1, 0.55)]),
+    p("Lead", &[(0, 2.0), (1, 0.8), (3, 3.0), (5, 0.5)]),
+    p("Bass rig", &[(0, 3.0), (1, 0.5), (2, 3.0), (6, 4.0)]),
+    p("Small and nasty", &[(1, 0.9), (3, 5.0), (6, 1.0)]),
+];
+const SHAPER: &[Preset] = &[
+    p(
+        "Loud and round",
+        &[(0, 0.35), (1, 0.6), (2, 0.75), (3, 0.85), (4, 0.91), (5, 0.95), (6, 0.98), (7, 1.0), (11, -6.0)],
+    ),
+    p("Fold", &[(3, 1.0), (4, 0.6), (5, 0.1), (6, -0.4), (7, -0.8), (9, 9.0), (11, -6.0)]),
+    p("Quiet away", &[(0, 0.0), (1, 0.05), (2, 0.2)]),
+    p("Octave up", &[(8, 0.8), (0, -0.1), (1, -0.2), (2, -0.1), (9, 6.0)]),
 ];
 
 #[cfg(test)]
