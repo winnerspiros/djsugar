@@ -1275,6 +1275,21 @@ fn an_audio_clip_is_chopped_where_its_sound_hits() {
     assert_eq!(s.create.chosen_clips().len(), 4);
     s.create_key(Key::Char('z'), CTRL);
     assert_eq!(s.create.project.clips.len(), 2);
+    // Found while a finger holds a clip by its place, the hits wait for it to lift before anything is cut.
+    s.create.choose(vec![0], Some(0));
+    pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Hits));
+    s.create.list.hold = Some(super::super::playlist::Hold::Erase);
+    let heard = |s: &State| s.create.list.hits.as_ref().is_some_and(|h| h.0.lock().is_ok_and(|g| g.is_some()));
+    let from = std::time::Instant::now();
+    while !heard(&s) && from.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert!(heard(&s) && s.create.project.clips.len() == 2, "listened to, and nothing cut under the finger");
+    s.create.list.hold = None;
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(s.create.project.clips.len(), 5, "cut as the finger lifts");
+    s.create_key(Key::Char('z'), CTRL);
     // A pattern clip has no such row.
     s.create.choose(vec![1], Some(1));
     assert!(!s.create.more_rows(&s, Page::Chop).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Chop(Grid::Hits)))));

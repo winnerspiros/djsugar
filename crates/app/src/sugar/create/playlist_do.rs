@@ -1,7 +1,7 @@
 //! What the SONG section's buttons, lists and keys do: to the chosen clips, a track, a marker's section, the song's
 //! time and its arrangements, and a performance launched live.
 
-use super::playlist::{Ar, Ct, Hold, Home, Kn, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, Tm, Tr};
+use super::playlist::{Ar, Ct, Hold, Kn, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, Tm, Tr};
 use super::playlist_perf::{MOTIONS, SYNC};
 use super::*;
 use crate::create::{SIZES, Track};
@@ -627,7 +627,7 @@ impl Create {
             Ok(path) => path,
             Err(e) => return say(s, e),
         };
-        let Some(arrangement) = self.home_of(&arrangement, |c| v.contains(c)) else {
+        let Some(arrangement) = self.arrangement_at(arrangement) else {
             return say(s, format!("Its arrangement was deleted: the sound is {}", path.display()));
         };
         self.edit();
@@ -671,22 +671,14 @@ impl Create {
         });
     }
 
-    /// The arrangement open, for work that ends when another may be: by its place and name.
-    pub(super) fn arrangement_open(&self) -> Home {
-        let n = self.project.arrangement;
-        (n, self.project.arrangements[n].name.clone())
+    /// The number of the arrangement open, for work that ends when another may be.
+    pub(super) fn arrangement_open(&self) -> u32 {
+        self.project.arrangements[self.project.arrangement].id
     }
 
-    /// Where the arrangement `was` is now, others deleted or put back since: the one of its name, there before
-    /// elsewhere, and where two have it the one that `has` the clips the work was for; renamed, it is the one where it
-    /// was that has them. None when it is gone.
-    pub(super) fn home_of(&self, was: &Home, has: impl Fn(&Clip) -> bool) -> Option<usize> {
-        let count = self.project.arrangements.len();
-        let holds = |&n: &usize| self.clips_in(n).iter().any(&has);
-        let named = |&n: &usize| self.project.arrangements[n].name == was.1;
-        let all = || (was.0..count).take(1).chain(0..count);
-        let by_name = all().filter(named).find(holds).or_else(|| all().find(named));
-        by_name.or_else(|| (was.0..count).take(1).find(holds))
+    /// Where the arrangement numbered `id` is; None when it is gone.
+    pub(super) fn arrangement_at(&self, id: u32) -> Option<usize> {
+        self.project.arrangements.iter().position(|a| a.id == id)
     }
 
     /// The clips of arrangement `n`, open or not.

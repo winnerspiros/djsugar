@@ -4,7 +4,6 @@
 
 use std::path::Path;
 
-use super::playlist::Home;
 use super::playlist_do::insert_track;
 use super::*;
 use crate::create::sound::key_shift;
@@ -17,7 +16,7 @@ const LOOP: f32 = 3.0;
 const LOOK: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// A song being split: its name, where the stems will be, the clip they take the place of and the arrangement it is in.
-pub(super) type Stems = (String, Arc<Mutex<Option<Result<Vec<(String, PathBuf)>, String>>>>, Clip, Home);
+pub(super) type Stems = (String, Arc<Mutex<Option<Result<Vec<(String, PathBuf)>, String>>>>, Clip, u32);
 
 impl Create {
     /// Fits audio clip `i`, just put down, to the song: at once when the library knows its tempo and key, else as
@@ -193,13 +192,12 @@ impl Create {
         };
         // The clip itself, or as it stands now, wherever it was moved meanwhile.
         let same = |c: &Clip| c.kind == song.kind && c.offset == song.offset && c.len == song.len;
-        let is = |c: &Clip| *c == song;
-        let home = self.home_of(&arrangement, is).filter(|&n| self.clips_in(n).iter().any(is));
-        let Some(arrangement) = home.or_else(|| self.home_of(&arrangement, same)) else {
-            return say(s, format!("{name} is not on the song any more"));
+        let find = |n: usize| {
+            let there = self.clips_in(n);
+            let i = there.iter().position(|c| *c == song).or_else(|| there.iter().position(same));
+            i.map(|i| (n, i))
         };
-        let there = self.clips_in(arrangement);
-        let Some(i) = there.iter().position(is).or_else(|| there.iter().position(same)) else {
+        let Some((arrangement, i)) = self.arrangement_at(arrangement).and_then(find) else {
             return say(s, format!("{name} is not on the song any more"));
         };
         self.edit();
