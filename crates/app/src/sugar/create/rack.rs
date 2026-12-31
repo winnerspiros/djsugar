@@ -8,7 +8,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::rack_arp::{self as arp, Fg};
-use super::rack_card::{Card, wipe};
+use super::rack_card::{Card, cut_to, whole, wipe};
 use super::rack_dice::{DICE, Dice, Thrown};
 use super::rack_graph::Graph;
 use super::rack_pick::{Picks, groups};
@@ -637,6 +637,11 @@ impl Create {
                 }
             }
             _ if self.card_press(s, t) => {}
+            Rk::Longer(by) if by > 0 && whole(&self.project.patterns[self.pattern]) >= MOST_STEPS => {
+                say(s, format!("A pattern has {MOST_STEPS} steps at most"));
+            }
+            Rk::Paste if self.rack.copied.is_none() => say(s, "Copy a channel's steps first".into()),
+            Rk::PasteLine if !self.rack.plot.kept() => say(s, "Copy a line first".into()),
             _ => {
                 self.edit();
                 if !self.pick_edit(s, t) {
@@ -658,6 +663,7 @@ impl Create {
                 self.project.move_pattern(i, to);
                 self.list.perf.renumber(|k| Some(crate::create::rack::carried(k, i, to)));
                 self.pattern = to;
+                self.rack.picks.list_again();
             }
             Rk::PatternSplit => match self.project.split_pattern(i) {
                 0 => say(s, "Only one channel plays in this pattern".into()),
@@ -671,11 +677,12 @@ impl Create {
                 self.project.remove_pattern(i);
                 self.list.perf.renumber(|k| (k != i).then(|| k - usize::from(k > i)));
                 self.list.perf.relight(&mut self.project);
+                self.rack.picks.list_again();
             }
             Rk::PatternRemove => {}
             Rk::Longer(by) => {
                 let pat = self.pat();
-                pat.resize(pat.len.saturating_add_signed(i32::from(by)).clamp(1, MOST_STEPS));
+                cut_to(pat, whole(pat).saturating_add_signed(i32::from(by)).clamp(1, MOST_STEPS));
             }
             Rk::Turn(by) => self.work(Work::Turn(by)),
             Rk::Hits(by) => {
@@ -711,10 +718,11 @@ impl Create {
                 Row { span: row.span, ..Row::default() }.put(pat, c);
                 self.rack.copied = Some(row);
             }
-            Rk::Paste => match &self.rack.copied {
-                Some(row) => row.put(&mut self.project.patterns[i], c),
-                None => say(s, "Copy a channel's steps first".into()),
-            },
+            Rk::Paste => {
+                if let Some(row) = &self.rack.copied {
+                    row.put(&mut self.project.patterns[i], c);
+                }
+            }
             Rk::Loop(by) => {
                 let pat = &mut self.project.patterns[i];
                 let n = (steps::span(pat, c) as i32 + i32::from(by)).clamp(1, pat.len as i32);
@@ -868,6 +876,14 @@ impl Create {
         (((x - self.rack.x0) / self.rack.cell.max(1.0)).max(0.0) as usize).clamp(from, to.max(from + 1) - 1)
     }
 
+    /// A key or another touch may take away what a finger holds in the rack, so it holds nothing from then on.
+    pub(super) fn rack_let_go(&mut self) {
+        self.rack.hold = None;
+        self.rack.card.let_go();
+        self.rack.picks.let_go();
+        self.tracker_release();
+    }
+
     /// A drag of what a press in the rack took; false when it took nothing.
     pub(super) fn rack_drag(&mut self, t: Cr, x: f32, y: f32) -> bool {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
@@ -940,7 +956,7 @@ impl Create {
             }
             // A name tapped is heard.
             (Cr::Channel(c), None) if still && self.grab.take().is_some() => {
-                if !self.pick_tap(c) {
+                if c < self.project.channels.len() && !self.pick_tap(c) {
                     self.start(s);
                     self.audition();
                 }
@@ -1091,7 +1107,7 @@ impl Create {
         x += nw + kit::S1;
         let c = self.channel;
         let bar = self.project.bar_steps().max(1);
-        let long = steps::length(self.project.patterns[self.pattern].len, bar);
+        let long = steps::length(whole(&self.project.patterns[self.pattern]), bar);
         let (from, to) = self.rack.seen;
         let flips = to > 0 && to - from < self.project.patterns[self.pattern].len as usize && !self.rack.tracker.on;
         line.clear();
@@ -1471,7 +1487,7 @@ impl Create {
             f.chip(p, s, label, false, t);
         }
         f.title(p, "Length");
-        let long = steps::length(pat.len, bar as u32);
+        let long = steps::length(whole(pat), bar as u32);
         let longer = |by| Cr::Rack(Rk::Longer(by));
         f.chip(p, s, "- Bar", false, longer(-bar));
         f.chip(p, s, "-", false, longer(-1));
@@ -1482,7 +1498,7 @@ impl Create {
         for bars in [1u8, 2, 4, 8, 16] {
             if u32::from(bars) * bar as u32 <= MOST_STEPS {
                 let label = steps::length(u32::from(bars) * bar as u32, bar as u32);
-                f.chip(p, s, &label, pat.len == u32::from(bars) * bar as u32, Cr::Rack(Rk::LongAs(bars)));
+                f.chip(p, s, &label, whole(pat) == u32::from(bars) * bar as u32, Cr::Rack(Rk::LongAs(bars)));
             }
         }
         f.line();
@@ -1519,8 +1535,8 @@ impl Create {
             p.text_in(b.x + 18.0, b.y + b.h * 0.5 + 4.0, b.w - 150.0, BODY, &self.named(Named::Pattern(i), &q.name));
             let what = match used {
                 0 => "Empty".to_owned(),
-                1 => format!("{}, 1 channel", steps::length(q.len, bar as u32)),
-                n => format!("{}, {n} channels", steps::length(q.len, bar as u32)),
+                1 => format!("{}, 1 channel", steps::length(whole(q), bar as u32)),
+                n => format!("{}, {n} channels", steps::length(whole(q), bar as u32)),
             };
             let tw = p.text_width(SMALL, &what).min(120.0);
             p.text_in(b.x + b.w - tw - 10.0, b.y + b.h * 0.5 + 3.5, tw, SMALL, &what);

@@ -95,6 +95,9 @@ pub struct Picks {
     /// The keys held as a name was pressed.
     mods: Mods,
     pub(super) show: Show,
+    /// The channels listed since `show` was asked for with this pattern open, by id: one that is no longer of them
+    /// stays until it is asked again, so that no row moves away under a finger.
+    stay: (Show, usize, Vec<u16>),
     /// Where the chosen channels' same knob stood when one of them was taken, by id.
     from: Vec<(u16, f32)>,
     /// The strip a channel's route is dragged from, and whether it was changed yet.
@@ -102,9 +105,20 @@ pub struct Picks {
 }
 
 impl Picks {
+    /// The list of what is shown is made afresh: the patterns changed places.
+    pub(super) fn list_again(&mut self) {
+        self.stay.2.clear();
+    }
+
     /// Only the open channel is chosen again.
     pub(super) fn leave(&mut self) {
         self.also.clear();
+    }
+
+    /// Whatever is held is held no more.
+    pub(super) fn let_go(&mut self) {
+        self.route = None;
+        self.from.clear();
     }
 }
 
@@ -113,13 +127,26 @@ impl Create {
     pub(super) fn channels_shown(&mut self, out: &mut Vec<usize>) {
         out.clear();
         let all = 0..self.project.channels.len();
-        out.extend(all.clone().filter(|&c| self.rack.picks.show.has(&self.project, self.pattern, c)));
+        let picks = &mut self.rack.picks;
+        if picks.stay.0 != picks.show || picks.stay.1 != self.pattern {
+            picks.stay = (picks.show.clone(), self.pattern, Vec::new());
+        }
+        let stay = &self.rack.picks.stay.2;
+        let has = |c: &usize| {
+            stay.contains(&self.project.channels[*c].id) || self.rack.picks.show.has(&self.project, self.pattern, *c)
+        };
+        // The open channel is always there to be seen, whatever is done to it.
+        if all.clone().any(|c| self.rack.picks.show.has(&self.project, self.pattern, c)) {
+            out.extend(all.filter(|c| *c == self.channel || has(c)));
+            let ids = out.iter().map(|&c| self.project.channels[c].id);
+            self.rack.picks.stay.2.clear();
+            self.rack.picks.stay.2.extend(ids);
+            return;
+        }
         // A pattern still empty plays none, and is there to be filled; a group gone is no filter.
-        if out.is_empty() {
-            if self.rack.picks.show != Show::Playing {
-                self.rack.picks.show = Show::All;
-            }
-            out.extend(all);
+        out.extend(all);
+        if self.rack.picks.show != Show::Playing {
+            self.rack.picks.show = Show::All;
         }
     }
 
@@ -242,12 +269,14 @@ impl Create {
                 if let Some((show, _)) = self.kinds_shown().into_iter().nth(usize::from(n)) {
                     self.rack.picks.show = show;
                     self.rack.picks.also.clear();
+                    self.rack.picks.stay.2.clear();
                     self.scroll[0] = 0.0;
+                    let has = |c: &usize| self.rack.picks.show.has(&self.project, self.pattern, *c);
+                    if !has(&self.channel) {
+                        self.channel = (0..self.project.channels.len()).find(has).unwrap_or(self.channel);
+                    }
                     let mut shown = std::mem::take(&mut self.rack.shown);
                     self.channels_shown(&mut shown);
-                    if !shown.contains(&self.channel) {
-                        self.channel = shown[0];
-                    }
                     self.rack.shown = shown;
                 }
             }
@@ -413,10 +442,15 @@ impl Create {
     pub(super) fn remove_channels(&mut self) {
         let all = self.chosen_channels();
         self.edit();
+        // The next one of those on the screen's list is open then, or the last before them.
+        let mut left = self.rack.shown.iter().filter(|c| !all.contains(c));
+        let next = left.clone().find(|&&c| c > all[0]).or(left.next_back());
+        let next = next.and_then(|&c| self.project.channels.get(c)).map(|c| c.id);
         for &c in all.iter().rev() {
             self.project.remove_channel(c);
         }
-        self.channel = all[0].saturating_sub(usize::from(all.len() > 1 && all[0] >= self.project.channels.len()));
+        let at = next.and_then(|id| self.project.channels.iter().position(|c| c.id == id));
+        self.channel = at.unwrap_or(all[0]);
         self.rack.picks.also.clear();
         self.clamp();
     }
@@ -842,5 +876,73 @@ mod tests {
         rk(&mut s, Rk::GroupGone(0));
         assert!(s.create.project.channels.iter().all(|c| c.group.is_empty()));
         assert_eq!((s.create.rack.picks.show.clone(), s.create.rack.shown.len()), (Show::All, 5));
+    }
+
+    #[test]
+    fn a_channel_taken_away_under_a_finger_is_let_go_of() {
+        let mut s = state(DESK);
+        s.create.channel = 0;
+        for t in [Cr::Route(4), Cr::Mute(4), Cr::Channel(4), Cr::Step(4, 3)] {
+            paint_at(&mut s, DESK.0, DESK.1);
+            let at = mid(&s, t);
+            s.pointer_down(1, at.0, at.1);
+            s.create.channel = 4;
+            s.create_key(Key::Delete, CTRL);
+            assert_eq!(s.create.project.channels.len(), 4);
+            s.create_hold(t, at);
+            s.pointer_move(1, at.0, at.1 - 60.0);
+            s.pointer_up(1, at.1 - 60.0);
+            s.pointer_down(1, at.0, at.1);
+            s.pointer_up(1, at.1);
+            while s.create.project.channels.len() < 5 {
+                s.create_key(Key::Char('z'), CTRL);
+            }
+        }
+    }
+
+    #[test]
+    fn a_filter_never_hides_the_open_channel_nor_lets_a_hidden_one_be_removed() {
+        let mut s = state(DESK);
+        s.create.project.move_channel(4, 3);
+        s.create.rack_open(Page::Show);
+        let n = s.create.kinds_shown().iter().position(|x| x.0 == Show::Drums).unwrap() as u8;
+        rk(&mut s, Rk::Show(n));
+        assert_eq!(s.create.rack.shown, [0, 1, 2, 4], "not the bass");
+        click(&mut s, 2, Mods::default());
+        s.create_key(Key::Delete, CTRL);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(s.create.project.channels[s.create.channel].name, "Clap", "the next one shown");
+        s.create_key(Key::Delete, CTRL);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!((names(&s), s.create.channel), (vec!["Kick", "Snare", "Bass"], 1));
+        // One added of another kind is open, so it shows, and all shown can be chosen with it.
+        s.create.channel = s.create.project.add_channel("Lead", Sound::Bass808);
+        paint_at(&mut s, DESK.0, DESK.1);
+        s.create_key(Key::Char('a'), CTRL);
+        assert_eq!(s.create.chosen_channels(), [0, 1, 3]);
+    }
+
+    #[test]
+    fn a_channel_that_stops_playing_keeps_its_row_until_the_filter_is_asked_again() {
+        let mut s = state(DESK);
+        s.create.rack_open(Page::Show);
+        let at = |s: &State| s.create.kinds_shown().iter().position(|x| x.0 == Show::Playing).unwrap() as u8;
+        let n = at(&s);
+        rk(&mut s, Rk::Show(n));
+        s.create.channel = 0;
+        paint_at(&mut s, DESK.0, DESK.1);
+        s.create.project.patterns[0].steps[0].fill(0);
+        s.create.channel = 1;
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(s.create.rack.shown, [0, 1, 2], "the kick's row is still over the snare's");
+        let n = at(&s);
+        rk(&mut s, Rk::Show(n));
+        assert_eq!(s.create.rack.shown, [1, 2]);
+        // Another pattern at the same place has its own.
+        let b = s.create.project.add_pattern();
+        s.create.project.patterns[b].steps[3][0] = 90;
+        s.create.rack_open(Page::Pattern);
+        rk(&mut s, Rk::PatternRemove);
+        assert_eq!(s.create.rack.shown, [1, 3], "the clap, and the snare as it is open");
     }
 }

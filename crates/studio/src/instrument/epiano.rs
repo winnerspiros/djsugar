@@ -94,6 +94,9 @@ struct Voice {
     slide: f32,
     pressure: f32,
     hurry: f32,
+    /// Where it stands and how bright it is as last heard: another note on the same strings eases from there.
+    side: Option<[f32; 2]>,
+    bright: f32,
     /// Where the note and its bell are in their turns, and how far each goes a frame.
     turn: f32,
     step: f32,
@@ -280,10 +283,13 @@ impl Instrument for Epiano {
                     Self::tune(&p, rate, v);
                 }
                 let lets_go = if v.hurry == 0.0 { lets_go } else { lets_go.powf(1.0 + v.hurry) };
-                let bite = Bite::new(v.slide);
+                v.bright = if v.side.is_none() { v.slide } else { v.bright + (v.slide - v.bright) * 0.3 };
+                let bite = Bite::new(v.bright);
                 let (keeps, bell_keeps) = if v.held { (v.keeps, v.bell_keeps) } else { (lets_go, lets_go) };
                 let inv = v.push.sqrt().recip();
-                let side = [(1.0 - v.pan).min(1.0), (1.0 + v.pan).min(1.0)];
+                let to = [(1.0 - v.pan).min(1.0), (1.0 + v.pan).min(1.0)];
+                let mut side = v.side.replace(to).unwrap_or(to);
+                let ride = [(to[0] - side[0]) / n as f32, (to[1] - side[1]) / n as f32];
                 // The bell and the knock are over long before the note: what is not heard is not worked out.
                 let (ringing, knocking) = (v.bell > 1e-5 && v.bell_step > 0.0, v.knock * p[KNOCK] > 1e-5);
                 if !ringing {
@@ -293,6 +299,7 @@ impl Instrument for Epiano {
                     v.knock = 0.0;
                 }
                 for i in 0..n {
+                    side = [side[0] + ride[0], side[1] + ride[1]];
                     if v.rising > 0 {
                         v.level += v.rise;
                         v.rising -= 1;

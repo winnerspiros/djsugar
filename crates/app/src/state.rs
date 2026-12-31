@@ -10376,7 +10376,7 @@ impl State {
     }
 
     /// What a finger held still, or a right click, opens, with one buzz for each hold that did something.
-    fn holds(&mut self) {
+    pub(crate) fn holds(&mut self) {
         let before = self.held_marks();
         self.held_actions();
         let after = self.held_marks();
@@ -14712,6 +14712,11 @@ impl State {
     /// Whether what is held is a right click, answered as a finger held there would be.
     pub(crate) fn right_clicked(&self) -> bool {
         self.drags.iter().any(|d| d.id == CONTEXT)
+    }
+
+    /// The fingers down on targets `on` stay down for nothing more: held still, they open nothing.
+    pub(crate) fn fingers_spent(&mut self, on: impl Fn(Target) -> bool) {
+        self.drags.iter_mut().filter(|d| d.target.is_some_and(&on)).for_each(|d| d.moved = true);
     }
 
     /// Where the fingers down on targets `on` are.

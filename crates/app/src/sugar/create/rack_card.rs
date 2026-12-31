@@ -18,19 +18,25 @@ const TURN: f32 = 200.0;
 const PER_STEP: f32 = 10.0;
 
 /// The card's step, by its channel and place, and what a finger on it or on the length holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct Card {
     step: Option<(usize, usize)>,
-    /// The lane turned and the value it had.
-    turning: Option<(Lane, f32)>,
-    /// The length dragged from, and whether it changed yet.
-    long: Option<(u32, bool)>,
+    /// The lane turned, the value it had, and whether it changed yet.
+    turning: Option<(Lane, f32, bool)>,
+    /// The pattern as it was when its length was taken, for a drag back to bring back what it cut, and whether it
+    /// changed yet.
+    long: Option<(Pattern, bool)>,
 }
 
 impl Card {
     /// Whether the pattern's length is under the finger.
     pub(super) fn sizing(&self) -> bool {
         self.long.is_some()
+    }
+
+    /// Whatever is held is held no more.
+    pub(super) fn let_go(&mut self) {
+        (self.turning, self.long) = (None, None);
     }
 }
 
@@ -66,9 +72,8 @@ impl Create {
             Rk::Card => {}
             Rk::CardKnob(n) => {
                 if let (Some((c, k)), Some(&(_, lane))) = (self.card_step(), Lane::ALL.get(usize::from(n))) {
-                    self.edit();
                     let pat = &self.project.patterns[self.pattern];
-                    self.rack.card.turning = Some((lane, lane.get(pat.steps[c][k], &pat.hit(c, k))));
+                    self.rack.card.turning = Some((lane, lane.get(pat.steps[c][k], &pat.hit(c, k)), false));
                 }
             }
             Rk::CardPlain => {
@@ -96,15 +101,19 @@ impl Create {
                     self.rack.card.step = Some((c, next));
                 }
             }
-            Rk::Length => self.rack.card.long = Some((self.project.patterns[self.pattern].len, false)),
+            // What a pattern plays is its length, though it was written as notes past its steps.
+            Rk::Length => self.rack.card.long = Some((self.project.patterns[self.pattern].clone(), false)),
             Rk::LongAs(bars) => {
                 self.edit();
                 let len = u32::from(bars) * self.project.bar_steps().max(1);
-                self.project.patterns[self.pattern].resize(len);
+                cut_to(&mut self.project.patterns[self.pattern], len);
             }
             Rk::Twice => {
-                self.edit();
-                if !twice(&mut self.project.patterns[self.pattern]) {
+                let mut pat = self.project.patterns[self.pattern].clone();
+                if twice(&mut pat) {
+                    self.edit();
+                    self.project.patterns[self.pattern] = pat;
+                } else {
                     say(s, format!("A pattern has {MOST_STEPS} steps at most"));
                 }
             }
@@ -112,9 +121,9 @@ impl Create {
                 self.edit();
                 let bar = self.project.bar_steps().max(1);
                 let pat = &mut self.project.patterns[self.pattern];
-                let len = pat.len.div_ceil(2);
+                let len = whole(pat).div_ceil(2);
                 // Whole bars stay whole.
-                cut_to(pat, if pat.len > bar { len.next_multiple_of(bar) } else { len });
+                cut_to(pat, if whole(pat) > bar { len.next_multiple_of(bar) } else { len });
             }
             Rk::Fit => {
                 self.edit();
@@ -132,12 +141,17 @@ impl Create {
 
     /// A drag of what the card or the length holds; whether they hold anything.
     pub(super) fn card_drag(&mut self, dx: f32, dy: f32) -> bool {
-        if let (Some((lane, from)), Some((c, k))) = (self.rack.card.turning, self.card_step()) {
+        if let (Some((lane, from, changed)), Some((c, k))) = (self.rack.card.turning, self.card_step()) {
             let u = from + (dx - dy) / TURN * if self.fine_drag { 0.25 } else { 1.0 };
+            if !changed {
+                self.edit();
+                self.rack.card.turning = Some((lane, from, true));
+            }
             steps::put_lane(&mut self.project.patterns[self.pattern], (c, k), lane, u);
             return true;
         }
-        let Some((from, changed)) = self.rack.card.long else { return false };
+        let Some((was, changed)) = self.rack.card.long.take() else { return false };
+        let from = whole(&was);
         // By beats, or by steps with Shift.
         let by = if self.fine_drag { 1.0 } else { steps::BEAT as f32 };
         let to = if dx.abs() < PER_STEP * 0.5 {
@@ -145,13 +159,20 @@ impl Create {
         } else {
             (((from as f32 + dx / PER_STEP) / by).round() * by).clamp(1.0, MOST_STEPS as f32) as u32
         };
-        if to != self.project.patterns[self.pattern].len {
+        // Notes can run on past the most steps there are: such a pattern is only made shorter by a drag that way.
+        let to = if dx > 0.0 { to.max(from) } else { to };
+        let differs = to != whole(&self.project.patterns[self.pattern]);
+        if differs {
             if !changed {
                 self.edit();
-                self.rack.card.long = Some((from, true));
             }
-            self.project.patterns[self.pattern].resize(to);
+            let pat = &mut self.project.patterns[self.pattern];
+            pat.clone_from(&was);
+            if to != from {
+                cut_to(pat, to);
+            }
         }
+        self.rack.card.long = Some((was, changed || differs));
         true
     }
 
@@ -244,9 +265,14 @@ pub(super) fn wipe(p: &mut Pattern, c: usize, k: usize) {
     }
 }
 
+/// The steps `p` lasts: more than it has when its notes run on past them.
+pub(super) fn whole(p: &Pattern) -> u32 {
+    p.ticks() / STEP
+}
+
 /// `p` twice as long, its second half the first again; false when that is more than a pattern holds.
 pub(super) fn twice(p: &mut Pattern) -> bool {
-    let whole = (p.ticks() / STEP) as usize;
+    let whole = whole(p) as usize;
     if whole * 2 > MOST_STEPS as usize {
         return false;
     }
@@ -270,9 +296,11 @@ pub(super) fn twice(p: &mut Pattern) -> bool {
     true
 }
 
-/// `p` cut to `len` steps, notes and all: one that runs over the end stops there.
-fn cut_to(p: &mut Pattern, len: u32) {
+/// `p` made `len` steps long: what lies past the end goes, a note that runs over it stops there, and a channel's own
+/// loop that is no shorter is the pattern's.
+pub(super) fn cut_to(p: &mut Pattern, len: u32) {
     p.resize(len);
+    p.loops.iter_mut().filter(|n| **n >= p.len).for_each(|n| *n = 0);
     let end = p.len * STEP;
     for row in &mut p.notes {
         row.retain(|n| n.at < end);
@@ -396,5 +424,104 @@ mod tests {
         assert_eq!((p.notes[4][1].len, p.ticks()), (STEP, 16 * STEP), "and a note stops at the end");
         p.resize(MOST_STEPS);
         assert!(!twice(&mut p));
+    }
+
+    #[test]
+    fn a_step_held_while_the_pattern_changes_is_let_go_of() {
+        let mut s = state(DESK);
+        s.create.project.add_pattern();
+        s.create.project.patterns[0].resize(64);
+        s.create.project.patterns[0].steps[0][2] = 90;
+        s.create.project.patterns[1].resize(2);
+        paint_at(&mut s, DESK.0, DESK.1);
+        let at = mid(&s, Cr::Step(0, 2));
+        s.pointer_down(1, at.0, at.1);
+        s.create_key(Key::PageDown, Mods::default());
+        assert_eq!(s.create.pattern, 1);
+        s.pointer_up(1, at.1);
+        assert_eq!(s.create.project.patterns[0].steps[0][2], 90, "neither pattern is touched");
+        assert!(s.create.rack.card.step.is_none());
+    }
+
+    #[test]
+    fn a_length_dragged_back_brings_back_what_it_cut_and_a_half_plays_half() {
+        let mut s = state(DESK);
+        s.create.project.patterns[0].notes[4] = vec![Note::new(0, STEP, 40, 90), Note::new(12 * STEP, STEP, 43, 90)];
+        let was = s.create.project.clone();
+        paint_at(&mut s, DESK.0, DESK.1);
+        let at = mid(&s, Cr::Rack(Rk::Length));
+        drag(&mut s, at, &[(at.0 - 120.0, at.1), (at.0, at.1)]);
+        assert_eq!(s.create.project.patterns, was.patterns);
+        s.create.rack_open(Page::Pattern);
+        rk(&mut s, Rk::Half);
+        let p = &s.create.project.patterns[0];
+        assert_eq!((p.len, p.ticks(), p.notes[4].len()), (8, 8 * STEP, 1), "a note in it makes it no longer");
+        rk(&mut s, Rk::Twice);
+        assert_eq!(s.create.project.patterns[0].ticks(), 16 * STEP);
+    }
+
+    #[test]
+    fn what_changes_nothing_leaves_what_was_undone_to_be_done_again() {
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        let mut s = state(DESK);
+        s.create.project.patterns[0].resize(MOST_STEPS);
+        s.create.rack_open(Page::Pattern);
+        rk(&mut s, Rk::SwingAs(50));
+        s.create_key(Key::Char('z'), ctrl);
+        assert_eq!(s.create.project.swing, 0.0);
+        rk(&mut s, Rk::Twice);
+        s.create_key(Key::Char('v'), ctrl);
+        s.create_hold(Cr::Step(0, 0), (0.0, 0.0));
+        rk(&mut s, Rk::CardKnob(1));
+        s.create_key(Key::Escape, Mods::default());
+        s.create_key(Key::Char('y'), ctrl);
+        assert_eq!(s.create.project.swing, 0.5);
+    }
+
+    #[test]
+    fn a_pattern_written_past_its_steps_grows_without_losing_a_note() {
+        let mut s = state(DESK);
+        s.create.project.patterns[0].notes[4] = vec![Note::new(0, STEP, 40, 90), Note::new(60 * STEP, STEP, 43, 90)];
+        let was = s.create.project.clone();
+        s.create.rack_open(Page::Pattern);
+        rk(&mut s, Rk::Longer(16));
+        let p = &s.create.project.patterns[0];
+        assert_eq!((p.len, p.notes[4].len()), (80, 2), "a bar more than the four it plays");
+        s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
+        paint_at(&mut s, DESK.0, DESK.1);
+        let at = mid(&s, Cr::Rack(Rk::Length));
+        drag(&mut s, at, &[(at.0 + 120.0, at.1), (at.0, at.1)]);
+        assert_eq!(s.create.project.patterns, was.patterns);
+        rk(&mut s, Rk::LongAs(1));
+        let p = &s.create.project.patterns[0];
+        assert_eq!((p.ticks(), p.notes[4].len()), (16 * STEP, 1), "one bar asked for is one bar");
+    }
+
+    #[test]
+    fn a_pattern_longer_than_the_most_steps_is_never_cut_by_making_it_longer() {
+        let mut s = state(DESK);
+        s.create.project.patterns[0].notes[4] = vec![Note::new(0, STEP, 40, 90), Note::new(630 * STEP, STEP, 43, 90)];
+        let was = s.create.project.patterns.clone();
+        s.create.rack_open(Page::Pattern);
+        rk(&mut s, Rk::Longer(16));
+        let at = mid(&s, Cr::Rack(Rk::Length));
+        drag(&mut s, at, &[(at.0 + 90.0, at.1)]);
+        assert_eq!(s.create.project.patterns, was);
+    }
+
+    #[test]
+    fn a_finger_resting_on_a_step_as_another_opens_the_next_pattern_puts_nothing_on() {
+        let mut s = state(DESK);
+        s.create.project.add_pattern();
+        paint_at(&mut s, DESK.0, DESK.1);
+        let (at, next) = (mid(&s, Cr::Step(0, 4)), mid(&s, Cr::Pattern(1)));
+        s.pointer_down(1, at.0, at.1);
+        s.pointer_down(2, next.0, next.1);
+        s.pointer_up(2, next.1);
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        s.holds();
+        s.pointer_up(1, at.1);
+        assert_eq!((s.create.pattern, s.create.rack.card.step), (1, None));
+        assert!(s.create.project.patterns[1].is_empty(0) && s.create.project.patterns[0].steps[0][4] == 100);
     }
 }

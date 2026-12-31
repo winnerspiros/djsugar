@@ -735,6 +735,10 @@ impl Create {
 
     /// Starts typing a new name over the old one.
     fn rename(&mut self, s: &mut State, what: Named) {
+        // Another name typed so far is taken first.
+        if self.naming.is_some() {
+            self.typed_end(true);
+        }
         let old = match what {
             Named::Strip(i) => self.project.strips.get(i).map(|s| s.name.clone()),
             Named::Track(i) => Some(self.project.track(i).name),
@@ -952,8 +956,24 @@ impl Create {
         }
     }
 
+    /// Whether `t` stood for a channel taken away since the picture it is on was drawn.
+    fn gone(&self, t: Cr) -> bool {
+        let there = self.project.channels.len();
+        matches!(t, Cr::Channel(c) | Cr::Mute(c) | Cr::Route(c) | Cr::Step(c, _) if c >= there)
+    }
+
     fn press_now(&mut self, s: &mut State, t: Cr) {
         (self.grab, self.fx.grip, self.touch.lane_edit, self.midi.edited) = (None, None, false, false);
+        self.rack_let_go();
+        if self.gone(t) {
+            return;
+        }
+        // Another finger resting on a row meant the row as it was before this.
+        if !matches!(t, Cr::Channel(_) | Cr::Mute(_) | Cr::Route(_) | Cr::Step(..)) {
+            s.fingers_spent(|t| {
+                matches!(t, Target::Create(Cr::Channel(_) | Cr::Mute(_) | Cr::Route(_) | Cr::Step(..)))
+            });
+        }
         // A touch anywhere takes the name typed so far.
         // (The words that find an action are no name: a touch picks from the list, it does not press Enter.)
         if let Some(what) = self.naming.as_ref().map(|n| n.0) {
@@ -1306,7 +1326,7 @@ impl Create {
             return grab.is_some();
         }
         match (t, grab) {
-            (Cr::Mute(c), Some(_)) => {
+            (Cr::Mute(c), Some(_)) if c < self.project.channels.len() => {
                 self.edit();
                 self.project.channels[c].mute ^= true;
             }
@@ -2083,6 +2103,7 @@ impl State {
             return;
         }
         self.with_create(|c, s| match t {
+            t if c.gone(t) => {}
             Cr::Turn(id) => {
                 c.grab = None;
                 c.knob_menu(s, t, id);
@@ -2245,6 +2266,15 @@ impl State {
                 // What the mouse holds of the song may be gone or elsewhere: it lets go.
                 if c.list.hold.is_some() && now(c) != was {
                     (c.list.hold, c.touch.lane_edit) = (None, false);
+                }
+                if done {
+                    c.rack_let_go();
+                    s.fingers_spent(|t| {
+                        matches!(
+                            t,
+                            Target::Create(Cr::Channel(_) | Cr::Mute(_) | Cr::Route(_) | Cr::Step(..) | Cr::Rack(_))
+                        )
+                    });
                 }
                 done
             })

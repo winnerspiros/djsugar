@@ -220,6 +220,13 @@ pub(super) struct Graph {
     pub(super) mid: u8,
 }
 
+impl Graph {
+    /// Whether there is a line to paste.
+    pub(super) fn kept(&self) -> bool {
+        self.line.is_some()
+    }
+}
+
 impl Default for Graph {
     fn default() -> Self {
         Graph { page: 0, pages: 1, line: None, mid: 60 }
@@ -247,8 +254,6 @@ impl Create {
             say(s, what);
         } else if let Some(line) = &self.rack.plot.line {
             paste(pat, c, mid, l, line);
-        } else {
-            say(s, "Copy a line first".into());
         }
     }
 

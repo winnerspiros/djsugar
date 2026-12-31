@@ -204,7 +204,10 @@ impl Instrument for Drum {
         for h in self.hits.iter_mut().filter(|h| h.on) {
             let hz = key_to_hz(p[PITCH] + (f32::from(h.key) - f32::from(HOME)) * p[TRACK] + h.bend);
             let turn = (hz / rate).min(0.25);
-            h.filter.set(key_to_hz(p[COLOUR]), p[SHARP], rate);
+            // With no body to hear a pitch in, the noise and the metal are what goes up and down.
+            let over = if tone { 0.0 } else { (f32::from(h.key) - f32::from(HOME)) * p[TRACK] + h.bend };
+            let square = square * (over / 12.0).exp2();
+            h.filter.set(key_to_hz(p[COLOUR] + over).min(rate * 0.45), p[SHARP], rate);
             // Leant on, it rings up to three times as long.
             let longer = 1.0 / (1.0 + 2.0 * h.pressure);
             let (decays, hisses) = match h.pressure > 0.0 {

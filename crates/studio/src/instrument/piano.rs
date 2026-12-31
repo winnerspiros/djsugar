@@ -129,6 +129,19 @@ impl<const N: usize> Ring<N> {
     }
 }
 
+/// A note that waits a moment for its voice, with all it was given meanwhile.
+#[derive(Clone, Copy, Debug, Default)]
+struct Next {
+    key: u8,
+    velocity: f32,
+    held: bool,
+    pan: f32,
+    bend: f32,
+    slide: f32,
+    pressure: f32,
+    hurry: f32,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Voice {
     key: u8,
@@ -146,13 +159,16 @@ struct Voice {
     slide: f32,
     pressure: f32,
     hurry: f32,
+    /// Where it stands and how bright it is as last heard: another note on the same strings eases from there.
+    side: Option<[f32; 2]>,
+    bright: f32,
     main: Ring<MAIN>,
     twin: Ring<TWIN>,
     /// Falls once the damper is on the strings, or while a taken voice is stopped.
     level: f32,
     cut: bool,
-    /// The note waiting for this voice to fall silent: its key, how hard, and whether it is still held.
-    next: Option<(u8, f32, bool)>,
+    /// The note waiting for this voice to fall silent.
+    next: Option<Next>,
     knock: f32,
     dull: f32,
     noise: Noise,
@@ -170,6 +186,11 @@ pub struct Piano {
 impl Piano {
     pub fn new(rate: f32) -> Self {
         Self { rate, p: PARAMS.map(|d| d.default), voices: vec![Voice::default(); VOICES], count: 0 }
+    }
+
+    /// The held note on `key` that waits for its voice.
+    fn waiting(&mut self, key: u8) -> impl Iterator<Item = &mut Next> {
+        self.voices.iter_mut().filter_map(|v| v.next.as_mut()).filter(move |n| n.key == key && n.held)
     }
 
     fn make(p: &[f32; KNOBS.len()]) -> &'static Make {
@@ -229,7 +250,7 @@ impl Piano {
         let velocity = velocity.clamp(0.0, 1.0);
         v.hushed = false;
         (v.key, v.on, v.held, v.started, v.velocity, v.level) = (key, true, true, self.count, velocity, 1.0);
-        (v.slide, v.pressure, v.hurry) = (0.0, 0.0, 0.0);
+        (v.bend, v.pan, v.slide, v.pressure, v.hurry) = (0.0, 0.0, 0.0, 0.0, 0.0);
         (v.main.count, v.twin.count) = (MAIN, TWIN);
         Self::tune(p, rate, v);
         let hz = key_to_hz(f32::from(key) + p[TUNE]);
@@ -275,7 +296,7 @@ impl Instrument for Piano {
         }
         // It is stopped first, and the new note follows in a moment.
         let v = &mut self.voices[i];
-        (v.cut, v.next, v.started) = (true, Some((key, velocity, true)), u64::MAX);
+        (v.cut, v.next, v.started) = (true, Some(Next { key, velocity, held: true, ..Next::default() }), u64::MAX);
     }
 
     fn note_off(&mut self, key: u8) {
@@ -283,8 +304,8 @@ impl Instrument for Piano {
             if v.key == key {
                 v.held = false;
             }
-            if let Some(next) = v.next.as_mut().filter(|n| n.0 == key) {
-                next.2 = false;
+            if let Some(next) = v.next.as_mut().filter(|n| n.key == key) {
+                next.held = false;
             }
         }
     }
@@ -293,7 +314,7 @@ impl Instrument for Piano {
         for v in &mut self.voices {
             v.held = false;
             if let Some(next) = &mut v.next {
-                next.2 = false;
+                next.held = false;
             }
         }
     }
@@ -306,6 +327,7 @@ impl Instrument for Piano {
 
     fn hurry(&mut self, key: u8, by: f32) {
         self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.hurry = by);
+        self.waiting(key).for_each(|n| n.hurry = by);
     }
 
     fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
@@ -317,10 +339,14 @@ impl Instrument for Piano {
             }
             (v.bend, v.pressure, v.slide) = (bend, pressure, slide.clamp(0.0, 1.0));
         }
+        for n in self.waiting(key) {
+            (n.bend, n.pressure, n.slide) = (bend, pressure.clamp(0.0, 1.0), slide.clamp(0.0, 1.0));
+        }
     }
 
     fn pan(&mut self, key: u8, pan: f32) {
         self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.pan = pan.clamp(-1.0, 1.0));
+        self.waiting(key).for_each(|n| n.pan = pan.clamp(-1.0, 1.0));
     }
 
     fn idle(&self) -> bool {
@@ -369,8 +395,12 @@ impl Instrument for Piano {
                 };
                 // Low keys to the left and high ones to the right, as the player hears them.
                 let place = (v.pan + (f32::from(v.key) - 60.0) / 48.0 * p[WIDTH]).clamp(-1.0, 1.0);
-                let side = [gain * (1.0 - place).min(1.0), gain * (1.0 + place).min(1.0)];
-                let bite = Bite::new(v.slide);
+                let to = [gain * (1.0 - place).min(1.0), gain * (1.0 + place).min(1.0)];
+                let mut side = v.side.unwrap_or(to);
+                let ride = [(to[0] - side[0]) / left.len() as f32, (to[1] - side[1]) / left.len() as f32];
+                v.bright = if v.side.is_none() { v.slide } else { v.bright + (v.slide - v.bright) * 0.3 };
+                v.side = Some(to);
+                let bite = Bite::new(v.bright);
                 let mut peak = 0.0f32;
                 for (l, r) in left.iter_mut().zip(right.iter_mut()) {
                     let strings = v.main.run() + v.twin.run();
@@ -380,6 +410,7 @@ impl Instrument for Piano {
                     let x = bite.run(strings + v.knock * v.dull * p[KNOCK] * 2.0) * v.level;
                     v.knock *= knocks;
                     v.level *= falls;
+                    side = [side[0] + ride[0], side[1] + ride[1]];
                     *l += x * side[0];
                     *r += x * side[1];
                 }
@@ -390,9 +421,13 @@ impl Instrument for Piano {
             }
             // The notes that waited for a voice to stop.
             while let Some(k) = self.voices.iter().position(|v| !v.on && v.next.is_some()) {
-                if let Some((key, velocity, held)) = self.voices[k].next.take() {
-                    self.strike(k, key, velocity);
-                    self.voices[k].held = held;
+                if let Some(n) = self.voices[k].next.take() {
+                    self.strike(k, n.key, n.velocity);
+                    let v = &mut self.voices[k];
+                    (v.held, v.pan, v.bend, v.slide, v.pressure, v.hurry) =
+                        (n.held, n.pan, n.bend, n.slide, n.pressure, n.hurry);
+                    // How long it rings is worked out with its pitch.
+                    v.bent = f32::NAN;
                 }
             }
         }

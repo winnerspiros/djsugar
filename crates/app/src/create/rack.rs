@@ -663,7 +663,8 @@ impl Pattern {
     /// The ticks it lasts: its steps, or further when a note runs past them.
     pub fn ticks(&self) -> u32 {
         let notes = self.notes.iter().flatten().map(|n| n.at + n.len).max().unwrap_or(0);
-        (self.len * STEP).max(notes.div_ceil(PPQ * 4) * PPQ * 4)
+        let own = self.len * STEP;
+        if notes <= own { own } else { notes.div_ceil(PPQ * 4) * PPQ * 4 }
     }
 
     /// `len` steps, those past the end gone.
