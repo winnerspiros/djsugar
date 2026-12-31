@@ -536,10 +536,7 @@ impl Create {
             Pd::Kit(_) => self.pads.from = self.pads.shelf.scroll,
             Pd::KeepKit => self.keep_kit(s),
             Pd::EmptyKit => self.empty_kit(),
-            Pd::StepPage => {
-                let pages = self.project.patterns[self.pattern].len.div_ceil(BANK as u32).max(1);
-                self.pads.step_page = (self.pads.step_page + 1) % pages;
-            }
+            Pd::StepPage => self.pads.step_page = (self.pads.step_page + 1) % self.step_pages(),
             Pd::File(_) | Pd::Preset(_) => {
                 let list = usize::from(matches!(t, Pd::Preset(_)));
                 self.pads.from = self.pads.scroll[list];
@@ -1602,14 +1599,51 @@ mod tests {
         press(&mut s, Pd::Cell(0, 3));
         assert_eq!(s.create.pad_step_at(3, 36), Some(100));
         press(&mut s, Pd::Cell(0, 3));
+        // Moved on and back, a late hit and one on the last step are where they were, in as long a pattern.
+        let hits = |s: &State| {
+            let mut all: Vec<u32> = s.create.project.patterns[pattern].notes[c].iter().map(|n| n.at).collect();
+            all.sort_unstable();
+            (all, s.create.project.patterns[pattern].ticks())
+        };
+        let note = |at| super::super::Note::new(at, STEP, 36, 90);
+        s.create.project.patterns[pattern].notes[c] = vec![note(14 * STEP + 5), note(15 * STEP)];
+        let was = hits(&s);
+        take(&mut s, Menu::Fill, 4);
+        assert_eq!(hits(&s), (vec![0, 15 * STEP + 5], was.1));
+        take(&mut s, Menu::Fill, 3);
+        assert_eq!(hits(&s), was);
+        // Filled anew, a pattern that only a late hit made longer is as long as it is.
+        s.create.project.patterns[pattern].notes[c] = vec![note(15 * STEP + 5)];
+        take(&mut s, Menu::Fill, 1);
+        assert_eq!((hits(&s).0.len(), hits(&s).1), (4, 16 * STEP));
+        s.create.project.patterns[pattern].notes[c].clear();
+        // Two bars in a pattern of one: filled and moved as two, the rack's last step going on into the second.
+        s.create.project.patterns[pattern].notes[c] = vec![note(0), note(31 * STEP)];
+        s.create.project.patterns[pattern].steps[c][15] = 80;
+        take(&mut s, Menu::Fill, 4);
+        assert_eq!((hits(&s).0, s.create.project.patterns[pattern].steps[c][15]), (vec![0, STEP, 16 * STEP], 0));
+        take(&mut s, Menu::Fill, 1);
+        assert_eq!(hits(&s).0.len(), 8);
+        s.create.project.patterns[pattern].notes[c].clear();
         // In a pattern made shorter, notes past its end are heard and so are on its next page.
         let far = 20 * STEP;
         s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(far, STEP, 36, 77));
         assert_eq!((s.create.pad_step_at(15, 36), s.create.pad_step_at(20, 36)), (None, Some(77)));
-        s.create.pads.step_page = 1;
-        press(&mut s, Pd::Cell(0, 4));
-        assert_eq!(s.create.pad_step_at(20, 36), None);
-        s.create.pads.step_page = 0;
+        press(&mut s, Pd::StepPage);
+        assert_eq!(s.create.pads.step_page, 1);
+        // Wiped along, the finger stays in that bar though it is gone with its last hit.
+        s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(6 * STEP, STEP, 36, 50));
+        super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
+        let (a, b) = (at(&s, Pd::Cell(0, 4)).unwrap(), s.create.pads.laid.r);
+        let t = Cr::Pads(Pd::Cell(0, 4));
+        s.create_press(t, a);
+        s.create_drag(t, a.0 + 12.0, a.1);
+        super::super::tests::paint_at(&mut s, 1600.0, 1000.0);
+        s.create_drag(t, b.x + b.w * 6.5 / 16.0, a.1);
+        s.create_release(t, (b.x + b.w * 6.5 / 16.0, a.1));
+        assert_eq!((s.create.pad_step_at(20, 36), s.create.pad_step_at(6, 36)), (None, Some(50)));
+        assert_eq!(s.create.pads.step_page, 0);
+        press(&mut s, Pd::Cell(0, 6));
         s.create.project.patterns[pattern].steps[c][3] = 90;
         press(&mut s, Pd::Hit(2));
         take(&mut s, Menu::Fill, 6);

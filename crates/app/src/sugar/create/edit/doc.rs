@@ -282,6 +282,7 @@ impl Doc {
         let (n, to) = (self.len(), at + s.len());
         if to > n {
             self.pieces.extend(whole(silence(self.rate, to - n)));
+            self.whence.replaced(&(n..n), to - n, &[], 1.0);
         }
         let mut under = self.read(at..to);
         for (a, b) in under.left.iter_mut().zip(&s.left).chain(under.right.iter_mut().zip(&s.right)) {

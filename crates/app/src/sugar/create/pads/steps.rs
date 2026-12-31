@@ -8,10 +8,10 @@ use super::super::kit::{self, S1, S2, S3};
 use super::super::{Cr, Create, LABEL, Note, STEP, TOUCH, hit, say};
 use super::menu::Menu;
 use super::{Pd, TOOL, tools};
-use crate::create::Pattern;
 use crate::create::ideas::BEATS;
 use crate::create::look;
 use crate::create::pads::{BANK, Kit};
+use crate::create::{Hit, Pattern};
 use crate::state::{State, Target};
 
 /// How wide a pad's name stands before its steps, and the least a step of a row is across.
@@ -24,14 +24,23 @@ const TURN: f32 = 90.0;
 /// The keys the first four channels' beats go to: kick, snare, hat, clap.
 const BEAT_KEYS: [u8; 4] = [36, 38, 42, 39];
 
-/// The step of a pattern `len` steps long note `n` is nearest to; halfway it is the one before's.
+/// The step of a pattern `len` steps long note `n` is nearest to; halfway it is the one before's, and one just before
+/// the end is the last step's.
 fn step_of(n: &Note, len: u32) -> u32 {
     ((n.at + STEP / 2 - 1) / STEP).min(len.saturating_sub(1))
 }
 
-/// How many steps of `pat` are heard: more than it has where notes go on past them.
+/// How many steps of `pat` are heard: more than its own where a note of any channel runs on past them.
 fn heard(pat: &Pattern) -> u32 {
-    pat.ticks().div_ceil(STEP).max(pat.len)
+    let end = pat.notes.iter().flatten().map(|n| n.at + n.len).max().unwrap_or(0);
+    if end > pat.len * STEP { pat.ticks().div_ceil(STEP) } else { pat.len }
+}
+
+/// How many steps of `pat` are filled and moved in: its own, or all that are heard where hits start past those. One
+/// that only rings on past the end adds none.
+fn long(pat: &Pattern) -> u32 {
+    let past = pat.notes.iter().flatten().any(|n| n.at >= pat.len * STEP);
+    if past { heard(pat) } else { pat.len }
 }
 
 /// The step a finger is on: its pad and step, whether it paints or wipes, and the velocity it began from.
@@ -43,6 +52,7 @@ pub(super) struct Stroke {
     from: u8,
     /// Which way it went: along the steps, or up and down.
     way: Option<bool>,
+    page: u32,
 }
 
 /// How hard each key is struck on each of a page's steps.
@@ -67,6 +77,11 @@ impl Create {
     pub(super) fn pad_step_at(&self, at: u32, key: u8) -> Option<u8> {
         let vel = self.struck(at / BANK as u32)[usize::from(key & 127)][at as usize % BANK];
         (vel > 0).then_some(vel)
+    }
+
+    /// The pages of sixteen steps the pattern has.
+    pub(super) fn step_pages(&self) -> u32 {
+        self.project.patterns.get(self.pattern).map_or(1, |p| heard(p).div_ceil(BANK as u32).max(1))
     }
 
     /// How hard each key is struck on the sixteen steps of `page`, 0 where it is not.
@@ -104,18 +119,31 @@ impl Create {
         }
     }
 
-    /// The steps of the rack that play `key` moved one `later` or earlier, round the pattern's end, with all they were
-    /// given.
-    fn rack_turned(&mut self, key: u8, later: bool) {
+    /// The steps of the rack that play `key` moved one `later` or earlier with all they were given, round a pattern
+    /// `long` steps long. One that leaves the rack's own steps for those past them is a note there.
+    fn rack_turned(&mut self, key: u8, later: bool, long: u32) {
         let c = self.channel;
         let Some(row) = self.rack_steps(key) else { return };
         let len = row.len();
         let by = if later { 1 } else { len.saturating_sub(1) };
+        let (edge, at) = if later { (len.saturating_sub(1), len as u32) } else { (0, long - 1) };
+        let gone = if long as usize > len { row.get_mut(edge).map_or(0, std::mem::take) } else { 0 };
         row.rotate_right(by);
         let hits = &mut self.project.patterns[self.pattern].hits[c];
+        let mut given = Default::default();
         if !hits.is_empty() {
             hits.resize(len, Default::default());
+            if gone > 0 {
+                given = std::mem::take(&mut hits[edge]);
+            }
             hits.rotate_right(by);
+        }
+        if gone > 0
+            && let Some(notes) = self.notes()
+        {
+            let Hit { pan, fine, shift, modulation, chance, .. } = given;
+            let place = (i64::from(at * STEP) + i64::from(shift)).max(0) as u32;
+            notes.push(Note { pan, fine, modulation, chance, ..Note::new(place, STEP, key, gone) });
         }
     }
 
@@ -152,7 +180,8 @@ impl Create {
         self.choose_pad(i);
         self.edit();
         let on = was.is_none();
-        self.pads.stroke = Some(Stroke { pad: i, step, on, from: was.unwrap_or(HARD), way: None });
+        self.pads.stroke =
+            Some(Stroke { pad: i, step, on, from: was.unwrap_or(HARD), way: None, page: self.pads.step_page });
         if on {
             self.pad_step_set(i, step, HARD);
         }
@@ -178,11 +207,11 @@ impl Create {
                 } else {
                     ((y - l.r.y) / l.r.h.max(1.0) * l.down as f32).clamp(0.0, l.down as f32 - 1.0) as u32
                 };
-                let step = self.pads.step_page * BANK as u32 + row * l.across + col;
+                let step = k.page * BANK as u32 + row * l.across + col;
                 let Some(len) = self.project.patterns.get(self.pattern).map(heard) else { return };
                 let Some(key) = self.kit().map(|kit| kit.key_of(k.pad)) else { return };
                 // What was struck before it and what the finger is on now, wiped or painted like the first.
-                for at in [k.step, step].into_iter().filter(|at| *at < len) {
+                for at in [k.step, step].into_iter().filter(|at| !k.on || *at < len) {
                     if self.pad_step_at(at, key).is_some() != k.on {
                         self.pad_step_set(k.pad, at, if k.on { k.from } else { 0 });
                     }
@@ -203,33 +232,37 @@ impl Create {
     pub(super) fn fill_pad(&mut self, n: usize) {
         let i = self.pads.chosen;
         let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
-        let Some(len) = self.project.patterns.get(self.pattern).map(heard) else { return };
+        let Some(pat) = self.project.patterns.get(self.pattern) else { return };
+        let len = long(pat);
         self.edit();
         match n {
-            3 | 4 => self.rack_turned(key, n == 4),
+            3 | 4 => {
+                let (later, all) = (n == 4, len * STEP);
+                let by = if later { STEP } else { all - STEP };
+                if let Some(notes) = self.notes() {
+                    for n in notes.iter_mut().filter(|n| n.pitch == key) {
+                        let over = n.at + n.len > all;
+                        n.at = (n.at + by) % all;
+                        // One that comes to ring on past the end would make the pattern longer.
+                        n.len = if over { n.len } else { n.len.min(all - n.at) };
+                    }
+                }
+                return self.rack_turned(key, later, len);
+            }
             7 => {
                 let first = self.project.channels[self.channel].step_key();
                 self.rack_wiped(first);
+                self.notes().into_iter().for_each(Vec::clear);
+                return;
             }
-            _ => self.rack_wiped(key),
+            _ => self.wipe_key(key),
         }
         self.pads.seed = self.pads.seed.wrapping_add(1);
-        let seed = self.pads.seed;
+        let mut noise = djsugar_studio::dsp::Noise::seeded(self.pads.seed);
         let Some(notes) = self.notes() else { return };
-        let own = |n: &Note| n.pitch == key;
         match n {
-            0..=2 => {
-                notes.retain(|n| !own(n));
-                let every = (0..len).step_by(2 << n);
-                notes.extend(every.map(|at| Note::new(at * STEP, STEP, key, HARD)));
-            }
-            3 | 4 => {
-                let (by, all) = (if n == 3 { len - 1 } else { 1 } * STEP, len * STEP);
-                notes.iter_mut().filter(|n| own(n)).for_each(|n| n.at = (n.at + by) % all);
-            }
+            0..=2 => notes.extend((0..len).step_by(2 << n).map(|at| Note::new(at * STEP, STEP, key, HARD))),
             5 => {
-                notes.retain(|n| !own(n));
-                let mut noise = djsugar_studio::dsp::Noise::seeded(seed);
                 for at in 0..len {
                     // Hits fall on the beat more than between.
                     let likely = [0.7, 0.2, 0.45, 0.2][at as usize % 4];
@@ -239,8 +272,15 @@ impl Create {
                     }
                 }
             }
-            6 => notes.retain(|n| !own(n)),
-            _ => notes.clear(),
+            _ => {}
+        }
+    }
+
+    /// Every hit of `key` in the pattern taken away, the rack's too.
+    fn wipe_key(&mut self, key: u8) {
+        self.rack_wiped(key);
+        if let Some(notes) = self.notes() {
+            notes.retain(|n| n.pitch != key);
         }
     }
 
@@ -257,12 +297,11 @@ impl Create {
         if keys.iter().all(Option::is_none) {
             return say(s, "These pads have no kick, snare or hat: a ready kit has them all".into());
         }
-        let Some(len) = self.project.patterns.get(self.pattern).map(heard) else { return };
+        let Some(len) = self.project.patterns.get(self.pattern).map(long) else { return };
         self.edit();
-        keys.iter().flatten().for_each(|k| self.rack_wiped(*k));
+        keys.iter().flatten().for_each(|k| self.wipe_key(*k));
         let Some(notes) = self.notes() else { return };
         for (row, key) in rows.iter().zip(keys).filter_map(|(r, k)| Some((r, k?))) {
-            notes.retain(|n| n.pitch != key);
             let hits = (0..len).map(|at| (at, row[at as usize % 16])).filter(|h| h.1 > 0);
             notes.extend(hits.map(|(at, vel)| Note::new(at * STEP, STEP, key, vel)));
         }
@@ -273,7 +312,7 @@ impl Create {
     pub(super) fn pad_steps_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let Some(pat) = self.project.patterns.get(self.pattern) else { return };
         let (len, name) = (heard(pat), pat.name.clone());
-        let pages = len.div_ceil(BANK as u32).max(1);
+        let pages = self.step_pages();
         self.pads.step_page = self.pads.step_page.min(pages - 1);
         let bar = format!("Bar {} of {pages}", self.pads.step_page + 1);
         let mut items = vec![("Beats", false, Pd::Menu(Menu::Beat)), ("Fill", false, Pd::Menu(Menu::Fill))];
