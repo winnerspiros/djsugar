@@ -31,7 +31,7 @@ mod whence;
 use doc::{Doc, History, Peak, Piece};
 use ops::{Done, Drawn, Op, Voices};
 use view::{EFFECT, KNOB, LEAST, OVER, RULER, TOLD};
-use whence::{Followed, Played};
+use whence::Played;
 
 /// What a press in the editor touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1177,7 +1177,7 @@ impl Create {
         let Some(e) = self.editor.open.as_deref() else { return };
         let (d, name, home) = (e.doc().clone(), e.name.clone(), e.home.clone());
         let Some(path) = files.first().cloned() else { return };
-        let mut parts = Vec::new();
+        let mut next = Played::next(path.clone(), &d);
         if to == Where::File {
             let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             s.scan();
@@ -1187,7 +1187,7 @@ impl Create {
         let per = self.project.seconds_per_step();
         let ticks = |frames: usize| (d.secs(frames) / per * f64::from(STEP)).round() as u32;
         let told = match to {
-            Where::Home => match self.ed_home(&home, &d, &path, &mut parts) {
+            Where::Home => match self.ed_home(&home, &d, &path, &mut next) {
                 true => format!("{name} is kept"),
                 false => {
                     self.channel = self.project.add_channel(&name, Sound::Sample(path.clone(), Default::default()));
@@ -1242,7 +1242,7 @@ impl Create {
             e.kept = e.hist.id();
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
-                Home::Pads(..) => Home::Pads(path.clone(), Some(Box::new(Played::kept(path, &d, parts)))),
+                Home::Pads(..) => Home::Pads(path, Some(Box::new(next))),
                 _ => Home::Channel(path),
             };
         }
@@ -1251,7 +1251,7 @@ impl Create {
     }
 
     /// The channel or clip that played the file the document was read from plays `path` now; false when it is gone.
-    fn ed_home(&mut self, home: &Home, d: &Doc, path: &Path, parts: &mut Vec<Followed>) -> bool {
+    fn ed_home(&mut self, home: &Home, d: &Doc, path: &Path, next: &mut Played) -> bool {
         let secs = d.secs(d.len());
         let same = |was: &Path| sugar_decode::seconds(was).is_some_and(|w| (w - secs).abs() < 0.01);
         match home {
@@ -1276,7 +1276,7 @@ impl Create {
             Home::Pads(_, Some(played)) => {
                 let ids = self.project.engine_ids().0;
                 let all = self.project.channels.iter_mut().zip(ids).filter_map(|(c, id)| match &mut c.sound {
-                    Sound::Kit(k) => played.put(k, id, d, path, parts).then_some(()),
+                    Sound::Kit(k) => played.put(k, id, d, next).then_some(()),
                     _ => None,
                 });
                 all.count() > 0

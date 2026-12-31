@@ -1573,6 +1573,24 @@ mod tests {
         press(&mut s, Pd::Cell(0, 3));
         assert_eq!(s.create.pad_step_at(3, 36), Some(100));
         press(&mut s, Pd::Cell(0, 3));
+        // Moved on and back, a late hit and one on the last step are where they were, in as long a pattern.
+        let hits = |s: &State| {
+            let mut all: Vec<u32> = s.create.project.patterns[pattern].notes[c].iter().map(|n| n.at).collect();
+            all.sort_unstable();
+            (all, s.create.project.patterns[pattern].ticks())
+        };
+        let note = |at| super::super::Note::new(at, STEP, 36, 90);
+        s.create.project.patterns[pattern].notes[c] = vec![note(14 * STEP + 5), note(15 * STEP)];
+        let was = hits(&s);
+        take(&mut s, Menu::Fill, 4);
+        assert_eq!(hits(&s), (vec![0, 15 * STEP + 5], was.1));
+        take(&mut s, Menu::Fill, 3);
+        assert_eq!(hits(&s), was);
+        // Filled anew, a pattern that only a late hit made longer is as long as it is.
+        s.create.project.patterns[pattern].notes[c] = vec![note(15 * STEP + 5)];
+        take(&mut s, Menu::Fill, 1);
+        assert_eq!((hits(&s).0.len(), hits(&s).1), (4, 16 * STEP));
+        s.create.project.patterns[pattern].notes[c].clear();
         // In a pattern made shorter, notes past its end are heard and so are on its next page.
         let far = 20 * STEP;
         s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(far, STEP, 36, 77));

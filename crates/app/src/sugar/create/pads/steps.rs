@@ -212,37 +212,40 @@ impl Create {
     pub(super) fn fill_pad(&mut self, n: usize) {
         let i = self.pads.chosen;
         let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
-        let Some(len) = self.project.patterns.get(self.pattern).map(heard) else { return };
+        let Some(pat) = self.project.patterns.get(self.pattern) else { return };
+        let (own, all) = (pat.len * STEP, heard(pat) * STEP);
         self.edit();
         match n {
-            // Round more steps than the rack has, its own go as notes.
-            3 | 4 if self.project.patterns[self.pattern].len < len && self.rack_steps(key).is_some() => {
-                self.project.steps_to_notes(self.pattern, self.channel);
+            3 | 4 => {
+                let later = n == 4;
+                self.rack_turned(key, later);
+                // Round the pattern's own steps as the rack's go; what is past them goes round among itself.
+                let Some(notes) = self.notes() else { return };
+                for n in notes.iter_mut().filter(|n| n.pitch == key) {
+                    let (from, to) = if n.at < own { (0, own) } else { (own, all.max(own + STEP)) };
+                    let by = if later { STEP } else { to - from - STEP };
+                    n.at = from + (n.at - from + by) % (to - from);
+                    // One that would now ring on past the end does not make the pattern longer.
+                    n.len = n.len.min(to - n.at);
+                }
+                return;
             }
-            3 | 4 => self.rack_turned(key, n == 4),
             7 => {
                 let first = self.project.channels[self.channel].step_key();
                 self.rack_wiped(first);
+                self.notes().into_iter().for_each(Vec::clear);
+                return;
             }
-            _ => self.rack_wiped(key),
+            _ => self.wipe_key(key),
         }
+        // As long as the pattern is without what was there.
+        let Some(len) = self.project.patterns.get(self.pattern).map(heard) else { return };
         self.pads.seed = self.pads.seed.wrapping_add(1);
-        let seed = self.pads.seed;
+        let mut noise = djsugar_studio::dsp::Noise::seeded(self.pads.seed);
         let Some(notes) = self.notes() else { return };
-        let own = |n: &Note| n.pitch == key;
         match n {
-            0..=2 => {
-                notes.retain(|n| !own(n));
-                let every = (0..len).step_by(2 << n);
-                notes.extend(every.map(|at| Note::new(at * STEP, STEP, key, HARD)));
-            }
-            3 | 4 => {
-                let (by, all) = (if n == 3 { len - 1 } else { 1 } * STEP, len * STEP);
-                notes.iter_mut().filter(|n| own(n)).for_each(|n| n.at = (n.at + by) % all);
-            }
+            0..=2 => notes.extend((0..len).step_by(2 << n).map(|at| Note::new(at * STEP, STEP, key, HARD))),
             5 => {
-                notes.retain(|n| !own(n));
-                let mut noise = djsugar_studio::dsp::Noise::seeded(seed);
                 for at in 0..len {
                     // Hits fall on the beat more than between.
                     let likely = [0.7, 0.2, 0.45, 0.2][at as usize % 4];
@@ -252,8 +255,15 @@ impl Create {
                     }
                 }
             }
-            6 => notes.retain(|n| !own(n)),
-            _ => notes.clear(),
+            _ => {}
+        }
+    }
+
+    /// Every hit of `key` in the pattern taken away, the rack's too.
+    fn wipe_key(&mut self, key: u8) {
+        self.rack_wiped(key);
+        if let Some(notes) = self.notes() {
+            notes.retain(|n| n.pitch != key);
         }
     }
 
@@ -270,12 +280,11 @@ impl Create {
         if keys.iter().all(Option::is_none) {
             return say(s, "These pads have no kick, snare or hat: a ready kit has them all".into());
         }
-        let Some(len) = self.project.patterns.get(self.pattern).map(heard) else { return };
         self.edit();
-        keys.iter().flatten().for_each(|k| self.rack_wiped(*k));
+        keys.iter().flatten().for_each(|k| self.wipe_key(*k));
+        let Some(len) = self.project.patterns.get(self.pattern).map(heard) else { return };
         let Some(notes) = self.notes() else { return };
         for (row, key) in rows.iter().zip(keys).filter_map(|(r, k)| Some((r, k?))) {
-            notes.retain(|n| n.pitch != key);
             let hits = (0..len).map(|at| (at, row[at as usize % 16])).filter(|h| h.1 > 0);
             notes.extend(hits.map(|(at, vel)| Note::new(at * STEP, STEP, key, vel)));
         }
