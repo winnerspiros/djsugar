@@ -201,10 +201,23 @@ const KEEP_KBITS: u32 = 256;
 
 /// Writes `s` as an Opus file, at the 48 kHz it takes.
 pub(super) fn write_audio(path: &Path, s: &djsugar_studio::Sample) -> Result<(), String> {
-    use djsugar_engine::audio_out::{AudioFormat, write_file};
-    let flat: Vec<f32> = s.left.iter().zip(&s.right).flat_map(|(l, r)| [*l, *r]).collect();
-    write_file(path, AudioFormat::Opus(KEEP_KBITS), s.rate as u32, &flat)
-        .map_err(|e| format!("{}: {e}", path.display()))
+    use djsugar_engine::audio_out::{AudioFormat, ExportWriter};
+    let write = || -> std::io::Result<()> {
+        let mut w = ExportWriter::create(path, AudioFormat::Opus(KEEP_KBITS), s.rate as u32)?;
+        // A little at a time: minutes of sound are not held twice.
+        let mut flat = Vec::with_capacity(16_384);
+        for (l, r) in s.left.chunks(8_192).zip(s.right.chunks(8_192)) {
+            flat.clear();
+            flat.extend(l.iter().zip(r).flat_map(|(l, r)| [*l, *r]));
+            w.write(&flat)?;
+        }
+        w.finish()
+    };
+    write().map_err(|e| {
+        // Half a file is no sound.
+        let _ = std::fs::remove_file(path);
+        format!("{}: {e}", path.display())
+    })
 }
 
 /// Splits `song` on the chip (or takes the stems kept for it) into WAV files, one a stem.
