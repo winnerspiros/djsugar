@@ -138,6 +138,15 @@ struct Job {
     got: Arc<Mutex<Option<Result<Sheet, String>>>>,
 }
 
+/// A file taken for the channel with this id, and whether it could be cut so.
+#[derive(Clone, Debug)]
+struct Taken {
+    channel: u16,
+    path: PathBuf,
+    cut: Cut,
+    failed: bool,
+}
+
 /// The page's own state, one field of [`Create`].
 #[derive(Debug, Default)]
 pub struct Page {
@@ -154,8 +163,10 @@ pub struct Page {
     job: Option<Job>,
     /// The table in the file last looked at; none for one that has none.
     file: Option<(PathBuf, Option<Arc<Sheet>>)>,
-    /// The file the last table was taken from, by its channel's id, to cut it another way.
-    from: Option<(u16, PathBuf, Cut)>,
+    /// The file last taken, to cut it another way.
+    from: Option<Taken>,
+    /// Where the list was last drawn.
+    room: Rect,
     /// The filter's curve and the knobs it was worked out for.
     curve: Option<([f32; 7], Vec<f32>)>,
     pub(super) draw: Draw,
@@ -201,6 +212,11 @@ impl Create {
 
     pub(super) fn wave_shown(&self) -> bool {
         self.wave.shown && self.deep().is_some()
+    }
+
+    /// Shows the page.
+    pub(super) fn wave_open(&mut self) {
+        (self.wave.shown, self.wave.osc, self.wave.list) = (true, 0, false);
     }
 
     /// Leaves the page for the presets or the knobs.
@@ -266,9 +282,10 @@ impl Create {
     /// Reads `path` off this thread for `ask`; one file at a time.
     fn wave_read(&mut self, ask: Ask, path: &Path, cut: Cut) {
         let got = Arc::new(Mutex::new(None));
-        let (put, file) = (got.clone(), path.to_owned());
+        let (put, file, look) = (got.clone(), path.to_owned(), ask == Ask::Look);
         let started = std::thread::Builder::new().name("create-table".into()).spawn(move || {
-            let read = tables::read(&file, cut);
+            // What is only looked at is cut as the synth itself does.
+            let read = if look { tables::played(&file) } else { tables::read(&file, cut) };
             if let Ok(mut g) = put.lock() {
                 *g = Some(read);
             }
@@ -285,7 +302,7 @@ impl Create {
         self.wave.asked = false;
         self.wave_read(Ask::Take(to, self.wave.osc), path, cut);
         if let Some(id) = to {
-            self.wave.from = Some((id, path.to_owned(), cut));
+            self.wave.from = Some(Taken { channel: id, path: path.to_owned(), cut, failed: false });
         }
         (self.wave.shown, self.wave.list, self.section) = (true, false, SOUND);
     }
@@ -313,7 +330,13 @@ impl Create {
         let name = stem(&job.path);
         match (job.ask, got) {
             (Ask::Look, got) => self.wave.file = Some((job.path, got.ok().map(Arc::new))),
-            (Ask::Take(..), Err(e)) => say(s, format!("{name}: {e}")),
+            (Ask::Take(..), Err(e)) => {
+                say(s, format!("{name}: {e}"));
+                // The other ways to cut it stand over the list.
+                if let Some(from) = self.wave.from.as_mut().filter(|f| f.path == job.path) {
+                    (from.failed, self.wave.list) = (true, true);
+                }
+            }
             (Ask::Take(to, o), Ok(sheet)) => {
                 let c = match to {
                     Some(id) => self.project.channels.iter().position(|c| c.id == id),
@@ -329,7 +352,7 @@ impl Create {
                 } else {
                     self.channel = self.project.add_channel(&name, Sound::Wave(sheet));
                     let id = self.project.channels[self.channel].id;
-                    self.wave.from = Some((id, job.path, Cut::Auto));
+                    self.wave.from = Some(Taken { channel: id, path: job.path, cut: Cut::Auto, failed: false });
                     self.wave.osc = 0;
                 }
                 self.wave.draw.fresh();
@@ -383,10 +406,10 @@ impl Create {
                 None => say(s, "Pick a sound first".into()),
             },
             Wt::Cut(n) => {
-                if let Some((_, path, _)) = self.wave_from().cloned()
+                if let Some(from) = self.wave_from().cloned()
                     && let Some((cut, _)) = Cut::ALL.get(usize::from(n))
                 {
-                    self.wave_take(&path, *cut);
+                    self.wave_take(&from.path, *cut);
                 }
             }
             Wt::Keep => self.keep_table(s),
@@ -418,17 +441,24 @@ impl Create {
         }
     }
 
-    pub(super) fn wave_wheel(&mut self, dy: f32) -> bool {
-        let over = self.section == SOUND && self.wave_shown() && self.wave.list;
+    pub(super) fn wave_wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
+        let over = self.section == SOUND && self.wave_shown() && self.wave.list && self.wave.room.hit(x, y);
         if over {
             self.wave.scroll = (self.wave.scroll - dy).max(0.0);
         }
         over
     }
 
-    /// The file the open channel's table was taken from this session.
-    fn wave_from(&self) -> Option<&(u16, PathBuf, Cut)> {
-        self.wave.from.as_ref().filter(|f| self.project.channels.get(self.channel).is_some_and(|c| c.id == f.0))
+    /// The file the open oscillator's table was taken from this session, or the one that would not be cut.
+    fn wave_from(&self) -> Option<&Taken> {
+        let on = self.deep().is_some_and(|s| s.value(knob(self.wave.osc, at::TABLE)) as usize == OWN);
+        let here = self.project.channels.get(self.channel)?.id;
+        self.wave.from.as_ref().filter(|f| f.channel == here && (on || f.failed))
+    }
+
+    /// Whether the open channel's table is still being read from its file.
+    pub(super) fn wave_reading(&self) -> bool {
+        self.wave.job.as_ref().is_some_and(|j| j.ask == Ask::Look)
     }
 
     /// Puts the open oscillator on table `n`, heard at once.
@@ -647,13 +677,15 @@ impl Create {
     /// came from.
     fn table_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec) {
         let mut top = r.y;
-        if let Some((_, _, cut)) = self.wave_from().cloned() {
+        if let Some(from) = self.wave_from().cloned() {
             let all = Cut::ALL.iter().zip(0u8..);
-            let chips = all.map(|((c, name), i)| (*name, *c == cut, Target::Create(Cr::Wave(Wt::Cut(i)))));
+            let chips =
+                all.map(|((c, name), i)| (*name, *c == from.cut && !from.failed, Target::Create(Cr::Wave(Wt::Cut(i)))));
             let line = Rect::new(r.x, r.y, r.w, 0.0);
             top = kit::choices(p, s, (line, r), "The file cut every so many frames", TOUCH, chips) - S1;
         }
         let r = Rect::new(r.x, top, r.w, r.y + r.h - top);
+        self.wave.room = r;
         // Larger where there is room for them all.
         let tall = r.h > 500.0;
         let cols = (r.w / if tall { TILE.0 * 1.5 } else { TILE.0 }).floor().max(2.0);
@@ -706,7 +738,7 @@ impl Create {
         let o = self.wave.osc;
         hit(s, r, Target::Create(Cr::Turn(self.wave_id(knob(o, at::POSITION)))));
         let table = spec.value(knob(o, at::TABLE)) as usize;
-        if table == OWN && self.wave.job.as_ref().is_some_and(|j| j.ask == Ask::Look) {
+        if table == OWN && self.wave_reading() {
             return kit::centred(p, r, SMALL, "Reading its cycles...");
         }
         let shown = self.table_shown(table);
@@ -1113,6 +1145,20 @@ mod tests {
         assert_eq!(len(&s), 4, "every 1024");
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert_eq!(len(&s), 2);
+        // One that cannot be cut so leaves the table as it is and offers the other ways.
+        let hiss = dir.join("short.wav");
+        std::fs::write(&hiss, crate::sounds::wav(1, 44_100, &[0.5; 1500])).unwrap();
+        s.with_create(|c, _| c.wave_take(&hiss, Cut::Auto));
+        wait(&mut s);
+        assert!(len(&s) == 2 && s.create.wave.list && s.toast.is_some());
+        go(&mut s, Wt::Cut(2));
+        wait(&mut s);
+        assert_eq!(len(&s), 5, "every 256");
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        // Another oscillator on a ready-made table has nothing to cut again.
+        s.with_create(|c, s| (c.wave.osc = 1, c.pick_table(s, 3)));
+        assert!(s.create.wave_from().is_none());
+        s.create.wave.osc = 0;
         // Onto a channel that is no deep synth, it is a channel of its own.
         let c = s.create.channel;
         s.create.project.set_sound(c, Sound::Bass808);

@@ -55,6 +55,12 @@ pub fn read(path: &Path, cut: Cut) -> Result<Sheet, String> {
     })
 }
 
+/// The sound file at `path` cut as the synth cuts one it plays from.
+pub fn played(path: &Path) -> Result<Sheet, String> {
+    let s = super::pads::read(path).ok_or("It could not be read")?;
+    Sheet::from_sample(&s, Cut::Auto).ok_or_else(|| "It has no cycles to read".to_owned())
+}
+
 /// Writes the table into `dir` under `name`, or the next free one like it.
 pub fn write(w: &Sheet, dir: &Path, name: &str) -> Result<PathBuf, String> {
     let mut out = crate::sounds::wav(1, RATE, &w.sample(RATE as f32).left);

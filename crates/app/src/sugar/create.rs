@@ -1146,7 +1146,7 @@ impl Create {
         if self.rack_wheel(x, y, dy)
             || self.ed_wheel(x, y, dy, m.ctrl)
             || self.pads_wheel(x, y, dy)
-            || self.wave_wheel(dy)
+            || self.wave_wheel(x, y, dy)
             || self.strip_wheel(x, y, dy)
             || self.sound_wheel(x, y, dy)
             || self.section == MIXER && self.mix_wheel(x, y, dy)
