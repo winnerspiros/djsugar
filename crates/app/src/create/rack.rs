@@ -64,7 +64,7 @@ const SYNTH_RELEASE: usize = 13;
 pub(super) const SYNTH_GLIDE: usize = 16;
 const SHAPES: [f32; 4] = [3.0, 0.0, 1.0, 2.0];
 /// The semitones over a key a chord of a channel's own is picked from: two octaves.
-pub const OWN_KEYS: u8 = 25;
+pub const OWN_KEYS: u8 = 24;
 
 /// The deep synth with its first oscillator on its own table, a slow LFO moving through it.
 fn own_table() -> InstrumentSpec {
@@ -799,6 +799,19 @@ impl Project {
         p.notes[c].extend(&made);
         p.notes[c].sort_by_key(|n| (n.at, n.pitch));
         made.len()
+    }
+
+    /// What channel `c`'s chord and arpeggio play, written as its notes in every pattern in place of its steps and
+    /// notes; how many. The channel's own chord and arpeggio are left for the caller to take off.
+    pub fn figure_to_notes(&mut self, c: usize) -> usize {
+        let made: Vec<Vec<Note>> = self.patterns.iter().map(|q| super::play::worked_out(self, q, c)).collect();
+        let count = made.iter().map(Vec::len).sum();
+        for (q, notes) in self.patterns.iter_mut().zip(made) {
+            q.steps[c].fill(0);
+            q.hits[c].clear();
+            q.notes[c] = notes;
+        }
+        count
     }
 
     /// Pattern `i` of `from` added here, its channels matched by name and sound and the missing ones added; its place.

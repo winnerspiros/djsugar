@@ -48,6 +48,7 @@ mod playlist_perf;
 mod playlist_tests;
 mod playlist_wave;
 mod rack;
+mod rack_arp;
 mod rack_drop;
 mod rack_steps;
 mod rack_tracker;
@@ -2162,6 +2163,8 @@ mod tests {
                 ("rack-pattern", RACK, Some(Page::Pattern)),
                 ("rack-steps", RACK, Some(Page::Steps)),
                 ("rack-play", RACK, Some(Page::Play)),
+                ("rack-arp", RACK, Some(Page::Arp)),
+                ("rack-arp-steps", RACK, Some(Page::Arp)),
                 ("rack-channel", RACK, Some(Page::Channel)),
                 ("piano", PIANO, None),
             ] {
@@ -2213,8 +2216,16 @@ mod tests {
         c.project.patterns[1].colour = 6;
         c.project.channels[2].group = "Tops".into();
         c.project.channels[n].colour = 5;
-        c.channel = if name == "rack-tracker" { 4 } else { 2 };
+        c.channel = if name == "rack-tracker" || sheet == Some(rack::Page::Arp) { 4 } else { 2 };
         c.rack.for_shots(name, sheet);
+        if sheet == Some(rack::Page::Arp) {
+            let play = &mut c.project.channels[4].play;
+            crate::create::figures::STAMPS[1].put(play);
+            crate::create::figures::ARPS[7].put(play);
+            play.run.steps[3].does = djsugar_studio::figure::Does::Tie;
+            play.run.steps[8] = djsugar_studio::figure::Step { hits: 3, level: 70, ..play.run.steps[8] };
+            c.rack.show_from(if name == "rack-arp" { 0.0 } else { 520.0 });
+        }
     }
 
     /// The screen of `w` by `h` pixels at `scale` as a picture at `path`.

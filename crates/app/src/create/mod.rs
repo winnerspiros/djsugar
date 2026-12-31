@@ -9,6 +9,7 @@ pub mod bundle;
 pub mod cue;
 pub mod ear;
 pub mod export;
+pub mod figures;
 pub mod file;
 pub mod gear;
 pub mod history;
