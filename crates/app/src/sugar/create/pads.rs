@@ -98,6 +98,8 @@ const STEPS: u8 = 4;
 const KITS: u8 = 5;
 /// Taller than this, the pages leave room for another under them.
 const TWO: f32 = 620.0;
+/// Narrower than this and taller than wide, the page stands under the pads.
+const UPRIGHT: f32 = 640.0;
 /// Two taps on a dial this close put it back where it starts.
 const TWICE: Duration = Duration::from_millis(350);
 const BANKS: [&str; PADS / BANK] = ["A", "B", "C", "D"];
@@ -316,6 +318,10 @@ impl Panel {
 /// Tools in a row along `r`, each its mark over its word, on to a next row when they do not fit; the height taken.
 fn tools(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Pd)]) -> f32 {
     let (mut x, mut y) = (r.x, r.y);
+    let wide = |label, t| kit::tool_width(p, super::mark_of(Cr::Pads(t)).map(|m| m.0), label, true);
+    let all: f32 = items.iter().map(|i| wide(i.0, i.2)).sum();
+    // Set close where that saves a row.
+    let gap = if all <= r.w && all + 2.0 * items.len() as f32 > r.w { 0.0 } else { 2.0 };
     for &(label, on, t) in items {
         let t = Cr::Pads(t);
         let mark = super::mark_of(t).map(|m| m.0);
@@ -325,7 +331,7 @@ fn tools(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Pd)]) ->
         }
         let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
         kit::small_tool(p, s, Rect::new(x, y, w, TOOL), (mark, label), look, Target::Create(t));
-        x += w + 2.0;
+        x += w + gap;
     }
     y + TOOL + 2.0 - r.y
 }
@@ -949,9 +955,16 @@ impl Create {
             return self.multi_view(p, s, r);
         }
         (self.pads.step_box, self.pads.shelf.list) = (Rect::new(0.0, 0.0, 0.0, 0.0), None);
-        let grid = Rect::new(r.x, r.y, (r.w * 0.44).min(r.h * 1.4), r.h);
+        // On a phone held upright the pads stand over their page, else beside it.
+        let upright = r.w < UPRIGHT && r.h > r.w;
+        let (gw, gh) = if upright { (r.w, (r.h * 0.44).min(r.w)) } else { ((r.w * 0.44).min(r.h * 1.4), r.h) };
+        let grid = Rect::new(r.x, r.y, gw, gh);
         self.pad_grid(p, s, grid);
-        let right = Rect::new(grid.x + grid.w + S2, r.y, r.w - grid.w - S2, r.h);
+        let right = if upright {
+            Rect::new(r.x, r.y + gh + S2, r.w, r.h - gh - S2)
+        } else {
+            Rect::new(grid.x + grid.w + S2, r.y, r.w - grid.w - S2, r.h)
+        };
         let on = usize::from(self.pads.page);
         let tabs = Rect::new(right.x, right.y, right.w - KNOBS - 6.0, 40.0);
         kit::tabs(p, s, tabs, &PAGES, (on, on as f32), |n| Target::Create(Cr::Pads(Pd::Page(n as u8))));
@@ -1767,7 +1780,7 @@ mod tests {
 
     #[test]
     fn every_page_is_drawn_with_room_to_touch() {
-        for (w, h) in [(772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
+        for (w, h) in [(411.0, 890.0), (772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
             for page in 0..PAGES.len() as u8 {
                 let mut s = state();
                 if page == SLICES {
@@ -1835,7 +1848,9 @@ mod tests {
     fn shots() {
         let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
         std::fs::create_dir_all(&dir).unwrap();
-        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+        for (tag, w, h, scale) in
+            [("phone", 2316u32, 1080u32, 2.6f32), ("upright", 1080, 2316, 2.6), ("desktop", 1920, 1080, 1.0)]
+        {
             for page in 0..9u8 {
                 let mut s = state();
                 match page {

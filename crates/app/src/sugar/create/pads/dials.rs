@@ -83,9 +83,9 @@ fn spec(d: Dial) -> Spec {
         Dial::ToPitch => ("To pitch", -48.0, 48.0, Even, 0.0),
         Dial::ToFilter => ("To filter", -96.0, 96.0, Even, 0.0),
         Dial::Rate => ("LFO rate", 0.05, 20.0, Ratio, 5.0),
-        Dial::WavePitch => ("LFO pitch", 0.0, 12.0, Even, 0.0),
-        Dial::WaveFilter => ("LFO filter", 0.0, 48.0, Even, 0.0),
-        Dial::WaveLevel => ("LFO level", 0.0, 1.0, Even, 0.0),
+        Dial::WavePitch => ("Vibrato", 0.0, 12.0, Even, 0.0),
+        Dial::WaveFilter => ("Wobble", 0.0, 48.0, Even, 0.0),
+        Dial::WaveLevel => ("Tremolo", 0.0, 1.0, Even, 0.0),
         Dial::From => ("From touch", 1.0, 127.0, Even, 1.0),
     }
 }
