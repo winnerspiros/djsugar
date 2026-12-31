@@ -29,6 +29,8 @@ mod kit;
 mod midi;
 mod midi_device;
 mod midi_panel;
+mod midi_tied;
+mod midi_touch;
 mod mixer;
 mod pads;
 mod pianoroll;
@@ -503,6 +505,7 @@ impl Create {
             || self.browser.busy()
             || self.midi_waiting()
             || self.midi.panel.busy()
+            || self.finger_down()
             || self.live.as_ref().is_some_and(|l| l.listen().at().is_some())
             || self.list.waves.busy()
             || self.list.bounce.is_some()
@@ -744,6 +747,7 @@ impl Create {
 
     fn press(&mut self, s: &mut State, t: Cr) {
         self.refresh(s);
+        self.finger_up(s);
         if !self.learn_touch(t) {
             self.press_now(s, t);
         }
@@ -1187,6 +1191,8 @@ impl Create {
         self.draw_knob_menu(p, s, r);
         self.carried(p, s);
         self.keys_sheet(p, s, r);
+        self.touches_seen(s);
+        self.draw_ties(p, s);
     }
 
     /// The open section in `body`.

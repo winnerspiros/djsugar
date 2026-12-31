@@ -542,7 +542,7 @@ impl Live {
             let n = players.iter().position(|p| *p.port == *port).unwrap_or_else(|| {
                 players.push(Player {
                     port: port.into(),
-                    key: djsugar_controllers::device_key(port),
+                    key: super::devices::port_key(port),
                     hands: Hands::default(),
                     sounding: Vec::new(),
                     map: super::gear::find(maps.iter(), port).cloned(),

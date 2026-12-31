@@ -15,6 +15,8 @@ pub enum Tie {
     Knob(ParamId),
     /// A button's action, by its name.
     Do(String),
+    /// A control of the screen turned by a drag, by its name there: it goes by as much as the gear's knob does.
+    Turn(String),
 }
 
 impl Tie {
@@ -22,14 +24,18 @@ impl Tie {
         match self {
             Tie::Knob(id) => id.pack().to_string(),
             Tie::Do(name) => format!("do {name}"),
+            Tie::Turn(name) => format!("turn {name}"),
         }
     }
 
     pub fn parse(key: &str) -> Option<Tie> {
-        match key.strip_prefix("do ") {
-            Some(name) => Some(Tie::Do(name.to_owned())),
-            None => key.parse().ok().map(|n| Tie::Knob(ParamId::unpack(n))),
+        if let Some(name) = key.strip_prefix("do ") {
+            return Some(Tie::Do(name.to_owned()));
         }
+        if let Some(name) = key.strip_prefix("turn ") {
+            return Some(Tie::Turn(name.to_owned()));
+        }
+        key.parse().ok().map(|n| Tie::Knob(ParamId::unpack(n)))
     }
 
     /// The knob with "the open one" made the channel or strip open now.
@@ -157,11 +163,21 @@ impl Links {
         self.learn.take(new);
     }
 
+    /// Whether `key` waits for a control to be tied to.
+    pub fn waits_for(&self, key: &str) -> bool {
+        self.learn.armed() == Some(key)
+    }
+
+    /// Whether `key` is turned by an endless knob.
+    pub fn endless(&self, key: &str) -> bool {
+        self.all().iter().any(|b| b.param == key && b.mode.turn(0).is_some())
+    }
+
     pub fn all(&self) -> &[Binding] {
         self.learn.bindings()
     }
 
-    /// Takes one message of the device `port`, as [`djsugar_controllers::device_key`] names it; `now` tells where a
+    /// Takes one message of the device `port`, as [`super::devices::port_key`] names it; `now` tells where a
     /// tied knob is.
     pub fn message(&mut self, port: &str, m: &[u8], now: impl Fn(&Tie) -> Option<f32>) -> Did {
         if let Some(key) = self.learn.armed().map(str::to_owned) {
@@ -169,8 +185,18 @@ impl Links {
             if self.learn.armed().is_some() {
                 return Did::Set(Vec::new());
             }
-            if matches!(Tie::parse(&key), Some(Tie::Do(_))) {
-                self.learn.set_mode(&key, Mode::Gate, 0.0, 1.0);
+            match Tie::parse(&key) {
+                Some(Tie::Do(_)) => self.learn.set_mode(&key, Mode::Gate, 0.0, 1.0),
+                // A key or a program cannot turn: it taps instead.
+                Some(Tie::Turn(name)) => {
+                    let n = self.all().iter().position(|b| b.param == key).unwrap_or(usize::MAX);
+                    self.learn.change(n, |b| {
+                        if matches!(b.source, Source::Note { .. } | Source::Program { .. }) {
+                            (b.param, b.mode) = (format!("do tap {name}"), Mode::Gate);
+                        }
+                    });
+                }
+                _ => {}
             }
             return Did::Learned;
         }
@@ -180,7 +206,12 @@ impl Links {
             .bindings()
             .iter()
             .filter(|b| !matches!(b.mode, Mode::Absolute | Mode::Gate))
-            .filter_map(|b| Some((b.param.clone(), now(&Tie::parse(&b.param)?)?)))
+            .filter_map(|b| {
+                let t = Tie::parse(&b.param)?;
+                // What is turned by steps alone has them told about its middle.
+                let at = if matches!(t, Tie::Turn(_)) { Some((b.low + b.high) / 2.0) } else { now(&t) };
+                Some((b.param.clone(), at?))
+            })
             .collect();
         known.iter().for_each(|(k, v)| self.learn.set_value(k, *v));
         let set = self.learn.from(port, m);
@@ -215,30 +246,6 @@ impl Links {
     /// What shows `key` at `v` on the controls of `port` tied to it.
     pub fn echo(&self, port: &str, key: &str, v: f32) -> Vec<Vec<u8>> {
         self.learn.echo(port, key, v)
-    }
-
-    /// Link `n` read the next way: a button's ways for an action, every way for a knob.
-    pub fn next_mode(&mut self, n: usize) {
-        let Some(b) = self.learn.bindings().get(n).cloned() else { return };
-        if b.param.starts_with("do ") {
-            return;
-        }
-        let ways: &[Mode] = match b.source {
-            Source::Note { .. } => &[Mode::Toggle, Mode::Gate, Mode::Absolute],
-            Source::Control { .. } => {
-                &[Mode::Absolute, Mode::Relative, Mode::Signed, Mode::Offset, Mode::Toggle, Mode::Gate]
-            }
-            _ => &[Mode::Absolute],
-        };
-        let at = ways.iter().position(|m| *m == b.mode).map_or(0, |i| i + 1);
-        self.learn.set_mode(&b.param, ways[at % ways.len()], b.low, b.high);
-    }
-
-    /// Link `n` turned the other way round.
-    pub fn flip(&mut self, n: usize) {
-        if let Some(b) = self.learn.bindings().get(n).cloned() {
-            self.learn.set_mode(&b.param, b.mode, b.high, b.low);
-        }
     }
 
     pub fn forget(&mut self, n: usize) {
@@ -294,11 +301,11 @@ mod tests {
         let mut l = Links::default();
         l.arm(&knob(1));
         l.message("", &[0xb2, 40, 1], |_| None);
-        l.next_mode(0);
+        l.change(0, |b| b.mode = Mode::Relative);
         assert_eq!(mode_name(l.all()[0].mode), "Endless");
         let Did::Set(set) = l.message("", &[0xb2, 40, 127], |_| Some(0.5)) else { panic!() };
         assert!((set[0].1 - (0.5 - 1.0 / 127.0)).abs() < 1e-5, "one step down from where it is");
-        l.flip(0);
+        l.change(0, |b| std::mem::swap(&mut b.low, &mut b.high));
         let Did::Set(set) = l.message("", &[0xb2, 40, 127], |_| Some(0.5)) else { panic!() };
         assert!(set[0].1 > 0.5);
         assert_eq!(source_name(l.all()[0].source), "CC 40 ch 3");
