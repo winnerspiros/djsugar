@@ -21,8 +21,10 @@ pub fn sounding(pat: &Pattern, project: &Project, unit: u32, (from, to): (u32, u
     out.clear();
     out.resize(to.saturating_sub(from) as usize, 0);
     let heard = |c: usize| project.channels.get(c).is_some_and(|ch| ch.pitched() && !ch.mute);
+    // Most notes of a long pattern are out of view: those are passed by two comparisons each.
+    let (first, past) = (from.saturating_mul(unit), to.saturating_mul(unit));
     for (_, notes) in pat.notes.iter().enumerate().filter(|(c, _)| heard(*c)) {
-        for n in notes.iter().filter(|n| !n.mute && n.len > 0) {
+        for n in notes.iter().filter(|n| n.at < past && n.at + n.len > first && !n.mute) {
             let (a, b) = ((n.at / unit).max(from), ((n.at + n.len - 1) / unit).min(to.saturating_sub(1)));
             for u in a..=b {
                 if let Some(keys) = out.get_mut((u - from) as usize) {

@@ -3649,8 +3649,8 @@ mod tests {
             *ch = (0..10_000u32).map(|i| Note::new(i * 6, 12, (36 + i * 7 % 48) as u8, 100)).collect();
         }
         let mut p = paint_at(&mut s, DESK.0, DESK.1);
-        for (name, px) in [("close", 28.0), ("far", 1.5)] {
-            s.create.roll.grid.px = px;
+        for (name, px, names) in [("close", 28.0, true), ("far", 1.5, true), ("close, no chord names", 28.0, false)] {
+            (s.create.roll.grid.px, s.create.roll.names) = (px, names);
             let from = Instant::now();
             for _ in 0..50 {
                 p.begin(1.0);
