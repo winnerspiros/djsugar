@@ -165,7 +165,8 @@ impl Create {
     /// Its sheet's keys: the arrows go between before and after, Enter uses the mix, Escape shuts the roles, then
     /// leaves the mix. The strips under it are out of reach of their own keys.
     pub(super) fn automix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
-        let Some(a) = &mut self.desk.auto else { return false };
+        // The files over it have their own.
+        let Some(a) = self.desk.auto.as_mut().filter(|_| !self.files) else { return false };
         let there = !a.listening();
         match key {
             Key::Escape | Key::Enter if a.asking.is_some() => a.asking = None,
@@ -405,6 +406,10 @@ mod tests {
             let c = &mut s.create;
             played(&mut c.desk.auto, &c.project).strips.clone()
         };
+        // With the files open over it, no key goes to it.
+        s.create.files = true;
+        s.create_key(Key::Enter, Mods::default());
+        s.create.files = false;
         // Back shuts the roles alone; the button uses the mix whichever side is heard.
         tap(&mut s, am(Am::Ask(0)));
         s.create_key(Key::Escape, Mods::default());
