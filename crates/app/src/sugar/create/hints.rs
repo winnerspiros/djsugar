@@ -22,7 +22,7 @@ use super::sound::Sp;
 use super::wave::Wt;
 use super::windows::Wn;
 use super::*;
-use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID, effect_kind};
+use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
 
 /// What a control does, and the key that does it too.
 pub(super) type Hint = (&'static str, &'static str);
