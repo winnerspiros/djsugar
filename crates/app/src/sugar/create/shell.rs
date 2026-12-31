@@ -451,9 +451,7 @@ fn hint(t: Cr) -> (&'static str, &'static str) {
         Cr::Shell(Sh::Corner) => ("Drag for the window's size", ""),
         Cr::Shell(Sh::Scope) => ("The master's sound: its wave, its spectrum, its width", ""),
         Cr::Shell(Sh::Keys) => ("Every key and what it does", "F1"),
-        Cr::Roll(pianoroll::Pr::Grid) => ("Draw notes; pull an end for the length; hold for a box", ""),
-        Cr::Roll(pianoroll::Pr::Keys) => ("Hear a key; drag to scroll, with Ctrl to zoom", ""),
-        Cr::Roll(pianoroll::Pr::Lane) => ("Draw how loud each note is, or what the lane shows", ""),
+        Cr::Roll(t) => pianoroll::hint(t),
         Cr::Pads(t) => super::pads::hint(t),
         _ => ("", ""),
     }

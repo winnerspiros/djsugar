@@ -17,8 +17,10 @@ use crate::create::render::What;
 use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
 use crate::state::{Key, Mods, State, Target};
 
+mod hints;
 mod key;
 mod marks;
+pub use hints::hint;
 mod record;
 mod send;
 mod span;
