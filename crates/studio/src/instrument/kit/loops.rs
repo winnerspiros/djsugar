@@ -224,12 +224,14 @@ impl Kit {
     /// unless there is a gap between the two.
     pub fn move_cut(&mut self, i: usize, at: f32) {
         let Some(part) = self.slice(i) else { return };
-        let all = self.places().into_iter().filter_map(|k| Some((k, self.slice(k)?))).filter(|(_, p)| p.0 < part.0);
-        let before = all.max_by(|a, b| a.1.0.total_cmp(&b.1.0));
+        // The one that ends where it starts goes along; else it is kept from what ends before it.
+        let ends = |k: &(usize, (f32, f32))| k.1.0 < part.0 && k.1.1 <= part.0 + 1e-5;
+        let all = self.places().into_iter().filter_map(|k| Some((k, self.slice(k)?))).filter(ends);
+        let before = all.max_by(|a, b| a.1.1.total_cmp(&b.1.1));
         let touches = before.filter(|(_, p)| (p.1 - part.0).abs() < 1e-5);
         let low = match (touches, before) {
             (Some((_, p)), _) => p.0 + LEAST,
-            (None, Some((_, p))) => p.1.min(part.0),
+            (None, Some((_, p))) => p.1,
             _ => 0.0,
         };
         let at = at.clamp(low, (part.1 - LEAST).max(low));
@@ -372,6 +374,9 @@ mod tests {
         *k.pad_mut(5) = k.pads[1].clone();
         k.move_cut(5, 0.2);
         assert_eq!((k.slice(5), k.slice(0)), (Some((0.2, 0.5)), Some((0.0, 0.2))));
+        k.move_cut(5, 0.35);
+        k.move_cut(5, 0.3);
+        assert_eq!((k.slice(5), k.slice(0)), (Some((0.3, 0.5)), Some((0.0, 0.3))), "right and back again");
         // The slice before an emptied pad keeps its end, and the one after goes no further back than that.
         let mut k = Kit::slices(Path::new("a.wav"), &four, None);
         k.pads[2] = Pad::default();

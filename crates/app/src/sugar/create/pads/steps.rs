@@ -23,9 +23,10 @@ const TURN: f32 = 90.0;
 /// The keys the first four channels' beats go to: kick, snare, hat, clap.
 const BEAT_KEYS: [u8; 4] = [36, 38, 42, 39];
 
-/// The step of a pattern `len` steps long note `n` is nearest to; halfway it is the one before's.
-fn step_of(n: &Note, len: u32) -> u32 {
-    ((n.at + STEP / 2 - 1) / STEP).min(len.saturating_sub(1))
+/// The step of a pattern `len` steps long note `n` is nearest to; halfway it is the one before's. None for one that
+/// lies past the pattern's end, which is not heard.
+fn step_of(n: &Note, len: u32) -> Option<u32> {
+    (n.at < len * STEP).then(|| ((n.at + STEP / 2 - 1) / STEP).min(len - 1))
 }
 
 /// The step a finger is on: its pad and step, whether it paints or wipes, and the velocity it began from.
@@ -57,7 +58,8 @@ impl Create {
     /// How hard `key` is struck on step `at`, by a note or, for the channel's first pad, by a step of the rack.
     pub(super) fn pad_step_at(&self, at: u32, key: u8) -> Option<u8> {
         let pat = self.project.patterns.get(self.pattern)?;
-        let note = pat.notes.get(self.channel)?.iter().find(|n| n.pitch == key && step_of(n, pat.len) == at && !n.mute);
+        let note =
+            pat.notes.get(self.channel)?.iter().find(|n| n.pitch == key && step_of(n, pat.len) == Some(at) && !n.mute);
         let step = || {
             let vel = *pat.steps.get(self.channel)?.get(at as usize)?;
             (vel > 0 && self.project.channels[self.channel].step_key() == key).then_some(vel)
@@ -101,7 +103,7 @@ impl Create {
         let racked = self.rack_steps(key).and_then(|row| row.get_mut(at as usize)).filter(|v| **v > 0);
         let racked = racked.map(|v| *v = vel).is_some();
         let Some(notes) = self.notes() else { return };
-        let there = |n: &Note| n.pitch == key && step_of(n, len) == at;
+        let there = |n: &Note| n.pitch == key && step_of(n, len) == Some(at);
         if vel == 0 {
             notes.retain(|n| !there(n));
             return;

@@ -201,13 +201,12 @@ impl Project {
         let key = kit.key_of(i);
         let twin = |k: usize| k != i && !kit.pads[k].layers.is_empty() && kit.key_of(k) == key;
         let shared = (0..kit.pads.len()).any(twin);
-        // The channel's steps play its first pad and go along with it. They stay too while the next one is on its key,
-        // and what is layered under the channel hears them there.
-        let mut with_sound = (0..kit.pads.len()).filter(|&k| !kit.pads[k].layers.is_empty());
-        let first = with_sound.next() == Some(i);
-        let stay = !first || with_sound.next().is_some_and(|k| kit.key_of(k) == key);
-        let n = self.part_pad(c, i, first, !(shared && stay))?;
-        if !stay {
+        // The channel's steps play its first pad and go along with it. Where another is on the same key they stay for
+        // that one too, and what is layered under the channel hears them there.
+        let first = kit.pads.iter().position(|p| !p.layers.is_empty()) == Some(i);
+        let next = (i + 1..kit.pads.len()).find(|&k| twin(k));
+        let n = self.part_pad(c, i, first, !shared)?;
+        if first && !shared {
             for p in &mut self.patterns {
                 p.steps[c].fill(0);
                 p.hits[c].clear();
@@ -215,6 +214,11 @@ impl Project {
         }
         let Sound::Kit(kit) = &mut self.channels[c].sound else { return None };
         kit.pads[i] = Pad::default();
+        // It takes the place left, so that it is the first now.
+        if let Some(next) = next.filter(|_| first) {
+            kit.pads.swap(i, next);
+            kit.pads[i].key = Some(key).filter(|k| *k != Kit::key(i));
+        }
         if !shared {
             self.patterns.iter_mut().for_each(|p| p.notes[c].retain(|n| n.pitch != key));
         }
@@ -354,8 +358,15 @@ mod tests {
         let n = q.pad_to_channel(k, 0).unwrap();
         assert_eq!((q.patterns[0].steps[k][4], q.patterns[0].steps[n][4]), (90, 90));
         assert!(q.channels[n].layers.is_empty() && q.channels[k].layers == [4]);
+        // The one on its key stands first now, though another came before it.
+        let Sound::Kit(kit) = &mut q.channels[k].sound else { panic!("pads") };
+        let (one, hat) = (kit.pads[0].clone(), kit.pads[6].clone());
+        (kit.pads[0], kit.pads[1], kit.pads[2]) = (one.clone(), hat, Pad { key: Some(36), ..one });
+        q.pad_to_channel(k, 0).unwrap();
+        assert_eq!((q.channels[k].step_key(), q.patterns[0].steps[k][4]), (36, 90));
         if let Sound::Kit(k) = &mut q.channels[k].sound {
-            k.pads[0] = Pad { mute: true, ..k.pads[1].clone() };
+            k.pads[1] = Pad { mute: false, key: Some(36), ..k.pads[0].clone() };
+            k.pads[0].mute = true;
         }
         let before = q.channels.len();
         q.pads_to_channels(k);

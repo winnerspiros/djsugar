@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::pads::Pad;
 use super::render::{self, Decoded, TICK, What};
-use super::{Channel, Clip, Kind, NAMES, PPQ, Project, SCALES, STEP, Sound};
+use super::{Clip, Kind, NAMES, PPQ, Project, SCALES, STEP, Sound};
 pub use crate::prepare::mix::export::{CLUB_LUFS, Job, SHARE_LUFS};
 use crate::prepare::mix::export::{Dither, Exists, file_name, place};
 
@@ -433,8 +433,9 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
                 Some(s) => vec![s],
                 None => x.channels.iter().flat_map(|&c| heard_on(p, c)).collect(),
             };
-            let open = |k: &Channel| k.solo && (on.contains(&k.strip) || reaches(p, k.strip, |i| on.contains(&i)));
-            if p.channels.iter().any(open) {
+            let open =
+                |k: usize| heard_on(p, k).into_iter().any(|s| on.contains(&s) || reaches(p, s, |i| on.contains(&i)));
+            if (0..p.channels.len()).any(|k| p.channels[k].solo && open(k)) {
                 q.strips.iter_mut().for_each(|s| s.solo = false);
             }
             q.add_strip("Unheard");
