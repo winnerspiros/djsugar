@@ -941,6 +941,11 @@ impl Instrument for Hosted {
         !self.transport.playing && self.stream().is_some_and(|s| s.events.is_empty() && s.quiet > s.rate as usize)
     }
 
+    /// The keys it was told to hold: what it makes of them is its own business.
+    fn voices(&self) -> usize {
+        self.stream().map_or(0, |s| s.keys.count_ones() as usize)
+    }
+
     fn latency(&self) -> usize {
         self.latency
     }

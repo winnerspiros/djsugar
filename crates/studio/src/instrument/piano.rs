@@ -297,6 +297,10 @@ impl Instrument for Piano {
         self.voices.iter().all(|v| !v.on)
     }
 
+    fn voices(&self) -> usize {
+        self.voices.iter().filter(|v| v.on).count()
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         let Some(d) = PARAMS.get(index) else { return };
         let v = value.clamp(d.min, d.max);

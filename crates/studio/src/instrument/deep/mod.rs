@@ -296,6 +296,10 @@ impl Instrument for Deep {
         self.quiet >= self.gap() && self.voices.iter().all(Voice::is_idle)
     }
 
+    fn voices(&self) -> usize {
+        self.voices.iter().filter(|v| !v.is_idle()).count()
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         let Some(d) = DEEP_PARAMS.get(index) else { return };
         let v = value.clamp(d.min, d.max);

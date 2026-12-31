@@ -283,6 +283,10 @@ impl Instrument for Organ {
         self.quiet >= self.tail()
     }
 
+    fn voices(&self) -> usize {
+        self.held as usize
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         let Some(d) = PARAMS.get(index) else { return };
         let v = value.clamp(d.min, d.max);

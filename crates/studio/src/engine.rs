@@ -53,6 +53,7 @@ pub struct Telemetry {
     tick: AtomicU64,
     load: AtomicU32,
     late: AtomicU32,
+    voices: AtomicU32,
     shares: Box<[AtomicU32]>,
     pub meters: Meters,
 }
@@ -65,6 +66,7 @@ impl Telemetry {
             tick: AtomicU64::new(0),
             load: AtomicU32::new(0),
             late: AtomicU32::new(0),
+            voices: AtomicU32::new(0),
             shares: (0..STRIPS).map(|_| AtomicU32::new(0)).collect(),
             meters: Meters::default(),
         }
@@ -91,6 +93,16 @@ impl Telemetry {
     /// How many buffers took longer to make than they last, so far.
     pub fn late(&self) -> u32 {
         self.late.load(Ordering::Relaxed)
+    }
+
+    /// Starts the count of late buffers anew.
+    pub fn forget_late(&self) {
+        self.late.store(0, Ordering::Relaxed);
+    }
+
+    /// The voices and audio clips sounding now.
+    pub fn voices(&self) -> u32 {
+        self.voices.load(Ordering::Relaxed)
     }
 
     /// Strip `id`'s part of the work, its instrument's included, as a share of one core.
@@ -374,6 +386,7 @@ impl Engine {
     fn report(&mut self, frames: usize, took: f32) {
         let t = &self.telemetry;
         self.graph.report(&t.meters);
+        t.voices.store(self.graph.voices() as u32, Ordering::Relaxed);
         let load = took * self.rate / frames as f32;
         if load > 1.0 {
             t.late.fetch_add(1, Ordering::Relaxed);
@@ -427,6 +440,7 @@ impl Engine {
             if let Some(now) = live.push(&left[..n], &right[..n]) {
                 t.meters.put_loudness(now);
             }
+            t.meters.put_master(&left[..n], &right[..n]);
             if let Some((l, r)) = self.graph.heard(t.meters.watched()) {
                 t.meters.put_scope(&l[..n], &r[..n]);
             }
@@ -626,5 +640,29 @@ mod tests {
         render(&mut e, 4096, 256);
         assert!(e.telemetry.playing());
         s.collect();
+    }
+
+    #[test]
+    fn the_voices_sounding_are_counted_and_audio_clips_with_them() {
+        let mut p = Project::new("Voices");
+        let mut bank = Bank::default();
+        bank.insert(9, Sample::mono(48_000.0, vec![0.5; 96_000]));
+        let pat = p.add_pattern("Chord", PPQ * 4, [60, 64, 67].map(|k| Note::new(0, PPQ, k, 1.0)).to_vec());
+        let t = p.add_track("Synth", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        p.track_mut(t).unwrap().clips.push(Clip::pattern(0, PPQ * 4, pat));
+        let a = p.add_track("Audio", TrackSource::Audio);
+        p.track_mut(a).unwrap().clips.push(Clip::audio(0, PPQ * 2, 9));
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        render(&mut e, 512, 256);
+        assert_eq!(s.telemetry().voices(), 0, "nothing plays yet");
+        s.play();
+        render(&mut e, 4096, 256);
+        assert_eq!(s.telemetry().voices(), 4, "three keys and a clip");
+        // The clip ends after two beats and the chord has died away long before four.
+        render(&mut e, 90_000, 256);
+        assert_eq!(s.telemetry().voices(), 0);
+        s.telemetry().late.store(3, Ordering::Relaxed);
+        s.telemetry().forget_late();
+        assert_eq!(s.telemetry().late(), 0);
     }
 }

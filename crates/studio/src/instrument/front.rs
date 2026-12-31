@@ -114,6 +114,10 @@ impl Instrument for Front {
         self.deep.idle()
     }
 
+    fn voices(&self) -> usize {
+        self.deep.voices()
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         let Some(l) = self.links.get(index) else { return };
         let v = value.clamp(l.knob.desc.min, l.knob.desc.max);
