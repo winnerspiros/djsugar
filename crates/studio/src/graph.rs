@@ -431,7 +431,8 @@ impl Graph {
                 lanes: Vec::new(),
                 late: 0,
                 heard: true,
-                still: 0,
+                // Nothing was in it yet, so it sleeps unless it sounds by itself.
+                still: usize::MAX / 2,
                 quiet: true,
                 passing: Stereo::new(BLOCK),
             })
@@ -1475,6 +1476,26 @@ mod tests {
         let out = play(&mut e, 480_000);
         let echo = 960_000 + 18_000 - 528_000;
         assert!(out[echo].abs() > 0.1, "awake for the next");
+    }
+
+    #[test]
+    fn a_strip_nothing_ever_went_into_sleeps_from_the_start_unless_it_sounds_by_itself() {
+        let mut p = Project::new("Idle");
+        let [idle, noisy] = [("Idle", EffectKind::Delay), ("Noisy", EffectKind::Vinyl)].map(|(name, kind)| {
+            let b = p.add_bus(name);
+            p.strip_mut(b).unwrap().inserts.push(EffectSpec::new(kind));
+            b
+        });
+        let (s, mut e) = live(&p, &Bank::default());
+        let out = play(&mut e, 512);
+        assert!(quiet(&e, idle), "not run until its echoes would have ended");
+        assert!(!quiet(&e, noisy) && out.iter().any(|x| *x != 0.0));
+        // One more, added while it plays, sleeps as well.
+        let new = p.add_bus("New");
+        p.strip_mut(new).unwrap().inserts.push(EffectSpec::new(EffectKind::Reverb));
+        s.load(&p, &Bank::default());
+        play(&mut e, 512);
+        assert!(quiet(&e, new) && quiet(&e, idle) && !quiet(&e, noisy));
     }
 
     /// A held chord on a synth.

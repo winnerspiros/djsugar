@@ -770,6 +770,22 @@ mod tests {
     }
 
     #[test]
+    fn a_full_desk_is_opened_as_it_was_saved() {
+        let mut p = Project::default();
+        p.fill_strips();
+        for (i, s) in p.strips.iter_mut().enumerate() {
+            for (k, x) in s.inserts.iter_mut().enumerate() {
+                let mix = (i * SLOTS + k) as f32 / 1260.0;
+                *x = Insert { off: (i + k) % 3 == 0, mix, ..Insert::new(((i + k) % 20) as u8 + 1) };
+            }
+        }
+        let text = p.to_json().to_string();
+        let back = Project::from_json(&serde_json::from_str(&text).unwrap()).unwrap();
+        assert_eq!(back, p);
+        assert_eq!(back.strips.iter().map(|s| s.inserts.iter().filter(|x| !x.is_empty()).count()).sum::<usize>(), 1260);
+    }
+
+    #[test]
     fn an_effect_carried_to_another_strip_takes_its_automation_and_followers() {
         let slot = |s, k| ParamId::new(s, Slot::Insert(k), 1);
         let mut p = riding(&[slot(1, 0), slot(1, 1), slot(2, 1), slot(2, 3)]);
