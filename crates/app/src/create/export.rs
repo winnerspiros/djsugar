@@ -13,7 +13,7 @@ use djsugar_studio as studio;
 use serde_json::{Value, json};
 
 use super::render::{self, Decoded, TICK, What};
-use super::{Clip, Kind, NAMES, PPQ, Project, SCALES, STEP};
+use super::{Clip, Ear, Kind, NAMES, NOWHERE, PPQ, Project, SCALES, STEP};
 pub use crate::prepare::mix::export::{CLUB_LUFS, Job, SHARE_LUFS};
 use crate::prepare::mix::export::{Dither, Exists, file_name, place};
 
@@ -263,6 +263,33 @@ struct Piece {
     tracks: Vec<usize>,
 }
 
+/// The strips that others listen to and `x` plays nothing into, with those that lead there, cut off from the mix: they
+/// play on unheard, so what they key in a part alone moves as it does in the whole mix.
+fn only_keying(q: &mut Project, x: &Piece) -> Vec<usize> {
+    let n = q.strips.len();
+    let own: Vec<usize> =
+        (x.channels.iter().map(|&c| q.channels[c].strip)).chain(x.tracks.iter().map(|&t| q.track(t).strip)).collect();
+    let mut unheard = Vec::new();
+    for k in (1..n).filter(|&k| q.strips.iter().any(|s| s.hears(Ear::Strip(k)))) {
+        let mut up = vec![k];
+        while let Some(more) = (1..n).find(|i| {
+            let s = &q.strips[*i];
+            !up.contains(i) && (up.contains(&s.output) || s.sends.iter().any(|x| up.contains(&x.to)))
+        }) {
+            up.push(more);
+        }
+        if !up.iter().any(|i| own.contains(i)) {
+            unheard.extend(up);
+        }
+    }
+    for &i in &unheard {
+        let s = &mut q.strips[i];
+        s.sends.retain(|x| unheard.contains(&x.to));
+        s.output = if unheard.contains(&s.output) { s.output } else { NOWHERE };
+    }
+    unheard
+}
+
 /// Whether pattern `i` has anything in it.
 fn sounds(p: &Project, i: usize) -> bool {
     p.patterns.get(i).is_some_and(|x| x.steps.iter().flatten().any(|v| *v > 0) || x.notes.iter().any(|n| !n.is_empty()))
@@ -358,11 +385,13 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
         .map(|x| {
             // The part alone, through its strips and sends.
             let mut q = p.clone();
-            let keys: Vec<usize> = q.strips.iter().flat_map(|s| &s.inserts).filter_map(|i| i.key).collect();
+            let keys: Vec<usize> =
+                q.strips.iter().flat_map(|s| &s.inserts).filter_map(|i| i.key.and_then(Ear::channel)).collect();
+            let unheard = only_keying(&mut q, &x);
             let mut still = Vec::new();
             for (c, ch) in q.channels.iter_mut().enumerate() {
                 ch.solo = false;
-                if x.channels.contains(&c) {
+                if x.channels.contains(&c) || unheard.contains(&ch.strip) {
                     continue;
                 }
                 // Turned down where another channel plays its notes or a compressor hears it, else gone.
@@ -378,7 +407,10 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
             if !o.master {
                 q.strips[0].fx_off = true;
             }
-            let ours = |c: &&Clip| !matches!(c.kind, Kind::Audio(_)) || x.tracks.contains(&c.track);
+            let ours = |c: &&Clip| {
+                let keys = || unheard.contains(&q.track(c.track).strip);
+                !matches!(c.kind, Kind::Audio(_)) || x.tracks.contains(&c.track) || keys()
+            };
             let clips: Vec<Clip> = clips.iter().filter(ours).cloned().collect();
             one(&q, what, o.range, x.name, &clips, &still)
         })
@@ -810,8 +842,25 @@ mod tests {
 
     #[test]
     fn stems_add_up_to_the_mix() {
-        let d = dir("stems");
+        add_up("stems", Project::default());
+    }
+
+    #[test]
+    fn a_stem_ducks_under_a_strip_that_is_not_in_it() {
+        let duck = studio::fx::EffectKind::ALL.iter().position(|k| *k == studio::fx::EffectKind::Duck).unwrap();
         let mut p = Project::default();
+        p.strips[2].inserts[0] =
+            super::super::Insert { key: Some(Ear::Strip(1)), ..super::super::Insert::new(duck as u8 + 1) };
+        // The drums go on to a bus, and into a room as well: neither is heard in the bass's stem.
+        p.strips[1].sends = vec![super::super::SendTo { to: 3, level: 0.5, pre: false }];
+        // Under full scale, where the mix is written without the limiter its stems never meet.
+        p.strips[0].volume = 0.5;
+        add_up("ducked", p);
+    }
+
+    /// The song's stems, by channel and by strip, are together what the mix is.
+    fn add_up(name: &str, mut p: Project) {
+        let d = dir(name);
         p.patterns[0].notes[4] = vec![super::super::Note::new(0, 96, 36, 100)];
         let wav = |parts, sub: &str| {
             let o = Options {

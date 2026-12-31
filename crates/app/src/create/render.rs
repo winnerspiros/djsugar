@@ -13,7 +13,7 @@ use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
 use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 
-use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, of_song};
+use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, STRIP_DELAY, of_song};
 use super::pads::Sounds;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
@@ -307,7 +307,7 @@ fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Op
     let knob = p.knob(id).filter(|_| !of_song(id))?;
     let n = usize::from(id.strip);
     let to = match (id.slot, id.index) {
-        (Slot::Source, CHANNEL_PITCH) => return None,
+        (Slot::Source, CHANNEL_PITCH) | (Slot::Strip, STRIP_DELAY) => return None,
         (Slot::Source, k) => {
             let track = tracks.get(n).copied().flatten()?;
             match k {
@@ -472,12 +472,15 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         }
     }
     // An effect listens to its key's track, known only now, and so does a knob that follows one.
+    let ear = |e: Ear| {
+        Some(match e {
+            Ear::Channel(c) => (tracks.get(c).copied().flatten()?, KeyTap::PreFx),
+            Ear::Strip(s) => (*strips.get(s)?, KeyTap::PostFader),
+        })
+    };
     for (i, (st, &id)) in p.strips.iter().zip(&strips).enumerate() {
         let follows = |f: &Follow| {
-            let (from, tap) = match f.from {
-                Ear::Channel(c) => (tracks.get(c).copied().flatten()?, KeyTap::PreFx),
-                Ear::Strip(s) => (*strips.get(s)?, KeyTap::PostFader),
-            };
+            let (from, tap) = ear(f.from)?;
             let knob = |place| engine_knob(p, &tracks, &strips, ParamId::new(i as u16, f.slot, f.index), place);
             let ((to, low), (_, high)) = (knob(f.low)?, knob(f.high)?);
             Some(studio::project::Follower {
@@ -495,7 +498,9 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let Some(s) = sp.strip_mut(id) else { continue };
         s.followers = followers;
         for (e, ins) in s.inserts.iter_mut().zip(&st.inserts) {
-            e.sidechain = ins.key.and_then(|c| tracks.get(c).copied().flatten());
+            if let Some((from, tap)) = ins.key.and_then(ear) {
+                (e.sidechain, e.key_tap) = (Some(from), tap);
+            }
         }
     }
     for c in clips.iter().filter(|c| !c.mute) {

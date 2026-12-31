@@ -637,6 +637,13 @@ impl Live {
         self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().meters.reduction(id, slot))
     }
 
+    /// Milliseconds our strip `strip` is held back by its own effects, and how late what it hears comes.
+    pub fn delay(&self, strip: usize) -> (f32, f32) {
+        let ms = |frames: u32| frames as f32 * 1000.0 / self.rate;
+        let (held, late) = self.strips.get(strip).map_or((0, 0), |&id| self.studio.telemetry().meters.delay(id));
+        (ms(held), ms(late))
+    }
+
     /// The note slot `slot` of our strip `strip` hears, in MIDI keys with cents as the fraction; 0 for none.
     pub fn pitch(&self, strip: usize, slot: usize) -> f32 {
         self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().meters.pitch(id, slot))
@@ -980,7 +987,8 @@ mod tests {
             spent.as_secs_f64() * 1e3 / 50.0
         };
         let knob = time(&mut |p, n| p.strips[9].inserts[0].knobs[0] = n as f32 / 50.0);
-        let anew = time(&mut |p, n| p.strips[9].inserts[0].key = (n % 2 == 0).then_some(0));
+        let anew =
+            time(&mut |p, n| p.strips[9].inserts[0].key = (n % 2 == 0).then_some(crate::create::Ear::Channel(0)));
         eprintln!("a knob {knob:.3} ms, a new graph {anew:.3} ms");
         assert!(knob < anew);
     }

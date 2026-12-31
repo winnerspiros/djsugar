@@ -2,7 +2,7 @@
 
 use djsugar_studio::param::Slot;
 
-use super::{Kind, NOWHERE, Pattern, Project, TEMPO, Track};
+use super::{Ear, Kind, NOWHERE, Pattern, Project, TEMPO, Track};
 
 /// Adds `from` to `p`. Its master's strip plays into nothing here, so channels on it play into a strip of their own.
 pub fn add(p: &mut Project, from: Project) {
@@ -18,8 +18,10 @@ pub fn add(p: &mut Project, from: Project) {
         s.id = 0;
         s.sends.iter_mut().for_each(|x| x.to += strips);
         s.output = if matches!(s.output, 0 | NOWHERE) { s.output } else { s.output + strips };
+        let at = |e: Ear| e.moved(|c| Some(c + channels), |s| Some(s + strips));
+        s.followers.retain_mut(|f| at(f.from).map(|e| f.from = e).is_some());
         for i in &mut s.inserts {
-            (i.key, i.plugin) = (i.key.map(|c| c + channels), i.plugin.map(|n| n + plugins));
+            (i.key, i.plugin) = (i.key.and_then(at), i.plugin.map(|n| n + plugins));
         }
         s
     }));
@@ -81,7 +83,7 @@ mod tests {
         let mut p = Project::default();
         let mut q = Project { name: "Other".into(), ..Project::default() };
         q.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: false }];
-        q.strips[2].inserts[0] = Insert { key: Some(0), ..Insert::new(6) };
+        q.strips[2].inserts[0] = Insert { key: Some(Ear::Channel(0)), ..Insert::new(6) };
         q.channels[0].layers = vec![1];
         let ride = |param| Kind::Automation { param, points: vec![Point::new(0.0, 1.0)] };
         q.clips.push(Clip::new(1, 0, 16, ride(ParamId::new(2, Slot::Strip, STRIP_GAIN))));
@@ -92,7 +94,7 @@ mod tests {
         assert!(p.patterns[1].steps[5][0] > 0 && p.patterns[1].steps[0][0] == 0, "their kick is their own channel");
         assert_eq!((p.clips[1].at, p.clips[1].track, &p.clips[1].kind), (16, 1, &Kind::Pattern(1)));
         assert_eq!((p.strips[5].sends[0].to, p.strips[5].output, p.strips[4].output), (7, 4, 0));
-        assert_eq!((p.strips[6].inserts[0].key, &p.channels[5].layers[..]), (Some(5), &[6][..]));
+        assert_eq!((p.strips[6].inserts[0].key, &p.channels[5].layers[..]), (Some(Ear::Channel(5)), &[6][..]));
         assert_eq!(p.clips[2].kind, ride(ParamId::new(6, Slot::Strip, STRIP_GAIN)));
         assert_eq!((p.channels[5].strip, p.strips[4].name.as_str()), (5, "Other"));
         assert_eq!(Project::from_json(&p.to_json()).unwrap(), p);

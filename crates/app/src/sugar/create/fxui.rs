@@ -14,10 +14,11 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::fxui_pics::drawn;
 use super::kit::{self, S1, S2, S3, S4};
+use super::mixer::keys::listens;
 use super::mixer::{SAFE, TINY, VALUE, cut, tint_of, toggle};
 use super::{Cr, Create, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::look;
-use crate::create::{Insert, KNOBS, SLOTS, effect_kind};
+use crate::create::{Ear, Insert, KNOBS, SLOTS, effect_kind};
 use crate::state::{State, Target};
 
 /// How far a finger goes, in points, to turn a knob all the way; and how much finer with Shift held.
@@ -63,7 +64,7 @@ pub enum Fx {
     Forget(u16),
     /// The list of channels to key it from, and one of them.
     Keys,
-    Key(Option<usize>),
+    Key(Option<Ear>),
     /// The band whose knobs are shown, and one dragged on the picture.
     Band(u8),
     Node(u8),
@@ -741,7 +742,7 @@ impl Create {
         let body = Rect::new(body.x, body.y + used, body.w, body.h - used);
         match self.fx.over {
             Over::Presets => return self.preset_list(p, s, body, ins.kind),
-            Over::Keys => return self.key_list(p, s, body, ins.key),
+            Over::Keys => return self.key_list(p, s, body, i, ins.key),
             Over::Places(id) => return self.place_list(p, s, body, id, kind_places(kind, id)),
             _ => {}
         }
@@ -797,8 +798,8 @@ impl Create {
         chip(p, s, Rect::new(x, r.y, TOUCH + S2, TOUCH), "Delta", ins.delta, Cr::Fx(Fx::Delta));
         x += TOUCH + S2 + S1;
         let left = r.x + r.w - x;
-        if effect_kind(ins.kind).is_some_and(EffectKind::keyed) && left >= TOUCH {
-            let from = ins.key.and_then(|c| self.project.channels.get(c)).map_or("Key", |c| c.name.as_str());
+        if listens(ins.kind) && left >= TOUCH {
+            let from = ins.key.map_or("Key", |k| self.ear_name(k));
             let b = Rect::new(x, r.y, left.min(120.0), TOUCH);
             chip(p, s, b, from, ins.key.is_some(), Cr::Fx(Fx::Keys));
         }
@@ -1088,10 +1089,9 @@ impl Create {
         self.list_rows(p, s, r, &rows);
     }
 
-    fn key_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, now: Option<usize>) {
+    fn key_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, i: usize, now: Option<Ear>) {
         let mut rows = vec![("Its own sound".to_owned(), now.is_none(), Fx::Key(None), None)];
-        let all = self.project.channels.iter().enumerate();
-        rows.extend(all.map(|(n, c)| (c.name.clone(), now == Some(n), Fx::Key(Some(n)), None)));
+        rows.extend(self.ears(i).into_iter().map(|(name, e)| (name, now == Some(e), Fx::Key(Some(e)), None)));
         self.list_rows(p, s, r, &rows);
     }
 
@@ -1267,8 +1267,8 @@ mod tests {
         assert_eq!(slot(&s).knobs, first.knobs);
         // A key makes it listen to another channel.
         tap(&mut s, Cr::Fx(Fx::Keys));
-        tap(&mut s, Cr::Fx(Fx::Key(Some(0))));
-        assert_eq!(slot(&s).key, Some(0));
+        tap(&mut s, Cr::Fx(Fx::Key(Some(Ear::Channel(0)))));
+        assert_eq!(slot(&s).key, Some(Ear::Channel(0)));
     }
 
     #[test]

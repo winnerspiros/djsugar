@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use djsugar_studio::fx::{EffectKind, PluginRef};
-use djsugar_studio::param::{ParamId, STRIP_FX, STRIP_SEND, Slot};
+use djsugar_studio::param::{ParamId, STRIP_SEND, Slot};
 use djsugar_studio::project::MOST_DELAY;
 use serde_json::{Value, json};
 
-use super::knobs::of_song;
+use super::knobs::{STRIP_DELAY, of_song};
 use super::rack::carried;
-use super::{COLOURS, Project, render};
+use super::{COLOURS, Group, Project, render};
 
 /// The most knobs an insert has.
 pub const KNOBS: usize = 32;
@@ -38,8 +38,8 @@ pub struct Insert {
     /// How much of it is heard against what goes in, 0 to 1; or, with `delta`, only what it changes.
     pub mix: f32,
     pub delta: bool,
-    /// The channel whose sound keys it.
-    pub key: Option<usize>,
+    /// What keys it instead of its own sound.
+    pub key: Option<Ear>,
     /// The outside effect it is, of [`Project::plugins`], instead of `kind`.
     pub plugin: Option<u16>,
     /// The recording of a space it plays through, of [`Project::impulses`], where its effect takes one.
@@ -65,8 +65,8 @@ impl Insert {
         let n = if self.plugin.is_some() { KNOBS } else { render::insert_descs(self.kind).len().min(KNOBS) };
         json!({
             "fx": effect_kind(self.kind).map(EffectKind::name), "knobs": self.knobs[..n], "off": self.off,
-            "mix": self.mix, "delta": self.delta, "key": self.key, "plugin": self.plugin,
-            "impulse": self.impulse,
+            "mix": self.mix, "delta": self.delta, "plugin": self.plugin, "impulse": self.impulse,
+            "key": self.key.and_then(Ear::channel), "key_strip": self.key.and_then(Ear::strip),
         })
     }
 
@@ -91,7 +91,8 @@ impl Insert {
         let on = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
         (ins.off, ins.delta) = (on("off"), on("delta"));
         ins.mix = v.get("mix").and_then(unit).unwrap_or(1.0);
-        ins.key = v.get("key").and_then(Value::as_u64).map(|c| c as usize);
+        let place = |k: &str| v.get(k).and_then(Value::as_u64).map(|n| n as usize);
+        ins.key = place("key").map(Ear::Channel).or(place("key_strip").map(Ear::Strip));
         ins.plugin = v.get("plugin").and_then(Value::as_u64).map(|n| n as u16);
         ins.impulse = v.get("impulse").and_then(Value::as_u64).map(|n| n as u16);
         ins
@@ -107,13 +108,35 @@ pub struct SendTo {
     pub pre: bool,
 }
 
-/// What a [`Follow`] listens to.
+/// What a [`Follow`] or a slot's sidechain listens to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ear {
     /// A channel's own sound, muted or not.
     Channel(usize),
     /// A strip after its fader.
     Strip(usize),
+}
+
+impl Ear {
+    pub fn channel(self) -> Option<usize> {
+        if let Ear::Channel(c) = self { Some(c) } else { None }
+    }
+
+    pub fn strip(self) -> Option<usize> {
+        if let Ear::Strip(s) = self { Some(s) } else { None }
+    }
+
+    /// The same one where `channel` and `strip` say each place went; none when it is gone.
+    pub fn moved(
+        self,
+        channel: impl Fn(usize) -> Option<usize>,
+        strip: impl Fn(usize) -> Option<usize>,
+    ) -> Option<Self> {
+        match self {
+            Ear::Channel(c) => channel(c).map(Ear::Channel),
+            Ear::Strip(s) => strip(s).map(Ear::Strip),
+        }
+    }
 }
 
 /// A knob of a strip, or of one of its effects, that follows how loud something plays.
@@ -224,6 +247,8 @@ pub struct Strip {
     pub output: usize,
     /// Milliseconds it plays later than the rest, or earlier below 0; up to [`MOST_DELAY`].
     pub delay: f32,
+    /// Whether it holds a group of the strips that play into it.
+    pub group: Group,
     pub followers: Vec<Follow>,
 }
 
@@ -246,8 +271,14 @@ impl Strip {
             sends: Vec::new(),
             output: 0,
             delay: 0.0,
+            group: Group::No,
             followers: Vec::new(),
         }
+    }
+
+    /// Whether a sidechain or a follower of this strip listens to `ear`.
+    pub fn hears(&self, ear: Ear) -> bool {
+        self.followers.iter().any(|f| f.from == ear) || self.inserts.iter().any(|i| i.key == Some(ear))
     }
 
     pub fn to_json(&self) -> Value {
@@ -257,7 +288,7 @@ impl Strip {
             "width": self.width, "flip": self.flip, "swap": self.swap, "mute": self.mute, "solo": self.solo,
             "fx_off": self.fx_off, "inserts": self.inserts[..last].iter().copied().map(Insert::to_json).collect::<Vec<_>>(),
             "sends": self.sends.iter().map(|x| json!([x.to, x.level, x.pre])).collect::<Vec<_>>(),
-            "output": (self.output != NOWHERE).then_some(self.output), "delay": self.delay,
+            "output": (self.output != NOWHERE).then_some(self.output), "delay": self.delay, "group": self.group.number(),
             "followers": self.followers.iter().map(Follow::to_json).collect::<Vec<_>>(),
         })
     }
@@ -273,6 +304,7 @@ impl Strip {
         st.pan = num("pan", 0.0).clamp(-1.0, 1.0);
         st.width = num("width", 1.0).clamp(0.0, 2.0);
         st.delay = num("delay", 0.0).clamp(-MOST_DELAY, MOST_DELAY);
+        st.group = Group::from_number(num("group", 0.0) as i64);
         let followers = v.get("followers").and_then(Value::as_array).into_iter().flatten();
         st.followers = followers.filter_map(Follow::from_json).collect();
         (st.flip, st.swap, st.fx_off) = (on("flip"), on("swap"), on("fx_off"));
@@ -365,7 +397,8 @@ impl Project {
                 let (at, mut s) = (strip(k)?, mix.strips[k].clone());
                 s.sends.retain_mut(|x| strip(x.to).map(|to| x.to = to).is_some());
                 s.output = if s.output == NOWHERE { NOWHERE } else { strip(s.output).unwrap_or(0) };
-                s.inserts.iter_mut().for_each(|i| i.key = i.key.and_then(channel));
+                s.inserts.iter_mut().for_each(|i| i.key = i.key.and_then(|k| k.moved(channel, strip)));
+                s.followers.retain_mut(|f| f.from.moved(channel, strip).map(|k| f.from = k).is_some());
                 Some((at, s))
             })
             .collect();
@@ -446,10 +479,8 @@ impl Project {
     fn replace_strips(&mut self, at: impl Fn(usize) -> Option<usize>) {
         for st in &mut self.strips {
             st.sends.retain_mut(|x| at(x.to).map(|k| x.to = k).is_some());
-            st.followers.retain_mut(|f| match f.from {
-                Ear::Strip(s) => at(s).map(|k| f.from = Ear::Strip(k)).is_some(),
-                Ear::Channel(_) => true,
-            });
+            st.followers.retain_mut(|f| f.from.moved(Some, &at).map(|k| f.from = k).is_some());
+            st.inserts.iter_mut().for_each(|i| i.key = i.key.and_then(|k| k.moved(Some, &at)));
             if st.output != NOWHERE {
                 st.output = at(st.output).unwrap_or(0);
             }
@@ -497,7 +528,7 @@ impl Project {
         st.sends.remove(k);
         // The level's index after that; none for the send's own.
         let left = |slot: Slot, index: u8| match usize::from(index.saturating_sub(STRIP_SEND)) {
-            n if slot != Slot::Strip || !(STRIP_SEND..STRIP_FX).contains(&index) || n < k => Some(index),
+            n if slot != Slot::Strip || !(STRIP_SEND..STRIP_DELAY).contains(&index) || n < k => Some(index),
             n if n == k => None,
             _ => Some(index - 1),
         };
@@ -522,10 +553,9 @@ impl Project {
             next += 1;
             // The master plays into nothing.
             let Some(st) = self.strips.get(at).filter(|_| at > 0) else { continue };
-            // A strip that follows this one waits for it, too.
-            let follows = |s: &Strip| s.followers.iter().any(|f| f.from == Ear::Strip(at));
-            let followers = self.strips.iter().enumerate().filter(|(_, s)| follows(s)).map(|(k, _)| k);
-            for k in st.sends.iter().map(|x| x.to).chain([st.output]).chain(followers) {
+            // A strip that listens to this one waits for it, too.
+            let listeners = self.strips.iter().enumerate().filter(|(_, s)| s.hears(Ear::Strip(at))).map(|(k, _)| k);
+            for k in st.sends.iter().map(|x| x.to).chain([st.output]).chain(listeners) {
                 if !seen.contains(&k) {
                     seen.push(k);
                 }
@@ -595,7 +625,7 @@ mod tests {
         let mut p = Project::default();
         p.strips[1].volume = 0.3;
         p.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: true }, SendTo { to: 2, level: 0.4, pre: false }];
-        p.strips[2].inserts[1] = Insert { key: Some(0), ..Insert::new(6) };
+        p.strips[2].inserts[1] = Insert { key: Some(Ear::Channel(0)), ..Insert::new(6) };
         assert_eq!((p.keep_mix("Verse"), p.keep_mix("Drop"), p.keep_mix("Verse")), (Some(0), Some(1), Some(0)));
         // The strips moved and one gone, the kick last, the drums louder and into a new strip.
         p.move_strip(3, 1);
@@ -610,12 +640,12 @@ mod tests {
         assert_eq!(s.sends, [SendTo { to: 1, level: 0.5, pre: true }], "the way to the strip that is gone is too");
         assert_eq!(p.strips[new].name, "New");
         p = Project::default();
-        p.strips[2].inserts[1] = Insert { key: Some(0), ..Insert::new(6) };
+        p.strips[2].inserts[1] = Insert { key: Some(Ear::Channel(0)), ..Insert::new(6) };
         p.keep_mix("A");
         p.move_channel(0, 4);
         p.strips[2].inserts[1].key = None;
         p.recall_mix(0);
-        assert_eq!(p.strips[2].inserts[1].key, Some(4), "keyed by the kick, where it is now");
+        assert_eq!(p.strips[2].inserts[1].key, Some(Ear::Channel(4)), "keyed by the kick, where it is now");
     }
 
     #[test]
@@ -637,6 +667,22 @@ mod tests {
         p.strips[1].output = 2;
         p.strips[2].sends = vec![SendTo { to: 3, level: 0.5, pre: false }];
         assert!(p.can_route(1, 3) && !p.can_route(3, 1) && !p.can_route(2, 2) && !p.can_route(0, 1));
+    }
+
+    #[test]
+    fn a_strip_keys_an_effect_on_another_wherever_the_two_go() {
+        let mut p = Project::default();
+        p.strips[2].inserts[0] = Insert { key: Some(Ear::Strip(1)), ..Insert::new(6) };
+        assert!(!p.can_route(2, 1), "the drums cannot wait for the bass that waits for them");
+        assert_eq!(Insert::from_json(&p.strips[2].inserts[0].to_json()), p.strips[2].inserts[0]);
+        p.keep_mix("A");
+        p.move_strip(3, 1);
+        assert_eq!(p.strips[3].inserts[0].key, Some(Ear::Strip(2)));
+        p.strips[3].inserts[0].key = None;
+        p.recall_mix(0);
+        assert_eq!(p.strips[3].inserts[0].key, Some(Ear::Strip(2)), "where the drums are now");
+        p.remove_strip(2);
+        assert_eq!(p.strips[2].inserts[0].key, None);
     }
 
     #[test]

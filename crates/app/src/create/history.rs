@@ -221,6 +221,7 @@ fn strip_change(a: &Strip, b: &Strip) -> String {
         (a.width != b.width || a.flip != b.flip || a.swap != b.swap, "stereo"),
         (a.trim != b.trim, "trim"),
         (a.delay != b.delay, "delay"),
+        (a.group != b.group, "group"),
         (a.followers != b.followers, "followers"),
     ];
     format!("{} {}", b.name, what.iter().find(|w| w.0).map_or("look", |w| w.1))
