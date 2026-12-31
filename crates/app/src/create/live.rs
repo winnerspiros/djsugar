@@ -1,7 +1,6 @@
 //! Create heard live: the project built for the studio engine, which plays in the main mix beside the decks.
 //! An edit rebuilds the graph on this thread and swaps it in at the same place, so the beat plays on.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -161,16 +160,15 @@ pub struct Moved {
     pub edit: bool,
 }
 
-/// The channels that play hardware synths: each one's port and MIDI channel, and the synths' handle.
-type Gear = Arc<Mutex<Option<(Synths, HashMap<u16, (Arc<str>, u8)>)>>>;
+/// The synths' handle, once a channel plays one.
+type Gear = Arc<Mutex<Option<Synths>>>;
 
-/// Plays a key on `a`'s channel out of its port, if it is a hardware synth.
-fn out(gear: &Gear, a: Aim, vel: u8) {
+/// Plays a key on `a`'s channel out of its port, if it is a hardware synth; `held` as its arpeggio may hold it on.
+fn out(gear: &Gear, a: Aim, vel: u8, held: bool) {
     if let Ok(g) = gear.lock()
-        && let Some((synths, to)) = &*g
-        && let Some((port, ch)) = to.get(&a.channel)
+        && let Some(synths) = &*g
     {
-        synths.now(port, if vel > 0 { [0x90 | ch, a.key, vel] } else { [0x80 | ch, a.key, 64] });
+        synths.key(a.channel, a.key, vel, held);
     }
 }
 
@@ -274,22 +272,14 @@ impl Live {
 
     /// Hands the hardware synths what they play in build `b`; their thread starts with the first of them.
     fn score(&mut self, p: &Project, b: &render::Built) {
-        let to: HashMap<u16, (Arc<str>, u8)> = p
-            .channels
-            .iter()
-            .enumerate()
-            .filter_map(|(c, ch)| match &ch.sound {
-                Sound::Midi(m) if !m.port.is_empty() => Some((c as u16, (m.port.as_str().into(), m.channel & 0xf))),
-                _ => None,
-            })
-            .collect();
-        if to.is_empty() && self.synths.is_none() {
+        let any = p.channels.iter().any(|ch| matches!(&ch.sound, Sound::Midi(m) if !m.port.is_empty()));
+        if !any && self.synths.is_none() {
             return;
         }
         let synths = self.synths.get_or_insert_with(|| Synths::start(self.studio.telemetry().clone()));
         synths.load(super::synths::score(p, b, b.project.looped.map_or(0, |l| l.0), self.rate));
         if let Ok(mut g) = self.gear.lock() {
-            *g = Some((synths.clone(), to));
+            *g = Some(synths.clone());
         }
     }
 
@@ -466,6 +456,9 @@ impl Live {
     /// Every note let go of, whatever holds it.
     pub fn panic(&self) {
         self.studio.send(Command::Panic);
+        if let Some(s) = &self.synths {
+            s.panic();
+        }
     }
 
     pub fn playing(&self) -> bool {
@@ -492,8 +485,11 @@ impl Live {
     /// Plays `key` on `channel`'s track at `velocity`, or lets it go at 0: to hear a sound as it is picked.
     pub fn audition(&self, channel: usize, key: u8, velocity: f32) {
         if let Some(track) = self.tracks.get(channel).copied().flatten() {
-            self.studio.notes().note(track, key, velocity);
-            out(&self.gear, Aim { channel: channel as u16, track, key }, (velocity * 127.0) as u8);
+            self.studio.send(match velocity > 0.0 {
+                true => Command::Note { track, key, velocity },
+                false => Command::LetGo { track, key },
+            });
+            out(&self.gear, Aim { channel: channel as u16, track, key }, (velocity * 127.0) as u8, false);
         }
     }
 
@@ -548,14 +544,14 @@ impl Live {
                     let vel = super::keys::curve(rules.curve.load(Ordering::Relaxed), vel);
                     sounding[usize::from(key)] = Some(a);
                     notes.note(a.track, a.key, f32::from(vel) / 127.0);
-                    out(&gear, a, vel);
+                    out(&gear, a, vel, true);
                     let tick = notes.telemetry().tick();
                     let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel, tick });
                 }
                 Play::Off { key } => {
                     let Some(a) = sounding[usize::from(key)].take() else { return };
                     notes.note(a.track, a.key, 0.0);
-                    out(&gear, a, 0);
+                    out(&gear, a, 0, true);
                     let tick = notes.telemetry().tick();
                     let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick });
                 }

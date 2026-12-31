@@ -6,6 +6,7 @@ mod keys;
 
 use serde::{Deserialize, Serialize};
 
+pub use keys::Player;
 pub(crate) use keys::{Keys, Now};
 
 use crate::project::Note;
