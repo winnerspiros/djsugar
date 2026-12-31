@@ -1044,6 +1044,8 @@ fn a_loop_said_to_be_so_many_bars_long_is_fitted_to_the_song_by_its_length() {
     assert_eq!((c.tempo, c.len), (240.0, 64), "four bars, from one: four times the steps");
     // The song can take the tempo the loop is taken to have: 240, and the loop plays as it is.
     assert_eq!(s.create.project.bpm, 120.0);
+    let says = s.create.more_rows(&s, Page::Sound);
+    assert!(says.iter().any(|r| r.label == "The song takes its tempo and key: 240 BPM"), "what it would take");
     pick(&mut s, Menu::More(Page::Sound), Mo::Lead);
     assert_eq!(
         (s.create.project.bpm, s.create.project.clips[0].tempo, s.create.project.clips[0].len),
