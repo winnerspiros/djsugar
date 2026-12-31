@@ -376,7 +376,8 @@ pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, bank: &Bank, setup: &
     let hears = |f: &EffectSpec| key(f.sidechain, f.key_tap);
     let follows = |f: &Follower| Some(Following::new(f, key(Some(f.from), f.tap)?, setup.sample_rate));
     let delay = (s.delay_ms.clamp(-MOST_DELAY, MOST_DELAY) * 0.001 * setup.sample_rate).round();
-    let inserts = s.inserts.iter().enumerate().map(|(n, f)| Insert::new(f, (id, n as u8), hears(f), bank, setup)).collect();
+    let inserts =
+        s.inserts.iter().enumerate().map(|(n, f)| Insert::new(f, (id, n as u8), hears(f), bank, setup)).collect();
     let sends = s.sends.iter().map(|x| SendNode { level: fader_gain(x.level_db), pre: x.pre_fader }).collect();
     let trim = db_to_gain(s.trim_db);
     let mut strip = StripNode {

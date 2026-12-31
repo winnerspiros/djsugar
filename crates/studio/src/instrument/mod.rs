@@ -227,14 +227,8 @@ impl InstrumentSpec {
 }
 
 /// How the 808's knobs read.
-const BASS_SHOWN: [Shown; BASS_PARAMS.len()] = [
-    Shown::Semitones,
-    Shown::Milliseconds,
-    Shown::Percent,
-    Shown::Milliseconds,
-    Shown::Semitones,
-    Shown::Decibels,
-];
+const BASS_SHOWN: [Shown; BASS_PARAMS.len()] =
+    [Shown::Semitones, Shown::Milliseconds, Shown::Percent, Shown::Milliseconds, Shown::Semitones, Shown::Decibels];
 
 /// Voices an instrument keeps; the oldest is taken when all sound.
 pub const VOICES: usize = 16;

@@ -1,14 +1,6 @@
-//! The song as the audio thread runs it. Every track has a source (its instrument's notes and its audio clips),
-//! and every track, bus and the master a strip; strips may feed any other, so long as nothing feeds itself.
-//!
-//! It is built from a [`Project`] off the audio thread and runs in blocks of up to [`BLOCK`] frames, allocating
-//! nothing. Each source and strip is a task that starts once what it hears is done, on one core or several, and
-//! hears its inputs in one fixed order, so the sound is the same to the last bit however the tasks fall.
-//!
-//! - Late sound is made up for: an effect or instrument that holds its sound back has every path that meets it
-//!   held back as long, sidechains and the automation of what it feeds included.
-//! - What is silent sleeps: an instrument with no voice sounding, and a strip once its effects have rung out.
-//! - An edit goes on from the graph before it: instruments, effects and delays that are still there move over.
+//! The song as the audio thread runs it, built from a [`Project`] on another thread: a source per track (its notes and
+//! clips) and a strip per track, bus and the master. Each is a task that starts once what it hears is done, on one
+//! core or several, and hears its inputs in one fixed order: the sound is the same to the last bit either way.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
