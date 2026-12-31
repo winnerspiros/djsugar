@@ -34,6 +34,7 @@ mod smear;
 mod space;
 mod stereo;
 mod strip;
+mod sweep;
 mod tame;
 #[cfg(test)]
 mod testkit;
@@ -75,6 +76,7 @@ pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use strip::*;
+pub use sweep::*;
 pub use tame::*;
 pub use tilt::*;
 pub use vinyl::*;
@@ -291,6 +293,7 @@ effects! {
     Opto "Opto" Dynamics OPTO_PARAMS Opto;
     Harmony "Harmony" Pitch HARMONY_PARAMS Harmony;
     Looper "Loop" Beat LOOP_PARAMS Looper;
+    Sweep "Sweep" Filter SWEEP_PARAMS Sweep;
 }
 
 impl EffectKind {
@@ -432,6 +435,7 @@ impl EffectSpec {
             (EffectKind::Harmony, 1) => &TUNE_SCALES,
             (EffectKind::Harmony, 2 | 4) => &INTERVALS,
             (EffectKind::Looper, 0) => &LOOP_DOES,
+            (EffectKind::Sweep, 2) => &SLOPES,
             _ => return None,
         })
     }
