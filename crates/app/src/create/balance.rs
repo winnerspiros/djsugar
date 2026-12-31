@@ -410,6 +410,11 @@ fn named(name: &str) -> Option<Role> {
     }
     let low = name.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    // All but the voice: "no_vocals", "Instrumental".
+    let without = words.windows(2).any(|w| matches!(w, ["no" | "without" | "minus", "vocal" | "vocals" | "vox"]));
+    if without || words.contains(&"instrumental") {
+        return Some(Role::Drums);
+    }
     // So does one split off here: "Beat It vocals".
     match words.last() {
         Some(&"vocals") => return Some(Role::Voice),
@@ -585,7 +590,7 @@ impl Part {
             if follows(STRIP_GAIN) {
                 part.held = Some(FOLLOWS);
             } else if past_its_fader(p, s) {
-                part.held = Some(PAST);
+                (part.held, part.steered) = (Some(PAST), true);
             }
             part.steered |= follows(STRIP_PAN);
             part.ducks |= follows(STRIP_GAIN);
@@ -661,7 +666,7 @@ impl Part {
 
     /// How many dB it leans to the right, as its pans stand by now.
     fn leans(&self) -> f32 {
-        self.sound.leans() + PAN_DB * (self.pans.1 - self.pans.0)
+        self.sound.leans().clamp(-PAN_DB, PAN_DB) + PAN_DB * (self.pans.1 - self.pans.0)
     }
 
     /// Whether channel `id` of `p` is it.
@@ -1133,6 +1138,28 @@ fn turned(volume: f32, trim: f32, level: f32) -> (f32, f32) {
     if to <= 1.0 { (to, trim) } else { (1.0, (trim + db(to * to)).min(24.0)) }
 }
 
+/// Tells `each` strip that a part of power `loud` reaches from strip `s`, how loud it is there and whether its fader
+/// moves that. `own` is that strip's volume where its fader is the part's: what is sent on before it stays.
+fn reached(p: &Project, s: usize, (loud, own): (f32, Option<f32>), each: &mut dyn FnMut(usize, f32, bool)) {
+    let mut next = vec![(s, loud, true, own, 0)];
+    while let Some((s, loud, moves, own, deep)) = next.pop() {
+        let Some(st) = p.strips.get(s).filter(|_| s > 0 && deep < p.strips.len()) else { continue };
+        // As it comes in, and past the fader; a part's own is in how loud it is already.
+        let (dry, wet) = match own {
+            Some(volume) => (loud / (volume * volume).max(1e-6), loud),
+            None => (loud * power(st.trim), loud * power(st.trim) * st.volume * st.volume),
+        };
+        each(s, wet, moves);
+        if st.output != NOWHERE {
+            next.push((st.output, wet, moves, None, deep + 1));
+        }
+        for x in &st.sends {
+            let (from, moves) = if x.pre { (dry, moves && own.is_none()) } else { (wet, moves) };
+            next.push((x.to, from * x.level * x.level, moves, None, deep + 1));
+        }
+    }
+}
+
 /// Does `moves` to the mixer. A part whose strip is its own has that strip's fader moved; one of several on a strip
 /// its channel's volume and pan. What plays straight into the master, or needs an effect to itself, gets a strip of
 /// its own on the way to where it went.
@@ -1140,10 +1167,23 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
     let Some(at) = found(parts, p) else { return };
     // How each stands before any is moved: one leaving a strip leaves it to the other.
     let stands: Vec<Part> = at.iter().map(|&from| Part::new(p, from)).collect();
+    // What plays into each strip that something follows, and how loud: before it, and as it is mixed.
+    let mut into: Vec<(f32, f32)> = vec![(0.0, 0.0); p.strips.len()];
     for ((x, m), now) in parts.iter().zip(moves).zip(stands) {
+        let whole: f32 = x.sound.mean().iter().sum();
         // From where its fader was when it was heard, wherever it has been put since.
         let by = x.stood.moved(now.stood);
         let level = if (m.set || m.level != 0.0) && by.abs() > LEAST { m.level - by } else { m.level };
+        // At its own faders' end, before what it goes on through; one that is muted by now is not there.
+        let own_gain = x.stood.channel * x.stood.strip.unwrap_or(1.0);
+        let there = if now.held == Some(MUTED) { 0.0 } else { whole * (own_gain / x.gain.max(1e-3)).powi(2) };
+        let volume = now.stood.strip.map(|_| x.stood.volume);
+        reached(p, strip_of(p, now.from), (there, volume), &mut |s, power_in, moves| {
+            if let Some(to) = into.get_mut(s) {
+                let at = |by: f32| if moves { power_in * power(by) } else { power_in };
+                *to = (to.0 + at(by), to.1 + at(by + level));
+            }
+        });
         if m.is_nothing() && level == 0.0 {
             continue;
         }
@@ -1152,15 +1192,15 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
             From::Channel(id) => channel(p, id),
             From::Track(_) => None,
         };
-        let into = strip_of(p, from);
+        let to = strip_of(p, from);
         let own = own.or_else(|| {
             let fits = |c: usize| turned(p.channels[c].volume, 0.0, level).1 < 1.0;
-            if into > 0 && !m.makes_room() && c.is_some_and(fits) {
+            if to > 0 && !m.makes_room() && c.is_some_and(fits) {
                 return None;
             }
             let s = p.add_strip(&x.name);
             let colour = c.map_or(0, |c| p.channels[c].colour);
-            (p.strips[s].volume, p.strips[s].output, p.strips[s].colour) = (1.0, into, colour);
+            (p.strips[s].volume, p.strips[s].output, p.strips[s].colour) = (1.0, to, colour);
             match from {
                 From::Track(t) => p.track_mut(t).strip = s,
                 From::Channel(_) => c.into_iter().for_each(|c| p.channels[c].strip = s),
@@ -1172,11 +1212,6 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
                 let st = &mut p.strips[s];
                 (st.volume, st.trim) = turned(st.volume, st.trim, level);
                 st.pan = m.pan.unwrap_or(st.pan);
-                // What follows how loud it is goes by its new level.
-                let all = p.strips.iter_mut().flat_map(|x| &mut x.followers);
-                for f in all.filter(|f| f.from == super::Ear::Strip(s)) {
-                    (f.quiet, f.loud) = ((f.quiet + level).clamp(-80.0, 0.0), (f.loud + level).clamp(-80.0, 6.0));
-                }
             }
             (None, Some(c)) => {
                 let ch = &mut p.channels[c];
@@ -1202,6 +1237,14 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
         let new: Vec<Insert> = eq.into_iter().chain(duck).collect();
         let from = if slots.len() - next < new.len() { 0 } else { next };
         slots[from..].iter_mut().filter(|x| x.is_empty()).zip(new).for_each(|(slot, ins)| *slot = ins);
+    }
+    // What follows how loud a strip is goes by its new level.
+    for f in p.strips.iter_mut().flat_map(|x| &mut x.followers) {
+        let super::Ear::Strip(s) = f.from else { continue };
+        if let Some((was, is)) = into.get(s).filter(|x| x.0 > 0.0) {
+            let by = db(is / was);
+            (f.quiet, f.loud) = ((f.quiet + by).clamp(-80.0, 0.0), (f.loud + by).clamp(-80.0, 6.0));
+        }
     }
 }
 
@@ -1471,6 +1514,10 @@ mod tests {
         // Panned to the left since, or muted, it leaves the right.
         lead.pans.1 = -1.7;
         assert_eq!(plan(&[lead.clone(), chords.clone()], ALL)[1].pan, Some(0.3));
+        // One heard hard over and centred since is in the middle.
+        lead.sound.sides = [1e-6, 1.0];
+        lead.pans = (1.0, 0.0);
+        assert!(lead.leans().abs() < 0.1);
         lead.held = Some(MUTED);
         let moves = plan(&[lead, chords.clone(), chords], ALL);
         assert!(moves[0].is_nothing() && moves[1].cuts.is_empty() && moves[2].cuts.is_empty(), "{moves:?}");
@@ -1563,10 +1610,32 @@ mod tests {
         let mut q = Project::default();
         let mut pad = super::super::Follow::new(super::super::Ear::Strip(2), Slot::Strip, STRIP_GAIN, 0.8, 0.2);
         (pad.quiet, pad.loud) = (-30.0, -12.0);
-        q.strips[3].followers.push(pad);
-        apply(&mut q, &parts[1..], &[Move { level: -10.0, ..Move::default() }]);
+        q.strips[3].followers.push(pad.clone());
+        let mut bass = parts[1..].to_vec();
+        bass[0].sound = steady(Role::Bass, -20.0, (40.0, 100.0)).sound;
+        apply(&mut q, &bass, &[Move { level: -10.0, ..Move::default() }]);
         let f = &q.strips[3].followers[0];
         assert!((f.quiet + 40.0).abs() < 0.01 && (f.loud + 22.0).abs() < 0.01, "{f:?}");
+        // So for a strip that several share, by what they come to together.
+        let mut q = Project::default();
+        (pad.from, pad.quiet) = (super::super::Ear::Strip(1), -30.0);
+        q.strips[3].followers.push(pad.clone());
+        let mut drums = [0, 1].map(|c| Part::new(&q, From::Channel(q.engine_ids().0[c])));
+        drums.iter_mut().for_each(|x| x.sound = bass[0].sound.clone());
+        apply(&mut q, &drums, &[Move { level: -10.0, ..Move::default() }, Move::default()]);
+        let by = db((1.0 + 0.1) / 2.0);
+        assert!((q.strips[3].followers[0].quiet + 30.0 - by).abs() < 0.01, "{:?}", q.strips[3].followers[0]);
+        // A fader moved since counts from where it is, and a strip reached by a send only hears that; one sent to
+        // before the fader hears no change.
+        for (pre, down, want) in [(false, 1.0, -40.0), (false, 0.1, -20.0), (true, 1.0, -30.0)] {
+            let mut q = Project::default();
+            q.strips[2].sends = vec![super::super::SendTo { to: 1, level: 0.5, pre }];
+            q.strips[3].followers.push(pad.clone());
+            q.strips[2].volume *= down;
+            apply(&mut q, &bass, &[Move { level: -10.0, ..Move::default() }]);
+            let f = &q.strips[3].followers[0];
+            assert!((f.quiet - want).abs() < 0.05, "{pre} {down}: {f:?}");
+        }
         // Pulled all the way down and up again, its fader's room is what it is by then.
         let mut q = Project::default();
         q.strips[2].inserts[0] = insert(&EffectKind::Compressor, &[]);
@@ -1722,6 +1791,8 @@ mod tests {
             ("Drums - take 2", Role::Drums),
             ("Sub bass", Role::Bass),
             ("Riser", Role::Effect),
+            ("no_vocals", Role::Drums),
+            ("Song (Instrumental)", Role::Drums),
             ("Verse piano", Role::Chords),
             ("Verse 2", Role::Voice),
             ("Kick Drum 01", Role::Kick),

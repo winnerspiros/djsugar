@@ -1260,6 +1260,30 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
+    fn a_strip_heard_alone_plays_what_comes_into_it_and_only_that() {
+        // The hats alone, on a strip of their own into the drums' and sent to the FX.
+        let mut p = Project::default();
+        let own = p.add_strip("Hat");
+        (p.channels[2].strip, p.strips[own].output) = (own, 1);
+        p.strips[own].sends = vec![SendTo { to: 3, level: 0.5, pre: false }];
+        [0, 1].into_iter().for_each(|c| p.patterns[0].steps[c].fill(0));
+        let loud = |p: &Project| render(p, What::Song, RATE).iter().map(|v| v * v).sum::<f32>().sqrt();
+        let with = |s: usize| {
+            let mut q = p.clone();
+            q.strips[s].solo = true;
+            loud(&q) / loud(&p)
+        };
+        // The hats are heard by the drums' strip at 0.8 and the FX' at 0.4 of what they are.
+        assert!((with(1) - 0.8 / 1.2).abs() < 0.02, "through another strip: {}", with(1));
+        assert!((with(3) - 0.4 / 1.2).abs() < 0.02, "a return without what is dry: {}", with(3));
+        assert!(with(2) < 1e-3, "nothing plays into the bass's");
+        let mut q = p.clone();
+        (q.strips[0].solo, q.strips[2].solo) = (true, true);
+        assert!(loud(&q) < 1e-3 * loud(&p), "the master's own takes nothing from the others'");
+    }
+
+    #[test]
     fn a_strip_heard_alone_plays_what_comes_through_others_too() {
         let mut p = Project::default();
         let own = p.add_strip("Hat");

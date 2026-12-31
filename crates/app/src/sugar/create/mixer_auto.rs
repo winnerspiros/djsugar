@@ -32,6 +32,8 @@ const REST: std::time::Duration = std::time::Duration::from_millis(if cfg!(test)
 const ROW_H: f32 = 52.0;
 /// No wider than the eye can follow from a name to its numbers.
 const ROW_MOST: f32 = 960.0;
+/// Room for the question and three rows of roles.
+const ROLES_H: f32 = 180.0;
 const HEAD_H: f32 = 56.0;
 const FOOT_H: f32 = 64.0;
 
@@ -300,6 +302,9 @@ impl Create {
         let body = Rect::new(r.x + kit::S2, r.y + HEAD_H, (r.w - 2.0 * kit::S2).min(ROW_MOST), r.h - HEAD_H - FOOT_H);
         match a.asking.and_then(|i| a.parts.get(i)) {
             Some(part) => {
+                // In half a screen the roles have all of it, and a tap or Back gives it up again.
+                let low = body.h < ROLES_H;
+                let body = if low { Rect::new(body.x, r.y, body.w, r.h) } else { body };
                 let ask = format!("What does {} do in the song?", part.name);
                 let roles =
                     Role::ALL.iter().enumerate().map(|(n, x)| (x.name(), *x == part.role, t(Am::Role(n as u8))));
@@ -311,6 +316,9 @@ impl Create {
                     TOUCH,
                     roles,
                 );
+                if low {
+                    return;
+                }
             }
             None => self.automix_rows(p, s, body, a),
         }
@@ -534,6 +542,12 @@ mod tests {
     #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
     fn the_sheet_fits_every_screen() {
         let mut s = mixed();
+        // Every role can be picked in half a screen too.
+        s.create.desk.auto.as_mut().unwrap().asking = Some(0);
+        paint_at(&mut s, 890.0, 330.0);
+        for n in 0..Role::ALL.len() as u8 {
+            assert!(s.rect_of(Target::Create(Cr::Mix(Mx::Auto(Am::Role(n))))).is_some(), "role {n}");
+        }
         for (w, h) in [(890.0, 411.0), (412.0, 915.0), (1920.0, 1080.0)] {
             for asking in [None, Some(0)] {
                 s.create.desk.auto.as_mut().unwrap().asking = asking;
