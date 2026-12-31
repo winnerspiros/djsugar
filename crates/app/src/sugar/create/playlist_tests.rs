@@ -501,8 +501,7 @@ fn a_song_splits_into_a_group_of_stems_kept_in_step() {
     s.create.project.clips = vec![whole.clone(), Clip::new(1, 0, 16, Kind::Pattern(0))];
     let stems =
         ["drums", "bass", "other", "vocals"].map(|n| (format!("Tune {n}"), PathBuf::from(format!("/t/{n}.opus"))));
-    s.create.list.stems =
-        Some(("Tune".into(), Arc::new(Mutex::new(Some(Ok(stems.to_vec())))), whole, (0, String::new())));
+    s.create.list.stems = Some(("Tune".into(), Arc::new(Mutex::new(Some(Ok(stems.to_vec())))), whole, 0));
     paint_at(&mut s, DESK.0, DESK.1);
     let p = &s.create.project;
     assert_eq!(places(&s), [(5, 0, 16), (1, 32, 64), (2, 32, 64), (3, 32, 64), (4, 32, 64)], "tracks opened for them");
@@ -1231,12 +1230,8 @@ fn chosen_clips_bounce_to_audio_in_their_place() {
     let mut s = song(DESK);
     s.create.project = p;
     let made = Clip::new(0, 0, 32, Kind::Audio(PathBuf::new()));
-    s.create.list.bounce = Some((
-        Arc::new(Mutex::new(Some(Ok(path.clone())))),
-        s.create.project.clips[..2].to_vec(),
-        made,
-        (0, String::new()),
-    ));
+    s.create.list.bounce =
+        Some((Arc::new(Mutex::new(Some(Ok(path.clone())))), s.create.project.clips[..2].to_vec(), made, 0));
     paint_at(&mut s, DESK.0, DESK.1);
     let c = &s.create.project.clips;
     assert!(c[0].mute && c[1].mute && c[2].kind == Kind::Audio(path), "the clips it was made from stay, muted");
@@ -1522,8 +1517,7 @@ fn work_that_ends_under_a_finger_waits_and_lands_where_it_was_asked_for() {
     let (a, b) = (on(&s, 4.0, 1.0, 0.7), on(&s, 20.0, 1.0, 0.7));
     s.create_press(Cr::Lane, a);
     s.create_drag(Cr::Lane, b.0, b.1);
-    s.create.list.bounce =
-        Some((Arc::new(Mutex::new(Some(Ok("/t/made.flac".into())))), from, made, (0, String::new())));
+    s.create.list.bounce = Some((Arc::new(Mutex::new(Some(Ok("/t/made.flac".into())))), from, made, 0));
     paint_at(&mut s, DESK.0, DESK.1);
     let l = &s.create.list;
     assert!(l.bounce.is_some(), "it waits: {:?} {:?}", l.hold, places(&s));
@@ -1540,7 +1534,7 @@ fn work_that_ends_under_a_finger_waits_and_lands_where_it_was_asked_for() {
     // Of two alike, the one its stems were asked of.
     let stems = vec![("song - Drums".to_owned(), PathBuf::from("/t/d.wav"))];
     let of = s.create.project.clips[2].clone();
-    s.create.list.stems = Some(("song".into(), Arc::new(Mutex::new(Some(Ok(stems)))), of, (0, String::new())));
+    s.create.list.stems = Some(("song".into(), Arc::new(Mutex::new(Some(Ok(stems)))), of, 0));
     paint_at(&mut s, DESK.0, DESK.1);
     let c = &s.create.project.clips;
     assert!(c.iter().any(|c| c.at == 16 && c.kind == Kind::Audio("/t/song.wav".into())), "the other stays");
@@ -1695,35 +1689,55 @@ fn a_copy_is_told_from_what_it_was_copied_from_and_a_cut_pins_only_what_it_cuts(
 }
 
 #[test]
-fn a_bounce_finds_its_arrangement_whatever_is_deleted_and_undone_meanwhile() {
-    // Of A and B, for B: A deleted; A deleted and undone; B deleted and undone; B deleted.
+fn a_bounce_finds_its_arrangement_whatever_is_deleted_renamed_and_undone_meanwhile() {
+    // Of A and B, alike in name and clips, for B: A deleted; A deleted and undone; B deleted and undone; B deleted,
+    // with a new one made after it.
     for (deleted, undone, there) in [(0, false, true), (0, true, true), (1, true, true), (1, false, false)] {
         let mut s = song(DESK);
         let p = &mut s.create.project;
         p.add_arrangement();
         p.clips = vec![Clip::new(0, 0, 16, Kind::Pattern(0))];
-        let of = p.clips.clone();
-        let home = s.create.arrangement_open();
+        p.arrangements[1].name = p.arrangements[0].name.clone();
+        let (of, id) = (p.clips.clone(), s.create.arrangement_open());
         let made = Clip::new(0, 0, 16, Kind::Audio(PathBuf::new()));
         let done = Arc::new(Mutex::new(None));
-        s.create.list.bounce = Some((done.clone(), of, made, home));
+        s.create.list.bounce = Some((done.clone(), of, made, id));
+        // Moved meanwhile: it is no longer as it was where it is, but its twin is.
+        s.create.project.clips[0].gain = 0.5;
         s.create.project.open_arrangement(deleted);
         pick(&mut s, DESK, Menu::Arrangement, Cr::Song(Sg::Arr(Ar::Remove)));
         if undone {
             s.create_key(Key::Char('z'), CTRL);
+        } else if deleted == 1 {
+            s.create.project.add_arrangement();
         }
         *done.lock().unwrap() = Some(Ok("/t/made.flac".into()));
         paint_at(&mut s, DESK.0, DESK.1);
         let c = &s.create;
         let has = |c: &Clip| c.kind == Kind::Audio("/t/made.flac".into());
         let at = (0..c.project.arrangements.len()).find(|&n| c.clips_in(n).iter().any(has));
-        let name = at.map(|n| c.project.arrangements[n].name.clone());
-        let what = format!("{deleted} deleted, undone: {undone}");
-        assert_eq!(name.as_deref(), there.then_some("Arrangement 2"), "{what}");
-        if let Some(n) = at {
-            assert!(c.clips_in(n).iter().any(|c| c.mute), "{what}: what it was made from is muted");
-        }
+        assert_eq!(
+            at.map(|n| c.project.arrangements[n].id),
+            there.then_some(id),
+            "{deleted} deleted, undone: {undone}"
+        );
     }
+}
+
+#[test]
+fn arrangements_keep_their_numbers_in_a_file_and_old_files_get_them() {
+    let mut p = crate::create::Project::default();
+    p.add_arrangement();
+    p.add_arrangement();
+    p.open_arrangement(1);
+    let ids = |p: &crate::create::Project| p.arrangements.iter().map(|a| a.id).collect::<Vec<_>>();
+    let mut json = p.to_json();
+    let back = crate::create::Project::from_json(&json).unwrap();
+    assert!(back == p && ids(&back) == ids(&p));
+    for a in json["arrangements"].as_array_mut().unwrap() {
+        a.as_object_mut().unwrap().remove("id");
+    }
+    assert_eq!(ids(&crate::create::Project::from_json(&json).unwrap()), [0, 1, 2]);
 }
 
 #[test]
