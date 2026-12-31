@@ -22,7 +22,7 @@ use super::sound::Sp;
 use super::wave::Wt;
 use super::windows::Wn;
 use super::*;
-use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID, effect_kind};
+use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
 
 /// What a control does, and the key that does it too.
 pub(super) type Hint = (&'static str, &'static str);
@@ -604,10 +604,14 @@ fn fx(t: Fx) -> Hint {
         Fx::Slot(_) => "Another effect of the strip",
         Fx::Pick => "Another effect for this slot",
         Fx::Kind(0) => "Empties the slot",
-        Fx::Kind(n) => match effect_kind(n).map_or("", |k| k.about()) {
-            "" => "Puts this effect in",
-            about => about,
-        },
+        // What the effect is for, where it says; the tile itself is the button.
+        Fx::Kind(k) => {
+            let kind = djsugar_studio::fx::EffectKind::ALL.get(usize::from(k) - 1);
+            match kind.map(djsugar_studio::fx::EffectKind::about) {
+                Some(about) if !about.is_empty() => about,
+                _ => "Puts this effect in",
+            }
+        }
         Fx::Shut => "Shuts the list",
         Fx::On => "The effect on or off",
         #[cfg(not(any(target_os = "android", target_os = "ios")))]

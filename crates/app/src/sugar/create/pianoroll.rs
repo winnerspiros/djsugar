@@ -1014,6 +1014,7 @@ impl Create {
 
     /// Each frame: keys start and stop sounding, the view follows the playhead, or a pointer held past its edge.
     pub(super) fn roll_tick(&mut self) {
+        self.roll_loop_stays();
         self.roll_replace();
         let now = crate::clock::now();
         if self.roll.hush.is_some_and(|t| now >= t) {
@@ -3458,8 +3459,9 @@ mod tests {
         s.create_key(Key::Char('l'), shift());
         assert_eq!(s.create.roll_looped(), Some((40 * STEP, 44 * STEP)));
         s.create.project.patterns[0].notes[4].remove(1);
-        s.create.roll.sel = vec![0];
         assert_eq!(s.create.roll_looped(), None, "the pattern ends before it");
+        paint_at(&mut s, PHONE.0, PHONE.1);
+        s.create.roll.sel = vec![0];
         s.create_key(Key::Char('l'), shift());
         assert_eq!(s.create.roll_looped(), Some((0, 4 * STEP)), "one press loops the chosen note's beat");
         s.create.put_project(Project::default(), None);

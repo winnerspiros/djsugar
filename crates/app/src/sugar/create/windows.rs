@@ -583,9 +583,9 @@ impl Create {
         self.turn_list(p, s, bar);
     }
 
-    /// The browser's edge takes a touch before what the views have there.
-    fn edge_held(&self, s: &mut State) {
-        if let Some(r) = self.windows.edge {
+    /// The browser's edge takes a touch before what the views have there, in a frame that has drawn the browser.
+    fn edge_held(&mut self, s: &mut State) {
+        if let Some(r) = self.windows.edge.take() {
             hit(s, r, Target::Create(Cr::Win(Wn::Edge)));
         }
     }
