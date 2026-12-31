@@ -200,6 +200,8 @@ pub struct Bass808 {
     amp: f32,
     punch: f32,
     velocity: f32,
+    /// Semitones the key held is bent by.
+    bend: f32,
 }
 
 impl Bass808 {
@@ -214,6 +216,7 @@ impl Bass808 {
             amp: 0.0,
             punch: 0.0,
             velocity: 0.0,
+            bend: 0.0,
         }
     }
 }
@@ -221,6 +224,8 @@ impl Bass808 {
 impl Instrument for Bass808 {
     fn note_on(&mut self, key: u8, velocity: f32) {
         self.target = f32::from(key);
+        // It goes on from the pitch heard, bent or not.
+        self.pitch += std::mem::take(&mut self.bend);
         if self.key.is_none() || self.amp < 1e-3 {
             self.pitch = self.target;
             self.phase = 0.0;
@@ -234,6 +239,12 @@ impl Instrument for Bass808 {
     fn note_off(&mut self, key: u8) {
         if self.key == Some(key) {
             self.key = None;
+        }
+    }
+
+    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
+        if self.key == Some(key) {
+            self.bend = bend;
         }
     }
 
@@ -264,7 +275,7 @@ impl Instrument for Bass808 {
         let g = db_to_gain(volume) * self.velocity / k.tanh();
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             self.pitch = self.target + (self.pitch - self.target) * glide;
-            let hz = 440.0 * fast_exp2((self.pitch + tune + punch * self.punch - 69.0) * (1.0 / 12.0));
+            let hz = 440.0 * fast_exp2((self.pitch + self.bend + tune + punch * self.punch - 69.0) * (1.0 / 12.0));
             self.phase = wrapped(self.phase + hz / self.rate);
             let y = fast_tanh(fast_sin(self.phase) * k) * self.amp * g;
             *l += y;

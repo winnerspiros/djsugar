@@ -96,6 +96,12 @@ pub struct Note {
     /// How fast its key is let go, 0 to 1.
     #[serde(default = "half")]
     pub release: f32,
+    /// A slide: not heard itself, it carries the notes of its `group` that sound as it starts to its key over its
+    /// length (see [`crate::slides`]).
+    #[serde(default)]
+    pub carry: bool,
+    #[serde(default)]
+    pub group: u8,
 }
 
 fn half() -> f32 {
@@ -110,7 +116,20 @@ impl Note {
     /// A plain note: played every pass, centred, unbent.
     pub fn new(start: Tick, len: Tick, key: u8, velocity: f32) -> Self {
         let (mute, chance, release) = (false, 1.0, half());
-        Self { start, len, key, velocity, mute, chance, pan: 0.0, bend: 0.0, modulation: 0.0, release }
+        Self {
+            start,
+            len,
+            key,
+            velocity,
+            mute,
+            chance,
+            pan: 0.0,
+            bend: 0.0,
+            modulation: 0.0,
+            release,
+            carry: false,
+            group: 0,
+        }
     }
 }
 

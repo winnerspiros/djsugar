@@ -72,7 +72,8 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Menu(Menu::Phrases) => (Icon::Note, 2),
         Pr::Menu(Menu::Lane) => (Icon::Steps, 3),
         Pr::Quick(super::pianoroll_tools::Quick::Mute) => (Icon::Mute, 1),
-        Pr::Quick(super::pianoroll_tools::Quick::Slide) => (Icon::Slide, 1),
+        Pr::Quick(super::pianoroll_tools::Quick::Carry) => (Icon::Slide, 1),
+        Pr::Quick(super::pianoroll_tools::Quick::Slide) => (Icon::Link, 1),
         Pr::Mode(m) => {
             let mark = match m {
                 Mode::Draw => Icon::Pencil,

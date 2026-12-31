@@ -220,7 +220,8 @@ impl Note {
             self.len,
             self.pitch,
             self.vel,
-            self.slide,
+            // How it joins the others: false alone, true gliding in, 2 carrying them.
+            if self.carry { json!(2) } else { json!(self.slide) },
             self.mute,
             self.chance,
             self.pan,
@@ -237,6 +238,7 @@ impl Note {
         let ticks = i64::from(u32::MAX / 2);
         Some(Note {
             slide: on(4),
+            carry: v.get(4).and_then(Value::as_u64) == Some(2),
             mute: on(5),
             chance: item(v, 6, 100, (1, 100)) as u8,
             pan: item(v, 7, 0, (-64, 63)) as i8,

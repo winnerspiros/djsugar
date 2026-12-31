@@ -39,7 +39,9 @@ pub enum Quick {
     Up(i8),
     ToScale,
     Mute,
+    /// Glides in from the note before; or, not heard itself, slides those sounding to its key.
     Slide,
+    Carry,
     More(More),
 }
 
@@ -50,7 +52,7 @@ impl Quick {
     }
 }
 
-pub const QUICK: [(&str, Quick); 16] = [
+pub const QUICK: [(&str, Quick); 17] = [
     ("Quantize", Quick::Quantize),
     ("Starts", Quick::Starts),
     ("Legato", Quick::Legato),
@@ -66,7 +68,8 @@ pub const QUICK: [(&str, Quick); 16] = [
     ("+Oct", Quick::Up(12)),
     ("Fit scale", Quick::ToScale),
     ("Mute", Quick::Mute),
-    ("Slide", Quick::Slide),
+    ("Slide", Quick::Carry),
+    ("Glide", Quick::Slide),
 ];
 
 /// A tool with knobs, its changes heard and seen as they turn.
@@ -288,6 +291,9 @@ impl Tool {
     /// The notes as the tool with knobs at `k` leaves them.
     pub fn run(self, notes: &[Note], sel: &[usize], k: &[i32; KNOBS], c: &Ctx) -> Picked {
         let (rest, mut part) = split(notes, sel);
+        // What is made of chords and lengths leaves slides as they are: they are no notes of a chord.
+        let made = [Tool::Chop, Tool::Strum, Tool::Arp, Tool::Flam, Tool::Joins, Tool::Echo, Tool::Euclid];
+        let slides: Vec<Note> = part.extract_if(.., |n| made.contains(&self) && n.carry).collect();
         match self {
             Tool::Quantize => quantize(&mut part, k, c),
             Tool::Chop => part = chop(&part, k, c),
@@ -306,6 +312,7 @@ impl Tool {
             Tool::Echo => part = more::echo(&part, k, c),
             Tool::Euclid => part = more::euclid(&part, k, c),
         }
+        part.extend(slides);
         // A riff is new: what was there stays beside it.
         join(if self == Tool::Riff { notes.to_vec() } else { rest }, part)
     }
@@ -330,6 +337,9 @@ impl Knob {
 pub fn quick(q: Quick, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
     let (rest, mut part) = split(notes, sel);
     let grid = c.snap.max(1);
+    // Slides are no notes to cut, join or hold others up to.
+    let slides = matches!(q, Quick::Legato | Quick::Chop | Quick::Glue);
+    let slides: Vec<Note> = part.extract_if(.., |n| slides && n.carry).collect();
     match q {
         Quick::Quantize | Quick::Starts => {
             for n in &mut part {
@@ -358,10 +368,15 @@ pub fn quick(q: Quick, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
         }
         Quick::Slide => {
             let on = part.iter().any(|n| !n.slide);
-            part.iter_mut().for_each(|n| n.slide = on);
+            part.iter_mut().for_each(|n| (n.slide, n.carry) = (on, n.carry && !on));
+        }
+        Quick::Carry => {
+            let on = part.iter().any(|n| !n.carry);
+            part.iter_mut().for_each(|n| (n.carry, n.slide) = (on, n.slide && !on));
         }
         Quick::More(m) => return more::quick(m, notes, sel, c),
     }
+    part.extend(slides);
     join(rest, part)
 }
 

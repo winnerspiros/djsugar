@@ -422,7 +422,7 @@ fn note(d: &[u8; 24], ppq: u32) -> (usize, Note) {
     // A step of the rack is a note with no length.
     let len = u32_at(d, 8);
     let n = Note {
-        slide: u16_at(d, 4) & 8 != 0,
+        carry: u16_at(d, 4) & 8 != 0,
         fine: (i16::from(d[16]) - 120).clamp(-100, 100) as i8,
         release: d[18].min(127),
         pan: (i16::from(d[20]) - 64).clamp(-64, 63) as i8,
@@ -928,7 +928,7 @@ mod tests {
         assert_eq!(p.channels[2].layers, [0, 1]);
         let pat = &p.patterns[0];
         assert_eq!((pat.name.as_str(), &pat.steps[0][..3], pat.len), ("Groove", &[100, 80, 0][..], 16));
-        assert_eq!(pat.notes[1], [Note { slide: true, ..Note::new(0, 48, 43, 90) }]);
+        assert_eq!(pat.notes[1], [Note { carry: true, ..Note::new(0, 48, 43, 90) }]);
         let at: Vec<(usize, u32, u32, u32)> = p.clips.iter().map(|c| (c.track, c.at, c.len, c.offset)).collect();
         assert_eq!(
             at,

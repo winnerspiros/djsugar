@@ -329,6 +329,8 @@ pub struct Roll {
     /// What a new note is like: the last one touched. No length is the snap's.
     pub last: Note,
     pub slide: bool,
+    /// New notes are slides that carry those they are over.
+    pub carry: bool,
     /// Where typed notes, pasted ones and offered chords go, in ticks.
     pub marker: u32,
     copied: Vec<Note>,
@@ -414,6 +416,7 @@ impl Default for Roll {
             mods: Mods::default(),
             last: Note::new(0, 0, 60, 100),
             slide: false,
+            carry: false,
             marker: 0,
             copied: Vec::new(),
             chord: 0,
@@ -533,7 +536,7 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 43] = [
+const TYPED: [(With, char, Pr); 44] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
     (With::None, 'd', Pr::Mode(Mode::Erase)),
@@ -543,7 +546,8 @@ const TYPED: [(With, char, Pr); 43] = [
     (With::None, 'z', Pr::Mode(Mode::Zoom)),
     (With::None, 'y', Pr::Mode(Mode::Hear)),
     (With::None, 'f', Pr::Fit),
-    (With::None, 's', Pr::Quick(Quick::Slide)),
+    (With::None, 's', Pr::Quick(Quick::Carry)),
+    (With::Shift, 's', Pr::Quick(Quick::Slide)),
     (With::None, 'k', Pr::Lock),
     (With::None, 'g', Pr::Ghosts),
     (With::Shift, 'q', Pr::Quick(Quick::Starts)),
@@ -671,7 +675,7 @@ impl Roll {
         self.seen = false;
     }
 
-    fn scroll_to(&mut self, x0: f32, y0: f32) {
+    pub(super) fn scroll_to(&mut self, x0: f32, y0: f32) {
         let g = &mut self.grid;
         g.x0 = x0.max(0.0);
         g.y0 = y0.clamp(0.0, (self.rows.keys.len() as f32 - g.r.h / g.row.max(1.0)).max(0.0));
@@ -868,13 +872,20 @@ impl Create {
     /// Puts the chord of `keys` down at `at` and rings it; the places of the notes made. One already just there is
     /// left as it is.
     fn put_chord(&mut self, at: u32, keys: &[u8]) -> Vec<usize> {
-        let new = Note { at, len: self.new_len(), slide: self.roll.slide, mute: false, ..self.roll.last };
+        let new = Note {
+            at,
+            len: self.new_len(),
+            slide: self.roll.slide,
+            carry: self.roll.carry,
+            mute: false,
+            ..self.roll.last
+        };
         self.roll_edit();
         self.ring(keys.to_vec());
         let Some(notes) = self.notes() else { return Vec::new() };
         let from = notes.len();
         for &pitch in keys {
-            if !notes.iter().any(|n| n.at == at && n.pitch == pitch) {
+            if !notes.iter().any(|n| (n.at, n.pitch, n.carry) == (at, pitch, new.carry)) {
                 notes.push(Note { pitch, ..new });
             }
         }
@@ -1288,9 +1299,11 @@ impl Create {
                 self.roll.sel = sel;
             }
             Pr::Quick(q) => {
-                // With nothing chosen, SLIDE sets how new notes are made.
-                if q == Quick::Slide && self.roll.sel.is_empty() {
-                    self.roll.slide ^= true;
+                // With nothing chosen, SLIDE and GLIDE set how new notes are made.
+                if matches!(q, Quick::Slide | Quick::Carry) && self.roll.sel.is_empty() {
+                    let r = &mut self.roll;
+                    let (slide, carry) = (q == Quick::Slide && !r.slide, q == Quick::Carry && !r.carry);
+                    (r.slide, r.carry) = (slide, carry);
                     return;
                 }
                 if self.roll_notes().is_empty() {
@@ -2026,7 +2039,7 @@ impl Create {
             return chords::named(self.roll.sel.iter().filter_map(|&i| notes.get(i)).map(|n| n.pitch));
         }
         let at = (self.roll_head()? * STEP as f32) as u32;
-        chords::named(notes.iter().filter(|n| !n.mute && n.at <= at && at < n.at + n.len).map(|n| n.pitch))
+        chords::named(notes.iter().filter(|n| !n.mute && !n.carry && n.at <= at && at < n.at + n.len).map(|n| n.pitch))
     }
 
     /// The song's key as written on its button.

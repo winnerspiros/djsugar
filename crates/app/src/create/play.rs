@@ -7,7 +7,7 @@ use studio::tempo::swing;
 
 use super::rack::{Arp, Channel, Note, Pattern, Sound};
 use super::render::TICK;
-use super::{Project, STEP};
+use super::{COLOURS, Project, STEP};
 
 /// The engine's ticks in a step.
 const STEPS: i64 = STEP as i64 * TICK;
@@ -49,6 +49,9 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
     });
     let written = pat.notes[from].iter().filter(|n| !n.mute && n.at < round).map(|n| (engine(n), n.slide));
     let mut all: Vec<(studio::Note, bool)> = steps.chain(written).collect();
+    // Slides are heard only through the notes they carry: nothing that is done to those is done to them but what
+    // moves them in time or pitch.
+    let mut slides: Vec<(studio::Note, bool)> = all.extract_if(.., |n| n.0.carry).collect();
     all.sort_by_key(|n| (n.0.start, n.0.key));
     // A slide holds the note before into this one, for a legato join.
     for k in 1..all.len() {
@@ -60,13 +63,15 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
     }
     let play = &ch.play;
     if play.chord > 0 && pitched {
-        let keys = std::mem::take(&mut all);
-        for (n, slide) in keys {
-            let over = play.chord_over(n.key, p.root, p.scale);
-            let tones = over.into_iter().map(|by| i32::from(n.key) + by).filter(|key| (0..128).contains(key));
-            all.extend(tones.map(|key| (studio::Note { key: key as u8, ..n }, slide)));
+        for of in [&mut all, &mut slides] {
+            let keys = std::mem::take(of);
+            for (n, slide) in keys {
+                let over = play.chord_over(n.key, p.root, p.scale);
+                let tones = over.into_iter().map(|by| i32::from(n.key) + by).filter(|key| (0..128).contains(key));
+                of.extend(tones.map(|key| (studio::Note { key: key as u8, ..n }, slide)));
+            }
+            of.sort_by_key(|n| (n.0.start, n.0.key));
         }
-        all.sort_by_key(|n| (n.0.start, n.0.key));
     }
     if play.arp != Arp::Off {
         all = arpeggio(&all, play.arp, i64::from(play.arp_step.max(1)) * TICK, play.octaves.max(1), pitched);
@@ -77,6 +82,7 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
     if play.echoes > 0 {
         let step = i64::from(play.echo_step.max(1)) * TICK;
         let first = all.clone();
+        let own = slides.clone();
         for k in 1..=play.echoes {
             let fall = play.echo_fall.powi(i32::from(k));
             let by = i32::from(play.echo_pitch) * i32::from(k);
@@ -84,8 +90,14 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
                 if pitched && !(0..128).contains(&(i32::from(n.key) + by)) {
                     return None;
                 }
-                let n = studio::Note { start: n.start + step * i64::from(k), velocity: n.velocity * fall, ..n };
+                // Each echo is carried by its own slides' echo.
+                let (start, group) = (n.start + step * i64::from(k), echoed(n.group, k));
+                let n = studio::Note { start, group, velocity: n.velocity * fall, ..n };
                 Some((raised(n, by, pitched), false))
+            }));
+            slides.extend(own.iter().map(|&(n, _)| {
+                let (start, group) = (n.start + step * i64::from(k), echoed(n.group, k));
+                (raised(studio::Note { start, group, ..n }, by, pitched), false)
             }));
         }
         all.sort_by_key(|n| (n.0.start, n.0.key));
@@ -96,6 +108,7 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
     let amount = p.swing * play.swing;
     let grid = STEPS;
     let shift = i64::from(play.shift) * TICK;
+    all.append(&mut slides);
     for (n, _) in &mut all {
         // Both ends swing, so a note cut by the next still meets it.
         let end = swing(n.start + n.len, grid, amount);
@@ -108,6 +121,11 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
     (all.into_iter().map(|n| n.0).collect(), len)
 }
 
+/// The group echo `k` of a note in `group` is carried in: apart from every colour's own.
+fn echoed(group: u8, k: u8) -> u8 {
+    group.saturating_add(k.saturating_mul(COLOURS.len() as u8))
+}
+
 /// A written note in the engine's units.
 fn engine(n: &Note) -> studio::Note {
     studio::Note {
@@ -116,6 +134,8 @@ fn engine(n: &Note) -> studio::Note {
         bend: f32::from(n.fine) / 100.0,
         modulation: f32::from(n.modulation) / 127.0,
         release: f32::from(n.release) / 128.0,
+        carry: n.carry,
+        group: n.colour,
         ..studio::Note::new(i64::from(n.at) * TICK, i64::from(n.len) * TICK, n.pitch, f32::from(n.vel) / 127.0)
     }
 }
@@ -190,7 +210,7 @@ fn cut(
         }
         let steps = pat.steps[c].iter().zip(0..).filter(|(v, _)| **v > 0);
         stops.extend(steps.map(|(_, k)| i64::from(k) * STEPS + i64::from(pat.hit(c, k as usize).shift) * TICK));
-        stops.extend(pat.notes[c].iter().filter(|n| !n.mute).map(|n| i64::from(n.at) * TICK));
+        stops.extend(pat.notes[c].iter().filter(|n| !n.mute && !n.carry).map(|n| i64::from(n.at) * TICK));
     }
     stops.sort_unstable();
     for (n, _) in all.iter_mut() {
@@ -313,6 +333,31 @@ mod tests {
         p.channels[0].play = Play { arp: Arp::Up, arp_step: STEP / 2, octaves: 2, ..Play::default() };
         let (n, _) = notes(&p, &p.patterns[0], 0, 0, None);
         assert_eq!((n[1].key, n[1].bend), (key, 12.0));
+    }
+
+    #[test]
+    fn a_slide_goes_through_what_the_channel_does_and_cuts_nothing() {
+        let slide = |at, len, key| Note { carry: true, ..Note::new(at, len, key, 100) };
+        let mut p = bass(&[Note::new(0, 96, 60, 100), slide(24, 24, 67)]);
+        let play = &mut p.channels[4].play;
+        (play.mono, play.gate, play.echoes, play.echo_step, play.echo_pitch) = (true, 50, 1, 48, 12);
+        p.channels[4].pitch = 2.0;
+        let got = |p: &Project| -> Vec<(i64, i64, u8, bool, u8)> {
+            let (notes, _) = notes(p, &p.patterns[0], 4, 4, None);
+            notes.iter().map(|n| (n.start / TICK, n.len / TICK, n.key, n.carry, n.group)).collect()
+        };
+        let own = COLOURS.len() as u8;
+        assert_eq!(
+            got(&p),
+            [(0, 48, 62, false, 0), (48, 48, 74, false, own), (24, 24, 69, true, 0), (72, 24, 81, true, own)],
+            "gated, echoed and tuned; the slide keeps its length and no voice is cut by it"
+        );
+        // In a chord the slide is one too.
+        p.channels[4].pitch = 0.0;
+        p.channels[4].play =
+            Play { chord: Play::CHORDS.iter().position(|c| c.0 == "Major").unwrap() as u8, ..Play::default() };
+        let keys = |on: bool| got(&p).iter().filter(|n| n.3 == on).map(|n| n.2).collect::<Vec<_>>();
+        assert_eq!((keys(false), keys(true)), (vec![60, 64, 67], vec![67, 71, 74]));
     }
 
     #[test]

@@ -232,6 +232,10 @@ impl Organ {
 impl Instrument for Organ {
     fn note_on(&mut self, key: u8, velocity: f32) {
         let key = usize::from(key.min(127));
+        // A phrase begins with the wheels at their own speed, however the last one left them.
+        if self.held == 0 && self.bend != 0.0 {
+            (self.bend, self.retune) = (0.0, true);
+        }
         if self.retune {
             self.tune();
         }

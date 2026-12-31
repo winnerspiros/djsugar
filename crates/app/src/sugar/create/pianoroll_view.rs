@@ -9,6 +9,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::kit::{self, Look, S1, S2, S3, TOUCH};
 use super::pianoroll::{FOLDS, Hold, LANES, MODES, Menu, Mode, Pr, Roll, SNAPS, drum, keys_of, level, rest, unit};
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
+use super::pianoroll_slides as slides;
 use super::pianoroll_tools::{CHOOSE, MORE, QUICK, Quick, Tool};
 use super::{Cr, Create, WIDE};
 use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
@@ -111,7 +112,8 @@ impl Create {
             (key.as_str(), roll.lock, c(Pr::Menu(Menu::Key))),
             ("Phrases", false, c(Pr::Menu(Menu::Phrases))),
             ("View", false, c(Pr::Menu(Menu::View))),
-            ("Slide", roll.slide, c(Pr::Quick(Quick::Slide))),
+            ("Slide", roll.carry, c(Pr::Quick(Quick::Carry))),
+            ("Glide", roll.slide, c(Pr::Quick(Quick::Slide))),
         ]);
         if wide {
             // Its MUTE stands among the modes.
@@ -565,13 +567,17 @@ fn notes(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32) {
     let mut starts = std::mem::take(&mut roll.starts);
     starts.clear();
     if open.iter().any(|n| n.slide) {
-        starts.extend(open.iter().filter(|n| !n.mute).map(|n| (n.at, n.len, n.pitch)));
+        starts.extend(open.iter().filter(|n| !n.mute && !n.carry).map(|n| (n.at, n.len, n.pitch)));
         starts.sort_unstable();
     }
     for over in [false, true] {
         for (_, n) in open.iter().enumerate().filter(|(i, _)| roll.chosen[*i] == over) {
             let Some(b) = place(roll, n) else { continue };
             shown += 1;
+            if n.carry {
+                slides::block(p, b, n, hue(n, tint), over);
+                continue;
+            }
             block(p, b, n, hue(n, tint), over, plain, &mut roll.text);
             if n.slide {
                 let k = starts.partition_point(|s| s.0 < n.at);
@@ -580,6 +586,7 @@ fn notes(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32) {
         }
     }
     (roll.shown, roll.starts) = (shown, starts);
+    slides::draw(p, roll, open, |n| hue(n, tint));
     // A chosen note's end has a grip to pull, where it is wide enough to have one.
     for n in open.iter().zip(&roll.chosen).filter(|(_, c)| **c).map(|(n, _)| n) {
         let whole = g.x_of((n.at + n.len) as f32) <= g.r.x + g.r.w;

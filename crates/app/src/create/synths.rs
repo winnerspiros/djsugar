@@ -10,7 +10,7 @@ use djsugar_controllers::port::Port;
 use djsugar_studio::{Telemetry, sequence};
 
 use super::render::Built;
-use super::{MidiOut, Project, Sound};
+use super::{MidiOut, Project, Sound, midi};
 
 /// How often the song's place is looked at while it plays notes out, and otherwise.
 const TICK: Duration = Duration::from_millis(1);
@@ -66,7 +66,22 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
         }) as u16;
         s.set.extend(set_up(port, m));
         let c = m.channel & 0xf;
-        for e in sequence::events(t, &b.project.patterns, &tempo) {
+        let events = sequence::events(t, &b.project.patterns, &tempo);
+        // Slides turn the synth's wheel, set to reach far enough for them.
+        let slides = events.iter().any(|e| e.moves);
+        if slides {
+            s.set.extend(midi::reach(c).map(|m| (port, m)));
+        }
+        let mut turned = 0.0;
+        for e in events {
+            if slides && (e.moves || e.velocity > 0.0) && e.bend != turned {
+                turned = e.bend;
+                let [lo, hi] = midi::wheel(turned);
+                s.lines.push(Line { at: e.at, port, bytes: [0xe0 | c, lo, hi] });
+            }
+            if e.moves {
+                continue;
+            }
             let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
             let bytes = match e.velocity > 0.0 {
                 // The fader turns the synth down by how hard its keys are struck.
@@ -76,7 +91,8 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
             s.lines.push(Line { at: e.at, port, bytes });
         }
     }
-    s.lines.sort_by_key(|l| (l.at, l.bytes[0] & 0xf0));
+    // At one time keys are let go, then the wheel turns, then keys are struck.
+    s.lines.sort_by_key(|l| (l.at, [0x80, 0xe0, 0x90].iter().position(|k| l.bytes[0] & 0xf0 == *k)));
     s
 }
 
@@ -347,6 +363,15 @@ mod tests {
         // The bass is a little under full on its fader.
         assert_eq!(s.lines[0], Line { at: 24_000, port: 0, bytes: [0x92, 40, 111] });
         assert_eq!((s.lines[1].at, s.lines[1].bytes[0], s.lines.len()), (36_000, 0x82, 2));
+        // A slide turns the wheel up to its key, and the next note starts with it back.
+        let slide = super::super::Note { carry: true, ..super::super::Note::new(108, 12, 52, 100) };
+        p.patterns[0].notes[4].extend([slide, super::super::Note::new(192, 24, 40, 127)]);
+        let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
+        let s = score(&p, &b, 0, 48_000.0);
+        assert_eq!(s.set[3..], [(0, [0xb2, 101, 0]), (0, [0xb2, 100, 0]), (0, [0xb2, 6, 24])]);
+        let wheel: Vec<_> = s.lines.iter().filter(|l| l.bytes[0] == 0xe2).map(|l| (l.at, l.bytes[2])).collect();
+        assert_eq!((wheel[wheel.len() - 2], wheel[wheel.len() - 1]), ((30_000, 96), (48_000, 64)));
+        assert_eq!(s.lines.iter().filter(|l| l.bytes[0] == 0x92).count(), 2, "the slide strikes no key");
         p.channels[4].mute = true;
         let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
         assert!(score(&p, &b, 0, 48_000.0).lines.is_empty());
