@@ -799,6 +799,8 @@ mod tests {
             let t = sugar_decode::file(f).unwrap();
             assert!(t.frames.iter().any(|x| x[0].abs() > 0.01), "{} sounds", f.display());
             assert_eq!(djsugar_engine::tags::read(f).unwrap().bpm, 124.0, "{}", f.display());
+            // Three seconds, at most as large as they are plain.
+            assert!(std::fs::metadata(f).unwrap().len() < 1_300_000, "{} is too large", f.display());
         }
         let again = export(&Project::default(), &o, 0, &d, &Job::default()).unwrap();
         assert!(again.iter().all(|f| !files.contains(f)), "a file there already is left alone");

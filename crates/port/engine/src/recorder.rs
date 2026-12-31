@@ -570,6 +570,8 @@ struct FlacSink {
     dither: Option<Dither>,
     rate: u32,
     config: flacenc::error::Verified<flacenc::config::Encoder>,
+    /// Every sample as it is: for a block whose prediction would come out larger.
+    plain: flacenc::error::Verified<flacenc::config::Encoder>,
     info: flacenc::component::StreamInfo,
     fb: flacenc::source::FrameBuf,
     fb_size: usize,
@@ -584,7 +586,10 @@ impl FlacSink {
         let mut config = flacenc::config::Encoder::default();
         config.block_size = FLAC_BLOCK;
         config.multithread = false;
+        let mut plain = config.clone();
+        (plain.subframe_coding.use_lpc, plain.subframe_coding.use_fixed) = (false, false);
         let config = config.into_verified().map_err(|e| bad(format!("{e:?}")))?;
+        let plain = plain.into_verified().map_err(|e| bad(format!("{e:?}")))?;
         let info =
             flacenc::component::StreamInfo::new(rate as usize, 2, bits as usize).map_err(|e| bad(format!("{e:?}")))?;
         let fb = flacenc::source::FrameBuf::with_size(2, FLAC_BLOCK).map_err(|e| bad(format!("{e:?}")))?;
@@ -594,6 +599,7 @@ impl FlacSink {
             dither,
             rate,
             config,
+            plain,
             info,
             fb,
             fb_size: FLAC_BLOCK,
@@ -635,8 +641,16 @@ impl FlacSink {
             self.fb_size = frames;
         }
         self.fb.fill_interleaved(samples).map_err(|e| bad(format!("{e:?}")))?;
-        let frame = flacenc::encode_fixed_size_frame(&self.config, &self.fb, self.frame_number, &self.info)
-            .map_err(|e| bad(format!("{e:?}")))?;
+        let with = |config| {
+            flacenc::encode_fixed_size_frame(config, &self.fb, self.frame_number, &self.info)
+                .map_err(|e| bad(format!("{e:?}")))
+        };
+        let mut frame = with(&self.config)?;
+        // The encoder goes by an estimate of what a prediction leaves over. Where that is far off (a hard hit at 24
+        // bits), one block of a few kilobytes comes out as hundreds of megabytes.
+        if frame.count_bits() > samples.len() * (usize::from(self.bits) + 1) + 512 {
+            frame = with(&self.plain)?;
+        }
         self.frame_number += 1;
         self.info.update_frame_info(&frame);
         let mut sink = flacenc::bitsink::ByteSink::new();
