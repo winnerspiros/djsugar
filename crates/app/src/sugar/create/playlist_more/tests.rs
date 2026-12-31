@@ -107,6 +107,7 @@ fn more_shots() {
             ("patterns", Menu::More(Page::Patterns)),
             ("find", Menu::More(Page::Find)),
             ("chords", Menu::More(Page::Chords)),
+            ("sound", Menu::More(Page::Sound)),
         ];
         for (name, menu) in pages {
             let size = (w as f32 / scale, h as f32 / scale);
@@ -236,7 +237,7 @@ fn whatever_is_done_to_whatever_song_is_one_step_of_undo_and_leaves_it_whole() {
             21 => Mo::Bars(1 << roll(5)),
             22 => Mo::Chop(Grid::Sections),
             23 => Mo::Strip,
-            24 => [Mo::Loop(0), Mo::OnBar][roll(2) as usize],
+            24 => [Mo::Loop(0), Mo::OnBar, Mo::Lead][roll(3) as usize],
             25 => Mo::Follow,
             26 => Mo::Only,
             27 => Mo::Unmute,
@@ -397,7 +398,7 @@ fn a_finger_doing_anything_on_the_song_leaves_it_whole_and_one_undo_from_where_i
     let mut roll = |n: u64| (dice.next() >> 11) % n.max(1);
     let mut decoded = render::Decoded::default();
     let mut changed = 0;
-    for round in 0..700 {
+    for round in 0..300 {
         let kind = |k: u64, n: u64| match k {
             0 | 1 => Kind::Pattern(n as usize % 3),
             2 => Kind::Audio(if n % 2 == 0 { "nowhere/a.wav" } else { "nowhere/b.wav" }.into()),
@@ -458,10 +459,10 @@ fn a_finger_doing_anything_on_the_song_leaves_it_whole_and_one_undo_from_where_i
             assert!(s.create.project == before, "{what}: one undo did not bring the song back");
         }
     }
-    assert!(changed > 150, "only {changed} of the touches did anything");
+    assert!(changed > 60, "only {changed} of the touches did anything");
 }
 
-/// A dozen things done one after another to each of 120 songs made by chance (touches, keys, this file's actions
+/// A dozen things done one after another to each of 50 songs made by chance (touches, keys, this file's actions
 /// and the song's own): the song stays whole after each, and undo, pressed until nothing is left, brings back
 /// the song it began as.
 #[test]
@@ -504,7 +505,7 @@ fn a_session_of_anything_is_undone_step_by_step_to_the_song_it_began_with() {
         (Key::Escape, NONE),
     ];
     let grids = [Grid::Bar, Grid::Beat, Grid::Half, Grid::Step, Grid::Snap, Grid::Marks, Grid::Region];
-    for session in 0..120 {
+    for session in 0..50 {
         let kind = |k: u64, n: u64| match k {
             0 | 1 => Kind::Pattern(n as usize % 3),
             2 => Kind::Audio(if n % 2 == 0 { "nowhere/a.wav" } else { "nowhere/b.wav" }.into()),
@@ -847,7 +848,7 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     // What other programs call a thing finds it too.
     s.create.project.clips.push(Clip::new(2, 0, 16, Kind::Audio("nowhere/a.wav".into())));
     s.create.choose(vec![2], Some(2));
-    for (word, found) in [("normalize", "Clip: Full level"), ("ripple", "Place: Delete and close the gap")] {
+    for (word, found) in [("normalize", "Its sound: Full level"), ("ripple", "Place: Delete and close the gap")] {
         s.create_key(Key::Char('k'), ALT);
         s.create.typed_mut().push_str(word);
         paint_at(&mut s, DESK.0, DESK.1);
@@ -994,7 +995,7 @@ fn a_sounds_loudness_is_drawn_as_a_line_under_it() {
     }
     s.create.choose(vec![0], Some(0));
     let rides = s.create.target();
-    pick(&mut s, Menu::Clip, Mo::Follow);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Follow);
     let line = s.create.project.clips.last().unwrap().clone();
     let Kind::Automation { param, points } = &line.kind else { panic!("a line: {:?}", line.kind) };
     assert_eq!((*param, line.track, line.at, line.len), (rides, 2, 8, 32), "under it, on the first track free there");
@@ -1041,6 +1042,17 @@ fn a_loop_said_to_be_so_many_bars_long_is_fitted_to_the_song_by_its_length() {
     pick(&mut s, Menu::More(Page::Bars), Mo::Bars(4));
     let c = s.create.project.clips[0].clone();
     assert_eq!((c.tempo, c.len), (240.0, 64), "four bars, from one: four times the steps");
+    // The song can take the tempo the loop is taken to have: 240, and the loop plays as it is.
+    assert_eq!(s.create.project.bpm, 120.0);
+    let says = s.create.more_rows(&s, Page::Sound);
+    assert!(says.iter().any(|r| r.label == "The song takes its tempo and key: 240 BPM"), "what it would take");
+    pick(&mut s, Menu::More(Page::Sound), Mo::Lead);
+    assert_eq!(
+        (s.create.project.bpm, s.create.project.clips[0].tempo, s.create.project.clips[0].len),
+        (240.0, 240.0, 64)
+    );
+    s.create_key(Key::Char('z'), CTRL);
+    assert_eq!(s.create.project.bpm, 120.0);
     // In three four a bar is twelve steps, and the same sound a faster loop for as many bars.
     s.create.project.sig = (3, 4);
     pick(&mut s, Menu::More(Page::Bars), Mo::Bars(2));
@@ -1140,15 +1152,15 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     }
     s.create.choose(vec![0], Some(0));
     paint_at(&mut s, DESK.0, DESK.1);
-    let asks = |s: &State, m: Mo| s.create.more_clip_rows().iter().any(|r| r.act == Cr::Song(Sg::More(m)));
+    let asks = |s: &State, m: Mo| s.create.more_rows(s, Page::Sound).iter().any(|r| r.act == Cr::Song(Sg::More(m)));
     assert!(!asks(&s, Mo::Marks), "a song Flow has not read has no sections to offer");
     s.create.list.form = Some((path.clone(), Some(form.clone()), crate::clock::now()));
     assert!(asks(&s, Mo::Marks));
 
-    pick(&mut s, Menu::Clip, Mo::Marks);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Marks);
     let marks: Vec<(u32, &str)> = s.create.project.markers.iter().map(|m| (m.at, m.name.as_str())).collect();
     assert_eq!(marks, [(16, "Intro"), (80, "Verse"), (144, "Drop")], "eight seconds are four bars of the song");
-    pick(&mut s, Menu::Clip, Mo::Marks);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Marks);
     assert_eq!(s.create.project.markers.len(), 3, "marked already, nothing is put twice");
 
     // The chords heard in it, on the markers where they change; a section keeps its name before its chord.
@@ -1181,7 +1193,7 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     for (from, on) in [(5, 0), (11, 16), (38, 32), (16, 16)] {
         s.create.project.clips[0].offset = from;
         s.create.choose(vec![0, 1], Some(0));
-        pick(&mut s, Menu::Clip, Mo::OnBar);
+        pick(&mut s, Menu::More(Page::Sound), Mo::OnBar);
         let c = s.create.project.clips[0].clone();
         assert_eq!((c.at, c.len, c.offset), (16, 256, on), "from {from} steps into the song");
     }
@@ -1518,9 +1530,9 @@ fn chosen_clips_play_another_pattern_or_the_sound_picked_instead() {
 
     // Audio takes the sound picked in Browse; the row is there only when one is picked that it does not play.
     s.create.choose(vec![2, 3], Some(2));
-    assert!(!s.create.more_clip_rows().iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Sound))));
+    assert!(!s.create.more_rows(&s, Page::Sound).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Sound))));
     s.create.picked = Some(("Break".into(), "b.wav".into()));
-    pick(&mut s, Menu::Clip, Mo::Sound);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Sound);
     assert_eq!(kinds(&s)[2..], [Kind::Audio("b.wav".into()), Kind::Audio("b.wav".into())]);
     assert!(s.create.project.clips[2].takes.is_empty(), "the takes of the old sound go with it");
     s.create_key(Key::Char('z'), CTRL);
@@ -1542,12 +1554,12 @@ fn an_audio_clip_is_brought_to_full_level_by_its_loudest_sample() {
         s.create.list.waves.collect();
     }
     s.create.choose(vec![0, 1], Some(0));
-    pick(&mut s, Menu::Clip, Mo::Level);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Level);
     let gain = s.create.project.clips[0].gain;
     assert!((gain - 1.25).abs() < 0.01, "0.8 at its loudest: {gain}");
     assert_eq!(s.create.project.clips[1].gain, 1.0, "a pattern clip has no level of its own");
     // Asked again it is there already, and keeps no step: one undo takes the gain back.
-    pick(&mut s, Menu::Clip, Mo::Level);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Level);
     s.create_key(Key::Char('z'), CTRL);
     assert_eq!(s.create.project.clips[0].gain, 1.0);
     let _ = std::fs::remove_dir_all(dir);

@@ -232,10 +232,10 @@ impl Create {
         self.choose((from..self.project.clips.len()).collect(), Some(from));
     }
 
-    /// Gives sounds that fill their clips, as no tempo is heard in them, the tempo that comes to: cut or moved on, each
-    /// part then plays what it did.
-    pub(super) fn pin_fills(&mut self) {
-        for i in 0..self.project.clips.len() {
+    /// Gives those of clips `on` that are filled by their sound, as no tempo is heard in it, the tempo that comes to: cut,
+    /// each part then plays what it did.
+    pub(super) fn pin_fills(&mut self, on: &[usize]) {
+        for &i in on {
             let c = &self.project.clips[i];
             let Kind::Audio(path) = &c.kind else { continue };
             if !c.fit || c.tempo > 0.0 {
