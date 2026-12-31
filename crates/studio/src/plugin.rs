@@ -805,4 +805,33 @@ mod tests {
             }
         });
     }
+
+    #[test]
+    fn a_plugins_delay_is_made_up_for_across_the_mixer() {
+        use crate::{Bank, Clip, PPQ, Sample, Target, render};
+        let mut bank = Bank::default();
+        let mut noise = crate::dsp::Noise::default();
+        bank.insert(1, Sample::mono(48_000.0, (0..9600).map(|_| noise.white()).collect()));
+        let mut p = Project::new("Null");
+        for flip in [false, true] {
+            let t = p.add_track("T", TrackSource::Audio);
+            let t = p.track_mut(t).unwrap();
+            t.clips.push(Clip::audio(0, PPQ / 4, 1));
+            t.strip.flip = flip;
+            if flip {
+                t.strip.inserts.push(EffectSpec::new(EffectKind::Plugin(PluginRef {
+                    format: PluginFormat::Clap,
+                    file: "none.clap".into(),
+                    id: "none".into(),
+                    state: None,
+                    knobs: Vec::new(),
+                })));
+            }
+        }
+        let play = |p: &Project| render(p, &bank, &Setup::new(48_000.0), Target::Master, (0, PPQ / 4), 0.0).left;
+        assert!(play(&p).iter().all(|v| *v == 0.0), "the same sound, one of them upside down");
+        p.tracks[0].strip.mute = true;
+        let alone = play(&p);
+        assert!(alone[..4800].iter().any(|v| v.abs() > 0.5));
+    }
 }

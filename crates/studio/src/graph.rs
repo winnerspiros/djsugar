@@ -20,7 +20,7 @@ use crate::fx::{KeyTap, PluginRef, Transport};
 use crate::instrument::{Instrument, Kind};
 use crate::meters::Meters;
 use crate::mixer::{Late, SUB, Stereo, StripNode, build_strip};
-use crate::param::{ParamId, Slot};
+use crate::param::{ParamId, STRIP_TRIM, Slot};
 use crate::pool::{Plan, Pool};
 use crate::project::{Output, Project, Strip, Track, TrackSource};
 use crate::render::Target;
@@ -289,8 +289,6 @@ impl Graph {
     pub fn build(p: &Project, bank: &Bank, setup: &crate::Setup) -> Self {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         setup.plugins.arrange(p, setup);
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        setup.plugins.arrange(p, setup);
         let rate = setup.sample_rate;
         let mut tempo = p.tempo.clone();
         tempo.prepare(f64::from(rate));
@@ -451,6 +449,7 @@ impl Graph {
             let Some(n) = self.nodes.iter_mut().find(|n| n.strip.id == id.strip) else { continue };
             let before = match id.slot {
                 Slot::Insert(slot) => n.strip.key_latency(usize::from(slot).min(n.strip.inserts.len())),
+                _ if id.index == STRIP_TRIM => 0,
                 _ => n.strip.latency(),
             };
             n.lanes.push((n.late + before, lane));
