@@ -300,6 +300,13 @@ fn alt_moves_freely_and_a_clip_tapped_twice_opens() {
     drag(&mut s, Cr::Lane, a, b);
     assert!((s.create.project.clips[0].at_ticks() as i32 - 132).abs() <= 1, "between the lines");
     s.wheel_mods = Mods::default();
+    let at = s.create.project.clips[0].at_ticks();
+    s.create_key(Key::Left, SHIFT);
+    assert_eq!(s.create.project.clips[0].at_ticks(), at - s.create.move_snap(), "the snap is back for the keys");
+    s.create_key(Key::Left, Mods { alt: true, ..SHIFT });
+    assert_eq!(s.create.project.clips[0].at_ticks(), at - s.create.move_snap() - 1, "with Alt by the least");
+    s.create_key(Key::Char('z'), CTRL);
+    s.create_key(Key::Char('z'), CTRL);
     s.create_key(Key::Char('z'), CTRL);
     let px = s.create.song_px;
     s.create_key(Key::PageUp, Mods::default());
@@ -403,6 +410,21 @@ fn an_audio_clip_fades_turns_stretches_and_takes_its_takes() {
     drag(&mut s, Cr::Lane, a, b);
     let c = &s.create.project.clips[1];
     assert_eq!((c.len, c.speed), (16, 2.0), "half as long, twice as fast");
+    // Cut 8 steps in, it is stretched and sped up from the same place of its sound.
+    s.create.project.clips[1] = Clip { offset: 8, ..Clip::new(1, 16, 16, Kind::Audio("/t/a.opus".into())) };
+    let (a, b) = (on(&s, 31.7, 1.0, 0.7), on(&s, 47.7, 1.0, 0.7));
+    drag(&mut s, Cr::Lane, a, b);
+    let c = &s.create.project.clips[1];
+    assert_eq!((c.at, c.len, c.speed, c.offset), (16, 32, 0.5, 16), "half as fast, so twice as far in");
+    s.create.project.clips[1].len = 16;
+    paint_at(&mut s, DESK.0, DESK.1);
+    let (a, b) = (on(&s, 16.2, 1.0, 0.7), on(&s, 24.2, 1.0, 0.7));
+    drag(&mut s, Cr::Lane, a, b);
+    let c = &s.create.project.clips[1];
+    assert_eq!((c.at, c.len, c.speed, c.offset), (24, 8, 1.0, 8), "by its start as by its end");
+    turn(&mut s, Kn::Speed, 55.0);
+    let c = &s.create.project.clips[1];
+    assert_eq!((c.speed, c.offset), (2.0, 4), "the knob keeps the place too");
     s.create.project.add_take(Some(1), "/t/b.opus".into(), 0, 0);
     clip(&mut s, Ct::Take(0));
     assert_eq!(s.create.project.clips[1].kind, Kind::Audio("/t/a.opus".into()), "back to the first take");
@@ -537,6 +559,41 @@ fn an_automation_line_is_drawn_moved_eased_and_shaped() {
     let (a, b) = (on(&s, 20.0, 1.0, 0.15), on(&s, 36.0, 1.0, 0.15));
     drag(&mut s, Cr::Lane, a, b);
     assert_eq!(places(&s)[1], (1, 16, 64));
+}
+
+#[test]
+fn a_line_stays_in_time_as_its_clip_is_pulled_and_goes_with_it_when_stretched() {
+    let mut s = song(DESK);
+    let param = ParamId::new(1, Slot::Strip, STRIP_PAN);
+    let ramp = vec![crate::create::Point::new(0.0, 0.0), crate::create::Point::new(1.0, 1.0)];
+    s.create.project.clips.push(Clip::new(1, 16, 32, Kind::Automation { param, points: ramp }));
+    paint_at(&mut s, DESK.0, DESK.1);
+    // The level at a step of the song.
+    let level = |s: &State, step: f32| {
+        let c = &s.create.project.clips[1];
+        let Kind::Automation { points, .. } = &c.kind else { panic!() };
+        crate::create::level_at(points, (step - c.at as f32) / c.len as f32)
+    };
+    let pull = |s: &mut State, from: f32, to: f32| {
+        s.create.choose(vec![0], Some(0));
+        paint_at(s, DESK.0, DESK.1);
+        let (a, b) = (on(s, from, 1.0, 0.7), on(s, to, 1.0, 0.7));
+        drag(s, Cr::Lane, a, b);
+    };
+    for (from, to, place) in [(47.7, 63.7, (1, 16, 48)), (16.2, 24.2, (1, 24, 40)), (24.2, 8.2, (1, 8, 56))] {
+        pull(&mut s, from, to);
+        assert_eq!(places(&s)[1], place);
+        for (step, want) in [(32.0, 0.5), (40.0, 0.75), (60.0, 1.0)] {
+            assert!((level(&s, step) - want).abs() < 0.01, "{place:?}: {} at {step}", level(&s, step));
+        }
+    }
+    assert!((level(&s, 10.0) - 0.25).abs() < 0.01, "level before what was cut off");
+    pull(&mut s, 63.7, 39.7);
+    assert!((level(&s, 32.0) - 0.5).abs() < 0.01 && places(&s)[1] == (1, 8, 32));
+    let mid = level(&s, 24.0);
+    s.create.list.stretch = true;
+    pull(&mut s, 39.7, 23.7);
+    assert!((level(&s, 16.0) - mid).abs() < 0.01, "stretched, its middle is its middle still");
 }
 
 #[test]
@@ -1144,6 +1201,12 @@ fn song_shots() {
                 });
                 one
             })
+            .collect();
+        // The fourth plays chords, so a tune is seen to rise and fall in its clips.
+        p.patterns[3].notes[3] = [[60, 63, 67], [58, 62, 65], [56, 60, 63], [58, 62, 70]]
+            .iter()
+            .zip(0..)
+            .flat_map(|(keys, i)| keys.map(|key| crate::create::Note::new(i * 4 * STEP, 4 * STEP, key, 100)))
             .collect();
         for (track, from, to) in [(0, 0, 16), (1, 4, 16), (2, 8, 16), (3, 4, 12), (4, 8, 16)] {
             for b in (from..to).step_by((len / bar).max(1) as usize) {
