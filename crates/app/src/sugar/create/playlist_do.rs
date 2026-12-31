@@ -301,7 +301,7 @@ impl Create {
             }
             let cut = self.bar_near(c.at + c.len / 2).clamp(c.at + 1, c.at + c.len - 1) * STEP;
             self.begin();
-            self.pin_fills();
+            self.pin_fills(&[i]);
             self.project.cut_clip(i, cut);
         }
         self.touch.lane_edit = false;
@@ -359,11 +359,14 @@ impl Create {
         let Some(was) = self.list.copied_of.get(&n) else { return (n < all.len()).then_some(n) };
         let named = |p: &crate::create::Pattern| p.name == was.name;
         let plays = |p: &crate::create::Pattern| (&p.steps, &p.notes, p.len) == (&was.steps, &was.notes, was.len);
-        let there = all.get(n).is_some_and(|p| named(p) || plays(p)).then_some(n);
-        // Renamed and changed as well, it is told by none having come or gone.
-        there
+        let here = |is: &dyn Fn(&crate::create::Pattern) -> bool| all.get(n).is_some_and(is).then_some(n);
+        // By both its name and its notes, then by one of them, where it was before elsewhere. Renamed and changed as
+        // well, it is told by none having come or gone.
+        here(&|p| named(p) && plays(p))
             .or_else(|| all.iter().position(|p| named(p) && plays(p)))
+            .or_else(|| here(&named))
             .or_else(|| all.iter().position(named))
+            .or_else(|| here(&plays))
             .or_else(|| all.iter().position(plays))
             .or((all.len() == self.list.copied_among).then_some(n))
     }
@@ -456,7 +459,11 @@ impl Create {
             Mk::Go => return self.go(s, from),
             _ => self.edit(),
         }
-        self.pin_fills();
+        let near = [i.checked_sub(1).map(|k| self.project.markers[k].at), self.section_of(i + 1).map(|x| x.1)];
+        let lines: Vec<u32> = [from, to].into_iter().chain(near.into_iter().flatten()).collect();
+        if matches!(m, Mk::Double | Mk::Earlier | Mk::Later | Mk::Cut) {
+            self.pin_fills(&self.clips_over(&lines));
+        }
         let p = &mut self.project;
         match m {
             Mk::Loop => p.looped = Some((from, to)),
@@ -508,7 +515,7 @@ impl Create {
             return self.choose(v, None);
         }
         self.edit();
-        self.pin_fills();
+        self.pin_fills(&self.clips_over(&[from, to]));
         match t {
             Tm::Insert => self.project.insert_time(from, to - from),
             Tm::Delete => self.project.delete_time(from, to),
@@ -545,6 +552,11 @@ impl Create {
                 p.open_arrangement(if n == 0 { 1 } else { n - 1 });
                 p.arrangements.remove(n);
                 p.arrangement -= usize::from(p.arrangement > n);
+                // What is on its way for one of the others finds it by its new number, for this one nowhere.
+                let bounce = self.list.bounce.as_mut().map(|b| &mut b.3);
+                for k in bounce.into_iter().chain(self.list.stems.as_mut().map(|x| &mut x.3)) {
+                    *k = if *k == n { usize::MAX } else { *k - usize::from(*k > n) };
+                }
             }
             Ar::Remove => {}
         }
@@ -631,6 +643,9 @@ impl Create {
             Ok(path) => path,
             Err(e) => return say(s, e),
         };
+        if arrangement >= self.project.arrangements.len() {
+            return say(s, format!("Its arrangement was deleted: the sound is {}", path.display()));
+        }
         self.edit();
         self.in_arrangement(arrangement, |c| {
             // Those still there as they were, wherever they are among the clips now.
@@ -646,6 +661,36 @@ impl Create {
             c.choose(vec![i], Some(i));
         });
         say(s, "Bounced to audio: the clips it was made from are muted".into());
+    }
+
+    /// The clips that lie over any of these steps of the song.
+    fn clips_over(&self, lines: &[u32]) -> Vec<usize> {
+        let over = |c: &Clip| lines.iter().any(|&t| c.at_ticks() < t * STEP && t * STEP < c.end_ticks());
+        self.project.clips.iter().enumerate().filter(|(_, c)| over(c)).map(|(i, _)| i).collect()
+    }
+
+    /// The patterns as they are, for [`Create::patterns_went`]; None while nothing is launched.
+    pub(super) fn launched_patterns(&self) -> Option<Vec<crate::create::Pattern>> {
+        self.launch.then(|| self.project.patterns.clone())
+    }
+
+    /// The patterns were `was` before an undo: what is launched goes on playing the ones it did, by their places now.
+    pub(super) fn patterns_went(&mut self, was: Option<Vec<crate::create::Pattern>>) {
+        let Some(was) = was.filter(|was| *was != self.project.patterns) else { return };
+        let all = &self.project.patterns;
+        let went = |(k, p): (usize, &crate::create::Pattern)| {
+            let named = |q: &crate::create::Pattern| q.name == p.name;
+            let same = all.get(k).filter(|q| *q == p).map(|_| k).or_else(|| all.iter().position(|q| q == p));
+            let by_name = || all.get(k).filter(|q| named(q)).map(|_| k).or_else(|| all.iter().position(named));
+            same.or_else(by_name).or((all.len() == was.len()).then_some(k))
+        };
+        let at: Vec<Option<usize>> = was.iter().enumerate().map(went).collect();
+        let at = |k: usize| at.get(k).copied().flatten();
+        self.list.perf.renumber(at);
+        self.project.stage.retain_mut(|c| match &mut c.kind {
+            Kind::Pattern(k) => at(*k).map(|n| *k = n).is_some(),
+            _ => true,
+        });
     }
 
     /// The clips of arrangement `n`, open or not.

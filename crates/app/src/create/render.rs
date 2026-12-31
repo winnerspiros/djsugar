@@ -115,26 +115,28 @@ const OFF: f64 = 0.006;
 /// left whole.
 fn in_tempo(c: &Clip, clock: &studio::TempoMap) -> Vec<Clip> {
     let (from, to) = (i64::from(c.at_ticks()) * TICK, i64::from(c.end_ticks()) * TICK);
-    let changes = clock.changes();
-    let mut lines: Vec<i64> = vec![from, to];
-    for (i, a) in changes.iter().enumerate() {
-        lines.push(a.tick);
-        let end = changes.get(i + 1).map_or(to, |b| b.tick).min(to);
-        let (first, next) = (clock.bpm_at(a.tick), clock.bpm_at(end - 1));
-        if end > from && end > a.tick && (first - next).abs() > 1e-3 {
-            // At one speed over a glide a sound is furthest off the beat in its middle: an eighth of what is gained.
-            let beat = studio::PPQ;
-            let slow = first.min(next).max(1.0);
-            let off = |beats: i64| {
-                let gained = (first - next).abs() / slow * (beats * beat) as f64 / (end - a.tick) as f64;
-                beats as f64 * 60.0 / slow * gained / 8.0
-            };
-            let beats = [4, 2].into_iter().find(|&n| off(n) < OFF).unwrap_or(1);
-            let grid = beats * beat * ((to - from) / (beats * beat) / PIECES + 1);
-            lines.extend((1..).map(|k| a.tick + k * grid).take_while(|&t| t < end));
-        }
-    }
     let (low, high) = (from + i64::from(c.fades.0 * STEP) * TICK, to - i64::from(c.fades.1 * STEP) * TICK);
+    let changes = clock.changes();
+    // The glides under it, each from end to end in the song.
+    let ends = |i: usize| changes.get(i + 1).map_or(to, |b| b.tick);
+    let glides: Vec<(i64, i64)> = (0..changes.len())
+        .map(|i| (changes[i].tick, ends(i)))
+        .filter(|&(a, b)| b > from.max(a) && a < to && (clock.bpm_at(a) - clock.bpm_at(b - 1)).abs() > 1e-3)
+        .collect();
+    let gliding: i64 = glides.iter().map(|g| g.1.min(to) - g.0.max(from)).sum();
+    let mut lines: Vec<i64> = changes.iter().map(|a| a.tick).chain([from, low, high, to]).collect();
+    for (start, end) in glides {
+        // At one speed over a glide a sound is furthest off the beat in its middle: an eighth of what is gained.
+        let (first, next, beat) = (clock.bpm_at(start), clock.bpm_at(end - 1), studio::PPQ);
+        let slow = first.min(next).max(1.0);
+        let off = |beats: i64| {
+            let gained = (first - next).abs() / slow * (beats * beat) as f64 / (end - start) as f64;
+            beats as f64 * 60.0 / slow * gained / 8.0
+        };
+        let grid = beat * [4, 2].into_iter().find(|&n| off(n) < OFF).unwrap_or(1);
+        let grid = grid * (gliding / grid / PIECES + 1);
+        lines.extend((1..).map(|k| start + k * grid).take_while(|&t| t < end.min(to)));
+    }
     lines.retain(|&t| t == from || t == to || t > from && t < to && t >= low && t <= high);
     lines.sort_unstable();
     lines.dedup();
@@ -761,11 +763,11 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     for (c, from_one, to_one) in &laid {
         let Kind::Audio(path) = &c.kind else { continue };
         let (at, len, offset) = (fine(c.at_ticks()), fine(c.len_ticks()), fine(c.offset_ticks()));
-        // A fitted sound goes by its beats: over a glide by as many as there are in the time it has.
-        let bpm = match c.fit {
-            true => len as f64 / studio::PPQ as f64 * 60.0 / (seconds(at + len) - seconds(at)).max(1e-6),
-            false => clock.bpm_at(at),
-        };
+        // A fitted sound goes by its beats: over a glide by as many as there are in the time it has. At one tempo it is
+        // that to the last digit wherever it lies, so what was stretched for one place serves the next.
+        let (now, beats) = (clock.bpm_at(at), len as f64 / studio::PPQ as f64);
+        let over = (beats * 60.0 / (seconds(at + len) - seconds(at)).max(1e-6) * 1e4).round() / 1e4;
+        let bpm = if c.fit && (over / now - 1.0).abs() > 2e-6 { over } else { now };
         // As much into it as has been played, where the clip is the rest of one cut; else, and where it is fitted to
         // the tempo so that a beat of it is a beat of the song, by the tempo here.
         let before = match offset <= at && !c.fit {
@@ -1469,15 +1471,18 @@ mod tests {
         std::fs::write(&path, crate::sounds::wav(2, RATE, &flat)).unwrap();
         let file = Lent(path);
         let clip = Clip { fit: true, tempo: 120.0, ..Clip::new(0, 0, 64, Kind::Audio(file.0.clone())) };
-        for (what, tempo) in
-            [("steady", vec![]), ("a jump", vec![(23, 120.0), (24, 160.0)]), ("a glide", vec![(8, 120.0), (48, 90.0)])]
-        {
+        for (what, tempo) in [
+            ("steady", vec![]),
+            ("a jump", vec![(23, 120.0), (24, 160.0)]),
+            ("a glide", vec![(8, 120.0), (48, 90.0)]),
+            ("a short glide", vec![(24, 120.0), (40, 95.0)]),
+        ] {
             let p = Project { bpm: 120.0, tempo, clips: vec![clip.clone()], ..Project::default() };
             let pieces = in_tempo(&clip, &tempo_map(&p, 0)).len();
             let right = match what {
                 "steady" => pieces == 1,
                 "a jump" => pieces == 3,
-                _ => (8..16).contains(&pieces),
+                _ => (4..16).contains(&pieces),
             };
             assert!(right, "{what}: {pieces} pieces");
             let out = render(&p, What::Song, RATE);
@@ -1492,6 +1497,28 @@ mod tests {
                 assert!(late.abs() < 0.012, "{what}: beat {b} is {:.0} ms off", late * 1e3);
             }
         }
+    }
+
+    #[test]
+    fn a_long_fitted_song_follows_a_short_glide_and_a_steady_one_is_stretched_once() {
+        let clip = |at| Clip { fit: true, tempo: 125.0, ..Clip::new(0, at, 64, Kind::Audio("/t/a.wav".into())) };
+        let long = Clip { len: 2400, ..clip(0) };
+        let p = Project { bpm: 120.0, tempo: vec![(800, 120.0), (832, 90.0)], ..Project::default() };
+        let pieces = in_tempo(&long, &tempo_map(&p, 0));
+        let inside = pieces.iter().filter(|c| (800..832).contains(&c.at)).count();
+        assert!(inside >= 8 && pieces.len() < 14, "{inside} of {} pieces under the glide", pieces.len());
+        // A fade there is left whole, and only it.
+        let ending = Clip { fades: (0, 1584), ..long };
+        let pieces = in_tempo(&ending, &tempo_map(&p, 0));
+        assert_eq!(pieces.last().map(|c| (c.at, c.fades)), Some((816, (0, 1584))));
+        let file = tone("Steady.wav", 8);
+        let mut d = Decoded::default();
+        for at in (0..50).map(|k| k * 64) {
+            let c = Clip { kind: Kind::Audio(file.0.clone()), ..clip(at) };
+            let p = Project { bpm: 126.0, clips: vec![c], ..Project::default() };
+            to_studio(&p, &p.clips, 0, &mut d);
+        }
+        assert_eq!(d.clips.len(), 1, "one stretch for them all");
     }
 
     #[test]

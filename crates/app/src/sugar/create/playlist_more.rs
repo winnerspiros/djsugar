@@ -491,7 +491,7 @@ impl Create {
             return false;
         }
         self.edit();
-        self.pin_fills();
+        self.pin_fills(&cuts.iter().map(|c| c.0).collect::<Vec<_>>());
         let clips = &mut self.project.clips;
         let before = clips.len();
         for (i, cuts) in cuts {
@@ -576,6 +576,7 @@ impl Create {
             return say(s, if pieces > MOST { format!("That is {pieces} pieces: too many") } else { none.into() });
         }
         self.edit();
+        self.pin_fills(&parts.iter().map(|p| p.0).collect::<Vec<_>>());
         let before = self.project.clips.len();
         let mut gone = Vec::new();
         for (i, heard) in &parts {
@@ -782,6 +783,7 @@ impl Create {
             return say(s, format!("That is {} clips: choose a longer stretch", rounds as usize * v.len()));
         }
         self.edit();
+        self.pin_fills(v);
         let before = self.project.clips.len();
         for k in 1..=rounds {
             let mut copies: Vec<Clip> = v.iter().map(|&i| self.project.clips[i].clone()).collect();
