@@ -1,6 +1,6 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
 //! synth with the trio and the bass in front of it; strings and bars worked out from how they move; a drawbar
-//! organ; one drum designed from the ground up; an electric piano; a piano; the boom, for kicks and 808s; and six FM operators.
+//! organ; one drum designed from the ground up; an electric piano; a piano; the boom, for kicks and 808s; six-way FM.
 
 mod bass;
 pub mod boom;

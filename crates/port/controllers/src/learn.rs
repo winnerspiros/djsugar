@@ -83,7 +83,7 @@ pub struct Binding {
     pub high: f32,
     /// From -1 to 1 how the travel is bent: over 0 the control starts slow, under 0 fast, both ends staying put.
     pub bend: f32,
-    /// The device it is on, by [`crate::device_key`]; empty for any.
+    /// The device it is on, as the caller names it; empty for any.
     pub port: String,
 }
 
