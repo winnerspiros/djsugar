@@ -37,6 +37,11 @@ fn main() {
         ("Trio, 3 x 4 copies", Kind::Trio, vec![(18, 4.0)]),
         ("Bass", Kind::Bass, vec![(2, 0.5), (4, 0.5)]),
         ("Struck, steel strings", Kind::Struck, vec![(0, 1.0), (6, 5.0)]),
+        (
+            "Struck, buzzing, endless, amplified",
+            Kind::Struck,
+            vec![(0, 1.0), (6, 5.0), (17, 1.0), (20, 0.5), (21, 1.0), (22, 0.5)],
+        ),
         ("Struck, vibraphone", Kind::Struck, vec![(0, 6.0)]),
         ("Organ, three drawbars", Kind::Organ, Vec::new()),
         ("Electric piano, tines", Kind::Epiano, vec![(5, 1.0)]),

@@ -25,6 +25,8 @@ pub enum Shown {
     Rate,
     Hz,
     Milliseconds,
+    /// Milliseconds from one string to the next, up or down across them.
+    Strum,
     Decibels,
     Cents,
     Semitones,
@@ -120,6 +122,8 @@ impl Shown {
             Shown::Rate => hz(v.exp2()),
             Shown::Hz => hz(v),
             Shown::Milliseconds => ms(v),
+            Shown::Strum if v.abs() < 0.5 => "All at once".to_owned(),
+            Shown::Strum => format!("{:.0} ms {}", v.abs(), if v < 0.0 { "down" } else { "up" }),
             Shown::Decibels if v <= -60.0 => "Off".to_owned(),
             Shown::Decibels => format!("{v:+.1} dB"),
             Shown::Cents => format!("{v:+.0} cents"),
@@ -145,6 +149,7 @@ mod tests {
         assert_eq!(Shown::Pan.text(-0.25), "25 left");
         assert_eq!(Shown::Choice(&["A", "B"]).text(1.0), "B");
         assert_eq!(Shown::Decibels.text(-60.0), "Off");
+        assert_eq!((Shown::Strum.text(-12.0), Shown::Strum.text(0.0)), ("12 ms down".into(), "All at once".into()));
         assert_eq!(groups([("a", 3), ("b", 2)])[1], Group { name: "b", first: 3, count: 2 });
     }
 }
