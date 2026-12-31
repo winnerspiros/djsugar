@@ -7,7 +7,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use djsugar_studio::Sample;
-use djsugar_studio::instrument::presets::PRESETS;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
@@ -175,12 +174,8 @@ fn key(p: &Pick) -> Option<String> {
 
 /// A sound's kind as its row says it.
 fn sound_kind(s: &Sound) -> (&'static str, u32) {
-    match s {
-        Sound::Synth { .. } => ("Synth", kit::NOTE),
-        Sound::Bass808 => ("808", kit::NOTE),
-        Sound::Preset(n) => (PRESETS.get(usize::from(*n)).map_or("", |p| p.family.name()), kit::NOTE),
-        _ => ("Drum", SUGAR),
-    }
+    let (_, tint, kind) = super::sound_mark(s);
+    (kind, tint)
 }
 
 fn row(name: String, side: impl Into<String>, tint: u32, pick: Pick) -> Row {
@@ -218,7 +213,7 @@ fn file_row(f: &Found) -> Row {
             row(
                 f.name(),
                 side.trim_start(),
-                if t.kind.is_some() { SUGAR } else { kit::AUDIO },
+                if t.kind.is_some() { kit::DRUMS } else { kit::AUDIO },
                 Pick::File(f.path.clone()),
             )
         }
@@ -751,7 +746,7 @@ impl Create {
         }
         let inner = Rect::new(r.x + kit::S2, r.y + kit::S2, r.w - 2.0 * kit::S2, r.h - 2.0 * kit::S2);
         let Some(pick) = self.browser.chosen.clone() else {
-            let label = format!("Keep the sound of {}", self.project.channels[self.channel].name.to_uppercase());
+            let label = format!("Keep the sound of {}", self.project.channels[self.channel].name);
             let b = Rect::new(inner.x, inner.y, inner.w, if r.w <= DOCK { 40.0 } else { kit::TOUCH });
             kit::small(p, s, b, &label, kit::Look::Plain, Target::Create(Cr::Browse(Br::Keep)));
             return;
@@ -796,12 +791,12 @@ impl Create {
         let project = matches!(pick, Pick::Project(_));
         let file = matches!(pick, Pick::File(_) | Pick::Song(_) | Pick::Pad(_));
         let mut row = vec![(
-            if matches!(pick, Pick::Midi(_) | Pick::Project(_)) { "Add to song" } else { "+ Channel" },
+            if matches!(pick, Pick::Midi(_) | Pick::Project(_)) { "Add to song" } else { "Channel" },
             true,
             Cr::AddChannel,
         )];
         if file {
-            row.push(("+ Clip", false, Cr::AddClip));
+            row.push(("Song", false, Cr::AddClip));
         }
         if project {
             row.push(("Open", false, Cr::Browse(Br::Replace)));
@@ -810,7 +805,7 @@ impl Create {
             row.push((label, false, Cr::Browse(Br::Replace)));
         }
         if matches!(pick, Pick::Song(_)) {
-            row.push(("+ Stems", false, Cr::Sound(sound::Sp::Stems)));
+            row.push(("Stems", false, Cr::Sound(sound::Sp::Stems)));
         }
         let mut second = vec![(if starred { "Starred" } else { "Star" }, starred, Cr::Browse(Br::Star))];
         if file {
@@ -832,8 +827,12 @@ impl Create {
             for (i, &(label, on, t)) in items.iter().enumerate() {
                 let b = Rect::new(inner.x + i as f32 * (w + kit::S1), y + k as f32 * (h + kit::S1), w, h);
                 if b.y + b.h <= r.y + r.h + 1.0 {
-                    let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Plain };
-                    kit::small(p, s, b, label, look, Target::Create(t));
+                    let look = match t {
+                        Cr::AddChannel => kit::Look::Main(SUGAR),
+                        _ if on => kit::Look::On(SUGAR),
+                        _ => kit::Look::Plain,
+                    };
+                    kit::small_tool(p, s, b, (super::mark_of(t).map(|m| m.0), label), look, Target::Create(t));
                 }
             }
         }

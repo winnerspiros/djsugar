@@ -2,7 +2,8 @@
 
 use super::style::Icon;
 use super::{
-    Cr, edit::Ed, fxui::Fx, mixer::Mx, pianoroll, playlist, playlist_auto, rack::Rk, record::Rc, shell::Sh, sound::Sp,
+    Cr, browser::Br, edit::Ed, fxui::Fx, mixer::Mx, pads::Pd, pianoroll, playlist, playlist_auto, rack::Rk, record::Rc,
+    shell::Sh, sound::Sp,
 };
 
 /// The mark `t` is known by, and the group of a tool row it stands with: what is chosen or placed, what is done to
@@ -24,6 +25,14 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::NewPattern | Cr::NewArrangement => (Icon::Plus, 1),
         Cr::ClonePattern => (Icon::Clone, 1),
         Cr::Route(_) => (Icon::Route, 1),
+        Cr::AddChannel => (Icon::Rack, 0),
+        Cr::AddClip => (Icon::Song, 0),
+        Cr::Browse(Br::Star) => (Icon::Star, 1),
+        Cr::Browse(Br::Keep) => (Icon::Save, 1),
+        Cr::Browse(Br::Replace) => (Icon::Rotate, 0),
+        Cr::Browse(Br::InTime) => (Icon::Tempo, 1),
+        Cr::Browse(Br::Beat) => (Icon::Steps, 2),
+        Cr::Pads(Pd::Chop) => (Icon::Split, 2),
         Cr::RemoveChannel => (Icon::Delete, 1),
         Cr::Solo => (Icon::Solo, 1),
         Cr::Fill(3 | 4) => (Icon::Rotate, 1),
