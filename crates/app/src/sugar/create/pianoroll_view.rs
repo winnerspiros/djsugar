@@ -9,7 +9,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::kit::{self, Look, S1, S2, S3, TOUCH};
 use super::pianoroll::{FOLDS, Hold, LANES, MODES, Menu, Mode, Pr, Roll, SNAPS, drum, keys_of, level, rest, unit};
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
-use super::pianoroll_tools::{QUICK, Quick, Tool};
+use super::pianoroll_tools::{CHOOSE, MORE, QUICK, Quick, Tool};
 use super::{Cr, Create, WIDE};
 use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
 use crate::state::{State, Target};
@@ -24,9 +24,30 @@ const SEAM: f32 = 10.0;
 /// An open tool's panel beside the notes, and a knob's height in it.
 const PANEL: f32 = 300.0;
 const SLIDER: f32 = TOUCH;
+/// A column of knobs where there are more than two, and what the widest panel leaves of the notes.
+const COLUMN: f32 = 142.0;
+const NOTES: f32 = 300.0;
 /// With more notes than this in view they are drawn plain, without shadows and names.
 const MANY: usize = 600;
 const TINY: Style = Style::new(8.5, Weight::Bold, look::HEAD);
+
+/// Takes an open tool's panel of `n` knobs out of `body`, and says in how many columns they stand: beside the
+/// notes, as wide as the columns its height asks for but leaving the notes their share, or under them on an
+/// upright phone.
+fn panel(body: &mut Rect, n: usize) -> (Rect, usize) {
+    let head = TOUCH + S1 * 2.0;
+    let cols = |h: f32, least: usize| n.div_ceil((((h - head) / SLIDER) as usize).max(1)).max(least);
+    if body.w >= 640.0 {
+        let cols = cols(body.h, 1);
+        let w = PANEL.max(cols as f32 * COLUMN + S2).min(body.w - NOTES);
+        body.w -= w;
+        (Rect::new(body.x + body.w, body.y, w, body.h), cols)
+    } else {
+        let h = (head + n.div_ceil(2) as f32 * SLIDER + S1).min(body.h * 0.6);
+        body.h -= h;
+        (Rect::new(body.x, body.y + body.h, body.w, h), cols(h, 2))
+    }
+}
 
 /// A button of a list: its label, whether it is lit, and what it does.
 type Entry = (String, bool, Pr);
@@ -48,21 +69,11 @@ impl Create {
         let top = self.roll_bar(p, s, r);
         let mut body = Rect::new(r.x, r.y + top, r.w, r.h - top);
         // An open tool stands beside the notes, or under them on an upright phone, so they are seen to change.
-        let panel = self.roll.open.as_ref().map(|o| o.tool).map(|tool| {
-            let n = tool.knobs().len() as f32;
-            if body.w >= 640.0 {
-                body.w -= PANEL;
-                (tool, Rect::new(body.x + body.w, body.y, PANEL, body.h))
-            } else {
-                let h = (TOUCH + S2 + (n / 2.0).ceil() * SLIDER + S1).min(body.h * 0.6);
-                body.h -= h;
-                (tool, Rect::new(body.x, body.y + body.h, body.w, h))
-            }
-        });
+        let panel = self.roll.open.as_ref().map(|o| (o.tool, panel(&mut body, o.tool.knobs().len())));
         self.roll_body(p, s, body);
         self.roll.sliders.clear();
-        if let Some((tool, at)) = panel {
-            self.roll_panel(p, s, tool, at);
+        if let Some((tool, (at, cols))) = panel {
+            self.roll_panel(p, s, tool, at, cols);
         }
         if let Some(menu) = self.roll.menu {
             self.roll_menu(p, s, menu, r, top);
@@ -178,12 +189,10 @@ impl Create {
     }
 
     /// An open tool: its name, its knobs as sliders, and what to do with what it did.
-    fn roll_panel(&mut self, p: &mut Painter, s: &mut State, tool: Tool, r: Rect) {
+    fn roll_panel(&mut self, p: &mut Painter, s: &mut State, tool: Tool, r: Rect, cols: usize) {
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK2);
         p.rect(r.x, r.y, 1.0, r.h, 0.0, kit::LINE);
         let knobs = tool.knobs();
-        // One column of knobs beside the notes when they fit, else two.
-        let cols = if r.w <= PANEL && TOUCH + S2 * 2.0 + knobs.len() as f32 * SLIDER <= r.h { 1 } else { 2 };
         let y = r.y + S1;
         let bw = 64.0;
         p.text(r.x + S3, y + 28.0, Style { colour: kit::SUGAR, ..kit::TITLE }, tool.name());
@@ -313,13 +322,15 @@ impl Create {
                     one("PASTE", false, Pr::Paste),
                     one("DUPLICATE", false, Pr::Dup),
                     one("DELETE", false, Pr::Delete),
+                    one("PROPERTIES", false, Pr::Tool(Tool::Props)),
                 ];
+                let among = CHOOSE.iter().map(|m| one(m.0, false, Pr::Quick(Quick::More(m.1)))).collect();
                 // The one new notes take has a mark.
                 let mark = |k: usize| if usize::from(roll.last.colour) == k { "*" } else { "" };
                 let mut colours = vec![one("CHANNEL'S", roll.last.colour == 0, Pr::Colour(0))];
                 colours.extend((1..COLOURS.len()).map(|k| one(mark(k), false, Pr::Colour(k as u8))));
                 colours.push(one("CHOOSE ALL OF IT", false, Pr::SameColour));
-                let mut parts = vec![("CHOSEN NOTES", chosen), ("COLOUR", colours)];
+                let mut parts = vec![("CHOSEN NOTES", chosen), ("OF THEM, CHOOSE", among), ("COLOUR", colours)];
                 if menu == Menu::Mode {
                     parts.insert(0, ("A TOUCH", modes));
                 }
@@ -362,7 +373,8 @@ impl Create {
                 ]
             }
             Menu::Tools => {
-                let quicks = QUICK.iter().map(|q| one(q.0, false, Pr::Quick(q.1))).collect();
+                let more = MORE.iter().map(|m| (m.0, Quick::More(m.1)));
+                let quicks = QUICK.iter().copied().chain(more).map(|q| one(q.0, false, Pr::Quick(q.1))).collect();
                 let tools = Tool::ALL.iter().map(|&l| one(l.name(), false, Pr::Tool(l))).collect();
                 let feels: Vec<&str> = ideas::FEELS.iter().map(|f| f.0).collect();
                 let catch = vec![

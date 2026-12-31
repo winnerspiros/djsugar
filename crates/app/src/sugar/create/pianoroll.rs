@@ -11,7 +11,7 @@ use sugar_layout::Rect;
 
 use super::pianoroll_chords::{self as chords, CHORDS};
 use super::pianoroll_phrases as phrases;
-use super::pianoroll_tools::{self as tools, Ctx, KNOBS, Quick, Say, Tool};
+use super::pianoroll_tools::{self as tools, Ctx, KNOBS, More, Quick, Say, Tool};
 use super::{Create, LONG_PRESS, PIANO};
 use crate::create::render::What;
 use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
@@ -505,7 +505,7 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 40] = [
+const TYPED: [(With, char, Pr); 43] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
     (With::None, 'd', Pr::Mode(Mode::Erase)),
@@ -545,6 +545,9 @@ const TYPED: [(With, char, Pr); 40] = [
     (With::Alt, 'x', Pr::Tool(Tool::Levels)),
     (With::Alt, 'o', Pr::Tool(Tool::Lfo)),
     (With::Alt, 'e', Pr::Tool(Tool::Riff)),
+    (With::Alt, 'p', Pr::Tool(Tool::Props)),
+    (With::Alt, 'd', Pr::Tool(Tool::Echo)),
+    (With::Alt, 'h', Pr::Tool(Tool::Euclid)),
     (With::Alt, 'm', Pr::Quick(Quick::Mute)),
 ];
 
@@ -568,6 +571,8 @@ pub fn keys_of(t: Pr) -> Option<String> {
             let way = if by > 0 { "Up" } else { "Down" };
             Some(format!("{}+{way}", if by.abs() > 1 { ctrl } else { "Shift" }))
         }
+        Pr::Quick(Quick::More(More::KeyUp)) => Some("Alt+Up".into()),
+        Pr::Quick(Quick::More(More::KeyDown)) => Some("Alt+Down".into()),
         Pr::Delete => Some("Del".into()),
         _ => TYPED.iter().find(|k| k.2 == t).map(|&(with, c, _)| {
             let c = c.to_ascii_uppercase();
@@ -1164,14 +1169,17 @@ impl Create {
                 if self.roll_notes().is_empty() {
                     return;
                 }
-                self.roll_edit();
-                let all = self.roll.sel.is_empty();
+                // What only chooses is nothing to undo, and what it chose of all the notes stays chosen.
+                let all = self.roll.sel.is_empty() && !q.chooses();
+                if !q.chooses() {
+                    self.roll_edit();
+                }
                 let done = tools::quick(q, self.roll_notes(), &self.roll.sel, &ctx);
                 self.roll_put(done);
                 if all {
                     self.roll.sel.clear();
                 }
-                if matches!(q, Quick::Up(_)) {
+                if matches!(q, Quick::Up(_) | Quick::More(More::KeyUp | More::KeyDown)) {
                     self.ring_chosen();
                 }
             }
@@ -1180,6 +1188,7 @@ impl Create {
                 if let Some(o) = &self.roll.open {
                     self.roll.knobs[o.tool as usize] = o.tool.start();
                     self.limit_to_notes();
+                    self.props_from_notes();
                     self.run_tool();
                 }
             }
@@ -1799,7 +1808,17 @@ impl Create {
         if tool == Tool::Limit {
             self.limit_to_notes();
         }
+        self.props_from_notes();
         self.run_tool();
+    }
+
+    /// PROPERTIES starts from the first of the notes: what its knobs show is that note's own.
+    fn props_from_notes(&mut self) {
+        let ctx = self.roll_ctx();
+        let Some(o) = self.roll.open.as_ref().filter(|o| o.tool == Tool::Props) else { return };
+        if let Some(k) = tools::props_start(&o.base, &o.sel, &ctx) {
+            self.roll.knobs[Tool::Props as usize] = k;
+        }
     }
 
     /// LIMIT starts from the notes' own lowest and highest.
@@ -1896,6 +1915,9 @@ impl Create {
             }
             Key::Enter if self.roll.open.is_some() => Pr::Done(true),
             Key::Delete | Key::Backspace => Pr::Delete,
+            Key::Up | Key::Down if m.alt && !m.ctrl => {
+                Pr::Quick(Quick::More(if key == Key::Up { More::KeyUp } else { More::KeyDown }))
+            }
             Key::Up | Key::Down if m.shift || m.ctrl => {
                 let by = if m.ctrl { 12 } else { 1 };
                 Pr::Quick(Quick::Up(if key == Key::Up { by } else { -by }))
@@ -2236,6 +2258,80 @@ mod tests {
             undo(&mut s);
             assert!(s.create.roll.open.is_none() && notes(&s).len() == 3, "undo on an open tool only shuts it");
         }
+    }
+
+    #[test]
+    fn a_notes_properties_are_read_and_set_as_numbers_on_every_screen() {
+        for size in [PHONE, DESK, UPRIGHT] {
+            let mut s = open(size, &[(4, 2, 60), (6, 2, 64), (20, 1, 72)]);
+            s.create.roll.sel = vec![0, 1];
+            s.create_key(Key::Char('p'), alt());
+            assert_eq!(s.create.roll.knobs[Tool::Props as usize][..7], [1, 5, 0, 2, 0, 60, 100], "the first one's");
+            assert_eq!(notes(&s), [(20, 1, 72), (4, 2, 60), (6, 2, 64)], "opened, it changes nothing");
+            paint_at(&mut s, size.0, size.1);
+            let g = s.create.roll.grid.r;
+            assert!(g.w >= 240.0 && g.h >= 48.0, "{size:?}: the notes are still seen: {g:?}");
+            for k in 0..Tool::Props.knobs().len() {
+                let r = s.rect_of(Target::Create(Cr::Roll(Pr::Knob(k as u8)))).expect("each knob is drawn");
+                let inside = r.y + r.h <= size.1 + 0.5 && r.x + r.w <= size.0 + 0.5;
+                assert!(inside && r.h >= 47.5 && r.w >= 120.0, "{size:?} knob {k}: {r:?}");
+            }
+            let r = s.create.roll.sliders[6];
+            swipe(&mut s, Pr::Knob(6), &[(r.x + r.w, r.y + 20.0)]);
+            let r = s.create.roll.sliders[5];
+            s.create.roll_wheel(r.x + 5.0, r.y + 5.0, 1.0, Mods::default());
+            s.create_key(Key::Enter, Mods::default());
+            let got: Vec<_> = s.create.roll_notes().iter().map(|n| (n.pitch, n.vel)).collect();
+            assert_eq!(got, [(72, 100), (61, 127), (65, 127)], "the chosen ones, a key up and at full strength");
+            undo(&mut s);
+            assert_eq!(notes(&s), [(4, 2, 60), (6, 2, 64), (20, 1, 72)], "one step of undo");
+            s.create.roll.sel = vec![2];
+            s.create_key(Key::Char('p'), alt());
+            assert_eq!(s.create.roll.knobs[Tool::Props as usize][..6], [2, 5, 0, 1, 0, 72], "another note's");
+            let r = s.create.roll.sliders[0];
+            swipe(&mut s, Pr::Knob(0), &[(r.x, r.y + 20.0)]);
+            assert_eq!(notes(&s)[2], (4, 1, 72), "to the first bar");
+            swipe(&mut s, Pr::Reset, &[(0.0, 0.0)]);
+            assert_eq!(notes(&s)[2], (20, 1, 72), "its own again");
+        }
+    }
+
+    #[test]
+    fn more_is_done_at_once_from_the_lists_and_the_keys() {
+        let mut s = open(DESK, &[(0, 4, 60), (0, 4, 64), (0, 4, 67), (8, 4, 62)]);
+        (s.create.project.root, s.create.project.scale) = (0, 1);
+        swipe(&mut s, Pr::Menu(Menu::Notes), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        for t in [Pr::Tool(Tool::Props), Pr::Quick(Quick::More(More::Tops)), Pr::Quick(Quick::More(More::EveryOther))] {
+            assert!(s.rect_of(Target::Create(Cr::Roll(t))).is_some(), "{t:?} is in the list");
+        }
+        swipe(&mut s, Pr::Quick(Quick::More(More::Tops)), &[(300.0, 300.0)]);
+        assert_eq!(s.create.roll.sel, [2, 3], "chosen of all the notes, and still chosen");
+        s.create_key(Key::Up, alt());
+        assert_eq!(notes(&s), [(0, 4, 60), (0, 4, 64), (0, 4, 69), (8, 4, 64)], "a step up the key");
+        undo(&mut s);
+        assert_eq!(notes(&s)[2..], [(0, 4, 67), (8, 4, 62)]);
+        s.create.roll.sel.clear();
+        swipe(&mut s, Pr::Menu(Menu::Tools), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        for m in tools::MORE {
+            assert!(
+                s.rect_of(Target::Create(Cr::Roll(Pr::Quick(Quick::More(m.1))))).is_some(),
+                "{} is in the list",
+                m.0
+            );
+        }
+        swipe(&mut s, Pr::Quick(Quick::More(More::InvertUp)), &[(300.0, 300.0)]);
+        assert_eq!(notes(&s), [(0, 4, 72), (0, 4, 64), (0, 4, 67), (8, 4, 62)]);
+        assert!(s.create.roll.sel.is_empty(), "done to all, none is left chosen");
+        assert_eq!(keys_of(Pr::Quick(Quick::More(More::KeyDown))).as_deref(), Some("Alt+Down"));
+        s.create_key(Key::Char('d'), alt());
+        s.create_key(Key::Enter, Mods::default());
+        assert_eq!(notes(&s).len(), 16, "each note and its three echoes");
+        s.create.roll.sel = vec![0];
+        s.create_key(Key::Char('h'), alt());
+        assert_eq!(s.create.roll.open.as_ref().map(|o| o.tool), Some(Tool::Euclid));
+        assert_eq!(notes(&s).len(), 15 + 5, "five hits in place of the note");
     }
 
     #[test]
@@ -2597,6 +2693,11 @@ mod tests {
             }
             shoot("arp", &|c| c.open_tool(Tool::Arp));
             shoot("random", &|c| c.open_tool(Tool::Random));
+            shoot("props", &|c| {
+                c.roll.sel = vec![7, 8, 9];
+                c.open_tool(Tool::Props);
+            });
+            shoot("notes", &|c| c.roll.menu = Some(Menu::Notes));
         }
     }
 
