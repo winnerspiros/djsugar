@@ -23,6 +23,8 @@ const MOST: usize = 4;
 const TWICE: usize = 2;
 /// Weaker than this share of the loudest hit in the loop, it is what another drum or a melody leaves in the band.
 const LEAST: [f32; 3] = [0.42, 0.5, 0.375];
+/// The share a kick needs on a step the snare plays too, which has some low of its own.
+const UNDER_SNARE: f32 = 0.54;
 /// Its loudest hit under this share of the song's strongest in its band, a drum is hardly there and not played.
 const THERE: [f32; 3] = [0.25, 0.4, 0.25];
 /// Two bars alike by this much are one bar played twice.
@@ -143,6 +145,10 @@ fn beats(env: &[f32], first: f64, period: f64) -> Vec<f64> {
     let reach = (period * 0.08).max(1.0) as i64;
     let level = high(env.iter().copied());
     let (mut at, mut step) = (first % period, period);
+    // A song that starts on its first stroke may have that beat a hair before it.
+    if at > period * 0.875 {
+        at -= period;
+    }
     let mut out = Vec::with_capacity((env.len() as f64 / period) as usize + 1);
     while at < env.len() as f64 {
         let near = (-reach..=reach).filter_map(|d| {
@@ -253,8 +259,9 @@ fn listen(rate: u32, frames: &[[f32; 2]]) -> Option<Vec<Beat>> {
     // What each band reaches about once a beat: a stroke's own strength, however few of them there are.
     let once = (low.len() as f64 * HOP as f64 / grid.beat_frames(rate)) as usize;
     let tops = [&low, &noise, &air, &body].map(|b| {
-        let share = 1.0 - once as f32 / b.len().max(1) as f32;
-        from_low(b.clone(), share).max(1e-9)
+        let rank = |n: usize| from_low(b.clone(), 1.0 - n as f32 / b.len().max(1) as f32);
+        // One struck once a bar is measured by its strokes too, not by the silence between them.
+        rank(once).max(0.5 * rank(once / 4)).max(1e-9)
     });
     let own = |b: &[f32], k: usize, i: usize| b[i] / tops[k];
     // A kick is low and has an edge, which a bass line lacks; a snare has a body and as much air as rattle over it; a
@@ -358,8 +365,9 @@ fn listen(rate: u32, frames: &[[f32; 2]]) -> Option<Vec<Beat>> {
         let (same, other): (Vec<usize>, Vec<usize>) =
             left.iter().partition(|&&k| k == best || one_beat(pairs[best], pairs[k]));
         left = other;
+        // A fill or a break heard once is none.
         if same.len() < TWICE && !found.is_empty() {
-            break;
+            continue;
         }
         let all: Vec<&[Cell]> = same.iter().map(|&k| &cells[k * 2 * bar..][..2 * bar]).collect();
         let beat = Beat { bpm: bpm as f32, beats: count, rows: strokes(&all, f64::from(rate), bpm) };
@@ -397,17 +405,26 @@ fn strokes(all: &[&[Cell]], rate: f64, bpm: f64) -> [Vec<Stroke>; 4] {
         long = bar;
     }
     let kick = mean.iter().fold(0.0f32, |m, c| m.max(c[KICK]));
+    // A snare has some low of its own, so a kick under one has to be more than that.
+    let rattle = mean.iter().fold(0.0f32, |m, c| m.max(c[SNARE]));
+    let snared = |c: &[f32; 3]| rattle > THERE[SNARE] && c[SNARE] > 0.5 * rattle;
     let row = |d: usize| -> Vec<Stroke> {
         let most = mean.iter().fold(0.0f32, |m, c| m.max(c[d]));
         let there = most > THERE[d];
         // A kick is measured by what is usual: one out of silence is heard far stronger than one while the last rings.
-        let struck = || mean.iter().map(|c| c[d]).filter(|v| *v > most * 0.35);
-        let top = if d == KICK { struck().sum::<f32>() / struck().count().max(1) as f32 } else { most };
+        let alone = || mean.iter().filter(|c| !snared(c)).map(|c| c[d]).filter(|v| *v > most * 0.35);
+        let usual = alone().sum::<f32>() / alone().count().max(1) as f32;
+        let top = if d == KICK && usual > 0.0 { usual } else { most };
         let stroke = |k: usize| {
             let share = (mean[k][d] / top.max(1e-9)).min(1.0);
             // The beater's click is heard among the hats.
             let click = d == HAT && mean[k][KICK] >= LEAST[KICK] * kick;
-            if !there || share < if click { 0.37 } else { LEAST[d] } {
+            let least = match d {
+                KICK if snared(&mean[k]) => UNDER_SNARE,
+                _ if click => 0.37,
+                _ => LEAST[d],
+            };
+            if !there || share < least {
                 return Stroke::default();
             }
             let late = sum[k].1[d] / sum[k].0[d].max(1e-9);
@@ -598,5 +615,25 @@ mod tests {
         assert!((beats[0].bpm - 105.0).abs() < 0.2, "{}", beats[0].bpm);
         assert_eq!((on(KICK), on(SNARE)), (vec![0, 10], vec![4, 12]));
         assert_eq!(on(HAT), [2, 3, 6, 7, 10, 11, 14, 15]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound rendered and listened to")]
+    fn a_drum_struck_once_a_bar_hides_nothing_of_the_others() {
+        // Half time over two bars: a kick a bar, the snare on three, and one more at the very end.
+        let mut p = Project { bpm: 90.0, ..Project::default() };
+        p.patterns[0].resize(32);
+        let steps = &mut p.patterns[0].steps;
+        steps.iter_mut().for_each(|r| r.fill(0));
+        for k in [0, 16] {
+            (steps[0][k], steps[1][k + 8]) = (115, 110);
+        }
+        steps[1][30] = 110;
+        (0..32).step_by(2).for_each(|k| steps[2][k] = 80);
+        p.clips = vec![Clip::new(0, 0, 32 * 8, Kind::Pattern(0))];
+        let sound = render(&p, What::Song, RATE);
+        let beats = hear(RATE, sound.as_chunks::<2>().0);
+        let on = |d: usize| (0..beats[0].rows[d].len()).filter(|&k| beats[0].rows[d][k].vel > 0).collect::<Vec<_>>();
+        assert_eq!((on(KICK), on(SNARE)), (vec![0, 16], vec![8, 24, 30]), "{:.1} BPM", beats[0].bpm);
     }
 }

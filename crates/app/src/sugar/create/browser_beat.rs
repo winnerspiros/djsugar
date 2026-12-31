@@ -10,6 +10,8 @@ pub(super) type Hearing = (String, Slot<Result<Vec<Beat>, String>>);
 
 /// Longer than this, in seconds, it is a song rather than a loop.
 const SONG_SECS: f64 = 45.0;
+/// Shorter than this, it is one hit rather than a loop.
+const LOOP_SECS: f64 = 1.5;
 
 impl Create {
     /// Listens to what is picked for its beat: a loop or a stem as it is, a song by its drums alone, split off here
@@ -19,8 +21,10 @@ impl Create {
             return;
         }
         // Asked for in the rack with no song picked, the library is where to pick one.
-        let song = matches!(self.browser.chosen, Some(Pick::Song(_) | Pick::File(_) | Pick::Pad(_)));
-        let Some((name, path)) = self.picked.clone().filter(|_| song || self.section == BROWSE) else {
+        let sound = matches!(self.browser.chosen, Some(Pick::Song(_) | Pick::File(_)));
+        let long = |p: &PathBuf| sugar_decode::seconds(p).is_none_or(|t| t > LOOP_SECS);
+        let song = |p: &PathBuf| self.section == BROWSE || sound && long(p);
+        let Some((name, path)) = self.picked.clone().filter(|(_, p)| song(p)) else {
             self.section = BROWSE;
             self.browse_tab(s, browser::SONGS);
             return say(s, "Pick a song, then Take its beat".into());
