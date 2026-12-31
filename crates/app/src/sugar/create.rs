@@ -17,6 +17,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod files;
 mod kit;
 mod mixer;
 mod sound;
@@ -32,7 +33,7 @@ use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::tools::{self, FILLS, TOOLS};
 use crate::create::{
     CHORDS, COLOURS, CURVES, Clip, DRUMS, History, Kind, NAMES, Note, PPQ, Point, Project, SCALES, STEP, SendTo, Sound,
-    TEMPLATES, WAVES, in_scale,
+    WAVES, in_scale,
 };
 use crate::state::{Key, Mods, State, Target, View};
 use crate::theme;
@@ -76,9 +77,6 @@ const PLAY_KEYS: &str = "zsxdcvgbhnjm";
 const BROWSE_TABS: [&str; 3] = ["SOUNDS", "LIBRARY", "STEMS"];
 /// The piano roll's lower lane: what of each note it shows and sets.
 const LANES: [&str; 5] = ["VEL", "PAN", "MOD", "PITCH", "CHANCE"];
-/// Edits are kept in the autosave this long after the last one written.
-const AUTOSAVE: std::time::Duration = std::time::Duration::from_secs(30);
-const AUTOSAVE_NAME: &str = "Autosave.json";
 /// The ruler over the playlist: dragged along for the loop region, tapped for where playing starts.
 const RULER: f32 = 34.0;
 // The song view's own shades: the bed, every other bar, beat lines, the loop and the section markers.
@@ -173,8 +171,6 @@ pub enum Cr {
     NextSection,
     CopyClip,
     MidiOut,
-    /// A MIDI file of those found, read into a new pattern.
-    MidiFile(usize),
     /// The open channel heard alone.
     Solo,
     StripSolo(usize),
@@ -197,8 +193,8 @@ pub enum Cr {
     More,
     /// The MORE panel's ground, which a tap goes no further than.
     Shield,
-    Template(u8),
-    Recent(usize),
+    /// The file panel's own.
+    File(files::Fl),
     /// The browser's search, typed into.
     Find,
     /// The lower lane of the piano roll steps to its next kind.
@@ -402,14 +398,12 @@ pub struct Create {
     /// The browser's search, and whether keys type into it.
     pub(crate) find: String,
     pub(crate) finding: bool,
-    /// The file panel is open, with its projects and MIDI files as last looked for.
+    /// The file panel is open, with the MIDI files as last looked for and the rest of what it lists.
     files: bool,
-    recent: Vec<PathBuf>,
     midis: Vec<PathBuf>,
-    files_scroll: [f32; 3],
-    /// An edit not yet in the autosave, and when it was last written.
+    shelf: Box<files::Shelf>,
+    /// An edit not yet in the autosave.
     dirty: bool,
-    autosaved: Option<std::time::Instant>,
     ruler: Rect,
     /// The piano roll's lower lane as last drawn.
     vel_lane: Rect,
@@ -511,11 +505,9 @@ impl Default for Create {
             find: String::new(),
             finding: false,
             files: false,
-            recent: Vec::new(),
             midis: Vec::new(),
-            files_scroll: [0.0; 3],
+            shelf: Box::default(),
             dirty: false,
-            autosaved: None,
             ruler: Rect::new(0.0, 0.0, 0.0, 0.0),
             vel_lane: Rect::new(0.0, 0.0, 0.0, 0.0),
             panel: sound::Panel::default(),
@@ -955,7 +947,7 @@ impl Create {
         }
         self.sound_tick(s);
         self.desk_tick(s);
-        self.autosave();
+        self.files_tick();
         let Some(job) = &self.job else { return };
         let Some(got) = job.lock().ok().and_then(|mut g| g.take()) else { return };
         self.job = None;
@@ -967,55 +959,6 @@ impl Create {
             }
             Err(e) => say(s, e),
         }
-    }
-
-    fn save(&mut self, s: &mut State) {
-        let Some(dir) = crate::create::projects_dir() else {
-            return say(s, "There is nowhere to keep projects".into());
-        };
-        let path = self.path.clone().unwrap_or_else(|| {
-            let name: String =
-                self.project.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' { c } else { '_' }).collect();
-            dir.join(format!("{name}.json"))
-        });
-        // The file saved over is kept once as a backup beside it.
-        if path.exists() {
-            let _ = std::fs::copy(&path, path.with_extension("json.bak"));
-        }
-        match self.project.save(&path) {
-            Ok(()) => {
-                say(s, format!("Saved {}", self.project.name));
-                self.path = Some(path);
-            }
-            Err(e) => say(s, format!("Could not save: {e}")),
-        }
-    }
-
-    /// Saves edits made since the last autosave, at most every [`AUTOSAVE`], beside the projects.
-    fn autosave(&mut self) {
-        let due = self.autosaved.is_none_or(|t| t.elapsed() >= AUTOSAVE);
-        if !self.dirty || !due {
-            return;
-        }
-        self.autosaved = Some(crate::clock::now());
-        let Some(dir) = crate::create::projects_dir() else { return };
-        if self.project.save(&dir.join(AUTOSAVE_NAME)).is_ok() {
-            self.dirty = false;
-        }
-    }
-
-    /// The kept projects, newest first, the autosave among them.
-    fn find_recent(&mut self) {
-        let mut kept: Vec<(std::time::SystemTime, PathBuf)> = crate::create::projects_dir()
-            .and_then(|d| std::fs::read_dir(d).ok())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
-            .collect();
-        kept.sort_by_key(|k| std::cmp::Reverse(k.0));
-        self.recent = kept.into_iter().map(|k| k.1).collect();
     }
 
     /// MIDI files in the projects, the exports, the music folders and downloads, newest first.
@@ -1055,22 +998,6 @@ impl Create {
         found.sort_by_key(|k| std::cmp::Reverse(k.0));
         let mut seen = std::collections::HashSet::new();
         self.midis = found.into_iter().map(|k| k.1).filter(|p| seen.insert(p.clone())).collect();
-    }
-
-    /// Opens a kept project.
-    fn open_file(&mut self, s: &mut State, path: PathBuf) {
-        match crate::create::Project::load(&path) {
-            Ok(p) => {
-                self.edit();
-                self.project = p;
-                // The autosave opens as itself, to be saved under its own name.
-                self.path = (path.file_name() != Some(std::ffi::OsStr::new(AUTOSAVE_NAME))).then_some(path);
-                self.files = false;
-                self.clamp();
-                say(s, format!("Opened {}", self.project.name));
-            }
-            Err(e) => say(s, format!("Could not open {}: {e}", stem(&path))),
-        }
     }
 
     fn press(&mut self, s: &mut State, t: Cr) {
@@ -1123,9 +1050,8 @@ impl Create {
                 self.files ^= true;
                 if self.files {
                     self.bars.files_at = Some(crate::clock::now());
-                    self.find_recent();
                     self.find_midis();
-                    self.files_scroll = [0.0; 3];
+                    self.open_files();
                 }
             }
             Cr::Starter => {
@@ -1136,15 +1062,7 @@ impl Create {
                     row.iter_mut().zip(from.iter().cycle()).for_each(|(v, &d)| *v = d);
                 }
             }
-            Cr::Template(n) => {
-                self.edit();
-                self.project = crate::create::template(usize::from(n));
-                (self.path, self.files, self.cursor) = (None, false, 0);
-                self.section = RACK;
-            }
-            // Opened when the finger lifts, so the lists can be dragged along.
-            Cr::Recent(_) => self.grab = Some(Grab::Level(self.files_scroll[1])),
-            Cr::MidiFile(_) => self.grab = Some(Grab::Level(self.files_scroll[2])),
+            Cr::File(f) => self.file_press(f),
             Cr::Solo => {
                 self.edit();
                 let c = self.channel;
@@ -1971,8 +1889,7 @@ impl Create {
                 tempo[i] = ((to.max(0.0) as u32).clamp(lo, hi.max(lo)), (bpm - dy * per).clamp(40.0, 240.0).round());
             }
             (Cr::Item(_), Some(Grab::Level(from))) => self.scroll[3] = (from - dy).max(0.0),
-            (Cr::Recent(_), Some(Grab::Level(from))) => self.files_scroll[1] = (from - dy).max(0.0),
-            (Cr::MidiFile(_), Some(Grab::Level(from))) => self.files_scroll[2] = (from - dy).max(0.0),
+            (Cr::File(f), Some(Grab::Level(from))) => self.file_drag(f, from, dy),
             (Cr::Ruler, Some(Grab::Ruler(from, moved))) => {
                 if !moved {
                     self.history.keep(&self.project);
@@ -2042,16 +1959,7 @@ impl Create {
                 }
             }
             (Cr::Item(i), _) if self.browse == 1 => self.pick_entry(s, i),
-            (Cr::Recent(i), _) => {
-                if let Some(path) = self.recent.get(i).cloned() {
-                    self.open_file(s, path);
-                }
-            }
-            (Cr::MidiFile(i), _) => {
-                if let Some(path) = self.midis.get(i).cloned() {
-                    self.midi_in(s, &path);
-                }
-            }
+            (Cr::File(f), _) => self.file_tap(s, f),
             _ => {}
         }
         self.clamp();
@@ -2064,6 +1972,7 @@ impl Create {
             Key::Char('z') if m.ctrl && m.shift => self.press(s, Cr::Redo),
             Key::Char('z') if m.ctrl => self.press(s, Cr::Undo),
             Key::Char('y') if m.ctrl => self.press(s, Cr::Redo),
+            Key::Char('s') if m.ctrl && m.shift => self.save_version(s),
             Key::Char('s') if m.ctrl => self.save(s),
             Key::Char('c') if m.ctrl && self.section == PIANO => self.copy(false),
             Key::Char('x') if m.ctrl && self.section == PIANO => self.copy(true),
@@ -2106,6 +2015,10 @@ impl Create {
     }
 
     fn wheel(&mut self, x: f32, y: f32, dy: f32, ctrl: bool) -> bool {
+        if self.files {
+            self.file_wheel((x, y), dy);
+            return true;
+        }
         let Some(n) = self.bars.areas.iter().position(|a| a.hit(x, y)) else { return false };
         match (n, ctrl) {
             (1, true) => self.piano_px = (self.piano_px * if dy > 0.0 { 1.1 } else { 0.9 }).clamp(8.0, 80.0),
@@ -2484,52 +2397,6 @@ impl Create {
     }
 
     /// New from a template, the recent projects, and MIDI files to read in, side by side.
-    fn files_panel(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let w = (r.w - 32.0) / 3.0;
-        let heads = ["NEW FROM", "RECENT", "MIDI FILES"];
-        for (k, head) in heads.iter().enumerate() {
-            let x = r.x + 8.0 + k as f32 * (w + 8.0);
-            p.text(x + 4.0, r.y + 28.0, Style { colour: DIM, ..SMALL }, head);
-            // The open pattern written out as a MIDI file, beside the ones to read in.
-            if k == 2 {
-                chip(p, s, Rect::new(x + w - 96.0, r.y + 4.0, 96.0, 36.0), "SAVE MIDI", false, Cr::MidiOut);
-            }
-            let list = Rect::new(x, r.y + 44.0, w, r.h - 48.0);
-            let names: Vec<(String, String)> = match k {
-                0 => TEMPLATES.iter().map(|t| ((*t).to_owned(), String::new())).collect(),
-                1 => self.recent.iter().map(|p| (stem(p), String::new())).collect(),
-                _ => self.midis.iter().map(|p| (stem(p), p.parent().map(stem).unwrap_or_default())).collect(),
-            };
-            if names.is_empty() {
-                let why = if k == 1 { "Nothing kept yet: Save keeps a project" } else { "No .mid files found" };
-                p.text_in(x + 4.0, list.y + 20.0, w - 8.0, SMALL, why);
-                continue;
-            }
-            let room = (names.len() as f32 * ROW - list.h).max(0.0);
-            self.files_scroll[k] = self.files_scroll[k].min(room);
-            let first = (self.files_scroll[k] / ROW).floor() as usize;
-            for (i, (name, from)) in names.iter().enumerate().skip(first) {
-                let ry = list.y + i as f32 * ROW - self.files_scroll[k];
-                if ry + ROW > list.y + list.h {
-                    break;
-                }
-                let b = Rect::new(x, ry.max(list.y) + 2.0, w, ROW - 4.0);
-                let t = match k {
-                    0 => Cr::Template(i as u8),
-                    1 => Cr::Recent(i),
-                    _ => Cr::MidiFile(i),
-                };
-                p.rect(b.x, b.y, b.w, b.h, 6.0, if s.pressed(Target::Create(t)) { kit::INK4 } else { kit::INK3 });
-                let y = if from.is_empty() { b.y + b.h * 0.5 + 5.0 } else { b.y + 19.0 };
-                p.text_in(b.x + 10.0, y, b.w - 20.0, BODY, name);
-                if !from.is_empty() {
-                    p.text_in(b.x + 10.0, b.y + 36.0, b.w - 20.0, Style { colour: DIM, ..SMALL }, from);
-                }
-                hit(s, b, Target::Create(t));
-            }
-        }
-    }
-
     fn rack(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let top = self.pattern_bar(p, s, r);
         let r = Rect::new(r.x, r.y + top, r.w, r.h - top);
@@ -4084,7 +3951,7 @@ mod tests {
         paint_at(&mut s, 915.0, 412.0);
         tap(&mut s, Cr::Files);
         paint_at(&mut s, 915.0, 412.0);
-        tap(&mut s, Cr::Template(2));
+        tap(&mut s, Cr::File(files::Fl::Row(files::List::New, 2)));
         assert_eq!(s.create.project.bpm, 140.0);
         assert!(!s.create.files);
         s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
