@@ -2280,7 +2280,7 @@ pub struct State {
     /// The pad last right clicked, and when, for a left press following as both buttons.
     xy_right: Option<(Target, std::time::Instant)>,
     /// Whether the last touch was a finger's.
-    fingered: bool,
+    pub(crate) fingered: bool,
     /// The Beat FX unit under the mixer, and whether its effect list is open.
     pub beat_fx: BeatFx,
     pub beat_menu: bool,

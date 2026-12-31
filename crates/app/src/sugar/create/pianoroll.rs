@@ -289,6 +289,9 @@ pub struct Roll {
     /// Where the pointer was at the last move, and when the touch began.
     pub at: (f32, f32),
     down: Option<Instant>,
+    /// Where the touch began, and whether it is the mouse's.
+    began: (f32, f32),
+    pub mouse: bool,
     /// The last note tapped and when, for a second tap to take away.
     tapped: Option<(usize, Instant)>,
     /// The modifier keys held.
@@ -340,8 +343,10 @@ pub struct Roll {
     /// There is no sound to hear notes on.
     deaf: bool,
     spread: Option<Spread>,
-    /// When the view last scrolled itself.
+    /// When the view last scrolled itself, and whether the playhead was in it then: one scrolled away from is
+    /// left be.
     ticked: Option<Instant>,
+    seen: bool,
     /// Kept between frames so that painting one allocates nothing: which notes are chosen, and a line of text.
     pub chosen: Vec<bool>,
     pub text: String,
@@ -364,6 +369,8 @@ impl Default for Roll {
             hold: None,
             at: (0.0, 0.0),
             down: None,
+            began: (0.0, 0.0),
+            mouse: false,
             tapped: None,
             mods: Mods::default(),
             last: Note::new(0, 0, 60, 100),
@@ -402,6 +409,7 @@ impl Default for Roll {
             deaf: false,
             spread: None,
             ticked: None,
+            seen: true,
             chosen: Vec::new(),
             text: String::new(),
             shown: 0,
@@ -412,6 +420,8 @@ impl Default for Roll {
 /// The least and most pixels to a step and to a row.
 const PX: (f32, f32) = (1.5, 240.0);
 const ROW: (f32, f32) = (7.0, 56.0);
+/// This close to the view's edge a drag begins to scroll it.
+const EDGE: f32 = 20.0;
 /// A second tap within this takes a note away.
 const TWICE: Duration = Duration::from_millis(400);
 /// A tapped note is heard at least this long.
@@ -507,14 +517,25 @@ impl Roll {
     /// How fast the view scrolls, in pixels a second: the further the pointer is past the edge the faster.
     fn push(&self) -> (f32, f32) {
         let r = self.grid.r;
-        let past = |at: f32, lo: f32, hi: f32| (at - hi).max(0.0) - (lo - at).max(0.0);
-        let (x, y) = (past(self.at.0, r.x, r.x + r.w), past(self.at.1, r.y, r.y + r.h));
+        // A finger cannot leave the screen: from a little inside the edge, once it has been dragged there.
+        let past = |at: f32, was: f32, lo: f32, hi: f32| {
+            let into = if (at - was).abs() > EDGE { EDGE } else { 0.0 };
+            (at - hi + into).max(0.0) - (lo + into - at).max(0.0)
+        };
+        let x = past(self.at.0, self.began.0, r.x, r.x + r.w);
+        let y = past(self.at.1, self.began.1, r.y, r.y + r.h);
         let (x, y) = ((x * 12.0).clamp(-1200.0, 1200.0), (y * 8.0).clamp(-800.0, 800.0));
         match self.hold {
             Some(Hold::Notes { part: Part::Body, .. } | Hold::Lasso { .. }) => (x, y),
             Some(Hold::Notes { .. } | Hold::Paint { .. } | Hold::Lane { .. } | Hold::Range { .. }) => (x, 0.0),
             _ => (0.0, 0.0),
         }
+    }
+
+    /// The view moved by hand: the playhead is not followed until it comes back into it.
+    fn go(&mut self, x0: f32, y0: f32) {
+        self.scroll_to(x0, y0);
+        self.seen = false;
     }
 
     fn scroll_to(&mut self, x0: f32, y0: f32) {
@@ -777,16 +798,15 @@ impl Create {
             self.roll.scroll_to(g.x0 + x * since / g.px, g.y0 + y * since / g.row);
             let at = self.roll.at;
             self.roll_moved(at);
-        } else if self.roll.follow
-            && self.roll.hold.is_none()
-            && self.section == PIANO
-            && let Some(step) = self.roll_head()
-        {
+        } else if self.section == PIANO {
             let g = self.roll.grid;
-            let wide = g.r.w / g.px;
-            if g.r.w > 0.0 && (step < g.x0 || step >= g.x0 + wide) {
+            let head = self.roll_head();
+            let on = head.is_none_or(|step| step >= g.x0 && step < g.x0 + g.r.w / g.px);
+            // The page turns as the playhead runs off it.
+            if let Some(step) = head.filter(|_| !on && self.roll.seen && self.roll.follow && self.roll.hold.is_none()) {
                 self.roll.grid.x0 = step;
             }
+            self.roll.seen |= on;
         }
     }
 
@@ -866,7 +886,8 @@ impl Create {
     pub(super) fn roll_press(&mut self, s: &mut State, t: Pr) {
         let at = self.tap;
         let r = &mut self.roll;
-        (r.at, r.mods, r.hold, r.kept, r.down) = (at, s.wheel_mods, None, false, Some(crate::clock::now()));
+        (r.at, r.began, r.down) = (at, at, Some(crate::clock::now()));
+        (r.mods, r.hold, r.kept) = (s.wheel_mods, None, false);
         // The notes underneath are not touched while a tool has them.
         if self.roll.open.is_some() && matches!(t, Pr::Grid | Pr::Lane) {
             self.shut_tool(true);
@@ -1188,7 +1209,9 @@ impl Create {
         match self.roll.hold {
             // Held still a moment on empty rows then dragged: the note just put down gives way to a lasso.
             Some(Hold::Notes { i, new: true, moved: false, from, .. })
-                if !still && self.roll.down.is_some_and(|t| crate::clock::elapsed(t) >= LONG_PRESS) =>
+                if !still
+                    && !self.roll.mouse
+                    && self.roll.down.is_some_and(|t| crate::clock::elapsed(t) >= LONG_PRESS) =>
             {
                 self.take_back(i, from);
                 self.lasso(from, here);
@@ -1224,7 +1247,7 @@ impl Create {
             Some(Hold::Overview) => {
                 let (o, len) = (self.roll.over, self.roll_span());
                 let step = (at.0 - o.x) / o.w.max(1.0) * len;
-                self.roll.scroll_to(step - g.r.w / g.px * 0.5, g.y0);
+                self.roll.go(step - g.r.w / g.px * 0.5, g.y0);
             }
             Some(Hold::Lane { from }) => self.lane_drag(from, was, at),
             Some(Hold::Seam) => {
@@ -1510,7 +1533,9 @@ impl Create {
     /// a level back.
     pub(super) fn roll_hold(&mut self, t: Pr, at: (f32, f32)) {
         match (t, self.roll.hold) {
-            (Pr::Grid, Some(Hold::Notes { i, new: true, moved: false, from, .. })) => self.take_back(i, from),
+            (Pr::Grid, Some(Hold::Notes { i, new: true, moved: false, from, .. })) if !self.roll.mouse => {
+                self.take_back(i, from);
+            }
             (Pr::Grid, None) => {
                 self.roll.kept = false;
                 match self.note_at(at) {
@@ -1547,7 +1572,7 @@ impl Create {
         g.px = (was.px * by(was.gap.0, gap.0)).clamp(PX.0, PX.1);
         g.row = (was.row * by(was.gap.1, gap.1)).clamp(ROW.0, ROW.1);
         let to = (was.at.0 / STEP as f32 - (mid.0 - g.r.x) / g.px, was.at.1 - (mid.1 - g.r.y) / g.row);
-        self.roll.scroll_to(to.0, to.1);
+        self.roll.go(to.0, to.1);
     }
 
     /// A second finger lands: what the first began is taken back.
@@ -1579,7 +1604,7 @@ impl Create {
         match (m.ctrl, m.alt, m.shift) {
             (true, ..) => self.roll.zoom((x, y), by, 1.0),
             (_, true, _) => self.roll.zoom((x, y), 1.0, by),
-            (_, _, true) => self.roll.scroll_to(g.x0 - dy / g.px, g.y0),
+            (_, _, true) => self.roll.go(g.x0 - dy / g.px, g.y0),
             _ => self.roll.scroll_to(g.x0, g.y0 - dy / g.row),
         }
     }
@@ -1885,6 +1910,7 @@ mod tests {
     fn open((w, h): (f32, f32), notes: &[(u32, u32, u8)]) -> State {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
+        s.fingered = (w, h) != DESK;
         s.create.section = PIANO;
         let made = notes.iter().map(|&(at, len, key)| Note::new(at * STEP, len * STEP, key, 100)).collect();
         s.create.project.patterns[0].notes[4] = made;
@@ -2323,6 +2349,55 @@ mod tests {
         assert!(s.create.roll.grid.x0 > 3.0 && notes(&s)[0].0 > first);
         s.create_release(grid, (g.r.x + g.r.w + 60.0, a.1));
         assert!(!s.create.roll.gliding());
+    }
+
+    #[test]
+    fn notes_put_down_are_heard_and_stop_after_the_touch() {
+        let mut s = open(DESK, &[]);
+        let (live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
+        s.create.live = Some(live);
+        let mut heard = |s: &mut State, frames: usize| {
+            let mut peak = 0.0f32;
+            for _ in 0..frames {
+                paint_at(s, DESK.0, DESK.1);
+                let (mut l, mut r) = (vec![0.0f32; 800], vec![0.0f32; 800]);
+                voice.render(&mut l, &mut r);
+                peak = l.iter().fold(0.0, |m, x| m.max(x.abs()));
+            }
+            peak
+        };
+        assert_eq!(heard(&mut s, 3), 0.0);
+        let a = at(&s, 4.5, 60);
+        s.create_press(Cr::Roll(Pr::Grid), a);
+        assert!(heard(&mut s, 6) > 0.01, "while it is held");
+        assert!(s.create.moving());
+        s.create_release(Cr::Roll(Pr::Grid), a);
+        assert!(heard(&mut s, 60) < 0.001 && !s.create.roll.busy(), "and it rings out");
+    }
+
+    #[test]
+    fn the_page_turns_with_the_playhead_until_scrolled_away() {
+        let mut s = open(PHONE, &[(0, 1, 60), (60, 4, 60)]);
+        let (live, mut voice) = crate::create::live::Live::start(&s.create.project, s.create.what(), 48_000.0);
+        live.play();
+        s.create.live = Some(live);
+        s.create.roll.grid.px = 200.0;
+        let mut run = |s: &mut State, n: usize| {
+            for _ in 0..n {
+                let (mut l, mut r) = (vec![0.0f32; 800], vec![0.0f32; 800]);
+                voice.render(&mut l, &mut r);
+                paint_at(s, PHONE.0, PHONE.1);
+            }
+        };
+        run(&mut s, 60);
+        let x0 = s.create.roll.grid.x0;
+        assert!(x0 > 3.0, "a second on, the page has turned: {x0}");
+        s.wheel_mods = shift();
+        let mid = at(&s, x0 + 1.0, 60);
+        s.create_wheel(mid.0, mid.1.max(s.create.roll.grid.r.y + 5.0), -4000.0);
+        let away = s.create.roll.grid.x0;
+        run(&mut s, 5);
+        assert_eq!(s.create.roll.grid.x0, away, "scrolled away by hand it stays");
     }
 
     #[test]
