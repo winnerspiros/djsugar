@@ -408,7 +408,7 @@ type Part = (u64, Range<usize>);
 /// The document's state, first frame, frames to a point and columns a waveform was drawn of.
 type Seen = (u64, f64, f64, usize);
 
-type Slot<T> = Arc<Mutex<Option<T>>>;
+pub(super) type Slot<T> = Arc<Mutex<Option<T>>>;
 type Opening = Slot<Result<Doc, String>>;
 
 struct Job {
@@ -607,7 +607,7 @@ impl std::fmt::Debug for Editor {
 }
 
 /// Runs `f` on a thread of its own and leaves its answer in the slot.
-fn away<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
+pub(super) fn away<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
     let slot: Slot<T> = Arc::default();
     let out = slot.clone();
     let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
@@ -619,7 +619,7 @@ fn away<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -
     slot
 }
 
-fn taken<T>(slot: &Slot<T>) -> Option<T> {
+pub(super) fn taken<T>(slot: &Slot<T>) -> Option<T> {
     slot.lock().ok()?.take()
 }
 
@@ -1175,6 +1175,11 @@ impl Create {
     /// Whether the editor is what shows now.
     pub(super) fn editing(&self) -> bool {
         self.section == SOUND && self.editor.is_open()
+    }
+
+    /// Opens a sound that has no place of its own yet.
+    pub(super) fn ed_open_file(&mut self, name: &str, path: PathBuf) {
+        self.ed_open(Home::Nowhere, name.into(), path);
     }
 
     fn ed_open(&mut self, home: Home, name: String, path: PathBuf) {

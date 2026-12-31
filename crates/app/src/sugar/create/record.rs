@@ -11,6 +11,7 @@ use sugar_ui::Painter;
 
 use super::edit::punch::{Over, Times, Way};
 use super::edit::{Session, row};
+use super::edit::{Slot, away, taken};
 use super::kit::{self, Look, TOUCH};
 use super::{Cr, Create, Grid, SONG, hit, say};
 use crate::create::render::{self, TICK};
@@ -22,6 +23,7 @@ use crate::sugar::fade;
 
 pub mod booth;
 pub mod lanes;
+mod safe;
 mod tape;
 
 use booth::{Beat, Chain, Hear, When};
@@ -63,6 +65,8 @@ pub enum Rc {
     Measure,
     /// What came in before Record was pressed, into the editor.
     Catch,
+    /// The take the app closed on, into the editor.
+    Lost,
     /// The chosen clip's takes in lanes under the song, opened and shut, and what is done in them.
     Takes,
     Lane(lanes::Ln),
@@ -141,6 +145,23 @@ struct Taking {
     quiet: Option<Box<(Project, Project)>>,
     /// The editor's sound, when it is recorded over.
     over: Option<Box<Over>>,
+    /// Where it is written as it comes.
+    safe: Option<PathBuf>,
+}
+
+/// Files of one input's takes, the step they start at and the steps they play.
+type Ready = (Vec<PathBuf>, u32, (u32, u32));
+
+/// A take that has ended and is being written.
+#[derive(Debug)]
+struct Keeping {
+    /// The performance it goes into, by one of its clips.
+    into: Option<(usize, Stack)>,
+    /// It becomes a channel, not a clip of the song.
+    channel: Option<String>,
+    /// Where it lies until then.
+    safe: Option<PathBuf>,
+    slot: Slot<Result<Vec<Ready>, String>>,
 }
 
 /// When the input is heard back.
@@ -216,6 +237,9 @@ pub struct Recorder {
     /// The main mix's feed while nothing records it.
     mix: Option<djsugar_engine::MasterFeed>,
     taking: Option<Taking>,
+    keeping: Option<Keeping>,
+    /// A take that never got to be kept.
+    lost: Option<PathBuf>,
     /// The probe being listened for, and since when.
     probing: Option<(Vec<f32>, std::time::Instant)>,
     /// Milliseconds each input was measured to come late, by its name.
@@ -254,6 +278,8 @@ impl Default for Recorder {
             tape: None,
             mix: None,
             taking: None,
+            keeping: None,
+            lost: None,
             probing: None,
             late: Vec::new(),
             level: 0.0,
@@ -288,7 +314,18 @@ impl Recorder {
     }
 
     pub fn busy(&self) -> bool {
-        self.tape.is_some() || self.lanes.busy()
+        self.tape.is_some() || self.keeping.is_some() || self.lanes.busy()
+    }
+
+    /// Another project is open: a take still being written is not its own, and waits to be found.
+    pub fn let_go(&mut self) {
+        self.keeping = None;
+        self.find_lost();
+    }
+
+    fn find_lost(&mut self) {
+        let dir = crate::create::projects_dir().map(|d| d.join("takes"));
+        self.lost = dir.filter(|_| self.keeping.is_none()).and_then(|d| safe::left(&d));
     }
 
     pub fn level(&self) -> f32 {
@@ -309,6 +346,7 @@ impl Recorder {
 
     /// The inputs there are now, the one used last still picked.
     pub fn look(&mut self) {
+        self.find_lost();
         let first = self.inputs.is_empty();
         let was = self.inputs.get(self.input).cloned();
         self.inputs = djsugar_engine::karaoke::voice::microphones();
@@ -437,6 +475,23 @@ struct Laid {
     takes: Vec<Sample>,
 }
 
+/// A part of a pass, from and to in the studio's frames.
+type Cut = (f64, f64, Pass);
+
+/// The parts of the passes `all` inside the steps `kept`, and the steps they cover; none when there is nothing worth
+/// keeping.
+fn parts(all: &[Pass], clock: &Clock, kept: (f64, f64)) -> Option<(Vec<Cut>, (u32, u32))> {
+    let (lo, hi) = (clock.frame(kept.0), if kept.1.is_finite() { clock.frame(kept.1) } else { f64::MAX });
+    let cut: Vec<Cut> = all
+        .iter()
+        .map(|p| ((p.from as f64).max(lo), (p.to as f64).min(hi), *p))
+        .filter(|(a, b, _)| b > a && clock.step(*b) - clock.step(*a) >= LEAST)
+        .collect();
+    let from = cut.iter().map(|c| clock.step(c.0)).fold(f64::MAX, f64::min);
+    let to = cut.iter().map(|c| clock.step(c.1)).fold(0.0, f64::max);
+    (!cut.is_empty()).then(|| (cut, ((from + 0.01).floor() as u32, (to - 0.01).ceil() as u32)))
+}
+
 /// Cuts the passes out of what was recorded: `x`, whose first frame the input counted as `first`. Files start at
 /// `origin`, which is the step the kept span starts in when there is none.
 fn lay(
@@ -446,20 +501,8 @@ fn lay(
     kept: (f64, f64),
     origin: Option<u32>,
 ) -> Option<Laid> {
-    let rate = f64::from(rate);
-    let out = clock.map.rate();
-    let (lo, hi) = (clock.frame(kept.0), if kept.1.is_finite() { clock.frame(kept.1) } else { f64::MAX });
-    let cut: Vec<(f64, f64, &Pass)> = all
-        .iter()
-        .map(|p| ((p.from as f64).max(lo), (p.to as f64).min(hi), p))
-        .filter(|(a, b, _)| b > a && clock.step(*b) - clock.step(*a) >= LEAST)
-        .collect();
-    let from = cut.iter().map(|c| clock.step(c.0)).fold(f64::MAX, f64::min);
-    let to = cut.iter().map(|c| clock.step(c.1)).fold(0.0, f64::max);
-    if cut.is_empty() {
-        return None;
-    }
-    let span = ((from + 0.01).floor() as u32, (to - 0.01).ceil() as u32);
+    let (cut, span) = parts(all, clock, kept)?;
+    let (rate, out) = (f64::from(rate), clock.map.rate());
     let origin = origin.unwrap_or(span.0);
     let takes = cut.iter().map(|&(a, b, p)| {
         // Silence up to where the pass starts, as a clip counts its seconds, then the sound as it came.
@@ -633,6 +676,11 @@ impl Create {
             Rc::Takes => self.lanes_show(s),
             Rc::Lane(t) => self.lanes_press(s, t),
             Rc::Measure => self.measure(s),
+            Rc::Lost => match r.lost.take().map(|p| safe::mend(&p)) {
+                Some(Ok(path)) => self.ed_open_file("Lost take", path),
+                Some(Err(e)) => say(s, e.to_string()),
+                None => {}
+            },
             Rc::Catch => {
                 let Some(t) = &r.tape else {
                     return say(s, "Open the recorder first: it listens while it is open".into());
@@ -642,7 +690,7 @@ impl Create {
                     return say(s, "Nothing has come in yet".into());
                 }
                 let (left, right) = x.into_iter().map(|f| (f[0], f[1])).unzip();
-                self.rec_kept(s, Dest::Editor, Sample { rate, left, right });
+                self.rec_kept(s, Dest::Editor, Sample { rate, left, right }, None);
             }
             // On a low screen the takes have the recorder's place, and give it back when it is asked for.
             Rc::Open if !editing && r.low && shown && r.open => r.lanes.open = false,
@@ -652,6 +700,9 @@ impl Create {
                 r.list = None;
                 if r.open {
                     r.look();
+                    if r.lost.is_some() {
+                        say(s, "A take was never kept: Lost take opens it".into());
+                    }
                     self.line_up(s);
                 } else {
                     self.line_down();
@@ -756,7 +807,7 @@ impl Create {
         }
         let (Some(desk), Some(tape)) = (&mut self.booth, &self.rec.tape) else { return };
         let probe = djsugar_engine::round_trip::probe(desk.rate as u32);
-        tape.keep();
+        tape.keep(None);
         desk.note(Some(tape.came.clone()));
         let pieces = super::edit::doc::whole(Sample::mono(desk.rate, probe.clone()));
         desk.play(&pieces, desk.rate, 0..probe.len(), false);
@@ -788,6 +839,9 @@ impl Create {
 
     /// Starts a take. Onto the song, the song plays along from the cursor, or from a bar before the punch in.
     pub(super) fn rec_begin(&mut self, s: &mut State, dest: Dest) {
+        if self.rec.keeping.is_some() {
+            return say(s, "Still keeping the last take".into());
+        }
         if dest == Dest::Editor && self.ed_working() {
             return say(s, "Still working on the last one".into());
         }
@@ -823,10 +877,15 @@ impl Create {
         let clock = Clock::new(p, from, lead, rate);
         let (way, bars, looped) = (self.rec.way, self.rec.lead as u32, self.rec.looped);
         let over = (dest == Dest::Editor).then(|| self.ed_over(way, bars, looped)).flatten().map(Box::new);
-        self.rec.taking = Some(Taking { dest, clock, kept, round, beats: Vec::new(), ran: false, quiet: None, over });
+        self.rec.taking =
+            Some(Taking { dest, clock, kept, round, beats: Vec::new(), ran: false, quiet: None, over, safe: None });
         if let Some(t) = &self.rec.tape {
             let alone = dest == Dest::Editor && self.rec.way == Way::Insert;
-            if alone && self.rec.wait { t.wait() } else { t.keep() }
+            let safe = super::sound::own_dir("takes").map(|d| safe::place(&d, super::sound::stamp()));
+            if let Some(t) = &mut self.rec.taking {
+                t.safe.clone_from(&safe);
+            }
+            if alone && self.rec.wait { t.wait(safe) } else { t.keep(safe) }
         }
         if !song {
             self.hear_back();
@@ -880,11 +939,13 @@ impl Create {
             lanes.retain(loud);
         }
         if lanes.first().is_none_or(|x| x.len() < rate as usize / 10) {
+            safe::done(t.safe.as_deref());
             return say(s, "Nothing was heard".into());
         }
         if let (Some(over), Some(desk)) = (&t.over, &self.booth) {
             let (out, rate) = (f64::from(desk.rate), f64::from(rate));
             let behind = apart(&t.beats, (out, rate), latest) + late;
+            safe::done(t.safe.as_deref());
             let takes = over.takes((&together(&lanes), first), Times { began: desk.began(), out, rate, behind });
             return if takes.is_empty() {
                 say(s, "Stopped before the part to record".into());
@@ -899,41 +960,66 @@ impl Create {
             }
             for x in lanes {
                 let (left, right) = x.into_iter().map(|f| (f[0], f[1])).unzip();
-                self.rec_kept(s, t.dest, Sample { rate: rate as f32, left, right });
+                self.rec_kept(s, t.dest, Sample { rate: rate as f32, left, right }, t.safe.clone());
             }
             return;
         };
         let out = self.booth.as_ref().map_or(48_000.0, |b| f64::from(b.rate));
         let round = (t.clock.frame(f64::from(t.round.0)) as u64, t.clock.frame(f64::from(t.round.1)).round() as u64);
         let all = passes(&t.beats, (out, f64::from(rate)), late, round, latest);
+        let Some((_, span)) = parts(&all, &t.clock, t.kept) else {
+            safe::done(t.safe.as_deref());
+            return say(s, "Stopped before the part to record".into());
+        };
         let Some(dir) = super::sound::own_dir("takes") else { return say(s, "No room to keep the take".into()) };
-        let stamp = super::sound::stamp();
-        let mut ready = Vec::new();
-        for (lane, x) in lanes.iter().enumerate() {
-            let laid = |origin| lay((x, first, rate), &all, &t.clock, t.kept, origin);
-            let Some(mut made) = laid(None) else { return say(s, "Stopped before the part to record".into()) };
-            // The first input goes into the clip chosen, the others on tracks of their own.
-            let on = on.filter(|_| lane == 0);
-            let into = on.and_then(|i| takes_into(&self.project, i, made.span.0));
-            let on = on.filter(|_| into.is_some());
-            if let Some(stack) = &into {
-                // In a performance every take starts where the first does, so a cut piece can play any of them.
-                made = laid(Some(stack.origin / STEP)).unwrap_or(made);
+        // The first input goes into the clip chosen, the others on tracks of their own. In a performance every take
+        // starts where the first does, so a cut piece can play any of them.
+        let into = on.and_then(|i| Some((i, takes_into(&self.project, i, span.0)?)));
+        let origin = into.as_ref().map(|(_, stack)| stack.origin / STEP);
+        let (stamp, clock, kept) = (super::sound::stamp(), t.clock, t.kept);
+        // Laid in time and written on a thread of its own: minutes of sound take a while.
+        let slot = away("create-take", move || {
+            let one = |(lane, x): (usize, Vec<[f32; 2]>)| {
+                let origin = origin.filter(|_| lane == 0);
+                let made = lay((&x, first, rate), &all, &clock, kept, origin).ok_or("Nothing was heard")?;
+                let write = |(k, take): (usize, &Sample)| {
+                    let path = dir.join(format!("take-{stamp}-{}-{}.opus", lane + 1, k + 1));
+                    super::sound::write_audio(&path, take).map(|()| path)
+                };
+                let files = made.takes.iter().enumerate().map(write).collect::<Result<Vec<_>, String>>()?;
+                Ok((files, made.origin, made.span))
+            };
+            lanes.into_iter().enumerate().map(one).collect()
+        });
+        self.section = SONG;
+        self.rec.keeping = Some(Keeping { into, channel: None, safe: t.safe, slot });
+    }
+
+    /// Puts a take where it goes once it is written.
+    fn take_kept(&mut self, s: &mut State) {
+        let Some(got) = self.rec.keeping.as_ref().and_then(|k| taken(&k.slot)) else { return };
+        let Some(k) = self.rec.keeping.take() else { return };
+        let ready = match got {
+            Ok(ready) => ready,
+            Err(e) => {
+                self.rec.lost = k.safe;
+                return say(s, format!("{e}. Lost take opens what was recorded"));
             }
-            let mut files = Vec::new();
-            for (k, take) in made.takes.iter().enumerate() {
-                let path = dir.join(format!("take-{stamp}-{}-{}.opus", lane + 1, k + 1));
-                if let Err(e) = super::sound::write_audio(&path, take) {
-                    return say(s, e);
-                }
-                files.push(path);
-            }
-            ready.push((on, files, made.origin, made.span));
-        }
+        };
+        safe::done(k.safe.as_deref());
         self.edit();
-        let (n, tracks) = (ready.iter().map(|r| r.1.len()).max().unwrap_or(0), ready.len());
+        if let Some(name) = k.channel {
+            for path in ready.into_iter().flat_map(|r| r.0) {
+                self.channel = self.project.add_channel(&name, Sound::Sample(path, Edit::default()));
+            }
+            return say(s, format!("{name} is a channel"));
+        }
+        // The clip may have been moved or cut meanwhile: then the take is one of its own.
+        let into = k.into.filter(|(i, stack)| self.project.stack(*i).as_ref() == Some(stack)).map(|(i, _)| i);
+        let (n, tracks) = (ready.iter().map(|r| r.0.len()).max().unwrap_or(0), ready.len());
         let mut chosen = None;
-        for (on, files, origin, span) in ready {
+        for (lane, (files, origin, span)) in ready.into_iter().enumerate() {
+            let on = into.filter(|_| lane == 0);
             let i = put(&mut self.project, on, files, origin, span);
             // A take on a track of its own plays through what it was heard through.
             if let Some(strip) = self.rec.through.filter(|k| on.is_none() && *k < self.project.strips.len()) {
@@ -945,7 +1031,6 @@ impl Create {
             chosen = chosen.or(Some(i));
         }
         self.choose(chosen.into_iter().collect(), chosen);
-        self.section = SONG;
         // Several at once are there to be chosen from.
         if self.has_takes() {
             self.rec.lanes.show();
@@ -959,25 +1044,24 @@ impl Create {
     }
 
     /// A take that was not onto the song, given to the editor or to a channel of its own.
-    fn rec_kept(&mut self, s: &mut State, dest: Dest, x: Sample) {
+    fn rec_kept(&mut self, s: &mut State, dest: Dest, x: Sample, safe: Option<PathBuf>) {
         if dest == Dest::Editor {
+            safe::done(safe.as_deref());
             return self.ed_take(s, x);
         }
         let Some(dir) = super::sound::own_dir("takes") else { return say(s, "No room to keep the take".into()) };
         let n = self.project.channels.iter().filter(|c| c.name.starts_with("Take")).count() + 1;
         let path = dir.join(format!("take-{}-{n}.opus", super::sound::stamp()));
-        if let Err(e) = super::sound::write_audio(&path, &x) {
-            return say(s, e);
-        }
-        self.edit();
-        self.channel = self.project.add_channel(&format!("Take {n}"), Sound::Sample(path, Edit::default()));
-        say(s, format!("Take {n} is a channel"));
+        let slot =
+            away("create-take", move || super::sound::write_audio(&path, &x).map(|()| vec![(vec![path], 0, (0, 0))]));
+        self.rec.keeping = Some(Keeping { into: None, channel: Some(format!("Take {n}")), safe, slot });
     }
 
     /// Follows the input and the song while something records; the song stopped, or played past the punch out,
     /// ends the take.
     pub(super) fn rec_tick(&mut self, s: &mut State) {
         self.lanes_tick(s);
+        self.take_kept(s);
         // Back from another page, the input let go meanwhile is taken up again.
         if self.rec.tape.as_ref().is_some_and(Tape::is_away) {
             self.line_down();
@@ -1100,7 +1184,11 @@ impl Create {
         let c = &self.rec;
         let on = |b: bool, tint: u32| if b { Look::On(tint) } else { Look::Quiet };
         let rec = c.recording();
-        let label = if rec { c.stop() } else { "Record".into() };
+        let label = match (rec, c.keeping.is_some()) {
+            (true, _) => c.stop(),
+            (_, true) => "Keeping".into(),
+            _ => "Record".into(),
+        };
         let name = c.inputs.get(c.input).map_or("Input", String::as_str);
         let name: String = name.chars().take(22).collect();
         let pick = match c.picks.get(c.pick).map(Vec::as_slice) {
@@ -1122,6 +1210,9 @@ impl Create {
             row::button(label, if rec { Look::Main(kit::REC) } else { Look::On(kit::REC) }, cr(Rc::Take)),
             row::button(name, on(c.list == Some(List::Inputs), kit::AUDIO), cr(Rc::Inputs)),
         ];
+        if c.lost.is_some() && !rec {
+            items.insert(1, row::button("Lost take", Look::On(kit::REC), cr(Rc::Lost)));
+        }
         if c.picks.len() > 1 && !c.all_that_plays() {
             items.push(row::plain(pick, cr(Rc::Channels)));
         }
@@ -1346,10 +1437,20 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
             }
+            self.settle();
+        }
+
+        /// Waits for a take that is being written.
+        fn settle(&mut self) {
+            while self.s.create.rec.keeping.is_some() {
+                self.s.with_create(|c, s| c.rec_tick(s));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
         }
 
         fn press(&mut self, t: Rc) {
             self.s.create_press(Cr::Rec(t), (0.0, 0.0));
+            self.settle();
         }
     }
 
@@ -1360,6 +1461,42 @@ mod tests {
             b.iter().enumerate().map(|(i, v)| f64::from(at(i)) * f64::from(*v)).sum()
         };
         (-most..=most).max_by(|x, y| alike(*x).total_cmp(&alike(*y))).unwrap_or(0)
+    }
+
+    #[test]
+    fn a_take_the_app_closed_on_is_found_and_opens_in_the_editor() {
+        let dir = std::env::temp_dir().join(format!("create-lost-{}", std::process::id()));
+        crate::store::keep_in(Some(dir.clone()));
+        let mut p = project();
+        p.clips.push(Clip::new(0, 0, 32, Kind::Pattern(0)));
+        let mut r = rig(p, 0);
+        let unkept = || {
+            let all = std::fs::read_dir(dir.join("create/takes")).into_iter().flatten().flatten();
+            all.map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("unfinished"))
+        };
+        r.press(Rc::Take);
+        r.run(200);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let copy = std::fs::read(unkept().expect("it is on disk as it comes")).unwrap();
+        r.press(Rc::Take);
+        assert!(unkept().is_none() && r.s.create.project.clips.len() == 2, "kept, it is there no more");
+        // As if the app had gone in the middle of it.
+        let path = safe::place(&dir.join("create/takes"), 1);
+        std::fs::write(&path, copy).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+        r.press(Rc::Open);
+        r.press(Rc::Open);
+        r.press(Rc::Lost);
+        while r.s.create.editor.busy() {
+            r.s.with_create(|c, s| c.ed_tick(s));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(r.s.create.editing() && r.s.create.rec.lost.is_none());
+        let got = r.s.create.edit_sound();
+        assert!(got.len() >= 90_000 && got.left.iter().any(|v| v.abs() > 0.1), "{} frames", got.len());
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
