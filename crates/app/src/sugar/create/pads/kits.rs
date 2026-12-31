@@ -25,15 +25,15 @@ pub(super) struct Shelf {
     finding: Option<Slot<Vec<PathBuf>>>,
     /// The tile whose files are being read, and the channel it is for.
     reading: Option<Reading>,
-    /// The kit last put on the pads, by its place among the tiles.
-    on: Option<usize>,
+    /// The kit last put on the pads.
+    on: Option<Which>,
     pub scroll: f32,
     pub list: Option<Rect>,
 }
 
 /// A kit on its way: its tile and name, the channel it was picked for by its id in the engine, and its sounds as they are read.
 struct Reading {
-    tile: usize,
+    tile: Which,
     name: String,
     channel: u16,
     read: Slot<Option<kits::Read>>,
@@ -44,10 +44,11 @@ impl Shelf {
         self.finding.is_some() || self.reading.is_some()
     }
 
-    /// `folders` as the only ones there, and none of the player's own.
+    /// `folders` as the only ones there, and `own` as the player's own.
     #[cfg(test)]
-    pub fn show(&mut self, folders: Vec<PathBuf>) {
-        (self.own, self.folders, self.finding) = (Some(Vec::new()), Some(folders), None);
+    pub fn show(&mut self, own: &[&str], folders: Vec<PathBuf>) {
+        let own = own.iter().map(|n| (n.to_string(), PathBuf::from(n))).collect();
+        (self.own, self.folders, self.finding) = (Some(own), Some(folders), None);
     }
 
     /// Takes in the folders found; none are looked for until the page is seen.
@@ -67,6 +68,13 @@ impl Shelf {
     }
 }
 
+/// Which kit it is: a ready one by its place, or the file or folder of another.
+#[derive(Clone, Debug, PartialEq)]
+enum Which {
+    Ready(usize),
+    At(PathBuf),
+}
+
 /// What a tile is: one of the ready kits, a kept one or a folder.
 #[derive(Clone, Copy)]
 enum Tile<'a> {
@@ -76,6 +84,13 @@ enum Tile<'a> {
 }
 
 impl Tile<'_> {
+    fn which(self) -> Which {
+        match self {
+            Tile::Ready(n, _) => Which::Ready(n),
+            Tile::Own(_, path) | Tile::Folder(path) => Which::At(path.to_owned()),
+        }
+    }
+
     fn name(self) -> String {
         match self {
             Tile::Ready(_, name) => name.to_owned(),
@@ -97,12 +112,13 @@ impl Create {
     /// Tile `n` put on the pads, once its files are read beside the screen.
     pub(super) fn put_kit(&mut self, s: &mut State, n: usize) {
         let Some(tile) = self.pads.shelf.tiles().nth(n) else { return };
+        let which = tile.which();
         let (name, channel) = (tile.name(), self.project.engine_ids().0[self.channel]);
         let read = match tile {
             Tile::Ready(k, _) => {
                 self.pads.shelf.reading = None;
                 if let Some(kit) = kits::ready(k) {
-                    self.take_kit(s, n, &name, self.channel, kit);
+                    self.take_kit(s, which, &name, self.channel, kit);
                 }
                 return;
             }
@@ -115,7 +131,7 @@ impl Create {
                 aside("create-kit", move || Some(kits::Read::of(kits::of_files(&audio_in(&dir)))))
             }
         };
-        self.pads.shelf.reading = Some(Reading { tile: n, name, channel, read });
+        self.pads.shelf.reading = Some(Reading { tile: which, name, channel, read });
     }
 
     /// Takes in a kit whose files have been read.
@@ -136,14 +152,15 @@ impl Create {
         }
     }
 
-    /// Puts `new`, tile `n`, on channel `c`'s pads. A pad keeps its strip and colour, and its key where the channel
+    /// Puts `new`, the kit `which`, on channel `c`'s pads. A pad keeps its strip and colour, and its key where the channel
     /// has notes, so the patterns and the mix stay as they are.
-    fn take_kit(&mut self, s: &mut State, n: usize, name: &str, c: usize, mut new: Kit) {
+    fn take_kit(&mut self, s: &mut State, which: Which, name: &str, c: usize, mut new: Kit) {
         if !matches!(self.project.channels.get(c).map(|c| &c.sound), Some(Sound::Kit(_))) {
             return;
         }
         self.edit();
-        let was = self.pads.shelf.on.and_then(|n| self.pads.shelf.tiles().nth(n)).map(|t| t.name());
+        let on = self.pads.shelf.on.take();
+        let was = self.pads.shelf.tiles().find(|t| on.as_ref() == Some(&t.which())).map(|t| t.name());
         let played = self.project.patterns.iter().any(|p| !p.notes[c].is_empty());
         let ch = &mut self.project.channels[c];
         let Sound::Kit(old) = &mut ch.sound else { return };
@@ -156,7 +173,7 @@ impl Create {
         if ch.name == "Drum pads" || was.is_some_and(|w| w == ch.name) {
             name.clone_into(&mut ch.name);
         }
-        self.pads.shelf.on = Some(n);
+        self.pads.shelf.on = Some(which);
         if c == self.channel {
             self.pads.view = None;
             self.choose_pad(self.pads.chosen);
@@ -206,7 +223,7 @@ impl Create {
             let y = list.y + (k / across - first) as f32 * FILE_ROW;
             let b = Rect::new(list.x + (k % across) as f32 * w, y, w - S2, FILE_ROW - S1);
             let t = Target::Create(Cr::Pads(Pd::Kit(k as u16)));
-            let on = shelf.on == Some(k);
+            let on = shelf.on.as_ref().is_some_and(|on| *on == tile.which());
             if !on {
                 p.rect(b.x, b.y, b.w, b.h, kit::R2, kit::INK2);
             }

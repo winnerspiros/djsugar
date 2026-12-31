@@ -109,6 +109,8 @@ pub struct Live {
     heard: Receiver<Stroke>,
     hear: SyncSender<Stroke>,
     take: Take,
+    /// Strikes that stand for a line still to come, and when it does: written down sooner, they would be played there.
+    ahead: Vec<(std::time::Instant, Heard)>,
     /// Every message keyboards send and its port, for MIDI learn and the gear's own maps.
     moved: Receiver<Sent>,
     move_to: SyncSender<Sent>,
@@ -237,6 +239,7 @@ impl Live {
             heard,
             hear,
             take: Take::default(),
+            ahead: Vec::new(),
             moved,
             move_to,
             waiting: Arc::default(),
@@ -499,6 +502,16 @@ impl Live {
         }
     }
 
+    /// The engine's track `channel` plays on.
+    pub fn track(&self, channel: usize) -> Option<u16> {
+        self.tracks.get(channel).copied().flatten()
+    }
+
+    /// Lets go of `key` on a track, whatever has become of the channel it was struck on.
+    pub fn let_go(&self, track: u16, key: u8) {
+        self.studio.notes().note(track, key, 0.0);
+    }
+
     /// Plays `key` on `channel` as a keyboard would: recorded too, while recording, as a step long.
     pub fn tap(&self, channel: usize, key: u8, velocity: f32) {
         self.audition(channel, key, velocity);
@@ -619,6 +632,8 @@ impl Live {
         }
         // A key is struck to what is heard, which the engine played a moment before.
         let bpm = self.built.as_ref().map_or(120.0, |b| f64::from(b.0.bpm));
+        let moment = std::time::Instant::now();
+        out.extend(self.ahead.extract_if(.., |a| !playing || a.0 <= moment).map(|a| a.1));
         let late = djsugar_engine::output_delay() * bpm / 60.0 * studio::PPQ as f64;
         for r in self.studio.struck() {
             let Some(channel) = self.tracks.iter().position(|t| *t == Some(r.track)) else { continue };
@@ -635,7 +650,15 @@ impl Live {
             if playing && let Some((c, n)) = placed(r.tick) {
                 // Its line may lie before the music starts.
                 let line = placed(r.line).map_or(n.at, |l| l.1.at);
-                out.push(Heard::Rolled(c, n, line));
+                // Round the loop's end, a line ahead is behind.
+                let to = if r.tick - r.line > r.every as f64 { r.line + here.span - r.tick } else { r.line - r.tick };
+                let strike = Heard::Rolled(c, n, line);
+                if to > 0.0 {
+                    let secs = (to + late) / studio::PPQ as f64 * 60.0 / bpm.max(1.0) + 0.02;
+                    self.ahead.push((moment + std::time::Duration::from_secs_f64(secs), strike));
+                } else {
+                    out.push(strike);
+                }
             }
         }
         for mut s in self.heard.try_iter() {
