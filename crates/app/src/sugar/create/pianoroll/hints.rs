@@ -6,10 +6,13 @@ use super::{Menu, Mode, Pr};
 /// What `t` does and the key that does it too, where one key does on every machine.
 pub fn hint(t: Pr) -> (&'static str, &'static str) {
     match t {
-        Pr::Grid => ("Draw notes; pull an end for the length; hold for a box", ""),
+        Pr::Grid => (
+            "Draw notes, right drag to erase; pull an end for the length, with Shift for all chosen; Alt and the wheel for the level; hold for a box",
+            "",
+        ),
         Pr::Keys => ("Hear a key; drag to scroll, with Ctrl to zoom", ""),
         Pr::Lane => ("Draw how loud each note is, or what the lane shows", ""),
-        Pr::Ruler => ("Tap to put the cursor; drag to choose the notes of a span", ""),
+        Pr::Ruler => ("Tap for the marker, twice to play from it; drag for the part that loops", ""),
         Pr::Overview => ("The whole pattern: drag to the part to see", ""),
         Pr::Seam => ("Drag to give the lane more room, or less", ""),
         Pr::Menu(m) => (menu(m), ""),
