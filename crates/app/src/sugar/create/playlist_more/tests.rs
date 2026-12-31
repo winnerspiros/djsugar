@@ -7,6 +7,7 @@ use super::*;
 const DESK: (f32, f32) = (1600.0, 1000.0);
 const SHIFT: Mods = Mods { ctrl: false, shift: true, alt: false, meta: false };
 const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false, meta: false };
+const ALT: Mods = Mods { ctrl: false, shift: false, alt: true, meta: false };
 const NONE: Mods = Mods { ctrl: false, shift: false, alt: false, meta: false };
 
 fn song(clips: Vec<Clip>) -> State {
@@ -712,7 +713,7 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     let mut s = song(vec![pattern(0, 0, 16), pattern(1, 0, 16)]);
     s.create.choose(vec![0], Some(0));
     let labels = |s: &State| s.create.list.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
-    assert!(s.create_key(Key::Char('k'), CTRL));
+    assert!(s.create_key(Key::Char('k'), ALT));
     paint_at(&mut s, DESK.0, DESK.1);
     assert_eq!(s.create.list.menu, Some(Menu::More(Page::Find)));
     assert!(s.create_typing(), "what is typed now goes to the finder");
@@ -729,7 +730,7 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
 
     // A tap on a row does that row and no other; the words typed stay until the list shuts.
     s.create.choose(vec![1], Some(1));
-    s.create_key(Key::Char('k'), CTRL);
+    s.create_key(Key::Char('k'), ALT);
     s.create.typed_mut().push_str("mute");
     paint_at(&mut s, DESK.0, DESK.1);
     let rows = labels(&s);
@@ -743,7 +744,7 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
 
     // Shut by a touch beside it, nothing is done and typing ends.
     let before = s.create.project.clone();
-    s.create_key(Key::Char('k'), CTRL);
+    s.create_key(Key::Char('k'), ALT);
     s.create.typed_mut().push_str("delete");
     paint_at(&mut s, DESK.0, DESK.1);
     tap(&mut s, Cr::Song(Sg::Shut));

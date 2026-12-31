@@ -64,6 +64,10 @@ pub enum Icon {
     Link,
     Power,
     Spectrum,
+    /// A view given all the room; a window of its own; one lifted out over the others.
+    Full,
+    Window,
+    Lifted,
     Tempo,
     Star,
     Stems,
@@ -251,6 +255,18 @@ fn parts(mark: Icon) -> &'static [Part] {
         Icon::Filter => &[Path(&[(-10, -9), (10, -9), (3, 0), (3, 8), (-3, 10), (-3, 0), (-10, -9)])],
         Icon::Link => &[Box(-11, -5, 12, 10, 5), Box(-1, -5, 12, 10, 5)],
         Icon::Power => &[Arc(0, 1, 9, 3, 18), Line(0, -10, 0, -1)],
+        Icon::Full => &[
+            Path(&[(3, -9), (9, -9), (9, -3)]),
+            Path(&[(-3, 9), (-9, 9), (-9, 3)]),
+            Line(9, -9, 2, -2),
+            Line(-9, 9, -2, 2),
+        ],
+        Icon::Window => &[
+            Path(&[(0, -8), (-9, -8), (-9, 9), (8, 9), (8, 0)]),
+            Path(&[(3, -10), (10, -10), (10, -3)]),
+            Line(10, -10, 1, -1),
+        ],
+        Icon::Lifted => &[Path(&[(-3, 4), (-10, 4), (-10, -9), (4, -9), (4, -5)]), Box(-3, -4, 13, 13, 2)],
         Icon::Spectrum => &[
             Line(-10, 10, -10, 0),
             Line(-6, 10, -6, -8),
