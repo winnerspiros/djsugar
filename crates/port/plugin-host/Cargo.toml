@@ -29,6 +29,10 @@ block2 = "0.6"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 libc = "0.2"
 
+# The studio's own plugin slots are tested here, where the helper binary is built.
+[dev-dependencies]
+djsugar-studio = { path = "../../studio" }
+
 [features]
 # The plugin formats, for the helper binary. DJ Sugar itself only needs the
 # client side (shared memory and process control), without them.

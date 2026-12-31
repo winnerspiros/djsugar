@@ -125,6 +125,7 @@ fn read_info(info: &mut Info, line: &str) {
     match f.next() {
         Some("name") => info.name = f.next().unwrap_or_default().to_string(),
         Some("latency") => info.latency = f.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+        Some("sidechain") => info.sidechain = true,
         Some("param") => {
             let mut num = || f.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
             let (min, max, default, value) = (num(), num(), num(), num());
@@ -453,6 +454,17 @@ impl Connection {
     /// can work on their blocks side by side. [`Connection::collect`] picks the result up. `Err` when the block can't go (the
     /// helper is still on a late block, or gone): it plays dry and there is nothing to collect. Real-time safe.
     pub fn send(&mut self, input: [&[f32]; CHANNELS], transport: Transport, events: &[Midi]) -> Result<(), Outcome> {
+        self.send_keyed(input, None, transport, events)
+    }
+
+    /// [`Connection::send`] with a sidechain of the same length, for a plugin that listens to one ([`Info::sidechain`]).
+    pub fn send_keyed(
+        &mut self,
+        input: [&[f32]; CHANNELS],
+        side: Option<[&[f32]; CHANNELS]>,
+        transport: Transport,
+        events: &[Midi],
+    ) -> Result<(), Outcome> {
         let frames = input[0].len();
         assert!(frames <= self.shm.max_frames(), "block longer than max_frames");
         assert!(input.iter().all(|c| c.len() == frames));
@@ -472,6 +484,11 @@ impl Connection {
         for (ch, data) in input.iter().enumerate() {
             self.shm.write(false, ch, data);
         }
+        for (ch, data) in side.iter().flatten().enumerate() {
+            assert!(data.len() == frames);
+            self.shm.write(false, CHANNELS + ch, data);
+        }
+        h.side.store(side.is_some() as u32, Ordering::Relaxed);
         h.frames.store(frames as u32, Ordering::Relaxed);
         shm::store_f64(&h.bpm, transport.bpm);
         shm::store_f64(&h.beat, transport.beat);

@@ -948,6 +948,16 @@ pub fn load(
         if has_input {
             component.activateBus(audio, inp, 0, 1);
         }
+        // A second input is its sidechain, taken when it is stereo or mono.
+        let mut side: SpeakerArrangement = 0;
+        let side = if component.getBusCount(audio, inp) >= 2 && ok(processor.getBusArrangement(inp, 1, &mut side)) {
+            match side.count_ones() {
+                n @ (1 | 2) if ok(component.activateBus(audio, inp, 1, 1)) => n as usize,
+                _ => 0,
+            }
+        } else {
+            0
+        };
         component.activateBus(audio, out, 0, 1);
         let event = MediaTypes_::kEvent as i32;
         if component.getBusCount(event, inp) >= 1 {
@@ -1011,6 +1021,8 @@ pub fn load(
             out_changes: ComWrapper::new(Changes::new(64)),
             events: ComWrapper::new(Events::new()),
             has_input,
+            side: vec![vec![0.0; max_frames]; side],
+            keyed: false,
             ids: params.iter().map(|(id, _)| *id).collect(),
             sent: params.iter().map(|(_, p)| p.value as f32).collect(),
             steady: 0,
@@ -1033,7 +1045,13 @@ pub fn load(
                 param_ids: params.iter().map(|(id, _)| *id).collect(),
                 _module: module,
             })),
-            info: Info { name, params: params.into_iter().map(|(_, p)| p).collect(), all: listed, latency },
+            info: Info {
+                name,
+                params: params.into_iter().map(|(_, p)| p).collect(),
+                all: listed,
+                latency,
+                sidechain: side > 0,
+            },
         })
     }
 }
@@ -1054,6 +1072,9 @@ struct Vst3Effect {
     edits: Edits,
     /// False for an instrument.
     has_input: bool,
+    /// The sidechain's channels, none when it has no bus for one, and whether this block brought it.
+    side: Vec<Vec<f32>>,
+    keyed: bool,
     ids: Vec<ParamID>,
     sent: Vec<f32>,
     steady: i64,
@@ -1064,6 +1085,18 @@ struct Vst3Effect {
 unsafe impl Send for Vst3Effect {}
 
 impl Effect for Vst3Effect {
+    fn sidechain(&mut self, [left, right]: [&[f32]; CHANNELS]) {
+        match self.side.as_mut_slice() {
+            [mono] => mono.iter_mut().zip(left.iter().zip(right)).for_each(|(m, (l, r))| *m = (l + r) * 0.5),
+            [l, r] => {
+                l[..left.len()].copy_from_slice(left);
+                r[..right.len()].copy_from_slice(right);
+            }
+            _ => return,
+        }
+        self.keyed = true;
+    }
+
     fn process(
         &mut self,
         input: [&[f32]; CHANNELS],
@@ -1100,13 +1133,27 @@ impl Effect for Vst3Effect {
             for (ch, data) in input.iter().enumerate() {
                 self.input[ch][..frames].copy_from_slice(data);
             }
+            if !std::mem::take(&mut self.keyed) {
+                self.side.iter_mut().for_each(|c| c[..frames].fill(0.0));
+            }
+            let mut side_ptrs = [ptr::null_mut(); CHANNELS];
+            for (p, c) in side_ptrs.iter_mut().zip(&mut self.side) {
+                *p = c.as_mut_ptr();
+            }
             let mut in_ptrs = [self.input[0].as_mut_ptr(), self.input[1].as_mut_ptr()];
             let mut out_ptrs = [self.output[0].as_mut_ptr(), self.output[1].as_mut_ptr()];
-            let mut ins = AudioBusBuffers {
-                numChannels: 2,
-                silenceFlags: 0,
-                __field0: AudioBusBuffers__type0 { channelBuffers32: in_ptrs.as_mut_ptr() },
-            };
+            let mut ins = [
+                AudioBusBuffers {
+                    numChannels: 2,
+                    silenceFlags: 0,
+                    __field0: AudioBusBuffers__type0 { channelBuffers32: in_ptrs.as_mut_ptr() },
+                },
+                AudioBusBuffers {
+                    numChannels: self.side.len() as i32,
+                    silenceFlags: 0,
+                    __field0: AudioBusBuffers__type0 { channelBuffers32: side_ptrs.as_mut_ptr() },
+                },
+            ];
             let mut outs = AudioBusBuffers {
                 numChannels: 2,
                 silenceFlags: 0,
@@ -1135,9 +1182,9 @@ impl Effect for Vst3Effect {
                 processMode: ProcessModes_::kRealtime as i32,
                 symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
                 numSamples: frames as i32,
-                numInputs: i32::from(self.has_input),
+                numInputs: if self.has_input { 1 + i32::from(!self.side.is_empty()) } else { 0 },
                 numOutputs: 1,
-                inputs: if self.has_input { &mut ins } else { ptr::null_mut() },
+                inputs: if self.has_input { ins.as_mut_ptr() } else { ptr::null_mut() },
                 outputs: &mut outs,
                 inputParameterChanges: self.changes.as_com_ref::<IParameterChanges>().unwrap().as_ptr(),
                 outputParameterChanges: self.out_changes.as_com_ref::<IParameterChanges>().unwrap().as_ptr(),
