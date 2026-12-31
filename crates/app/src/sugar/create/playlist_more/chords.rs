@@ -36,6 +36,7 @@ impl Create {
             let on = p.channels.get(self.channel).map_or("", |c| c.name.as_str());
             v.push(row(format!("Play the markers' chords on {on}"), false, Sg::More(Mo::PlayChords)));
             v.push(row(format!("Play their bass on {on}"), false, Sg::More(Mo::PlayBass)));
+            v.push(row("Take the chords off the markers", false, Sg::More(Mo::NoChords)));
         }
         v
     }
@@ -64,6 +65,19 @@ impl Create {
             name_chord(&mut self.project.markers, at, &names[k % names.len()]);
         }
         say(s, format!("{}, a bar each: Build > Chords plays them", names.join("  ")));
+    }
+
+    /// Takes the chords off the markers: one that named only a chord goes, one that names a section too keeps that.
+    pub(super) fn clear_chords(&mut self, s: &mut State) {
+        let named = self.project.markers.iter().filter(|m| chord_of(&m.name).is_some()).count();
+        if named == 0 {
+            return;
+        }
+        self.edit();
+        let markers = &mut self.project.markers;
+        markers.iter_mut().for_each(|m| m.name = section_of(&m.name).to_owned());
+        markers.retain(|m| !m.name.is_empty());
+        say(s, format!("{named} chords taken off the markers"));
     }
 
     /// Names the chord the leading pattern clip plays in each of its bars on a marker there: what its tuned

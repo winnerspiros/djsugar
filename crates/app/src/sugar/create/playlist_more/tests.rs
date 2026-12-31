@@ -240,7 +240,7 @@ fn whatever_is_done_to_whatever_song_is_one_step_of_undo_and_leaves_it_whole() {
             26 => Mo::Only,
             27 => Mo::Unmute,
             28 => Mo::Chords(roll(6) as u8),
-            29 => [Mo::PlayChords, Mo::PlayBass][roll(2) as usize],
+            29 => [Mo::PlayChords, Mo::PlayBass, Mo::NoChords][roll(3) as usize],
             _ => Mo::Close,
         };
         let before = s.create.project.clone();
@@ -717,6 +717,13 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     assert_eq!(s.create.list.menu, Some(Menu::More(Page::Find)));
     assert!(s.create_typing(), "what is typed now goes to the finder");
     assert!(labels(&s).len() > 40, "with nothing typed, all there is to do: {}", labels(&s).len());
+    // Enter on no words, with nothing done from here before, does nothing.
+    let before = s.create.project.clone();
+    s.create.typed_end(true);
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert!(s.create.project == before && s.create.list.menu.is_none());
+    s.create_key(Key::Char('k'), CTRL);
+    paint_at(&mut s, DESK.0, DESK.1);
     s.create.typed_mut().push_str("stut Half");
     paint_at(&mut s, DESK.0, DESK.1);
     assert_eq!(labels(&s), ["Find: stut Half|", "Chop: Stutter by the half beat"], "every word, in any case");
@@ -741,13 +748,14 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     assert!(s.create.project.track(1).mute && !s.create.project.clips[1].mute, "the track, not the clip found first");
     assert!(s.create.list.menu.is_none() && !s.create_typing());
 
-    // Enter on no words does nothing; a list too long to spell out is found as a list, and opens.
-    let before = s.create.project.clone();
+    // With no words, what was done last stands first as "Again", and Enter does it: the track is heard again.
     s.create_key(Key::Char('k'), CTRL);
     paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(labels(&s)[..2], ["Find: |", "Again: Track: Mute"]);
     s.create.typed_end(true);
     paint_at(&mut s, DESK.0, DESK.1);
-    assert!(s.create.project == before && s.create.list.menu.is_none());
+    assert!(!s.create.project.track(1).mute && s.create.list.menu.is_none());
+    // A list too long to spell out is found as a list, and opens.
     s.create.choose(vec![0], Some(0));
     s.create.project.add_pattern();
     s.create_key(Key::Char('k'), CTRL);
@@ -857,6 +865,12 @@ fn chords_are_written_along_the_song_as_markers_and_played_on_a_channel() {
     let n = s.create.project.patterns.len() - 1;
     let held = &s.create.project.patterns[n].notes[keys];
     assert!(held.len() == 3 && held.iter().all(|x| (x.at, x.len) == (0, 48 * STEP)), "{held:?}");
+    // Taken off again: a marker that only named a chord goes, a section keeps its name.
+    s.create.project.markers.push(Marker { at: 32, name: "Verse F#m7".into() });
+    pick(&mut s, Menu::More(Page::Chords), Mo::NoChords);
+    assert_eq!(names(&s), named(&[(16, "Drop"), (32, "Verse")]));
+    let left = s.create.more_rows(&s, Page::Chords);
+    assert!(!left.iter().any(|r| r.act == Cr::Song(Sg::More(Mo::PlayChords))), "and nothing is left to play");
 }
 
 #[test]

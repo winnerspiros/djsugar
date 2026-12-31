@@ -98,6 +98,7 @@ impl Create {
     /// Does row `n` of the open list; one that opens another list leaves it open.
     pub(super) fn menu_pick(&mut self, s: &mut State, n: usize) {
         let Some(act) = self.list.rows.get(n).map(|r| r.act) else { return };
+        self.finder_picked(n);
         if let Cr::Song(Sg::Menu(m)) = act {
             return self.open_menu(m, self.list.menu_at);
         }

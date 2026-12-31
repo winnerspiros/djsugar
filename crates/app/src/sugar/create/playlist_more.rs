@@ -167,6 +167,8 @@ pub enum Mo {
     PlayChords,
     /// The roots of the markers' chords played low on the open channel: the bass under them.
     PlayBass,
+    /// The chords taken off the markers again: a marker that only named a chord goes, a section keeps its name.
+    NoChords,
     /// The chords the leading pattern clip plays, bar by bar, written on the markers.
     ReadChords,
 }
@@ -188,6 +190,7 @@ impl Create {
             Mo::Find | Mo::FindOn => return self.find_action(s, m == Mo::FindOn),
             Mo::Chords(n) => return self.write_chords(s, usize::from(n)),
             Mo::PlayChords | Mo::PlayBass => return self.play_chords(s, m == Mo::PlayBass),
+            Mo::NoChords => return self.clear_chords(s),
             Mo::ReadChords => return self.read_chords(s),
             Mo::Only | Mo::Unmute => return self.mute_but(s, if m == Mo::Only { &v } else { &[] }, m == Mo::Only),
             _ if v.is_empty() => return,
