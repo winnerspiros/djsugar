@@ -123,9 +123,12 @@ fn tones(n: usize) -> Vec<f32> {
 
 /// How `kind` is probed; none for one drawn from the live sound.
 fn probe(kind: &EffectKind, spec: &EffectSpec, bpm: f32) -> Option<Shown> {
-    Some(match kind.group()? {
+    use EffectKind::{Air, Amp, Bass, Heat, Smear, Tape, Vinyl};
+    // Smear leaves every frequency as loud as it was: what it does shows in time, as an echo's does.
+    let group = if *kind == Smear { Group::Delay } else { kind.group()? };
+    Some(match group {
         // What colours by frequency more than by level: a tone in every band, quiet and then heard again.
-        Group::Drive if matches!(kind, EffectKind::Air | EffectKind::Bass | EffectKind::Tape | EffectKind::Amp) => {
+        Group::Drive if matches!(kind, Air | Bass | Tape | Amp | Heat | Vinyl) => {
             let mut l = tones(WINDOW * 3);
             let mut r = l.clone();
             through(spec, bpm, &mut l, &mut r);
@@ -529,7 +532,8 @@ impl Create {
             hit(s, r, Target::Create(Cr::Fx(Fx::Pad(a, b))));
         }
         match kind.group() {
-            Some(Group::Dynamics) => {
+            // The chains have a compressor or a leveler in them: its work is what moves.
+            Some(Group::Dynamics | Group::Chain) => {
                 let level = self.level_past((i, k));
                 if matches!(kind, EffectKind::Compressor | EffectKind::Limiter) {
                     let side = g.h.min(g.w * 0.5);
