@@ -20,6 +20,9 @@ use crate::state::State;
 
 /// How often the thread looks for more: often enough that the studio never writes over what it has not taken.
 const LOOK: Duration = Duration::from_millis(20);
+/// Frames all strips of a take may fill together, held in memory until it ends: an hour and a half of one strip, on a
+/// phone twenty minutes.
+const MOST: usize = 48_000 * 60 * if cfg!(any(target_os = "android", target_os = "ios")) { 20 } else { 90 };
 
 /// One strip's sound so far.
 #[derive(Debug)]
@@ -28,11 +31,15 @@ pub struct Kept {
     taken: Taken,
     pub frames: Vec<[f32; 2]>,
     marks: Vec<Mark>,
+    /// The most frames it takes.
+    most: usize,
 }
 
 impl Kept {
     fn look(&mut self) {
-        self.capture.take(&mut self.taken, &mut self.frames, &mut self.marks);
+        if self.frames.len() < self.most {
+            self.capture.take(&mut self.taken, &mut self.frames, &mut self.marks);
+        }
     }
 
     /// The strip, by the studio's number for it.
@@ -60,7 +67,9 @@ pub struct Keeper {
 impl Keeper {
     /// Listens to `captures`, which a studio at `rate` was given.
     pub fn start(captures: Vec<Arc<Capture>>, rate: f32) -> std::io::Result<Keeper> {
+        let most = MOST / captures.len().max(1);
         let kept = captures.into_iter().map(|capture| Kept {
+            most,
             capture,
             taken: Taken::default(),
             frames: Vec::new(),
@@ -120,11 +129,19 @@ pub struct Rolling {
 /// strip that played nothing.
 type Written = (String, usize, Result<Option<Ready>, String>);
 
+/// Words for a take that ran longer than there was room for.
+fn cut_short(k: &[Kept], rate: f32) -> Option<String> {
+    let full = k.iter().find(|k| k.frames.len() >= k.most)?;
+    Some(format!("Only the first {:.0} min were kept: arm fewer strips", full.most as f32 / rate / 60.0))
+}
+
 /// The strips' takes on their way to the song, and the arrangement they were played in.
 #[derive(Debug)]
 pub struct Writing {
     slot: Slot<Vec<Written>>,
     home: Home,
+    /// What is to be said of it besides.
+    note: Option<String>,
 }
 
 /// Lays what one strip put out in time and writes it under `dir`, a file for each time round.
@@ -203,7 +220,9 @@ impl Create {
         let Some(live) = &self.live else { return };
         live.capture(&[]);
         let of = |k: &Kept| self.project.strips.get(live.strip_of(k.strip())?);
-        let all: Vec<_> = t.keeper.finish().into_iter().filter_map(|k| Some((of(&k)?.clone(), k))).collect();
+        let kept = t.keeper.finish();
+        let note = cut_short(&kept, t.keeper.rate);
+        let all: Vec<_> = kept.into_iter().filter_map(|k| Some((of(&k)?.clone(), k))).collect();
         let (strips, dir) = (self.project.strips.len(), super::super::sound::own_dir("takes"));
         let stamp = super::super::sound::stamp();
         let slot = away("create-strips", move || {
@@ -213,7 +232,7 @@ impl Create {
             };
             all.into_iter().enumerate().map(one).collect()
         });
-        self.rec.writing = Some(Writing { slot, home: self.arrangement_open() });
+        self.rec.writing = Some(Writing { slot, home: self.arrangement_open(), note });
     }
 
     /// Lets go of the strips' take: it was another project's.
@@ -257,6 +276,7 @@ impl Create {
         say(
             s,
             match (failed.first(), n) {
+                (None, 1..) if w.note.is_some() => w.note.unwrap_or_default(),
                 (Some(why), _) if failed.len() == 1 => format!("{why}: a strip's take is lost"),
                 (Some(why), _) => format!("{why}: {} strips' takes are lost", failed.len()),
                 (None, 0) => "The armed strips played nothing".into(),
@@ -264,5 +284,27 @@ impl Create {
                 (None, n) => format!("{n} strips are on the song as sound: mute what played them to hear the takes"),
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_take_longer_than_there_is_room_for_keeps_its_start_and_says_so() {
+        let kept = |frames: usize, most: usize| Kept {
+            capture: Arc::new(Capture::new(1)),
+            taken: Taken::default(),
+            frames: vec![[0.5; 2]; frames],
+            marks: vec![Mark { count: 0, at: 0 }],
+            most,
+        };
+        assert_eq!(cut_short(&[kept(100, 48_000)], 48_000.0), None);
+        let mut full = kept(48_000 * 60, 48_000 * 60);
+        full.look();
+        assert_eq!((full.frames.len(), full.passes().len()), (48_000 * 60, 1), "no more is taken");
+        let says = cut_short(&[full], 48_000.0).expect("full");
+        assert!(says.starts_with("Only the first 1 min "), "{says}");
     }
 }
