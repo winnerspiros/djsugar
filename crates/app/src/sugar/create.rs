@@ -20,6 +20,7 @@ mod browser_files;
 mod edit;
 mod export;
 mod files;
+mod files_kept;
 mod fxui;
 mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -221,6 +222,8 @@ pub enum Named {
     Pattern(usize),
     /// A group channel `n` goes in.
     Group(usize),
+    /// The kept song, or template, of a row in the file panel.
+    File(files::List, usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -548,6 +551,9 @@ impl Create {
         if !keep || name.is_empty() {
             return;
         }
+        if let Named::File(list, i) = what {
+            return self.file_renamed(list, i, name);
+        }
         self.edit();
         let slot = match what {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
@@ -559,6 +565,7 @@ impl Create {
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
             Named::Pattern(i) => self.project.patterns.get_mut(i).map(|p| &mut p.name),
             Named::Group(i) => self.project.channels.get_mut(i).map(|c| &mut c.group),
+            Named::File(..) => None,
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -577,6 +584,7 @@ impl Create {
             Named::Channel(i) => self.project.channels.get(i).map(|c| c.name.clone()),
             Named::Pattern(i) => self.project.patterns.get(i).map(|p| p.name.clone()),
             Named::Group(i) => self.project.channels.get(i).map(|c| c.group.clone()),
+            Named::File(list, i) => self.file_called(list, i),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
@@ -735,7 +743,7 @@ impl Create {
         self.ed_tick(s);
         self.rec_tick(s);
         self.desk_tick(s);
-        self.files_tick();
+        self.files_tick(s);
         self.export_tick(s);
         self.sheet_tick(s);
         self.browser_tick(s);
@@ -794,13 +802,13 @@ impl Create {
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
-                self.history.undo(&mut self.project);
+                self.dirty |= self.history.undo(&mut self.project);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
             }
             Cr::Redo => {
-                self.history.redo(&mut self.project);
+                self.dirty |= self.history.redo(&mut self.project);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
@@ -820,7 +828,7 @@ impl Create {
                     row.iter_mut().zip(from.iter().cycle()).for_each(|(v, &d)| *v = d);
                 }
             }
-            Cr::File(f) => self.file_press(f),
+            Cr::File(f) => self.file_press(s, f),
             Cr::Solo => {
                 self.edit();
                 let c = self.channel;
@@ -1110,6 +1118,7 @@ impl Create {
             Key::Char('y') if m.ctrl => self.press(s, Cr::Redo),
             Key::Char('s') if m.ctrl && m.shift => self.save_version(s),
             Key::Char('s') if m.ctrl => self.save(s),
+            Key::Escape if self.shelf.menu.is_some() => self.shelf.menu = None,
             Key::Escape if self.files => self.files = false,
             Key::Char('l') if !m.ctrl => self.press(s, Cr::Mode),
             Key::Escape if self.fx_back(s) => {}
@@ -1183,6 +1192,7 @@ impl Create {
         if !wide {
             self.more_panel(p, s, r, body.y);
         }
+        self.left_card(p, s, body);
         self.draw_knob_menu(p, s, r);
         self.carried(p, s);
         self.keys_sheet(p, s, r);

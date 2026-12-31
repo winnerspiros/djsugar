@@ -15,6 +15,7 @@ pub mod history;
 pub mod ideas;
 pub mod import;
 pub mod join;
+pub mod keeper;
 pub mod keys;
 pub mod knobs;
 pub mod links;
