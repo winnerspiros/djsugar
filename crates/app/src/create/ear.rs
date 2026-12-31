@@ -132,10 +132,9 @@ pub fn can_name(file: &str) -> bool {
     djsugar_studio::instrument::multi::from_sfz(&text, &|_| None).files == [file]
 }
 
-/// A recording of several notes as a multi-sample, in SFZ's words: each note heard plays on its own key, in
-/// tune, and on the keys about it as far as halfway to the next, for as long as the key is held where the note is
-/// steady; the longest take of a note is the one kept.
-/// None with fewer than two notes apart.
+/// A recording of several notes as a multi-sample, in SFZ's words: each note heard, the longest take of it, plays in
+/// tune on its own key and those halfway to the next, for as long as a key is held where it is steady. None with fewer
+/// than two notes apart.
 pub fn keys_sfz(file: &str, found: &[Found]) -> Option<String> {
     let mut best: Vec<(u8, Found)> = Vec::new();
     for f in found.iter().filter(|f| f.to > f.from) {

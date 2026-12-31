@@ -6,10 +6,9 @@ const fn pluck(name: &'static str, family: Family, volume: f32, knobs: &'static 
     Preset { name, family, engine: Engine::Struck, knobs, rows: &[], volume: Some(volume) }
 }
 
-// Knobs: 0 model (0 nylon, 1 steel, 2 harp, 3 bass, 4 koto, 5 marimba, 6 vibraphone, 7 glockenspiel, 8 thumb piano,
-// 9 bell, 10 glass, 11 gong), 1 decay, 2 brightness, 3 hardness, 4 where, 5 body, 6 twin, 7 stiffness, 8 damping,
-// 9 tremolo, 10 its rate, 11 width, 12 tune, 13 velocity, 15 palm mute, 16 harmonic, 17 pickup, 18 its place,
-// 19 pick noise, 20 buzz, 21 endless, 22 amp drive, 23 strum.
+// Knobs: 0 model (nylon, steel, harp, bass, koto, marimba, vibraphone, glockenspiel, thumb piano, bell, glass, gong),
+// 1 decay, 2 brightness, 3 hardness, 4 where, 5 body, 6 twin, 7 stiffness, 8 damping, 9 tremolo, 10 its rate, 11 width,
+// 12 tune, 13 velocity, 15 palm, 16 harmonic, 17 pickup, 18 its place, 19 noise, 20 buzz, 21 endless, 22 amp, 23 strum
 pub const PLUCK: [Preset; 24] = [
     pluck(
         "Strummed steel",
