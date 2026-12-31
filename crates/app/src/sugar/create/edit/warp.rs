@@ -4,6 +4,8 @@
 use djsugar_studio::Sample;
 use djsugar_studio::warp::{Kind, Warp};
 
+use super::doc::Moved;
+
 /// A place in the sound and where it goes, in frames.
 pub type Pull = (usize, usize);
 
@@ -29,6 +31,12 @@ fn ordered(n: usize, end: usize, pulls: &[Pull]) -> Vec<Pull> {
     }
     all.push((n, end));
     all
+}
+
+/// Where what lies between the places of `pulls` goes in a sound of `n` frames made `end` long.
+pub fn moved(n: usize, end: usize, pulls: &[Pull]) -> Vec<Moved> {
+    let all = ordered(n, end, pulls);
+    all.windows(2).map(|w| Moved { was: w[0].0..w[1].0, now: w[0].1..w[1].1, back: false }).collect()
 }
 
 /// `s` made `end` frames long with each of `pulls` in its new place.
@@ -108,6 +116,13 @@ mod tests {
                 assert!(near(to - 200, to + 600) > 3.0 * near(to - 2_600, to - 1_400), "{kind:?}: a hit at {to}");
             }
         }
+    }
+
+    #[test]
+    fn a_part_ends_where_its_hits_were_pulled_to() {
+        let moved = moved(1_000, 2_000, &[(250, 800), (500, 1_000)]);
+        let at: Vec<_> = moved.iter().map(|m| (m.was.clone(), m.now.clone())).collect();
+        assert_eq!(at, [(0..250, 0..800), (250..500, 800..1_000), (500..1_000, 1_000..2_000)]);
     }
 
     #[test]

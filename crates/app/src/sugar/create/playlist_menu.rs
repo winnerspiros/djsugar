@@ -606,6 +606,7 @@ impl Create {
                 ("Shapes".into(), false, Cr::Song(Sg::Menu(Menu::Shape))),
                 ("Point".into(), false, Cr::Song(Sg::Menu(Menu::Ease))),
                 ("Flip".into(), false, Cr::Song(Sg::Auto(Au::Flip))),
+                ("Stretch".into(), self.list.stretch, Cr::Song(Sg::Clip(Ct::Stretch))),
             ]),
             Kind::Pattern(_) => items.extend([
                 ("Open".into(), false, Cr::Song(Sg::Clip(Ct::Open))),

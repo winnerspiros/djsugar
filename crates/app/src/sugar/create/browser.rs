@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use djsugar_studio::Sample;
 use djsugar_studio::instrument::presets::{Family, PRESETS};
+use djsugar_studio::instrument::{InstrumentSpec, Kind as Inst};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
@@ -54,8 +55,9 @@ pub enum Br {
     InTime,
     /// The open channel's sound kept among the player's own.
     Keep,
-    /// The picked song's drums taken as a pattern.
+    /// The picked song's drums taken as a pattern: what is picked here, or from the rack the song picked last.
     Beat,
+    SongBeat,
 }
 
 /// What a row is.
@@ -69,6 +71,8 @@ pub(super) enum Pick {
     File(PathBuf),
     Song(PathBuf),
     Folder(PathBuf),
+    /// A sound of the FM bank in a file, by its place there.
+    Voice(PathBuf, u16),
     Up,
     Midi(PathBuf),
     Project(PathBuf),
@@ -174,6 +178,7 @@ fn key(p: &Pick) -> Option<String> {
         Pick::Own(f) | Pick::File(f) | Pick::Song(f) | Pick::Folder(f) | Pick::Midi(f) | Pick::Project(f) => {
             f.to_string_lossy().into_owned()
         }
+        Pick::Voice(f, n) => format!("voice {n} {}", f.display()),
         Pick::Up => return None,
     })
 }
@@ -204,6 +209,7 @@ fn name_of(name: &str) -> String {
 fn file_row(f: &Found) -> Row {
     match f.what {
         What::Folder => row(f.name(), "", kit::TEXT3, Pick::Folder(f.path.clone())),
+        What::Bank => row(f.name(), "FM bank", kit::NOTE, Pick::Folder(f.path.clone())),
         What::Midi => row(f.name(), "MIDI", kit::NOTE, Pick::Midi(f.path.clone())),
         What::Project => row(f.name(), "Project", kit::PLAY, Pick::Project(f.path.clone())),
         What::Instrument => row(f.name(), "Multi", kit::NOTE, Pick::File(f.path.clone())),
@@ -224,6 +230,12 @@ fn file_row(f: &Found) -> Row {
             )
         }
     }
+}
+
+/// The sounds of the FM bank at `file`, those `has` says yes to.
+fn bank_rows(file: &Path, has: impl Fn(&str) -> bool) -> Vec<Row> {
+    let all = browse::bank(file).into_iter().zip(0u16..);
+    all.filter(|(v, _)| has(&v.name)).map(|(v, n)| row(v.name, "FM", kit::NOTE, Pick::Voice(file.into(), n))).collect()
 }
 
 impl Create {
@@ -322,6 +334,14 @@ impl Create {
                     .filter(|(n, _)| has(n))
                     .map(|(n, p)| row(n.clone(), "Stem", kit::AUDIO, Pick::File(p.clone()))),
             ),
+            FILES if m.dir.as_ref().is_some_and(|d| browse::what(d) == Some(What::Bank) && d.is_file()) => {
+                rows.push(row("Back".into(), "", kit::TEXT3, Pick::Up));
+                let first = rows.len();
+                rows.extend(m.dir.iter().flat_map(|d| bank_rows(d, has)));
+                if rows.len() == first && m.words.is_empty() {
+                    rows.push(row("No FM sounds in this file".into(), "", kit::TEXT3, Pick::Up));
+                }
+            }
             FILES if m.words.is_empty() && m.kind.is_none() && m.fits.is_none() => match &m.dir {
                 Some(d) => {
                     rows.push(row("Back".into(), "", kit::TEXT3, Pick::Up));
@@ -361,6 +381,9 @@ impl Create {
                         })
                     } else if let Some(n) = k.strip_prefix("pad ") {
                         crate::state::SAMPLES.iter().find(|x| **x == n).map(|n| pad_row(n))
+                    } else if let Some((n, f)) = k.strip_prefix("voice ").and_then(|v| v.split_once(' ')) {
+                        let pick = n.parse().ok().map(|n| Pick::Voice(f.into(), n));
+                        bank_rows(Path::new(f), |_| true).into_iter().find(|r| Some(&r.pick) == pick.as_ref())
                     } else {
                         let p = PathBuf::from(k);
                         let what =
@@ -389,6 +412,10 @@ impl Create {
         Some(match p {
             Pick::Sound(k) => Browsed::Sound(k.clone()),
             Pick::Own(f) => Browsed::Sound(presets::load(f)?.sound),
+            Pick::Voice(f, n) => {
+                let params = browse::bank(f).into_iter().nth(usize::from(*n))?.knobs;
+                Browsed::Sound(Sound::Studio(InstrumentSpec { params, ..InstrumentSpec::new(Inst::Fm) }))
+            }
             Pick::Pad(n) => Browsed::File(pad_file(s, n)?),
             Pick::File(f) if browse::what(f) == Some(What::Instrument) => Browsed::Sound(Sound::Multi(f.clone(), 0)),
             Pick::File(f) | Pick::Song(f) => Browsed::File(f.clone()),
@@ -430,6 +457,10 @@ impl Create {
     }
 
     fn go_to(&mut self, dir: Option<PathBuf>) {
+        if dir.as_ref().is_some_and(|d| browse::what(d) == Some(What::Bank) && d.is_file()) {
+            // What found the bank would hide its sounds.
+            self.find.clear();
+        }
         self.browser.dir = dir;
         self.scroll[3] = 0.0;
     }
@@ -551,6 +582,7 @@ impl Create {
                 self.hear_pick(s);
             }
             Br::Beat => self.take_beat(s),
+            Br::SongBeat => self.song_beat(s),
             Br::Replace => self.take(s, true),
             Br::Keep => {
                 let Some(dir) = presets::dir() else { return say(s, "There is nowhere to keep it".into()) };
@@ -593,6 +625,9 @@ impl Create {
             (_, Some((n, _))) => n.clone(),
             _ => match &pick {
                 Pick::Sound(k) => sounds().iter().find(|x| x.1 == *k).map(|x| x.0.clone()).unwrap_or_default(),
+                Pick::Voice(f, n) => {
+                    browse::bank(f).into_iter().nth(usize::from(*n)).map(|v| v.name).unwrap_or_default()
+                }
                 _ => return,
             },
         };
@@ -745,7 +780,7 @@ impl Create {
                 Pick::Up => Icon::Left,
                 Pick::Folder(_) => Icon::Files,
                 Pick::Sound(k) => super::sound_mark(k).0,
-                Pick::Own(_) => Icon::Sound,
+                Pick::Own(_) | Pick::Voice(..) => Icon::Sound,
                 Pick::Song(_) => Icon::Note,
                 Pick::Midi(_) => Icon::Piano,
                 Pick::Project(_) => Icon::Song,
@@ -1045,6 +1080,57 @@ mod tests {
         paint_at(&mut s, 915.0, 412.0);
         assert!(names(&s).contains(&"deep".to_owned()), "found by its folder's name");
         assert!(!names(&s).contains(&"loop 124".to_owned()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_bank_of_fm_sounds_opens_as_a_folder_and_each_is_put_on_a_channel() {
+        let dir = std::env::temp_dir().join(format!("create-bank-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Thirty-two sounds of one plain operator, told apart by their names.
+        let mut bank = vec![0xF0, 0x43, 0, 9, 0x20, 0];
+        for n in 0..32 {
+            let mut v = [0u8; 128];
+            for o in v[..102].as_chunks_mut::<17>().0 {
+                o[..8].copy_from_slice(&[99, 99, 99, 70, 99, 99, 99, 0]);
+                (o[14], o[15]) = (80, 2);
+            }
+            v[117] = 24;
+            v[118..].copy_from_slice(format!("Voice {n:<4}").as_bytes());
+            bank.extend(v);
+        }
+        bank.extend([0, 0xF7]);
+        std::fs::write(dir.join("rom.syx"), bank).unwrap();
+        std::fs::write(dir.join("other.syx"), [0xF0, 0x41, 0xF7]).unwrap();
+        let mut s = open(FILES, 915.0, 412.0);
+        s.create.browser.dir = Some(dir.clone());
+        paint_at(&mut s, 915.0, 412.0);
+        let names = |s: &State| s.create.browser.rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&s), ["Back", "other", "rom"]);
+        tap(&mut s, Cr::Item(1));
+        assert_eq!(names(&s), ["Back", "No FM sounds in this file"]);
+        tap(&mut s, Cr::Item(1));
+        // Found by a search, its sounds are not searched for the bank's own name.
+        let index = Index::start(vec![dir.clone()]);
+        while !index.done.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        s.create.browser.index = Some(index);
+        s.create.find = "rom".into();
+        paint_at(&mut s, 915.0, 412.0);
+        let row = names(&s).iter().position(|n| n == "rom").expect("found");
+        tap(&mut s, Cr::Item(row));
+        assert_eq!((names(&s).len(), names(&s)[3].as_str()), (33, "Voice 2"));
+        tap(&mut s, Cr::Item(3));
+        tap(&mut s, Cr::Browse(Br::Star));
+        tap(&mut s, Cr::AddChannel);
+        let c = s.create.project.channels.last().unwrap();
+        let fm = matches!(&c.sound, Sound::Studio(spec) if spec.kind == Inst::Fm && !spec.params.is_empty());
+        assert!(c.name == "Voice 2" && fm, "{c:?}");
+        s.create.section = BROWSE;
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::BrowseTab(KEPT));
+        assert_eq!(names(&s), ["Voice 2"], "kept by its place in the bank");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -203,8 +203,8 @@ pub enum Heard {
     Down { channel: usize, key: u8, vel: u8, playing: bool, along: bool },
     /// A note let go of, placed in the music as it plays.
     Note(usize, Note),
-    /// A strike of a roll, on its line already.
-    Rolled(usize, Note),
+    /// A strike of a roll as it fell, and the tick of the line it stands for.
+    Rolled(usize, Note, u32),
 }
 
 /// One port's hands, and where each key it holds sounds.
@@ -372,7 +372,12 @@ impl Live {
             {
                 let cc = id.index - CHANNEL_KNOB;
                 let v = m.controls.iter().find(|c| c.0 == cc)?.1?;
-                controls(&self.gear, id.strip, [0xb0, cc, v.round() as u8]);
+                if let Ok(g) = self.gear.lock()
+                    && let Some((synths, to)) = &*g
+                    && let Some((port, ch)) = to.get(&id.strip)
+                {
+                    synths.knob(port, [0xb0 | ch, cc, v.round() as u8]);
+                }
                 return Some(());
             }
             let (id, v) = render::engine_knob(p, &self.tracks, &self.strips, id, p.learned(id)?)?;
@@ -695,18 +700,29 @@ impl Live {
             if works && !ends && (rules.is_quiet(device, m) || map.is_some_and(|x| x.message(m).is_some())) {
                 return;
             }
-            // What is on a channel not listened to does nothing, but a key held from before is let go of.
+            // What is on a channel not listened to does nothing, but what is held from before is let go of.
             let held = matches!(m[0] & 0xf0, 0x80 | 0x90) && !down;
-            if !held && seat.and_then(|s| s.only).is_some_and(|only| only != c) {
+            let shut = seat.and_then(|s| s.only).is_some_and(|only| only != c);
+            let lets_go = match m[0] & 0xf0 {
+                0xb0 => m[2] == 0 || m[1] == 64 && m[2] < 64,
+                0xd0 => m[1] == 0,
+                0xe0 => m[1..] == [0, 64],
+                _ => held,
+            };
+            if shut && !lets_go {
                 return;
             }
             // A hardware synth is sent the wheels, pedals and pressure as they are.
             if matches!(m[0] & 0xf0, 0xb0 | 0xd0 | 0xe0) {
                 let open = |key| rules.of(m[0], key);
-                let to = seat.map_or_else(|| open(0).into_iter().collect(), |s| s.all(c, open));
+                let to = if shut {
+                    Vec::new()
+                } else {
+                    seat.map_or_else(|| open(0).into_iter().collect(), |s| s.all(c, open))
+                };
                 let told: Vec<(Arc<str>, u8)> = to.iter().filter_map(|a| controls(&gear, a.channel, m)).collect();
                 let (which, up) = match m[0] & 0xf0 {
-                    0xb0 => ([0xb0, m[1]], m[2] == 0),
+                    0xb0 => ([0xb0, m[1]], m[2] == 0 || m[1] == 64 && m[2] < 64),
                     0xd0 => ([0xd0, 0], m[1] == 0),
                     k => ([k, 0], m[1..] == [0, 64]),
                 };
@@ -803,11 +819,14 @@ impl Live {
             // Said to be playing either way: a roll while stopped is no row of steps.
             out.push(Heard::Down { channel, key: r.key, vel, playing: true, along: false });
             // The engine puts each on its line, so nothing is taken off for how late it is heard.
-            let on = Stroke { channel: channel as u16, key: r.key, vel, tick: r.tick, along: false };
-            if playing {
+            let half = r.every as f64 * 0.5;
+            let mut placed = |tick: f64| {
+                let on = Stroke { channel: channel as u16, key: r.key, vel, tick, along: false };
                 self.take.stroke(on, here);
-                let off = Stroke { vel: 0, tick: r.tick + r.every as f64 * 0.5, ..on };
-                out.extend(self.take.stroke(off, here).map(|(c, n)| Heard::Rolled(c, n)));
+                self.take.stroke(Stroke { vel: 0, tick: tick + half, ..on }, here)
+            };
+            if playing && let (Some((c, n)), Some((_, line))) = (placed(r.tick), placed(r.line)) {
+                out.push(Heard::Rolled(c, n, line.at));
             }
         }
         for mut s in self.heard.try_iter() {
@@ -1402,6 +1421,17 @@ mod tests {
         q.zones[0].to = To::Open;
         assert!(!live.sync(&q, What::Pattern(0)));
         // Its pads are a map's buttons, until its knobs are told to work nothing.
+        d.set("Upper", |x| (x.only, x.template) = (None, super::super::devices::Template::Named("MIDImix".into())));
+        // Told to listen elsewhere with the pedal down, it is let go of all the same.
+        for (only, m) in
+            [(None, [0xb0, 64, 127]), (None, [0x90, 50, 90]), (Some(5), [0x80, 50, 0]), (Some(5), [0xb0, 64, 0])]
+        {
+            d.set("Upper", |x| (x.only, x.template) = (only, super::super::devices::Template::None));
+            live.seat(&d, &[]);
+            sink("Upper", m);
+        }
+        let strokes: Vec<_> = live.heard.try_iter().map(|s| (s.key, s.vel > 0)).collect();
+        assert_eq!(strokes, [(50, true), (50, false)]);
         d.set("Upper", |x| (x.only, x.template) = (None, super::super::devices::Template::Named("MIDImix".into())));
         for (knobs, plays) in [(true, false), (false, true)] {
             d.set("Upper", |x| x.knobs = knobs);

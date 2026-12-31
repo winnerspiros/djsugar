@@ -1421,7 +1421,7 @@ impl Create {
         let beat = format!("{} beat", ideas::BEATS[self.beat % ideas::BEATS.len()].0);
         f.chip(p, s, &beat, false, Cr::Beat);
         let song = if self.browser.beat.is_some() { "Listening" } else { "Beat of a song" };
-        f.chip(p, s, song, self.browser.beat.is_some(), Cr::Browse(super::browser::Br::Beat));
+        f.chip(p, s, song, self.browser.beat.is_some(), Cr::Browse(super::browser::Br::SongBeat));
         f.title(p, "Spread evenly");
         let (hits, turn) = self.rack.even;
         f.chip(p, s, "-", false, rk(Rk::Hits(-1)));
