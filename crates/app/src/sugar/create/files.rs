@@ -8,7 +8,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::browser_files::Sh;
-use super::files_kept::{Do, Left};
+use super::files_kept::{Do, Left, free};
 use super::kit::{self, BODY, CAPTION, S1, S2, S3, SMALL, SUGAR, TEXT3, TOUCH};
 use super::{Cr, Create, Grab, Named, RACK, ROW, say, stem};
 use crate::create::keeper::{Choices, Saver};
@@ -16,7 +16,13 @@ use crate::create::{ABOUT, Project, TEMPLATES, bundle, file, file_name, import, 
 use crate::state::{State, Target};
 use crate::sugar::hit;
 
-pub(super) const AUTOSAVE_NAME: &str = "Autosave.json";
+/// How many copies of the app can keep an autosave each.
+pub(super) const RUNS: usize = 8;
+
+/// The file the `n`th copy of the app running autosaves to, from 1.
+pub(super) fn autosave_name(n: usize) -> String {
+    if n == 1 { "Autosave.json".into() } else { format!("Autosave~{n}.json") }
+}
 /// Plugins are asked for their sound no more often than this: some take long to tell it.
 const ASK_PLUGINS: Duration = Duration::from_secs(30);
 /// The lists there are: a place for each [`List`].
@@ -79,6 +85,12 @@ pub struct Shelf {
     pub(super) left: Option<Left>,
     /// The row whose menu is open.
     pub(super) menu: Option<(List, usize)>,
+    /// The file of each song opened, by its number in the history.
+    songs: Vec<Option<PathBuf>>,
+    /// The touch now down only ended a renaming.
+    pub(super) moved: bool,
+    /// The autosave of this run, apart from that of another copy of the app.
+    pub(super) auto: Option<PathBuf>,
     /// Something to say at the next tick.
     pub(super) said: Option<String>,
 }
@@ -103,7 +115,7 @@ fn kept_in(dir: &Path, opened: &[(PathBuf, u64)]) -> Vec<Kept> {
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let mut all: Vec<(u64, PathBuf)> = files
         .filter(|e| e.path().extension().is_some_and(|x| x == "json" || x == "zip"))
-        .filter(|e| e.file_name() != AUTOSAVE_NAME)
+        .filter(|e| !(1..=RUNS).any(|n| e.file_name() == *autosave_name(n)))
         .map(|e| (e.metadata().and_then(|m| m.modified()).map_or(0, seconds), e.path()))
         .collect();
     for (path, at) in opened {
@@ -152,6 +164,7 @@ impl Create {
     }
 
     pub(super) fn file_press(&mut self, s: &mut State, f: Fl) {
+        self.shelf.moved = false;
         match f {
             // Taken when the finger lifts, so the lists can be dragged along.
             Fl::Row(list, _) => self.grab = Some(Grab::Level(self.shelf.scroll[list as usize])),
@@ -185,6 +198,9 @@ impl Create {
 
     pub(super) fn file_tap(&mut self, s: &mut State, f: Fl) {
         let Fl::Row(list, i) = f else { return };
+        if std::mem::take(&mut self.shelf.moved) {
+            return;
+        }
         let path = |of: &[Kept]| of.get(i).map(|k| k.path.clone());
         match list {
             List::New => {
@@ -212,14 +228,16 @@ impl Create {
                 }
             }
             List::Steps => {
+                let was = self.history.song;
                 if self.history.jump(i, &mut self.project) {
                     self.dirty = true;
+                    self.song_changed(was);
                 }
             }
             List::Backups => {
                 if let Some(path) = path(&self.shelf.backups) {
                     self.open_file(s, path);
-                    // Saved again it is the song itself, not its backup.
+                    // Saved again it is a song, not a backup.
                     self.path = None;
                 }
             }
@@ -264,10 +282,33 @@ impl Create {
             }
         }
         self.edit();
+        self.shelf.songs.resize(self.history.song + 1, None);
+        self.shelf.songs[self.history.song] = self.path.take();
+        self.history.song += 1;
         self.project = p;
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.saved();
         self.clamp();
+    }
+
+    /// An undo or redo went over the opening of a song, from song `was` of the history: each is saved to its own file.
+    pub(super) fn song_changed(&mut self, was: usize) {
+        let now = self.history.song;
+        if now != was {
+            let songs = &mut self.shelf.songs;
+            songs.resize(songs.len().max(was + 1).max(now + 1), None);
+            songs[was] = self.path.take();
+            self.path = songs[now].clone();
+        }
+    }
+
+    /// The file at `from` is at `to` now, or gone: the songs opened from it follow.
+    pub(super) fn song_moved(&mut self, from: &Path, to: Option<&Path>) {
+        for p in self.shelf.songs.iter_mut().chain([&mut self.path]) {
+            if p.as_deref() == Some(from) {
+                *p = to.map(Path::to_owned);
+            }
+        }
     }
 
     /// Nothing is left to save: the autosave is not needed.
@@ -326,7 +367,12 @@ impl Create {
     }
 
     pub(super) fn save(&mut self, s: &mut State) {
-        let Some(path) = self.own_path() else { return say(s, "There is nowhere to keep projects".into()) };
+        let Some(mut path) = self.own_path() else { return say(s, "There is nowhere to keep projects".into()) };
+        // A song with no file yet never takes another's: it has the next free name.
+        if self.path.is_none() && path.exists() {
+            path = free(&path, &stem(&path));
+            self.project.name = stem(&path);
+        }
         self.save_to(s, path);
     }
 
@@ -379,7 +425,7 @@ impl Create {
         let choices = &self.shelf.choices;
         let Some(dir) = projects_dir().filter(|_| choices.every > 0) else { return };
         if self.shelf.saver.is_none() {
-            match Saver::new(dir.join(AUTOSAVE_NAME)) {
+            match Saver::new(self.shelf.auto.clone().unwrap_or_else(|| dir.join(autosave_name(1)))) {
                 Ok(s) => self.shelf.saver = Some(s),
                 Err(e) => return self.shelf.said = Some(format!("Autosave does not run: {e}")),
             }
@@ -676,6 +722,42 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn each_song_is_saved_to_its_own_file_whatever_is_undone() {
+        let (mut s, dir) = state("songs");
+        let kept = dir.join("create");
+        let bpm = |name: &str| Project::load(&kept.join(name)).unwrap().bpm;
+        for (name, bpm) in [("A", 100.0), ("B", 120.0)] {
+            (s.create.project.name, s.create.project.bpm, s.create.path) = (name.into(), bpm, None);
+            s.create_press(Cr::Save, (0.0, 0.0));
+        }
+        s.with_create(|c, s| c.open_file(s, kept.join("A.json")));
+        s.with_create(|c, s| c.open_file(s, kept.join("B.json")));
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        assert_eq!((s.create.project.bpm, s.create.path.clone()), (100.0, Some(kept.join("A.json"))));
+        s.create_press(Cr::Save, (0.0, 0.0));
+        assert_eq!((bpm("A.json"), bpm("B.json")), (100.0, 120.0), "A is not written over B");
+        s.create_press(Cr::Redo, (0.0, 0.0));
+        assert_eq!(s.create.path, Some(kept.join("B.json")));
+        // To before either was opened: a song with no file.
+        s.with_create(|c, s| {
+            let first = c.history.list(&c.project).0.iter().position(|n| n == "Opened A").unwrap();
+            c.file_tap(s, Fl::Row(List::Steps, first));
+        });
+        assert_eq!(s.create.path, Some(kept.join("B.json")), "as it was saved first");
+        // One with no file never takes another's, by whatever way it came to the name.
+        for n in 2..4 {
+            s.create.project.name = "B".into();
+            let p = Project { bpm: 60.0 + n as f32, ..s.create.project.clone() };
+            s.with_create(|c, _| c.put_project(p, None));
+            s.create_press(Cr::Save, (0.0, 0.0));
+            assert_eq!((bpm("B.json"), bpm(&format!("B {n}.json"))), (120.0, 60.0 + n as f32));
+            assert_eq!(s.create.project.name, format!("B {n}"), "and is called as its file is");
+        }
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn saving_keeps_versions_and_backups_and_they_open_again() {
         let (mut s, dir) = state("save");
         let kept = dir.join("create");
@@ -742,7 +824,7 @@ pub(super) mod tests {
         s.create.dirty = true;
         s.create.goes_away();
         drop(s.create.shelf.saver.take());
-        assert_eq!(Project::load(&dir.join("create").join(AUTOSAVE_NAME)).unwrap().bpm, 78.0);
+        assert_eq!(Project::load(&dir.join("create").join(autosave_name(1))).unwrap().bpm, 78.0);
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }

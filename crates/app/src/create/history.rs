@@ -13,6 +13,8 @@ const MOST: usize = 500;
 /// The project in shared parts.
 #[derive(Clone, Debug)]
 struct Kept {
+    /// Which of the songs opened it is of.
+    song: usize,
     /// All that is small, its big lists empty.
     rest: Arc<Project>,
     channels: Arc<[Arc<Channel>]>,
@@ -64,9 +66,10 @@ fn rest_of(p: &Project) -> Project {
 }
 
 impl Kept {
-    fn new(p: &Project, was: Option<&Kept>) -> Self {
+    fn new(p: &Project, song: usize, was: Option<&Kept>) -> Self {
         let rest = rest_of(p);
         Kept {
+            song,
             rest: was.filter(|w| *w.rest == rest).map_or_else(|| Arc::new(rest), |w| w.rest.clone()),
             channels: shared(&p.channels, was.map(|w| &w.channels)),
             patterns: shared(&p.patterns, was.map(|w| &w.patterns)),
@@ -80,7 +83,8 @@ impl Kept {
 
     /// Whether it is what `other` is.
     fn same(&self, other: &Kept) -> bool {
-        same(&self.rest, &other.rest)
+        self.song == other.song
+            && same(&self.rest, &other.rest)
             && same(&self.channels, &other.channels)
             && same(&self.patterns, &other.patterns)
             && same(&self.strips, &other.strips)
@@ -105,6 +109,9 @@ impl Kept {
     /// What the edit from this to `after` was, in a few words.
     fn change(&self, after: &Kept) -> String {
         let (a, b) = (&*self.rest, &*after.rest);
+        if self.song != after.song {
+            return format!("Opened {}", b.name);
+        }
         if !same(&self.channels, &after.channels) {
             return changed(&self.channels, &after.channels, "channel", |c| &c.name, channel_change);
         }
@@ -263,6 +270,8 @@ pub struct History {
     ahead: Vec<Kept>,
     /// When each edit was made: those that stand, then those undone from the first.
     made: Vec<Instant>,
+    /// Which song is open, by a number of its own for each opened: going back over the opening of one changes it.
+    pub song: usize,
     /// Counts every change here, for a list drawn from it to know when it is old.
     pub stamp: u64,
 }
@@ -272,7 +281,7 @@ impl History {
     pub fn keep(&mut self, before: &Project) {
         self.stamp += 1;
         let last = self.back.last();
-        let kept = Kept::new(before, last);
+        let kept = Kept::new(before, self.song, last);
         if last.is_none_or(|l| !l.same(&kept)) {
             self.back.push(kept);
             if self.back.len() > MOST {
@@ -289,10 +298,11 @@ impl History {
     /// Back over the last edit; false when there is none. Kept steps that changed nothing are passed over.
     pub fn undo(&mut self, now: &mut Project) -> bool {
         self.stamp += 1;
-        let here = Kept::new(now, self.back.last());
+        let here = Kept::new(now, self.song, self.back.last());
         while let Some(k) = self.back.pop() {
             if !k.same(&here) {
                 k.restore(now);
+                self.song = k.song;
                 self.ahead.push(here);
                 return true;
             }
@@ -304,15 +314,16 @@ impl History {
     pub fn redo(&mut self, now: &mut Project) -> bool {
         let Some(k) = self.ahead.pop() else { return false };
         self.stamp += 1;
-        let here = Kept::new(now, Some(&k));
+        let here = Kept::new(now, self.song, Some(&k));
         k.restore(now);
+        self.song = k.song;
         self.back.push(here);
         true
     }
 
     /// The project as it is, sharing with a step beside it.
     fn here(&self, now: &Project) -> Kept {
-        Kept::new(now, self.back.last().or(self.ahead.last()))
+        Kept::new(now, self.song, self.back.last().or(self.ahead.last()))
     }
 
     /// Every edit, oldest first, in a few words each, and how many of them stand: the rest are undone.
@@ -346,6 +357,7 @@ impl History {
             self.back.push(std::mem::replace(&mut here, k));
         }
         here.restore(now);
+        self.song = here.song;
         true
     }
 }

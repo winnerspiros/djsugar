@@ -13,7 +13,7 @@ use crate::create::look;
 
 /// Where a command works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum At {
+pub(super) enum At {
     All,
     Rack,
     Piano,
@@ -346,7 +346,7 @@ impl Create {
     }
 
     /// Where the keys go now, before they mean what they do everywhere.
-    fn place(&self) -> At {
+    pub(super) fn place(&self) -> At {
         match self.section {
             _ if self.editing() => At::Wave,
             _ if self.files => At::All,
@@ -368,6 +368,9 @@ impl Create {
     }
 
     pub(super) fn key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        if !self.keys.open {
+            self.keys.asking = None;
+        }
         if let Some(n) = self.keys.asking {
             self.put_on_keys(usize::from(n), key, m);
             return true;
@@ -400,6 +403,10 @@ impl Create {
 
     fn run(&mut self, s: &mut State, n: usize) -> bool {
         let c = &COMMANDS[n];
+        if c.at == At::Wave && !self.editing() {
+            say(s, "Open a sound in the editor first".into());
+            return true;
+        }
         // One of a view's is done in it, wherever the list was opened.
         let at = match c.at {
             At::Rack => Some(RACK),
@@ -419,7 +426,19 @@ impl Create {
             Act::Do(f) => f(self, s),
             Act::Key => {
                 let Some(d) = c.shipped() else { return false };
-                return self.shell_key(s, d.key, Mods { shift: d.shift, ctrl: d.ctrl, alt: d.alt, meta: d.meta });
+                // Letters that are notes for now are not here: the command was asked for by its name.
+                let writes = [self.roll.typing, self.rack.tracker.on];
+                let plain = matches!(d.key, Key::Char(_)) && !d.ctrl && !d.alt && !d.meta;
+                if plain {
+                    (self.roll.typing, self.rack.tracker.on) = (false, false);
+                }
+                let done = self.shell_key(s, d.key, Mods { shift: d.shift, ctrl: d.ctrl, alt: d.alt, meta: d.meta });
+                if plain {
+                    // One that turns either over leaves it turned.
+                    self.roll.typing ^= writes[0];
+                    self.rack.tracker.on ^= writes[1];
+                }
+                return done;
             }
         }
         self.clamp();
@@ -734,6 +753,46 @@ pub(super) mod tests {
 
     const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, meta: false };
     const CTRL: Mods = Mods { ctrl: true, ..NONE };
+
+    #[test]
+    fn a_command_done_from_the_list_does_that_and_nothing_else() {
+        let (mut s, dir) = super::super::files::tests::state("commands");
+        paint_at(&mut s, DESK.0, DESK.1);
+        // Keys asked for, then another command tapped instead: the next key is no answer.
+        s.with_create(|c, s| c.keys_press(s, Kk::Shut));
+        let called = |name: &str| COMMANDS.iter().position(|c| c.name == name).unwrap() as u16;
+        s.with_create(|c, s| c.keys_press(s, Kk::Ask(called("Undo"))));
+        s.with_create(|c, s| c.keys_tap(s, Kk::Run(called("Rack"))));
+        s.create_key(Key::Space, NONE);
+        assert!(s.create.shelf.choices.keys.is_empty());
+        // One for the sound editor with nothing open there leaves the song alone.
+        s.create.section = SONG;
+        let was = s.create.project.clone();
+        s.create.list.sel = vec![0];
+        for n in (0..COMMANDS.len()).filter(|&n| COMMANDS[n].at == At::Wave) {
+            s.with_create(|c, s| c.run(s, n));
+        }
+        assert!(s.create.project == was && s.create.path.is_none());
+        // Letters that are notes for now are still commands by name.
+        (s.create.section, s.create.roll.typing) = (PIANO, true);
+        for (n, c) in COMMANDS.iter().enumerate().filter(|(_, c)| c.at == At::Piano && c.keys.len() == 1) {
+            s.with_create(|c, s| c.run(s, n));
+            assert!(s.create.roll.typing, "{}", c.name);
+        }
+        assert_eq!(s.create.project.patterns, was.patterns, "none was typed as a note");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tab_in_the_tracker_goes_across_it() {
+        let mut s = desk();
+        (s.create.section, s.create.rack.tracker.on) = (RACK, true);
+        let at = |s: &State| format!("{:?}", s.create.rack.tracker);
+        let was = at(&s);
+        assert!(s.create_key(Key::Tab, NONE));
+        assert!(at(&s) != was && s.create.section == RACK);
+    }
 
     #[test]
     fn every_command_has_its_own_name_and_keys_in_its_place() {

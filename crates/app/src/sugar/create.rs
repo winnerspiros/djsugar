@@ -796,8 +796,13 @@ impl Create {
     fn press_now(&mut self, s: &mut State, t: Cr) {
         (self.grab, self.touch.lane_edit) = (None, false);
         // A touch anywhere takes the name typed so far.
-        if self.naming.is_some() {
+        if let Some((what, _)) = self.naming {
             self.typed_end(true);
+            // The lists of files are in another order now: what was touched is not what is there.
+            if matches!((what, t), (Named::File(..), Cr::File(_))) {
+                self.shelf.moved = true;
+                return;
+            }
         }
         // An open tool of the roll is kept by whatever else is pressed; an undo only puts its notes back.
         if !matches!(t, Cr::Roll(_) | Cr::Play | Cr::Click | Cr::More | Cr::Shield) && self.roll_leave(t == Cr::Undo) {
@@ -841,13 +846,17 @@ impl Create {
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
+                let was = self.history.song;
                 self.dirty |= self.history.undo(&mut self.project);
+                self.song_changed(was);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
             }
             Cr::Redo => {
+                let was = self.history.song;
                 self.dirty |= self.history.redo(&mut self.project);
+                self.song_changed(was);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
@@ -1134,7 +1143,10 @@ impl Create {
         match key {
             Key::Escape if self.windows_shut() => {}
             Key::Escape if self.shell.asking => self.shell.asking = false,
-            Key::Tab if !m.ctrl && !m.alt => return self.next_view(m.shift),
+            // The tracker's own Tab goes from column to column.
+            Key::Tab if !m.ctrl && !m.alt && !(self.place() == keys::At::Rack && self.rack.tracker.on) => {
+                return self.next_view(m.shift);
+            }
             Key::Char('w') if m.ctrl => return self.shut_this(),
             Key::Char('t') if m.ctrl && m.shift => self.shell_press(shell::Sh::Tap),
             _ => return self.view_key(s, key, m),

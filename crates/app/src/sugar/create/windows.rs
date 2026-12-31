@@ -29,6 +29,8 @@ const TWICE: std::time::Duration = std::time::Duration::from_millis(350);
 /// A mark a view is dropped on, and the browser's column.
 const MARK: f32 = 40.0;
 const COLUMN: (f32, f32) = (220.0, 460.0);
+/// How many layouts of the player's own are kept.
+const MINE: usize = 12;
 /// Where a view in a window of its own is laid out: far to the right of everything, so a touch says which it is in.
 const FAR: f32 = 20_000.0;
 /// Set where the system gives a view a window of its own.
@@ -515,7 +517,9 @@ impl Create {
             return self.settle(true);
         }
         if !w.stand.has(now) {
-            let from = [w.main, w.last].into_iter().find(|&v| w.stand.has(v)).unwrap_or_else(|| {
+            // One in a window of its own stays there.
+            let here = |v: u8| w.stand.has(v) && !w.stand.lifted.iter().any(|l| l.view == v && l.out);
+            let from = [w.main, w.last].into_iter().find(|&v| here(v)).unwrap_or_else(|| {
                 let mut first = RACK;
                 w.stand.docked.views(&mut |v| first = v);
                 first
@@ -775,15 +779,19 @@ impl Create {
         let room = self.windows.room;
         match drop {
             Drop::Trade(a) => {
-                // Both are docked, or the dragged one was over them: they change places.
+                // They change places, docked or over the rest; one not shown takes the other's.
                 let s = &mut self.windows.stand;
-                if s.docked.has(v) {
-                    s.docked.turn(v, u8::MAX);
-                    s.docked.turn(a, v);
-                    s.docked.turn(u8::MAX, a);
-                } else {
-                    s.docked.turn(a, v);
-                    s.lifted.iter_mut().filter(|l| l.view == v).for_each(|l| l.view = a);
+                s.docked.turn(v, u8::MAX);
+                s.docked.turn(a, v);
+                s.docked.turn(u8::MAX, a);
+                for l in &mut s.lifted {
+                    l.view = if l.view == v {
+                        a
+                    } else if l.view == a {
+                        v
+                    } else {
+                        l.view
+                    };
                 }
             }
             Drop::Side(to, side) => {
@@ -873,7 +881,6 @@ impl Create {
                 self.win().turning = None;
                 if from != to {
                     self.land_view(to, Drop::Trade(from), tap);
-                    self.windows.stand.lifted.retain(|l| l.view != u8::MAX);
                 }
             }
             Wn::Menu => {
@@ -914,7 +921,7 @@ impl Create {
             Wn::Column(n) => {
                 self.windows.stand.column = n;
                 if self.windows.stand.has(BROWSE) {
-                    self.take_out(BROWSE);
+                    self.shut_view(BROWSE);
                 }
             }
         }
@@ -923,7 +930,6 @@ impl Create {
         }
     }
 
-    /// The player's own layouts.
     /// Layout `n` of the player's is called `name` from now on, numbered when another is already.
     pub(super) fn layout_renamed(&mut self, n: usize, name: &str) {
         let Some(old) = self.mine().nth(n).map(|d| d.0.clone()).filter(|o| o != name) else { return };
@@ -939,6 +945,7 @@ impl Create {
         self.shelf.choices.save();
     }
 
+    /// The player's own layouts.
     pub(super) fn mine(&self) -> impl Iterator<Item = &(String, Value)> {
         self.shelf.choices.desks.iter().filter(|d| !d.0.is_empty())
     }
@@ -1071,7 +1078,7 @@ impl Create {
                 self.fill_room(v);
             } else {
                 self.windows.tapped = Some((v, crate::clock::now()));
-                self.windows.turning = Some(v);
+                self.windows.turning = if self.windows.turning == Some(v) { None } else { Some(v) };
             }
         }
         self.keep_windows();
@@ -1116,6 +1123,8 @@ impl Create {
         };
         let room = self.windows.room;
         hit(s, room, Target::Create(Cr::Win(Wn::Away)));
+        // The bar's name is still there for a second tap.
+        hit(s, Rect::new(r.x, r.y, r.w.min(140.0), bar), Target::Create(Cr::Win(Wn::Bar(v))));
         p.layer();
         let rows = [RACK, PIANO, SONG, MIXER, SOUND, BROWSE, CHANGES];
         let own = own() && !self.windows.stand.lifted.iter().any(|l| l.view == v && l.out);
@@ -1151,7 +1160,7 @@ impl Create {
         hit(s, r, t(Wn::Away));
         p.layer();
         let mark = p.mark();
-        let mine: Vec<&(String, Value)> = self.mine().take(12).collect();
+        let mine: Vec<&(String, Value)> = self.mine().take(MINE).collect();
         let (w, tile) = (452.0_f32.min(r.w - S4), (136.0, 92.0));
         let rows = (READY.len() + mine.len() + 1).div_ceil(3);
         let h = 44.0 + rows as f32 * (tile.1 + S2) + 76.0;
@@ -1181,8 +1190,10 @@ impl Create {
             kit::small_mark(p, s, pen, Icon::Pencil, Look::Quiet, t(Wn::Name(n as u8)));
             kit::small_mark(p, s, gone, Icon::Close, Look::Quiet, t(Wn::Forget(n as u8)));
         }
-        let keep = place(READY.len() + mine.len());
-        kit::small_tool(p, s, keep, (Some(Icon::Plus), "Keep this one"), Look::Quiet, t(Wn::Keep));
+        if mine.len() < MINE {
+            let keep = place(READY.len() + mine.len());
+            kit::small_tool(p, s, keep, (Some(Icon::Plus), "Keep this one"), Look::Quiet, t(Wn::Keep));
+        }
         let y = c.y + 44.0 + rows as f32 * (tile.1 + S2);
         p.rect(c.x + 1.0, y, c.w - 2.0, 1.0, 0.0, kit::LINE_SOFT);
         let column = self.has_column().then_some(self.windows.stand.column);
@@ -1354,6 +1365,49 @@ mod tests {
         s.create_drag(t, to.0, to.1);
         s.create_release(t, to);
         paint_at(s, DESK.0, DESK.1);
+    }
+
+    #[test]
+    fn views_trade_places_and_go_away_without_one_being_lost() {
+        let mut s = desk();
+        s.create.stand_as(ready(2));
+        paint_at(&mut s, DESK.0, DESK.1);
+        s.with_create(|c, s| c.win_press(s, Wn::Lift(MIXER)));
+        s.with_create(|c, s| c.win_press(s, Wn::Turn(MIXER, RACK)));
+        paint_at(&mut s, DESK.0, DESK.1);
+        let stand = &s.create.windows.stand;
+        assert_eq!((&stand.docked, stand.lifted.len(), stand.lifted[0].view), (&Node::View(MIXER), 1, RACK));
+        // The browser as a view is put away for good.
+        s.create.stand_as(ready(1));
+        s.with_create(|c, s| c.win_press(s, Wn::Turn(PIANO, BROWSE)));
+        paint_at(&mut s, DESK.0, DESK.1);
+        s.with_create(|c, s| c.win_press(s, Wn::Column(2)));
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(shown(&s), [SONG]);
+        // Another tab does not take the place of a view in a window of its own.
+        open(&mut s, MIXER);
+        s.create.section = MIXER;
+        paint_at(&mut s, DESK.0, DESK.1);
+        tap(&mut s, Cr::Section(PIANO));
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!((shown(&s), wanted(&s).next().map(|w| w.0)), (vec![PIANO], Some(MIXER)));
+    }
+
+    #[test]
+    fn a_bar_tapped_twice_fills_the_room() {
+        let mut s = desk();
+        s.create.stand_as(ready(1));
+        paint_at(&mut s, DESK.0, DESK.1);
+        let bar = s.rect_of(Target::Create(Cr::Win(Wn::Bar(PIANO)))).unwrap();
+        let at = (bar.x + 40.0, bar.y + 10.0);
+        for _ in 0..2 {
+            let t = s.hits.iter().rev().find(|h| h.rect.hit(at.0, at.1)).unwrap().target;
+            let Target::Create(t) = t else { panic!("{t:?}") };
+            s.create_press(t, at);
+            s.create_release(t, at);
+            paint_at(&mut s, DESK.0, DESK.1);
+        }
+        assert_eq!((s.create.windows.whole, s.create.windows.turning), (Some(PIANO), None));
     }
 
     #[test]
