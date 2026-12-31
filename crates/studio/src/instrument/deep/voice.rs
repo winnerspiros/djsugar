@@ -246,8 +246,7 @@ impl Voice {
         }
 
         let pressed = if p.pressure_used { self.velocity } else { self.velocity.max(self.pressure) };
-        let mut level =
-            env[0] * (1.0 - p.velocity + p.velocity * pressed) * (1.0 + m[target::VOLUME]).max(0.0) * p.volume;
+        let mut level = env[0] * (1.0 - p.velocity + p.velocity * pressed) * (1.0 + m[target::VOLUME]).max(0.0);
         if let Some(left) = &mut self.dying {
             *left -= frames;
             level *= (*left / FADE).max(0.0);

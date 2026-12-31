@@ -431,7 +431,11 @@ impl Instrument for Struck {
         let hollows = hollow.map(|b| {
             b.map(|hz| {
                 let r = (-PI * hz * 0.14 / self.rate).exp();
-                (2.0 * r * (TAU * hz / self.rate).cos(), -r * r, (1.0 - r) * p[BODY] * 2.4)
+                (
+                    2.0 * r * (TAU * hz / self.rate).cos(),
+                    -r * r,
+                    (1.0 - r) * 2.0 * (TAU * hz / self.rate).sin() * p[BODY] * 2.0,
+                )
             })
         });
         if hollows.is_none() {

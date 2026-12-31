@@ -52,6 +52,8 @@ pub struct Deep {
     turns: [f64; patch::LFOS],
     fx: Vec<Box<dyn Effect>>,
     tilt: [f32; 2],
+    /// The volume at the end of the last tick.
+    volume: f32,
     /// Frames of silence out of the effects since the last voice ended.
     quiet: usize,
 }
@@ -87,8 +89,10 @@ impl Deep {
             turns: [0.0; patch::LFOS],
             fx,
             tilt: [0.0; 2],
+            volume: 0.0,
             quiet: usize::MAX / 2,
         };
+        s.volume = s.patch.volume;
         for i in at::CHORUS..at::COUNT {
             s.effect(i);
         }
@@ -173,7 +177,8 @@ impl Deep {
     fn finish(&mut self, x: &mut Pair, n: usize) {
         let (dirt, tilt) = (self.p[at::DIRT], self.p[at::TILT]);
         if dirt > 0.0 {
-            let (up, down) = (1.0 + 23.0 * dirt * dirt, 1.0 / (1.0 + 3.0 * dirt));
+            // A single note goes in at 0.4, so a chord has room before it is squashed.
+            let (up, down) = (0.4 + 9.2 * dirt * dirt, 2.5 / (1.0 + 3.0 * dirt));
             x.iter_mut().flat_map(|x| &mut x[..n]).for_each(|v| *v = soft(*v * up) * down);
         }
         if tilt != 0.0 {
@@ -211,6 +216,9 @@ impl Instrument for Deep {
     fn note_on(&mut self, key: u8, velocity: f32) {
         self.refresh();
         self.count += 1;
+        if self.idle() {
+            self.volume = self.patch.volume;
+        }
         self.quiet = 0;
         if self.patch.mode == 0 {
             self.begin(key, velocity);
@@ -304,6 +312,7 @@ impl Instrument for Deep {
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.refresh();
         if self.idle() {
+            self.volume = self.patch.volume;
             self.free_run(left.len());
             return;
         }
@@ -329,9 +338,14 @@ impl Instrument for Deep {
             self.finish(&mut x, n);
             let loud = any || x.iter().any(|x| x[..n].iter().any(|v| v.abs() > 1e-5));
             self.quiet = if loud { 0 } else { self.quiet.saturating_add(n) };
+            let (from, to) = (self.volume, self.patch.volume);
+            let step = (to - from) / n as f32;
             for (out, x) in [left, right].into_iter().zip(&x) {
-                out.iter_mut().zip(x).for_each(|(o, x)| *o += x);
+                for (i, (o, x)) in out.iter_mut().zip(x).enumerate() {
+                    *o += x * (from + step * (i + 1) as f32);
+                }
             }
+            self.volume = to;
         }
     }
 }
