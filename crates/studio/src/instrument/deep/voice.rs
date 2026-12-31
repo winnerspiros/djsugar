@@ -3,7 +3,7 @@
 use super::TICK;
 use super::filter::{Filter, Knobs, Pair};
 use super::modulate::{Envelope, dice, lfo};
-use super::osc::{Osc, Stack, Tone};
+use super::osc::{Osc, Ready, Stack, Tone};
 use super::patch::{ENVS, FILTERS, LFOS, MACROS, OSCS, Patch, SOURCES, source, target};
 use crate::dsp::{Noise, coef, key_to_hz};
 use crate::instrument::wavetable::Table;
@@ -22,6 +22,10 @@ pub struct Shared<'a> {
     /// The free-running LFOs' turns at the tick's end.
     pub turns: [f64; LFOS],
 }
+
+/// The oscillators that run, worked out for a tick, and how far each pushes each (`[to][from]`) at its end.
+type Tick<'a> = [Option<Ready<'a>>; OSCS];
+type Pushes = [[f32; OSCS]; OSCS];
 
 /// What a tick adds up into: the two filters' inputs and what passes them by.
 struct Buses {
@@ -319,7 +323,7 @@ impl Voice {
         let of = |o: usize, t: usize| m[target::OSC + o * target::PER_OSC + t];
         // How far each pushes each at the tick's end; the last tick's end is where it starts.
         let mut push = [[0.0; OSCS]; OSCS];
-        let mut tones = [None; OSCS];
+        let mut ready = [None; OSCS];
         for &o in p.order() {
             let k = &p.osc[o];
             let more = 1.0 + of(o, target::OSC_FM);
@@ -327,65 +331,26 @@ impl Voice {
                 *push = ((p.fm[o][f] + m[target::FM + o * OSCS + f]) * more).max(0.0);
             }
             let hz = key_to_hz(key + k.pitch + of(o, target::OSC_PITCH)) * k.ratio;
-            tones[o] = Some(Tone {
+            let tone = Tone {
                 table: g.tables[o],
                 position: k.position + of(o, target::OSC_POSITION),
                 hz: hz.clamp(0.0, g.rate * 0.45),
                 detune: if k.stack.count > 1 { (k.detune + of(o, target::OSC_DETUNE)).max(0.0) } else { 0.0 },
                 warp: k.warp,
                 bend: (k.bend + of(o, target::OSC_WARP)).clamp(0.0, 1.0),
-                push: None,
                 reach: push[o].iter().sum::<f32>() * 3.0,
                 back: push[o][o] * 0.5,
-            });
+            };
+            ready[o] = Some(self.osc[o].ready(&tone, &k.stack, n, g.rate));
         }
         if self.fresh {
             self.fm = push;
         }
         let mut sound = [[[0.0; TICK]; 2]; OSCS];
-        // What each gives the others: the mean of its sides.
-        let mut given = [[0.0; TICK]; OSCS];
-        let chunk = if p.ring { 1 } else { n };
-        for at in (0..n).step_by(chunk) {
-            for (place, &o) in p.order().iter().enumerate() {
-                let Some(tone) = tones[o] else { continue };
-                let k = &p.osc[o];
-                let mut pushed = [0.0; TICK];
-                let mut any = false;
-                for f in (0..OSCS).filter(|&f| f != o && p.wired[o][f]) {
-                    any = true;
-                    let (from, to) = (self.fm[o][f], push[o][f]);
-                    let step = (to - from) / n as f32;
-                    let run = p.order()[..place].contains(&f);
-                    for (i, x) in pushed[..chunk].iter_mut().enumerate() {
-                        let y = if run { given[f][at + i] } else { self.last[f] };
-                        *x += y * (from + step * (at + i + 1) as f32);
-                    }
-                }
-                let tone = Tone { push: any.then_some(&pushed), ..tone };
-                let mut x: Pair = [[0.0; TICK]; 2];
-                self.osc[o].run(&tone, &k.stack, &mut x, chunk, g.rate);
-                let sides = if k.stack.wide { 2 } else { 1 };
-                if k.ring > 0.0 {
-                    let f = Patch::ringer(o);
-                    let run = p.order()[..place].contains(&f);
-                    for x in &mut x[..sides] {
-                        for (i, x) in x[..chunk].iter_mut().enumerate() {
-                            let y = if run { given[f][at + i] } else { self.last[f] };
-                            *x *= 1.0 - k.ring + k.ring * y * 1.4;
-                        }
-                    }
-                }
-                if k.heard {
-                    for i in 0..chunk {
-                        given[o][at + i] = if k.stack.wide { (x[0][i] + x[1][i]) * 0.5 } else { x[0][i] };
-                    }
-                    self.last[o] = given[o][at + chunk - 1];
-                }
-                for (s, x) in sound[o][..sides].iter_mut().zip(&x) {
-                    s[at..at + chunk].copy_from_slice(&x[..chunk]);
-                }
-            }
+        if p.ring {
+            self.round(p, &ready, &push, &mut sound, n);
+        } else {
+            self.block(p, &ready, &push, &mut sound, n);
         }
         self.fm = push;
         for &o in p.order() {
@@ -397,6 +362,61 @@ impl Voice {
             self.level[o] = to;
             if from != [0.0; 2] || to != [0.0; 2] {
                 buses.add(k.route, &sound[o], k.stack.wide, k.wide, n, (from, to));
+            }
+        }
+    }
+
+    /// Each oscillator for the whole tick, after those it takes in.
+    fn block(&mut self, p: &Patch, ready: &Tick<'_>, push: &Pushes, sound: &mut [Pair; OSCS], n: usize) {
+        // What each gives the others: the mean of its sides.
+        let mut given = [[0.0; TICK]; OSCS];
+        for &o in p.order() {
+            let (Some(r), k) = (&ready[o], &p.osc[o]) else { continue };
+            let mut pushed = [0.0; TICK];
+            let mut any = false;
+            for f in (0..OSCS).filter(|&f| f != o && p.wired[o][f]) {
+                any = true;
+                let (from, step) = (self.fm[o][f], (push[o][f] - self.fm[o][f]) / n as f32);
+                for (i, (x, y)) in pushed[..n].iter_mut().zip(&given[f]).enumerate() {
+                    *x += y * (from + step * (i + 1) as i32 as f32);
+                }
+            }
+            let x = &mut sound[o];
+            self.osc[o].run(r, &k.stack, any.then_some(&pushed), x, n);
+            if k.ring > 0.0 {
+                for x in &mut x[..if k.stack.wide { 2 } else { 1 }] {
+                    for (x, y) in x[..n].iter_mut().zip(&given[Patch::ringer(o)]) {
+                        *x *= 1.0 - k.ring + k.ring * y * 1.4;
+                    }
+                }
+            }
+            if k.heard {
+                let [l, r] = &*x;
+                if k.stack.wide {
+                    given[o].iter_mut().zip(l).zip(r).for_each(|((g, l), r)| *g = (l + r) * 0.5);
+                } else {
+                    given[o] = *l;
+                }
+            }
+        }
+    }
+
+    /// The same a frame at a time, for oscillators that push each other in a ring: each takes in the last frame of
+    /// those that have not run yet.
+    fn round(&mut self, p: &Patch, ready: &Tick<'_>, push: &Pushes, sound: &mut [Pair; OSCS], n: usize) {
+        let part = 1.0 / n as f32;
+        for i in 0..n {
+            let way = (i + 1) as f32 * part;
+            for &o in p.order() {
+                let (Some(r), k) = (&ready[o], &p.osc[o]) else { continue };
+                let mut pushed = 0.0;
+                for f in (0..OSCS).filter(|&f| f != o && p.wired[o][f]) {
+                    pushed += self.last[f] * (self.fm[o][f] + (push[o][f] - self.fm[o][f]) * way);
+                }
+                let ring = 1.0 - k.ring + k.ring * self.last[Patch::ringer(o)] * 1.4;
+                let y = self.osc[o].one(r, &k.stack, pushed, i).map(|y| y * ring);
+                (sound[o][0][i], sound[o][1][i]) = (y[0], y[1]);
+                self.last[o] = (y[0] + y[1]) * 0.5;
             }
         }
     }
@@ -417,12 +437,13 @@ impl Voice {
                 detune: 0.0,
                 warp: 0,
                 bend: 0.0,
-                push: None,
                 reach: 0.0,
                 back: 0.0,
             };
             let mut x: Pair = [[0.0; TICK]; 2];
-            self.sub.run(&tone, &Stack::new(1, 1.0, 0.0), &mut x, n, g.rate);
+            let one = Stack::new(1, 1.0, 0.0);
+            let ready = self.sub.ready(&tone, &one, n, g.rate);
+            self.sub.run(&ready, &one, None, &mut x, n);
             buses.add(p.sub_route, &x, false, false, n, gains);
         }
         let [colour, level] = p.noise;
