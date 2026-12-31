@@ -13,7 +13,7 @@ use super::pads::{Slot, answer, aside};
 use super::sound::{Sp, own_dir, stamp, write_audio};
 use super::{Cr, Create, SOUND, chip, say};
 use crate::create::sound::Edit;
-use crate::create::{Sound, look};
+use crate::create::{Channel, Sound, look};
 use crate::state::State;
 
 const RATE: f32 = 48_000.0;
@@ -83,8 +83,8 @@ fn nearest(now: f32, root: f32, (least, most): (f32, f32)) -> f32 {
     }
 }
 
-/// Semitones a channel's `pitch` moves a sound whose pitch follows the keys by `track`: the whole ones are other
-/// keys, the rest is a bend.
+/// Semitones `pitch` moves a sound that follows the keys by `track`: the whole ones are other keys, the rest is a
+/// bend.
 fn moved(pitch: f32, track: f32) -> f32 {
     pitch.round() * track + pitch - pitch.round()
 }
@@ -104,6 +104,12 @@ impl Pitched {
 }
 
 impl Create {
+    /// How far off the song's own pitch the notes of `channel` are moved, by its pitch and the song's, when its
+    /// sound follows the keys by `track`.
+    fn moved(&self, channel: &Channel, track: f32) -> f32 {
+        moved(channel.pitch + self.project.pitch, track) - self.project.pitch
+    }
+
     /// The pitch of the open channel's drum: only a drum's, which steps play at one
     /// key. A bass line is in key by its notes.
     fn drum_pitch(&self) -> Option<Pitched> {
@@ -115,7 +121,7 @@ impl Create {
             _ => return None,
         };
         let d = spec.descs()[k];
-        let over = moved(channel.pitch, spec.value(track));
+        let over = self.moved(channel, spec.value(track));
         let root = (f32::from(self.project.root % 12) - over).rem_euclid(12.0);
         Some(Pitched { knob: k, now: spec.value(k), range: (d.min, d.max), root })
     }
@@ -167,9 +173,15 @@ impl Create {
             Kind::Boom => spec.value(boom::TRACK),
             _ => 1.0,
         };
-        let pitch = moved(channel.pitch, track);
+        let pitch = self.moved(channel, track);
+        let whole = (channel.pitch + self.project.pitch).round() as i8;
         // At a key it plays as it stands: the notes under it are then where they were.
-        let key = if spec.kind == Kind::Boom { boom::unfolded(|i| spec.value(i), key) } else { key };
+        let key = if spec.kind == Kind::Boom {
+            let sounds = key.saturating_add_signed(whole);
+            boom::unfolded(|i| spec.value(i), sounds).saturating_add_signed(-whole)
+        } else {
+            key
+        };
         let file = aside("create-keep", move || written(&dir, &note(&spec, key)));
         self.panel.keeping = Some(Keeping { id, name, pitch, key, file });
     }
@@ -280,6 +292,14 @@ mod tests {
         s.create_press(Cr::Sound(Sp::Preset(techno as u16)), (0.0, 0.0));
         s.create_release(Cr::Sound(Sp::Preset(techno as u16)), (0.0, 0.0));
         assert_eq!(s.create.project.channels[c].spec(), Some(PRESETS[techno].spec()));
+        // The song moved up two semitones, a drum that is the same on every key has to be moved as far.
+        let mut s = open("Boom kick");
+        let c = s.create.channel;
+        (s.create.project.root, s.create.project.pitch) = (9, 2.0);
+        s.create.project.channels[c].turn(boom::TRACK, 0.0);
+        s.with_create(|c, s| c.press(s, Cr::Sound(Sp::InKey)));
+        let spec = s.create.project.channels[c].spec().unwrap();
+        assert_eq!(spec.value(boom::PITCH), 35.0, "a B, as an A of the song's is heard");
         let mut s = open("808 classic");
         paint_at(&mut s, 1920.0, 1080.0);
         assert!(s.rect_of(Target::Create(Cr::Sound(Sp::InKey))).is_none(), "a bass line is in key by its notes");
@@ -328,7 +348,14 @@ mod tests {
         s.create.keep_note_in(dir.clone());
         wait(&mut s);
         assert_eq!(s.create.project.channels[s.create.channel].step_key(), 36);
-        let was = was + 2;
+        // Three down it plays the A over the C: folded once, not twice.
+        s.create.channel -= 1;
+        let c = s.create.channel;
+        s.create.project.channels[c].pitch = -3.0;
+        s.create.keep_note_in(dir.clone());
+        wait(&mut s);
+        assert_eq!(s.create.project.channels[s.create.channel].step_key(), 48);
+        let was = was + 3;
         // Whoever has gone on to another channel stays there, and another project gets nothing of this one's.
         s.create.channel = from;
         s.create.keep_note_in(dir.clone());

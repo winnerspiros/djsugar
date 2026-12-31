@@ -370,10 +370,12 @@ impl Boom {
         let left = h.knock;
         // A chirp falls through its pitch as it goes.
         let speed = if kind == 4 { step * (0.15 + 2.5 * left * left) } else { step };
-        h.tones = [wrapped(a + speed.min(0.45)), wrapped(b + (speed * 1.71).min(0.45))];
+        // Beside it an octave under it for the beater, and a tone out of tune with it for the wood.
+        let beside = if kind == 1 { 0.5 } else { 1.71 };
+        h.tones = [wrapped(a + speed.min(0.45)), wrapped(b + (speed * beside).min(0.45))];
         match kind {
             0 => fast_sin(a + 0.25),
-            1 => 0.5 * fast_sin(a * 0.5) + h.knocks.run(0, white).low * 1.6,
+            1 => 0.5 * fast_sin(b) + h.knocks.run(0, white).low * 1.6,
             2 => 0.65 * fast_sin(a) + 0.45 * fast_sin(b),
             3 => h.knocks.run(0, white).band * 2.2,
             4 => fast_sin(a),
@@ -462,7 +464,16 @@ impl Instrument for Boom {
 
     fn set(&mut self, index: usize, value: f32) {
         let Some(d) = PARAMS.get(index) else { return };
+        let was = self.p[index];
         self.p[index] = value.clamp(d.min, d.max);
+        // What sounds goes along; what it has to stay under is for the next note struck.
+        if index == PITCH || index == TRACK {
+            let by = self.p[index] - was;
+            for h in self.hits.iter_mut().filter(|h| h.on) {
+                let by = if index == PITCH { by } else { by * (f32::from(h.key) - f32::from(HOME)) };
+                (h.from, h.to) = (h.from + by, h.to + by);
+            }
+        }
         if [WEIGHT, LOW_CUT].contains(&index) {
             self.shelves();
         }
@@ -710,6 +721,29 @@ mod tests {
         let [struck, _] = render(&mut b, 24_000);
         assert!((key_of(&struck[4800..]) - 43.0).abs() < 0.05);
         assert_eq!(b.hits.iter().filter(|h| h.on).count(), 1, "the one before is cut short");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_sounding_note_goes_along_with_its_pitch_knob() {
+        let mut b = bare(&[]);
+        b.note_on(36, 1.0);
+        render(&mut b, 4800);
+        b.set(PITCH, 55.0);
+        assert!((key_of(&render(&mut b, 24_000)[0]) - 31.0).abs() < 0.05);
+        b.set(TRACK, 0.5);
+        assert!((key_of(&render(&mut b, 24_000)[0]) - 43.0).abs() < 0.05, "twelve of the twenty four under middle C");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_beater_swings_both_ways() {
+        let knock = [(SUSTAIN, 0.0), (HOLD, 0.0), (DECAY, 0.05), (KNOCK, 1.0), (KNOCK_LEVEL, 1.0), (KNOCK_TIME, 0.5)];
+        let mut b = bare(&[&knock[..], &[(KNOCK_PITCH, 81.0)]].concat());
+        b.note_on(36, 1.0);
+        let [l, _] = render(&mut b, 9600);
+        let mean = l[2400..].iter().sum::<f32>() / 7200.0;
+        assert!(mean.abs() < 0.02 * peak(&l[2400..]).max(0.1), "{mean} of {}", peak(&l[2400..]));
     }
 
     #[test]

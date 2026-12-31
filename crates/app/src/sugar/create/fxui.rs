@@ -625,7 +625,7 @@ impl Create {
             }
             Fx::Pad(a, b) => self.pad_press(a, b),
             Fx::Grip => self.grip_press(),
-            Fx::Bars(n) => self.set_bars(n),
+            Fx::Bars(n) => self.set_bars(s, n),
             Fx::Draw => {
                 self.edit();
                 self.fx.pen = Some(self.tap);

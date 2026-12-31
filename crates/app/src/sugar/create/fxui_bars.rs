@@ -30,11 +30,12 @@ impl Create {
     }
 
     /// The drawbars put as [`SETTINGS`] has them.
-    pub(super) fn set_bars(&mut self, n: u8) {
+    pub(super) fn set_bars(&mut self, s: &mut State, n: u8) {
         let Some((_, bars)) = SETTINGS.get(usize::from(n)) else { return };
         self.edit();
         let channel = &mut self.project.channels[self.channel];
         bars.iter().enumerate().for_each(|(i, v)| channel.turn(i, f32::from(*v)));
+        self.start(s);
         self.audition();
     }
 
