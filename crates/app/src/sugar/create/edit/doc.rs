@@ -88,7 +88,7 @@ impl PartialEq for Doc {
 }
 
 /// The pieces of `all` between frames `r`.
-fn cut(all: &[Piece], r: &Range<usize>) -> Vec<Piece> {
+pub fn cut(all: &[Piece], r: &Range<usize>) -> Vec<Piece> {
     let mut at = 0;
     let mut out = Vec::new();
     for p in all {

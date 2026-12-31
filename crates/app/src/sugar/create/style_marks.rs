@@ -4,7 +4,7 @@ use super::style::Icon;
 use super::{
     Cr,
     browser::Br,
-    edit::{Act, Ed},
+    edit::{Act, Ed, Pick},
     fxui::Fx,
     mixer::Mx,
     pads::Pd,
@@ -262,59 +262,104 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
         Ed::History => (Icon::Undo, 3),
         Ed::Cut => (Icon::Split, 1),
         Ed::Copy => (Icon::Clone, 1),
-        Ed::Paste | Ed::PasteMix => (Icon::Paste, 1),
+        Ed::Paste | Ed::Over => (Icon::Paste, 1),
+        Ed::PasteMix => (Icon::Stems, 1),
+        Ed::Repeat => (Icon::Rotate, 1),
+        Ed::Blank => (Icon::Plus, 1),
         Ed::Delete => (Icon::Delete, 1),
         Ed::Crop => (Icon::Fit, 1),
-        Ed::Mark | Ed::Flags => (Icon::Mark, 1),
-        Ed::Region => (Icon::Select, 1),
-        Ed::Try(_) => (Icon::Volume, 2),
-        Ed::Learn => (Icon::Mic, 2),
-        Ed::Beats | Ed::Hits => (Icon::Steps, 2),
-        Ed::NewChannel => (Icon::Rack, 2),
-        Ed::ToSong => (Icon::Song, 2),
-        Ed::ToFile | Ed::Files | Ed::Keep => (Icon::Save, 2),
-        Ed::Do(a) => (
-            match a {
-                Act::Gain | Act::Normalize | Act::Loudness => Icon::Volume,
-                Act::FadeIn | Act::FadeOut | Act::Width => Icon::Fade,
-                Act::Reverse | Act::Swap | Act::Invert => Icon::Reverse,
-                Act::Mono | Act::Centre => Icon::Link,
-                Act::Silence => Icon::Mute,
-                Act::Stretch | Act::Speed => Icon::Length,
-                Act::FitTempo => Icon::Tempo,
-                Act::FitKey => Icon::Key,
-                Act::Denoise | Act::Declick | Act::Declip | Act::Dehum => Icon::Wand,
-                Act::Gate => Icon::Filter,
-                Act::TrimEnds => Icon::Fit,
-                Act::Erase => Icon::Eraser,
-                Act::Isolate => Icon::Select,
-                Act::BoxGain => Icon::Volume,
-                Act::Effect | Act::Drawn | Act::Match | Act::Tune => Icon::Check,
-                Act::Round => Icon::Loop,
-                Act::Voice => Icon::Mic,
-                Act::NoVoice => Icon::Stems,
+        Ed::Smooth => (Icon::Slide, 1),
+        Ed::Mark => (Icon::Mark, 2),
+        Ed::Again => (Icon::Rotate, 2),
+        Ed::Gaps => (Icon::Shrink, 3),
+        Ed::Pick(p) => (
+            match p {
+                Pick::Half => Icon::Shrink,
+                Pick::Double => Icon::Length,
+                Pick::Along(by) => {
+                    if by < 0 {
+                        Icon::Left
+                    } else {
+                        Icon::Right
+                    }
+                }
+                Pick::Part(by) => {
+                    if by < 0 {
+                        Icon::Prev
+                    } else {
+                        Icon::Next
+                    }
+                }
+                Pick::Step => Icon::Select,
+                Pick::Rest => Icon::End,
+                Pick::Before => Icon::Start,
             },
-            2,
+            4,
         ),
-        Ed::Draw(_) => (Icon::Pencil, 1),
-        Ed::Curve => (Icon::Slide, 1),
+        Ed::Side => (Icon::Solo, 1),
+        Ed::Curve => (Icon::Slide, 5),
+        Ed::Draw(_) => (Icon::Pencil, 6),
+        Ed::Try(_) => (Icon::Volume, 2),
+        Ed::First => (Icon::Play, 1),
+        Ed::Learn => (Icon::Mic, 1),
+        Ed::Like => (Icon::Star, 5),
+        Ed::Beats | Ed::Hits | Ed::Grid => (Icon::Steps, 2),
         Ed::Notes => (Icon::Note, 2),
-        Ed::Grid => (Icon::Metre, 2),
+        Ed::Unmark => (Icon::Close, 2),
+        Ed::Each => (Icon::Stems, 3),
+        Ed::Keys => (Icon::Piano, 4),
+        Ed::Channels | Ed::NewChannel => (Icon::Rack, 4),
+        Ed::SetLoop => (Icon::Loop, 5),
+        Ed::ToSong => (Icon::Song, 4),
+        Ed::ToFile | Ed::Keep => (Icon::Save, 4),
+        Ed::Do(a) => work(a),
+        Ed::Flags => (Icon::Mark, 2),
+        Ed::Region => (Icon::Select, 2),
         Ed::Quantize => (Icon::Snap, 2),
         Ed::Warp => (Icon::Length, 1),
         Ed::Tune => (Icon::Piano, 1),
         Ed::InKey => (Icon::Key, 2),
         Ed::InTune => (Icon::Fit, 2),
-        Ed::Unmark => (Icon::Close, 1),
-        Ed::Each => (Icon::Views, 1),
-        Ed::Again => (Icon::Rotate, 1),
-        Ed::SetLoop => (Icon::Loop, 1),
-        Ed::Like => (Icon::Eye, 2),
-        Ed::Keys => (Icon::Keys, 2),
-        Ed::Channels => (Icon::Rack, 2),
+        Ed::Vowels => (Icon::Mic, 3),
+        Ed::Files => (Icon::Save, 4),
         Ed::Picked => (Icon::Sound, 1),
         _ => return None,
     })
+}
+
+/// The mark of the audio editor's work on a sound.
+fn work(a: Act) -> (Icon, u8) {
+    match a {
+        Act::Silence => (Icon::Mute, 2),
+        Act::Reverse => (Icon::Reverse, 2),
+        Act::TrimEnds => (Icon::Fit, 3),
+        Act::Gain => (Icon::Volume, 2),
+        Act::Normalize => (Icon::Peak, 2),
+        Act::Loudness => (Icon::Tempo, 2),
+        Act::FadeIn => (Icon::Fade, 5),
+        Act::FadeOut => (Icon::FadeOut, 5),
+        Act::Centre => (Icon::Middle, 7),
+        Act::Even => (Icon::Mixer, 7),
+        Act::Swap => (Icon::Swap, 7),
+        Act::Mono => (Icon::Link, 7),
+        Act::Invert => (Icon::Bass, 7),
+        Act::Width | Act::Stretch => (Icon::Length, 7),
+        Act::Speed => (Icon::Tempo, 7),
+        Act::FitTempo | Act::FitBeats => (Icon::Fit, 7),
+        Act::FitKey => (Icon::Key, 7),
+        Act::Denoise => (Icon::Wand, 1),
+        Act::Declick => (Icon::Eraser, 2),
+        Act::Declip => (Icon::Peak, 2),
+        Act::Dehum | Act::Gate => (Icon::Filter, 2),
+        Act::Erase => (Icon::Eraser, 4),
+        Act::Isolate => (Icon::Select, 4),
+        Act::BoxGain => (Icon::Volume, 4),
+        Act::Effect | Act::Drawn | Act::Tune => (Icon::Check, 2),
+        Act::Match => (Icon::Link, 5),
+        Act::Round => (Icon::Slide, 5),
+        Act::Voice => (Icon::Mic, 3),
+        Act::NoVoice => (Icon::Mute, 3),
+    }
 }
 
 fn rec(t: Rc) -> Option<(Icon, u8)> {

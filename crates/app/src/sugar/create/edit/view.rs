@@ -9,8 +9,8 @@ use sugar_ui::{Painter, Style};
 use super::super::{Cr, hit, kit};
 use super::doc::Peak;
 use super::row::{self, Item};
-use super::{Act, Blob, Ed, Grab, Lane, NEAR, PICKS, Par, Session, Snap, clock, ops, spectrum};
-use crate::create::{CURVES, KNOBS, effect_kind, insert_name, look, render};
+use super::{Act, Blob, Ed, Grab, Lane, NEAR, PICKS, Par, Pick, Session, Snap, clock, level, ops, spectrum};
+use crate::create::{KNOBS, effect_kind, insert_name, look, render};
 use crate::state::{State, Target};
 use crate::sugar::fade;
 use kit::{Look, TOUCH};
@@ -43,28 +43,52 @@ fn within(a: (f32, f32), b: (f32, f32), (lo, hi): (f32, f32)) -> Option<((f32, f
     (b.0 > lo && a.0 < hi).then(|| (cut(a), cut(b)))
 }
 
+/// `v` with its sign when `signed`, and a tenth only when it is not whole.
+fn num(v: f32, signed: bool) -> String {
+    let places = usize::from((v - v.round()).abs() > 0.04);
+    if signed { format!("{v:+.places$}") } else { format!("{v:.places$}") }
+}
+
 impl Session {
-    /// The open tab's buttons.
-    pub(super) fn tools(&self, clip: bool, like: Option<&str>) -> Vec<Item<'static>> {
+    /// The open tab's buttons; `clip` when there is something to paste, `smooth` when joins are led over.
+    pub(super) fn tools(&self, clip: bool, smooth: bool, like: Option<&str>) -> Vec<Item<'static>> {
         use row::{button, plain, stepper};
         let ed = Cr::Edit;
         let act = |l: &'static str, a: Act| plain(l, ed(Ed::Do(a)));
         let step = |l: String, p: Par| stepper(l, ed(Ed::Step(p, -1)), ed(Ed::Step(p, 1)));
         let v = |p| self.val(p);
         let lit = |on: bool| if on { Look::On(kit::SUGAR) } else { Look::Quiet };
+        let side = self.side.map_or(0, |right| 1 + usize::from(right));
         match self.tab {
             0 => {
+                let pick = |l: &'static str, p| plain(l, ed(Ed::Pick(p)));
                 let mut all: Vec<Item<'static>> =
                     [("Cut", Ed::Cut), ("Copy", Ed::Copy)].map(|(l, t)| plain(l, ed(t))).into();
                 if clip {
-                    all.extend([plain("Paste", ed(Ed::Paste)), plain("Mix in", ed(Ed::PasteMix))]);
+                    all.extend(
+                        [("Paste", Ed::Paste), ("Paste over", Ed::Over), ("Mix in", Ed::PasteMix)]
+                            .map(|(l, t)| plain(l, ed(t))),
+                    );
                 }
+                all.extend([plain("Repeat", ed(Ed::Repeat)), plain("Add silence", ed(Ed::Blank))]);
                 all.extend([plain("Delete", ed(Ed::Delete)), plain("Crop", ed(Ed::Crop))]);
+                all.push(button("Smooth cuts", lit(smooth), ed(Ed::Smooth)));
+                if smooth {
+                    all.push(step(self.join().0.into(), Par::Join));
+                }
                 all.extend([act("Silence", Act::Silence), act("Reverse", Act::Reverse)]);
                 all.extend([act("Fade in", Act::FadeIn), act("Fade out", Act::FadeOut), plain("Mark", ed(Ed::Mark))]);
                 if let Some(op) = &self.last {
                     all.push(plain(format!("Again: {}", op.name()), ed(Ed::Again)));
                 }
+                all.extend([act("Trim ends", Act::TrimEnds), plain("Shorten gaps", ed(Ed::Gaps))]);
+                all.push(step(format!("Gaps {:.1} s", v(Par::Gap)), Par::Gap));
+                all.push(step(format!("Under {} dB", num(v(Par::Gate), false)), Par::Gate));
+                all.extend([pick("Halve", Pick::Half), pick("Double", Pick::Double)]);
+                all.extend([pick("Back", Pick::Along(-1)), pick("On", Pick::Along(1))]);
+                all.extend([pick("Part before", Pick::Part(-1)), pick("Part after", Pick::Part(1))]);
+                all.extend([pick("To start", Pick::Before), pick("To end", Pick::Rest)]);
+                all.extend([pick("Pick", Pick::Step), step(self.grid().into(), Par::Grid)]);
                 all
             }
             // Drawing, only what is drawn is on hand.
@@ -76,24 +100,29 @@ impl Session {
                 button("Put on", Look::Main(kit::SUGAR), ed(Ed::Do(Act::Drawn))),
             ],
             1 => vec![
+                button(["Both sides", "Left only", "Right only"][side], lit(side > 0), ed(Ed::Side)),
+                button("Hear first", lit(self.first), ed(Ed::First)),
+                act("Gain", Act::Gain),
+                step(format!("{} dB", num(v(Par::Gain), true)), Par::Gain),
+                act("Normalize", Act::Normalize),
+                step(format!("{} dB peak", num(v(Par::Peak), false)), Par::Peak),
+                act("Loudness", Act::Loudness),
+                step(format!("{} LUFS", num(v(Par::Loudness), false)), Par::Loudness),
+                act("Fade in", Act::FadeIn),
+                act("Fade out", Act::FadeOut),
+                plain(if self.s_curve { "S shape" } else { "One bend" }, ed(Ed::Curve)),
+                step(format!("Bend {}", num(v(Par::Bend), true)), Par::Bend),
+                step(format!("From {:.0}%", v(Par::Floor)), Par::Floor),
                 plain("Draw volume", ed(Ed::Draw(Lane::Volume))),
                 plain("Draw pan", ed(Ed::Draw(Lane::Pan))),
                 plain("Draw pitch", ed(Ed::Draw(Lane::Pitch))),
-                step(format!("{:+.0} dB", v(Par::Gain)), Par::Gain),
-                act("Gain", Act::Gain),
-                step(format!("{:.0} dB peak", v(Par::Peak)), Par::Peak),
-                act("Normalize", Act::Normalize),
-                step(format!("{:.0} LUFS", v(Par::Loudness)), Par::Loudness),
-                act("Loudness", Act::Loudness),
-                act("Fade in", Act::FadeIn),
-                act("Fade out", Act::FadeOut),
-                plain(format!("Curve {}", CURVES[usize::from(self.curve)]), ed(Ed::Curve)),
-                step(format!("{:.0}% wide", v(Par::Width)), Par::Width),
-                act("Width", Act::Width),
+                act("DC offset", Act::Centre),
+                act("Even sides", Act::Even),
+                act("Swap sides", Act::Swap),
                 act("Mono", Act::Mono),
-                act("Swap L/R", Act::Swap),
                 act("Invert", Act::Invert),
-                act("Centre", Act::Centre),
+                act("Width", Act::Width),
+                step(format!("{:.0}% wide", v(Par::Width)), Par::Width),
             ],
             // A tune's notes open, only what moves them is on hand.
             TIME if self.tune.is_some() => vec![
@@ -110,13 +139,13 @@ impl Session {
                     plain("Notes", ed(Ed::Tune)),
                     button("Warp", lit(self.warping), ed(Ed::Warp)),
                     stepper(self.nature.name(), ed(Ed::Kind(-1)), ed(Ed::Kind(1))),
-                    step(format!("Length {:.0}%", v(Par::Length)), Par::Length),
-                    step(format!("Pitch {:+.0}", v(Par::Pitch)), Par::Pitch),
+                    step(format!("Length {}%", num(v(Par::Length), false)), Par::Length),
+                    step(format!("Pitch {}", num(v(Par::Pitch), true)), Par::Pitch),
                     step(format!("Fine {:+.0}", v(Par::Cents)), Par::Cents),
                     button("Keep vowels", lit(self.vowels), ed(Ed::Vowels)),
                 ];
                 if self.vowels {
-                    all.push(step(format!("Vowels {:+.0}", v(Par::Vowels)), Par::Vowels));
+                    all.push(step(format!("Vowels {}", num(v(Par::Vowels), true)), Par::Vowels));
                 }
                 let beats = match v(Par::Beats) {
                     0.0 => "Nearest beat".into(),
@@ -129,7 +158,7 @@ impl Session {
                     act("Fit key", Act::FitKey),
                     step(beats, Par::Beats),
                     act("Fit beats", Act::FitBeats),
-                    step(format!("Tape {:.0}%", v(Par::Speed)), Par::Speed),
+                    step(format!("Tape {}%", num(v(Par::Speed), false)), Par::Speed),
                     act("Speed", Act::Speed),
                 ]);
                 all
@@ -187,7 +216,7 @@ impl Session {
                 step(format!("Sense {:.0}%", v(Par::Sense)), Par::Sense),
                 plain("Hits", ed(Ed::Hits)),
                 plain("Notes", ed(Ed::Notes)),
-                step(GRIDS[(v(Par::Grid) as usize).min(GRIDS.len() - 1)].into(), Par::Grid),
+                step(self.grid().into(), Par::Grid),
                 plain("Grid", ed(Ed::Grid)),
                 step(format!("Pull {:.0}%", v(Par::Pull)), Par::Pull),
                 plain("Quantize", ed(Ed::Quantize)),
@@ -208,6 +237,11 @@ impl Session {
                 plain("Save each region", ed(Ed::Files)),
             ],
         }
+    }
+
+    /// A step of the grid as a note.
+    fn grid(&self) -> &'static str {
+        GRIDS[(self.val(Par::Grid) as usize).min(GRIDS.len() - 1)]
     }
 
     /// The effect's knobs, as many as fit; the rest a page on.
@@ -239,7 +273,8 @@ impl Session {
         }
     }
 
-    pub(super) fn press(&mut self, (x, y): (f32, f32)) {
+    /// A finger, or a pointer with Shift held or not, put down on the waveform.
+    pub(super) fn press(&mut self, (x, y): (f32, f32), shift: bool) {
         self.was = self.sel.clone();
         if let Some(all) = &self.tune {
             let (at, row) = (self.frame_at(x), self.rows_of().1.max(NEAR));
@@ -273,6 +308,15 @@ impl Session {
             self.grab = Some(Grab::Point(i, new));
             return;
         }
+        if shift {
+            self.extend(self.snapped(self.frame_at(x)));
+            self.grab = self.sel.as_ref().map(|r| Grab::Edge(self.anchor == Some(r.start)));
+            return;
+        }
+        self.anchor = None;
+        if self.take_fade((x, y)) {
+            return;
+        }
         let near = |f: usize| (self.x_of(f) - x).abs();
         if let Some(r) = self.sel.clone() {
             let (a, b) = (near(r.start), near(r.end));
@@ -297,6 +341,7 @@ impl Session {
         }
         let to = self.snapped(self.frame_at(x));
         match self.grab {
+            Some(Grab::Fade { .. }) => self.pull_fade(tap, (x, y)),
             Some(Grab::Pick(from, y0)) if (x - tap.0).abs() >= PICKS => {
                 self.sel = Some(from.min(to)..from.max(to)).filter(|r| r.len() > 1);
                 if let Some(r) = &self.sel {
@@ -361,6 +406,7 @@ impl Session {
             // Seen for the first time, or at another width: all of it stays in view if it was.
             self.view(self.from, if all { 0.0 } else { self.per });
         }
+        self.follow(playing);
         self.look();
         self.overview(p, s, playing);
         let ruler = Rect::new(r.x, r.y + OVER, r.w, RULER);
@@ -371,7 +417,7 @@ impl Session {
         let held = Rect::new(ruler.x, ruler.y, ruler.w, RULER + 14.0);
         hit(s, held, Target::Create(Cr::Edit(Ed::Scrub)));
         if self.doc().is_empty() {
-            return kit::centred(p, wave, kit::BODY, "Empty: record with Rec, or paste");
+            return kit::empty(p, wave, kit::Icon::Sound, "No sound yet", "Record with Rec, or paste what was cut");
         }
         let inside = |x: f32| x.clamp(wave.x, wave.x + wave.w);
         if let Some(q) = &self.sel {
@@ -430,6 +476,7 @@ impl Session {
             line(p, at, 2.0, kit::PLAY);
         }
         self.levels(p, wave);
+        self.draw_fades(p, wave);
         self.told(p, Rect::new(r.x, wave.y + wave.h, r.w, TOLD));
     }
 
@@ -493,6 +540,19 @@ impl Session {
                     p.text_in(a + 3.0, mid - row * 1.2 - 3.0, z - a - 4.0, kit::CAPTION, &told);
                 }
             }
+        }
+    }
+
+    /// Turns the view's page as what plays runs off it; moved away from by hand, it is left there.
+    pub(super) fn follow(&mut self, playing: Option<usize>) {
+        let was = std::mem::replace(&mut self.played, playing);
+        let wide = f64::from(self.wave.w) * self.per;
+        let seen = |at: usize| (self.from..=self.from + wide).contains(&(at as f64));
+        if let (Some(was), Some(at), None) = (was, playing, self.grab)
+            && seen(was)
+            && !seen(at)
+        {
+            self.view(at as f64 - wide * 0.05, self.per);
         }
     }
 
@@ -572,9 +632,10 @@ impl Session {
             if !through {
                 p.rect(r.x, mid - 0.5, r.w, 1.0, 0.0, kit::LINE_SOFT);
             }
+            let high = |v: f32| (v * self.tall).clamp(-1.0, 1.0) * tall;
             let ends = |c: &Peak| {
                 let (lo, hi) = if two { (c[side], c[side + 1]) } else { (c[0].min(c[2]), c[1].max(c[3])) };
-                (mid - hi.clamp(-1.0, 1.0) * tall, mid - lo.clamp(-1.0, 1.0) * tall)
+                (mid - high(hi), mid - high(lo))
             };
             let picked = |x: f32| self.sel.as_ref().is_none_or(|q| x >= self.x_of(q.start) && x <= self.x_of(q.end));
             if self.per < 0.5 {
@@ -584,7 +645,7 @@ impl Session {
                 let near = self.doc().read(first..to + 1);
                 let own = if side == 0 { &near.left } else { &near.right };
                 for (i, v) in own.iter().enumerate() {
-                    let at = (self.x_of(first + i), mid - v.clamp(-1.0, 1.0) * tall);
+                    let at = (self.x_of(first + i), mid - high(*v));
                     if at.0 < r.x || at.0 > r.x + r.w {
                         continue;
                     }
@@ -603,6 +664,8 @@ impl Session {
                 let over = c[0].min(c[2]) < -1.0 || c[1].max(c[3]) > 1.0;
                 let tint = match (over, picked(x)) {
                     _ if through => fade(kit::TEXT, 0x70),
+                    // The side work leaves alone.
+                    _ if two && self.side.is_some_and(|right| right != (side == 2)) => kit::LINE,
                     (true, _) => kit::REC,
                     (_, true) => crate::create::look::mix(kit::AUDIO, kit::TEXT, 0.45),
                     _ => kit::AUDIO,
@@ -697,9 +760,19 @@ impl Session {
             line.push_str("   ");
             line.push_str(&t);
         };
+        if let Some(q) = self.sel.as_ref().filter(|_| self.beat > 0.0) {
+            let beats = d.secs(q.len()) / self.beat;
+            let n = format!("{beats:.2}");
+            let n = n.trim_end_matches('0').trim_end_matches('.');
+            and(format!("{n} {}", if n == "1" { "beat" } else { "beats" }).into());
+        }
         and(format!("peak {:.1} dB", ops::level(self.peak.1)).into());
-        if self.loud.1.is_finite() {
-            and(format!("{:.1} LUFS", self.loud.1).into());
+        let (loud, lean) = self.loud.1;
+        if loud.is_finite() {
+            and(format!("{loud:.1} LUFS").into());
+        }
+        if lean.abs() >= level::LEAN {
+            and(format!("DC {:+.2}%", lean * 100.0).into());
         }
         if let Some((lo, hi)) = self.band {
             and(format!("{lo:.0} to {hi:.0} Hz").into());
@@ -720,6 +793,9 @@ impl Session {
             }
         }
         and(format!("{:.1} kHz", d.rate / 1000.0).into());
+        if self.tall > 1.0 {
+            and(format!("{:.1} times taller", self.tall).into());
+        }
         if let Some(j) = &self.job {
             and(format!("{} {:.0} s...", j.label, crate::clock::elapsed(j.since).as_secs_f32()).into());
         } else if self.dirty() {
@@ -736,7 +812,7 @@ impl Session {
         let w = r.w.min(280.0);
         let b = Rect::new(r.x + r.w - w, r.y, w, n as f32 * TOUCH);
         p.layer();
-        p.outlined(b.x, b.y, b.w, b.h, kit::R3, kit::INK2, 1.0, kit::LINE);
+        kit::sheet(p, b);
         for (row, (i, l)) in labels.iter().enumerate().skip(first).take(n).enumerate() {
             let q = Rect::new(b.x, b.y + row as f32 * TOUCH, b.w, TOUCH);
             if i == self.hist.at() {

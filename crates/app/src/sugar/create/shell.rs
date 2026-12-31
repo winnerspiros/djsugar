@@ -450,13 +450,14 @@ fn hint(t: Cr) -> (&'static str, &'static str) {
         Cr::Roll(pianoroll::Pr::Grid) => ("Draw notes; pull an end for the length; hold for a box", ""),
         Cr::Roll(pianoroll::Pr::Keys) => ("Hear a key; drag to scroll, with Ctrl to zoom", ""),
         Cr::Roll(pianoroll::Pr::Lane) => ("Draw how loud each note is, or what the lane shows", ""),
+        Cr::Edit(t) => super::edit::hints::hint(t),
         _ => ("", ""),
     }
 }
 
 /// The keys as the sheet lists them: where they work, each and what it does.
 type Column = (&'static str, &'static [(&'static str, &'static str)]);
-const KEYS: [Column; 5] = [
+const KEYS: [Column; 6] = [
     (
         "Everywhere",
         &[
@@ -544,6 +545,7 @@ const KEYS: [Column; 5] = [
             ("Delete", "Remove the strip"),
         ],
     ),
+    ("Audio editor", super::edit::hints::KEYS),
 ];
 
 #[cfg(test)]

@@ -14,16 +14,21 @@ use djsugar_studio::warp::Kind as Nature;
 use sugar_layout::Rect;
 use sugar_ui::Painter;
 
-use super::kit::{self, Look, TOUCH};
+use super::kit::{self, Icon, Look, TOUCH};
 use super::record::Dest;
 use super::{Cr, Create, SONG, SOUND, say};
 use crate::create::sound::{Slicing, key_shift};
-use crate::create::{CURVES, Insert, Kind, Note, STEP, Sound, cue, render};
+use crate::create::{Insert, Kind, Note, STEP, Sound, cue, render};
 use crate::state::{Key, Mods, State, Target};
 
 pub mod doc;
+mod fades;
 mod flags;
+pub mod hints;
+mod join;
+mod level;
 mod ops;
+mod pick;
 mod repair;
 pub mod row;
 mod spectrum;
@@ -32,6 +37,7 @@ mod warp;
 
 use doc::{Doc, History, Peak, Piece};
 use ops::{Done, Drawn, Lane, Op, Time, Voices};
+pub use pick::Pick;
 use view::{EFFECT, KNOB, LEAST, OVER, RULER, TOLD};
 
 /// What a press in the editor touched.
@@ -58,12 +64,29 @@ pub enum Ed {
     Copy,
     Paste,
     PasteMix,
+    /// Pasted over what is there, which moves nothing after it.
+    Over,
+    /// The selection once more after itself, and silence put in as long as it.
+    Repeat,
+    Blank,
     Delete,
     Crop,
+    /// Long silences closed up.
+    Gaps,
+    /// Whether joins that jump are led over.
+    Smooth,
+    /// The side worked on: both, the left, the right.
+    Side,
+    Pick(Pick),
     Do(Act),
     /// Worked and played, but not kept.
     Try(Act),
+    /// Whether every button only plays its work.
+    First,
     Step(Par, i8),
+    /// A value pulled up and down, or tapped twice for its start.
+    Turn(Par),
+    /// A fade's shape: one bend, or an S.
     Curve,
     Effect(i8),
     Knob(u8),
@@ -135,6 +158,7 @@ pub enum Act {
     Reverse,
     Invert,
     Centre,
+    Even,
     Swap,
     Mono,
     Width,
@@ -191,10 +215,17 @@ pub enum Par {
     Vowels,
     /// Beats of the song a span is made to last; none for the nearest whole beat.
     Beats,
+    /// A fade's bend, and the level it goes from or to, in percent.
+    Bend,
+    Floor,
+    /// The longest silence left, in seconds.
+    Gap,
+    /// Which of [`JOINS`] a cut is led over.
+    Join,
 }
 
 /// Each value's start, step and ends.
-const PARS: [(f32, f32, f32, f32); 19] = [
+const PARS: [(f32, f32, f32, f32); 23] = [
     (-3.0, 1.0, -48.0, 48.0),
     (-1.0, 1.0, -24.0, 0.0),
     (-14.0, 1.0, -40.0, -6.0),
@@ -214,6 +245,22 @@ const PARS: [(f32, f32, f32, f32); 19] = [
     (0.0, 5.0, -50.0, 50.0),
     (0.0, 1.0, -12.0, 12.0),
     (0.0, 1.0, 0.0, 64.0),
+    (40.0, 10.0, -90.0, 90.0),
+    (0.0, 10.0, 0.0, 90.0),
+    (0.5, 0.1, 0.1, 5.0),
+    (0.0, 1.0, 0.0, JOINS.len() as f32 - 1.0),
+];
+
+/// How long a cut may be led over: a moment for a click, longer to blend two parts.
+const JOINS: [(&str, f32); 8] = [
+    ("4 ms", join::OVER),
+    ("10 ms", 0.01),
+    ("25 ms", 0.025),
+    ("50 ms", 0.05),
+    ("0.1 s", 0.1),
+    ("0.25 s", 0.25),
+    ("0.5 s", 0.5),
+    ("1 s", 1.0),
 ];
 
 /// Where an edge or the cursor goes when it is let near something.
@@ -227,7 +274,15 @@ enum Snap {
     Marks,
 }
 
-const TABS: [&str; 7] = ["Edit", "Level", "Time", "Clean", "Effect", "Slice", "Keep"];
+const TABS: [(Icon, &str); 7] = [
+    (Icon::Split, "Edit"),
+    (Icon::Volume, "Level"),
+    (Icon::Tempo, "Time"),
+    (Icon::Wand, "Clean"),
+    (Icon::Mixer, "Effect"),
+    (Icon::Steps, "Slice"),
+    (Icon::Save, "Keep"),
+];
 
 /// Where the sound came from, and goes back to.
 #[derive(Clone, Debug, PartialEq)]
@@ -271,9 +326,13 @@ enum Got {
     /// Frames to put markers on.
     Marks(Vec<usize>),
     Tune(Vec<Blob>),
+    /// Spans to take out.
+    Gaps(Vec<Range<usize>>),
     Files(Vec<PathBuf>),
 }
 
+/// A span of the document in one of its states.
+type Part = (u64, Range<usize>);
 /// The document's state, first frame, frames to a point and columns a waveform was drawn of.
 type Seen = (u64, f64, f64, usize);
 
@@ -315,6 +374,25 @@ enum Grab {
     Pull(usize, usize),
     /// A note: which, how far it was moved, and where the finger took it.
     Blob(usize, f32, f32),
+    /// A value, and where it stood.
+    Par(Par, f32),
+    /// A fade pulled in from an end: how long it is now, and the bend it began with.
+    Fade {
+        out: bool,
+        len: usize,
+        bend: f32,
+    },
+}
+
+/// Two fingers on the waveform as they met: the frame under their middle, frames to a point, how tall it was drawn
+/// and the gap between them, which is up and down when they lie over one another.
+#[derive(Clone, Copy, Debug)]
+struct Pinch {
+    at: f64,
+    per: f64,
+    tall: f32,
+    gap: f32,
+    upright: bool,
 }
 
 /// The spectrum's picture: which, of what (the document's step, the view and size), and its pixels until drawn.
@@ -339,6 +417,12 @@ pub struct Session {
     /// The pitches picked with it in the spectrum.
     band: Option<(f32, f32)>,
     cursor: usize,
+    /// The end of the selection that stands still while keys or Shift pull the other.
+    anchor: Option<usize>,
+    /// The one side worked on: the left (false) or the right.
+    side: Option<bool>,
+    /// The frame played as the last picture was drawn.
+    played: Option<usize>,
     looped: bool,
     spectral: bool,
     /// The waveform over the spectrum.
@@ -348,7 +432,7 @@ pub struct Session {
     /// The page of the tab's buttons, on a low screen.
     rows: usize,
     vals: [f32; PARS.len()],
-    curve: u8,
+    s_curve: bool,
     fx: Insert,
     /// Its setting picked last; 0 for its own start.
     preset: usize,
@@ -372,7 +456,13 @@ pub struct Session {
     grab: Option<Grab>,
     was: Option<Range<usize>>,
     tapped: Option<(Instant, f32)>,
-    pinch: Option<(f64, f64, f32)>,
+    pinch: Option<Pinch>,
+    /// How many times taller than it is the waveform is drawn.
+    tall: f32,
+    /// Seconds of a beat of the song.
+    beat: f64,
+    /// Work is only heard, and not put on.
+    first: bool,
     list: bool,
     /// Whether the markers' list shows, and its page.
     flagging: bool,
@@ -383,10 +473,10 @@ pub struct Session {
     cols: (Option<Seen>, Vec<Peak>),
     whole: (Option<(u64, usize)>, Vec<Peak>),
     /// The selection's loudest sample, worked out when it changes.
-    peak: (Option<(u64, Range<usize>)>, f32),
-    /// Its loudness in LUFS, worked out behind.
-    loud: (Option<(u64, Range<usize>)>, f32),
-    louding: Option<Slot<f32>>,
+    peak: (Option<Part>, f32),
+    /// Its loudness in LUFS and its DC offset, worked out behind.
+    loud: (Option<Part>, (f32, f32)),
+    louding: Option<Slot<(f32, f32)>>,
     pic: Option<Picture>,
     drawing: Option<Slot<Picture>>,
     pics: u64,
@@ -399,6 +489,8 @@ pub struct Editor {
     opening: Option<(Home, String, Opening)>,
     /// What was cut or copied, kept from one sound to the next.
     clip: Option<(f32, Vec<Piece>)>,
+    /// Joins are left as they fall.
+    rough: bool,
     /// The tone to match others to: of what, and its spectrum once it has been listened to.
     like: Option<(String, Tone)>,
     listening: Option<(String, Slot<Tone>)>,
@@ -445,6 +537,8 @@ fn tidy(name: &str) -> String {
     name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).take(60).collect()
 }
 
+/// The loudness and DC offset of what has not been listened to.
+const UNHEARD: (f32, f32) = (f32::NEG_INFINITY, 0.0);
 /// Longer sound than this is not listened to for its tempo and key.
 const LISTEN: f64 = 900.0;
 
@@ -496,6 +590,9 @@ impl Session {
             sel: None,
             band: None,
             cursor: 0,
+            anchor: None,
+            side: None,
+            played: None,
             looped: false,
             spectral: false,
             both: false,
@@ -503,7 +600,7 @@ impl Session {
             tab: 0,
             rows: 0,
             vals: PARS.map(|p| p.0),
-            curve: 3,
+            s_curve: true,
             fx: Insert::new(4),
             preset: 0,
             drawn: Drawn::default(),
@@ -524,6 +621,9 @@ impl Session {
             was: None,
             tapped: None,
             pinch: None,
+            tall: 1.0,
+            beat: 0.0,
+            first: false,
             list: false,
             flagging: false,
             flag_page: 0,
@@ -532,7 +632,7 @@ impl Session {
             cols: (None, Vec::new()),
             whole: (None, Vec::new()),
             peak: (None, 0.0),
-            loud: (None, f32::NEG_INFINITY),
+            loud: (None, UNHEARD),
             louding: None,
             pic: None,
             drawing: None,
@@ -592,6 +692,11 @@ impl Session {
         self.wave.x + ((frame as f64 - self.from) / self.per) as f32
     }
 
+    /// Draws the waveform `to` times taller than it is, for what is quiet to be seen.
+    fn taller(&mut self, to: f32) {
+        self.tall = to.clamp(1.0, 64.0);
+    }
+
     fn zoom(&mut self, x: f32, by: f64) {
         let at = self.from + f64::from(x - self.wave.x) * self.per;
         self.view(self.from, self.per / by);
@@ -632,11 +737,13 @@ impl Session {
             Act::Gain => Op::Gain(v(Par::Gain)),
             Act::Normalize => Op::Normalize(v(Par::Peak)),
             Act::Loudness => Op::Loudness(v(Par::Loudness)),
-            Act::FadeIn => Op::FadeIn(self.curve),
-            Act::FadeOut => Op::FadeOut(self.curve),
+            Act::FadeIn => Op::Fade(self.fade(false)),
+            Act::FadeOut => Op::Fade(self.fade(true)),
             Act::Reverse => Op::Reverse,
             Act::Invert => Op::Invert,
             Act::Centre => Op::Centre,
+            Act::Even if self.side.is_some() => return Err("Pick both sides first".into()),
+            Act::Even => Op::Even,
             Act::Swap => Op::Swap,
             Act::Mono => Op::Mono,
             Act::Width => Op::Width(v(Par::Width) / 100.0),
@@ -700,9 +807,8 @@ impl Session {
 
     /// Starts `op` over the selection, or each slice of it, on a thread of its own.
     fn work(&mut self, op: Op, want: Want) {
-        let d = self.doc().clone();
-        let span = match (&op, &d.looped) {
-            (Op::Shape(_) | Op::Tune { .. }, _) => 0..d.len(),
+        let span = match (&op, &self.doc().looped) {
+            (Op::Shape(_) | Op::Tune { .. }, _) => 0..self.doc().len(),
             (Op::Round, Some(l)) if self.sel.is_none() => l.span.clone(),
             _ => self.span(),
         };
@@ -712,13 +818,13 @@ impl Session {
     fn work_on(&mut self, op: Op, span: Range<usize>, want: Want) {
         let d = self.doc().clone();
         // What is made for this span alone is not work to do again elsewhere, nor to each slice.
-        let own = matches!(op, Op::Shape(_) | Op::Round | Op::Tune { .. } | Op::Warp { .. });
+        let alone = matches!(op, Op::Shape(_) | Op::Round | Op::Tune { .. } | Op::Warp { .. });
         let label = op.name().to_owned();
-        if want == Want::Apply && !own {
+        if want == Want::Apply && !alone {
             self.last = Some(op.clone());
         }
-        let parts = if self.each && !own { d.regions(&span) } else { Vec::new() };
-        let own = span.clone();
+        let parts = if self.each && !alone { d.regions(&span) } else { Vec::new() };
+        let (own, side) = (span.clone(), self.side);
         let slot = away("create-edit", move || {
             let done = if parts.len() > 1 {
                 op.each(d.rate, parts.len(), |k| d.read(parts[k].clone()))
@@ -727,7 +833,11 @@ impl Session {
                 let ends = own.start.saturating_sub(margin)..(own.end + margin).min(d.len());
                 op.run(&d.read(ends.clone()), own.start - ends.start, ends.end - own.end)
             };
-            done.map(Got::Work)
+            let done = done?;
+            Ok(Got::Work(match side {
+                Some(right) => done.on_side(right, d.read(own))?,
+                None => done,
+            }))
         });
         self.job = Some(Job { want, label, span, slot, since: crate::clock::now() });
     }
@@ -756,11 +866,14 @@ impl Session {
         let at = (self.hist.id(), self.span());
         if self.louding.is_none() && self.grab.is_none() && self.loud.0.as_ref() != Some(&at) {
             let d = self.doc().clone();
-            self.loud = (Some(at.clone()), f32::NEG_INFINITY);
-            if (0.4..LISTEN).contains(&d.secs(at.1.len())) {
+            self.loud = (Some(at.clone()), UNHEARD);
+            let secs = d.secs(at.1.len());
+            if secs > 0.0 && secs < LISTEN {
                 self.louding = Some(away("create-loudness", move || {
                     let s = d.read(at.1);
-                    djsugar_studio::loudness::measure(&s.left, &s.right, s.rate).integrated
+                    // Too short a sound has no loudness of its own.
+                    let loud = (secs >= 0.4).then(|| djsugar_studio::loudness::measure(&s.left, &s.right, s.rate));
+                    (loud.map_or(f32::NEG_INFINITY, |l| l.integrated), level::lean(&s))
                 }));
             }
         }
@@ -842,6 +955,58 @@ impl Session {
                 *k = d.to_unit(v);
             }
         }
+    }
+
+    /// Value `p`, `v` when it was taken, pulled by `(dx, dy)`: a step every few points, a tenth of one when `fine`.
+    fn turn(&mut self, p: Par, v: f32, (dx, dy): (f32, f32), fine: bool) {
+        let (_, step, lo, hi) = PARS[p as usize];
+        let by = (dx - dy) / 10.0;
+        let to = match p {
+            // These are counted, not measured.
+            Par::Grid | Par::Root | Par::Join => v + (by * 0.5).round() * step,
+            _ if fine => ((v + by * step * 0.1) / (step * 0.1)).round() * step * 0.1,
+            _ => ((v + by * step) / step).round() * step,
+        };
+        self.vals[p as usize] = to.clamp(lo, hi);
+    }
+
+    /// Looks for the silences in the selection that are longer than one may be.
+    fn close_gaps(&mut self) {
+        let (d, span) = (self.doc().clone(), self.span());
+        let (over, most) = (djsugar_studio::dsp::db_to_gain(self.val(Par::Gate)), self.val(Par::Gap));
+        let own = span.clone();
+        let slot = away("create-gaps", move || {
+            let gaps = level::gaps(&d.read(own.clone()), over, most);
+            Ok(Got::Gaps(gaps.into_iter().map(|g| g.start + own.start..g.end + own.start).collect()))
+        });
+        let label = "Shorten gaps".into();
+        self.job = Some(Job { want: Want::Apply, label, span, slot, since: crate::clock::now() });
+    }
+
+    /// Takes `gaps` out; the seconds that made, none when there were none.
+    fn closed(&mut self, gaps: &[Range<usize>], smooth: bool) -> Option<f64> {
+        let mut d = self.doc().clone();
+        // From the last, so those before it stay where they are.
+        for g in gaps.iter().rev() {
+            d.replace(g.clone(), Vec::new());
+            if smooth {
+                d.soften(g.start);
+            }
+        }
+        let gone: usize = gaps.iter().map(ExactSizeIterator::len).sum();
+        if let Some(r) = &mut self.sel {
+            r.end -= gone;
+        }
+        let secs = d.secs(gone);
+        (gone > 0).then(|| {
+            self.push("Shorten gaps", d);
+            secs
+        })
+    }
+
+    /// How long cuts and pastes are led over, in words and in seconds.
+    fn join(&self) -> (&'static str, f32) {
+        JOINS[(self.val(Par::Join) as usize).min(JOINS.len() - 1)]
     }
 
     fn dirty(&self) -> bool {
@@ -979,6 +1144,8 @@ impl Create {
                 | Ed::Flags
                 | Ed::FlagPage
                 | Ed::Step(..)
+                | Ed::Turn(_)
+                | Ed::First
         );
         if e.job.is_some() && !looks {
             return say(s, "Still working on the last one".into());
@@ -1016,8 +1183,12 @@ impl Create {
             }
             Ed::Zoom => match e.sel.clone() {
                 Some(r) => e.zoom_to(&r),
-                None => e.view(0.0, 0.0),
+                None => {
+                    e.tall = 1.0;
+                    e.view(0.0, 0.0);
+                }
             },
+            Ed::First => e.first ^= true,
             Ed::All => {
                 e.sel = Some(0..e.doc().len()).filter(|r| !r.is_empty());
                 e.band = None;
@@ -1046,7 +1217,7 @@ impl Create {
             }
             Ed::Tab(n) => (e.tab, e.rows) = (usize::from(n), 0),
             Ed::More => e.rows += 1,
-            Ed::Wave => e.press(tap),
+            Ed::Wave => e.press(tap, self.fine_drag),
             Ed::Overview => {
                 let n = e.doc().len() as f64;
                 let at = f64::from((tap.0 - e.over.x) / e.over.w.max(1.0)) * n;
@@ -1056,12 +1227,45 @@ impl Create {
                 e.grab = Some(Grab::Overview(hold));
                 e.view(at - hold, e.per);
             }
-            Ed::Cut | Ed::Copy | Ed::Delete | Ed::Crop | Ed::Paste | Ed::PasteMix => self.ed_clip(s, t),
+            Ed::Cut
+            | Ed::Copy
+            | Ed::Delete
+            | Ed::Crop
+            | Ed::Paste
+            | Ed::PasteMix
+            | Ed::Over
+            | Ed::Repeat
+            | Ed::Blank => self.ed_clip(s, t),
+            Ed::Gaps => e.close_gaps(),
+            Ed::Smooth => {
+                self.editor.rough ^= true;
+                if self.editor.rough {
+                    say(s, "Cuts are left as they fall".into());
+                }
+            }
+            Ed::Side => {
+                e.side = match e.side {
+                    None => Some(false),
+                    Some(false) => Some(true),
+                    Some(true) => None,
+                }
+            }
+            Ed::Pick(p) => {
+                let grid = self.project.seconds_per_step() * f64::from(e.val(Par::Grid).exp2());
+                if let Err(why) = e.pick(p, grid * f64::from(e.doc().rate)) {
+                    say(s, why.into());
+                }
+            }
             Ed::Do(a) | Ed::Try(a) => {
                 if e.doc().is_empty() {
                     return;
                 }
+                let first = e.first && !matches!(t, Ed::Try(_) | Ed::Do(Act::Drawn));
                 match self.ed_op(a) {
+                    Ok(op) if first => {
+                        self.ed_work(op, Want::Try);
+                        say(s, "Only heard: tap Hear first again, and work is put on".into());
+                    }
                     Ok(op) => self.ed_work(op, if matches!(t, Ed::Try(_)) { Want::Try } else { Want::Apply }),
                     Err(why) => say(s, why),
                 }
@@ -1071,7 +1275,8 @@ impl Create {
                 let v = &mut e.vals[p as usize];
                 *v = (*v + f32::from(by) * step).clamp(lo, hi);
             }
-            Ed::Curve => e.curve = (e.curve + 1) % CURVES.len() as u8,
+            Ed::Turn(p) => e.grab = Some(Grab::Par(p, e.val(p))),
+            Ed::Curve => e.s_curve ^= true,
             Ed::Effect(by) => {
                 let n = EffectKind::ALL.len() as i32;
                 let kind = (i32::from(e.fx.kind) - 1 + i32::from(by)).rem_euclid(n) + 1;
@@ -1201,9 +1406,26 @@ impl Create {
 
     /// Cut, copy, paste and the rest that only moves sound about.
     fn ed_clip(&mut self, s: &mut State, t: Ed) {
+        let beat = self.project.seconds_per_step() * 4.0;
+        let smooth = !self.editor.rough;
         let Some(e) = self.editor.open.as_deref_mut() else { return };
+        let over = e.join().1;
         let mut d = e.doc().clone();
-        if let Ed::Paste | Ed::PasteMix = t {
+        if t == Ed::Blank {
+            if d.rate == 0.0 {
+                d.rate = 48_000.0;
+            }
+            let at = e.sel.as_ref().map_or(e.cursor, |r| r.start);
+            let n = e.sel.as_ref().map_or((beat * f64::from(d.rate)) as usize, |r| r.len());
+            d.replace(at..at, doc::whole(doc::silence(d.rate, n)));
+            if smooth {
+                d.soften(at);
+                d.soften(at + n);
+            }
+            (e.sel, e.cursor) = (Some(at..at + n), at);
+            return e.push("Insert silence", d);
+        }
+        if let Ed::Paste | Ed::PasteMix | Ed::Over = t {
             let Some((rate, pieces)) = self.editor.clip.clone() else {
                 return say(s, "Nothing was cut or copied".into());
             };
@@ -1217,13 +1439,29 @@ impl Create {
             d.rate = d_rate;
             let r = e.sel.clone().unwrap_or(e.cursor..e.cursor);
             let n = doc::length(&pieces);
-            if t == Ed::Paste {
-                d.replace(r.clone(), pieces);
-            } else {
-                d.mix(r.start, &doc::join(d_rate, &pieces));
+            let label = match t {
+                Ed::Paste => {
+                    d.replace(r.clone(), pieces);
+                    "Paste"
+                }
+                Ed::Over => {
+                    // What reaches past the end makes it longer.
+                    let fit = (d.len() - r.start).min(n);
+                    d.replace(r.start..r.start + fit, doc::cut(&pieces, &(0..fit)));
+                    d.replace(r.start + fit..r.start + fit, doc::cut(&pieces, &(fit..n)));
+                    "Paste over"
+                }
+                _ => {
+                    d.mix(r.start, &doc::join(d_rate, &pieces));
+                    "Mix in"
+                }
+            };
+            if smooth && t != Ed::PasteMix {
+                d.lead(r.start, over);
+                d.lead(r.start + n, over);
             }
             e.sel = Some(r.start..r.start + n);
-            return e.push(if t == Ed::Paste { "Paste" } else { "Mix in" }, d);
+            return e.push(label, d);
         }
         let Some(r) = e.sel.clone() else { return say(s, "Drag over a part first".into()) };
         if let Ed::Cut | Ed::Copy = t {
@@ -1236,8 +1474,22 @@ impl Create {
                 (e.cursor, e.sel) = (0, None);
                 "Crop"
             }
+            Ed::Repeat => {
+                let (at, n) = (r.end, r.len());
+                d.replace(at..at, d.slice(r));
+                if smooth {
+                    d.lead(at, over);
+                    d.lead(at + n, over);
+                }
+                (e.cursor, e.sel) = (at, Some(at..at + n));
+                e.show(&(at..at));
+                "Repeat"
+            }
             _ => {
                 d.replace(r.clone(), Vec::new());
+                if smooth {
+                    d.lead(r.start, over);
+                }
                 (e.cursor, e.sel) = (r.start, None);
                 if t == Ed::Cut { "Cut" } else { "Delete" }
             }
@@ -1546,6 +1798,7 @@ impl Create {
         let Some(e) = self.editor.open.as_deref_mut() else { return };
         e.listen();
         e.look();
+        let smooth = !self.editor.rough;
         let Some(got) = e.job.as_ref().and_then(|j| taken(&j.slot)) else { return };
         let Some(job) = e.job.take() else { return };
         match (got, job.want) {
@@ -1562,6 +1815,13 @@ impl Create {
                 let n = e.marked(&job.label, &job.span, marks);
                 say(s, format!("{n} slices"));
             }
+            (Ok(Got::Gaps(gaps)), _) => match e.closed(&gaps, smooth) {
+                Some(secs) => {
+                    let silences = if gaps.len() == 1 { "silence" } else { "silences" };
+                    say(s, format!("{} {silences} closed up, {secs:.1} s shorter", gaps.len()));
+                }
+                None => say(s, "No silence is that long here".into()),
+            },
             (Ok(Got::Work(done)), Want::Try) => {
                 let mut d = Doc::new(done.sound);
                 if let Some(t) = &done.tail {
@@ -1585,10 +1845,15 @@ impl Create {
                         d.marks.insert(i, to);
                     }
                 }
+                if smooth {
+                    d.soften(job.span.start);
+                    d.soften(job.span.start + n);
+                }
                 if job.label == Op::Shape(Box::default()).name() {
                     (e.drawn, e.drawing_level) = (Drawn::default(), None);
                 }
-                if let Some(r) = &mut e.sel {
+                // A fade pulled in at one end leaves all that was picked picked.
+                if let Some(r) = e.sel.as_mut().filter(|_| n != job.span.len()) {
                     *r = job.span.start..job.span.start + n;
                 }
                 e.push(job.label, d);
@@ -1627,6 +1892,7 @@ impl Create {
                 let at = f64::from((x - e.over.x) / e.over.w.max(1.0)) * e.doc().len() as f64;
                 e.view(at - hold, e.per);
             }
+            (Ed::Turn(p), Some(Grab::Par(_, v))) => e.turn(p, v, (x - tap.0, y - tap.1), self.fine_drag),
             (Ed::Knob(n), Some(Grab::Knob(_, v))) => {
                 if let Some(k) = e.fx.knobs.get_mut(usize::from(n)) {
                     *k = (v + (x - tap.0 - y + tap.1) / 240.0).clamp(0.0, 1.0);
@@ -1661,6 +1927,20 @@ impl Create {
             }
             return;
         }
+        if let Some(Grab::Par(p, _)) = grab {
+            let twice = e
+                .tapped
+                .take()
+                .is_some_and(|(when, x)| crate::clock::elapsed(when) < TWICE && (x - tap.0).abs() < 24.0);
+            if (at.0 - tap.0).hypot(at.1 - tap.1) < PICKS {
+                if twice {
+                    e.vals[p as usize] = PARS[p as usize].0;
+                } else {
+                    e.tapped = Some((crate::clock::now(), tap.0));
+                }
+            }
+            return;
+        }
         if e.pinch.take().is_some() || t != Ed::Wave {
             return;
         }
@@ -1679,6 +1959,12 @@ impl Create {
                 d.name_part(now, name);
                 e.push("Move region", d);
             }
+            return;
+        }
+        if let Some(Grab::Fade { .. }) = grab {
+            e.grab = grab;
+            e.drop_fade();
+            e.grab = None;
             return;
         }
         // A tap on a point already there takes it away.
@@ -1700,30 +1986,38 @@ impl Create {
         if twice {
             (e.sel, e.tapped) = (Some(e.doc().region_at(here)).filter(|r| r.len() > 1), None);
         } else {
-            (e.sel, e.band) = (None, None);
+            (e.sel, e.band, e.anchor) = (None, None, None);
             e.cursor = e.snapped(here);
             e.tapped = Some((crate::clock::now(), at.0));
         }
     }
 
-    /// Two fingers on the waveform zoom it by the gap between them and move it with their middle.
+    /// Two fingers on the waveform zoom it by the gap between them and move it with their middle; one over the
+    /// other, they draw it taller.
     pub(super) fn ed_pinch(&mut self, a: (f32, f32), b: (f32, f32)) {
         let Some(e) = self.editor.open.as_deref_mut() else { return };
-        let (gap, mid) = ((a.0 - b.0).abs().max(20.0), (a.0 + b.0) * 0.5);
-        let (at, per, was) = match e.pinch {
+        let (beside, over, mid) = ((a.0 - b.0).abs(), (a.1 - b.1).abs(), (a.0 + b.0) * 0.5);
+        let gap = |upright: bool| if upright { over } else { beside }.max(20.0);
+        let p = match e.pinch {
             Some(p) => p,
             None => {
-                // What the first finger began to pick is taken back.
-                if let Some(Grab::Pick(..) | Grab::Edge(_)) = e.grab.take() {
-                    e.sel = e.was.take();
+                // What the first finger began to pick or put down is taken back.
+                match e.grab.take() {
+                    Some(Grab::Pick(..) | Grab::Edge(_) | Grab::Fade { .. }) => e.sel = e.was.take(),
+                    Some(Grab::Point(i, true)) => drop(e.points().remove(i)),
+                    _ => {}
                 }
-                let p = (e.from + f64::from(mid - e.wave.x) * e.per, e.per, gap);
-                e.pinch = Some(p);
-                p
+                let (at, upright) = (e.from + f64::from(mid - e.wave.x) * e.per, over > beside);
+                *e.pinch.insert(Pinch { at, per: e.per, tall: e.tall, gap: gap(upright), upright })
             }
         };
-        e.view(e.from, per * f64::from(was / gap));
-        e.view(at - f64::from(mid - e.wave.x) * e.per, e.per);
+        let by = gap(p.upright) / p.gap;
+        if p.upright {
+            e.taller(p.tall * by);
+        } else {
+            e.view(e.from, p.per / f64::from(by));
+        }
+        e.view(p.at - f64::from(mid - e.wave.x) * e.per, e.per);
     }
 
     pub(super) fn ed_zoom(&mut self, x: f32, y: f32, by: f32) -> bool {
@@ -1764,6 +2058,13 @@ impl Create {
             Key::Char('c') if m.ctrl => Ed::Copy,
             Key::Char('v') if m.ctrl && m.shift => Ed::PasteMix,
             Key::Char('v') if m.ctrl => Ed::Paste,
+            Key::Char('b') if m.ctrl => Ed::Over,
+            Key::Char('d') if m.ctrl => Ed::Repeat,
+            Key::Char('[') => Ed::Pick(Pick::Half),
+            Key::Char(']') => Ed::Pick(Pick::Double),
+            Key::Char(',') => Ed::Pick(Pick::Along(-1)),
+            Key::Char('.') => Ed::Pick(Pick::Along(1)),
+            Key::Tab => Ed::Pick(Pick::Part(if m.shift { -1 } else { 1 })),
             Key::Char('a') if m.ctrl => Ed::All,
             Key::Char('t') if m.ctrl => Ed::Crop,
             Key::Char('s') if m.ctrl => Ed::Keep,
@@ -1784,23 +2085,17 @@ impl Create {
             Key::Char('z') if !m.ctrl => Ed::Zoom,
             Key::Char(c @ '1'..='7') if !m.ctrl => Ed::Tab(c as u8 - b'1'),
             Key::Char('g') if m.ctrl => Ed::Again,
+            Key::Char('h') if !m.ctrl => Ed::First,
+            Key::Up | Key::Down => {
+                if let Some(e) = self.editor.open.as_deref_mut() {
+                    e.taller(e.tall * if key == Key::Up { 1.5 } else { 1.0 / 1.5 });
+                }
+                return true;
+            }
             Key::Escape | Key::Home | Key::End | Key::Left | Key::Right => {
                 let Some(e) = self.editor.open.as_deref_mut() else { return false };
-                let n = e.doc().len();
-                let by = ((e.per * if m.shift { 100.0 } else { 10.0 }) as usize).max(1);
-                e.cursor = match key {
-                    Key::Home => 0,
-                    Key::End => n,
-                    Key::Left => e.cursor.saturating_sub(by),
-                    Key::Right => (e.cursor + by).min(n),
-                    _ => e.cursor,
-                };
-                (e.sel, e.band, e.list, e.flagging) = (None, None, false, false);
-                // The view follows a cursor that leaves it.
-                let x = e.x_of(e.cursor);
-                if x < e.wave.x || x > e.wave.x + e.wave.w {
-                    e.view(e.cursor as f64 - e.per * f64::from(e.wave.w) * 0.5, e.per);
-                }
+                (e.list, e.flagging) = (false, false);
+                e.walk(key, m);
                 return true;
             }
             _ => return false,
@@ -1814,6 +2109,7 @@ impl Create {
             let name = self.editor.opening.as_ref().map_or("", |o| o.1.as_str());
             return kit::centred(p, r, kit::BODY, &format!("Opening {name}..."));
         };
+        e.beat = self.project.seconds_per_step() * 4.0;
         let playing = self.booth.as_ref().and_then(|b| b.playing());
         let taking = self.rec.recording().then(|| format!("Stop {:.1}s", self.rec.seconds()));
         let snap = match e.snap {
@@ -1837,7 +2133,7 @@ impl Create {
         let r = Rect::new(r.x, r.y + top, r.w, r.h - top);
         // The buttons stand at the bottom, as high as they need; the sound has all the rest.
         let like = self.editor.like.as_ref().map(|l| l.0.as_str());
-        let tools = e.tools(self.editor.clip.is_some(), like);
+        let tools = e.tools(self.editor.clip.is_some(), !self.editor.rough, like);
         let knobs = if e.tab == EFFECT { KNOB + kit::S1 } else { 0.0 };
         let room = r.h - OVER - RULER - TOLD - LEAST - TOUCH - kit::S2 - kit::S1;
         // Too low for the knobs and the buttons at once, they take turns.
@@ -1864,7 +2160,9 @@ impl Create {
             let label = format!("{}/{n}", k + 1);
             kit::button(p, s, b, &label, Look::Quiet, Target::Create(Cr::Edit(Ed::More)));
         }
-        kit::tabs(p, s, tabs, &TABS, (e.tab, e.tab as f32), |n| Target::Create(Cr::Edit(Ed::Tab(n as u8))));
+        let marked = TABS.iter().map(|t| (Some(t.0), t.1));
+        let open = |n| Target::Create(Cr::Edit(Ed::Tab(n as u8)));
+        kit::marked_tabs(p, s, tabs, marked, (e.tab, e.tab as f32), open);
         e.sound(p, s, Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, tabs.y - r.y - kit::S1), playing);
         if e.list {
             e.steps(p, s, Rect::new(r.x + kit::S2, r.y, r.w - 2.0 * kit::S2, tabs.y - r.y - kit::S1));
@@ -1946,6 +2244,7 @@ mod tests {
     fn a_part_dragged_over_is_cut_pasted_undone_and_the_channel_keeps_the_result() {
         let (mut s, dir) = opened("cut", (0..RATE).map(|i| i as f32 / RATE as f32).collect());
         ed(&mut s).snap = Snap::Off;
+        press(&mut s, Ed::Smooth);
         drag(&mut s, 0.25, 0.5);
         let r = ed(&mut s).sel.clone().expect("picked");
         assert!(r.start.abs_diff(2_000) < 12 && r.end.abs_diff(4_000) < 12, "{r:?}");
@@ -1976,6 +2275,11 @@ mod tests {
     #[test]
     fn work_runs_away_from_the_screen_and_an_unkept_sound_asks_before_it_goes() {
         let (mut s, dir) = opened("work", vec![0.25; RATE]);
+        press(&mut s, Ed::First);
+        press(&mut s, Ed::Do(Act::Reverse));
+        settle(&mut s);
+        assert_eq!(ed(&mut s).hist.labels().len(), 1, "heard first, it is not put on");
+        press(&mut s, Ed::First);
         // Work that takes its time: its answer is only put in the slot after the next button is pressed.
         let (slot, since) = (Slot::default(), Instant::now());
         ed(&mut s).job = Some(Job { want: Want::Mark, label: "Slow".into(), span: 0..RATE, slot, since });
@@ -2047,6 +2351,149 @@ mod tests {
         settle(&mut s);
         assert_eq!(ed(&mut s).doc().len(), RATE / 4);
         done(dir);
+    }
+
+    #[test]
+    fn a_part_is_pasted_over_repeated_and_silence_put_in() {
+        let (mut s, dir) = opened("over", (0..RATE).map(|i| i as f32 / RATE as f32).collect());
+        press(&mut s, Ed::Smooth);
+        ed(&mut s).sel = Some(0..1_000);
+        press(&mut s, Ed::Copy);
+        (ed(&mut s).sel, ed(&mut s).cursor) = (None, 4_000);
+        press(&mut s, Ed::Over);
+        let at = |s: &mut State, i: usize| (ed(s).doc().read(i..i + 1).left[0] * RATE as f32).round() as usize;
+        assert_eq!((ed(&mut s).doc().len(), at(&mut s, 4_500), at(&mut s, 5_000)), (RATE, 500, 5_000));
+        (ed(&mut s).sel, ed(&mut s).cursor) = (None, RATE - 400);
+        press(&mut s, Ed::Over);
+        assert_eq!((ed(&mut s).doc().len(), at(&mut s, RATE)), (RATE + 600, 400), "past the end it goes on");
+        ed(&mut s).sel = Some(100..200);
+        press(&mut s, Ed::Repeat);
+        press(&mut s, Ed::Repeat);
+        assert_eq!((ed(&mut s).sel.clone(), at(&mut s, 350), at(&mut s, 401)), (Some(300..400), 150, 201));
+        press(&mut s, Ed::Blank);
+        assert_eq!((ed(&mut s).doc().len(), at(&mut s, 350), at(&mut s, 450)), (RATE + 900, 0, 150));
+        done(dir);
+    }
+
+    #[test]
+    fn a_cut_that_would_click_is_led_over() {
+        let (mut s, dir) = opened("smooth", (0..RATE).map(|i| if i < 4_000 { 0.5 } else { -0.5 }).collect());
+        let jump = |s: &mut State| {
+            let x = ed(s).doc().read(0..usize::MAX).left;
+            x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+        };
+        ed(&mut s).sel = Some(3_000..5_000);
+        press(&mut s, Ed::Delete);
+        assert!(jump(&mut s) < 0.1, "{}", jump(&mut s));
+        // Half of it silenced ends without a jump too.
+        ed(&mut s).sel = Some(1_000..2_000);
+        press(&mut s, Ed::Do(Act::Silence));
+        settle(&mut s);
+        assert!(jump(&mut s) < 0.1 && ed(&mut s).doc().read(1_500..1_501).left[0] == 0.0);
+        done(dir);
+    }
+
+    #[test]
+    fn a_cut_led_over_for_longer_blends_the_two_parts() {
+        let (mut s, dir) = opened("blend", (0..RATE).map(|i| if i < 4_000 { 0.4 } else { 0.2 }).collect());
+        ed(&mut s).vals[Par::Join as usize] = 4.0;
+        ed(&mut s).sel = Some(3_000..5_000);
+        press(&mut s, Ed::Cut);
+        // A tenth of a second at 8 kHz: 400 frames to each side.
+        let x = ed(&mut s).doc().read(0..usize::MAX).left;
+        let level = |i: usize| (x[i] * 100.0).round() as i32;
+        assert_eq!((x.len(), level(2_590), level(3_410)), (6_000, 40, 20));
+        assert!((26..=34).contains(&level(3_000)) && level(2_800) > level(3_200), "{}", level(3_000));
+        done(dir);
+    }
+
+    #[test]
+    fn work_on_one_side_leaves_the_other() {
+        let (mut s, dir) = opened("side", vec![0.2; RATE]);
+        press(&mut s, Ed::Side);
+        press(&mut s, Ed::Do(Act::Silence));
+        settle(&mut s);
+        let x = ed(&mut s).doc().read(0..RATE);
+        assert!(x.left.iter().all(|v| *v == 0.0) && x.right.iter().all(|v| (v - 0.2).abs() < 1e-3));
+        ed(&mut s).vals[Par::Length as usize] = 200.0;
+        press(&mut s, Ed::Do(Act::Stretch));
+        settle(&mut s);
+        assert_eq!(ed(&mut s).doc().len(), RATE, "one side cannot be longer than the other");
+        done(dir);
+    }
+
+    #[test]
+    fn long_silences_are_shortened_and_the_marks_stay_on_their_sound() {
+        let mut x = vec![0.3; RATE * 3];
+        x[RATE..RATE * 2].fill(0.0);
+        let (mut s, dir) = opened("gaps", x);
+        ed(&mut s).cursor = RATE * 2 + 100;
+        press(&mut s, Ed::Mark);
+        press(&mut s, Ed::Gaps);
+        settle(&mut s);
+        let half = RATE / 2;
+        assert_eq!(
+            (ed(&mut s).doc().len(), ed(&mut s).doc().marks.clone()),
+            (RATE * 3 - half, vec![RATE + half + 100])
+        );
+        press(&mut s, Ed::Gaps);
+        settle(&mut s);
+        assert_eq!(ed(&mut s).hist.labels().len(), 3, "nothing more to do is no step");
+        done(dir);
+    }
+
+    #[test]
+    fn a_fade_is_pulled_in_by_its_handle() {
+        let (mut s, dir) = opened("pull", vec![0.4; RATE]);
+        (ed(&mut s).tab, ed(&mut s).snap) = (1, Snap::Off);
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        let (x, y) = ed(&mut s).handles().expect("over the levels")[0];
+        let to = ed(&mut s).x_of(RATE / 4);
+        s.create_press(Cr::Edit(Ed::Wave), (x, y));
+        s.create_drag(Cr::Edit(Ed::Wave), to, y);
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        s.create_release(Cr::Edit(Ed::Wave), (to, y));
+        settle(&mut s);
+        let x = ed(&mut s).doc().read(0..RATE).left;
+        assert!(x[0] == 0.0 && (x[RATE / 8] - 0.2).abs() < 0.01 && x[RATE / 4 + 20] == 0.4, "{}", x[RATE / 8]);
+        assert!(ed(&mut s).hist.labels().last() == Some("Fade in") && ed(&mut s).sel.is_none());
+        done(dir);
+    }
+
+    #[test]
+    fn a_value_is_pulled_and_two_taps_put_it_at_its_start() {
+        let (mut s, dir) = opened("turn", vec![0.1; RATE]);
+        let t = Cr::Edit(Ed::Turn(Par::Gain));
+        let pull = |s: &mut State, by: f32| {
+            s.create_press(t, (100.0, 10.0));
+            s.create_drag(t, 100.0 + by, 10.0);
+            s.create_release(t, (100.0 + by, 10.0));
+        };
+        pull(&mut s, 90.0);
+        assert_eq!(ed(&mut s).val(Par::Gain), 6.0);
+        s.wheel_mods.shift = true;
+        pull(&mut s, -25.0);
+        assert!((ed(&mut s).val(Par::Gain) - 5.7).abs() < 0.11, "a tenth at a time: {}", ed(&mut s).val(Par::Gain));
+        s.wheel_mods.shift = false;
+        pull(&mut s, 0.0);
+        // No finger lands on the same point twice.
+        s.create_press(t, (104.0, 12.0));
+        s.create_release(t, (104.5, 12.0));
+        assert_eq!(ed(&mut s).val(Par::Gain), PARS[0].0);
+        done(dir);
+    }
+
+    #[test]
+    fn the_view_turns_its_page_after_what_plays_unless_moved_away() {
+        let mut e = Session::new(Home::Nowhere, "x".into(), Doc::new(Sample::mono(1_000.0, vec![0.0; 10_000])));
+        e.wave = Rect::new(0.0, 0.0, 500.0, 100.0);
+        e.view(0.0, 1.0);
+        e.follow(Some(490));
+        e.follow(Some(510));
+        assert!(e.from > 400.0 && e.from < 510.0, "{}", e.from);
+        e.view(5_000.0, 1.0);
+        e.follow(Some(520));
+        assert_eq!(e.from, 5_000.0);
     }
 
     #[test]
@@ -2314,11 +2761,24 @@ mod tests {
         s.create.ed_pinch((mid - 50.0, 0.0), (mid + 50.0, 0.0));
         s.create.ed_pinch((mid - 200.0, 0.0), (mid + 200.0, 0.0));
         let e = ed(&mut s);
-        assert!((whole / e.per - 4.0).abs() < 0.01 && e.sel.is_none());
+        assert!((whole / e.per - 4.0).abs() < 0.01 && e.sel.is_none() && e.tall == 1.0);
         assert!(e.frame_at(mid).abs_diff(RATE * 5) < 200, "{}", e.frame_at(mid));
         assert!(s.create.ed_wheel(mid, r.y + 9.0, 1.0, true) && ed(&mut s).per < whole / 4.0);
         let from = ed(&mut s).from;
         assert!(s.create.ed_wheel(mid, r.y + 9.0, -50.0, false) && ed(&mut s).from > from);
+        s.create_release(Cr::Edit(Ed::Wave), (mid, r.y + 9.0));
+        // One over the other, they draw it taller, and a point only just put down goes again.
+        press(&mut s, Ed::Draw(Lane::Volume));
+        s.create_press(Cr::Edit(Ed::Wave), (mid, r.y + 40.0));
+        assert_eq!(ed(&mut s).drawn.volume.len(), 1);
+        let per = ed(&mut s).per;
+        s.create.ed_pinch((mid, r.y), (mid + 9.0, r.y + 40.0));
+        s.create.ed_pinch((mid, r.y), (mid + 9.0, r.y + 120.0));
+        let e = ed(&mut s);
+        assert!((e.tall - 3.0).abs() < 0.01 && e.per == per && e.drawn.is_empty());
+        (e.sel, e.grab) = (None, None);
+        press(&mut s, Ed::Zoom);
+        assert_eq!(ed(&mut s).tall, 1.0, "Fit puts it back");
         done(dir);
     }
 
@@ -2327,7 +2787,7 @@ mod tests {
         let (mut s, dir) = opened("paint", (0..RATE).map(|i| (i as f32 * 0.3).sin()).collect());
         s.create.editor.clip = Some((RATE as f32, ed(&mut s).doc().pieces.clone()));
         for (w, h) in [(772.0, 360.0), (890.0, 411.0), (412.0, 915.0), (1600.0, 1000.0)] {
-            for (tab, name) in TABS.iter().enumerate() {
+            for (tab, (_, name)) in TABS.iter().enumerate() {
                 for spectral in [false, true] {
                     (ed(&mut s).tab, ed(&mut s).spectral) = (tab, spectral);
                     super::super::tests::paint_at(&mut s, w, h);
@@ -2382,7 +2842,7 @@ mod tests {
         for (tag, w, h, scale) in
             [("phone", 2316u32, 1080u32, 2.6f32), ("tall", 1080, 2316, 2.6), ("desktop", 1920, 1080, 1.0)]
         {
-            for (tab, name) in TABS.iter().enumerate() {
+            for (tab, (_, name)) in TABS.iter().enumerate() {
                 (ed(&mut s).tab, ed(&mut s).spectral, ed(&mut s).rows) = (tab, tab == 3, 0);
                 let (lw, lh) = (w as f32 / scale, h as f32 / scale);
                 super::super::tests::paint_at(&mut s, lw, lh);
@@ -2401,6 +2861,15 @@ mod tests {
                     press(&mut s, Ed::Flags);
                 }
             }
+            // A fade out held half pulled in, bent, on one side.
+            (ed(&mut s).tab, ed(&mut s).spectral, ed(&mut s).side) = (1, false, Some(false));
+            super::super::tests::paint_at(&mut s, w as f32 / scale, h as f32 / scale);
+            let (x, y) = ed(&mut s).handles().expect("over the levels")[1];
+            let to = (x - ed(&mut s).wave.w * 0.1, y + 40.0);
+            s.create_press(Cr::Edit(Ed::Wave), (x, y));
+            s.create_drag(Cr::Edit(Ed::Wave), to.0, to.1);
+            super::super::tests::shot(&mut s, (w, h, scale), &format!("{out}/{tag}-edit-fade.ppm"));
+            (ed(&mut s).grab, ed(&mut s).side) = (None, None);
         }
         done(dir);
     }
@@ -2469,6 +2938,8 @@ mod tests {
         });
         for op in [
             Op::Gain(-3.0),
+            Op::Centre,
+            Op::Even,
             Op::Denoise(None, 18.0),
             Op::Band((300.0, 900.0), 0.0, 1.0),
             Op::Declick(0.5),
@@ -2481,6 +2952,10 @@ mod tests {
         ] {
             time(op.name(), &mut || drop(op.run(&s, 0, 0)));
         }
+        let lean = |x: &[f32]| x.iter().enumerate().map(|(i, x)| x + (i as f32 * 1e-6).sin() * 0.1).collect();
+        let leant = Sample::stereo(rate, lean(&s.left), lean(&s.right));
+        time("DC offset that wanders", &mut || drop(Op::Centre.run(&leant, 0, 0)));
+        time("find gaps", &mut || drop(level::gaps(&s, 0.01, 0.5)));
         time("find hits", &mut || drop(Onsets::find(&s).at(0.6)));
         time("picture 900 by 300", &mut || {
             let read =
