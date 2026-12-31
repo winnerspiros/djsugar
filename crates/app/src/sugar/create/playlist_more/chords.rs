@@ -222,8 +222,9 @@ pub(super) fn triad_of(pitches: &[u8; 12]) -> Option<(u8, bool)> {
 /// a section too keeps that.
 fn unchord(markers: &mut Vec<Marker>, (from, to): (u32, u32)) {
     let within = |m: &Marker| (from..to).contains(&m.at) && chord_of(&m.name).is_some();
+    // A marker with no name at all names no chord: it stays.
+    markers.retain(|m| !(within(m) && section_name(&m.name).is_empty()));
     markers.iter_mut().filter(|m| within(m)).for_each(|m| m.name = section_name(&m.name).to_owned());
-    markers.retain(|m| !((from..to).contains(&m.at) && m.name.is_empty()));
 }
 
 /// Puts section `name` on the marker at step `at`: before the chord of one that only names a chord, on a new one
