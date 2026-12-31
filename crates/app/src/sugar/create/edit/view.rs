@@ -9,7 +9,7 @@ use sugar_ui::{Painter, Style};
 use super::super::{Cr, hit, kit};
 use super::doc::Peak;
 use super::row::{self, Item};
-use super::{Act, Ed, Grab, NEAR, PICKS, Par, Session, Snap, clock, ops, spectrum};
+use super::{Act, Blob, Ed, Grab, NEAR, PICKS, Par, Session, Snap, clock, ops, spectrum};
 use crate::create::{CURVES, KNOBS, effect_kind, insert_name, look, render};
 use crate::state::{State, Target};
 use crate::sugar::fade;
@@ -92,7 +92,18 @@ impl Session {
                 act("Invert", Act::Invert),
                 act("Centre", Act::Centre),
             ],
+            // A tune's notes open, only what moves them is on hand.
+            2 if self.tune.is_some() => vec![
+                button("Notes", lit(true), ed(Ed::Tune)),
+                step(format!("Pull {:.0}%", v(Par::Pull)), Par::Pull),
+                plain("In key", ed(Ed::InKey)),
+                plain("In tune", ed(Ed::InTune)),
+                plain("Hear", ed(Ed::Try(Act::Tune))),
+                button("Put on", Look::Main(kit::SUGAR), ed(Ed::Do(Act::Tune))),
+            ],
             2 => vec![
+                plain("Notes", ed(Ed::Tune)),
+                button("Warp", lit(self.warping), ed(Ed::Warp)),
                 step(format!("Length {:.0}%", v(Par::Length)), Par::Length),
                 step(format!("Pitch {:+.0}", v(Par::Pitch)), Par::Pitch),
                 plain("Hear", ed(Ed::Try(Act::Stretch))),
@@ -155,6 +166,9 @@ impl Session {
                 plain("Notes", ed(Ed::Notes)),
                 step(GRIDS[(v(Par::Grid) as usize).min(GRIDS.len() - 1)].into(), Par::Grid),
                 plain("Grid", ed(Ed::Grid)),
+                step(format!("Pull {:.0}%", v(Par::Pull)), Par::Pull),
+                plain("Quantize", ed(Ed::Quantize)),
+                button("As drums", lit(self.drums), ed(Ed::Drums)),
                 plain("Clear", ed(Ed::Unmark)),
                 button("Work on each", lit(self.each), ed(Ed::Each)),
                 button("Slices to keys", Look::Main(kit::SUGAR), ed(Ed::Keys)),
@@ -203,6 +217,21 @@ impl Session {
 
     pub(super) fn press(&mut self, (x, y): (f32, f32)) {
         self.was = self.sel.clone();
+        if let Some(all) = &self.tune {
+            let (at, row) = (self.frame_at(x), self.rows_of().1.max(NEAR));
+            let near = |b: &&(usize, &Blob)| (b.1.from..b.1.to).contains(&at);
+            let off = |b: &Blob| (self.key_y(b.key + b.by) - y).abs();
+            let found = all.iter().enumerate().find(|b| near(&b)).filter(|b| off(b.1) <= row);
+            self.grab = found.map(|(i, b)| Grab::Blob(i, b.by, y));
+            return;
+        }
+        let taken = |m: &usize| (self.x_of(*m) - x).abs() < NEAR;
+        if self.warping
+            && let Some(i) = self.doc().marks.iter().position(taken)
+        {
+            self.grab = Some(Grab::Pull(i, self.doc().marks[i]));
+            return;
+        }
         if self.drawing_level.is_some() {
             let (at, high) = (self.frame_at(x), self.height_at(y));
             let near = (f64::from(NEAR) * self.per) as usize;
@@ -254,6 +283,23 @@ impl Session {
                         |y: f32| spectrum::pitch_at(1.0 - ((y - self.wave.y) / self.wave.h.max(1.0)).clamp(0.0, 1.0));
                     let (a, b) = (hz(y0.max(y)), hz(y0.min(y)));
                     self.band = ((y - y0).abs() >= PICKS).then_some((a, b));
+                }
+            }
+            Some(Grab::Pull(i, _)) => {
+                let marks = &self.doc().marks;
+                let lo = i.checked_sub(1).map_or(0, |k| marks[k]) + 1;
+                let hi = marks.get(i + 1).copied().unwrap_or(self.doc().len()).max(lo + 1) - 1;
+                // Onto a beat when beats are snapped to; elsewhere where the finger is.
+                let to = if self.snap == Snap::Beat { to } else { self.frame_at(x) };
+                self.grab = Some(Grab::Pull(i, to.clamp(lo, hi)));
+            }
+            Some(Grab::Blob(i, was, y0)) => {
+                let rows = (y0 - y) / self.rows_of().1.max(1.0);
+                let free = self.snap == Snap::Off;
+                if let Some(b) = self.tune.as_mut().and_then(|t| t.get_mut(i)) {
+                    // To a key, unless snapping is off.
+                    let to = b.key + was + rows;
+                    b.by = (if free { to } else { to.round() } - b.key).clamp(-24.0, 24.0);
                 }
             }
             Some(Grab::Point(i, _)) => {
@@ -312,7 +358,9 @@ impl Session {
         if seen {
             p.layer();
         }
-        if !seen || self.both {
+        if self.tune.is_some() {
+            self.blobs(p, wave);
+        } else if !seen || self.both {
             self.waveform(p, wave, seen);
         }
         let line = |p: &mut Painter, frame: usize, w: f32, tint: u32| {
@@ -326,6 +374,14 @@ impl Session {
             p.rect(a, wave.y + wave.h - 4.0, (b - a).max(1.0), 4.0, 2.0, kit::PLAY);
             line(p, l.span.start, 1.5, fade(kit::PLAY, 0xa0));
             line(p, l.span.end, 1.5, fade(kit::PLAY, 0xa0));
+        }
+        let pulled = match self.grab {
+            Some(Grab::Pull(i, to)) => Some((i, to)),
+            _ => None,
+        };
+        if let Some((i, to)) = pulled {
+            line(p, to, 2.0, kit::SUGAR);
+            line(p, self.doc().marks[i], 1.0, kit::TEXT3);
         }
         for m in &self.doc().marks {
             line(p, *m, 1.0, fade(kit::AUDIO, 0xc0));
@@ -361,6 +417,69 @@ impl Session {
         }
         self.levels(p, wave);
         self.told(p, Rect::new(r.x, wave.y + wave.h, r.w, TOLD));
+    }
+
+    /// The lowest key a tune's rows show, a row's height and how many there are.
+    pub(super) fn rows_of(&self) -> (f32, f32, f32) {
+        let all = self.tune.iter().flatten().flat_map(|b| [b.key, b.key + b.by]);
+        let (lo, hi) = all.fold((f32::MAX, f32::MIN), |(lo, hi), k| (lo.min(k), hi.max(k)));
+        let (lo, hi) = (lo.floor() - 3.0, hi.ceil() + 3.0);
+        let n = (hi - lo).max(14.0);
+        (lo, self.wave.h / n, n)
+    }
+
+    /// The middle of key `k`'s row.
+    pub(super) fn key_y(&self, k: f32) -> f32 {
+        let (lo, row, _) = self.rows_of();
+        self.wave.y + self.wave.h - (k - lo + 0.5) * row
+    }
+
+    /// A tune's notes on the keys' rows, as wide as they last and as thick as they are loud, where they go bright
+    /// and where they were dim.
+    fn blobs(&mut self, p: &mut Painter, r: Rect) {
+        let (lo, row, n) = self.rows_of();
+        for k in 0..n as i32 {
+            let key = lo as i32 + k;
+            let y = r.y + r.h - (k + 1) as f32 * row;
+            if look::black(key.rem_euclid(12) as u8) {
+                p.rect(r.x, y, r.w, row, 0.0, kit::INK1);
+            }
+            if key.rem_euclid(12) == 0 {
+                p.rect(r.x, y + row - 1.0, r.w, 1.0, 0.0, kit::LINE);
+                p.text(r.x + 4.0, y + row - 3.0, kit::CAPTION, &look::name(key.clamp(0, 127) as u8));
+            }
+        }
+        let mut cols = Vec::new();
+        for b in self.tune.iter().flatten() {
+            let (a, z) = (self.x_of(b.from).max(r.x), self.x_of(b.to).min(r.x + r.w));
+            if z - a < 1.0 {
+                continue;
+            }
+            let places =
+                if b.by.abs() > 0.02 { vec![(b.key, false), (b.key + b.by, true)] } else { vec![(b.key, true)] };
+            let wide = 3.0;
+            let count = ((z - a) / wide) as usize;
+            self.doc().columns(self.frame_at(a) as f64, self.per * f64::from(wide), count, &mut cols);
+            for (key, now) in places {
+                let mid = self.key_y(key);
+                if !now {
+                    p.outlined(a, mid - row * 0.5, z - a, row, kit::R1, 0, 1.0, fade(kit::TEXT3, 0x90));
+                    continue;
+                }
+                let tint = if b.by == 0.0 { kit::AUDIO } else { kit::NOTE };
+                p.rect(a, mid - 1.0, z - a, 2.0, 1.0, tint);
+                for (i, c) in cols.iter().enumerate() {
+                    let h = (c[1].max(c[3]).max(-c[0].min(c[2])) * row * 1.4).clamp(1.5, row * 1.2);
+                    p.rect(a + i as f32 * wide, mid - h, wide - 0.5, h * 2.0, 1.0, tint);
+                }
+                if z - a > 34.0 {
+                    let cents = ((key - key.round()) * 100.0).round();
+                    let name = look::name(key.round().clamp(0.0, 127.0) as u8);
+                    let told = if cents.abs() < 3.0 { name } else { format!("{name} {cents:+.0}") };
+                    p.text_in(a + 3.0, mid - row * 1.2 - 3.0, z - a - 4.0, kit::CAPTION, &told);
+                }
+            }
+        }
     }
 
     /// The volume and pan drawn over the sound, the one being drawn on top with its points.

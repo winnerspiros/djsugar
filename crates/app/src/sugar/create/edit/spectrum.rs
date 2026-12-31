@@ -230,46 +230,6 @@ pub fn picture(
     out
 }
 
-/// How long a new pitch must hold to be a new note, in seconds, and how far off it must be in semitones.
-const HOLDS: f64 = 0.05;
-const APART: f32 = 0.6;
-
-/// The frames where each note of a tune starts, sung or played one note at a time.
-pub fn notes(s: &Sample) -> Vec<usize> {
-    use djsugar_engine::karaoke::pitch::{frame_seconds, track};
-    let mono: Vec<f32> = s.left.iter().zip(&s.right).map(|(l, r)| (l + r) * 0.5).collect();
-    let heard = track(&mono, s.rate as u32);
-    let holds = (HOLDS / (frame_seconds(1) - frame_seconds(0))).round() as usize;
-    let mut out = Vec::new();
-    // The note sounding, and how long something else has been heard in its place.
-    let (mut now, mut other): (Option<f32>, usize) = (None, 0);
-    for (i, p) in heard.iter().enumerate() {
-        let same = match (now, p) {
-            (Some(n), Some(p)) => (n - p).abs() <= APART,
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            // The voice wanders: the note is where it is on the whole.
-            now = now.zip(*p).map(|(n, p)| n + (p - n) * 0.1);
-            other = 0;
-            continue;
-        }
-        other += 1;
-        if other < holds {
-            continue;
-        }
-        let mut since: Vec<f32> = heard[i + 1 - other..=i].iter().flatten().copied().collect();
-        since.sort_by(f32::total_cmp);
-        now = since.get(since.len() / 2).copied().filter(|_| since.len() * 2 > other);
-        if now.is_some() {
-            out.push((frame_seconds((i + 1 - other) as u64) * f64::from(s.rate)) as usize);
-        }
-        other = 0;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,20 +287,6 @@ mod tests {
         assert!(power(&left) < -60.0, "only the low tone stays: {}", power(&left));
         let only = band(&s, (2000.0, 4000.0), 1.0, 0.0);
         assert!((power(&only.left[mid]) - power(&tone(3000.0, n, 0.3))).abs() < 0.1);
-    }
-
-    #[test]
-    fn a_tune_is_cut_where_its_notes_change() {
-        // Four notes of 0.4 s, a rest after the second, the last two joined.
-        let mut x = Vec::new();
-        for hz in [220.0, 330.0, 0.0, 262.0, 294.0] {
-            x.extend(tone(hz, 19_200, 0.4));
-        }
-        let got = notes(&Sample::mono(RATE, x));
-        assert_eq!(got.len(), 4, "{got:?}");
-        for (g, w) in got.iter().zip([0, 19_200, 57_600, 76_800]) {
-            assert!(g.abs_diff(w) < 2_000, "{got:?}");
-        }
     }
 
     #[test]
