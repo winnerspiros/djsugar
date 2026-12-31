@@ -512,10 +512,15 @@ impl Instrument for Struck {
     fn note_off(&mut self, key: u8) {
         // The finger lifted is heard too, less than the one put down.
         let lift = self.p[PICK] * 0.35;
-        for v in self.voices.iter_mut().filter(|v| v.on && v.key == key && v.held) {
+        // One held on for its length has had its key up already.
+        let down = |v: &&mut Voice| v.on && v.key == key && v.held && !(v.begun && v.lasts > 0);
+        for v in self.voices.iter_mut().filter(down) {
             // A chord shorter than its strum: every string is struck, and held for as long as its key was.
             if !v.begun {
-                v.lasts = (self.frames - v.born).clamp(1, u64::from(u32::MAX)) as u32;
+                // One let go before is another chord's: this key was not its.
+                if v.lasts == 0 {
+                    v.lasts = (self.frames - v.born).clamp(1, u64::from(u32::MAX)) as u32;
+                }
                 continue;
             }
             (v.held, v.lasts) = (false, 0);
@@ -878,6 +883,17 @@ mod tests {
         assert_eq!(held(&s), [57]);
         render(&mut s, 2400);
         assert!(held(&s).is_empty());
+        // The same key played and let go again changes nothing for one still waiting from before.
+        let mut s = struck(&[(STRUM, 80.0)]);
+        [45, 57].into_iter().for_each(|k| s.note_on(k, 0.8));
+        render(&mut s, 960);
+        s.note_off(57);
+        render(&mut s, 960);
+        s.note_on(57, 0.8);
+        render(&mut s, 960);
+        s.note_off(57);
+        assert!(s.voices.iter().filter(|v| v.on && v.key == 57).all(|v| v.lasts <= 960 || v.begun));
+        let mut s = struck(&[(STRUM, 40.0)]);
         // Stopped while one of those is held, it is let go for good.
         [45, 52, 57].into_iter().for_each(|k| s.note_on(k, 0.8));
         render(&mut s, 2400);

@@ -5779,6 +5779,7 @@ version = "0.1.0"
 name = "sugar-mp3"
 version = "0.1.0"
 dependencies = [
+ "sugar-vorbis",
  "symphonia",
 ]
 

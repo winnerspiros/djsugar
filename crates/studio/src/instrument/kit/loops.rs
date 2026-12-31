@@ -197,9 +197,14 @@ impl Kit {
 
     /// The slice that comes before slice `i` in the loop, whichever pad it is on.
     fn earlier(&self, i: usize) -> Option<usize> {
-        let start = |k: usize| self.slice(k).map_or(0.0, |p| p.0);
-        let from = self.slice(i)?.0;
-        self.places().into_iter().filter(|&k| start(k) < from).max_by(|a, b| start(*a).total_cmp(&start(*b)))
+        // An empty one that starts with it is before it.
+        let place = |k: usize| self.slice(k).map(|p| (p.0, p.1, k));
+        let order = |a: &(f32, f32, usize), b: &(f32, f32, usize)| {
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))
+        };
+        let own = place(i)?;
+        let all = self.places().into_iter().filter_map(place).filter(|p| order(p, &own).is_lt());
+        all.max_by(order).map(|p| p.2)
     }
 
     /// Takes away the cut slice `i` starts at: it goes to the slice before it in the loop, whose pad is given. The
@@ -219,11 +224,14 @@ impl Kit {
     /// unless there is a gap between the two.
     pub fn move_cut(&mut self, i: usize, at: f32) {
         let Some(part) = self.slice(i) else { return };
-        let before = self.earlier(i).and_then(|k| Some((k, self.slice(k)?)));
+        // The one that ends where it starts goes along; else it is kept from what ends before it.
+        let ends = |k: &(usize, (f32, f32))| k.1.0 < part.0 && k.1.1 <= part.0 + 1e-5;
+        let all = self.places().into_iter().filter_map(|k| Some((k, self.slice(k)?))).filter(ends);
+        let before = all.max_by(|a, b| a.1.1.total_cmp(&b.1.1));
         let touches = before.filter(|(_, p)| (p.1 - part.0).abs() < 1e-5);
         let low = match (touches, before) {
             (Some((_, p)), _) => p.0 + LEAST,
-            (None, Some((_, p))) => p.1.min(part.0),
+            (None, Some((_, p))) => p.1,
             _ => 0.0,
         };
         let at = at.clamp(low, (part.1 - LEAST).max(low));
@@ -355,10 +363,20 @@ mod tests {
         // It joins what comes before it in the loop, on the last pad, which then is one pad down.
         assert_eq!((k.join(1), k.sliced()), (Some(2), 3));
         assert_eq!((k.slice(2), k.slice(1), k.slice(0)), (Some((0.0, 0.5)), Some((0.5, 0.75)), Some((0.75, 0.9))));
+        let mut gone = Kit::slices(Path::new("a.wav"), &[(0.0, 0.0), (0.0, 0.5), (0.5, 1.0)], None);
+        assert_eq!((gone.join(1), gone.sliced(), gone.slice(0)), (Some(0), 2, Some((0.0, 0.5))), "an emptied one goes");
         // An empty pad's own strip and key are the slice's that comes onto it.
         (k.pad_mut(3).strip, k.pad_mut(3).key) = (Some(2), Some(70));
         k.cut_at(0.2);
         assert_eq!((k.sliced(), k.pads[3].strip, k.key_of(3)), (4, Some(2), 70));
+        // One on two pads is cut on the pad that was taken hold of, and the one before it follows.
+        let mut k = Kit::slices(Path::new("a.wav"), &four, None);
+        *k.pad_mut(5) = k.pads[1].clone();
+        k.move_cut(5, 0.2);
+        assert_eq!((k.slice(5), k.slice(0)), (Some((0.2, 0.5)), Some((0.0, 0.2))));
+        k.move_cut(5, 0.35);
+        k.move_cut(5, 0.3);
+        assert_eq!((k.slice(5), k.slice(0)), (Some((0.3, 0.5)), Some((0.0, 0.3))), "right and back again");
         // The slice before an emptied pad keeps its end, and the one after goes no further back than that.
         let mut k = Kit::slices(Path::new("a.wav"), &four, None);
         k.pads[2] = Pad::default();

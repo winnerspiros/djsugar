@@ -175,6 +175,7 @@ impl Play {
             "voices": self.voices,
             "glide": self.glide, "root": self.root, "track": self.track, "track_mid": self.track_mid,
             "voicing": self.voicing.to_json(), "run": self.run.to_json(),
+            "follow": self.follow,
         })
     }
 
@@ -192,6 +193,7 @@ impl Play {
             gate: int("gate", 0, 0, 200) as u8,
             cut: int("cut", 0, 0, 99) as u8,
             mono: v.on("mono"),
+            follow: v.on("follow"),
             swing: v.num("swing", 1.0).clamp(0.0, 1.0),
             shift: int("shift", 0, -i64::from(STEP), i64::from(STEP)) as i32,
             chord: Play::CHORDS.iter().position(|c| c.0 == chord).unwrap_or(0) as u8,
@@ -655,15 +657,16 @@ impl Project {
         }
         for s in &mut self.strips {
             s.sends.retain(|x| x.to < strips);
-            s.followers.retain(|f| match f.from {
+            let there = |e: Ear| match e {
                 Ear::Channel(c) => c < channels,
                 Ear::Strip(s) => s < strips,
-            });
+            };
+            s.followers.retain(|f| there(f.from));
             if s.output != NOWHERE && s.output >= strips {
                 s.output = 0;
             }
             for ins in &mut s.inserts {
-                ins.key = ins.key.filter(|&k| k < channels);
+                ins.key = ins.key.filter(|&k| there(k));
                 ins.plugin = ins.plugin.filter(|&p| usize::from(p) < self.plugins.len());
                 ins.impulse = ins.impulse.filter(|&p| usize::from(p) < self.impulses.len());
             }
@@ -679,14 +682,7 @@ impl Project {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        let mut part = path.as_os_str().to_owned();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        std::fs::write(&part, serde_json::to_vec(&self.to_json())?)?;
-        std::fs::rename(&part, path)
+        write_whole(path, &self.to_json())
     }
 
     pub fn load(path: &Path) -> Result<Project, LoadError> {
@@ -733,31 +729,60 @@ impl Project {
     }
 }
 
+/// Writes `v` to `path`: beside it first, so what was there stays whole until all of it is down.
+pub fn write_whole(path: &Path, v: &Value) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    std::fs::write(&part, serde_json::to_vec(v)?)?;
+    std::fs::rename(&part, path)
+}
+
 /// `name` as a file can be called.
 pub fn file_name(name: &str) -> String {
     let safe: String = name.chars().map(|c| if c.is_alphanumeric() || " -()".contains(c) { c } else { '_' }).collect();
     if safe.trim().is_empty() { "Untitled".into() } else { safe.trim().to_owned() }
 }
 
-/// The versions of one project kept as they were saved over.
-const BACKUPS: usize = 10;
-
 /// Keeps the file at `path` in a Backups folder beside it before it is written over or taken away, `now` in seconds;
-/// the oldest of its backups past [`BACKUPS`] go.
-pub fn back_up(path: &Path, now: u64) -> std::io::Result<PathBuf> {
+/// the oldest of its backups past `most` go.
+pub fn back_up(path: &Path, now: u64, most: usize) -> std::io::Result<PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    back_up_as(path, &stem, now, most)
+}
+
+/// [`back_up`] among the versions of the song called `stem`.
+pub fn back_up_as(path: &Path, stem: &str, now: u64, most: usize) -> std::io::Result<PathBuf> {
     let dir = path.with_file_name("Backups");
     std::fs::create_dir_all(&dir)?;
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let to = dir.join(format!("{stem}~{now}.json"));
     std::fs::copy(path, &to)?;
+    prune(&dir, stem, most)?;
+    Ok(to)
+}
+
+/// Keeps `p`, which has no file of its own, among the versions of the song by its name in `dir`'s Backups.
+pub fn keep_version(dir: &Path, p: &Project, now: u64, most: usize) -> std::io::Result<PathBuf> {
+    let (dir, stem) = (dir.join("Backups"), file_name(&p.name));
+    let to = dir.join(format!("{stem}~{now}.json"));
+    p.save(&to)?;
+    prune(&dir, &stem, most)?;
+    Ok(to)
+}
+
+/// Takes away the oldest versions of the song called `stem` in `dir` past `most`.
+fn prune(dir: &Path, stem: &str, most: usize) -> std::io::Result<()> {
     let ours = |p: &PathBuf| p.file_stem().and_then(|s| s.to_str()?.rsplit_once('~')).is_some_and(|s| s.0 == stem);
-    let mut kept: Vec<PathBuf> = std::fs::read_dir(&dir)?.flatten().map(|e| e.path()).filter(ours).collect();
+    let mut kept: Vec<PathBuf> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(ours).collect();
     // The times are of one length, so by name is by age.
     kept.sort();
-    for old in kept.iter().rev().skip(BACKUPS) {
+    for old in kept.iter().rev().skip(most) {
         std::fs::remove_file(old)?;
     }
-    Ok(to)
+    Ok(())
 }
 
 /// The next free version of `path` beside it: "Song.json" to "Song v2.json", "Song v2.json" to "Song v3.json".
@@ -851,6 +876,7 @@ mod tests {
                 run.steps[1] = figure::Step { does: Does::Tie, level: 30, shift: -7, glide: true, hits: 3 };
                 run
             },
+            follow: true,
         };
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {
@@ -902,7 +928,8 @@ mod tests {
             under: true,
             folded: true,
         };
-        p.strips[1].inserts[0] = Insert { off: true, mix: 0.5, delta: true, key: Some(0), ..Insert::new(3) };
+        p.strips[1].inserts[0] =
+            Insert { off: true, mix: 0.5, delta: true, key: Some(Ear::Channel(0)), ..Insert::new(3) };
         p.strips[1].inserts[0].knobs[2] = 0.25;
         p.strips[1].inserts[4].plugin = Some(p.add_plugin(plugin));
         p.strips[1].inserts[5].impulse = Some(p.add_impulse("/rooms/hall.wav".into()));
@@ -997,12 +1024,12 @@ mod tests {
         let song = dir.join("Song.json");
         for n in 0..12 {
             std::fs::write(&song, n.to_string()).unwrap();
-            back_up(&song, 1_000_000_000 + n).unwrap();
+            back_up(&song, 1_000_000_000 + n, 10).unwrap();
         }
         let mut kept: Vec<PathBuf> =
             std::fs::read_dir(dir.join("Backups")).unwrap().map(|e| e.unwrap().path()).collect();
         kept.sort();
-        assert_eq!((kept.len(), std::fs::read_to_string(&kept[0]).unwrap()), (BACKUPS, "2".to_owned()), "the last ten");
+        assert_eq!((kept.len(), std::fs::read_to_string(&kept[0]).unwrap()), (10, "2".to_owned()), "the last ten");
         std::fs::remove_file(&song).unwrap();
         assert_eq!(next_version(&song), dir.join("Song v2.json"));
         p.save(&dir.join("Song v3.json")).unwrap();

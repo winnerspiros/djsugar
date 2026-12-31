@@ -69,7 +69,9 @@ const BAR_SNAP: usize = 1;
 const SIXTEENTHS: usize = 5;
 
 /// The lane under the notes: which of their levels it shows and sets.
-pub const LANES: [&str; 6] = ["Vel", "Pan", "Mod", "Pitch", "Chance", "Rel"];
+pub const LANES: [&str; 7] = ["Vel", "Pan", "Mod", "Pitch", "Chance", "Rel", "Colour"];
+/// The last colour a note can take, as the colour lane counts them: 0 is the channel's own.
+const LAST_COLOUR: f32 = (COLOURS.len() - 1) as f32;
 
 /// Which rows are shown: every key, the scale's, or those with notes.
 pub const FOLDS: [&str; 3] = ["All keys", "Scale keys", "Used keys, drums"];
@@ -561,6 +563,7 @@ pub fn level(n: &Note, lane: usize) -> (f32, i32) {
         3 => ((f32::from(n.fine) + 100.0) / 200.0, n.fine.into()),
         4 => (f32::from(n.chance) / 100.0, n.chance.into()),
         5 => (f32::from(n.release) / 127.0, n.release.into()),
+        6 => (f32::from(n.colour) / LAST_COLOUR, n.colour.into()),
         _ => (f32::from(n.vel) / 127.0, n.vel.into()),
     }
 }
@@ -582,6 +585,7 @@ pub fn set_level(n: &mut Note, lane: usize, u: f32) {
         3 => n.fine = (u * 200.0 - 100.0).round().clamp(-100.0, 100.0) as i8,
         4 => n.chance = (u * 100.0).round().clamp(1.0, 100.0) as u8,
         5 => n.release = (u * 127.0).round() as u8,
+        6 => n.colour = (u * LAST_COLOUR).round().clamp(0.0, LAST_COLOUR) as u8,
         _ => n.vel = (u * 127.0).round().clamp(1.0, 127.0) as u8,
     }
 }
@@ -2636,6 +2640,34 @@ mod tests {
     }
 
     #[test]
+    fn the_colour_lane_gives_notes_their_colours() {
+        let mut s = open(DESK, &[(0, 1, 60), (4, 1, 62), (8, 1, 64)]);
+        s.create_key(Key::Char('['), Mods::default());
+        assert_eq!(LANES[s.create.roll.lane], "Colour", "the last lane, one back from the first");
+        paint_at(&mut s, DESK.0, DESK.1);
+        let v = s.create.roll.lane_r;
+        let x = |s: &State, step: f32| at(s, step, 60).0;
+        let colours = |s: &State| s.create.roll_notes().iter().map(|n| n.colour).collect::<Vec<_>>();
+        let (first, second, third) = (x(&s, 0.0), x(&s, 4.0), x(&s, 8.0));
+        swipe(&mut s, Pr::Lane, &[(first, v.y), (second, v.y)]);
+        assert_eq!(colours(&s), [8, 8, 0], "the top of the lane is the last colour");
+        swipe(&mut s, Pr::Lane, &[(third, v.y + 6.0 + (v.h - 10.0) * 0.5)]);
+        assert_eq!(colours(&s), [8, 8, 4], "half way up, the one in the middle");
+        let foot = (x(&s, 0.0), v.y + v.h);
+        swipe(&mut s, Pr::Lane, &[foot]);
+        assert_eq!(colours(&s), [0, 8, 4], "the foot is the channel's own");
+        undo(&mut s);
+        assert_eq!(colours(&s), [8, 8, 4], "one step of undo a stroke");
+        let mut n = Note::new(0, 1, 60, 100);
+        for c in 0..COLOURS.len() as u8 {
+            n.colour = c;
+            let (u, written) = level(&n, 6);
+            set_level(&mut n, 6, u);
+            assert_eq!((n.colour, written), (c, i32::from(c)), "every colour has its place in the lane");
+        }
+    }
+
+    #[test]
     fn a_tool_is_heard_as_its_knobs_turn_and_kept_or_put_back_as_one() {
         for size in [PHONE, DESK, UPRIGHT] {
             let mut s = open(size, &[(0, 4, 60), (0, 4, 64), (0, 4, 67)]);
@@ -3649,8 +3681,8 @@ mod tests {
             *ch = (0..10_000u32).map(|i| Note::new(i * 6, 12, (36 + i * 7 % 48) as u8, 100)).collect();
         }
         let mut p = paint_at(&mut s, DESK.0, DESK.1);
-        for (name, px) in [("close", 28.0), ("far", 1.5)] {
-            s.create.roll.grid.px = px;
+        for (name, px, names) in [("close", 28.0, true), ("far", 1.5, true), ("close, no chord names", 28.0, false)] {
+            (s.create.roll.grid.px, s.create.roll.names) = (px, names);
             let from = Instant::now();
             for _ in 0..50 {
                 p.begin(1.0);

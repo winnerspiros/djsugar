@@ -23,6 +23,7 @@ mod imager;
 mod kit;
 mod linear;
 mod looper;
+mod master;
 mod modulation;
 mod opto;
 mod pitch;
@@ -44,6 +45,7 @@ mod tilt;
 mod vinyl;
 mod vocoder;
 mod voice;
+mod warp;
 
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +70,7 @@ pub use hush::*;
 pub use imager::*;
 pub use linear::*;
 pub use looper::*;
+pub use master::*;
 pub use modulation::*;
 pub use opto::*;
 pub use pitch::*;
@@ -87,6 +90,7 @@ pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
 pub use voice::*;
+pub use warp::*;
 
 use crate::param::{Desc, desc};
 use crate::sample::Sample;
@@ -157,6 +161,8 @@ pub enum Group {
     Stereo,
     Pitch,
     Beat,
+    /// Several effects in one slot, for one kind of sound.
+    Chain,
 }
 
 impl Group {
@@ -172,6 +178,7 @@ impl Group {
             Group::Stereo => "Stereo",
             Group::Pitch => "Pitch",
             Group::Beat => "Beat",
+            Group::Chain => "All in one",
         }
     }
 }
@@ -285,10 +292,10 @@ effects! {
     Imager "Imager" Stereo IMAGER_PARAMS Imager;
     Heat "Heat" Drive HEAT_PARAMS Heat;
     Double "Double" Modulation DOUBLE_PARAMS Double;
-    Strip "Strip" Dynamics STRIP_PARAMS Strip;
+    Strip "Strip" Chain STRIP_PARAMS Strip;
     Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
     Blur "Blur" Reverb BLUR_PARAMS Blur;
-    Rig "Rig" Drive RIG_PARAMS Rig;
+    Rig "Rig" Chain RIG_PARAMS Rig;
     Pump "Pump" Dynamics PUMP_PARAMS Pump;
     Rider "Rider" Dynamics RIDER_PARAMS Rider;
     Tilt "Tilt" Eq TILT_PARAMS Tilt;
@@ -301,8 +308,10 @@ effects! {
     Looper "Loop" Beat LOOP_PARAMS Looper;
     Sweep "Sweep" Filter SWEEP_PARAMS Sweep;
     Rise "Rise" Beat RISE_PARAMS Rise;
-    Voice "Voice" Dynamics VOICE_PARAMS Voice;
-    Drums "Drums" Dynamics DRUMS_PARAMS Drums;
+    Voice "Voice" Chain VOICE_PARAMS Voice;
+    Drums "Drums" Chain DRUMS_PARAMS Drums;
+    Master "Master" Chain MASTER_PARAMS Master;
+    Warp "Warp" Beat WARP_PARAMS Warp;
 }
 
 impl EffectKind {
@@ -428,6 +437,7 @@ impl EffectSpec {
             (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) | (EffectKind::Chorus, 6) => &SWITCH,
             (EffectKind::Loud, 1) => &LOUD_STYLES,
             (EffectKind::Replay, 18) => &REPLAY_PLAYS,
+            (EffectKind::Warp, 20 | 21) => &WARP_SHAPES,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
             (EffectKind::Grain, 9) => &SWITCH,
             (EffectKind::Imager, 5) => &SOLOS,
@@ -445,6 +455,7 @@ impl EffectSpec {
             (EffectKind::Harmony, 2 | 4) => &INTERVALS,
             (EffectKind::Looper, 0) => &LOOP_DOES,
             (EffectKind::Sweep, 2) => &SLOPES,
+            (EffectKind::Master, 5) => &LOUD_STYLES,
             _ => return None,
         })
     }

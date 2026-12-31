@@ -1588,6 +1588,12 @@ mod tests {
         s.create.project.patterns[pattern].steps[c][3] = 90;
         s.create.project.patterns[pattern].hit_mut(c, 3).shift = 14;
         assert_eq!(s.create.pad_step_at(3, 36), Some(90));
+        // Moved a step on and back, it is as late as it was.
+        press(&mut s, Pd::Row(0));
+        take(&mut s, Menu::Fill, 4);
+        assert_eq!((s.create.pad_step_at(4, 36), s.create.pad_step_at(3, 36)), (Some(90), None));
+        assert_eq!(s.create.project.patterns[pattern].hit(c, 4).shift, 14);
+        take(&mut s, Menu::Fill, 3);
         // Played late, it is still that step's, and a tap takes it away; a muted note there is struck again.
         press(&mut s, Pd::Cell(0, 3));
         assert_eq!((s.create.pad_step_at(2, 36), s.create.pad_step_at(3, 36)), (None, None));
@@ -1596,6 +1602,14 @@ mod tests {
         press(&mut s, Pd::Cell(0, 3));
         assert_eq!(s.create.pad_step_at(3, 36), Some(100));
         press(&mut s, Pd::Cell(0, 3));
+        // In a pattern made shorter, notes past its end are heard and so are on its next page.
+        let far = 20 * STEP;
+        s.create.project.patterns[pattern].notes[c].push(super::super::Note::new(far, STEP, 36, 77));
+        assert_eq!((s.create.pad_step_at(15, 36), s.create.pad_step_at(20, 36)), (None, Some(77)));
+        s.create.pads.step_page = 1;
+        press(&mut s, Pd::Cell(0, 4));
+        assert_eq!(s.create.pad_step_at(20, 36), None);
+        s.create.pads.step_page = 0;
         s.create.project.patterns[pattern].steps[c][3] = 90;
         press(&mut s, Pd::Hit(2));
         take(&mut s, Menu::Fill, 6);

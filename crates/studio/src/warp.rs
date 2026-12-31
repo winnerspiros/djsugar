@@ -1,6 +1,6 @@
 //! Time and pitch drawn anew, off the audio thread: any place of a sound comes out where it is wanted, its pitch
-//! steady or gliding, its vowels where they were or elsewhere. A phase vocoder that turns both sides as one, so the
-//! middle stays the middle, and that plays each hit as it was recorded, stretching what lies between.
+//! steady or gliding, its vowels kept or moved. A phase vocoder that turns both sides as one, so the middle stays in
+//! the middle, and plays each hit as it was recorded, stretching what lies between.
 
 use std::sync::Arc;
 
@@ -601,5 +601,21 @@ mod tests {
         assert!(Warp::even(Kind::Music, 0, 2.0, 3.0).run(&none).is_empty());
         let short = Sample::mono(RATE, vec![0.5; 40]);
         assert_eq!(Warp::even(Kind::Drums, 40, 2.0, 3.0).run(&short).len(), 80);
+    }
+
+    /// How long five minutes of stereo take; run with `--profile ci -- --ignored --nocapture speed_of`.
+    #[test]
+    #[ignore = "measures"]
+    fn speed_of_a_stretch() {
+        let mut noise = crate::dsp::Noise::default();
+        let mut side = || (0..48_000 * 300).map(|i| (i as f32 * 0.03).sin() * 0.4 + noise.white() * 0.05).collect();
+        let s = Sample::stereo(RATE, side(), side());
+        for kind in Kind::ALL {
+            for (vowels, semis) in [(None, 0.0), (Some(0.0), 3.0)] {
+                let at = std::time::Instant::now();
+                let out = Warp { vowels, ..Warp::even(kind, s.len(), 1.1, semis) }.run(&s);
+                println!("{} {semis:+}: {:.2} s for {} frames", kind.name(), at.elapsed().as_secs_f32(), out.len());
+            }
+        }
     }
 }

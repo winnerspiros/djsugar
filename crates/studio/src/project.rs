@@ -26,10 +26,6 @@ pub struct Project {
     /// The span that repeats while looping.
     #[serde(default)]
     pub looped: Option<(Tick, Tick)>,
-    /// Where the song's own start is, when what is played here starts elsewhere in it or after a count-in: beats are
-    /// counted from there.
-    #[serde(default)]
-    pub origin: Tick,
     #[serde(default)]
     pub patterns: Vec<Pattern>,
     #[serde(default)]
@@ -400,7 +396,6 @@ impl Project {
             name: name.to_string(),
             tempo: TempoMap::default(),
             looped: None,
-            origin: 0,
             patterns: Vec::new(),
             tracks: Vec::new(),
             buses: Vec::new(),

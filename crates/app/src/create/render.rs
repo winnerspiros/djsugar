@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use djsugar_studio as studio;
-use studio::automation::{Lane, Point, Scale};
+use studio::automation::{Ease, Lane, Point, Scale};
 use studio::fx::{EffectKind, EffectSpec, KeyTap};
 use studio::instrument::sampler::knob;
 use studio::instrument::wavetable::Sheet;
@@ -15,12 +15,12 @@ use studio::param::{Desc, ParamId, STRIP_GAIN, STRIP_PAN, Slot, WHEEL, WHEEL_SON
 use studio::project::{AudioClip, Frozen, Output, SampleRef, Send};
 
 use super::crew::{Crew, Kept};
-use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, of_song};
+use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, STRIP_DELAY, of_song};
 use super::pads::Sounds;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
 use super::sound::{Edit, Heard, Slicing, hear};
-use super::{Channel, Clip, Ear, Follow, Insert, Kind, NOWHERE, Project, STEP, Sound, effect_kind, play};
+use super::{Channel, Clip, Ear, Follow, Insert, Kind, NOWHERE, Project, STEP, Sound, effect_kind, play, takes};
 
 pub const RATE: u32 = 44_100;
 /// What is let ring after the last note, in seconds.
@@ -86,6 +86,8 @@ pub fn tempo_map(p: &Project, shift: i64) -> studio::TempoMap {
     let start = (-shift).max(0) as u32;
     let tick = |s: u32| (i64::from(s) + shift) * i64::from(STEP) * TICK;
     let mut m = studio::TempoMap::new(f64::from(p.bpm_at(start as f32)));
+    m.origin = -shift * i64::from(STEP) * TICK;
+    m.bar = i64::from(p.bar_start(start) * STEP) * TICK;
     let sig = p.sig_at(start);
     m.set_meter(0, sig.0.into(), sig.1.into());
     // Before the song, the count-in keeps its first tempo.
@@ -515,7 +517,7 @@ fn aimed(p: &Project, tracks: &[Option<u16>], strips: &[u16], id: ParamId) -> Op
     let knob = p.knob(id).filter(|_| !of_song(id))?;
     let n = usize::from(id.strip);
     let to = match (id.slot, id.index) {
-        (Slot::Source, CHANNEL_PITCH) => return None,
+        (Slot::Source, CHANNEL_PITCH) | (Slot::Strip, STRIP_DELAY) => return None,
         (Slot::Source, k) => {
             let track = tracks.get(n).copied().flatten()?;
             match k {
@@ -697,14 +699,20 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             true => seconds(at) - seconds(at - offset),
             false => offset as f64 / studio::PPQ as f64 * 60.0 / bpm,
         };
+        // Where a comp goes from one take to the next, the one plays on under the start of the other.
+        let cross = (takes::CROSS * bpm / 60.0 * studio::PPQ as f64) as i64;
+        let audio = || clips.iter().filter(|c| !c.mute);
+        let (goes_on, came) = (audio().any(|b| takes::seam(c, b)), audio().any(|b| takes::seam(b, c)));
+        let len = if goes_on { len + cross } else { len };
         let Some((s, a)) = decoded.clip(c, path, bpm, before, seconds(at + len) - seconds(at)) else { continue };
         let ease = fade_ease(c.curve);
+        let line = (cross, Ease::LINE);
         let a = AudioClip {
             sample: put(&mut sp, &mut bank, path, s),
             gain_db: db(c.gain),
             pan: c.clip_pan,
-            fade_in: (ticks(c.fades.0), ease),
-            fade_out: (ticks(c.fades.1), ease),
+            fade_in: if came { line } else { (ticks(c.fades.0), ease) },
+            fade_out: if goes_on { line } else { (ticks(c.fades.1), ease) },
             ..a
         };
         let id = AUDIO + (c.track % usize::from(CLICK - AUDIO)) as u16;
@@ -719,12 +727,15 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         }
     }
     // An effect listens to its key's track, known only now, and so does a knob that follows one.
+    let ear = |e: Ear| {
+        Some(match e {
+            Ear::Channel(c) => (tracks.get(c).copied().flatten()?, KeyTap::PreFx),
+            Ear::Strip(s) => (*strips.get(s)?, KeyTap::PostFader),
+        })
+    };
     for (i, (st, &id)) in p.strips.iter().zip(&strips).enumerate() {
         let follows = |f: &Follow| {
-            let (from, tap) = match f.from {
-                Ear::Channel(c) => (tracks.get(c).copied().flatten()?, KeyTap::PreFx),
-                Ear::Strip(s) => (*strips.get(s)?, KeyTap::PostFader),
-            };
+            let (from, tap) = ear(f.from)?;
             let knob = |place| engine_knob(p, &tracks, &strips, ParamId::new(i as u16, f.slot, f.index), place);
             let ((to, low), (_, high)) = (knob(f.low)?, knob(f.high)?);
             Some(studio::project::Follower {
@@ -742,7 +753,9 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let Some(s) = sp.strip_mut(id) else { continue };
         s.followers = followers;
         for (e, ins) in s.inserts.iter_mut().zip(&st.inserts) {
-            e.sidechain = ins.key.and_then(|c| tracks.get(c).copied().flatten());
+            if let Some((from, tap)) = ins.key.and_then(ear) {
+                (e.sidechain, e.key_tap) = (Some(from), tap);
+            }
         }
     }
     for c in clips.iter().filter(|c| !c.mute) {
@@ -933,6 +946,18 @@ mod tests {
         assert!(frames.abs_diff(bar + (TAIL * RATE as f32) as usize) < 4, "{frames} frames");
         let peak = out[..8000].iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.01, "the kick on the one is heard: {peak}");
+    }
+
+    #[test]
+    fn a_song_played_from_inside_a_bar_knows_its_own_beat_and_bar() {
+        let p = Project::default();
+        // From the 26th step, two into its third beat, with no count-in and with a bar of one.
+        for (shift, start) in [(-26i64, 26i64), (16 - 26, 10)] {
+            let m = tempo_map(&p, shift);
+            let step = i64::from(STEP) * TICK;
+            assert_eq!((m.origin, m.bar), (start * step, start / 16 * 16 * step), "{shift}");
+        }
+        assert_eq!((tempo_map(&p, 16).origin, tempo_map(&p, 16).bar), (-16 * i64::from(STEP) * TICK, 0));
     }
 
     #[test]
@@ -1142,6 +1167,19 @@ mod tests {
     }
 
     #[test]
+    fn a_strip_heard_alone_plays_what_comes_through_others_too() {
+        let mut p = Project::default();
+        let own = p.add_strip("Hat");
+        (p.channels[2].strip, p.strips[own].output, p.strips[1].solo) = (own, 1, true);
+        for (alone, heard) in [(2, true), (4, false)] {
+            p.channels.iter_mut().enumerate().for_each(|(c, ch)| ch.mute = c != alone);
+            p.patterns[0].steps[alone][0] = 100;
+            let s = bounce(&p, 0, (0, 16), RATE);
+            assert_eq!(s.left.iter().any(|v| v.abs() > 0.01), heard, "channel {alone}");
+        }
+    }
+
+    #[test]
     fn a_cut_clip_plays_on_from_the_cut_and_solo_reaches_the_engine() {
         let mut p = Project::default();
         p.clips[0] = Clip { offset: 8, len: 8, ..p.clips[0].clone() };
@@ -1210,6 +1248,28 @@ mod tests {
         // Told its tempo, it follows that and not what is heard: twice the song's plays at half the speed.
         let told = Clip { fit: true, tempo: 248.0, ..Clip::new(1, 0, 16, Kind::Audio(path.clone())) };
         near(heard(&told)(RATE as usize), 0.5);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_take_gives_way_to_the_next_without_a_click() {
+        let dir = std::env::temp_dir().join(format!("create-seam-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, v: f32| {
+            let path = dir.join(name);
+            std::fs::write(&path, crate::sounds::wav(2, RATE, &vec![v; RATE as usize * 6])).unwrap();
+            path
+        };
+        let (a, b) = (file("a.wav", 0.5), file("b.wav", -0.5));
+        let mut p = Project { bpm: 120.0, clips: Vec::new(), ..Project::default() };
+        p.clips.push(Clip { takes: vec![a.clone(), b], ..Clip::new(0, 0, 16, Kind::Audio(a)) });
+        p.comp_take(0, 1, (8 * STEP, 16 * STEP));
+        let out = render(&p, What::Song, RATE);
+        let at = RATE as usize;
+        let left = |i: usize| out[i * 2];
+        assert!(left(at - 400) > 0.1 && left(at + 800) < -0.1, "{} then {}", left(at - 400), left(at + 800));
+        let step = (at - 400..at + 800).map(|i| (left(i + 1) - left(i)).abs()).fold(0.0, f32::max);
+        assert!(step < 0.01, "a step of {step} at the join");
         let _ = std::fs::remove_dir_all(dir);
     }
 
