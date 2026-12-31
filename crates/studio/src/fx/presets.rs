@@ -10,7 +10,7 @@ pub struct Preset {
     pub knobs: &'static [(u8, f32)],
 }
 
-const fn p(name: &'static str, knobs: &'static [(u8, f32)]) -> Preset {
+pub(super) const fn p(name: &'static str, knobs: &'static [(u8, f32)]) -> Preset {
     Preset { name, knobs }
 }
 
@@ -81,6 +81,7 @@ impl EffectKind {
             EffectKind::Carve => super::carve::CARVE_PRESETS,
             EffectKind::Opto => super::opto::OPTO_PRESETS,
             EffectKind::Harmony => super::harmony::HARMONY_PRESETS,
+            EffectKind::Warp => super::warp::WARP_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
