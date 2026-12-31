@@ -111,7 +111,7 @@ fn keys_that_overlap_are_one_run_and_the_next_chord_starts_over_unless_it_keeps_
     );
     // The step heard is told by where the run is.
     f.arp.count = 3;
-    let at = |f: &Figure, t| f.step_at(&two, t);
+    let at = |f: &Figure, t| f.step_at(two.to_vec(), t);
     assert_eq!([at(&f, 0), at(&f, 700), at(&f, 960), at(&f, 1950)], [Some(0), Some(2), Some(1), None]);
     f.arp.restart = true;
     assert_eq!([at(&f, 959), at(&f, 960)], [Some(0), Some(0)]);
@@ -389,7 +389,7 @@ fn a_key_struck_again_takes_over_and_dice_fall_by_where_the_chord_starts() {
     // A sample's steps ring on: the second, louder, takes over where it starts.
     let mut two = vec![note(0, 4000, 60), note(960, 4000, 60)];
     two[1].0.velocity = 0.3;
-    let got = arp(Arp::Up).run(two);
+    let got = arp(Arp::Up).play(two);
     assert!(got.iter().all(|(n, _)| (n.velocity == 0.3) == (n.start >= 960)));
     let at = |start: Tick| {
         let all = [60, 62, 64, 65, 67].map(|k| note(start, 3840, k)).to_vec();
@@ -397,4 +397,49 @@ fn a_key_struck_again_takes_over_and_dice_fall_by_where_the_chord_starts() {
     };
     assert_eq!(at(960), at(960));
     assert_ne!(at(0), at(960));
+}
+
+#[test]
+fn a_chord_keeps_the_tone_a_short_note_strikes_again() {
+    let mut f = arp(Arp::Up);
+    f.chord.on = [Voicing::default().lay(&[0, 4, 7], 0); 12];
+    let got = f.play(vec![note(0, 3840, 60), note(960, 240, 64)]);
+    let after: Vec<u8> = got.iter().filter(|n| n.0.start >= 1920).map(|n| n.0.key).collect();
+    assert!([60, 64, 67].iter().all(|k| after.contains(k)), "{after:?}");
+}
+
+#[test]
+fn a_run_on_its_own_strikes_each_step_once_whatever_the_blocks() {
+    let mut tempo = TempoMap::new(120.0);
+    for (rate, frames, bpm) in
+        [(48_000.0, 480, 120.0), (44_100.0, 441, 133.0), (48_000.0, 64, 97.3), (44_100.0, 511, 120.0)]
+    {
+        tempo.set(0, bpm);
+        tempo.prepare(rate);
+        let mut k = Keys::new(arp(Arp::Up), rate as f32);
+        k.press(60, 0.8);
+        let (mut at, mut on) = (0usize, Vec::new());
+        while at < rate as usize * 60 {
+            for from in (0..frames).step_by(64) {
+                let now = Now { tempo: &tempo, clock: STILL, from, frames: 64.min(frames - from) };
+                on.extend(k.play(&now).filter(|d| d.velocity > 0.0).map(|d| at + from + d.at));
+            }
+            at += frames;
+        }
+        let step = rate * 15.0 / bpm;
+        for (n, on) in on.iter().enumerate() {
+            assert!((*on as f64 - n as f64 * step).abs() <= 1.0, "step {n} at {on}, {rate} {frames} {bpm}");
+        }
+        assert_eq!(on.len(), (at as f64 / step).ceil() as usize);
+    }
+}
+
+#[test]
+fn ties_are_short_for_a_tap_too() {
+    let mut f = arp(Arp::Up);
+    f.arp.count = 16;
+    f.arp.steps[1..16].fill(Step { does: Does::Tie, ..Step::PLAIN });
+    assert_eq!(live(f, STILL, &[(0, 60, true), (1, 60, false)], 9000), [(0, 480, 60)]);
+    let late = live(f, Clock { pos: 400, ..SONG }, &[(0, 60, true), (3, 60, false)], 9000);
+    assert_eq!(late, [(80, 560, 60)]);
 }

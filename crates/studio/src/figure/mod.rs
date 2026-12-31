@@ -1,6 +1,6 @@
 //! What a track makes of the keys it is given: a chord of each, its tones laid out, strummed and weighed, and an
 //! arpeggio that takes the keys held one at a time through a pattern of steps. Written notes and keys played live go
-//! through the same rules: [`Figure::chords`] and [`Figure::run`] for the one, [`Keys`] for the other.
+//! through the same rules: [`Figure::play`] for the one, [`Keys`] for the other.
 
 mod keys;
 
@@ -524,8 +524,16 @@ impl Figure {
         (to as u8, 0.0)
     }
 
+    /// What it makes of written notes, `all` of a pattern in order.
+    pub fn play(&self, mut all: Vec<Slid>) -> Vec<Slid> {
+        if self.arp.order != Arp::Off {
+            hold_to_next(&mut all);
+        }
+        self.run(self.chords(all))
+    }
+
     /// The chord of every note of `all`, which come in order, strummed unless the arpeggio takes them apart after.
-    pub fn chords(&self, all: Vec<Slid>) -> Vec<Slid> {
+    fn chords(&self, all: Vec<Slid>) -> Vec<Slid> {
         let c = &self.chord;
         if self.drums || c.is_off() {
             return all;
@@ -558,11 +566,10 @@ impl Figure {
     }
 
     /// The arpeggio of `all`, which come in order: at each step one of the notes held then, or all.
-    pub fn run(&self, mut all: Vec<Slid>) -> Vec<Slid> {
+    fn run(&self, all: Vec<Slid>) -> Vec<Slid> {
         if self.arp.order == Arp::Off {
             return all;
         }
-        hold_to_next(&mut all);
         let mut out = Vec::new();
         for (notes, span) in self.phrases(&all) {
             self.phrase(notes, span, &mut out);
@@ -573,9 +580,10 @@ impl Figure {
 
     /// The step of the arpeggio's pattern heard at `tick` as it takes `all` apart; none between its phrases or when
     /// it has no pattern.
-    pub fn step_at(&self, all: &[Slid], tick: Tick) -> Option<usize> {
+    pub fn step_at(&self, mut all: Vec<Slid>, tick: Tick) -> Option<usize> {
         let a = &self.arp;
-        let (_, (start, _)) = self.phrases(all).find(|(_, (start, end))| (*start..*end).contains(&tick))?;
+        hold_to_next(&mut all);
+        let (_, (start, _)) = self.phrases(&all).find(|(_, (start, end))| (*start..*end).contains(&tick))?;
         let since = tick - if a.restart { start } else { 0 };
         (a.order != Arp::Off).then_some((since / a.step.max(1)) as u64)?.checked_rem(a.count()).map(|k| k as usize)
     }
@@ -654,7 +662,7 @@ impl Figure {
 }
 
 /// Ends each note where its key is struck again.
-pub fn hold_to_next(all: &mut [Slid]) {
+fn hold_to_next(all: &mut [Slid]) {
     let mut next = [Tick::MAX; 128];
     for (n, _) in all.iter_mut().rev() {
         let again = &mut next[usize::from(n.key & 127)];

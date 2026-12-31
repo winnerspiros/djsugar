@@ -79,8 +79,10 @@ fn given(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (Vec<
 /// shorten them as they play, and what an arpeggio runs on past the end of the pattern is left off.
 pub fn worked_out(p: &Project, pat: &Pattern, c: usize, ring: Option<i64>) -> Vec<Note> {
     let (given, round) = given(p, pat, pat.ticks() / STEP, c, Voice::new(p, c, ring));
-    let mut figure = p.channels[c].play.figure((p.root, p.scale), 0.0, p.channels[c].pitched());
-    figure.arp.gate = f32::from(p.channels[c].play.run.gate) / 100.0;
+    let play = &p.channels[c].play;
+    // As long as they would be before the channel's gate, which stays on.
+    let gate = if play.arp != Arp::Off && play.gate > 0 { i64::from(play.gate) } else { 100 };
+    let figure = play.figure((p.root, p.scale), 0.0, p.channels[c].pitched());
     let ours = |t: i64| (t.max(0) as f64 / TICK as f64).round() as u32;
     let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
     let note = |(n, slide): figure::Slid| Note {
@@ -97,7 +99,8 @@ pub fn worked_out(p: &Project, pat: &Pattern, c: usize, ring: Option<i64>) -> Ve
             seven(n.velocity).max(1),
         )
     };
-    let made = figure.run(figure.chords(given)).into_iter().filter(|n| n.0.start < round).map(note);
+    let made = figure.play(given).into_iter().filter(|n| n.0.start < round);
+    let made = made.map(|(n, slide)| note((studio::Note { len: (n.len * 100 / gate).max(1), ..n }, slide)));
     let mut all: Vec<Note> = made.chain(pat.notes[c].iter().filter(|n| n.mute).copied()).collect();
     all.sort_by_key(|n| (n.at, n.pitch));
     all
@@ -107,7 +110,7 @@ pub fn worked_out(p: &Project, pat: &Pattern, c: usize, ring: Option<i64>) -> Ve
 pub fn arp_step(p: &Project, pat: &Pattern, c: usize, at: f32) -> Option<usize> {
     let (given, round) = given(p, pat, pat.ticks() / STEP, c, Voice::new(p, c, None));
     let figure = p.channels[c].play.figure((p.root, p.scale), 0.0, p.channels[c].pitched());
-    figure.step_at(&given, (at * STEPS as f32) as i64 % round.max(1))
+    figure.step_at(given, (at * STEPS as f32) as i64 % round.max(1))
 }
 
 /// Channel `from`'s part of pattern `pat`, `whole` steps long, as channel `v` plays it, itself or one layered under
@@ -119,7 +122,7 @@ pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (
     let play = &ch.play;
     // The song's swing comes after, on every note alike.
     let figure = play.figure((p.root, p.scale), 0.0, pitched);
-    all = figure.run(figure.chords(all));
+    all = figure.play(all);
     if play.gate > 0 && play.arp == Arp::Off {
         all.iter_mut().for_each(|n| n.0.len = (n.0.len * i64::from(play.gate) / 100).max(1));
         // Cut shorter, a slide is still a slide.

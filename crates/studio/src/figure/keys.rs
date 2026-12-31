@@ -122,8 +122,8 @@ pub(crate) struct Keys {
     /// The arpeggio's next step since its keys went down, and that nothing of it has played yet.
     step: u64,
     fresh: bool,
-    /// Ticks since the run began, while the song stands still.
-    clock: f64,
+    /// Whole frames since the run began, while the song stands still, so that no step falls in two blocks.
+    clock: u64,
     /// The step struck last, and the ticks since.
     last: (u64, f64),
     /// Chords struck, for a strum that goes up and down.
@@ -142,7 +142,7 @@ impl Keys {
             due: Few::NONE,
             step: 0,
             fresh: true,
-            clock: 0.0,
+            clock: 0,
             last: (0, 0.0),
             struck: 0,
             per: f64::from(rate) * 0.5 / PPQ as f64,
@@ -174,7 +174,8 @@ impl Keys {
         }
         if !(self.runs() && figure.arp.hold) {
             // One let go before its first step still has that to play.
-            let runs = self.runs();
+            let (runs, all) = (self.runs(), self.held);
+            all.iter().filter(|h| !h.down && !h.ends).for_each(|h| self.cut_short(h.key));
             self.held.retain(|h| h.down || h.ends && runs);
         }
         if !same {
@@ -325,14 +326,14 @@ impl Keys {
         let (per, frames) = (self.per, now.frames as f64);
         let ticks = frames / per;
         if self.fresh {
-            self.clock = 0.0;
+            self.clock = 0;
         }
-        let start = now.clock.pos + now.from as u64;
-        let tick = if now.clock.playing { now.tempo.tick_at(start as f64) } else { self.clock };
+        let (start, since) = (now.clock.pos + now.from as u64, self.clock as f64);
+        let tick = if now.clock.playing { now.tempo.tick_at(start as f64) } else { since / per };
         // While it plays a step falls on the very frame a written note there does.
         let place = |t: Tick| match now.clock.playing {
             true => now.tempo.sample_at(t as f64).round().max(0.0) - start as f64,
-            false => (t as f64 - tick) * per,
+            false => (t as f64 * per).round() - since,
         };
         // The step the first key fell into plays at once if little of it is gone.
         if self.fresh && now.clock.playing {
@@ -355,7 +356,7 @@ impl Keys {
                 self.count(k as u64, at, 0.0);
             }
         }
-        self.clock += ticks;
+        self.clock += now.frames as u64;
         self.last.1 += ticks;
     }
 
@@ -366,6 +367,8 @@ impl Keys {
         self.last = (k, past - wait / self.per);
         self.step += 1;
         self.fresh = false;
+        let all = self.held;
+        all.iter().filter(|h| h.ends).for_each(|h| self.cut_short(h.key));
         self.held.retain(|h| !h.ends);
     }
 
@@ -374,7 +377,12 @@ impl Keys {
         self.due.clear();
         let tick = now.tempo.tick_at((now.clock.pos + now.from as u64) as f64);
         let bpm = now.tempo.bpm_at(tick as Tick).max(1.0);
-        self.per = now.tempo.rate() * 60.0 / (bpm * PPQ as f64);
+        let per = now.tempo.rate() * 60.0 / (bpm * PPQ as f64);
+        if per != self.per {
+            // At another tempo the run is as many ticks along.
+            self.clock = (self.clock as f64 / self.per * per).ceil() as u64;
+            self.per = per;
+        }
         if self.runs() && self.held.len > 0 {
             self.steps(now);
         }

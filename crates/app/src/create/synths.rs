@@ -331,12 +331,13 @@ impl Fingers {
         }
     }
 
-    /// Plays what is due up to `now`; `frame` is where the song is while it plays.
-    fn play(&mut self, now: Instant, frame: Option<u64>, rate: f64, mut out: impl FnMut(u16, [u8; 3])) {
+    /// Plays what is due up to `now`; `frame` is where the song is while it plays, and `start` where it starts and
+    /// comes round to.
+    fn play(&mut self, now: Instant, (frame, start): (Option<u64>, u64), rate: f64, mut out: impl FnMut(u16, [u8; 3])) {
         let least = (TICK.as_secs_f64() * rate) as u64;
         let since = self.at.map_or(0.0, |t| now.duration_since(t).as_secs_f64() * rate) as u64;
-        // Until the song's start has reached the speakers it stands at its first frame: keys go on by themselves.
-        let frame = frame.filter(|b| *b > 0);
+        // Until the song's start has reached the speakers it stands before it: keys go on by themselves.
+        let frame = frame.filter(|b| *b > start);
         // On from the frame before, or from here where the song jumped or nothing played lately. One it has not got
         // past, as the place is eased back a little, waits for it to go on.
         let (from, frames) = match (self.frame, frame) {
@@ -344,7 +345,9 @@ impl Fingers {
                 true => (Some(a), b - a),
                 false => return,
             },
-            (_, Some(b)) => (Some(b.saturating_sub(least)), least),
+            // The first look past the start takes in the start itself.
+            (_, Some(b)) if b - start < least * 50 => (Some(start), b - start),
+            (_, Some(b)) => (Some(b - least), least),
             _ => (None, since.min(least * 50)),
         };
         (self.at, self.frame) = (Some(now), frame);
@@ -405,7 +408,7 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
             if std::mem::take(&mut ear).now.is_some() {
                 hand.seek(&score, 0, &mut out);
             }
-            fingers.play(now, None, score.rate, &mut out);
+            fingers.play(now, (None, 0), score.rate, &mut out);
             continue;
         }
         if score.lines.is_empty() && !fingers.busy() {
@@ -421,7 +424,7 @@ fn run(telemetry: &Telemetry, say: &Receiver<Say>) {
             }
         };
         hand.play(&score, to, &mut out);
-        fingers.play(now, Some(to), score.rate, &mut out);
+        fingers.play(now, (Some(to), score.from), score.rate, &mut out);
     }
 }
 
@@ -501,11 +504,11 @@ mod tests {
         let (mut f, mut got) = (Fingers::default(), Vec::new());
         f.follow(&s, &[], |_, _| panic!("nothing sounds yet"));
         f.key(4, 60, 127, true);
-        f.play(t, None, s.rate, |_, b| got.push(b));
+        f.play(t, (None, 0), s.rate, |_, b| got.push(b));
         assert_eq!(got, [[0x92, 60, 127], [0x92, 64, 127], [0x92, 67, 127]]);
         f.key(4, 60, 0, true);
         got.clear();
-        f.play(t + ms(1), None, s.rate, |_, b| got.push(b));
+        f.play(t + ms(1), (None, 0), s.rate, |_, b| got.push(b));
         assert_eq!(got.iter().map(|b| (b[0], b[1])).collect::<Vec<_>>(), [(0x82, 60), (0x82, 64), (0x82, 67)]);
         // A sixteenth lasts 125 ms at 120 BPM: with the song, the notes fall on its steps.
         super::super::figures::ARPS[0].put(&mut p.channels[4].play);
@@ -516,7 +519,7 @@ mod tests {
         let mut on = Vec::new();
         for k in 0..400u64 {
             let at = t + ms(1000 + k);
-            f.play(at, Some(1000 + k * 48), s.rate, |_, b| on.extend((b[0] == 0x92).then_some((k, b[1]))));
+            f.play(at, (Some(1000 + k * 48), 0), s.rate, |_, b| on.extend((b[0] == 0x92).then_some((k, b[1]))));
         }
         let steps: Vec<u64> = on.iter().map(|n| (n.0 * 48 + 1000) / 48).collect();
         assert_eq!(on.iter().map(|n| n.1).collect::<Vec<_>>(), [60, 64, 67, 72], "{on:?}");
@@ -526,17 +529,26 @@ mod tests {
         f.key(4, 60, 100, true);
         let mut struck = 0;
         for k in 0..50u64 {
-            f.play(t + ms(2000 + k), Some(0), s.rate, |_, b| struck += usize::from(b[0] == 0x92));
+            f.play(t + ms(2000 + k), (Some(0), 0), s.rate, |_, b| struck += usize::from(b[0] == 0x92));
         }
         assert_eq!(struck, 1);
         for (k, frame) in [(0, 5990u64), (1, 6040), (2, 6010), (3, 6060), (4, 6110)] {
-            f.play(t + ms(2100 + k), Some(frame), s.rate, |_, b| struck += usize::from(b[0] == 0x92));
+            f.play(t + ms(2100 + k), (Some(frame), 0), s.rate, |_, b| struck += usize::from(b[0] == 0x92));
         }
         assert_eq!(struck, 2, "the step at 6000 once");
+        // However far on the first look at the song finds it, its first step is not missed.
+        f.stop(|_, _| {});
+        f.key(4, 60, 100, true);
+        f.play(t + ms(3000), (Some(0), 0), s.rate, |_, _| {});
+        let mut at = Vec::new();
+        for (k, frame) in [(2, 96u64), (3, 144)] {
+            f.play(t + ms(3000 + k), (Some(frame), 0), s.rate, |_, b| at.extend((b[0] == 0x92).then_some(frame)));
+        }
+        assert_eq!(at, [96]);
         // On another MIDI channel, what sounds on the old one is let go of there.
         p.set_sound(4, m(5));
         let mut left = Vec::new();
-        f.play(t + ms(1410), Some(24_000), s.rate, |_, _| {});
+        f.play(t + ms(1410), (Some(24_000), 0), s.rate, |_, _| {});
         f.follow(&made(&p), &s.ports, |port, b| left.push((port.to_owned(), b[0])));
         assert!(left.iter().all(|l| *l == ("Synth".to_owned(), 0x82)) && !left.is_empty(), "{left:?}");
     }

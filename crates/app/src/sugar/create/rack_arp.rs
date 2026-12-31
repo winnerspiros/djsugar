@@ -391,10 +391,13 @@ impl Create {
             say(s, "There is no chord or arpeggio to write out".into());
             return None;
         }
-        if !ch.layers.is_empty() {
-            say(s, "Other channels play its notes too: take them off on the Play page first".into());
+        // What one of two layered channels makes of the notes cannot be written into the other's.
+        if !ch.layers.is_empty() || self.project.channels.iter().any(|o| o.layers.contains(&c)) {
+            say(s, "It shares notes with another channel: take that off on the Play page first".into());
             return None;
         }
+        // The studio knows how long its sample rings.
+        self.start(s);
         self.edit();
         let ring = self.live.as_ref().and_then(|l| l.ring(c));
         let count = self.project.figure_to_notes(c, ring);
@@ -561,7 +564,7 @@ impl Create {
         let given: &[u8] = if ch.play.chorded() || !ch.pitched() { &[0] } else { &[0, if minor { 3 } else { 4 }, 7] };
         let given =
             given.iter().map(|k| (studio::Note::new(0, long, 48 + project.root % 12 + k, 1.0), false)).collect();
-        let notes = figure.run(figure.chords(given));
+        let notes = figure.play(given);
         let height = |n: &studio::Note| f32::from(n.key) + n.bend;
         let (lo, hi) = notes.iter().map(|n| height(&n.0)).fold((f32::MAX, f32::MIN), |(a, b), k| (a.min(k), b.max(k)));
         let rows = (hi - lo + 1.0).max(12.0);
@@ -845,6 +848,11 @@ mod tests {
         s.create.project.channels[4].layers = vec![5];
         tap(&mut s, DESK, Fg::Write);
         assert_eq!(play(&s), before, "a channel that plays them too would play the worked out ones");
+        s.create.project.channels[4].layers.clear();
+        s.create.project.channels[0].layers = vec![4];
+        tap(&mut s, DESK, Fg::Write);
+        assert_eq!(play(&s), before, "and what plays through it would lose its arpeggio");
+        s.create.project.channels[0].layers.clear();
         // A drum has no chord to make and nothing to write.
         s.create.channel = 0;
         paint_at(&mut s, DESK.0, DESK.1);
