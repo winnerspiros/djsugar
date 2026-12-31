@@ -2,6 +2,7 @@
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
 mod blur;
+mod carve;
 mod convolve;
 mod dehum;
 mod delay;
@@ -14,12 +15,14 @@ mod formant;
 mod formula;
 mod frames;
 mod grain;
+mod harmony;
 mod heat;
 mod hush;
 mod imager;
 mod kit;
 mod linear;
 mod modulation;
+mod opto;
 mod pitch;
 mod presets;
 mod pump;
@@ -40,6 +43,7 @@ mod vocoder;
 use serde::{Deserialize, Serialize};
 
 pub use blur::*;
+pub use carve::*;
 pub use convolve::*;
 pub use dehum::*;
 pub use delay::*;
@@ -52,11 +56,13 @@ pub use filter::*;
 pub use formant::*;
 pub use formula::*;
 pub use grain::*;
+pub use harmony::*;
 pub use heat::*;
 pub use hush::*;
 pub use imager::*;
 pub use linear::*;
 pub use modulation::*;
+pub use opto::*;
 pub use pitch::*;
 pub use presets::Preset;
 pub use pump::*;
@@ -279,13 +285,16 @@ effects! {
     Formant "Formant" Pitch FORMANT_PARAMS Formant;
     Dehum "Dehum" Eq DEHUM_PARAMS Dehum;
     Tame "Tame" Eq TAME_PARAMS Tame;
+    Carve "Carve" Dynamics CARVE_PARAMS Carve;
+    Opto "Opto" Dynamics OPTO_PARAMS Opto;
+    Harmony "Harmony" Pitch HARMONY_PARAMS Harmony;
 }
 
 impl EffectKind {
     /// Whether it listens to a sidechain, for the panel to offer one.
     pub fn keyed(&self) -> bool {
-        use EffectKind::{Compressor, Duck, Filter, Gate, LiveEq, Vocoder};
-        matches!(self, Compressor | Gate | Duck | Filter | LiveEq | Vocoder)
+        use EffectKind::{Carve, Compressor, Duck, Filter, Gate, LiveEq, Vocoder};
+        matches!(self, Compressor | Gate | Duck | Filter | LiveEq | Vocoder | Carve)
     }
 }
 
@@ -415,6 +424,10 @@ impl EffectSpec {
             (EffectKind::Rig, 2) => &AMP_VOICES,
             (EffectKind::Rig, 8) => &SPEAKERS,
             (EffectKind::Dehum, 0) => &MAINS,
+            (EffectKind::Opto, 2) => &SWITCH,
+            (EffectKind::Harmony, 0) => &NOTES,
+            (EffectKind::Harmony, 1) => &TUNE_SCALES,
+            (EffectKind::Harmony, 2 | 4) => &INTERVALS,
             _ => return None,
         })
     }
