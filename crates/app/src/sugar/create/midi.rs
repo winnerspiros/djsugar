@@ -218,7 +218,10 @@ impl Create {
                 }
                 Heard::Note(channel, n) if self.recording => self.keep_take(channel, n),
                 // A roll has lines of its own, finer than the grid may be.
-                Heard::Rolled(channel, n) if self.recording => self.keep_on(channel, n, 1),
+                Heard::Rolled(channel, n, line) if self.recording => {
+                    let at = if self.midi.recording.on_grid { line } else { n.at };
+                    self.keep_on(channel, Note { at, ..n }, 1);
+                }
                 Heard::Note(..) | Heard::Rolled(..) => {}
             }
         }

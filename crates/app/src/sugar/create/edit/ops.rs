@@ -1,6 +1,7 @@
 //! What the editor can do to a span of sound: each [`Op`] is plain data, worked off the screen's thread, so it can
 //! be heard first, applied, or done again to another span.
 
+use super::doc::Moved;
 use djsugar_studio::Sample;
 use djsugar_studio::dsp::db_to_gain;
 use djsugar_studio::fx::{Block, EffectSpec, MOST};
@@ -108,11 +109,15 @@ pub struct Done {
     pub said: Option<String>,
     /// Where each part begins now, when it was worked a part at a time.
     pub starts: Vec<usize>,
+    /// Where what was in the span is now, when not all of it is in proportion.
+    pub moved: Vec<Moved>,
+    /// See [`Op::slower`].
+    pub slower: f64,
 }
 
 impl Done {
     fn new(sound: Sample) -> Done {
-        Done { sound, tail: None, said: None, starts: Vec::new() }
+        Done { sound, tail: None, said: None, starts: Vec::new(), moved: Vec::new(), slower: 1.0 }
     }
 }
 
@@ -154,6 +159,15 @@ impl Op {
         }
     }
 
+    /// How many times as long its sound lasts for being played slower.
+    pub fn slower(&self) -> f64 {
+        match self {
+            Op::Stretch(times, _) => *times,
+            Op::Speed(times) => 1.0 / times.max(1e-3),
+            _ => 1.0,
+        }
+    }
+
     /// Seconds of the sound on either side it wants to hear, for its edges to come out as its middle does.
     pub fn margin(&self) -> f32 {
         match self {
@@ -187,9 +201,11 @@ impl Op {
     /// each ringing on over the next. A part it has nothing to do to stays as it is.
     pub fn each(&self, rate: f32, parts: usize, read: impl Fn(usize) -> Sample) -> Result<Done, String> {
         let mut all = super::doc::silence(rate, 0);
+        let (mut moved, mut from) = (Vec::with_capacity(parts), 0);
         let (mut starts, mut tails, mut failed) = (Vec::with_capacity(parts), Vec::new(), Vec::new());
         for k in 0..parts {
             let own = read(k);
+            let long = own.len();
             let done = match self.run(&own, 0, 0) {
                 Ok(d) => d,
                 Err(e) => {
@@ -197,7 +213,17 @@ impl Op {
                     Done::new(own)
                 }
             };
-            starts.push(all.len());
+            let (was, at) = (from..from + long, all.len());
+            from = was.end;
+            starts.push(at);
+            if done.moved.is_empty() {
+                moved.push(Moved { was: was.clone(), now: at..at + done.sound.len(), back: false });
+            }
+            moved.extend(done.moved.into_iter().map(|m| Moved {
+                was: was.start + m.was.start..was.start + m.was.end,
+                now: at + m.now.start..at + m.now.end,
+                back: m.back,
+            }));
             all.left.extend(done.sound.left);
             all.right.extend(done.sound.right);
             tails.extend(done.tail.map(|t| (all.len(), t)));
@@ -215,11 +241,17 @@ impl Op {
                 to.right[k] += t.right[i];
             }
         }
-        Ok(Done { tail: (over > 0).then_some(ring), said: Some(format!("{parts} slices")), starts, ..Done::new(all) })
+        Ok(Done {
+            tail: (over > 0).then_some(ring),
+            said: Some(format!("{parts} slices")),
+            starts,
+            moved,
+            ..Done::new(all)
+        })
     }
 
     fn work(&self, mut s: Sample) -> Result<Done, String> {
-        let mut said = None;
+        let (mut said, mut moved) = (None, Vec::new());
         let n = s.len();
         let both = |s: &mut Sample, f: &dyn Fn(usize, f32) -> f32| {
             for side in [&mut s.left, &mut s.right] {
@@ -250,7 +282,10 @@ impl Op {
                 both(&mut s, &|i, x| x * curve(*c, (n - 1 - i) as f32 / n as f32));
                 s
             }
-            Op::Reverse => s.reversed(),
+            Op::Reverse => {
+                moved.push(Moved { was: 0..n, now: 0..n, back: true });
+                s.reversed()
+            }
             Op::Invert => s.gained(-1.0, false),
             Op::Centre => {
                 for side in [&mut s.left, &mut s.right] {
@@ -287,6 +322,7 @@ impl Op {
             Op::Gate(db) => gated(s, db_to_gain(*db)),
             Op::TrimEnds(db) => {
                 let r = sounding(&s, db_to_gain(*db)).ok_or("All of it is under that level")?;
+                moved.push(Moved { was: r.clone(), now: 0..r.len(), back: false });
                 s.trimmed(r.start, r.end)
             }
             Op::Band(hz, inside, outside) => spectrum::band(&s, *hz, *inside, *outside),
@@ -299,7 +335,7 @@ impl Op {
             }
             Op::Voice(v) => voice(&s, *v)?,
         };
-        Ok(Done { said, ..Done::new(sound) })
+        Ok(Done { said, moved, ..Done::new(sound) })
     }
 }
 
@@ -587,6 +623,7 @@ mod tests {
         assert!((d.sound.left[10] - 1.0).abs() < 1e-4 && (d.sound.left[1_200] - 1.0).abs() < 1e-4);
         let d = Op::Speed(2.0).each(RATE, 3, read).unwrap();
         assert_eq!((d.starts, d.sound.len()), (vec![0, 500, 750], 900));
+        assert_eq!(d.moved.iter().map(|m| m.now.clone()).collect::<Vec<_>>(), [0..500, 500..750, 750..900]);
         let d = Op::TrimEnds(-20.0).each(RATE, 3, read).unwrap();
         assert_eq!(d.sound.len(), 1_800, "a silent part it can do nothing to stays");
         assert!(Op::Declip.each(RATE, 3, read).is_err(), "nothing to do to any");

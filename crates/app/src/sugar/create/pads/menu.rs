@@ -154,14 +154,15 @@ impl Create {
         }
     }
 
-    /// Where pads of any channel play the file at `path`, and which part of it.
+    /// Where pads of any channel play a part of the file at `path`, and which. Those that play all of it always do.
     pub(in crate::sugar::create) fn parts_of(&self, path: &std::path::Path) -> Vec<super::Part> {
         let mut out = Vec::new();
         for (c, channel) in self.project.channels.iter().zip(self.project.engine_ids().0) {
             let Sound::Kit(k) = &c.sound else { continue };
             for (pad, p) in k.pads.iter().enumerate() {
-                let plays =
-                    |l: &(usize, &crate::create::pads::Layer)| matches!(&l.1.source, Source::File(f) if f == path);
+                let plays = |l: &(usize, &crate::create::pads::Layer)| {
+                    matches!(&l.1.source, Source::File(f) if f == path) && l.1.part != (0.0, 1.0)
+                };
                 let layers = p.layers.iter().enumerate().filter(plays);
                 out.extend(layers.map(|(layer, l)| super::Part { channel, pad, layer, part: l.part }));
             }

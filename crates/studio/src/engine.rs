@@ -120,6 +120,9 @@ pub struct Struck {
     pub key: u8,
     pub velocity: f32,
     pub tick: f64,
+    /// The line it stands for: its own, or for the first, struck when the key was, the one near it that has no strike
+    /// of its own.
+    pub line: f64,
     pub every: Tick,
 }
 
@@ -400,7 +403,15 @@ impl Engine {
         self.graph.note(track, key, velocity);
         // To the tick: on a line it is a sample's part off.
         let tick = self.graph.tempo.tick_at(self.pos as f64).round();
-        let _ = self.struck.try_send(Struck { track, key, velocity, tick, every });
+        let line = if r.new && self.playing {
+            let (step, origin) = (every.max(1) as f64, self.graph.origin as f64);
+            let on = (tick - origin) / step + 0.01;
+            let next = on.floor() + 1.0;
+            (if next - on < STUMBLE { next } else { next - 1.0 }) * step + origin
+        } else {
+            tick
+        };
+        let _ = self.struck.try_send(Struck { track, key, velocity, tick, line, every });
     }
 
     /// Strikes the repeated notes whose time has come; the frames until the next one's does.
@@ -769,6 +780,7 @@ mod tests {
         render(&mut e, 5_500, 100);
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
         assert_eq!(onsets(&render(&mut e, 10_000, 256)), [0, 6_500]);
+        assert_eq!(s.struck().map(|x| x.line).collect::<Vec<_>>(), [240.0, 480.0], "each line has one strike");
         // Let go before the engine came to it, it is struck once.
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
