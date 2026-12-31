@@ -284,8 +284,8 @@ fn reach(p: &Project, s: usize) -> f32 {
 }
 
 /// Words of a name that say what it plays.
-const WORDS: [(Role, &[&str]); 5] = [
-    (Role::Voice, &["vocals", "vocal", "voice", "sing", "rap", "verse", "hook", "speech", "mic"]),
+const WORDS: [(Role, &[&str]); 6] = [
+    (Role::Voice, &["vocals", "vocal", "voice", "sing", "rap", "speech", "mic"]),
     (Role::Lead, &["lead", "melody", "solo", "pluck", "arp", "bell", "bells", "flute", "sax", "trumpet", "theme"]),
     (Role::Pad, &["pad", "pads", "strings", "atmos", "ambient", "ambience", "drone", "choir", "texture"]),
     (
@@ -293,6 +293,8 @@ const WORDS: [(Role, &[&str]); 5] = [
         &["chord", "chords", "keys", "piano", "organ", "guitar", "stab", "stabs", "rhodes", "epiano", "brass", "other"],
     ),
     (Role::Drums, &["drum"]),
+    // A section's name, when it is all there is: what is sung there.
+    (Role::Voice, &["verse", "hook"]),
 ];
 /// Those of a whole kit, whatever else is in the name.
 const KITS: [&str; 5] = ["drums", "kit", "beat", "beats", "breakbeat"];
@@ -600,14 +602,17 @@ fn stretches(end: i64, bar: i64, parts: usize, plays: impl Fn(usize, i64, i64) -
     let on: Vec<Vec<bool>> = all.iter().map(|&(a, b)| (0..parts).map(|i| plays(i, a, b)).collect()).collect();
     let mut heard = vec![0; parts];
     let mut kept: Vec<usize> = Vec::new();
-    while kept.len() < STRETCHES.min(all.len()) {
+    loop {
+        // Past the most there are only those of a part not heard at all yet.
+        let more = |k: &usize| kept.len() < STRETCHES || (0..parts).any(|i| on[*k][i] && heard[i] == 0);
         // What has not been heard twice counts most, then how much plays, then being far from the others.
         let worth = |k: usize| {
             let new = (0..parts).filter(|&i| on[k][i] && heard[i] < 2).count();
             let far = kept.iter().map(|&q| q.abs_diff(k)).min().unwrap_or(0);
             (new, on[k].iter().filter(|x| **x).count(), far)
         };
-        let next = (0..all.len()).filter(|k| !kept.contains(k)).max_by_key(|&k| (worth(k), std::cmp::Reverse(k)));
+        let next =
+            (0..all.len()).filter(|k| !kept.contains(k) && more(k)).max_by_key(|&k| (worth(k), std::cmp::Reverse(k)));
         let Some(k) = next.filter(|&k| on[k].contains(&true)) else { break };
         heard.iter_mut().zip(&on[k]).for_each(|(n, on)| *n += usize::from(*on));
         kept.push(k);
@@ -706,6 +711,30 @@ fn equalizer(m: &Move) -> [f32; EQ_KNOBS] {
 }
 
 const EQ_KNOBS: usize = studio::fx::EQ_PARAMS.len();
+
+/// Looks again at how each of `parts` stands in `p`, for what was put on it or taken off since it was heard: a pan, an
+/// effect, a ride. Whether anything there is to plan by has changed.
+pub fn look_again(parts: &mut [Part], p: &Project) -> bool {
+    let Some(at) = found(parts, p) else { return false };
+    let mut changed = false;
+    for (x, from) in parts.iter_mut().zip(at) {
+        let now = Part::new(p, from);
+        // From its fader as it was heard, so that moving that alone changes nothing.
+        let driven = now.driven.map(|d| d + x.stood.moved(now.stood));
+        let same = match (driven, x.driven) {
+            (Some(a), Some(b)) => (a - b).abs() < 0.1,
+            (a, b) => a == b,
+        };
+        let was = (x.held, x.steered, x.placed, x.shaped, x.ducks, x.slots);
+        (x.held, x.steered, x.placed) = (now.held, now.steered, now.placed);
+        (x.shaped, x.ducks, x.slots) = (now.shaped, now.ducks, now.slots);
+        changed |= !same || was != (x.held, x.steered, x.placed, x.shaped, x.ducks, x.slots);
+        if !same {
+            x.driven = driven;
+        }
+    }
+    changed
+}
 
 /// The mix `parts` ask for: a move for each.
 pub fn plan(parts: &[Part], jobs: Jobs) -> Vec<Move> {
@@ -983,21 +1012,7 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
     // How each stands before any is moved: one leaving a strip leaves it to the other.
     let stands: Vec<Part> = at.iter().map(|&from| Part::new(p, from)).collect();
     for ((x, m), now) in parts.iter().zip(moves).zip(stands) {
-        let mut m = m.clone();
-        // What has been put there since it was heard stays: a pan, an equalizer, a duck.
-        if now.placed && !x.placed || now.steered && !x.steered {
-            m.pan = None;
-        }
-        if now.shaped && !x.shaped {
-            (m.low_cut, m.cuts) = (None, Vec::new());
-        }
-        if now.ducks && !x.ducks {
-            m.duck = None;
-        }
         // From where its fader was when it was heard, wherever it has been put since.
-        if now.held.is_some() && x.held.is_none() {
-            (m.level, m.set) = (0.0, false);
-        }
         let by = x.stood.moved(now.stood);
         let level = if (m.set || m.level != 0.0) && by.abs() > LEAST { m.level - by } else { m.level };
         if m.is_nothing() && level == 0.0 {
@@ -1041,7 +1056,7 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
             From::Channel(id) => channel(p, id),
             From::Track(_) => None,
         });
-        let knobs: Vec<(usize, f32)> = equalizer(&m).into_iter().enumerate().collect();
+        let knobs: Vec<(usize, f32)> = equalizer(m).into_iter().enumerate().collect();
         let eq = (m.low_cut.is_some() || !m.cuts.is_empty()).then(|| insert(&EffectKind::Eq, &knobs));
         // The key is the kick before its faders.
         let from = m.duck.and_then(|j| parts.get(j)).map_or(0.0, |k| 2.0 * db(k.sound.top() / k.gain.max(1e-3)));
@@ -1353,19 +1368,24 @@ mod tests {
             "{}",
             q.channels[4].volume
         );
-        // What is put on a part once it was heard stays.
+        // What is put on a part once it was heard is planned about: a fader moved alone changes nothing.
+        let mut since = parts[1..].to_vec();
         let mut q = Project::default();
+        q.strips[2].volume = 0.3;
+        assert!(!look_again(&mut since, &q));
         (q.strips[2].pan, q.strips[2].inserts[0]) = (-0.8, insert(&EffectKind::Tilt, &[]));
-        let all = Move { pan: Some(0.3), low_cut: Some(80.0), level: -6.0206, ..Move::default() };
-        apply(&mut q, &parts[1..], &[all]);
-        assert!(q.strips[2].pan == -0.8 && q.strips[2].inserts[1].is_empty() && q.strips[2].volume < 0.41);
-        // One ridden since is left to its ride.
-        let mut q = Project::default();
+        q.strips[2].inserts[1] = insert(&EffectKind::Compressor, &[]);
+        assert!(look_again(&mut since, &q) && !look_again(&mut since, &q));
+        assert!(since[0].placed && since[0].shaped && since[0].slots == SLOTS - 2);
+        assert!(
+            since[0].driven.is_some_and(|d| (d - 1.94).abs() < 0.01),
+            "from where it was heard: {:?}",
+            since[0].driven
+        );
         let ride = ParamId::new(2, Slot::Strip, STRIP_GAIN);
         let points = vec![super::super::Point::new(0.0, 0.5)];
         q.clips.push(Clip::new(1, 0, 16, Kind::Automation { param: ride, points }));
-        apply(&mut q, &parts[1..], &[Move { level: -6.0, ..Move::default() }]);
-        assert_eq!(q.strips, Project::default().strips);
+        assert!(look_again(&mut since, &q) && since[0].held == Some(AUTOMATED));
         // Of two on one strip, the first leaving it for an effect leaves the other's level right.
         let mut q = Project::default();
         q.channels.iter_mut().skip(2).for_each(|c| c.strip = 3);
@@ -1459,6 +1479,8 @@ mod tests {
             ("Drums - take 2", Role::Drums),
             ("Sub bass", Role::Bass),
             ("Riser", Role::Effect),
+            ("Verse piano", Role::Chords),
+            ("Verse 2", Role::Voice),
             ("Kick Drum 01", Role::Kick),
             ("Bass Drum", Role::Kick),
             ("Bass guitar", Role::Bass),
@@ -1480,6 +1502,9 @@ mod tests {
         assert!(got.iter().filter(|s| s.0 >= 390).count() >= 2, "{got:?}");
         assert!(got.windows(2).all(|w| w[0].1 <= w[1].0), "in order, none twice: {got:?}");
         assert!(stretches(400, 1, 1, |_, _, _| false).is_empty());
+        // Twenty parts with a place each of their own are all heard.
+        let got = stretches(400, 1, 20, |i, a, _| a / 4 == i as i64 * 5);
+        assert_eq!(got.len(), 20);
     }
 
     #[test]
