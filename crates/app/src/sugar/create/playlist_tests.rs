@@ -1762,7 +1762,7 @@ fn arrangements_keep_their_numbers_in_a_file_and_old_files_get_them() {
     s.create.list.bounce = Some((done.clone(), Vec::new(), made, s.create.arrangement_open()));
     s.create_key(Key::Char('z'), CTRL);
     assert_ne!(s.create.project.bpm, 99.0, "the song before is open again");
-    *done.lock().unwrap() = Some(Ok("/t/made.flac".into()));
+    *done.lock().unwrap() = Some(Ok(("/t/made.flac".into(), 1.0)));
     let was = places(&s);
     paint_at(&mut s, DESK.0, DESK.1);
     assert!(s.create.list.bounce.is_none() && places(&s) == was);
