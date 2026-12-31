@@ -594,4 +594,28 @@ mod tests {
             assert!(off < 2e-3, "{k:?}: {off}");
         }
     }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn every_effect_runs_at_any_rate_tempo_and_place_in_the_song() {
+        let songs = [(0.0, 0.0), (5.0, -3.7), (999.0, 1e6), (120.0, 0.25)];
+        for k in EffectKind::ALL {
+            let spec = EffectSpec::new(k.clone());
+            for (i, rate) in [8000.0, 22_050.0, 44_100.0, 96_000.0, 192_000.0].into_iter().enumerate() {
+                let (bpm, from) = songs[i % songs.len()];
+                let mut fx = spec.build(rate).unwrap();
+                let (mut l, mut r) = music(6000);
+                crate::rt_guard::assert_no_alloc(|| {
+                    for at in (0..l.len()).step_by(MOST) {
+                        let to = (at + MOST).min(l.len());
+                        let beat = from + at as f64 / f64::from(rate) * bpm / 60.0;
+                        let transport = Transport { bpm, beat, playing: true };
+                        fx.process(Block { left: &mut l[at..to], right: &mut r[at..to], key: None, transport });
+                    }
+                });
+                let top = peak(&l).max(peak(&r));
+                assert!(l.iter().chain(&r).all(|v| v.is_finite()) && top < 10.0, "{k:?} at {rate}: {top}");
+            }
+        }
+    }
 }
