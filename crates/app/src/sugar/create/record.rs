@@ -456,10 +456,11 @@ impl Create {
     pub(super) fn rec_press(&mut self, s: &mut State, t: Rc) {
         // While a take runs, only what does not change it.
         if self.rec.probing.is_some() && t != Rc::Open {
-            return;
+            return say(s, "Still listening for the sound it played".into());
         }
+        // While a take runs, only what does not change it.
         if self.rec.recording() && !matches!(t, Rc::Take | Rc::Hear | Rc::Nudge(_) | Rc::Gain(_)) {
-            return;
+            return say(s, "Stop the take first".into());
         }
         if t == Rc::Take {
             return if self.rec.recording() { self.rec_end(s) } else { self.rec_begin(s, Dest::Song(self.clip)) };
@@ -490,7 +491,9 @@ impl Create {
             }
             Rc::Measure => self.measure(s),
             Rc::Catch => {
-                let Some(t) = &r.tape else { return };
+                let Some(t) = &r.tape else {
+                    return say(s, "Open the recorder first: it listens while it is open".into());
+                };
                 let (x, rate) = (t.before(), t.rate as f32);
                 if x.len() < rate as usize / 10 || x.iter().all(|f| f[0].abs().max(f[1].abs()) < 1e-4) {
                     return say(s, "Nothing has come in yet".into());
@@ -864,10 +867,8 @@ impl Create {
         let pages = stack.takes.len().div_ceil(rows.max(1)).max(1);
         let page = self.rec.page % pages;
         let cr = Cr::Rec;
-        let mut items = vec![
-            row::button("Close", Look::Plain, cr(Rc::Takes)),
-            row::plain("Keep only what plays", cr(Rc::KeepPlayed)),
-        ];
+        let mut items =
+            vec![row::plain("Close", cr(Rc::Takes)), row::plain("Keep only what plays", cr(Rc::KeepPlayed))];
         if pages > 1 {
             items.push(row::plain(format!("Page {}/{pages}", page + 1), cr(Rc::LanePage)));
         }
@@ -931,7 +932,7 @@ impl Create {
     /// The recorder's buttons as they stand.
     fn rec_items(&self) -> Vec<row::Item<'static>> {
         let c = &self.rec;
-        let on = |b: bool, tint: u32| if b { Look::On(tint) } else { Look::Plain };
+        let on = |b: bool, tint: u32| if b { Look::On(tint) } else { Look::Quiet };
         let rec = c.recording();
         let label = if rec { format!("Stop {:.1}s", c.seconds()) } else { "Record".into() };
         let name = c.inputs.get(c.input).map_or("Input", String::as_str);
@@ -945,7 +946,7 @@ impl Create {
         let nudge = format!("Earlier {} ms", c.nudge);
         let cr = Cr::Rec;
         let mut items = vec![
-            row::button(label, Look::On(kit::REC), cr(Rc::Take)),
+            row::button(label, if rec { Look::Main(kit::REC) } else { Look::On(kit::REC) }, cr(Rc::Take)),
             row::button(name, on(c.list == Some(List::Inputs), kit::AUDIO), cr(Rc::Inputs)),
         ];
         if c.picks.len() > 1 && !c.all_that_plays() {

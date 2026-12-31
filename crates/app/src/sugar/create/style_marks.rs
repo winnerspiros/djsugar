@@ -2,7 +2,15 @@
 
 use super::style::Icon;
 use super::{
-    Cr, edit::Ed, fxui::Fx, mixer::Mx, pianoroll, playlist, playlist_auto, rack::Rk, record::Rc, shell::Sh, sound::Sp,
+    Cr,
+    edit::{Act, Ed},
+    fxui::Fx,
+    mixer::Mx,
+    pianoroll, playlist, playlist_auto,
+    rack::Rk,
+    record::Rc,
+    shell::Sh,
+    sound::Sp,
 };
 
 /// The mark `t` is known by, and the group of a tool row it stands with: what is chosen or placed, what is done to
@@ -254,6 +262,41 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
         Ed::NewChannel => (Icon::Rack, 2),
         Ed::ToSong => (Icon::Song, 2),
         Ed::ToFile | Ed::Keep => (Icon::Save, 2),
+        Ed::Do(a) => (
+            match a {
+                Act::Gain | Act::Normalize | Act::Loudness => Icon::Volume,
+                Act::FadeIn | Act::FadeOut | Act::Width => Icon::Fade,
+                Act::Reverse | Act::Swap | Act::Invert => Icon::Reverse,
+                Act::Mono | Act::Centre => Icon::Link,
+                Act::Silence => Icon::Mute,
+                Act::Stretch | Act::Speed => Icon::Length,
+                Act::FitTempo => Icon::Tempo,
+                Act::FitKey => Icon::Key,
+                Act::Denoise | Act::Declick | Act::Declip | Act::Dehum => Icon::Wand,
+                Act::Gate => Icon::Filter,
+                Act::TrimEnds => Icon::Fit,
+                Act::Erase => Icon::Eraser,
+                Act::Isolate => Icon::Select,
+                Act::BoxGain => Icon::Volume,
+                Act::Effect | Act::Drawn | Act::Match => Icon::Check,
+                Act::Round => Icon::Loop,
+                Act::Voice => Icon::Mic,
+                Act::NoVoice => Icon::Stems,
+            },
+            2,
+        ),
+        Ed::Draw(_) => (Icon::Pencil, 1),
+        Ed::Curve => (Icon::Slide, 1),
+        Ed::Notes => (Icon::Note, 2),
+        Ed::Grid => (Icon::Metre, 2),
+        Ed::Unmark => (Icon::Close, 1),
+        Ed::Each => (Icon::Views, 1),
+        Ed::Again => (Icon::Rotate, 1),
+        Ed::SetLoop => (Icon::Loop, 1),
+        Ed::Like => (Icon::Eye, 2),
+        Ed::Keys => (Icon::Keys, 2),
+        Ed::Channels => (Icon::Rack, 2),
+        Ed::Picked => (Icon::Sound, 1),
         _ => return None,
     })
 }
@@ -265,6 +308,15 @@ fn rec(t: Rc) -> Option<(Icon, u8)> {
         Rc::Inputs => (Icon::Mic, 0),
         Rc::Hear => (Icon::Volume, 0),
         Rc::Loop => (Icon::Loop, 0),
+        Rc::PunchIn => (Icon::Right, 1),
+        Rc::PunchOut => (Icon::Left, 1),
+        Rc::Channels => (Icon::Route, 1),
+        Rc::Measure => (Icon::Count, 2),
+        Rc::Catch => (Icon::Undo, 2),
+        Rc::Bounce => (Icon::Sound, 2),
+        Rc::Takes => (Icon::Stems, 2),
+        Rc::KeepPlayed => (Icon::Check, 2),
+        Rc::LanePage => (Icon::Next, 2),
         _ => return None,
     })
 }
