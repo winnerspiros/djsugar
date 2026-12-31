@@ -64,6 +64,9 @@ impl EffectKind {
             EffectKind::Stereo => STEREO,
             EffectKind::Space => SPACE,
             EffectKind::Grain => super::grain::GRAIN_PRESETS,
+            EffectKind::Smear => super::smear::SMEAR_PRESETS,
+            EffectKind::Imager => super::imager::IMAGER_PRESETS,
+            EffectKind::Heat => super::heat::HEAT_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }

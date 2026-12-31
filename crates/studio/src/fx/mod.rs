@@ -9,13 +9,16 @@ mod eq;
 mod filter;
 mod formula;
 mod grain;
+mod heat;
 mod hush;
+mod imager;
 mod kit;
 mod linear;
 mod modulation;
 mod pitch;
 mod presets;
 mod rhythm;
+mod smear;
 mod space;
 mod stereo;
 #[cfg(test)]
@@ -33,12 +36,15 @@ pub use eq::*;
 pub use filter::*;
 pub use formula::*;
 pub use grain::*;
+pub use heat::*;
 pub use hush::*;
+pub use imager::*;
 pub use linear::*;
 pub use modulation::*;
 pub use pitch::*;
 pub use presets::Preset;
 pub use rhythm::*;
+pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use vocoder::*;
@@ -236,6 +242,9 @@ effects! {
     Loud "Loud" Dynamics LOUD_PARAMS Loud;
     Replay "Replay" Beat REPLAY_PARAMS Replay;
     Grain "Grain" Delay GRAIN_PARAMS Grain;
+    Smear "Smear" Filter SMEAR_PARAMS Smear;
+    Imager "Imager" Stereo IMAGER_PARAMS Imager;
+    Heat "Heat" Drive HEAT_PARAMS Heat;
 }
 
 impl EffectKind {
@@ -363,6 +372,8 @@ impl EffectSpec {
             (EffectKind::Replay, 18) => &REPLAY_PLAYS,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
             (EffectKind::Grain, 9) => &SWITCH,
+            (EffectKind::Imager, 5) => &SOLOS,
+            (EffectKind::Heat, 8) => &HEATS,
             _ => return None,
         })
     }
