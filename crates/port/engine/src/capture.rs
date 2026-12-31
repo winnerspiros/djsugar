@@ -1,6 +1,7 @@
-//! Takes sound from the microphone, for a pad sample of the user's own.
+//! Takes sound from the microphone, for a pad sample of the user's own, and from any input's channels for the
+//! studio's recorder.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -83,5 +84,183 @@ impl Capture {
     pub fn stop(self) -> Vec<f32> {
         self.stop.store(true, Ordering::Release);
         self.thread.join().unwrap_or_default()
+    }
+}
+
+/// Which of an input's channels are taken: one on both sides, or two as left and right, by the first's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    One(usize),
+    Two(usize),
+}
+
+impl Pick {
+    /// Every pick `channels` channels give, the pairs first.
+    pub fn all(channels: usize) -> Vec<Pick> {
+        let pairs = (0..channels / 2).map(|k| Pick::Two(k * 2));
+        pairs.chain((0..channels).map(Pick::One)).collect()
+    }
+
+    fn of(self, frame: &[f32]) -> [f32; 2] {
+        let at = |i: usize| frame.get(i).or(frame.last()).copied().unwrap_or(0.0);
+        match self {
+            Pick::One(i) => [at(i); 2],
+            Pick::Two(i) => [at(i), at(i + 1)],
+        }
+    }
+}
+
+/// Seconds of an input its queue holds.
+const QUEUE: usize = 4;
+
+/// An input open for the studio to record. Dropping it closes the device.
+#[derive(Debug)]
+pub struct Line {
+    pub rate: u32,
+    pub name: String,
+    /// How many channels the device has.
+    pub channels: usize,
+    /// Frames that have come since it opened, those lost to a full queue too.
+    pub came: Arc<AtomicU64>,
+    /// Set when the device goes away.
+    pub lost: Arc<AtomicBool>,
+    rx: rtrb::Consumer<[f32; 2]>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+type Opened = (cpal::Stream, u32, String, usize);
+
+fn open_line(
+    wanted: &str,
+    pick: Option<Pick>,
+    (came, lost): (Arc<AtomicU64>, Arc<AtomicBool>),
+    make: impl FnOnce(u32) -> [rtrb::Producer<[f32; 2]>; 2],
+) -> Result<Opened, String> {
+    let device = if no_audio() { None } else { find_input(wanted) }.ok_or("No microphone found")?;
+    let name = crate::output::device_name(&device);
+    let config = device.default_input_config().map_err(|e| format!("Could not open {name}: {e}"))?;
+    let (channels, rate) = (usize::from(config.channels()).max(1), config.sample_rate());
+    let pick = pick.unwrap_or(if channels == 2 { Pick::Two(0) } else { Pick::One(0) });
+    let mut to = make(rate);
+    let stream = input_stream(&device, &config, None, &lost, move |data: &[f32]| {
+        let frames = data.chunks_exact(channels);
+        let n = frames.len() as u64;
+        for f in frames {
+            let x = pick.of(f);
+            for tx in &mut to {
+                let _ = tx.push(x);
+            }
+        }
+        came.fetch_add(n, Ordering::Release);
+    })
+    .map_err(|e| format!("Could not open {name}: {e}"))?;
+    Ok((stream, rate, name, channels))
+}
+
+impl Line {
+    /// Opens the input device of this name (empty for the default one) and starts taking `pick` from it. Beside
+    /// it comes the same sound again for the audio thread to play back as it is sung or played.
+    pub fn open(device: &str, pick: Option<Pick>) -> Result<(Line, rtrb::Consumer<[f32; 2]>), String> {
+        let (stop, lost) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let came = Arc::new(AtomicU64::new(0));
+        let (tell, told) = channel();
+        let thread = std::thread::Builder::new()
+            .name("line-in".into())
+            .spawn({
+                let (stop, lost, came, wanted) = (stop.clone(), lost.clone(), came.clone(), device.to_string());
+                move || {
+                    let mut ends = None;
+                    let opened = open_line(&wanted, pick, (came, lost), |rate| {
+                        let (tx, rx) = rtrb::RingBuffer::new(rate as usize * QUEUE);
+                        let (hear, heard) = rtrb::RingBuffer::new(rate as usize / 4);
+                        ends = Some((rx, heard));
+                        [tx, hear]
+                    });
+                    let stream = match (opened, ends) {
+                        (Ok((stream, rate, name, channels)), Some(ends)) => {
+                            let _ = tell.send(Ok((ends, rate, name, channels)));
+                            stream
+                        }
+                        (Err(why), _) => return drop(tell.send(Err(why))),
+                        (Ok(_), None) => return,
+                    };
+                    while !stop.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    drop(stream);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let ((rx, heard), rate, name, channels) =
+            told.recv().map_err(|_| "Could not open the microphone".to_string())??;
+        Ok((Line { rate, name, channels, came, lost, rx, stop, thread: Some(thread) }, heard))
+    }
+
+    /// A line fed by hand at `rate`, for trying a recording without a device; its sound and count go in at once.
+    pub fn fed(rate: u32) -> (Line, impl FnMut(&[[f32; 2]])) {
+        let (mut tx, rx) = rtrb::RingBuffer::new(rate as usize * QUEUE);
+        let came = Arc::new(AtomicU64::new(0));
+        let line = Line {
+            rate,
+            name: "fed".into(),
+            channels: 2,
+            came: came.clone(),
+            lost: Arc::default(),
+            rx,
+            stop: Arc::default(),
+            thread: None,
+        };
+        let feed = move |x: &[[f32; 2]]| {
+            for f in x {
+                let _ = tx.push(*f);
+            }
+            came.fetch_add(x.len() as u64, Ordering::Release);
+        };
+        (line, feed)
+    }
+
+    /// Everything that came since the last call.
+    pub fn take(&mut self, out: &mut Vec<[f32; 2]>) {
+        let n = self.rx.slots();
+        if let Ok(chunk) = self.rx.read_chunk(n) {
+            let (a, b) = chunk.as_slices();
+            out.extend_from_slice(a);
+            out.extend_from_slice(b);
+            chunk.commit_all();
+        }
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_channels_picked_become_left_and_right() {
+        assert_eq!(Pick::all(3), [Pick::Two(0), Pick::One(0), Pick::One(1), Pick::One(2)]);
+        let frame = [0.1, 0.2, 0.3, 0.4];
+        assert_eq!(Pick::Two(2).of(&frame), [0.3, 0.4]);
+        assert_eq!(Pick::One(1).of(&frame), [0.2, 0.2]);
+        assert_eq!(Pick::Two(3).of(&frame), [0.4, 0.4], "past the last, the last");
+    }
+
+    #[test]
+    fn a_line_hands_over_what_came_and_counts_it() {
+        let (mut line, mut feed) = Line::fed(8_000);
+        feed(&[[0.5, -0.5]; 100]);
+        let mut got = Vec::new();
+        line.take(&mut got);
+        line.take(&mut got);
+        assert_eq!((got.len(), got[99], line.came.load(Ordering::Acquire)), (100, [0.5, -0.5], 100));
     }
 }

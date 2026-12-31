@@ -1,6 +1,6 @@
 //! Where a frame differs from the one shown before it, told to the screen so only that part need be composed.
 
-use crate::{Glyph, Pane, Pic, Quad};
+use crate::{Glyph, Pane, Pic};
 
 /// The most rectangles a frame's damage is told in: more are joined.
 const DAMAGED: usize = 8;
@@ -74,13 +74,6 @@ impl Damage {
     }
 }
 
-/// Where a shape is drawn, padded as quad.wgsl pads it.
-pub(super) fn quad_bounds(q: &Quad) -> [f32; 4] {
-    let pad = 1.0 + q.soft;
-    let [x, y, w, h] = q.rect;
-    [x - pad, y - pad, x + w + pad, y + h + pad]
-}
-
 /// Where a picture is drawn: a turned one reaches out to half its diagonal about its middle.
 pub(super) fn pic_bounds(p: &Pic) -> [f32; 4] {
     let [x, y, w, h] = p.rect;
@@ -112,6 +105,7 @@ pub(super) fn pane_bounds(p: &Pane) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Quad;
 
     #[test]
     fn only_what_moved_is_damaged() {
@@ -119,15 +113,15 @@ mod tests {
         let was = [quad(0.0), quad(100.0), quad(300.0)];
         let size = (400, 100);
         let mut d = Damage::none(0.0);
-        d.differ(bytemuck::cast_slice(&was), &was, quad_bounds);
+        d.differ(bytemuck::cast_slice(&was), &was, Quad::bounds);
         assert_eq!(d.pixels(size).map(Iterator::count), Some(0), "nothing moved");
         let now = [quad(0.0), quad(104.0), quad(300.0)];
         let mut d = Damage::none(0.0);
-        d.differ(bytemuck::cast_slice(&was), &now, quad_bounds);
+        d.differ(bytemuck::cast_slice(&was), &now, Quad::bounds);
         let got: Vec<_> = d.pixels(size).into_iter().flatten().collect();
         assert_eq!(got, [[99, 9, 16, 12]], "where it was and is, joined");
         let mut d = Damage::none(0.0);
-        d.differ(bytemuck::cast_slice(&was), &now[..2], quad_bounds);
+        d.differ(bytemuck::cast_slice(&was), &now[..2], Quad::bounds);
         assert_eq!(d.pixels(size).map(Iterator::count), Some(2), "a shape gone is damage where it was");
         assert!(Damage::all().pixels(size).is_none());
         let mut d = Damage::none(0.0);

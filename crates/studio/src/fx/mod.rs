@@ -1,44 +1,60 @@
 //! Insert effects, a file per group: equalizers, dynamics, distortion, filters, echoes, reverbs, modulation and the
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
+mod blur;
 mod convolve;
 mod delay;
+mod double;
 mod drive;
 mod dynamics;
 mod eq;
 mod filter;
 mod formula;
+mod grain;
+mod heat;
 mod hush;
+mod imager;
 mod kit;
 mod linear;
 mod modulation;
 mod pitch;
 mod presets;
 mod rhythm;
+mod smear;
 mod space;
 mod stereo;
+mod strip;
 #[cfg(test)]
 mod testkit;
+mod vinyl;
 mod vocoder;
 
 use serde::{Deserialize, Serialize};
 
+pub use blur::*;
 pub use convolve::*;
 pub use delay::*;
+pub use double::*;
 pub use drive::*;
 pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
 pub use formula::*;
+pub use grain::*;
+pub use heat::*;
 pub use hush::*;
+pub use imager::*;
 pub use linear::*;
 pub use modulation::*;
 pub use pitch::*;
 pub use presets::Preset;
 pub use rhythm::*;
+pub use smear::*;
 pub use space::*;
 pub use stereo::*;
+pub use strip::*;
+pub use vinyl::*;
 pub use vocoder::*;
 
 use crate::param::{Desc, desc};
@@ -233,6 +249,14 @@ effects! {
     Hush "Hush" Dynamics HUSH_PARAMS Hush;
     Loud "Loud" Dynamics LOUD_PARAMS Loud;
     Replay "Replay" Beat REPLAY_PARAMS Replay;
+    Grain "Grain" Delay GRAIN_PARAMS Grain;
+    Smear "Smear" Filter SMEAR_PARAMS Smear;
+    Imager "Imager" Stereo IMAGER_PARAMS Imager;
+    Heat "Heat" Drive HEAT_PARAMS Heat;
+    Double "Double" Modulation DOUBLE_PARAMS Double;
+    Strip "Strip" Dynamics STRIP_PARAMS Strip;
+    Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
+    Blur "Blur" Reverb BLUR_PARAMS Blur;
 }
 
 impl EffectKind {
@@ -359,6 +383,13 @@ impl EffectSpec {
             (EffectKind::Loud, 1) => &LOUD_STYLES,
             (EffectKind::Replay, 18) => &REPLAY_PLAYS,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
+            (EffectKind::Grain, 9) => &SWITCH,
+            (EffectKind::Imager, 5) => &SOLOS,
+            (EffectKind::Heat, 8) => &HEATS,
+            (EffectKind::Double, 0) => &VOICES,
+            (EffectKind::Strip, 15) => &STRIP_ORDERS,
+            (EffectKind::Vinyl, 3) => &MAINS,
+            (EffectKind::Blur, 3) => &SWITCH,
             _ => return None,
         })
     }
@@ -592,6 +623,30 @@ mod tests {
             let off = l[late..].iter().zip(&x).chain(r[late..].iter().zip(&y));
             let off = off.fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
             assert!(off < 2e-3, "{k:?}: {off}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn every_effect_runs_at_any_rate_tempo_and_place_in_the_song() {
+        let songs = [(0.0, 0.0), (5.0, -3.7), (999.0, 1e6), (120.0, 0.25)];
+        for k in EffectKind::ALL {
+            let spec = EffectSpec::new(k.clone());
+            for (i, rate) in [8000.0, 22_050.0, 44_100.0, 96_000.0, 192_000.0].into_iter().enumerate() {
+                let (bpm, from) = songs[i % songs.len()];
+                let mut fx = spec.build(rate).unwrap();
+                let (mut l, mut r) = music(6000);
+                crate::rt_guard::assert_no_alloc(|| {
+                    for at in (0..l.len()).step_by(MOST) {
+                        let to = (at + MOST).min(l.len());
+                        let beat = from + at as f64 / f64::from(rate) * bpm / 60.0;
+                        let transport = Transport { bpm, beat, playing: true };
+                        fx.process(Block { left: &mut l[at..to], right: &mut r[at..to], key: None, transport });
+                    }
+                });
+                let top = peak(&l).max(peak(&r));
+                assert!(l.iter().chain(&r).all(|v| v.is_finite()) && top < 10.0, "{k:?} at {rate}: {top}");
+            }
         }
     }
 }

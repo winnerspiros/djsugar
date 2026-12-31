@@ -10,12 +10,12 @@ pub enum Fill {
 }
 
 pub const FILLS: [(&str, Fill); 6] = [
-    ("FILL 2", Fill::Every(2)),
-    ("FILL 4", Fill::Every(4)),
-    ("FILL 8", Fill::Every(8)),
-    ("< ROTATE", Fill::Left),
-    ("ROTATE >", Fill::Right),
-    ("CLEAR", Fill::Clear),
+    ("Fill 2", Fill::Every(2)),
+    ("Fill 4", Fill::Every(4)),
+    ("Fill 8", Fill::Every(8)),
+    ("Earlier", Fill::Left),
+    ("Later", Fill::Right),
+    ("Clear", Fill::Clear),
 ];
 
 /// Runs a step tool on one channel's steps.

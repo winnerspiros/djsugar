@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use super::Instrument;
-use super::knobs::Shown;
+use super::knobs::{Group, Shown, groups};
 use super::region::{Envelope, Looping, Pass, Region, Tone, Zone};
 use crate::dsp::{Noise, Svf, coef, db_to_gain};
 use crate::fx::Transport;
@@ -148,6 +148,19 @@ pub(super) const SHOWN: [Shown; SAMPLER_PARAMS.len()] = [
     Shown::Percent,
     Shown::Percent,
 ];
+
+/// The knobs by section.
+pub(super) const GROUPS: [Group; 9] = groups([
+    ("Main", 9),
+    ("Volume envelope", 3),
+    ("Loop", 3),
+    ("Filter", 3),
+    ("Second envelope", 6),
+    ("Keys and touch", 3),
+    ("LFO", 5),
+    ("Voice", 4),
+    ("Stretch", 5),
+]);
 
 const KNOBS: usize = SAMPLER_PARAMS.len();
 /// The first key of the slices.

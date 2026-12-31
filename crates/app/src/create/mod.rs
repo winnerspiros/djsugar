@@ -3,22 +3,36 @@
 #![allow(dead_code, unused_imports, reason = "called by the rack, roll, playlist and mixer pages as they land")]
 
 pub mod arrange;
+pub mod borrow;
+pub mod browse;
+pub mod bundle;
+pub mod cue;
+pub mod export;
 pub mod file;
+pub mod gear;
 pub mod history;
 pub mod ideas;
 pub mod import;
+pub mod join;
+pub mod keys;
 pub mod knobs;
+pub mod links;
+pub mod listen;
 pub mod live;
 pub mod look;
 pub mod midi;
+pub mod pads;
 mod play;
 pub mod plugins;
+pub mod presets;
 pub mod rack;
 pub mod render;
 pub mod song;
 pub mod sound;
 pub mod strips;
 pub mod surface;
+pub mod sync;
+pub mod synths;
 pub mod tools;
 
 use djsugar_studio::fx::PluginRef;
@@ -28,15 +42,15 @@ pub use file::{LoadError, file_name, next_version, projects_dir};
 pub use history::History;
 pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, TEMPO};
 pub use rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
-pub use song::{CURVES, Clip, Kind, Point, Track, curve, fade_ease, level_at};
-pub use strips::{Ear, Follow, Insert, KNOBS, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
+pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, fade_ease, level_at};
+pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
 /// Ticks to a beat.
 pub const PPQ: u32 = 96;
 /// Ticks to a step of the rack: a sixteenth.
 pub const STEP: u32 = PPQ / 4;
 /// The colours a clip can be given, after its kind's own.
-pub const COLOURS: [u32; 9] = [0, 0xff6b6b, 0xffb35c, 0xf5e663, 0x9be38f, 0x5fd4c8, 0x7fb8ff, 0xb48cff, 0xff8fd0];
+pub const COLOURS: [u32; 9] = [0, 0xff7b7b, 0xffa54b, 0xf8d64c, 0x69e189, 0x48ded3, 0x6ab3fd, 0xb092fe, 0xfe7fc0];
 
 /// A named place on the playlist's ruler, in steps.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +124,8 @@ pub struct Project {
     /// The playlist's tracks, plain past the last: read by [`Project::track`].
     pub tracks: Vec<Track>,
     pub strips: Vec<Strip>,
+    /// The mixer as it stood at other times: kept by [`Project::keep_mix`].
+    pub mixes: Vec<Mix>,
     /// Outside effects that slots name by place.
     pub plugins: Vec<PluginRef>,
     /// Recordings of spaces that slots play through, named by place too.
@@ -161,6 +177,7 @@ impl Default for Project {
             arrangement: 0,
             stage: Vec::new(),
             tracks: Vec::new(),
+            mixes: Vec::new(),
             plugins: Vec::new(),
             impulses: Vec::new(),
             strips: vec![Strip::new("Master"), Strip::new("Drums"), Strip::new("Bass"), Strip::new("FX")],
@@ -459,8 +476,7 @@ mod tests {
         assert_eq!(p.add_take(Some(c), "/t/2.opus".into(), 0, 0), c);
         assert_eq!(p.clips[c].take_of(), Some((2, 2)), "the new take plays");
         assert!(p.cut_clip(c, 32 * STEP));
-        assert!(p.clips[c].next_take());
-        assert_eq!(p.clips[c].kind, Kind::Audio("/t/1.opus".into()));
+        p.clips[c].kind = Kind::Audio(p.clips[c].takes[0].clone());
         assert_eq!(p.clips.last().unwrap().kind, Kind::Audio("/t/2.opus".into()), "comped: each piece its take");
     }
 

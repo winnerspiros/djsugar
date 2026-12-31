@@ -14,7 +14,7 @@ use crate::state::{Key, Mods, State, Target};
 const LINE: f32 = 26.0;
 const GUTTER: f32 = 40.0;
 const COLUMN: f32 = 164.0;
-const FIELDS: [(f32, &str); 5] = [(8.0, "NOTE"), (46.0, "VEL"), (76.0, "PAN"), (106.0, "LATE"), (134.0, "%")];
+const FIELDS: [(f32, &str); 5] = [(8.0, "Note"), (46.0, "Vel"), (76.0, "Pan"), (106.0, "Late"), (134.0, "%")];
 /// The computer keys played as a piano from C, and those over them an octave higher.
 const LOWER_KEYS: &str = "zsxdcvgbhnjm";
 const UPPER_KEYS: &str = "q2w3er5t6y7u";
@@ -439,15 +439,15 @@ impl Create {
         hit(s, g, Target::Create(Cr::Rack(Rk::Cells)));
         let mut f = super::Flow::new(Rect::new(r.x, r.y + r.h - foot, r.w, foot));
         let t = &self.rack.tracker;
-        let (octave, skip) = (format!("KEYS FROM {}", look::name(t.octave * 12)), format!("MOVE ON {}", t.skip));
+        let (octave, skip) = (format!("Keys from {}", look::name(t.octave * 12)), format!("Move on {}", t.skip));
         for (label, on, t) in [
-            ("PUT", true, Rk::Put),
-            ("CLEAR", false, Rk::Wipe),
+            ("Put", true, Rk::Put),
+            ("Clear", false, Rk::Wipe),
             ("-", false, Rk::Nudge(-1)),
             ("+", false, Rk::Nudge(1)),
             (&octave, false, Rk::Octave),
             (&skip, false, Rk::Skip),
-            ("ROWS", false, Rk::Tracker),
+            ("Rows", false, Rk::Tracker),
         ] {
             let b = f.next(p, label);
             if b.y + b.h <= r.y + r.h + 0.5 {

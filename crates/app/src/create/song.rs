@@ -186,17 +186,6 @@ impl Clip {
         self.fine = (a.1, l.1, o.1);
     }
 
-    /// The take after the one playing, round to the first; true when there was another.
-    pub fn next_take(&mut self) -> bool {
-        let Kind::Audio(path) = &mut self.kind else { return false };
-        let Some(i) = self.takes.iter().position(|t| t == path) else { return false };
-        if self.takes.len() < 2 {
-            return false;
-        }
-        *path = self.takes[(i + 1) % self.takes.len()].clone();
-        true
-    }
-
     /// Which take plays, from 1, and how many there are.
     pub fn take_of(&self) -> Option<(usize, usize)> {
         let Kind::Audio(path) = &self.kind else { return None };
@@ -245,6 +234,9 @@ pub fn fade_ease(kind: u8) -> Ease {
 pub fn curve(kind: u8, t: f32) -> f32 {
     fade_ease(kind).at(t)
 }
+
+/// The least and most a track's height goes to, in percent of the view's row.
+pub const SIZES: (u8, u8) = (50, 250);
 
 /// A track of the playlist. Tracks past the last one kept are plain.
 #[derive(Clone, Debug, PartialEq)]

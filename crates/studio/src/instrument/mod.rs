@@ -1,11 +1,17 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
-//! synth with the trio and the bass in front of it; and strings and bars worked out from how they move.
+//! synth with the trio and the bass in front of it; strings and bars worked out from how they move; a drawbar
+//! organ; one drum designed from the ground up; and an electric piano.
 
 mod bass;
 pub mod deep;
+pub mod drum;
 mod drums;
+pub mod epiano;
 mod front;
+pub mod kit;
 pub mod knobs;
+pub mod multi;
+pub mod organ;
 pub mod presets;
 pub mod region;
 pub mod sampler;
@@ -101,6 +107,12 @@ pub enum Kind {
     Bass,
     /// Plucked strings, struck bars, bells and glasses, modelled.
     Struck,
+    /// Tone wheels behind nine drawbars, with percussion, vibrato and a turning speaker.
+    Organ,
+    /// One designed drum: a kick, a snare, a clap, a hat, a cymbal, a tom or a bleep.
+    Drum,
+    /// An electric piano: tines, reeds or a clavinet's strings in front of a pickup.
+    Epiano,
 }
 
 impl Kind {
@@ -115,7 +127,7 @@ impl Kind {
                 ids.dedup();
                 ids
             }
-            Kind::Synth | Kind::Drums | Kind::Bass808 | Kind::Trio | Kind::Bass | Kind::Struck => Vec::new(),
+            _ => Vec::new(),
         }
     }
 }
@@ -135,6 +147,9 @@ impl InstrumentSpec {
             Kind::Trio => &trio::PARAMS,
             Kind::Bass => &bass::PARAMS,
             Kind::Struck => &struck::PARAMS,
+            Kind::Organ => &organ::PARAMS,
+            Kind::Drum => &drum::PARAMS,
+            Kind::Epiano => &epiano::PARAMS,
         }
     }
 
@@ -145,6 +160,9 @@ impl InstrumentSpec {
             Kind::Trio => &trio::KNOBS,
             Kind::Bass => &bass::KNOBS,
             Kind::Struck => &struck::KNOBS,
+            Kind::Organ => &organ::KNOBS,
+            Kind::Drum => &drum::KNOBS,
+            Kind::Epiano => &epiano::KNOBS,
             _ => &[],
         }
     }
@@ -156,6 +174,10 @@ impl InstrumentSpec {
             Kind::Trio => &trio::GROUPS,
             Kind::Bass => &bass::GROUPS,
             Kind::Struck => &struck::GROUPS,
+            Kind::Organ => &organ::GROUPS,
+            Kind::Drum => &drum::GROUPS,
+            Kind::Epiano => &epiano::GROUPS,
+            Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
     }
@@ -228,6 +250,9 @@ impl InstrumentSpec {
             Kind::Trio => Box::new(trio::new(rate)),
             Kind::Bass => Box::new(bass::new(rate)),
             Kind::Struck => Box::new(struck::Struck::new(rate)),
+            Kind::Organ => Box::new(organ::Organ::new(rate)),
+            Kind::Drum => Box::new(drum::Drum::new(rate)),
+            Kind::Epiano => Box::new(epiano::Epiano::new(rate)),
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -282,7 +307,8 @@ mod tests {
         for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Sampler { sample: 1, slices: Vec::new() }] {
             let mut spec = InstrumentSpec::new(kind);
             spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
-            let release = spec.descs().iter().position(|d| d.name.contains("elease")).expect("a release knob");
+            let release =
+                spec.descs().iter().position(|d| d.name.to_lowercase().contains("release")).expect("a release knob");
             // A fifth of a second or so, on whichever travel the knob has.
             spec.params[release] = if spec.descs()[release].max > 1.0 { 200.0 } else { 0.3 };
             let mut inst = spec.build(&bank, rate);
@@ -329,6 +355,9 @@ mod tests {
             Kind::Trio,
             Kind::Bass,
             Kind::Struck,
+            Kind::Organ,
+            Kind::Drum,
+            Kind::Epiano,
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);

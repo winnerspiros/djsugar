@@ -1,9 +1,7 @@
 //! Synthesised drums: a kit of eight parts on the General MIDI keys, and a gliding, overdriven 808 bass.
 
-use std::f32::consts::TAU;
-
 use super::Instrument;
-use crate::dsp::{Biquad, Noise, Shape, coef, db_to_gain, key_to_hz};
+use crate::dsp::{Biquad, Noise, Shape, coef, db_to_gain, fast_exp2, fast_sin, fast_tanh, wrapped};
 use crate::param::{Desc, desc};
 use crate::sample::Sample;
 
@@ -162,8 +160,8 @@ impl Instrument for DrumMachine {
                 let ms = h.t as f32 * 1000.0 / rate;
                 let hz = (base + drop * h.drop) * tune;
                 h.drop *= sweep;
-                h.phase = (h.phase + hz / rate).fract();
-                let tone = (TAU * h.phase).sin() * h.amp;
+                h.phase = wrapped(h.phase + hz / rate);
+                let tone = fast_sin(h.phase) * h.amp;
                 // The clap's three quick bursts before its tail.
                 let burst = if part == 3 && ms < 30.0 { 1.0 - (ms % 10.0) / 10.0 } else { 1.0 };
                 let n = h.filter.run(0, self.noise.white()) * h.noise_amp * burst;
@@ -240,8 +238,8 @@ impl Instrument for Bass808 {
     }
 
     fn all_off(&mut self) {
+        // It fades as any released note does: cut dead, every pass of a loop would click.
         self.key = None;
-        self.amp = 0.0;
     }
 
     fn idle(&self) -> bool {
@@ -262,12 +260,13 @@ impl Instrument for Bass808 {
         let (glide, fall, punch_fall) = (coef(glide, self.rate), coef(decay, self.rate), coef(8.0, self.rate));
         // Held notes ring their full decay; a released one fades in 60 ms.
         let fall = if self.key.is_some() { fall } else { fall.min(coef(60.0, self.rate)) };
-        let (g, k) = (db_to_gain(volume) * self.velocity, 1.0 + 8.0 * drive);
+        let k = 1.0 + 8.0 * drive;
+        let g = db_to_gain(volume) * self.velocity / k.tanh();
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             self.pitch = self.target + (self.pitch - self.target) * glide;
-            let hz = key_to_hz(self.pitch + tune + punch * self.punch);
-            self.phase = (self.phase + hz / self.rate).fract();
-            let y = ((TAU * self.phase).sin() * k).tanh() / k.tanh() * self.amp * g;
+            let hz = 440.0 * fast_exp2((self.pitch + tune + punch * self.punch - 69.0) * (1.0 / 12.0));
+            self.phase = wrapped(self.phase + hz / self.rate);
+            let y = fast_tanh(fast_sin(self.phase) * k) * self.amp * g;
             *l += y;
             *r += y;
             self.amp *= fall;

@@ -60,10 +60,8 @@ pub struct GpuWork {
 pub(crate) fn small_rect(quads: &[Quad], (w, h): (u32, u32)) -> [u32; 4] {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for q in quads {
-        let pad = 1.0 + q.soft;
-        let [x, y, qw, qh] = q.rect;
-        (x0, y0) = (x0.min(x - pad), y0.min(y - pad));
-        (x1, y1) = (x1.max(x + qw + pad), y1.max(y + qh + pad));
+        let [l, t, r, b] = q.bounds();
+        (x0, y0, x1, y1) = (x0.min(l), y0.min(t), x1.max(r), y1.max(b));
     }
     let (x0, y0) = ((x0.max(0.0) as u32).min(w), (y0.max(0.0) as u32).min(h));
     let (x1, y1) = ((x1.max(0.0).ceil() as u32).min(w), (y1.max(0.0).ceil() as u32).min(h));

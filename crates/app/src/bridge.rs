@@ -486,6 +486,11 @@ impl Bridge {
         self.engine.set_voice(voice);
     }
 
+    /// All that the main mix plays, to record; whoever takes it keeps it.
+    pub fn master_feed(&self) -> Option<djsugar_engine::MasterFeed> {
+        self.engine.take_master_feed()
+    }
+
     /// The MIDI clock coming in while the decks are set to follow it.
     pub fn clock_in(&self) -> Option<djsugar_engine::clock_in::Reading> {
         let source = self.reg.get(djsugar_engine::midi_clock::LEADER_GROUP, "sync_leader_source");
@@ -493,7 +498,27 @@ impl Bridge {
         self.engine.clock_in().filter(|_| follow == djsugar_engine::midi_clock::LeaderSource::Clock)
     }
 
+    /// Has the clock go out and come in as `y` says.
+    pub fn set_midi_sync(&self, y: &crate::create::sync::Sync) {
+        use djsugar_engine::midi_clock::{GROUP, LEADER_GROUP};
+        let clock = self.engine.midi_clock();
+        clock.set_outputs(y.outs.clone());
+        clock.set_input(y.follow.clone());
+        let on = |v: bool| f64::from(u8::from(v));
+        self.set(GROUP, "enabled", on(!y.outs.is_empty()));
+        self.set(GROUP, "timecode", on(y.timecode));
+        self.set(GROUP, "keep_running", on(y.keeps_on));
+        // Following the clock is one of three; the others are left to what set them.
+        let leader = self.get(LEADER_GROUP, "sync_leader_source");
+        if y.follow.is_some() {
+            self.set(LEADER_GROUP, "sync_leader_source", 2.0);
+        } else if leader == 2.0 {
+            self.set(LEADER_GROUP, "sync_leader_source", 0.0);
+        }
+    }
+
     pub fn desk(&self) -> crate::controllers::Desk {
+        self.set_midi_sync(&crate::create::sync::Sync::load());
         crate::controllers::Desk::start(&self.reg, DECKS)
     }
 

@@ -2,6 +2,7 @@
 //! clips) and a strip per track, bus and the master. Each is a task that starts once what it hears is done, on one
 //! core or several, and hears its inputs in one fixed order: the sound is the same to the last bit either way.
 
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,7 +16,7 @@ use crate::meters::Meters;
 use crate::mixer::{Late, SUB, Stereo, StripNode, build_strip};
 use crate::param::{ParamId, STRIP_TRIM, Slot};
 use crate::pool::{Plan, Pool};
-use crate::project::{Output, Project, Strip, Track, TrackSource};
+use crate::project::{Clip, ClipBody, Output, Pattern, Project, Strip, Track, TrackSource};
 use crate::render::Target;
 use crate::sample::Bank;
 use crate::sequence::{Event, Span, events, spans};
@@ -110,7 +111,7 @@ struct Source {
     /// The instrument's knobs as they stand.
     values: Vec<f32>,
     late: usize,
-    events: Vec<Event>,
+    events: Arc<[Event]>,
     cursor: usize,
     /// Keys the events hold down, one bit each.
     held: u128,
@@ -217,6 +218,46 @@ pub struct Graph {
     needed: Vec<bool>,
     pub(crate) looped: Option<(u64, u64)>,
     taps: Vec<(From, usize)>,
+}
+
+/// The notes of each track as they were last laid out, for the next graph: an edit lays out anew only what it changed.
+#[derive(Debug, Default)]
+pub(crate) struct Laid {
+    tempo: Option<TempoMap>,
+    tracks: HashMap<u16, LaidTrack>,
+}
+
+/// A track's events, and what they were laid out from.
+#[derive(Debug)]
+struct LaidTrack {
+    clips: Vec<Clip>,
+    patterns: Vec<Pattern>,
+    events: Arc<[Event]>,
+}
+
+impl Laid {
+    /// Drops what belongs to another tempo, or to tracks that are gone.
+    fn start(&mut self, p: &Project, tempo: &TempoMap) {
+        if self.tempo.as_ref() != Some(tempo) {
+            self.tracks.clear();
+            self.tempo = Some(tempo.clone());
+        }
+        self.tracks.retain(|id, _| p.tracks.iter().any(|t| t.id == *id));
+    }
+
+    fn events(&mut self, t: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Arc<[Event]> {
+        let plays = |p: &&Pattern| t.clips.iter().any(|c| matches!(c.body, ClipBody::Pattern { id, .. } if id == p.id));
+        let used = || patterns.iter().filter(plays);
+        if let Some(l) = self.tracks.get(&t.id).filter(|l| l.clips == t.clips && l.patterns.iter().eq(used())) {
+            return l.events.clone();
+        }
+        let laid = LaidTrack {
+            clips: t.clips.clone(),
+            patterns: used().cloned().collect(),
+            events: events(t, patterns, tempo).into(),
+        };
+        self.tracks.entry(t.id).insert_entry(laid).get().events.clone()
+    }
 }
 
 fn instrument(t: &Track, bank: &Bank, setup: &crate::Setup) -> Option<(Box<dyn Instrument>, Same)> {
@@ -337,11 +378,17 @@ fn along(routes: &[Route], of: &[bool], up: bool) -> Vec<bool> {
 
 impl Graph {
     pub fn build(p: &Project, bank: &Bank, setup: &crate::Setup) -> Self {
+        Self::build_on(p, bank, setup, &mut Laid::default())
+    }
+
+    /// Builds the graph with the notes `laid` has kept from the one before.
+    pub(crate) fn build_on(p: &Project, bank: &Bank, setup: &crate::Setup, laid: &mut Laid) -> Self {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         setup.plugins.arrange(p, setup);
         let rate = setup.sample_rate;
         let mut tempo = p.tempo.clone();
         tempo.prepare(f64::from(rate));
+        laid.start(p, &tempo);
         let tracks = p.tracks.iter().map(|t| (t.id, &t.strip));
         let strips: Vec<(u16, &Strip)> =
             tracks.chain(p.buses.iter().map(|b| (b.id, &b.strip))).chain([(0, &p.master)]).collect();
@@ -359,7 +406,7 @@ impl Graph {
                     late: play.as_ref().filter(|_| p.compensate).map_or(0, |(i, _)| i.latency()),
                     play,
                     values,
-                    events: events(t, &p.patterns, &tempo),
+                    events: laid.events(t, &p.patterns, &tempo),
                     cursor: 0,
                     held: 0,
                     spans: spans(t, bank, &tempo, rate),
@@ -430,16 +477,15 @@ impl Graph {
         let order: Vec<usize> = g.plan.order().filter_map(|t| t.checked_sub(g.sources.len())).collect();
         order.into_iter().for_each(|i| g.settle_late(i));
         g.solo(&routes);
-        for i in 0..g.nodes.len() {
-            let on = |f: From| f.strip() == i;
-            let listened: Vec<From> = g
-                .nodes
-                .iter()
-                .flat_map(|n| n.inputs.iter().map(|x| x.from).chain(n.keys.iter().map(|k| k.from)))
-                .filter(|&f| on(f))
-                .collect();
-            let copy = |f: From| listened.contains(&f).then(|| Stereo::new(BLOCK));
-            (g.nodes[i].input, g.nodes[i].dry) = (copy(From::Input(i)), copy(From::Dry(i)));
+        let heard = g.nodes.iter().flat_map(|n| n.inputs.iter().map(|x| x.from).chain(n.keys.iter().map(|k| k.from)));
+        for f in heard.collect::<Vec<_>>() {
+            // A copy where something listens before a strip's fader or its effects.
+            let copy = match f {
+                From::Input(i) => &mut g.nodes[i].input,
+                From::Dry(i) => &mut g.nodes[i].dry,
+                _ => continue,
+            };
+            copy.get_or_insert_with(|| Stereo::new(BLOCK));
         }
         g.automate(automation::compile(strips.iter().flat_map(|s| &s.1.automation), |id| p.value_of(id)));
         let at = |t: i64| g.tempo.sample_at(t as f64).round().max(0.0) as u64;
@@ -591,6 +637,18 @@ impl Graph {
             s.cursor = s.events.partition_point(|e| e.at < pos);
         }
         self.all_off();
+    }
+
+    /// Jumps from the loop's end `b` back to its start `a`, leading out of clips it cuts through; one that ends or
+    /// starts with the loop is left as it is.
+    pub(crate) fn wrap(&mut self, (a, b): (u64, u64)) {
+        self.seek(a);
+        let through = |s: &Span, at: u64| s.start < at && at < s.end;
+        for s in &mut self.sources {
+            if s.spans.iter().any(|x| through(x, a) || through(x, b)) {
+                s.mend.cut();
+            }
+        }
     }
 
     /// Leads out of clips that a stop or a jump cuts short.
@@ -1147,7 +1205,7 @@ mod tests {
     use crate::param::{STRIP_GAIN, STRIP_MUTE};
     use crate::project::Send;
     use crate::rt_guard::assert_no_alloc;
-    use crate::{Clip, Command, Note, Sample, Setup, Studio, connect, renders};
+    use crate::{Command, Note, Sample, Setup, Studio, connect, renders};
 
     const RATE: f32 = 48_000.0;
 
@@ -1226,6 +1284,33 @@ mod tests {
         for helpers in [1, 3] {
             assert!(all(&p, &bank, &targets, helpers) == alone, "{helpers} helpers");
         }
+    }
+
+    #[test]
+    fn an_edit_lays_out_only_the_notes_it_changed() {
+        let (p, _) = song();
+        let mut tempo = p.tempo.clone();
+        tempo.prepare(f64::from(RATE));
+        let mut laid = Laid::default();
+        let mut lay = |p: &Project, tempo: &TempoMap| {
+            laid.start(p, tempo);
+            let of = |t: &Track| laid.events(t, &p.patterns, tempo);
+            p.tracks.iter().map(of).collect::<Vec<_>>()
+        };
+        let same = |a: &[Arc<[Event]>], b: &[Arc<[Event]>]| a.iter().zip(b).map(|(a, b)| Arc::ptr_eq(a, b)).collect();
+        let first = lay(&p, &tempo);
+        let kept: Vec<bool> = same(&first, &lay(&p, &tempo));
+        assert!(kept.iter().all(|k| *k));
+        let mut q = p.clone();
+        q.patterns[2].notes[0].key += 1;
+        let next = lay(&q, &tempo);
+        // The kick is the first track; the third pattern belongs to the fourth.
+        let kept: Vec<bool> = same(&first, &next);
+        assert_eq!(kept, [true, true, true, false, true, true, true]);
+        assert_eq!(next[3][..], events(&q.tracks[3], &q.patterns, &tempo));
+        tempo.set(0, 99.0);
+        let kept: Vec<bool> = same(&next, &lay(&q, &tempo));
+        assert!(kept.iter().all(|k| !k), "a new tempo moves every note");
     }
 
     #[test]
@@ -1471,6 +1556,30 @@ mod tests {
         assert!(step(&out) < smooth, "moved, jumped out of and stopped without a click: {}", step(&out));
         assert_eq!(out.last(), Some(&0.0));
         assert!(quiet(&e, t));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_loop_through_a_clip_does_not_click_and_a_shorter_loop_takes_the_playhead_in() {
+        let mut p = Project::new("Loop");
+        let bank = bank();
+        audio(&mut p, "Tone", 3, 0, 4 * PPQ);
+        p.looped = Some((PPQ / 7, PPQ));
+        let (s, mut e) = live(&p, &bank);
+        s.send(Command::Looping(true));
+        s.locate(PPQ / 7);
+        let out = play(&mut e, 60_000);
+        let step = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(step(&out[256..]) < 0.035, "{}", step(&out[256..]));
+        let end = e.graph().looped.unwrap().1;
+        while e.position() < end - 2000 {
+            play(&mut e, 256);
+        }
+        p.looped = Some((PPQ / 7, PPQ / 2));
+        s.load(&p, &bank);
+        play(&mut e, 256);
+        let (a, b) = e.graph().looped.unwrap();
+        assert!((a..b).contains(&e.position()), "{} in {a}..{b}", e.position());
     }
 
     #[test]

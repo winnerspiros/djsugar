@@ -1,6 +1,6 @@
 //! How fast the studio's engine runs: `cargo run --release -p djsugar-studio --example speed [seconds]`. Each song is
 //! played in 256-frame buffers, alone on the audio thread and spread over helpers (the share of real time it takes, and
-//! its worst buffer's), and rendered on one core and on several (times faster than real time).
+//! its worst buffer's), rendered on one core and on several (times faster than real time), and edited as it plays.
 
 use std::time::Instant;
 
@@ -15,15 +15,15 @@ const BUFFER: usize = 256;
 fn main() {
     let seconds: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(20);
     println!(
-        "{:<18} {:>7} {:>8} {:>8} {:>8} {:>9} {:>9}",
-        "song", "alone %", "worst %", "spread %", "worst %", "render x", "spread x"
+        "{:<18} {:>7} {:>8} {:>8} {:>8} {:>9} {:>9} {:>8}",
+        "song", "alone %", "worst %", "spread %", "worst %", "render x", "spread x", "edit ms"
     );
     for (name, p, bank) in songs() {
         let one = Setup { helpers: Some(0), ..Setup::new(RATE) };
         let many = Setup::new(RATE);
         let ((a, aw), (b, bw)) = (live(&p, &bank, &one, seconds), live(&p, &bank, &many, seconds));
         let (c, d) = (offline(&p, &bank, &one, seconds), offline(&p, &bank, &many, seconds));
-        println!("{name:<18} {a:>7.2} {aw:>8.1} {b:>8.2} {bw:>8.1} {c:>9.1} {d:>9.1}");
+        println!("{name:<18} {a:>7.2} {aw:>8.1} {b:>8.2} {bw:>8.1} {c:>9.1} {d:>9.1} {:>8.2}", edit(&p, &bank));
     }
 }
 
@@ -49,6 +49,26 @@ fn live(p: &Project, bank: &Bank, setup: &Setup, seconds: usize) -> (f64, f64) {
         std::thread::sleep(std::time::Duration::from_micros(200));
     }
     (100.0 * total / (buffers as f64 * length), 100.0 * worst / length)
+}
+
+/// How long an edit takes to reach the engine while it plays: the middle one of many, in milliseconds.
+fn edit(p: &Project, bank: &Bank) -> f64 {
+    let (studio, mut engine) = connect(p, bank, Setup::new(RATE));
+    studio.play();
+    let mut out = vec![0.0; BUFFER * 2];
+    let mut p = p.clone();
+    let mut took: Vec<f64> = (0..25)
+        .map(|i| {
+            p.patterns[0].notes[0].key = 40 + i;
+            let t = Instant::now();
+            studio.load(&p, bank);
+            let took = t.elapsed().as_secs_f64();
+            engine.process(&mut out, 2);
+            took
+        })
+        .collect();
+    took.sort_by(f64::total_cmp);
+    1000.0 * took[took.len() / 2]
 }
 
 fn offline(p: &Project, bank: &Bank, setup: &Setup, seconds: usize) -> f64 {
