@@ -1378,8 +1378,12 @@ impl Create {
             self.file_wheel((x, y), dy);
             return true;
         }
-        let own = self.ed_wheel(x, y, dy, m.ctrl) || self.pads_wheel(x, y, dy) || self.sound_wheel(x, y, dy);
-        if own || self.section == MIXER && self.mix_wheel(x, y, dy) || self.rack_wheel(x, y, dy) {
+        if self.rack_wheel(x, y, dy)
+            || self.ed_wheel(x, y, dy, m.ctrl)
+            || self.pads_wheel(x, y, dy)
+            || self.sound_wheel(x, y, dy)
+            || self.section == MIXER && self.mix_wheel(x, y, dy)
+        {
             return true;
         }
         let Some(n) = self.bars.areas.iter().position(|a| a.hit(x, y)) else { return false };
