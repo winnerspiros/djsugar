@@ -214,7 +214,6 @@ impl Create {
             }
         }
         self.project.clips = clips;
-        self.hold_look(p, g);
         // Section markers: a flag in the ruler and a faint line down the song; in performance mode each is a button.
         for (i, m) in self.project.markers.iter().enumerate() {
             let mx = sx(m.at as f32);
@@ -238,6 +237,7 @@ impl Create {
                 look::head(p, lx, ruler.y, floor - ruler.y);
             }
         }
+        self.hold_look(p, g);
         if low > 0.0 {
             self.draw_knobs(p, s, Rect::new(r.x, floor, r.w, low));
         }
@@ -483,6 +483,16 @@ impl Create {
                 }
             }
             _ => {}
+        }
+        // What it comes to, over the finger that would hide it.
+        if let Some(text) = self.hold_words() {
+            let w = p.text_width(BODY, &text) + 2.0 * kit::S3;
+            let (fx, fy) = self.list.at;
+            let bx = (fx - w * 0.5).clamp(g.x, (g.x + g.w - w).max(g.x));
+            let by = if fy - 62.0 > g.y - 30.0 { fy - 62.0 } else { fy + 34.0 };
+            p.layer();
+            p.outlined(bx, by, w, 28.0, kit::R2, kit::INK4, 1.0, kit::LINE);
+            p.text(bx + kit::S3, by + 18.5, BODY, &text);
         }
     }
 

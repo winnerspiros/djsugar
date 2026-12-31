@@ -49,14 +49,18 @@ pub(super) const ROWS: [(&str, f32); 4] =
     [("Small tracks", 34.0), ("Tracks", 48.0), ("Tall tracks", 72.0), ("Huge tracks", 112.0)];
 const ROW_LOW: f32 = 28.0;
 const ROW_HIGH: f32 = 160.0;
-/// Points from a clip's edge that pull it, from a handle that take it.
-const EDGE: f32 = 12.0;
-const NEAR: f32 = 16.0;
+/// Points from a clip's edge that pull it, from a handle that take it, and from a point of a line: for a mouse, and
+/// for a finger, which hides what it is on.
+const EDGE: [f32; 2] = [12.0, 20.0];
+const NEAR: [f32; 2] = [16.0, 24.0];
+pub(super) const POINT: [f32; 2] = [14.0, 22.0];
 /// A clip's title bar, which always moves it.
 pub(super) const CLIP_TITLE: f32 = super::style_canvas::CLIP_HEAD;
 /// Within this of the song's sides a held clip scrolls it, and how many points a second it goes there.
 const SIDE: f32 = 28.0;
 const GLIDE: f32 = 520.0;
+/// And how many tracks a second it climbs at the top or the foot.
+const CLIMB: f32 = 7.0;
 
 /// What the song section adds to a touch: a list opened, one of its rows, a part of a track or a knob.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -328,6 +332,13 @@ pub(super) enum Hold {
     Slip {
         tick: i64,
     },
+    /// The song under a finger that landed on nothing chosen, from this far down the tracks and last at this place
+    /// across; `tap` when lifting without a move does what a tap there does.
+    Pan {
+        scroll: f32,
+        x: f32,
+        tap: bool,
+    },
     Mute(bool),
     Erase,
     /// The ruler pressed at a bar, and whether it has been dragged.
@@ -369,7 +380,7 @@ pub struct List {
     pub(super) copied: Vec<Clip>,
     pub(super) hold: Option<Hold>,
     /// Where the finger holding was last, and when the song last scrolled for it.
-    at: (f32, f32),
+    pub(super) at: (f32, f32),
     glided: Option<std::time::Instant>,
     /// A track's height as picked, and where each track's top was last drawn, from the view's, with the end of the
     /// last.
@@ -418,6 +429,9 @@ pub struct List {
     pub(super) ahead_at: Option<std::time::Instant>,
     /// Sounds listened to for the hits their clips are chopped on.
     pub(super) hits: Option<playlist_more::Listening>,
+    /// The song gliding on along after a finger let go of it, in points, and when it was last moved on.
+    pub(super) pan: crate::listen::motion::Scroll,
+    panned: Option<std::time::Instant>,
 }
 
 impl Default for List {
@@ -462,6 +476,8 @@ impl Default for List {
             ahead_of: Vec::new(),
             ahead_at: None,
             hits: None,
+            pan: Default::default(),
+            panned: None,
         }
     }
 }
@@ -569,6 +585,11 @@ impl Create {
         }
     }
 
+    /// How near a touch must land: what a mouse needs, or a finger.
+    pub(super) fn reach(&self, r: [f32; 2]) -> f32 {
+        r[usize::from(!self.roll.mouse)]
+    }
+
     /// Whether the clips of track `t` may be changed by hand.
     pub(super) fn free(&self, t: usize) -> bool {
         !self.project.tracks.get(t).is_some_and(|t| t.fixed)
@@ -628,6 +649,13 @@ impl Create {
         let mods = s.wheel_mods;
         let (tick, track) = self.spot(at);
         let found = self.clip_at(at);
+        // Under a finger the song moves with it; a tap puts a clip down or chooses one, and a chosen one is moved.
+        let mine = found.is_some_and(|i| self.is_chosen(i) && self.free(self.project.clips[i].track));
+        if !self.launch && !self.roll.mouse && self.list.tool == Tool::Draw && !mine {
+            let tap = !self.list.pan.catch();
+            self.list.hold = Some(Hold::Pan { scroll: self.scroll[2], x: at.0, tap });
+            return;
+        }
         if !self.launch && track >= 0 && !self.free(track as usize) {
             return say(s, format!("{} is locked: its list unlocks it", self.track_name(track as usize)));
         }
@@ -658,6 +686,31 @@ impl Create {
                 None => self.put_clip(s, at),
             },
         }
+    }
+
+    /// A finger lifted where it landed, on nothing chosen.
+    fn lane_tap(&mut self, s: &mut State, at: (f32, f32)) {
+        let (_, track) = self.spot(at);
+        if track >= 0 && !self.free(track as usize) {
+            return say(s, format!("{} is locked: its list unlocks it", self.track_name(track as usize)));
+        }
+        match self.clip_at(at) {
+            Some(i) => self.choose(vec![i], Some(i)),
+            None => self.put_clip(s, at),
+        }
+        self.list.hold = None;
+    }
+
+    /// The song moved under the finger as far as it went since the last move.
+    fn pan_to(&mut self, (x, y): (f32, f32), scroll: f32, last: f32) {
+        let px = self.song_px;
+        let pan = &mut self.list.pan;
+        pan.at = self.song_x * px;
+        pan.max = (self.project.song_steps() as f32 * px).max(pan.at);
+        pan.drag(x - last);
+        self.song_x = (pan.at / px).max(0.0);
+        let per = self.list.row / self.lanes.row.max(1.0);
+        self.scroll[2] = (scroll - (y - self.tap.1) * per).max(0.0);
     }
 
     fn box_clips(&mut self, at: (f32, f32), add: bool) {
@@ -701,6 +754,7 @@ impl Create {
         let x_of = |ticks: u32| g.r.x + (ticks as f32 / STEP as f32 - g.x0) * g.px;
         let (x0, x1) = (x_of(c.at_ticks()), x_of(c.at_ticks() + c.len_ticks()));
         let top = self.track_box(c.track).0;
+        let (edge_in, near) = (self.reach(EDGE), self.reach(NEAR));
         let title = at.1 - top < CLIP_TITLE + 4.0;
         if self.list.tool == Tool::Select || mods.ctrl {
             let mut v = self.chosen_clips();
@@ -724,7 +778,7 @@ impl Create {
             if matches!(c.kind, Kind::Audio(_)) && title {
                 let (fin, fout) = (x0 + c.fades.0 as f32 * g.px, x1 - c.fades.1 as f32 * g.px);
                 let out = (at.0 - fout).abs() < (at.0 - fin).abs();
-                if (at.0 - if out { fout } else { fin }).abs() < NEAR {
+                if (at.0 - if out { fout } else { fin }).abs() < near {
                     let from = if out { c.fades.1 } else { c.fades.0 };
                     self.list.hold = Some(Hold::Fade { i, out, from });
                     return;
@@ -732,7 +786,7 @@ impl Create {
             }
             // A point at the line's top reaches into the title, which else moves the clip.
             if matches!(c.kind, Kind::Automation { .. })
-                && (self.point_near(i, at).is_some() || !title && x1 - at.0 >= EDGE)
+                && (self.point_near(i, at).is_some() || !title && x1 - at.0 >= edge_in)
             {
                 return self.line_press(i, at);
             }
@@ -740,8 +794,8 @@ impl Create {
             self.choose(vec![i], Some(i));
         }
         let edge = match () {
-            () if x1 - x0 > 2.0 * EDGE && x1 - at.0 < EDGE => Some(Edge::Right),
-            () if x1 - x0 > 3.0 * EDGE && at.0 - x0 < EDGE && !title => Some(Edge::Left),
+            () if x1 - x0 > 2.0 * edge_in && x1 - at.0 < edge_in => Some(Edge::Right),
+            () if x1 - x0 > 3.0 * edge_in && at.0 - x0 < edge_in && !title => Some(Edge::Left),
             () => None,
         };
         self.clip = Some(i);
@@ -803,7 +857,8 @@ impl Create {
         }
         if let Some((a, b)) = self.project.looped {
             let (da, db) = ((x - x_of(a)).abs(), (x - x_of(b)).abs());
-            if da.min(db) < NEAR && x_of(b) - x_of(a) > 2.0 * NEAR {
+            let near = self.reach(NEAR);
+            if da.min(db) < near && x_of(b) - x_of(a) > 2.0 * near {
                 self.list.hold = Some(Hold::LoopEnd { end: db < da });
                 return;
             }
@@ -816,8 +871,9 @@ impl Create {
     fn tempo_press(&mut self) {
         let (g, (x, y), lane) = (self.lanes, self.tap, self.touch.tempo_lane);
         self.begin();
+        let reach = self.reach(NEAR);
         let tempo = &mut self.project.tempo;
-        let near = tempo.iter().position(|q| ((q.0 as f32 - g.x0) * g.px + g.r.x - x).abs() < NEAR);
+        let near = tempo.iter().position(|q| ((q.0 as f32 - g.x0) * g.px + g.r.x - x).abs() < reach);
         let i = near.unwrap_or_else(|| {
             let step = ((g.step_at(x).max(0.0) / 4.0).round() * 4.0) as u32;
             let i = tempo.partition_point(|q| q.0 < step);
@@ -892,6 +948,12 @@ impl Create {
                         let off = (i64::from(was.offset_ticks()) + by).max(0) as u32;
                         c.set_ticks(was.at_ticks(), was.len_ticks(), off);
                     }
+                }
+            }
+            Hold::Pan { scroll, x: last, tap } => {
+                if !tap || dx.hypot(dy) >= 6.0 {
+                    self.pan_to((x, y), scroll, last);
+                    self.list.hold = Some(Hold::Pan { scroll, x, tap: false });
                 }
             }
             Hold::Mute(_) | Hold::Erase => self.tool_over((x, y)),
@@ -1030,6 +1092,12 @@ impl Create {
                 }
             }
             Hold::Clips { .. } if self.touch.lane_edit => self.fade_across(),
+            Hold::Pan { tap, .. } => {
+                self.list.pan.release();
+                if tap {
+                    self.lane_tap(s, at);
+                }
+            }
             Hold::Draw(i) => self.line_drawn(i),
             Hold::Point { i, k, fresh: false, .. } if still => {
                 self.list.point = k;
@@ -1099,7 +1167,8 @@ impl Create {
                     self.list.hold
                 {
                     // The tool goes on with what it is doing.
-                } else if placed {
+                } else if placed || matches!(self.list.hold, Some(Hold::Pan { .. })) && self.clip_at(at).is_none() {
+                    self.list.pan = Default::default();
                     self.undo_touch();
                     self.box_clips(at, false);
                 } else if let Some(i) = self.clip_at(at) {
@@ -1217,6 +1286,7 @@ impl Create {
             return self.roll_pinch_starts();
         }
         self.undo_touch();
+        self.list.pan = Default::default();
         (self.grab, self.touch.pinch) = (None, None);
     }
 
@@ -1366,6 +1436,11 @@ impl Create {
         if self.section != SONG && self.shell.other != Some(SONG) {
             return;
         }
+        let last = self.list.panned.replace(std::time::Instant::now());
+        if self.list.pan.moving() {
+            self.list.pan.step(last.map_or(0.0, |t| crate::clock::since(t, 0.05)));
+            self.song_x = (self.list.pan.at / self.song_px).max(0.0);
+        }
         if let Some(at) = self.playhead().filter(|_| self.what() == What::Song) {
             let shown = self.lanes.r.w / self.song_px;
             let seen = (self.song_x..self.song_x + shown).contains(&at);
@@ -1382,23 +1457,112 @@ impl Create {
     fn glide(&mut self) {
         let held = matches!(self.list.hold, Some(Hold::Clips { .. } | Hold::Paint { .. } | Hold::Lasso { .. }));
         let (at, g) = (self.list.at, self.lanes);
-        let out = match at.0 {
+        let across = match at.0 {
             x if x > g.r.x + g.r.w - SIDE => 1.0,
             x if x < g.r.x + SIDE && self.song_x > 0.0 => -1.0,
             _ => 0.0,
         };
+        let down = match at.1 {
+            _ if matches!(self.list.hold, Some(Hold::Paint { .. })) => 0.0,
+            y if y > g.r.y + g.r.h - SIDE * 0.5 => 1.0,
+            y if y < g.r.y + SIDE * 0.25 && self.scroll[2] > 0.0 => -1.0,
+            _ => 0.0,
+        };
         // Only once the finger has moved: a clip taken at the side stays where it is.
-        let moved = (at.0 - self.tap.0).abs() >= 6.0;
-        if !held || out == 0.0 || !moved {
+        let across = if (at.0 - self.tap.0).abs() >= 6.0 { across } else { 0.0 };
+        let down = if (at.1 - self.tap.1).abs() >= 6.0 { down } else { 0.0 };
+        if !held || across == 0.0 && down == 0.0 {
             self.list.glided = None;
             return;
         }
         let now = crate::clock::now();
         let dt = self.list.glided.map_or(0.0, |t| (now - t).as_secs_f32().min(0.05));
         self.list.glided = Some(now);
-        self.song_x = (self.song_x + out * GLIDE * dt / self.song_px).max(0.0);
+        self.song_x = (self.song_x + across * GLIDE * dt / self.song_px).max(0.0);
+        self.scroll[2] = (self.scroll[2] + down * CLIMB * self.list.row * dt).max(0.0);
         self.lanes.x0 = self.song_x;
         self.song_drag(at.0, at.1);
+    }
+
+    /// Where tick `t` of the song is, in words: its bar, with the beat and the step where it is not on them.
+    fn place_words(&self, t: u32) -> String {
+        let step = t / STEP;
+        let from = self.project.bar_start(step);
+        let bar = self.project.beats(0, i64::from(from) + 1).iter().filter(|b| b.1).count();
+        let beat = 16 / u32::from(self.project.sig_at(step).1.max(1)).min(16);
+        let (beats, steps) = ((step - from) / beat, (step - from) % beat);
+        match (beats, steps, t % STEP) {
+            (0, 0, 0) => format!("Bar {bar}"),
+            (b, 0, 0) => format!("Bar {bar}.{}", b + 1),
+            (b, s, over) => format!("Bar {bar}.{}.{}{}", b + 1, s + 1, if over > 0 { "+" } else { "" }),
+        }
+    }
+
+    /// `t` ticks in words: whole bars, else beats.
+    fn length_words(&self, t: u32) -> String {
+        let bar = self.project.bar_steps().max(1) * STEP;
+        let (n, what) = match t.is_multiple_of(bar) && t > 0 {
+            true => (t as f32 / bar as f32, "bar"),
+            false => ((t as f32 / PPQ as f32 * 100.0).round() / 100.0, "beat"),
+        };
+        format!("{n} {what}{}", if n == 1.0 { "" } else { "s" })
+    }
+
+    /// What the drag under way comes to, for the bubble by the finger that does it.
+    pub(super) fn hold_words(&self) -> Option<String> {
+        let clips = &self.project.clips;
+        let points = |i: usize| match &clips.get(i)?.kind {
+            Kind::Automation { param, points } => Some((*param, points)),
+            _ => None,
+        };
+        Some(
+            match self
+                .list
+                .hold
+                .filter(|_| self.touch.lane_edit || matches!(self.list.hold, Some(Hold::Slice { .. })))?
+            {
+                Hold::Clips { i, edge, .. } => {
+                    let c = clips.get(i)?;
+                    match edge {
+                        None => self.place_words(c.at_ticks()),
+                        Some(Edge::Right) if self.list.stretch && matches!(c.kind, Kind::Audio(_)) => {
+                            format!("{}, {:.0}% speed", self.length_words(c.len_ticks()), c.speed * 100.0)
+                        }
+                        Some(_) => self.length_words(c.len_ticks()),
+                    }
+                }
+                Hold::Fade { i, out, .. } => {
+                    let c = clips.get(i)?;
+                    let (what, t) = if out { ("Out over", c.fades.1) } else { ("In over", c.fades.0) };
+                    format!("{what} {}", self.length_words(t * STEP))
+                }
+                Hold::Point { i, k, .. } => {
+                    let (param, v) = points(i)?;
+                    let (text, unit) = self.knob_at(param, v.get(k)?.level)?;
+                    format!("{text}{unit}")
+                }
+                Hold::Draw(i) => {
+                    let (param, v) = points(i)?;
+                    let (text, unit) = self.knob_at(param, v.get(self.list.point)?.level)?;
+                    format!("{text}{unit}")
+                }
+                Hold::Slip { .. } => {
+                    let c = clips.get(self.clip?)?;
+                    format!("From {} in", self.length_words(c.offset_ticks()))
+                }
+                Hold::Slice { tick, .. } => self.place_words(tick),
+                Hold::Ruler { moved: true, .. } | Hold::LoopEnd { .. } => {
+                    let (a, b) = self.project.looped?;
+                    format!("{}, {}", self.place_words(a * STEP), self.length_words((b - a) * STEP))
+                }
+                Hold::Marker { i, .. } => self.place_words(self.project.markers.get(i)?.at * STEP),
+                Hold::Tempo { i, .. } => {
+                    let &(at, bpm) = self.project.tempo.get(i)?;
+                    format!("{bpm:.0} BPM, {}", self.place_words(at * STEP).to_lowercase())
+                }
+                _ => return None,
+            },
+        )
     }
 
     /// A sound dropped on the song at `at`: an audio clip there, on the snap.
