@@ -257,6 +257,11 @@ impl Desk {
         self.order(Order::Hear(h.map(Box::new)));
     }
 
+    /// `h` to be heard inside the studio instead of beside it, as loud as [`Desk::loudness`] says.
+    pub fn within(&self, h: Hear) -> Box<dyn djsugar_studio::engine::Input> {
+        Box::new(Within { hear: h, shown: self.shown.clone() })
+    }
+
     pub fn loudness(&self, gain: f32) {
         self.shown.gain.store(gain.to_bits(), Ordering::Relaxed);
     }
@@ -271,6 +276,20 @@ impl Desk {
         while let Ok(b) = self.beats.pop() {
             out.push(b);
         }
+    }
+}
+
+/// An input on its way through a strip of the studio.
+#[derive(Debug)]
+struct Within {
+    hear: Hear,
+    shown: Arc<Shown>,
+}
+
+impl djsugar_studio::engine::Input for Within {
+    fn add(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let gain = f32::from_bits(self.shown.gain.load(Ordering::Relaxed));
+        self.hear.mix(left, right, gain);
     }
 }
 

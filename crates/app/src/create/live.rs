@@ -484,6 +484,24 @@ impl Live {
         &self.rules
     }
 
+    /// Keeps what our strips `strips` put out from now on, each on its own; none ends it.
+    pub fn capture(&self, strips: &[usize]) -> Vec<Arc<studio::capture::Capture>> {
+        let ids = strips.iter().filter_map(|&i| self.strips.get(i));
+        let made: Vec<_> = ids.map(|&id| Arc::new(studio::capture::Capture::new(id))).collect();
+        self.studio.capture(made.clone());
+        made
+    }
+
+    /// Our strip the engine knows as `id`.
+    pub fn strip_of(&self, id: u16) -> Option<usize> {
+        self.strips.iter().position(|&s| s == id)
+    }
+
+    /// Plays `sound` through our strip `strip` and its effects; none ends it.
+    pub fn play_in(&self, sound: Option<(usize, Box<dyn studio::engine::Input>)>) {
+        self.studio.play_in(sound.and_then(|(i, x)| Some((*self.strips.get(i)?, x))));
+    }
+
     /// The browser's player.
     pub fn listen(&self) -> &super::listen::Listen {
         &self.listen

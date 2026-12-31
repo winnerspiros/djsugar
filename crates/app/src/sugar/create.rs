@@ -662,6 +662,9 @@ impl Create {
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
+        if self.arms_a_take() {
+            return self.rec_begin(s, record::Dest::Song(None));
+        }
         self.play_from(s, self.plan(true));
     }
 

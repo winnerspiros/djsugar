@@ -20,6 +20,7 @@ use crate::create::render::{self, What};
 use crate::create::{COLOURS, Ear, Group, Insert, NOWHERE, Project, SLOTS, SendTo, Strip, look};
 use crate::state::{Key, Mods, State, Target};
 
+pub(super) mod arm;
 pub(super) mod groups;
 pub(super) mod keys;
 mod map;
@@ -113,6 +114,9 @@ pub enum Mx {
     Ask(Ask),
     To(usize),
     Keys(keys::Ky),
+    /// A strip armed the next way, and the chosen one a given way.
+    Arm(usize),
+    ArmAs(Option<arm::Arm>),
     Group(groups::Gp),
     /// Every way through the mixer waits for the latest.
     InStep,
@@ -224,6 +228,8 @@ pub struct Desk {
     wire: Option<(usize, (f32, f32))>,
     /// Strips whose faders move together, whether heads touched join them, and their levels as one was taken.
     linked: Vec<usize>,
+    /// The strips armed for recording, by id, so each stays armed wherever it is moved.
+    armed: Vec<(u16, arm::Arm)>,
     linking: bool,
     taken: Vec<(usize, f32)>,
     /// The other mix COMPARE swaps in.
@@ -478,6 +484,8 @@ impl Create {
                 None => {}
             },
             Mx::Keys(t) => self.keys_press(t),
+            Mx::Arm(k) => self.arm_next(s, k),
+            Mx::ArmAs(a) => self.arm(s, i, a),
             Mx::Group(t) => self.group_press(s, t),
             Mx::InStep => {
                 self.edit();
@@ -986,6 +994,10 @@ impl Create {
         if !chosen && ty + TOUCH <= bottom && rx >= room.x && rx + TOUCH <= room.x + room.w {
             self.feed(p, s, Rect::new(rx, ty, TOUCH, TOUCH), i);
         }
+        ty += TOUCH + 2.0;
+        if ty + TOUCH <= bottom - 18.0 && rx >= room.x && rx + TOUCH <= room.x + room.w {
+            self.arm_button(p, s, Rect::new(rx, ty, TOUCH, TOUCH), i);
+        }
         if col.h < TOUCH {
             return;
         }
@@ -1422,6 +1434,7 @@ impl Create {
             toggle_in(p, s, b, room, label, on, HOT, Cr::Mix(m));
         }
         y += TOUCH + S2;
+        y = self.arm_row(p, s, Rect::new(r.x, y, r.w, 0.0), room, i);
         y = self.timing(p, s, Rect::new(r.x, y, r.w, 0.0), room, i, tint);
         let quarter = (r.w - S1 * 3.0) / 4.0;
         for (n, &ink) in COLOURS[1..].iter().enumerate() {
@@ -1923,6 +1936,7 @@ pub(super) mod tests {
                     s.create.project.group_strips(&[2, 5], "Music");
                     let g = s.create.project.group_strips(&[6, 7], "Rooms").unwrap();
                     s.create.project.strips[g].group = Group::Folded;
+                    s.with_create(|c, s| c.arm(s, 1, Some(arm::Arm::Out)));
                     s.create.desk.tab = 1;
                 }),
             ),
