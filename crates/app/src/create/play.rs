@@ -249,6 +249,10 @@ mod tests {
         assert_eq!(keys(&p), [60, 64, 67, 62, 65, 69, 71, 74, 77]);
         p.channels[4].play.chord = chord("Sevenths in key");
         assert_eq!(keys(&p)[..4], [60, 64, 67, 71]);
+        // A song in no scale takes the major one's chords.
+        p.scale = SCALES.iter().position(|s| s.0 == "Chromatic").unwrap();
+        assert_eq!(keys(&p)[..4], [60, 64, 67, 71]);
+        p.scale = SCALES.iter().position(|s| s.0 == "Major").unwrap();
         // A key outside the scale takes the chord of the step below it, on itself.
         p.patterns[0].notes[4] = vec![Note::new(0, 24, 61, 100)];
         assert_eq!(keys(&p), [61, 65, 68, 72]);

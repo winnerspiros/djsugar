@@ -212,8 +212,13 @@ impl Piano {
         if !(v.on && v.key == key && !v.cut) {
             *v = Voice::default();
         }
-        // The felt takes half of what the strings were doing; none of it is heard at this moment, so nothing jumps.
-        let was = v.main.count;
+        // What the damper had left of a key struck again is where the strings start from, so the damper lifting
+        // is not heard; and the felt takes half of what they were doing, none of it heard at this moment.
+        let (was, left) = (v.main.count, v.level);
+        if v.on && left < 1.0 {
+            let rings = v.main.re.iter_mut().chain(&mut v.main.im).chain(&mut v.twin.re).chain(&mut v.twin.im);
+            rings.for_each(|x| *x *= left);
+        }
         v.main.im.iter_mut().chain(&mut v.twin.im).for_each(|x| *x *= 0.5);
         let velocity = velocity.clamp(0.0, 1.0);
         (v.key, v.on, v.held, v.started, v.velocity, v.level) = (key, true, true, self.count, velocity, 1.0);
@@ -499,6 +504,16 @@ mod tests {
         let after = render(&mut x, 960);
         assert!(jump(&[&before[4799..], &after[..]].concat()) < 1.5 * jump(&before[2400..]) + 0.01);
         assert!(x.voices.iter().any(|v| v.on && v.key == 90) && !x.voices.iter().any(|v| v.on && v.key == 30));
+        // A key let go and struck again, softly, while its damper is still falling starts from what was left.
+        let mut x = piano(&[&BARE[..], &[(RELEASE, 0.57)]].concat());
+        x.note_on(45, 1.0);
+        render(&mut x, 4800);
+        x.note_off(45);
+        let falling = render(&mut x, 24_000);
+        x.note_on(45, 0.05);
+        let again = render(&mut x, 960);
+        assert!(peak(&falling[23_000..]) < 0.5 * peak(&falling[..1000]), "the damper was falling");
+        assert!(jump(&[&falling[23_999..], &again[..]].concat()) < 3.0 * jump(&falling[23_000..]) + 0.003);
         // The same key again and again adds to what rings and takes no second voice.
         let mut x = piano(&BARE);
         for _ in 0..8 {
