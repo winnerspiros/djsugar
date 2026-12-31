@@ -599,7 +599,9 @@ impl Plugins {
         let start = Start { helper: setup.plugin_helper.clone(), rate: setup.sample_rate, offline: setup.offline };
         *lock(&self.start) = Some(start.clone());
         let quarter = crate::PPQ as f64;
-        let metres = p.tempo.meters().iter().map(|m| (m.tick as f64 / quarter, m.beats, m.unit)).collect();
+        // In the song's own beats, as the transport tells them.
+        let song = |tick: crate::Tick| (tick + p.tempo.origin) as f64 / quarter;
+        let metres = p.tempo.meters().iter().map(|m| (song(m.tick), m.beats, m.unit)).collect();
         *lock(&self.metres) = Arc::new(metres);
         let title = |at: Place| {
             let strip = p.strip_name(at.strip).unwrap_or_default();
@@ -963,6 +965,19 @@ mod tests {
     use super::*;
     use crate::fx::EffectSpec;
     use crate::rt_guard::assert_no_alloc;
+
+    #[test]
+    fn a_plugin_hears_the_metre_of_the_song_where_only_part_of_it_plays() {
+        let mut p = Project::new("S");
+        // Played from the song's 32nd beat, which is four in a bar until the 64th.
+        p.tempo.origin = 32 * crate::PPQ;
+        p.tempo.set_meter(32 * crate::PPQ, 3, 4);
+        let plugins = Plugins::default();
+        plugins.arrange(&p, &Setup::new(48_000.0));
+        let metres = lock(&plugins.metres).clone();
+        let at = |beat: f64| metre_at(&metres, beat).map(|m| (m.beats, m.bar));
+        assert_eq!((at(33.0), at(63.0), at(68.0)), (Some((4, 32.0)), Some((4, 60.0)), Some((3, 67.0))));
+    }
 
     #[test]
     fn a_slot_whose_plugin_cannot_run_passes_the_sound_on_in_time() {

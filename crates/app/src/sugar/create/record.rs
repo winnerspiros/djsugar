@@ -214,7 +214,8 @@ impl Recorder {
 
     pub fn seconds(&self) -> f32 {
         let kept = || self.keeper.as_ref().map_or(0.0, Keeper::seconds);
-        self.tape.as_ref().filter(|_| self.recording()).map_or_else(kept, Tape::seconds)
+        // A take of strips alone leaves an open input unkept.
+        self.tape.as_ref().filter(|_| self.recording()).map_or(0.0, Tape::seconds).max(kept())
     }
 
     /// The inputs there are now, the one used last still picked.
@@ -735,24 +736,27 @@ impl Create {
             self.play(s);
         }
         let (strips, failed) = self.lay_strips(&t);
+        // Whatever else there is to say, a strip's take that is lost comes first.
+        let tell = |s: &mut State, text: String| match &failed {
+            Some(why) => say(s, format!("A strip's take was not kept: {why}")),
+            None => say(s, text),
+        };
         if strips > 0 {
             self.section = SONG;
             let of = if strips == 1 { "The strip is" } else { "The strips are" };
-            say(s, format!("{of} on the song as sound: mute what played it to hear the take alone"));
+            tell(s, format!("{of} on the song as sound: mute what played it to hear the take alone"));
         }
         if song && !self.wants_input() {
             if let Some(desk) = &mut self.booth {
                 desk.note(None);
             }
-            if let Some(why) = failed {
-                say(s, format!("A strip's take was not kept: {why}"));
-            } else if strips == 0 {
-                say(s, "The armed strips played nothing".into());
+            if strips == 0 || failed.is_some() {
+                tell(s, "The armed strips played nothing".into());
             }
             return;
         }
         let late = self.lateness(s);
-        let Some(tape) = &self.rec.tape else { return };
+        let Some(tape) = &self.rec.tape else { return tell(s, "The input is gone".into()) };
         let ((x, first), rate, latest) = (tape.cut(), tape.rate, tape.looked);
         if let Some(desk) = &mut self.booth {
             desk.beats(&mut t.beats);
@@ -762,7 +766,7 @@ impl Create {
             self.line_down();
         }
         if x.len() < rate as usize / 10 {
-            return say(s, "Nothing was heard".into());
+            return tell(s, "Nothing was heard".into());
         }
         let Dest::Song(on) = t.dest else {
             let (left, right) = x.into_iter().map(|f| (f[0], f[1])).unzip();
@@ -772,7 +776,7 @@ impl Create {
         let round = (t.clock.frame(f64::from(t.round.0)) as u64, t.clock.frame(f64::from(t.round.1)).round() as u64);
         let all = passes(&t.beats, (out, f64::from(rate)), late, round, latest);
         let laid = |origin| lay((&x, first, rate), &all, &t.clock, t.kept, origin);
-        let Some(mut made) = laid(None) else { return say(s, "Stopped before the part to record".into()) };
+        let Some(mut made) = laid(None) else { return tell(s, "Stopped before the part to record".into()) };
         let on = on.filter(|&i| self.project.clips.get(i).is_some_and(|c| takes_into(c, made.span)));
         if let Some(c) = on.and_then(|i| self.project.clips.get(i)) {
             // In a clip's stack every take starts where the first does, so a cut piece can play any of them.
@@ -780,7 +784,7 @@ impl Create {
         }
         let files = match keep_takes(&made.takes, "take") {
             Ok(files) => files,
-            Err(e) => return say(s, e),
+            Err(e) => return tell(s, e),
         };
         // One take of strips and input together is one step to undo.
         if strips == 0 {
@@ -798,7 +802,7 @@ impl Create {
         } else {
             "The take is on the song".into()
         };
-        say(s, failed.map_or(told, |why| format!("A strip's take was not kept: {why}")));
+        tell(s, told);
     }
 
     /// A take that was not onto the song, given to the editor or to a channel of its own.
@@ -821,7 +825,8 @@ impl Create {
     /// ends the take.
     pub(super) fn rec_tick(&mut self, s: &mut State) {
         // Back from another page, the input let go meanwhile is taken up again.
-        if self.rec.tape.as_ref().is_some_and(Tape::is_away) {
+        // One left unkept by a take of strips waits for its end: the take goes by the notes that letting go would stop.
+        if !self.rec.recording() && self.rec.tape.as_ref().is_some_and(Tape::is_away) {
             self.line_down();
             if self.rec.open {
                 self.line_up(s);
@@ -1211,6 +1216,7 @@ mod tests {
             r.run(20);
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
+        assert!(r.s.create.rec.seconds() > 1.0, "the counter runs, the input kept or not");
         r.press(Rc::Take);
         r.run(1);
         let c = r.s.create.project.clips.last().unwrap().clone();
