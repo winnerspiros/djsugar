@@ -109,6 +109,15 @@ fn keys_that_overlap_are_one_run_and_the_next_chord_starts_over_unless_it_keeps_
         told(&f.run(late.to_vec())),
         [(30, 210, 60), (240, 240, 64), (480, 240, 60), (1200, 240, 65), (1440, 240, 62)]
     );
+    // The step heard is told by where the run is.
+    f.arp.count = 3;
+    let at = |f: &Figure, t| f.step_at(&two, t);
+    assert_eq!([at(&f, 0), at(&f, 700), at(&f, 960), at(&f, 1950)], [Some(0), Some(2), Some(1), None]);
+    f.arp.restart = true;
+    assert_eq!([at(&f, 959), at(&f, 960)], [Some(0), Some(0)]);
+    f.arp.count = 0;
+    assert_eq!(at(&f, 0), None);
+    f.arp.restart = false;
     // A note too short to reach a step is heard all the same.
     assert_eq!(told(&f.run(vec![note(140, 60, 60)])), [(140, 60, 60)]);
 }

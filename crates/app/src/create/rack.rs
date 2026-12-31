@@ -814,6 +814,11 @@ impl Project {
         count
     }
 
+    /// The step of channel `c`'s arpeggio pattern heard `at` steps into pattern `i`.
+    pub fn arp_step(&self, i: usize, c: usize, at: f32) -> Option<usize> {
+        super::play::arp_step(self, self.patterns.get(i)?, c, at)
+    }
+
     /// Pattern `i` of `from` added here, its channels matched by name and sound and the missing ones added; its place.
     pub fn take_pattern(&mut self, from: &Project, i: usize) -> Option<usize> {
         let theirs = from.patterns.get(i)?;
