@@ -1,0 +1,405 @@
+//! Undo and redo: the project as it was before each edit. A step keeps only what its edit changed and shares the
+//! rest with the step before it, so hundreds of steps of a big song take little memory. Each step is named by what
+//! changed, for a list to jump in.
+
+use std::sync::Arc;
+
+use super::{Arrangement, Channel, Clip, Kind, Pattern, Project, Strip};
+
+/// Steps kept each way.
+const MOST: usize = 500;
+
+/// The project in shared parts.
+#[derive(Clone, Debug)]
+struct Kept {
+    /// All that is small, its big lists empty.
+    rest: Arc<Project>,
+    channels: Arc<[Arc<Channel>]>,
+    patterns: Arc<[Arc<Pattern>]>,
+    strips: Arc<[Arc<Strip>]>,
+    clips: Arc<[Clip]>,
+    arrangements: Arc<[Arc<Arrangement>]>,
+}
+
+/// `now` with every item `was` has already shared, whichever place it had; `was` itself when nothing changed.
+fn shared<T: Clone + PartialEq>(now: &[T], was: Option<&Arc<[Arc<T>]>>) -> Arc<[Arc<T>]> {
+    let Some(was) = was else { return now.iter().cloned().map(Arc::new).collect() };
+    if was.len() == now.len() && was.iter().zip(now).all(|(a, b)| **a == *b) {
+        return was.clone();
+    }
+    let keep = |(i, x): (usize, &T)| {
+        // In its own place, or one along after something was put in or taken out before it.
+        let near = [Some(i), i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|k| was.get(k));
+        near.into_iter().find(|w| ***w == *x).cloned().unwrap_or_else(|| Arc::new(x.clone()))
+    };
+    now.iter().enumerate().map(keep).collect()
+}
+
+/// The project's small parts: all but the lists kept apart, and the launcher's clips, which are no edit.
+fn rest_of(p: &Project) -> Project {
+    Project {
+        name: p.name.clone(),
+        about: p.about.clone(),
+        markers: p.markers.clone(),
+        tracks: p.tracks.clone(),
+        plugins: p.plugins.clone(),
+        tempo: p.tempo.clone(),
+        metre: p.metre.clone(),
+        channels: Vec::new(),
+        patterns: Vec::new(),
+        clips: Vec::new(),
+        arrangements: Vec::new(),
+        strips: Vec::new(),
+        stage: Vec::new(),
+        ..*p
+    }
+}
+
+impl Kept {
+    fn new(p: &Project, was: Option<&Kept>) -> Self {
+        let rest = rest_of(p);
+        Kept {
+            rest: was.filter(|w| *w.rest == rest).map_or_else(|| Arc::new(rest), |w| w.rest.clone()),
+            channels: shared(&p.channels, was.map(|w| &w.channels)),
+            patterns: shared(&p.patterns, was.map(|w| &w.patterns)),
+            strips: shared(&p.strips, was.map(|w| &w.strips)),
+            clips: was
+                .filter(|w| w.clips[..] == p.clips[..])
+                .map_or_else(|| p.clips.as_slice().into(), |w| w.clips.clone()),
+            arrangements: shared(&p.arrangements, was.map(|w| &w.arrangements)),
+        }
+    }
+
+    /// Whether it is what `other` is, both kept one after the other.
+    fn same(&self, other: &Kept) -> bool {
+        Arc::ptr_eq(&self.rest, &other.rest)
+            && Arc::ptr_eq(&self.channels, &other.channels)
+            && Arc::ptr_eq(&self.patterns, &other.patterns)
+            && Arc::ptr_eq(&self.strips, &other.strips)
+            && Arc::ptr_eq(&self.clips, &other.clips)
+            && Arc::ptr_eq(&self.arrangements, &other.arrangements)
+    }
+
+    /// Makes `p` this again, the launcher playing on.
+    fn restore(&self, p: &mut Project) {
+        let all = |x: &Arc<[Arc<Pattern>]>| x.iter().map(|x| (**x).clone()).collect();
+        *p = Project {
+            channels: self.channels.iter().map(|x| (**x).clone()).collect(),
+            patterns: all(&self.patterns),
+            strips: self.strips.iter().map(|x| (**x).clone()).collect(),
+            clips: self.clips.to_vec(),
+            arrangements: self.arrangements.iter().map(|x| (**x).clone()).collect(),
+            stage: std::mem::take(&mut p.stage),
+            ..(*self.rest).clone()
+        };
+    }
+
+    /// What the edit from this to `after` was, in a few words.
+    fn change(&self, after: &Kept) -> String {
+        let (a, b) = (&*self.rest, &*after.rest);
+        if !Arc::ptr_eq(&self.channels, &after.channels) {
+            return changed(&self.channels, &after.channels, "channel", |c| &c.name, channel_change);
+        }
+        if !Arc::ptr_eq(&self.patterns, &after.patterns) {
+            let names = |c: usize| after.channels.get(c).map_or("", |c| c.name.as_str());
+            return changed(
+                &self.patterns,
+                &after.patterns,
+                "pattern",
+                |p| &p.name,
+                |a, b| pattern_change(a, b, names),
+            );
+        }
+        if !Arc::ptr_eq(&self.strips, &after.strips) {
+            return changed(&self.strips, &after.strips, "strip", |s| &s.name, strip_change);
+        }
+        if a.arrangement != b.arrangement || self.arrangements.len() != after.arrangements.len() {
+            return "Arrangement".into();
+        }
+        if !Arc::ptr_eq(&self.clips, &after.clips) {
+            return clips_change(&self.clips, &after.clips);
+        }
+        let what = [
+            (a.bpm != b.bpm || a.tempo != b.tempo, "Tempo"),
+            (a.sig != b.sig || a.metre != b.metre, "Time signature"),
+            (a.swing != b.swing, "Swing"),
+            (a.markers != b.markers, "Markers"),
+            (a.looped != b.looped, "Loop"),
+            (a.tracks != b.tracks, "Tracks"),
+            (a.root != b.root || a.scale != b.scale, "Scale"),
+            (a.name != b.name, "Project name"),
+        ];
+        what.iter().find(|w| w.0).map_or("Edit", |w| w.1).into()
+    }
+}
+
+/// An edit to a list of named things: one added or removed, their order, or what `f` finds in the one changed.
+fn changed<T: PartialEq>(
+    a: &[Arc<T>],
+    b: &[Arc<T>],
+    what: &str,
+    name: impl Fn(&T) -> &str,
+    f: impl Fn(&T, &T) -> String,
+) -> String {
+    let lone = |x: &[Arc<T>], y: &[Arc<T>]| {
+        let odd = x.iter().find(|i| !y.iter().any(|j| Arc::ptr_eq(i, j)));
+        odd.or(x.last()).map(|i| name(i).to_owned()).unwrap_or_default()
+    };
+    match a.len().cmp(&b.len()) {
+        std::cmp::Ordering::Less => return format!("Add {what} {}", lone(b, a)),
+        std::cmp::Ordering::Greater => return format!("Remove {what} {}", lone(a, b)),
+        std::cmp::Ordering::Equal => {}
+    }
+    let mut odd = a.iter().zip(b).filter(|(x, y)| x != y);
+    let Some((x, y)) = odd.next() else { return format!("Edit {what}") };
+    if a.iter().any(|i| **i == **y) && b.iter().any(|i| **i == **x) {
+        return format!("Move {what}s");
+    }
+    match odd.count() {
+        0 => f(x, y),
+        n => format!("Edit {} {what}s", n + 1),
+    }
+}
+
+fn channel_change(a: &Channel, b: &Channel) -> String {
+    let what = [
+        (a.name != b.name, "renamed"),
+        (a.sound != b.sound, "sound"),
+        (a.volume != b.volume, "volume"),
+        (a.pan != b.pan, "pan"),
+        (a.pitch != b.pitch, "pitch"),
+        (a.mute != b.mute, "mute"),
+        (a.solo != b.solo, "solo"),
+        (a.strip != b.strip, "routing"),
+        (a.knobs != b.knobs, "knob"),
+        (a.play != b.play, "playing"),
+        (a.layers != b.layers, "layers"),
+    ];
+    format!("{} {}", b.name, what.iter().find(|w| w.0).map_or("look", |w| w.1))
+}
+
+fn pattern_change<'a>(a: &Pattern, b: &Pattern, channel: impl Fn(usize) -> &'a str) -> String {
+    let row = |i: usize| {
+        (a.steps.get(i) != b.steps.get(i) || a.hits.get(i) != b.hits.get(i), a.notes.get(i) != b.notes.get(i))
+    };
+    let rows: Vec<(usize, bool, bool)> =
+        (0..b.steps.len()).map(|i| (i, row(i).0, row(i).1)).filter(|r| r.1 || r.2).collect();
+    match rows[..] {
+        _ if a.len != b.len => format!("{} length", b.name),
+        [(c, steps, _)] => format!("{} {}, {}", channel(c), if steps { "steps" } else { "notes" }, b.name),
+        [] if a.name != b.name => format!("Rename {}", b.name),
+        [] if a.loops != b.loops => format!("{} loop lengths", b.name),
+        _ => format!("Edit {}", b.name),
+    }
+}
+
+fn strip_change(a: &Strip, b: &Strip) -> String {
+    let what = [
+        (a.name != b.name, "renamed"),
+        (a.volume != b.volume, "volume"),
+        (a.pan != b.pan, "pan"),
+        (a.mute != b.mute, "mute"),
+        (a.solo != b.solo, "solo"),
+        (a.inserts != b.inserts, "effects"),
+        (a.sends != b.sends || a.output != b.output, "routing"),
+        (a.width != b.width || a.flip != b.flip || a.swap != b.swap, "stereo"),
+        (a.trim != b.trim, "trim"),
+    ];
+    format!("{} {}", b.name, what.iter().find(|w| w.0).map_or("look", |w| w.1))
+}
+
+fn clips_change(a: &[Clip], b: &[Clip]) -> String {
+    let name = |c: &Clip| match c.kind {
+        Kind::Pattern(_) => "clip",
+        Kind::Audio(_) => "audio clip",
+        Kind::Automation { .. } => "automation clip",
+        Kind::Cue(_) => "cue",
+    };
+    let count = |n: usize, c: Option<&Clip>| match (n, c) {
+        (1, Some(c)) => name(c).to_owned(),
+        _ => format!("{n} clips"),
+    };
+    if b.len() > a.len() {
+        return format!("Add {}", count(b.len() - a.len(), b.last()));
+    }
+    if a.len() > b.len() {
+        let gone = a.iter().zip(b).find(|(x, y)| x != y).map_or(a.last(), |(x, _)| Some(x));
+        return format!("Remove {}", count(a.len() - b.len(), gone));
+    }
+    let odd: Vec<(&Clip, &Clip)> = a.iter().zip(b).filter(|(x, y)| x != y).collect();
+    let placed = |c: &Clip| (c.track, c.at, c.fine.0);
+    let long = |c: &Clip| (c.len, c.fine.1, c.offset, c.fine.2);
+    let verb = match () {
+        () if odd.iter().any(|(x, y)| long(x) != long(y)) => "Resize",
+        () if odd.iter().any(|(x, y)| placed(x) != placed(y)) => "Move",
+        () => "Edit",
+    };
+    format!("{verb} {}", count(odd.len(), odd.first().map(|o| o.1)))
+}
+
+/// The project and the steps back and forward from it.
+#[derive(Debug, Default)]
+pub struct History {
+    back: Vec<Kept>,
+    ahead: Vec<Kept>,
+}
+
+impl History {
+    /// Keeps `before` as the step back from an edit about to be made.
+    pub fn keep(&mut self, before: &Project) {
+        let last = self.back.last();
+        let kept = Kept::new(before, last);
+        if last.is_none_or(|l| !l.same(&kept)) {
+            self.back.push(kept);
+            if self.back.len() > MOST {
+                self.back.remove(0);
+            }
+        }
+        self.ahead.clear();
+    }
+
+    /// Back over the last edit; false when there is none. Kept steps that changed nothing are passed over.
+    pub fn undo(&mut self, now: &mut Project) -> bool {
+        let here = Kept::new(now, self.back.last());
+        while let Some(k) = self.back.pop() {
+            if !k.same(&here) {
+                k.restore(now);
+                self.ahead.push(here);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn redo(&mut self, now: &mut Project) -> bool {
+        let Some(k) = self.ahead.pop() else { return false };
+        let here = Kept::new(now, Some(&k));
+        k.restore(now);
+        self.back.push(here);
+        true
+    }
+
+    /// Every edit, oldest first, in a few words each, and how many of them stand: the rest are undone.
+    pub fn list(&self, now: &Project) -> (Vec<String>, usize) {
+        let here = Kept::new(now, self.back.last());
+        let states: Vec<&Kept> = self.back.iter().chain([&here]).chain(self.ahead.iter().rev()).collect();
+        let named = |w: &[&Kept]| if w[0].same(w[1]) { String::from("No change") } else { w[0].change(w[1]) };
+        (states.windows(2).map(named).collect(), self.back.len())
+    }
+
+    /// Goes to where the first `n` edits of [`History::list`] stand; false when it is there.
+    pub fn jump(&mut self, n: usize, now: &mut Project) -> bool {
+        let n = n.min(self.back.len() + self.ahead.len());
+        if n == self.back.len() {
+            return false;
+        }
+        // One state at a time from one pile to the other, the project itself read only at the end.
+        let mut here = Kept::new(now, self.back.last());
+        while self.back.len() > n {
+            let Some(k) = self.back.pop() else { break };
+            self.ahead.push(std::mem::replace(&mut here, k));
+        }
+        while self.back.len() < n {
+            let Some(k) = self.ahead.pop() else { break };
+            self.back.push(std::mem::replace(&mut here, k));
+        }
+        here.restore(now);
+        true
+    }
+
+    /// Forgets every step, for a project just opened.
+    pub fn clear(&mut self) {
+        *self = History::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Insert, Note, Sound};
+    use super::*;
+
+    #[test]
+    fn undo_and_redo_walk_the_edits() {
+        let (mut p, mut h) = (Project::default(), History::default());
+        h.keep(&p);
+        p.bpm = 140.0;
+        h.keep(&p);
+        p.add_pattern();
+        assert!(h.undo(&mut p) && p.patterns.len() == 1 && p.bpm == 140.0);
+        assert!(h.undo(&mut p) && p.bpm == 124.0);
+        assert!(!h.undo(&mut p));
+        assert!(h.redo(&mut p) && p.bpm == 140.0);
+        h.keep(&p);
+        p.bpm = 90.0;
+        assert!(!h.redo(&mut p), "an edit drops the steps ahead");
+    }
+
+    #[test]
+    fn a_step_that_changed_nothing_is_passed_over() {
+        let (mut p, mut h) = (Project::default(), History::default());
+        h.keep(&p);
+        p.bpm = 140.0;
+        h.keep(&p);
+        assert!(h.undo(&mut p));
+        assert_eq!(p.bpm, 124.0);
+    }
+
+    #[test]
+    fn every_kind_of_edit_comes_back_whole_and_is_named() {
+        type Edit = (&'static str, fn(&mut Project));
+        let edits: [Edit; 12] = [
+            ("Kick steps, Pattern 1", |p| p.patterns[0].steps[0][1] = 90),
+            ("Bass notes, Pattern 1", |p| p.patterns[0].notes[4].push(Note::new(0, 24, 40, 90))),
+            ("Add channel Lead", |p| _ = p.add_channel("Lead", Sound::Preset(2))),
+            ("Bass volume", |p| p.channels[4].volume = 0.2),
+            ("Drums effects", |p| p.strips[1].inserts[0] = Insert::new(2)),
+            ("Tempo", |p| p.tempo.push((16, 90.0))),
+            ("Add clip", |p| p.clips.push(Clip::new(1, 16, 16, Kind::Pattern(0)))),
+            ("Move clip", |p| p.clips[1].at = 32),
+            ("Resize clip", |p| p.clips[1].len = 8),
+            ("Arrangement", |p| _ = p.add_arrangement()),
+            ("Remove channel Snare", |p| p.remove_channel(1)),
+            ("Markers", |p| p.toggle_marker(16)),
+        ];
+        let (mut p, mut h) = (Project::default(), History::default());
+        let mut states = vec![p.clone()];
+        for (_, f) in edits {
+            h.keep(&p);
+            f(&mut p);
+            states.push(p.clone());
+        }
+        let (names, at) = h.list(&p);
+        assert_eq!((names, at), (edits.iter().map(|e| e.0.to_owned()).collect(), edits.len()));
+        for want in states.iter().rev().skip(1) {
+            assert!(h.undo(&mut p));
+            assert_eq!(&p, want);
+        }
+        assert!(h.jump(7, &mut p));
+        assert_eq!((&p, h.list(&p).1), (&states[7], 7));
+        assert!(h.jump(2, &mut p) && p == states[2] && h.jump(99, &mut p) && p == states[12]);
+    }
+
+    #[test]
+    fn a_step_shares_what_its_edit_left_alone() {
+        let (mut p, mut h) = (Project::default(), History::default());
+        for _ in 0..50 {
+            p.add_pattern();
+        }
+        h.keep(&p);
+        p.patterns[7].steps[0][3] = 80;
+        h.keep(&p);
+        let (a, b) = (&h.back[0], &h.back[1]);
+        let own = a.patterns.iter().zip(b.patterns.iter()).filter(|(x, y)| !Arc::ptr_eq(x, y)).count();
+        assert_eq!(own, 1, "only the pattern edited is kept again");
+        assert!(Arc::ptr_eq(&a.channels, &b.channels) && Arc::ptr_eq(&a.clips, &b.clips));
+    }
+
+    #[test]
+    fn undoing_leaves_the_launcher_playing() {
+        let (mut p, mut h) = (Project::default(), History::default());
+        h.keep(&p);
+        p.bpm = 99.0;
+        p.stage.push(Clip::new(0, 0, 16, Kind::Pattern(0)));
+        assert!(h.undo(&mut p) && p.stage.len() == 1);
+    }
+}
