@@ -147,7 +147,7 @@ impl Create {
                 })
                 .collect(),
             Menu::Clip => self.clip_rows(),
-            Menu::More(page) => self.more_rows(page),
+            Menu::More(page) => self.more_rows(s, page),
             Menu::Colour => {
                 let now = self.clip.and_then(|i| p.clips.get(i)).map_or(0, |c| c.colour);
                 colours(now, |n| Sg::Clip(Ct::Colour(n)))
