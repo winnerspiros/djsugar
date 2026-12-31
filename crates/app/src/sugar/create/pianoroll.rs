@@ -12,6 +12,7 @@ use sugar_layout::Rect;
 use super::pianoroll_chords::{self as chords, CHORDS};
 use super::pianoroll_phrases as phrases;
 use super::pianoroll_tools::{self as tools, Ctx, KNOBS, More, Quick, Say, Tool};
+use super::pianoroll_touch::{ZOOM_BACK, ZOOM_CHOSEN};
 use super::{Cr, Create, LONG_PRESS, PIANO};
 use crate::create::render::What;
 use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
@@ -22,6 +23,8 @@ use crate::state::{Key, Mods, State, Target};
 pub enum Mode {
     Draw,
     Paint,
+    /// One hit a cell of the snap, put down or taken away as the cells are passed, as on a drum machine.
+    Hits,
     Erase,
     Mute,
     Slice,
@@ -31,9 +34,10 @@ pub enum Mode {
 }
 
 /// The modes and how each reads.
-pub const MODES: [(&str, Mode); 8] = [
+pub const MODES: [(&str, Mode); 9] = [
     ("Draw", Mode::Draw),
     ("Paint", Mode::Paint),
+    ("Hits", Mode::Hits),
     ("Erase", Mode::Erase),
     ("Mute", Mode::Mute),
     ("Slice", Mode::Slice),
@@ -42,8 +46,9 @@ pub const MODES: [(&str, Mode); 8] = [
     ("Hear", Mode::Hear),
 ];
 
-/// The snaps and their ticks: the first follows the zoom, and a bar is as long as the song's.
-pub const SNAPS: [(&str, u32); 14] = [
+/// The snaps and their ticks: the first follows the zoom, and a bar is as long as the song's. T is a triplet, D is
+/// dotted; the last but one holds to the notes around.
+pub const SNAPS: [(&str, u32); 19] = [
     ("Auto", 0),
     ("Bar", 0),
     ("1/2", PPQ * 2),
@@ -57,10 +62,16 @@ pub const SNAPS: [(&str, u32); 14] = [
     ("1/8T", PPQ / 3),
     ("1/16T", PPQ / 6),
     ("1/32T", PPQ / 12),
+    ("1/64T", PPQ / 24),
+    ("1/4D", PPQ * 3 / 2),
+    ("1/8D", PPQ * 3 / 4),
+    ("1/16D", PPQ * 3 / 8),
+    ("Notes", 1),
     ("Off", 1),
 ];
 const BAR_SNAP: usize = 1;
 const SIXTEENTHS: usize = 5;
+pub(super) const NOTES_SNAP: usize = SNAPS.len() - 2;
 
 /// The lane under the notes: which of their levels it shows and sets.
 pub const LANES: [&str; 6] = ["Vel", "Pan", "Mod", "Pitch", "Chance", "Rel"];
@@ -136,8 +147,13 @@ pub enum Pr {
     Aloud,
     Typing,
     Fit,
+    /// The view zoomed, by place in [`super::pianoroll_touch::ZOOMS`].
+    Zoom(u8),
+    /// The pattern played from the marker; the span of the chosen notes played round, or all of it again.
+    FromMarker,
+    Round,
     LaneKind(u8),
-    /// Drags in the lane draw a straight line.
+    /// Drags in the lane draw a straight line; or move every level by as much.
     Line,
     /// The lane tall, short or away.
     LaneSize,
@@ -174,6 +190,8 @@ pub enum Hold {
         at: u32,
         done: (i32, i32),
     },
+    /// Hits put down, or taken away, in the cells passed.
+    Hits(bool),
     Erase,
     Mute(bool),
     Slice {
@@ -199,6 +217,10 @@ pub enum Hold {
         from: (f32, f32),
     },
     Seam,
+    /// The view moved, by the tick and row taken hold of.
+    Pan {
+        from: (f32, f32),
+    },
     /// The open list scrolled from where it was.
     List(f32),
     Knob(u8),
@@ -309,11 +331,13 @@ pub struct Roll {
     /// The channel's notes as the touch now down found them, those it moves as they were, and whether undo has
     /// kept them.
     before: Vec<Note>,
-    taken: Vec<Note>,
-    kept: bool,
+    pub(super) taken: Vec<Note>,
+    pub(super) kept: bool,
     pub hold: Option<Hold>,
     /// What the touch that holds it is on: another finger's moves elsewhere are not its.
     by: Pr,
+    /// What is held is held by the mouse's right or middle button.
+    pub side: bool,
     /// The touch lets go of the snap.
     free: bool,
     /// Where the pointer was at the last move, and when the touch began.
@@ -322,6 +346,8 @@ pub struct Roll {
     /// Where the touch began, and whether it is the mouse's.
     began: (f32, f32),
     pub mouse: bool,
+    /// The note held was not chosen before this touch.
+    pub(super) joined: bool,
     /// The last note tapped and when, for a second tap to take away.
     tapped: Option<(usize, Instant)>,
     /// The modifier keys held.
@@ -329,8 +355,14 @@ pub struct Roll {
     /// What a new note is like: the last one touched. No length is the snap's.
     pub last: Note,
     pub slide: bool,
-    /// Where typed notes, pasted ones and offered chords go, in ticks.
+    /// Where typed notes, pasted ones and offered chords go, and where the pattern is played from, in ticks.
     pub marker: u32,
+    /// The ticks of the pattern played round, when that is not all of it.
+    pub part: Option<(u32, u32)>,
+    /// When the ruler was last tapped, for a second tap to play from there.
+    pub(super) ruled: Option<Instant>,
+    /// The tick the pattern is asked to play from.
+    pub(super) cue: Option<u32>,
     copied: Vec<Note>,
     pub chord: usize,
     pub voicing: usize,
@@ -363,6 +395,8 @@ pub struct Roll {
     /// The notes are to be put in the middle, or fitted to the view, when next drawn.
     pub centre: bool,
     pub fit: bool,
+    /// The view before the last zoom asked for: its pixels to a step and row, and its place.
+    pub(super) viewed: Option<(f32, f32, f32, f32)>,
     /// Keys to be sounding, those that are, and when they stop.
     want: Vec<u8>,
     rung: Vec<(usize, u8)>,
@@ -405,16 +439,21 @@ impl Default for Roll {
             kept: false,
             hold: None,
             by: Pr::Grid,
+            side: false,
             free: false,
             at: (0.0, 0.0),
             down: None,
             began: (0.0, 0.0),
             mouse: false,
+            joined: false,
             tapped: None,
             mods: Mods::default(),
             last: Note::new(0, 0, 60, 100),
             slide: false,
             marker: 0,
+            part: None,
+            ruled: None,
+            cue: None,
             copied: Vec::new(),
             chord: 0,
             voicing: 0,
@@ -440,6 +479,7 @@ impl Default for Roll {
             sliders: Vec::new(),
             centre: true,
             fit: false,
+            viewed: None,
             want: Vec::new(),
             rung: Vec::new(),
             hush: None,
@@ -466,7 +506,7 @@ const ROW: (f32, f32) = (7.0, 56.0);
 /// This close to the view's edge a drag begins to scroll it.
 const EDGE: f32 = 20.0;
 /// A second tap within this takes a note away.
-const TWICE: Duration = Duration::from_millis(400);
+pub(super) const TWICE: Duration = Duration::from_millis(400);
 /// A tapped note is heard at least this long.
 const RING: Duration = Duration::from_millis(220);
 /// Lowest C, then the keys over it, on the computer's two rows of letters.
@@ -533,9 +573,10 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 43] = [
+const TYPED: [(With, char, Pr); 46] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
+    (With::None, 'n', Pr::Mode(Mode::Hits)),
     (With::None, 'd', Pr::Mode(Mode::Erase)),
     (With::None, 't', Pr::Mode(Mode::Mute)),
     (With::None, 'c', Pr::Mode(Mode::Slice)),
@@ -546,6 +587,8 @@ const TYPED: [(With, char, Pr); 43] = [
     (With::None, 's', Pr::Quick(Quick::Slide)),
     (With::None, 'k', Pr::Lock),
     (With::None, 'g', Pr::Ghosts),
+    (With::Shift, 'z', Pr::Zoom(ZOOM_BACK)),
+    (With::Shift, 'f', Pr::Zoom(ZOOM_CHOSEN)),
     (With::Shift, 'q', Pr::Quick(Quick::Starts)),
     (With::Shift, 'd', Pr::Quick(Quick::Short)),
     (With::Ctrl, 'a', Pr::All),
@@ -660,7 +703,9 @@ impl Roll {
         let (x, y) = ((x * 12.0).clamp(-1200.0, 1200.0), (y * 8.0).clamp(-800.0, 800.0));
         match self.hold {
             Some(Hold::Notes { part: Part::Body, .. } | Hold::Lasso { .. }) => (x, y),
-            Some(Hold::Notes { .. } | Hold::Paint { .. } | Hold::Lane { .. } | Hold::Range { .. }) => (x, 0.0),
+            Some(Hold::Notes { .. } | Hold::Paint { .. } | Hold::Hits(_) | Hold::Lane { .. } | Hold::Range { .. }) => {
+                (x, 0.0)
+            }
             _ => (0.0, 0.0),
         }
     }
@@ -671,14 +716,14 @@ impl Roll {
         self.seen = false;
     }
 
-    fn scroll_to(&mut self, x0: f32, y0: f32) {
+    pub(super) fn scroll_to(&mut self, x0: f32, y0: f32) {
         let g = &mut self.grid;
         g.x0 = x0.max(0.0);
         g.y0 = y0.clamp(0.0, (self.rows.keys.len() as f32 - g.r.h / g.row.max(1.0)).max(0.0));
     }
 
     /// Zooms time by `bx` and rows by `by` about (x, y), which stays where it is.
-    fn zoom(&mut self, (x, y): (f32, f32), bx: f32, by: f32) {
+    pub(super) fn zoom(&mut self, (x, y): (f32, f32), bx: f32, by: f32) {
         let g = &mut self.grid;
         let (tick, row) = (g.tick_at(x), g.row_at(y));
         g.px = (g.px * bx).clamp(PX.0, PX.1);
@@ -688,7 +733,7 @@ impl Roll {
     }
 
     /// The view put over the box from tick and row `a` to `b`.
-    fn show(&mut self, a: (f32, f32), b: (f32, f32)) {
+    pub(super) fn show(&mut self, a: (f32, f32), b: (f32, f32)) {
         let g = &mut self.grid;
         let (steps, rows) = ((b.0 - a.0).abs() / STEP as f32, (b.1 - a.1).abs());
         g.px = (g.r.w / steps.max(0.1)).clamp(PX.0, PX.1);
@@ -736,7 +781,7 @@ impl Roll {
 }
 
 impl Create {
-    fn roll_notes(&self) -> &[Note] {
+    pub(super) fn roll_notes(&self) -> &[Note] {
         let p = self.project.patterns.get(self.pattern).and_then(|p| p.notes.get(self.channel));
         p.map_or(&[], Vec::as_slice)
     }
@@ -770,7 +815,7 @@ impl Create {
     }
 
     /// Keeps the notes for undo, once a touch; what an open tool did is a step of its own before it.
-    fn roll_edit(&mut self) {
+    pub(super) fn roll_edit(&mut self) {
         if self.roll.open.is_some() {
             self.shut_tool(true);
         }
@@ -796,6 +841,9 @@ impl Create {
         if self.roll.on != on {
             let r = &mut self.roll;
             r.centre |= (r.on.0, r.on.1) != (on.0, on.1);
+            if r.on.0 != on.0 {
+                r.part = None;
+            }
             (r.on, r.hold, r.open, r.tapped) = (on, None, None, None);
             r.sel.clear();
             r.hush = r.hush.or_else(|| Some(crate::clock::now()));
@@ -805,7 +853,7 @@ impl Create {
 
     /// The topmost note under (x, y) and the part of it touched. A chosen note's ends reach a little past it, for
     /// a finger.
-    fn note_at(&self, (x, y): (f32, f32)) -> Option<(usize, Part)> {
+    pub(super) fn note_at(&self, (x, y): (f32, f32)) -> Option<(usize, Part)> {
         let g = self.roll.grid;
         let row = g.row_at(y);
         if row < 0.0 || row >= self.roll.rows.keys.len() as f32 {
@@ -849,7 +897,7 @@ impl Create {
     }
 
     /// The keys `key` sounds as a touch stamps them: its chord, on the scale when locked to it.
-    fn stamped(&self, key: u8) -> Vec<u8> {
+    pub(super) fn stamped(&self, key: u8) -> Vec<u8> {
         let (root, scale) = (self.project.root, self.project.scale);
         let key = if self.roll.lock { chords::nearest(key, root, scale) } else { key };
         let mut keys = chords::stamp(key, self.roll.chord, self.roll.voicing, root, scale);
@@ -862,12 +910,17 @@ impl Create {
 
     /// How long a new note is.
     fn new_len(&self) -> u32 {
-        if self.roll.last.len == 0 { self.snap_ticks().max(STEP) } else { self.roll.last.len }
+        match (self.roll.last.len, SNAPS[self.roll.snap.min(SNAPS.len() - 1)].1) {
+            // A grid's own cell; without one, or one that follows the zoom, a step at least.
+            (0, 0 | 1) => self.snap_ticks().max(STEP),
+            (0, cell) => cell,
+            (len, _) => len,
+        }
     }
 
     /// Puts the chord of `keys` down at `at` and rings it; the places of the notes made. One already just there is
     /// left as it is.
-    fn put_chord(&mut self, at: u32, keys: &[u8]) -> Vec<usize> {
+    pub(super) fn put_chord(&mut self, at: u32, keys: &[u8]) -> Vec<usize> {
         let new = Note { at, len: self.new_len(), slide: self.roll.slide, mute: false, ..self.roll.last };
         self.roll_edit();
         self.ring(keys.to_vec());
@@ -882,7 +935,7 @@ impl Create {
     }
 
     /// Asks for `keys` to sound, once the sound has the notes as they now are.
-    fn ring(&mut self, keys: Vec<u8>) {
+    pub(super) fn ring(&mut self, keys: Vec<u8>) {
         if self.roll.aloud {
             (self.roll.want, self.roll.hush) = (keys, None);
         }
@@ -954,6 +1007,9 @@ impl Create {
     pub(super) fn roll_heard(&mut self, s: &mut State) {
         if let Some(said) = self.roll.told.take() {
             super::say(s, said);
+        }
+        if let Some(tick) = self.roll.cue.take() {
+            self.roll_play(s, tick);
         }
         if std::mem::take(&mut self.roll.asked) {
             let Some(ch) = self.project.channels.get(self.channel) else { return };
@@ -1048,7 +1104,8 @@ impl Create {
     }
 
     /// The touch now down does no more: the notes are about to change under it.
-    fn drop_hold(&mut self) {
+    pub(super) fn drop_hold(&mut self) {
+        self.roll.side = false;
         if self.roll.hold.take().is_some() {
             (self.roll.kept, self.roll.free) = (false, false);
             self.hush();
@@ -1170,6 +1227,9 @@ impl Create {
                 | Pr::Aloud
                 | Pr::Typing
                 | Pr::Fit
+                | Pr::Zoom(_)
+                | Pr::FromMarker
+                | Pr::Round
                 | Pr::LaneKind(_)
                 | Pr::LaneSize
                 | Pr::Line
@@ -1328,7 +1388,13 @@ impl Create {
                 self.roll.want.clear();
             }
             Pr::Typing => self.roll.typing ^= true,
-            Pr::Fit => self.roll.fit = true,
+            Pr::Fit => {
+                self.roll.keep_view();
+                self.roll.fit = true;
+            }
+            Pr::Zoom(n) => self.roll_zoom_to(n),
+            Pr::Round => self.roll_round(),
+            Pr::FromMarker => self.roll.cue = Some(self.roll.marker),
             Pr::LaneKind(n) => {
                 self.roll.lane = usize::from(n) % LANES.len();
                 self.roll.lane_size = self.roll.lane_size.max(0.2);
@@ -1395,6 +1461,7 @@ impl Create {
         self.roll.taken.clone_from(&self.roll.before);
         let hit = self.note_at(at);
         let m = self.roll.mods;
+        let gathers = self.gathers();
         self.roll.hold = match self.roll.mode {
             Mode::Erase => {
                 self.roll.sel.clear();
@@ -1407,6 +1474,7 @@ impl Create {
                 return self.sweep(at, at);
             }
             Mode::Slice => Some(Hold::Slice { from }),
+            Mode::Hits => return self.hits_down(at, from),
             Mode::Zoom => Some(Hold::Zoom { from }),
             Mode::Hear => {
                 self.roll.hold = Some(Hold::Hear);
@@ -1425,9 +1493,15 @@ impl Create {
                             }
                             Err(k) => sel.insert(k, i),
                         }
-                    } else if chosen.is_err() {
-                        *sel = vec![i];
+                    } else if let Err(k) = chosen {
+                        // Shift, or a finger with the select tool, gathers notes one by one.
+                        if m.shift || gathers {
+                            sel.insert(k, i);
+                        } else {
+                            *sel = vec![i];
+                        }
                     }
+                    self.roll.joined = chosen.is_err();
                     let n = self.roll.taken[i];
                     self.roll.last = Note { mute: false, ..n };
                     self.ring(vec![n.pitch]);
@@ -1442,6 +1516,7 @@ impl Create {
                 None => {
                     let snap = self.snap_ticks();
                     let tick = from.0.max(0.0) as u32 / snap * snap;
+                    let tick = self.magnet(tick as f32, &[]).unwrap_or(tick);
                     let keys = self.stamped(self.roll.rows.key(from.1));
                     let made = self.put_chord(tick, &keys);
                     self.roll.sel = made;
@@ -1493,6 +1568,7 @@ impl Create {
             }
             Some(Hold::Paint { at: first, done }) => self.paint_to(first, done, here),
             Some(Hold::Erase | Hold::Mute(_)) => self.sweep(was, at),
+            Some(Hold::Hits(on)) => self.hits_to(on, was, at),
             Some(Hold::Lasso { from }) => self.lasso(from, here),
             Some(Hold::Hear) => self.scrub(g.tick_at(was.0), here.0),
             Some(Hold::Keys) => {
@@ -1514,6 +1590,9 @@ impl Create {
                 self.roll.go(step - g.r.w / g.px * 0.5, g.y0);
             }
             Some(Hold::Lane { from }) => self.lane_drag(from, was, at),
+            Some(Hold::Pan { from }) => {
+                self.roll.go(from.0 / STEP as f32 - (at.0 - g.r.x) / g.px, from.1 - (at.1 - g.r.y) / g.row);
+            }
             Some(Hold::Seam) => {
                 let a = self.roll.area;
                 let share = (a.y + a.h - at.1) / a.h.max(1.0);
@@ -1553,7 +1632,7 @@ impl Create {
         let r = &self.roll;
         let first = r.sel.iter().map(|&k| r.taken[k].at).min().unwrap_or(0);
         // A group keeps its shape: it stops where its first note meets the start, or a note the keyboard's end.
-        let by = by.max(-(first as f32)) as i64;
+        let by = self.pulled(part, by).max(-(first as f32)) as i64;
         let rows = here.1.floor() as i32 - from.1.floor() as i32;
         let row = |n: &Note| i32::from(r.rows.of[usize::from(n.pitch & 127)]);
         let (top, low) = r.sel.iter().map(|&k| row(&r.taken[k])).fold((127, 0), |(a, b), k| (a.min(k), b.max(k)));
@@ -1610,7 +1689,11 @@ impl Create {
         let keys = self.stamped(self.roll.rows.key(here.1));
         for k in new {
             if let Ok(at) = u32::try_from(first as i32 + k * len) {
-                let made = self.put_chord(at, &keys);
+                let free = self.free_keys(at, len as u32, &keys);
+                if free.is_empty() {
+                    continue;
+                }
+                let made = self.put_chord(at, &free);
                 self.roll.sel.extend(made);
             }
         }
@@ -1746,29 +1829,32 @@ impl Create {
         match self.roll.hold.take() {
             // A second tap on a note takes it away; one tap on one of several keeps only it.
             Some(Hold::Notes { i, new: false, moved: false, .. }) => {
-                let twice = self.roll.tapped.is_some_and(|(k, t)| k == i && now - t < TWICE);
+                let gathers = self.gathers();
+                let twice = !gathers && self.roll.tapped.is_some_and(|(k, t)| k == i && now - t < TWICE);
                 if twice {
                     self.roll_delete();
-                } else if !self.roll.mods.ctrl {
+                } else if gathers {
+                    // One already among them is left out again.
+                    if !self.roll.joined {
+                        self.roll.sel.retain(|&k| k != i);
+                    }
+                } else if !self.roll.mods.ctrl && !self.roll.mods.shift {
                     self.roll.sel = vec![i];
                 }
                 self.roll.tapped = (!twice).then_some((i, now));
             }
             Some(Hold::Slice { from }) => {
-                let row = |r: f32| 127.0 - r + 1.0;
-                // Rows down to keys up; folded, a slice is by the rows' own keys.
-                let of = |r: f32| {
-                    if self.roll.fold == 0 { row(r) } else { f32::from(self.roll.rows.key(r)) + 1.0 - r.fract() }
-                };
-                let snap = self.snap_ticks();
-                let done = tools::slice(self.roll_notes(), (from.0, of(from.1)), (here.0, of(here.1)), snap);
+                let (a, b) = self.slice_line(from, here);
+                let done = tools::slice(self.roll_notes(), a, b, self.snap_ticks());
                 if done.0.len() > self.roll_notes().len() {
                     self.roll_edit();
                     self.roll_put(done);
                 }
             }
-            Some(Hold::Zoom { .. }) if still => self.roll.zoom(at, 1.6, 1.25),
-            Some(Hold::Zoom { from }) => self.roll.show(from, here),
+            Some(Hold::Zoom { from }) => {
+                self.roll.keep_view();
+                if still { self.roll.zoom(at, 1.6, 1.25) } else { self.roll.show(from, here) }
+            }
             Some(Hold::Lasso { .. }) if still => {
                 // A tap on nothing chooses nothing; on another channel's note, that channel.
                 if !self.roll.mods.shift {
@@ -1780,10 +1866,10 @@ impl Create {
                     self.roll.centre = false;
                 }
             }
-            Some(Hold::Range { moved: false, from }) => {
-                let snap = self.snap_ticks() as f32;
-                self.roll.marker = ((from.max(0.0) / snap).round() * snap) as u32;
-            }
+            Some(Hold::Range { moved: false, from }) => self.ruler_tapped(from),
+            Some(Hold::Range { moved: true, from }) => self.ruler_dragged(from, here.0),
+            // Heard along where it was dragged; tapped, the pattern plays from there.
+            Some(Hold::Hear) if still => self.roll.cue = Some(self.snapped(here.0)),
             Some(Hold::List(_)) if still && t != Pr::List => {
                 self.roll_do(t);
                 self.hush();
@@ -1801,13 +1887,41 @@ impl Create {
         }
     }
 
-    /// A right click: a note is taken away, a level put back.
+    /// The middle button takes hold of the notes at `at`, to move the view by.
+    pub(super) fn roll_pan(&mut self, at: (f32, f32)) {
+        let g = self.roll.grid;
+        self.side_down(at, Hold::Pan { from: (g.tick_at(at.0), g.row_at(at.1)) });
+    }
+
+    /// The mouse's other buttons hold `hold` from `at` on.
+    fn side_down(&mut self, at: (f32, f32), hold: Hold) {
+        if hold != Hold::Erase {
+            self.drop_hold();
+        }
+        let r = &mut self.roll;
+        (r.at, r.began, r.by, r.hold, r.side) = (at, at, Pr::Grid, Some(hold), true);
+    }
+
+    pub(super) fn roll_side(&mut self, at: (f32, f32)) {
+        self.roll_moved(at);
+    }
+
+    pub(super) fn roll_side_up(&mut self) {
+        if self.roll.side {
+            self.drop_hold();
+        }
+    }
+
+    /// A right click: a note is taken away and, dragged on, every note passed; a level is put back. With the zoom
+    /// tool it zooms out.
     pub(super) fn roll_click(&mut self, t: Pr, at: (f32, f32)) {
         self.drop_hold();
         self.shut_tool(true);
         match t {
+            Pr::Grid if self.roll.mode == Mode::Zoom => self.roll.zoom(at, 1.0 / 1.6, 1.0 / 1.25),
             Pr::Grid => {
                 self.roll.kept = false;
+                self.side_down(at, Hold::Erase);
                 match self.note_at(at) {
                     Some((i, _)) => {
                         if self.roll.sel.binary_search(&i).is_err() {
@@ -2075,6 +2189,10 @@ impl Create {
                 }
                 return true;
             }
+            Key::Space if m.shift => {
+                self.roll.cue = Some(self.roll.marker);
+                return true;
+            }
             Key::Home => {
                 self.roll.marker = 0;
                 let y0 = self.roll.grid.y0;
@@ -2152,17 +2270,17 @@ impl Create {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::SONG;
     use super::super::tests::paint_at;
     use super::*;
     use crate::state::View;
 
-    const PHONE: (f32, f32) = (890.0, 411.0);
-    const DESK: (f32, f32) = (1600.0, 1000.0);
-    const UPRIGHT: (f32, f32) = (412.0, 915.0);
+    pub(in super::super) const PHONE: (f32, f32) = (890.0, 411.0);
+    pub(in super::super) const DESK: (f32, f32) = (1600.0, 1000.0);
+    pub(in super::super) const UPRIGHT: (f32, f32) = (412.0, 915.0);
 
-    fn open((w, h): (f32, f32), notes: &[(u32, u32, u8)]) -> State {
+    pub(in super::super) fn open((w, h): (f32, f32), notes: &[(u32, u32, u8)]) -> State {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
         s.fingered = (w, h) != DESK;
@@ -2174,17 +2292,17 @@ mod tests {
         s
     }
 
-    fn notes(s: &State) -> Vec<(u32, u32, u8)> {
+    pub(in super::super) fn notes(s: &State) -> Vec<(u32, u32, u8)> {
         s.create.roll_notes().iter().map(|n| (n.at / STEP, n.len / STEP, n.pitch)).collect()
     }
 
     /// The middle of `key`'s row at `step`.
-    fn at(s: &State, step: f32, key: u8) -> (f32, f32) {
+    pub(in super::super) fn at(s: &State, step: f32, key: u8) -> (f32, f32) {
         let g = s.create.roll.grid;
         (g.x_of(step * STEP as f32), g.y_of(f32::from(s.create.roll.rows.of[usize::from(key)]) + 0.5))
     }
 
-    fn swipe(s: &mut State, t: Pr, path: &[(f32, f32)]) {
+    pub(in super::super) fn swipe(s: &mut State, t: Pr, path: &[(f32, f32)]) {
         s.create_press(Cr::Roll(t), path[0]);
         for p in &path[1..] {
             s.create_drag(Cr::Roll(t), p.0, p.1);
@@ -2192,23 +2310,23 @@ mod tests {
         s.create_release(Cr::Roll(t), *path.last().unwrap());
     }
 
-    fn mode(s: &mut State, m: Mode) {
+    pub(in super::super) fn mode(s: &mut State, m: Mode) {
         s.create.roll.mode = m;
     }
 
-    fn ctrl() -> Mods {
+    pub(in super::super) fn ctrl() -> Mods {
         Mods { ctrl: true, ..Mods::default() }
     }
 
-    fn shift() -> Mods {
+    pub(in super::super) fn shift() -> Mods {
         Mods { shift: true, ..Mods::default() }
     }
 
-    fn alt() -> Mods {
+    pub(in super::super) fn alt() -> Mods {
         Mods { alt: true, ..Mods::default() }
     }
 
-    fn undo(s: &mut State) {
+    pub(in super::super) fn undo(s: &mut State) {
         s.create_key(Key::Char('z'), ctrl());
     }
 
@@ -2247,6 +2365,32 @@ mod tests {
         let b = at(&s, 9.0, 62);
         s.context(b.0, b.1);
         assert!(notes(&s).is_empty());
+    }
+
+    #[test]
+    fn a_right_drag_erases_every_note_it_passes_as_one_step_and_the_middle_button_moves_the_view() {
+        let mut s = open(DESK, &[(0, 1, 60), (4, 1, 60), (8, 1, 60), (12, 1, 64)]);
+        let (a, b) = (at(&s, 0.5, 60), at(&s, 9.0, 60));
+        s.context(a.0, a.1);
+        assert_eq!(notes(&s).len(), 3);
+        s.pointer_move(u64::MAX, b.0, b.1);
+        assert_eq!(notes(&s), [(12, 1, 64)]);
+        s.pointer_move(u64::MAX, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        s.create_side_up();
+        let c = at(&s, 12.5, 64);
+        s.pointer_move(u64::MAX, c.0, c.1);
+        assert_eq!(notes(&s), [(12, 1, 64)], "let go, it only passes over");
+        undo(&mut s);
+        assert_eq!(notes(&s).len(), 4, "one step");
+        let g = s.create.roll.grid;
+        s.create_pan(c.0, c.1);
+        s.pointer_move(u64::MAX, c.0 - g.px * 4.0, c.1 + g.row * 2.0);
+        let now = s.create.roll.grid;
+        assert!((now.x0 - g.x0 - 4.0).abs() < 0.01 && (now.y0 - g.y0 + 2.0).abs() < 0.01, "{g:?} {now:?}");
+        s.create_side_up();
+        mode(&mut s, Mode::Zoom);
+        s.context(c.0, c.1);
+        assert!(s.create.roll.grid.px < g.px && notes(&s).len() == 4);
     }
 
     #[test]
@@ -3026,6 +3170,17 @@ mod tests {
                 c.open_tool(Tool::Props);
             });
             shoot("notes", &|c| c.roll.menu = Some(Menu::Notes));
+            shoot("snap", &|c| c.roll.menu = Some(Menu::Snap));
+            shoot("part", &|c| {
+                c.roll.part = Some((4 * STEP, 12 * STEP));
+                (c.roll.marker, c.roll.mode) = (4 * STEP, Mode::Hits);
+            });
+            shoot("slice", &|c| {
+                c.roll.mode = Mode::Slice;
+                let g = c.roll.grid;
+                c.roll.hold = Some(Hold::Slice { from: (3.0 * STEP as f32, 50.0) });
+                c.roll.at = (g.x_of(6.0 * STEP as f32), g.y_of(70.0));
+            });
         }
     }
 

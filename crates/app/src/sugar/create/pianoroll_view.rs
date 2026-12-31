@@ -7,9 +7,12 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::kit::{self, Look, S1, S2, S3, TOUCH};
-use super::pianoroll::{FOLDS, Hold, LANES, MODES, Menu, Mode, Pr, Roll, SNAPS, drum, keys_of, level, rest, unit};
+use super::pianoroll::{
+    FOLDS, Hold, LANES, MODES, Menu, Mode, NOTES_SNAP, Pr, Roll, SNAPS, drum, keys_of, level, rest, unit,
+};
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
-use super::pianoroll_tools::{CHOOSE, MORE, QUICK, Quick, Tool};
+use super::pianoroll_tools::{self as tools, CHOOSE, MORE, QUICK, Quick, Tool};
+use super::pianoroll_touch::ZOOMS;
 use super::{Cr, Create, WIDE};
 use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
 use crate::state::{State, Target};
@@ -151,6 +154,8 @@ impl Create {
         ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
         notes(p, roll, open, look::hue(ch));
         held(p, roll);
+        self.cuts(p);
+        let roll = &mut self.roll;
         let head = head.map(|at| roll.grid.x_of(at * STEP as f32)).filter(|x| *x >= g.x && *x < g.x + g.w);
         if let Some(x) = head {
             look::head(p, x, g.y - RULER, g.h + RULER);
@@ -184,6 +189,26 @@ impl Create {
             let span = self.roll_span();
             overview(p, &self.roll, &self.project.patterns[self.pattern].notes[ch], look::hue(ch), span);
             hit(s, self.roll.over, t(Pr::Overview));
+        }
+    }
+
+    /// The line a slice is drawn along and, on each note it crosses, where it will be cut.
+    fn cuts(&self, p: &mut Painter) {
+        let Some(Hold::Slice { from }) = self.roll.hold else { return };
+        let (g, at) = (self.roll.grid, self.roll.at);
+        let to = (g.tick_at(at.0), g.row_at(at.1));
+        let (a, b) = self.slice_line(from, to);
+        let on =
+            |tick: f32, row: f32| (g.x_of(tick).clamp(g.r.x, g.r.x + g.r.w), g.y_of(row).clamp(g.r.y, g.r.y + g.r.h));
+        p.line(on(a.0, from.1), on(b.0, to.1), 1.5, fade(kit::REC, 0xa0));
+        let snap = self.snap_ticks();
+        for n in self.roll_notes() {
+            let Some(cut) = tools::cut_at(n, a, b, snap) else { continue };
+            let x = g.x_of(cut as f32);
+            if let Some(b) = place(&self.roll, n).filter(|b| x >= b.x && x <= b.x + b.w) {
+                p.rect(x - 1.5, b.y - 1.0, 3.0, b.h + 2.0, 0.0, kit::INK0);
+                p.rect(x - 0.5, b.y - 1.0, 1.0, b.h + 2.0, 0.0, kit::REC);
+            }
         }
     }
 
@@ -252,7 +277,7 @@ impl Create {
         }
         let w = (r.w - S2 * 2.0).min(if keys {
             720.0
-        } else if matches!(menu, Menu::Chord | Menu::Tools) {
+        } else if matches!(menu, Menu::Chord | Menu::Tools | Menu::Mode) {
             620.0
         } else {
             480.0
@@ -340,8 +365,17 @@ impl Create {
                 vec![("Channel", chs.map(|(k, c)| (c.name.clone(), k == self.channel, Pr::Channel(k))).collect())]
             }
             Menu::Snap => {
-                let of: Vec<&str> = SNAPS.iter().map(|s| s.0).collect();
-                vec![("Notes land on", names(&of, roll.snap, Pr::Snap))]
+                let some = |on: &dyn Fn(usize, &str) -> bool| -> Vec<Entry> {
+                    let all = SNAPS.iter().enumerate().filter(|(k, s)| on(*k, s.0));
+                    all.map(|(k, s)| one(s.0, k == roll.snap, Pr::Snap(k as u8))).collect()
+                };
+                let loose = |k: usize| k == 0 || k >= NOTES_SNAP;
+                vec![
+                    ("Notes land on", some(&|k, l| !loose(k) && !l.ends_with(['T', 'D']))),
+                    ("Triplets", some(&|k, l| !loose(k) && l.ends_with('T'))),
+                    ("Dotted", some(&|k, l| !loose(k) && l.ends_with('D'))),
+                    ("As the zoom has it, the notes around, or nowhere", some(&|k, _| loose(k))),
+                ]
             }
             Menu::Key => {
                 let scales: Vec<&str> = SCALES.iter().map(|s| s.0).collect();
@@ -404,6 +438,7 @@ impl Create {
             }
             Menu::View => vec![
                 ("Rows", names(&FOLDS, roll.fold, Pr::Fold)),
+                ("Zoom", names(&ZOOMS, usize::MAX, Pr::Zoom)),
                 (
                     "Show",
                     vec![
@@ -413,7 +448,15 @@ impl Create {
                         one("Lane size", roll.lane_size > 0.0, Pr::LaneSize),
                     ],
                 ),
-                ("Play", vec![one("Hear notes", roll.aloud, Pr::Aloud), one("Type notes", roll.typing, Pr::Typing)]),
+                (
+                    "Play",
+                    vec![
+                        one("From marker", false, Pr::FromMarker),
+                        one("Loop chosen", roll.part.is_some(), Pr::Round),
+                        one("Hear notes", roll.aloud, Pr::Aloud),
+                        one("Type notes", roll.typing, Pr::Typing),
+                    ],
+                ),
             ],
             Menu::Lane => vec![
                 ("Lane", names(&LANES, roll.lane, Pr::LaneKind)),
@@ -513,6 +556,17 @@ fn lines(p: &mut Painter, roll: &mut Roll, project: &Project, pat: &Pattern) {
     if end < r.x + r.w {
         p.rect(end, r.y, r.x + r.w - end, r.h, 0.0, fade(rgb(0x000000), 0x60));
         p.rect(end, r.y - RULER, 2.0, r.h + RULER, 0.0, fade(kit::SUGAR, 0x70));
+    }
+    // The part played round, as the song's own loop is drawn, and the rest of the pattern a little darker.
+    if let Some((a, b)) = roll.part {
+        let (x0, x1) = (g.x_of(a as f32).clamp(r.x, r.x + r.w), g.x_of(b as f32).clamp(r.x, r.x + r.w));
+        for (from, to) in [(r.x, x0), (x1, end.min(r.x + r.w))] {
+            p.rect(from, r.y, (to - from).max(0.0), r.h, 0.0, fade(rgb(0x000000), 0x38));
+        }
+        p.rect(x0, r.y - 5.0, x1 - x0, 3.0, 1.5, kit::LOWS);
+        for x in [x0, x1] {
+            p.rect(x - 0.5, r.y, 1.0, r.h, 0.0, fade(kit::LOWS, 0x60));
+        }
     }
     if let Some(Hold::Range { from, moved: true }) = roll.hold {
         let to = g.tick_at(roll.at.0);
@@ -628,7 +682,6 @@ fn held(p: &mut Painter, roll: &Roll) {
             let (w, h) = ((a.0 - at.0).abs(), (a.1 - at.1).abs());
             p.outlined(x, y, w, h, 2.0, fade(ink, 0x14), 1.0, fade(ink, 0xa0));
         }
-        Some(Hold::Slice { from }) => p.line(on(from), at, 1.5, kit::REC),
         Some(Hold::Hear) => p.rect(at.0, r.y, 1.5, r.h, 0.0, kit::PLAY),
         _ => {}
     }
