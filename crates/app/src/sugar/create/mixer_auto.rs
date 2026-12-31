@@ -179,9 +179,14 @@ impl Create {
         }
     }
 
+    /// The mixer section's keys: the strips', or the sheet's while there is an auto mix.
+    pub(super) fn mixer_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        if self.desk.auto.is_some() { self.automix_key(s, key, m) } else { self.mix_key(s, key, m) }
+    }
+
     /// Its sheet's keys: the arrows go between before and after, Enter uses the mix, Escape shuts the roles, then
     /// leaves the mix. The strips under it are out of reach of their own keys.
-    pub(super) fn automix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+    fn automix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         // The files over it have their own.
         let Some(a) = self.desk.auto.as_mut().filter(|_| !self.files) else { return false };
         let there = !a.listening();
@@ -257,7 +262,16 @@ impl Create {
         }
     }
 
-    pub(super) fn automix_sheet(&mut self, p: &mut Painter, s: &mut State, r: Rect, a: &Auto) {
+    /// The mixer while there is an auto mix: its tool alone, as the sheet covers what the others work on, and the sheet.
+    pub(super) fn automix_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let Some(auto) = self.desk.auto.take() else { return };
+        p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
+        let head = self.tool_row(p, s, r, &[("Auto mix", true, Cr::Mix(Mx::Auto(Am::Go)))]).1;
+        self.automix_sheet(p, s, Rect::new(r.x, r.y + head, r.w, r.h - head), &auto);
+        self.desk.auto = Some(auto);
+    }
+
+    fn automix_sheet(&mut self, p: &mut Painter, s: &mut State, r: Rect, a: &Auto) {
         let t = |x: Am| Target::Create(Cr::Mix(Mx::Auto(x)));
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         if let Some((watch, _)) = &a.job {

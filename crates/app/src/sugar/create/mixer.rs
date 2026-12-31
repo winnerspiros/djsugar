@@ -618,9 +618,6 @@ impl Create {
     /// The mixer's keys: the strip beside chosen by the arrows, muted by M, soloed by S, routed by R, removed by
     /// Delete, moved by Alt and an arrow.
     pub(super) fn mix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
-        if self.desk.auto.is_some() {
-            return self.automix_key(s, key, m);
-        }
         let (i, last) = (self.chosen(), self.project.strips.len() - 1);
         match key {
             Key::Left if m.alt => self.strip_tool(s, i, Tool::Left),
@@ -763,23 +760,19 @@ impl Create {
             return self.fx_panel(p, s, r, i, k);
         }
         self.desk.panes = [Rect::new(0.0, 0.0, 0.0, 0.0); PANES];
+        if self.desk.auto.is_some() {
+            return self.automix_page(p, s, r);
+        }
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         let tools = [
-            ("Auto mix", self.desk.auto.is_some(), Cr::Mix(Mx::Auto(Am::Go))),
             ("New bus", false, Cr::Mix(Mx::Add)),
+            ("Auto mix", false, Cr::Mix(Mx::Auto(Am::Go))),
             ("Routing", self.desk.routes, Cr::Mix(Mx::Routes)),
             ("Link", self.desk.linking, Cr::Mix(Mx::Link)),
             ("Compare", self.desk.other.is_some(), Cr::Mix(Mx::Compare)),
         ];
-        // Its sheet covers what the others work on.
-        let tools = if self.desk.auto.is_some() { &tools[..1] } else { &tools[..] };
-        let head = self.tool_row(p, s, r, tools).1;
+        let head = self.tool_row(p, s, r, &tools).1;
         let r = Rect::new(r.x, r.y + head, r.w, r.h - head);
-        if let Some(auto) = self.desk.auto.take() {
-            self.automix_sheet(p, s, r, &auto);
-            self.desk.auto = Some(auto);
-            return;
-        }
         let wide = r.w >= SIDE_MIN;
         if !wide && self.desk.open {
             return self.column(p, s, r, true);
