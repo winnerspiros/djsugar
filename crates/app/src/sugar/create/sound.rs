@@ -82,6 +82,9 @@ const TUNE_MOST: f32 = 120.0;
 
 type Split = Result<Vec<(String, PathBuf)>, String>;
 
+/// A sample's page at least this tall has its knobs under it, and its waveform is at most this tall.
+const KNOBS_UNDER: f32 = 600.0;
+const WAVE_MOST: f32 = 400.0;
 /// Peaks drawn across the waveform.
 const PEAKS: usize = 400;
 /// Milliseconds a fade steps by, and decibels the gain does.
@@ -756,6 +759,10 @@ impl Create {
         let Some(Sound::Sample(_, e)) = self.project.channels.get(self.channel).map(|c| c.sound.clone()) else {
             return;
         };
+        // A tall page has the knobs under it too.
+        let knobs = r.h >= KNOBS_UNDER && !self.project.channels[self.channel].descs().is_empty();
+        let whole = r;
+        let r = if knobs { Rect::new(r.x, r.y, r.w, (r.h * 0.5).floor()) } else { r };
         let info = match &self.panel.look {
             Some((_, _, secs, h, _)) => {
                 let bpm = h.bpm.map_or_else(|| "no beat".to_owned(), |b| format!("{b:.0} BPM"));
@@ -767,7 +774,7 @@ impl Create {
             None => "Listening...".to_owned(),
         };
         p.text(r.x + 10.0, r.y + 12.0, SMALL, &info);
-        let slicing = format!("Slice {}", e.slicing.name());
+        let slicing = format!("Slice {}", e.slicing.name().to_lowercase());
         // A sample with one note can be put in tune by ear, one with a tune written out as notes.
         let tune = self.sample_note().map(|k| (format!("Tune {}", ear::name(k)), self.in_tune(), Sp::Tune));
         let sung = self.looked().is_some_and(|l| l.2.tune.len() > 1);
@@ -800,7 +807,7 @@ impl Create {
         let cols = if r.w >= 760.0 { 4 } else { 2 };
         // The waveform: the part kept bright, slices and fades drawn over it. It leaves the tools their room.
         let rows = (row + 1 + 4 / cols) as f32 * 42.0;
-        let high = (r.h * 0.4).clamp(96.0, 180.0).min(r.h - 20.0 - rows).max(TOUCH);
+        let high = (r.h - 20.0 - rows).clamp(TOUCH, WAVE_MOST);
         let wave = Rect::new(r.x + 8.0, r.y + 20.0, r.w - 16.0, high);
         self.panel.wave = wave;
         kit::well(p, wave);
@@ -860,6 +867,10 @@ impl Create {
             chip(p, s, Rect::new(cx + cw - TOUCH, cy, TOUCH, 36.0), "+", false, Cr::Sound(*up));
             let mid = Rect::new(cx + TOUCH, cy, cw - 2.0 * TOUCH, 36.0);
             kit::centred(p, mid, Style { colour: TEXT, ..LABEL }, label);
+        }
+        if knobs {
+            y += (4 / cols) as f32 * 42.0 + 10.0;
+            self.synth_panel(p, s, Rect::new(whole.x, y, whole.w, whole.y + whole.h - y));
         }
     }
 }
@@ -1158,6 +1169,7 @@ mod tests {
         let f = |from, to, key| ear::Found { from, to, key, hold: None };
         let notes = vec![f(0, 9000, 60.0), f(9000, 18_000, 62.0)];
         looked(&mut s, Cuts { note: Some(66.18), tune: vec![sung(0, 60), sung(9000, 62)], notes, ..Cuts::default() });
+        let knob_of_sound = |x: &&crate::state::Hit| matches!(x.target, Target::Create(Cr::Turn(id)) if id.slot == djsugar_studio::param::Slot::Source);
         for (w, h) in [(772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
             super::super::tests::paint_at(&mut s, w, h);
             let all =
@@ -1169,6 +1181,46 @@ mod tests {
                 let over = |b: &Rect| a.x + 1.0 < b.x + b.w && b.x + 1.0 < a.x + a.w && (a.y - b.y).abs() < 20.0;
                 assert!(!at[..i].iter().any(over), "{:?} at {w}: {a:?}", all[i]);
             }
+            // A tall page has the sampler's knobs under its tools, none in their way.
+            let turns: Vec<Rect> = s.hits.iter().filter(knob_of_sound).map(|x| x.rect).collect();
+            assert_eq!(turns.is_empty(), h < 1000.0, "{w} x {h}");
+            assert!(turns.iter().all(|k| k.y >= at[7].y + at[7].h && k.y + k.h <= h), "{turns:?}");
+        }
+    }
+
+    /// The page of a sample with every tool as pictures on phones and a desktop, written where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn shots() {
+        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        let sizes = [("small", 2316u32, 1080u32, 3.0f32), ("phone", 2316, 1080, 2.6), ("desktop", 1920, 1080, 1.0)];
+        for (tag, w, h, scale) in sizes {
+            let mut s = state();
+            sample(&mut s);
+            let sung = |from, key| Sung { from, to: from + 9000, key, level: 1.0 };
+            let f = |from, to, key| ear::Found { from, to, key, hold: None };
+            let notes = vec![f(0, 9000, 60.0), f(9000, 18_000, 62.0)];
+            let tune = vec![sung(0, 60), sung(9000, 62)];
+            looked(&mut s, Cuts { note: Some(66.18), tune, notes, ..Cuts::default() });
+            let wave = (0..512).map(|i| (i as f32 * 0.7).sin().abs() * (1.0 - (i % 128) as f32 / 140.0));
+            s.create.panel.look.as_mut().unwrap().1 = wave.collect();
+            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
+            for _ in 0..2 {
+                p.begin(scale);
+                super::super::super::paint(&mut p, &mut s, w as f32 / scale, h as f32 / scale);
+            }
+            let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
+            gpu.render(&mut p, 0);
+            gpu.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for c in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[c[2], c[1], c[0]]);
+                    }
+                }
+                std::fs::write(format!("{dir}/{tag}-sample.ppm"), out).unwrap();
+            });
         }
     }
 
