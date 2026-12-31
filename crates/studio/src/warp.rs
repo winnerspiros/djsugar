@@ -603,4 +603,20 @@ mod tests {
         let short = Sample::mono(RATE, vec![0.5; 40]);
         assert_eq!(Warp::even(Kind::Drums, 40, 2.0, 3.0).run(&short).len(), 80);
     }
+
+    /// How long five minutes of stereo take; run with `--profile ci -- --ignored --nocapture speed_of`.
+    #[test]
+    #[ignore = "measures"]
+    fn speed_of_a_stretch() {
+        let mut noise = crate::dsp::Noise::default();
+        let mut side = || (0..48_000 * 300).map(|i| (i as f32 * 0.03).sin() * 0.4 + noise.white() * 0.05).collect();
+        let s = Sample::stereo(RATE, side(), side());
+        for kind in Kind::ALL {
+            for (vowels, semis) in [(None, 0.0), (Some(0.0), 3.0)] {
+                let at = std::time::Instant::now();
+                let out = Warp { vowels, ..Warp::even(kind, s.len(), 1.1, semis) }.run(&s);
+                println!("{} {semis:+}: {:.2} s for {} frames", kind.name(), at.elapsed().as_secs_f32(), out.len());
+            }
+        }
+    }
 }

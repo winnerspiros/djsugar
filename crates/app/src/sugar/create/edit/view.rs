@@ -16,16 +16,16 @@ use crate::sugar::fade;
 use kit::{Look, TOUCH};
 
 const TIME: usize = 2;
+pub(super) const CLEAN: usize = 3;
 pub(super) const PAINT: usize = 4;
 pub(super) const EFFECT: usize = 5;
+pub(super) const SLICE: usize = 6;
 /// A knob's cell.
 pub(super) const KNOB: f32 = 60.0;
 /// The overview, the ruler and the line of readouts round the waveform.
 pub(super) const OVER: f32 = 22.0;
 pub(super) const RULER: f32 = 18.0;
 pub(super) const TOLD: f32 = 16.0;
-/// The grid's steps, as notes of the song's tempo.
-const GRIDS: [&str; 7] = ["1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars"];
 /// The least height the waveform keeps.
 pub(super) const LEAST: f32 = 84.0;
 
@@ -123,7 +123,7 @@ impl Session {
                 ]);
                 all
             }
-            3 => self.clean_tools(),
+            CLEAN => self.clean_tools(),
             PAINT => self.paint_tools(),
             EFFECT => {
                 let name = insert_name(self.fx.kind);
@@ -142,25 +142,7 @@ impl Session {
                 }
                 all
             }
-            6 => vec![
-                plain("Mark", ed(Ed::Mark)),
-                plain("Region", ed(Ed::Region)),
-                button("Markers", lit(self.flagging), ed(Ed::Flags)),
-                plain("Beats", ed(Ed::Beats)),
-                step(format!("Sense {:.0}%", v(Par::Sense)), Par::Sense),
-                plain("Hits", ed(Ed::Hits)),
-                plain("Notes", ed(Ed::Notes)),
-                plain("Pauses", ed(Ed::Pauses)),
-                step(GRIDS[(v(Par::Grid) as usize).min(GRIDS.len() - 1)].into(), Par::Grid),
-                plain("Grid", ed(Ed::Grid)),
-                plain("Clear", ed(Ed::Unmark)),
-                button("Work on each", lit(self.each), ed(Ed::Each)),
-                button("Slices to keys", Look::On(kit::SUGAR), ed(Ed::Keys)),
-                plain("To channels", ed(Ed::Channels)),
-                step(format!("Key {}", look::name(v(Par::Root) as u8)), Par::Root),
-                button("Loop this", lit(self.doc().looped.is_some()), ed(Ed::SetLoop)),
-                act("Smooth loop", Act::Round),
-            ],
+            SLICE => self.slice_tools(),
             _ => vec![
                 button("Keep", Look::On(kit::SUGAR), ed(Ed::Keep)),
                 plain("New channel", ed(Ed::NewChannel)),

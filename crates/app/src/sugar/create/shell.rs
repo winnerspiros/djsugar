@@ -363,7 +363,7 @@ impl Create {
         let mark = p.mark();
         let line = 21.0;
         let tall = KEYS.iter().map(|k| k.1.len()).max().unwrap_or(0) as f32 * line + 76.0;
-        let w = (r.w - S5W).min(1240.0);
+        let w = (r.w - S5W).min(1480.0);
         let at = Rect::new(r.x + (r.w - w) * 0.5, r.y + (r.h - tall).max(0.0) * 0.5, w, tall.min(r.h));
         kit::sheet(p, at);
         p.text(at.x + S4, at.y + 28.0, kit::TITLE, "Shortcuts");
@@ -450,13 +450,14 @@ fn hint(t: Cr) -> (&'static str, &'static str) {
         Cr::Roll(pianoroll::Pr::Grid) => ("Draw notes; pull an end for the length; hold for a box", ""),
         Cr::Roll(pianoroll::Pr::Keys) => ("Hear a key; drag to scroll, with Ctrl to zoom", ""),
         Cr::Roll(pianoroll::Pr::Lane) => ("Draw how loud each note is, or what the lane shows", ""),
+        Cr::Edit(t) => super::edit::hints::hint(t),
         _ => ("", ""),
     }
 }
 
 /// The keys as the sheet lists them: where they work, each and what it does.
 type Column = (&'static str, &'static [(&'static str, &'static str)]);
-const KEYS: [Column; 5] = [
+const KEYS: [Column; 6] = [
     (
         "Everywhere",
         &[
@@ -538,6 +539,7 @@ const KEYS: [Column; 5] = [
             ("Delete", "Remove the strip"),
         ],
     ),
+    ("Audio editor", super::edit::hints::KEYS),
 ];
 
 #[cfg(test)]

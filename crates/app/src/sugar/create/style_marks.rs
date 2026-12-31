@@ -263,7 +263,7 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
         Ed::Learn => (Icon::Mic, 2),
         Ed::Beats | Ed::Hits => (Icon::Steps, 2),
         Ed::NewChannel => (Icon::Rack, 2),
-        Ed::ToSong => (Icon::Song, 2),
+        Ed::ToSong | Ed::Clips => (Icon::Song, 2),
         Ed::ToFile | Ed::Files | Ed::Keep => (Icon::Save, 2),
         _ => return None,
     })

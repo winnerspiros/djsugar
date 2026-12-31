@@ -8,7 +8,7 @@ use djsugar_studio::loudness::{BANDS, match_eq, measure};
 use djsugar_studio::warp::{Kind, Warp};
 
 use super::paint::{self, How, Mask};
-use super::{repair, spectrum};
+use super::{repair, slices, spectrum};
 use crate::create::curve;
 
 /// A stem of a split song kept alone, or taken out.
@@ -115,6 +115,10 @@ pub enum Op {
     Width(f32),
     Silence,
     Stretch(Time),
+    /// Frames of the span and where each comes out, first its start and last its end.
+    Bend(Kind, Vec<(usize, usize)>),
+    /// The slices that start at these frames of the span in an order the number gives.
+    Shuffle(Vec<usize>, u32),
     /// So many times as fast, as a tape is: higher and shorter together.
     Speed(f64),
     /// What is taken for the noise, the decibels it is lowered by, and how much louder it may be than it was found.
@@ -157,7 +161,7 @@ pub struct Done {
 }
 
 impl Done {
-    fn new(sound: Sample) -> Done {
+    pub fn new(sound: Sample) -> Done {
         Done { sound, tail: None, said: None, starts: Vec::new() }
     }
 
@@ -195,6 +199,8 @@ impl Op {
             Op::Silence => "Silence",
             Op::Stretch(t) if t.ratio == 1.0 => "Pitch",
             Op::Stretch(..) => "Stretch",
+            Op::Bend(..) => "Move hits",
+            Op::Shuffle(..) => "Shuffle",
             Op::Speed(_) => "Speed",
             Op::Denoise(..) => "Denoise",
             Op::Declick(_, repair::Tick::Click) => "Declick",
@@ -226,7 +232,7 @@ impl Op {
             Op::Round => ROUND,
             Op::Declick(..) | Op::Declip => 0.1,
             Op::Paint(..) => 0.25,
-            Op::Stretch(_) => 0.01,
+            Op::Stretch(_) | Op::Bend(..) => 0.01,
             _ => 0.0,
         }
     }
@@ -241,7 +247,7 @@ impl Op {
         match self {
             Op::Effect(i) => return effect(i, s, lead, after),
             // Its length is new: only its ends are led into what is beside it.
-            Op::Stretch(_) => {
+            Op::Stretch(_) | Op::Bend(..) => {
                 let own = s.trimmed(lead, lead + n);
                 let made = self.work(own.clone())?;
                 return Ok(Done { sound: seamed(made.sound, &own, lead > 0, after > 0), ..made });
@@ -350,6 +356,8 @@ impl Op {
             Op::Width(w) => widened(s, *w),
             Op::Silence => super::doc::silence(s.rate, n),
             Op::Stretch(t) => Warp { vowels: t.vowels, ..Warp::even(t.nature, n, t.ratio, t.semis) }.run(&s),
+            Op::Bend(nature, map) => return Ok(slices::bend(&s, *nature, map)),
+            Op::Shuffle(cuts, seed) => return Ok(slices::shuffled(&s, cuts, *seed)),
             Op::Speed(by) => respeed(&s, *by),
             Op::Denoise(hiss, db, over) => spectrum::denoise(&s, hiss, *db, *over),
             Op::Declick(sense, tick) => {
