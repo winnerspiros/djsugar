@@ -1,5 +1,6 @@
 //! A guitar's whole signal chain in one slot: gate, squeeze, amp and speaker, chorus, echo and room.
 
+use super::chain::{level, pedal, play, start};
 use super::kit::Glide;
 use super::presets::Preset;
 use super::{
@@ -75,14 +76,8 @@ impl Rig {
             out: Glide::default(),
             late: 0,
         };
-        // Each part starts as it does on its own, with every knob at its start, before the rig's knobs set theirs.
-        let starts: [&[Desc]; 6] =
-            [&GATE_PARAMS, &COMP_PARAMS, &AMP_PARAMS, &CHORUS_PARAMS, &DELAY_PARAMS, &REVERB_PARAMS];
-        for (part, descs) in fx.parts().into_iter().zip(starts) {
-            for (i, d) in descs.iter().enumerate() {
-                part.set(i, d.default);
-            }
-        }
+        // Each part starts as it does on its own, before the rig's knobs set theirs.
+        start(fx.parts(), [&GATE_PARAMS, &COMP_PARAMS, &AMP_PARAMS, &CHORUS_PARAMS, &DELAY_PARAMS, &REVERB_PARAMS]);
         for i in 0..RIG_PARAMS.len() {
             fx.set(i, fx.p[i]);
         }
@@ -98,19 +93,6 @@ impl Rig {
 /// What each one-knob pedal sets on the effect behind it: (its knob, the value at nothing, the value at the most).
 const SQUEEZES: [(usize, f32, f32); 3] = [(0, 0.0, -36.0), (1, 1.0, 6.0), (4, 0.0, 9.0)];
 const ECHOES: [(usize, f32, f32); 2] = [(5, 0.0, 0.5), (2, 0.2, 0.6)];
-
-/// Plays a block through a pedal that is in use. One at nothing plays one more block, for its level to get there,
-/// and is then cleared: no old echo when it returns.
-pub(super) fn pedal(run: &mut impl FnMut(&mut dyn Effect), rests: &mut bool, fx: &mut dyn Effect, amount: f32) {
-    if amount > 0.0 {
-        *rests = false;
-        run(fx);
-    } else if !*rests {
-        run(fx);
-        fx.reset();
-        *rests = true;
-    }
-}
 
 impl Effect for Rig {
     fn set(&mut self, i: usize, v: f32) {
@@ -130,22 +112,15 @@ impl Effect for Rig {
         }
     }
 
-    fn process(&mut self, b: Block<'_>) {
+    fn process(&mut self, mut b: Block<'_>) {
         let n = b.left.len();
-        let transport = b.transport;
-        let mut run = |fx: &mut dyn Effect| {
-            fx.process(Block { left: &mut *b.left, right: &mut *b.right, key: None, transport });
-        };
-        run(&mut self.gate);
-        pedal(&mut run, &mut self.rests[SQUEEZE], &mut self.comp, self.p[1]);
-        run(&mut self.amp);
-        pedal(&mut run, &mut self.rests[CHORUS], &mut self.chorus, self.p[9]);
-        pedal(&mut run, &mut self.rests[ECHO], &mut self.delay, self.p[12]);
-        pedal(&mut run, &mut self.rests[ROOM], &mut self.reverb, self.p[13]);
-        let out = self.out.to(db_to_gain(self.p[14]), n);
-        for (i, (l, r)) in b.left.iter_mut().zip(b.right.iter_mut()).enumerate() {
-            (*l, *r) = (*l * out.at(i), *r * out.at(i));
-        }
+        play(&mut b, &mut self.gate);
+        pedal(&mut b, &mut self.rests[SQUEEZE], &mut self.comp, self.p[1]);
+        play(&mut b, &mut self.amp);
+        pedal(&mut b, &mut self.rests[CHORUS], &mut self.chorus, self.p[9]);
+        pedal(&mut b, &mut self.rests[ECHO], &mut self.delay, self.p[12]);
+        pedal(&mut b, &mut self.rests[ROOM], &mut self.reverb, self.p[13]);
+        level(&mut b, self.out.to(db_to_gain(self.p[14]), n));
     }
 
     fn prepare(&mut self) {

@@ -1,5 +1,6 @@
 //! A bass line or an 808 made to sit in one slot: levelled, given growl and weight, with a sub under it.
 
+use super::chain::{level, play, start};
 use super::kit::Glide;
 use super::presets::Preset;
 use super::{BASS_PARAMS, Bass, Block, COMP_PARAMS, Compressor, Effect, HEAT_PARAMS, Heat, store};
@@ -53,12 +54,7 @@ impl Lows {
             late: 0,
         };
         // Each part starts as it does on its own, with every knob at its start.
-        let starts: [&[Desc]; 3] = [&COMP_PARAMS, &HEAT_PARAMS, &BASS_PARAMS];
-        for (part, descs) in fx.parts().into_iter().zip(starts) {
-            for (i, d) in descs.iter().enumerate() {
-                part.set(i, d.default);
-            }
-        }
+        start(fx.parts(), [&COMP_PARAMS, &HEAT_PARAMS, &BASS_PARAMS]);
         // The compressor is quick enough to catch each note; the growl is the warm kind.
         for (knob, value) in [(2, 15.0), (3, 90.0)] {
             fx.leveler.set(knob, value);
@@ -99,16 +95,12 @@ impl Effect for Lows {
         self.parts().into_iter().for_each(|p| p.prepare());
     }
 
-    fn process(&mut self, b: Block<'_>) {
+    fn process(&mut self, mut b: Block<'_>) {
         let n = b.left.len();
-        let transport = b.transport;
         for part in self.parts() {
-            part.process(Block { left: &mut *b.left, right: &mut *b.right, key: None, transport });
+            play(&mut b, part);
         }
-        let out = self.out.to(db_to_gain(self.p[5]), n);
-        for (i, (l, r)) in b.left.iter_mut().zip(b.right.iter_mut()).enumerate() {
-            (*l, *r) = (*l * out.at(i), *r * out.at(i));
-        }
+        level(&mut b, self.out.to(db_to_gain(self.p[5]), n));
     }
 
     fn reset(&mut self) {

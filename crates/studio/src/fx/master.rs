@@ -1,5 +1,6 @@
 //! A finished sound for the whole mix in one slot: smoothed, toned, its bass centred, widened and made loud.
 
+use super::chain::{play, start};
 use super::presets::Preset;
 use super::{Block, Effect, IMAGER_PARAMS, Imager, LOUD_PARAMS, Loud, TAME_PARAMS, TILT_PARAMS, Tame, Tilt, store};
 use crate::param::{Desc, desc};
@@ -50,12 +51,7 @@ impl Master {
             late: 0,
         };
         // Each part starts as it does on its own, with every knob at its start.
-        let starts: [&[Desc]; 4] = [&TAME_PARAMS, &TILT_PARAMS, &IMAGER_PARAMS, &LOUD_PARAMS];
-        for (part, descs) in fx.parts().into_iter().zip(starts) {
-            for (i, d) in descs.iter().enumerate() {
-                part.set(i, d.default);
-            }
-        }
+        start(fx.parts(), [&TAME_PARAMS, &TILT_PARAMS, &IMAGER_PARAMS, &LOUD_PARAMS]);
         // A light hand on what rings, over the whole band; the lows of the picture in the centre.
         for (knob, value) in [(1, 4.0), (5, 80.0), (6, 20_000.0)] {
             fx.smooth.set(knob, value);
@@ -97,10 +93,9 @@ impl Effect for Master {
         self.parts().into_iter().for_each(|p| p.prepare());
     }
 
-    fn process(&mut self, b: Block<'_>) {
-        let transport = b.transport;
+    fn process(&mut self, mut b: Block<'_>) {
         for part in self.parts() {
-            part.process(Block { left: &mut *b.left, right: &mut *b.right, key: None, transport });
+            play(&mut b, part);
         }
     }
 

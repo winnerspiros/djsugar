@@ -1,8 +1,8 @@
 //! A lead or a pad made wide and deep in one slot: thickened, echoed from side to side, and set in a room.
 
+use super::chain::{level, pedal, play, start};
 use super::kit::Glide;
 use super::presets::Preset;
-use super::rig::pedal;
 use super::{
     Block, DELAY_PARAMS, DOUBLE_PARAMS, Delay, Double, Effect, REVERB_PARAMS, Reverb, TILT_PARAMS, Tilt, store,
 };
@@ -62,12 +62,7 @@ impl Lush {
             late: 0,
         };
         // Each part starts as it does on its own, with every knob at its start.
-        let starts: [&[Desc]; 4] = [&TILT_PARAMS, &DOUBLE_PARAMS, &DELAY_PARAMS, &REVERB_PARAMS];
-        for (part, descs) in fx.parts().into_iter().zip(starts) {
-            for (i, d) in descs.iter().enumerate() {
-                part.set(i, d.default);
-            }
-        }
+        start(fx.parts(), [&TILT_PARAMS, &DOUBLE_PARAMS, &DELAY_PARAMS, &REVERB_PARAMS]);
         // An echo from side to side with its lows cut; a large room, thin below and a little under the notes.
         for (knob, value) in [(3, 1.0), (6, 250.0)] {
             fx.echo.set(knob, value);
@@ -107,20 +102,13 @@ impl Effect for Lush {
         self.parts().into_iter().for_each(|p| p.prepare());
     }
 
-    fn process(&mut self, b: Block<'_>) {
+    fn process(&mut self, mut b: Block<'_>) {
         let n = b.left.len();
-        let transport = b.transport;
-        let mut run = |fx: &mut dyn Effect| {
-            fx.process(Block { left: &mut *b.left, right: &mut *b.right, key: None, transport });
-        };
-        run(&mut self.tone);
-        pedal(&mut run, &mut self.rests[0], &mut self.thick, self.p[0]);
-        pedal(&mut run, &mut self.rests[1], &mut self.echo, self.p[1]);
-        pedal(&mut run, &mut self.rests[2], &mut self.room, self.p[3]);
-        let out = self.out.to(db_to_gain(self.p[5]), n);
-        for (i, (l, r)) in b.left.iter_mut().zip(b.right.iter_mut()).enumerate() {
-            (*l, *r) = (*l * out.at(i), *r * out.at(i));
-        }
+        play(&mut b, &mut self.tone);
+        pedal(&mut b, &mut self.rests[0], &mut self.thick, self.p[0]);
+        pedal(&mut b, &mut self.rests[1], &mut self.echo, self.p[1]);
+        pedal(&mut b, &mut self.rests[2], &mut self.room, self.p[3]);
+        level(&mut b, self.out.to(db_to_gain(self.p[5]), n));
     }
 
     fn reset(&mut self) {

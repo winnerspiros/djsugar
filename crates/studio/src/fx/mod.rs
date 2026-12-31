@@ -3,6 +3,7 @@
 
 mod blur;
 mod carve;
+mod chain;
 mod convolve;
 mod dehum;
 mod delay;
