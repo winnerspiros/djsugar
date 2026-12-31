@@ -355,15 +355,15 @@ impl Look {
         ((f64::from(share) * self.frames as f64).round() as usize).min(self.frames)
     }
 
-    /// The part between shares `span` cut at the hits taken at `sense`, or the clearest when the pads cannot
-    /// hold them all.
-    pub fn at_hits(&self, span: (f32, f32), sense: f32) -> Vec<(f32, f32)> {
+    /// The part between shares `span` cut at the hits taken at `sense`, or the clearest when that is more
+    /// than `most` slices.
+    pub fn at_hits(&self, span: (f32, f32), sense: f32, most: usize) -> Vec<(f32, f32)> {
         let (a, b) = (self.frame(span.0), self.frame(span.1));
         let within = |at: Vec<usize>| at.into_iter().filter(|f| (a..b).contains(f)).map(|f| f - a).collect::<Vec<_>>();
         let mut at = within(self.onsets.at(sense));
         let mut n = self.onsets.hits().len();
-        while at.len() >= PADS && n > 0 {
-            n = n.min(n * PADS / at.len().max(1)).saturating_sub(1);
+        while at.len() >= most && n > 0 {
+            n = n.min(n * most / at.len().max(1)).saturating_sub(1);
             at = within(self.onsets.clearest(n));
         }
         // A first hit this close to the start is the start: the breath before it is no slice.
@@ -401,7 +401,7 @@ pub fn chop(path: &Path, sense: f32) -> Option<(Kit, Look, Arc<studio::Sample>)>
         look.heard.bpm = look.heard.bpm.map(|b| whole_beats(look.seconds, b));
     }
     let bpm = look.heard.bpm.map(|b| b as f32);
-    Some((Kit::slices(path, &look.at_hits(span, sense), bpm), look, Arc::new(s)))
+    Some((Kit::slices(path, &look.at_hits(span, sense, PADS), bpm), look, Arc::new(s)))
 }
 
 /// Every slice of the loop `kit` is cut from as a WAV in a folder of its own in `dir`; how many there are.

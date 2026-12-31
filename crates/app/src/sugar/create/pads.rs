@@ -1549,7 +1549,18 @@ mod tests {
         // A step of the rack plays the first pad: it is shown here, and there is one of it once anything changes.
         let (pattern, c) = (s.create.pattern, s.create.channel);
         s.create.project.patterns[pattern].steps[c][3] = 90;
+        s.create.project.patterns[pattern].hit_mut(c, 3).shift = -4;
         assert_eq!(s.create.pad_step_at(3, 36), Some(90));
+        // Played early, it is still that step's, and a tap takes it away; a muted note there is struck again.
+        press(&mut s, Pd::Cell(0, 3));
+        assert_eq!((s.create.pad_step_at(2, 36), s.create.pad_step_at(3, 36)), (None, None));
+        s.create.project.patterns[pattern].notes[c]
+            .push(super::super::Note { mute: true, ..super::super::Note::new(3 * STEP, STEP, 36, 50) });
+        press(&mut s, Pd::Cell(0, 3));
+        assert_eq!(s.create.pad_step_at(3, 36), Some(100));
+        press(&mut s, Pd::Cell(0, 3));
+        s.create.project.patterns[pattern].steps[c][3] = 90;
+        press(&mut s, Pd::Hit(2));
         take(&mut s, Menu::Fill, 6);
         assert_eq!((s.create.pad_step_at(3, 36), s.create.project.patterns[pattern].steps[c][3]), (Some(90), 0));
         take(&mut s, Menu::Fill, 7);
@@ -1804,16 +1815,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn recut(s: &mut State, how: impl FnOnce(&Look, (f32, f32), usize) -> Vec<(f32, f32)>) {
+        s.with_create(|c, s| c.recut(s, how));
+    }
+
     #[test]
     fn slices_are_brought_to_one_level() {
         let mut s = state();
         cut(&mut s);
-        s.create.recut(|l, span, _| l.every(span, 0.5, 120.0));
+        recut(&mut s, |l, span, _| l.every(span, 0.5, 120.0));
         // Every other one is the quiet tail of a hit.
         assert_eq!(kit(&s).sliced(), 16);
-        s.create.level_slices(&mut State::new(None, |_| None, None, 48_000));
+        if let Some(k) = s.create.kit_mut() {
+            k.pads[2].layers[0].gain = -6.0;
+        }
+        s.with_create(|c, s| c.level_slices(s));
         let gain: Vec<f32> = kit(&s).pads.iter().map(|p| p.gain).collect();
-        assert!(gain.iter().step_by(2).all(|g| g.abs() < 1.0), "{gain:?}");
+        assert!((gain[2] - gain[0] - 6.0).abs() < 1.0, "a layer turned down is made up for: {gain:?}");
+        assert!(gain.iter().step_by(2).enumerate().all(|(n, g)| n == 1 || g.abs() < 1.0), "{gain:?}");
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert!(kit(&s).pads.iter().all(|p| p.gain == 0.0));
     }
@@ -1852,6 +1871,8 @@ mod tests {
         assert_eq!((notes.len(), notes.iter().filter(|n| n.pitch >= 52).count()), (12, 8));
         take(&mut s, Menu::Slice, 9);
         assert_eq!((kit(&s).sliced(), kit(&s).pads[8].name.as_str()), (8, "Kick"), "the drum stays where it is");
+        take(&mut s, Menu::Slice, 12);
+        assert_eq!(kit(&s).sliced(), 8, "64 do not fit beside them");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1921,7 +1942,7 @@ mod tests {
         for page in 0..PAGES.len() as u8 {
             let mut s = state();
             cut(&mut s);
-            s.create.recut(|l, span, _| l.equal(span, PADS));
+            recut(&mut s, |l, span, _| l.equal(span, PADS));
             assert!(kit(&s).pads.len() > 60);
             let c = s.create.channel;
             let notes = (0..1000).map(|i| super::super::Note::new(i % 64 * 6, 6, 36 + (i % 64) as u8, 100)).collect();

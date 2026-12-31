@@ -737,13 +737,13 @@ impl Project {
         self.patterns.push(p);
         for (c, ch) in from.channels.iter().enumerate().filter(|(c, _)| !theirs.is_empty(*c)) {
             // The strips a kit's pads went to there do not come along, so they make it no other.
+            // Nor does which of its loops is open.
             let bare = |c: &Channel| {
                 let mut c = c.clone();
                 c.pad_strips(|_| None);
-                c.sound
+                if let Sound::Kit(k) = c.sound { Some((k.loops(), k.pads)) } else { None }
             };
-            let kits =
-                |o: &Channel| matches!((&o.sound, &ch.sound), (Sound::Kit(_), Sound::Kit(_))) && bare(o) == bare(ch);
+            let kits = |o: &Channel| bare(o).is_some_and(|b| Some(b) == bare(ch));
             let same = |o: &Channel| o.name == ch.name && (o.sound == ch.sound || kits(o));
             let to = self.channels.iter().position(same).unwrap_or_else(|| {
                 let to = self.add_channel(&ch.name, ch.sound.clone());

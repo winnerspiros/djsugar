@@ -198,8 +198,9 @@ const TABS: [&str; 7] = ["Edit", "Level", "Time", "Clean", "Effect", "Slice", "K
 #[derive(Clone, Debug, PartialEq)]
 enum Home {
     Channel(PathBuf),
-    /// The pads that played this file, whole or slices of it.
-    Pads(PathBuf),
+    /// The pads that played this file, the parts of it they did, whose ends the document's pins follow, and its
+    /// length in frames.
+    Pads(PathBuf, Vec<(f32, f32)>, usize),
     /// The arrangement's clip that played this file from this step.
     Clip(PathBuf, u32),
     Nowhere,
@@ -421,8 +422,21 @@ fn write(path: &Path, d: &Doc, r: Range<usize>) -> Result<(), String> {
     cue::write(path, &own.marks, own.looped.as_ref()).map_err(err)
 }
 
+/// The parts of `d` its pins stand at the ends of, as shares of it.
+fn pinned(d: &Doc) -> Vec<(f32, f32)> {
+    let share = |p: usize| (p as f64 / d.len().max(1) as f64) as f32;
+    d.pins.as_chunks::<2>().0.iter().map(|&[a, b]| (share(a), share(b))).collect()
+}
+
 impl Session {
     fn new(home: Home, name: String, doc: Doc) -> Session {
+        let (mut home, mut doc) = (home, doc);
+        if let Home::Pads(_, parts, frames) = &mut home {
+            *frames = doc.len();
+            let n = doc.len() as f64;
+            let frame = |share: f32| ((f64::from(share) * n).round() as usize).min(doc.len());
+            doc.pins = parts.iter().flat_map(|p| [frame(p.0), frame(p.1)]).collect();
+        }
         Session {
             home,
             name,
@@ -838,7 +852,8 @@ impl Create {
             }
             Ed::Pad => {
                 if let Some(path) = self.pad_file() {
-                    self.ed_open(Home::Pads(path.clone()), super::stem(&path), path);
+                    let parts = self.parts_of(&path);
+                    self.ed_open(Home::Pads(path.clone(), parts, 0), super::stem(&path), path);
                 }
                 return;
             }
@@ -1239,7 +1254,7 @@ impl Create {
             e.kept = e.hist.id();
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
-                Home::Pads(_) => Home::Pads(path),
+                Home::Pads(..) => Home::Pads(path, pinned(&d), d.len()),
                 _ => Home::Channel(path),
             };
         }
@@ -1269,13 +1284,24 @@ impl Create {
                 }
                 found
             }
-            Home::Pads(was) => {
-                let longer = sugar_decode::seconds(was).map_or(1.0, |w| (w / secs.max(1e-6)) as f32);
+            Home::Pads(was, parts, frames) => {
+                let now = pinned(d);
+                // Most slices lasting twice as long say the loop was stretched, not cut.
+                let mut times: Vec<f64> = parts
+                    .iter()
+                    .zip(&now)
+                    .map(|(a, b)| {
+                        f64::from(b.1 - b.0) * d.len() as f64 / (f64::from(a.1 - a.0) * *frames as f64).max(1.0)
+                    })
+                    .collect();
+                times.sort_unstable_by(f64::total_cmp);
+                let slower = times.get(times.len() / 2).copied().filter(|t| *t > 0.05).unwrap_or(1.0) as f32;
+                let moved: Vec<_> = parts.iter().copied().zip(now).collect();
                 let kits = self.project.channels.iter_mut().filter_map(|c| match &mut c.sound {
                     Sound::Kit(k) => Some(k),
                     _ => None,
                 });
-                kits.filter_map(|k| k.play_instead(was, path, longer).then_some(())).count() > 0
+                kits.filter_map(|k| k.play_instead(was, path, &moved, slower).then_some(())).count() > 0
             }
             Home::Clip(was, at) => {
                 let steps = |secs: f64| (secs / self.project.seconds_per_step()).ceil().max(1.0) as u32;
@@ -1682,26 +1708,51 @@ mod tests {
     }
 
     #[test]
-    fn a_pads_sound_is_edited_and_its_slices_stay_where_they_were() {
+    fn a_pads_sound_is_edited_and_its_slices_stay_with_their_sounds() {
         use crate::create::pads::Kit;
-        let (mut s, dir) = opened("pad", vec![0.25; RATE]);
-        press(&mut s, Ed::Done);
-        let kit = Kit::slices(&dir.join("loop.wav"), &[(0.0, 0.25), (0.25, 0.5), (0.5, 1.0)], Some(120.0));
-        s.create.channel = s.create.project.add_channel("Loop", Sound::Kit(kit));
-        press(&mut s, Ed::Pad);
-        settle(&mut s);
-        super::super::tests::paint_at(&mut s, 900.0, 420.0);
-        ed(&mut s).snap = Snap::Off;
-        drag(&mut s, 0.75, 1.0);
-        press(&mut s, Ed::Delete);
-        press(&mut s, Ed::Keep);
-        settle(&mut s);
-        let c = s.create.channel;
-        let Sound::Kit(k) = &s.create.project.channels[c].sound else { panic!("pads") };
-        assert!(k.cut.as_ref().unwrap().starts_with(dir.join("create")), "{:?}", k.cut);
-        let (a, b) = (k.slice(1).unwrap(), k.slice(2).unwrap());
-        assert!((a.0 - 1.0 / 3.0).abs() < 0.01 && (a.1 - 2.0 / 3.0).abs() < 0.01 && b.1 == 1.0, "{a:?} {b:?}");
-        done(dir);
+        let parts = [(0.0, 0.25), (0.25, 0.5), (0.5, 0.75), (0.75, 1.0)];
+        let edited = |tag: &str, how: &dyn Fn(&mut State)| {
+            let (mut s, dir) = opened(tag, (0..RATE).map(|i| (i as f32 * 0.2).sin() * 0.25).collect());
+            press(&mut s, Ed::Done);
+            let kit = Kit::slices(&dir.join("loop.wav"), &parts, Some(120.0));
+            s.create.channel = s.create.project.add_channel("Loop", Sound::Kit(kit));
+            press(&mut s, Ed::Pad);
+            settle(&mut s);
+            super::super::tests::paint_at(&mut s, 900.0, 420.0);
+            ed(&mut s).snap = Snap::Off;
+            how(&mut s);
+            settle(&mut s);
+            press(&mut s, Ed::Keep);
+            settle(&mut s);
+            let Sound::Kit(k) = s.create.project.channels[s.create.channel].sound.clone() else { panic!("pads") };
+            assert!(k.cut.as_ref().unwrap().starts_with(dir.join("create")), "{:?}", k.cut);
+            done(dir);
+            k
+        };
+        let near = |k: &Kit, want: [(f32, f32); 4]| {
+            for (i, w) in want.into_iter().enumerate() {
+                let p = k.slice(i).unwrap();
+                assert!((p.0 - w.0).abs() < 0.01 && (p.1 - w.1).abs() < 0.01, "slice {i}: {p:?}, not {w:?}");
+            }
+        };
+        // The first quarter taken out: the rest are where their sound is now, as long as they were.
+        let k = edited("pad-cut", &|s| {
+            drag(s, 0.0, 0.25);
+            press(s, Ed::Delete);
+        });
+        let t = 1.0 / 3.0;
+        near(&k, [(0.0, 0.0), (0.0, t), (t, 2.0 * t), (2.0 * t, 1.0)]);
+        assert_eq!(k.bpm, Some(120.0));
+        // Twice as long: the same shares, at half the tempo.
+        let k = edited("pad-stretch", &|s| {
+            let e = ed(s);
+            let mut d = e.doc().clone();
+            let twice = d.read(0..RATE).stretched(2.0, 0.0);
+            d.replace(0..RATE, doc::whole(twice));
+            e.push("Stretch", d);
+        });
+        near(&k, parts);
+        assert!((k.bpm.unwrap() - 60.0).abs() < 0.5, "{:?}", k.bpm);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, rgb};
 
 use super::super::kit::{self, Look, S1, S2, S3};
-use super::super::{Cr, Create, LABEL, SUGAR, TOUCH, fade, hit, say};
+use super::super::{Cr, Create, LABEL, SUGAR, Sound, TOUCH, fade, hit, say};
 use super::Pd;
 use super::dials::OPEN;
 use crate::create::COLOURS;
@@ -154,6 +154,20 @@ impl Create {
         }
     }
 
+    /// The parts of the file at `path` that pads anywhere play, each once.
+    pub(in crate::sugar::create) fn parts_of(&self, path: &std::path::Path) -> Vec<(f32, f32)> {
+        let kits = self.project.channels.iter().filter_map(|c| match &c.sound {
+            Sound::Kit(k) => Some(k),
+            _ => None,
+        });
+        let layers = kits.flat_map(|k| &k.pads).flat_map(|p| &p.layers);
+        let mut parts: Vec<(f32, f32)> =
+            layers.filter(|l| matches!(&l.source, Source::File(f) if f == path)).map(|l| l.part).collect();
+        parts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        parts.dedup();
+        parts
+    }
+
     /// The file the chosen pad's open layer plays, when it is one.
     pub(in crate::sugar::create) fn pad_file(&self) -> Option<std::path::PathBuf> {
         match &self.kit()?.pads.get(self.pads.chosen)?.layers.get(self.pads.layer)?.source {
@@ -268,7 +282,7 @@ impl Create {
             }
             Menu::Hits => {
                 self.pads.sense = (n + 1) as f32 / 10.0;
-                self.recut(|l, span, sense| l.at_hits(span, sense));
+                self.cut_at_hits(s, None);
             }
             Menu::Strip => {
                 let to = n.checked_sub(1);

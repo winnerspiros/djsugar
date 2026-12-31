@@ -23,6 +23,11 @@ const TURN: f32 = 90.0;
 /// The keys the first four channels' beats go to: kick, snare, hat, clap.
 const BEAT_KEYS: [u8; 4] = [36, 38, 42, 39];
 
+/// The step of a pattern `len` steps long note `n` is nearest to: one played a little early is still that step's.
+fn step_of(n: &Note, len: u32) -> u32 {
+    (n.at + STEP / 2) / STEP % len.max(1)
+}
+
 /// The step a finger is on: its pad and step, whether it paints or wipes, and the velocity it began from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Stroke {
@@ -52,7 +57,7 @@ impl Create {
     /// How hard `key` is struck on step `at`, by a note or, for the channel's first pad, by a step of the rack.
     pub(super) fn pad_step_at(&self, at: u32, key: u8) -> Option<u8> {
         let pat = self.project.patterns.get(self.pattern)?;
-        let note = pat.notes.get(self.channel)?.iter().find(|n| n.pitch == key && n.at / STEP == at && !n.mute);
+        let note = pat.notes.get(self.channel)?.iter().find(|n| n.pitch == key && step_of(n, pat.len) == at && !n.mute);
         let step = || {
             let vel = *pat.steps.get(self.channel)?.get(at as usize)?;
             (vel > 0 && self.project.channels[self.channel].step_key() == key).then_some(vel)
@@ -70,12 +75,13 @@ impl Create {
     /// Pad `i`'s hit on step `at` of the pattern put there as hard as `vel`, or taken away at 0.
     fn pad_step_set(&mut self, i: usize, at: u32, vel: u8) {
         let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
+        let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
         let Some(notes) = self.notes() else { return };
-        let there = |n: &&mut Note| n.pitch == key && n.at / STEP == at;
+        let there = |n: &Note| n.pitch == key && step_of(n, len) == at;
         if vel == 0 {
-            notes.retain(|n| !(n.pitch == key && n.at / STEP == at));
-        } else if let Some(n) = notes.iter_mut().find(there) {
-            n.vel = vel;
+            notes.retain(|n| !there(n));
+        } else if let Some(n) = notes.iter_mut().find(|n| there(n)) {
+            (n.vel, n.mute) = (vel, false);
         } else {
             notes.push(Note::new(at * STEP, STEP, key, vel));
         }
