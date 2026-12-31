@@ -479,6 +479,7 @@ fn sounds() -> &'static [(String, Sound)] {
             v.push((name.to_owned(), Sound::Synth { wave, attack, release, glide: 80 }));
         }
         v.push(("808".to_owned(), Sound::Bass808));
+        v.push(("Wavetable synth".to_owned(), Sound::Studio(crate::create::rack::moving_table())));
         // The studio's synths as they start, to be made into anything with their knobs.
         for (name, kind) in [
             ("Boom", Inst::Boom),
@@ -1209,7 +1210,7 @@ impl Create {
         if self.rack_wheel(x, y, dy)
             || self.ed_wheel(x, y, dy, m.ctrl)
             || self.pads_wheel(x, y, dy)
-            || self.wave_wheel(dy)
+            || self.wave_wheel(x, y, dy)
             || self.strip_wheel(x, y, dy)
             || self.sound_wheel(x, y, dy)
             || self.section == MIXER && self.mix_wheel(x, y, dy)

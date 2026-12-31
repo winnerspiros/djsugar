@@ -313,6 +313,7 @@ impl Create {
                 self.edit();
                 self.project.channels[ch].sound = Sound::Table(path);
                 self.project.channels[ch].knobs.clear();
+                self.wave_open();
                 self.start(s);
                 self.audition();
             }
@@ -696,7 +697,9 @@ impl Create {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
         self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
-        self.wave_chip(p, s, Rect::new(r.x + r.w - 92.0 - 2.0 * 92.0, y, 84.0, 36.0));
+        // Beside the knobs, and the plugins where there are any.
+        let beside = if cfg!(any(target_os = "android", target_os = "ios")) { 2.0 } else { 3.0 };
+        self.wave_chip(p, s, Rect::new(r.x + r.w - 92.0 * beside, y, 84.0, 36.0));
         let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
         if self.wave_shown() {
             return self.wave_page(p, s, body);
