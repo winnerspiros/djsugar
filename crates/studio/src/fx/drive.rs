@@ -78,7 +78,9 @@ impl Effect for Distortion {
             self.over.run(ch, x, |x| match shape {
                 1 => x.iter_mut().for_each(|x| *x = x.clamp(-1.0, 1.0)),
                 2 => x.iter_mut().for_each(|x| *x = fast_sin(*x * 0.25)),
-                3 => {}
+                // The steps go by as they are, but for what another shape left on its way through, far over full
+                // level: turned to this one with the drive up, that would come out as it stands.
+                3 => x.iter_mut().for_each(|x| *x = x.clamp(-1.0, 1.0)),
                 _ => x.iter_mut().for_each(|x| *x = bend(*x)),
             });
         }

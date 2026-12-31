@@ -638,6 +638,57 @@ mod tests {
         }
     }
 
+    /// As automation and a hand on the panel do it: any knob to any place at any moment, while the sound plays.
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn knobs_turned_at_random_while_playing_stay_finite_and_bounded() {
+        let (x, y) = music(48_000);
+        let mut loud = Vec::new();
+        for k in EffectKind::ALL {
+            let spec = EffectSpec::new(k.clone());
+            let (descs, mut fx) = (spec.descs(), spec.build(RATE).unwrap());
+            let mut dice = crate::dsp::Noise::default();
+            let (mut l, mut r) = (x.clone(), y.clone());
+            for (n, (l, r)) in l.chunks_mut(MOST).zip(r.chunks_mut(MOST)).enumerate() {
+                // Three blocks in four a knob jumps: often to an end, where the edges of its range are.
+                if n % 4 != 0 {
+                    let i = ((0.5 + 0.5 * dice.white()) * descs.len() as f32) as usize % descs.len();
+                    let d = descs[i];
+                    let at = (0.5 + 0.75 * dice.white()).clamp(0.0, 1.0);
+                    fx.set(i, d.min + (d.max - d.min) * at);
+                }
+                let transport = Transport { bpm: 120.0, beat: (n * MOST) as f64 / 24_000.0, playing: true };
+                let m = l.len();
+                let key = Some((&y[n * MOST..][..m], &x[n * MOST..][..m]));
+                fx.process(Block { left: l, right: r, key, transport });
+            }
+            // The equalizers, the resonator and the chains can add tens of dB by their knobs alone; for the rest,
+            // nothing a knob does in a moment may come out far over what went in.
+            use EffectKind::{
+                Eq, Graphic, Heat, LinearEq, LiveEq, Lows, Master, Multiband, ParamEq, Resonator, Strip, Voice,
+            };
+            let adds = matches!(
+                k,
+                Eq | ParamEq
+                    | LinearEq
+                    | Graphic
+                    | LiveEq
+                    | Multiband
+                    | Resonator
+                    | Heat
+                    | Strip
+                    | Voice
+                    | Lows
+                    | Master
+            );
+            let top = peak(&l).max(peak(&r));
+            if !(l.iter().chain(&r).all(|v| v.is_finite()) && (adds || top < 8.0)) {
+                loud.push(format!("{k:?}: {top}"));
+            }
+        }
+        assert!(loud.is_empty(), "{loud:?}");
+    }
+
     #[test]
     fn every_knob_has_a_unit_and_every_step_a_name() {
         for k in EffectKind::ALL {
