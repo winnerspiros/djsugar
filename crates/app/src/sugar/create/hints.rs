@@ -411,6 +411,7 @@ fn song(t: Sg) -> Hint {
             playlist_more::Page::Place => ("Lines the chosen clips up, or fills the song with them", ""),
             playlist_more::Page::Patterns => ("Another pattern for the chosen clips", ""),
             playlist_more::Page::Sources => ("Everything the song plays, and how often", ""),
+            playlist_more::Page::Sound => ("The clip by its sound: its level, tempo, bars and sections", ""),
             playlist_more::Page::Loops => ("The best loops in the clip's song", ""),
             playlist_more::Page::Bars => ("How many bars long the clip's sound is", ""),
             playlist_more::Page::Find => ("Type what you want to do to the song; Enter does the first", "Alt K"),

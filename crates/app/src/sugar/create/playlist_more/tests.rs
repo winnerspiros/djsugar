@@ -847,7 +847,7 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     // What other programs call a thing finds it too.
     s.create.project.clips.push(Clip::new(2, 0, 16, Kind::Audio("nowhere/a.wav".into())));
     s.create.choose(vec![2], Some(2));
-    for (word, found) in [("normalize", "Clip: Full level"), ("ripple", "Place: Delete and close the gap")] {
+    for (word, found) in [("normalize", "Its sound: Full level"), ("ripple", "Place: Delete and close the gap")] {
         s.create_key(Key::Char('k'), ALT);
         s.create.typed_mut().push_str(word);
         paint_at(&mut s, DESK.0, DESK.1);
@@ -994,7 +994,7 @@ fn a_sounds_loudness_is_drawn_as_a_line_under_it() {
     }
     s.create.choose(vec![0], Some(0));
     let rides = s.create.target();
-    pick(&mut s, Menu::Clip, Mo::Follow);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Follow);
     let line = s.create.project.clips.last().unwrap().clone();
     let Kind::Automation { param, points } = &line.kind else { panic!("a line: {:?}", line.kind) };
     assert_eq!((*param, line.track, line.at, line.len), (rides, 2, 8, 32), "under it, on the first track free there");
@@ -1043,7 +1043,7 @@ fn a_loop_said_to_be_so_many_bars_long_is_fitted_to_the_song_by_its_length() {
     assert_eq!((c.tempo, c.len), (240.0, 64), "four bars, from one: four times the steps");
     // The song can take the tempo the loop is taken to have: 240, and the loop plays as it is.
     assert_eq!(s.create.project.bpm, 120.0);
-    pick(&mut s, Menu::Clip, Mo::Lead);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Lead);
     assert_eq!(
         (s.create.project.bpm, s.create.project.clips[0].tempo, s.create.project.clips[0].len),
         (240.0, 240.0, 64)
@@ -1149,15 +1149,15 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     }
     s.create.choose(vec![0], Some(0));
     paint_at(&mut s, DESK.0, DESK.1);
-    let asks = |s: &State, m: Mo| s.create.more_clip_rows().iter().any(|r| r.act == Cr::Song(Sg::More(m)));
+    let asks = |s: &State, m: Mo| s.create.more_rows(s, Page::Sound).iter().any(|r| r.act == Cr::Song(Sg::More(m)));
     assert!(!asks(&s, Mo::Marks), "a song Flow has not read has no sections to offer");
     s.create.list.form = Some((path.clone(), Some(form.clone()), crate::clock::now()));
     assert!(asks(&s, Mo::Marks));
 
-    pick(&mut s, Menu::Clip, Mo::Marks);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Marks);
     let marks: Vec<(u32, &str)> = s.create.project.markers.iter().map(|m| (m.at, m.name.as_str())).collect();
     assert_eq!(marks, [(16, "Intro"), (80, "Verse"), (144, "Drop")], "eight seconds are four bars of the song");
-    pick(&mut s, Menu::Clip, Mo::Marks);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Marks);
     assert_eq!(s.create.project.markers.len(), 3, "marked already, nothing is put twice");
 
     // The chords heard in it, on the markers where they change; a section keeps its name before its chord.
@@ -1190,7 +1190,7 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     for (from, on) in [(5, 0), (11, 16), (38, 32), (16, 16)] {
         s.create.project.clips[0].offset = from;
         s.create.choose(vec![0, 1], Some(0));
-        pick(&mut s, Menu::Clip, Mo::OnBar);
+        pick(&mut s, Menu::More(Page::Sound), Mo::OnBar);
         let c = s.create.project.clips[0].clone();
         assert_eq!((c.at, c.len, c.offset), (16, 256, on), "from {from} steps into the song");
     }
@@ -1527,9 +1527,9 @@ fn chosen_clips_play_another_pattern_or_the_sound_picked_instead() {
 
     // Audio takes the sound picked in Browse; the row is there only when one is picked that it does not play.
     s.create.choose(vec![2, 3], Some(2));
-    assert!(!s.create.more_clip_rows().iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Sound))));
+    assert!(!s.create.more_rows(&s, Page::Sound).iter().any(|r| r.act == Cr::Song(Sg::More(Mo::Sound))));
     s.create.picked = Some(("Break".into(), "b.wav".into()));
-    pick(&mut s, Menu::Clip, Mo::Sound);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Sound);
     assert_eq!(kinds(&s)[2..], [Kind::Audio("b.wav".into()), Kind::Audio("b.wav".into())]);
     assert!(s.create.project.clips[2].takes.is_empty(), "the takes of the old sound go with it");
     s.create_key(Key::Char('z'), CTRL);
@@ -1551,12 +1551,12 @@ fn an_audio_clip_is_brought_to_full_level_by_its_loudest_sample() {
         s.create.list.waves.collect();
     }
     s.create.choose(vec![0, 1], Some(0));
-    pick(&mut s, Menu::Clip, Mo::Level);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Level);
     let gain = s.create.project.clips[0].gain;
     assert!((gain - 1.25).abs() < 0.01, "0.8 at its loudest: {gain}");
     assert_eq!(s.create.project.clips[1].gain, 1.0, "a pattern clip has no level of its own");
     // Asked again it is there already, and keeps no step: one undo takes the gain back.
-    pick(&mut s, Menu::Clip, Mo::Level);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Level);
     s.create_key(Key::Char('z'), CTRL);
     assert_eq!(s.create.project.clips[0].gain, 1.0);
     let _ = std::fs::remove_dir_all(dir);

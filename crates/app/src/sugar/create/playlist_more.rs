@@ -28,6 +28,8 @@ pub enum Page {
     Sources,
     /// The loops Flow found in the leading clip's song, the best first.
     Loops,
+    /// What is done with the leading audio clip by its sound: its level, tempo, bars, sections and loops.
+    Sound,
     /// How many bars long the leading clip's sound is said to be.
     Bars,
     /// Everything the song's lists do, narrowed by the words typed.
@@ -917,24 +919,7 @@ impl Create {
             Kind::Pattern(_) if p.patterns.len() > 1 => {
                 out.push(more("Play another pattern", Menu::More(Page::Patterns)));
             }
-            Kind::Audio(path) => {
-                out.push(row("Full level", false, Sg::More(Mo::Level)));
-                out.push(row("A line from its loudness", false, Sg::More(Mo::Follow)));
-                out.push(row("The song takes its tempo and key", false, Sg::More(Mo::Lead)));
-                if self.list.waves.peek(path).is_some() {
-                    out.push(more("Its length in bars", Menu::More(Page::Bars)));
-                }
-                if self.has_form(lead) {
-                    if !lead.reverse {
-                        out.push(row("Start on a bar of its song", false, Sg::More(Mo::OnBar)));
-                    }
-                    out.push(row("Mark its sections on the song", false, Sg::More(Mo::Marks)));
-                    out.push(more("Its loops", Menu::More(Page::Loops)));
-                }
-                if let Some((name, _)) = self.picked.as_ref().filter(|x| x.1 != *path) {
-                    out.push(row(format!("Play {name} instead"), false, Sg::More(Mo::Sound)));
-                }
-            }
+            Kind::Audio(_) => out.push(more("Its sound", Menu::More(Page::Sound))),
             _ => {}
         }
         out
@@ -973,6 +958,29 @@ impl Create {
                     v.push(row("Unmute every clip", false, Sg::More(Mo::Unmute)));
                 }
                 v
+            }
+            Page::Sound => {
+                let Some(lead) = lead else { return Vec::new() };
+                let Kind::Audio(path) = &lead.kind else { return Vec::new() };
+                let mut out = vec![
+                    row("Full level", false, Sg::More(Mo::Level)),
+                    row("A line from its loudness", false, Sg::More(Mo::Follow)),
+                    row("The song takes its tempo and key", false, Sg::More(Mo::Lead)),
+                ];
+                if self.list.waves.peek(path).is_some() {
+                    out.push(more("Its length in bars", Menu::More(Page::Bars)));
+                }
+                if self.has_form(lead) {
+                    if !lead.reverse {
+                        out.push(row("Start on a bar of its song", false, Sg::More(Mo::OnBar)));
+                    }
+                    out.push(row("Mark its sections on the song", false, Sg::More(Mo::Marks)));
+                    out.push(more("Its loops", Menu::More(Page::Loops)));
+                }
+                if let Some((name, _)) = self.picked.as_ref().filter(|x| x.1 != *path) {
+                    out.push(row(format!("Play {name} instead"), false, Sg::More(Mo::Sound)));
+                }
+                out
             }
             Page::Chop => {
                 let audio = lead.is_some_and(|c| matches!(c.kind, Kind::Audio(_)));
