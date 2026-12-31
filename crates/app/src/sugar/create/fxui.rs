@@ -15,8 +15,8 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::fxui_pics::drawn;
 use super::kit::{self, S1, S2, S3, S4};
 use super::mixer::{SAFE, TINY, VALUE, cut, tint_of, toggle};
-use super::{Cr, Create, DIM, Grab, MIXER, Named, SMALL, SONG, SOUND, TEXT, TOUCH, chip, fade, hit, say};
-use crate::create::{Clip, Insert, KNOBS, Kind, Point, SLOTS, effect_kind};
+use super::{Cr, Create, DIM, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
+use crate::create::{Insert, KNOBS, SLOTS, effect_kind};
 use crate::state::{State, Target};
 
 /// How far a finger goes, in points, to turn a knob all the way; and how much finer with Shift held.
@@ -361,6 +361,7 @@ impl Create {
 
     /// A wheel over the dial of `id`; turned on by the same wheel, it stays one step to undo.
     pub(super) fn turn_wheel(&mut self, id: ParamId, dy: f32, fine: bool) {
+        self.turned(id);
         let now = crate::clock::now();
         let same = self.fx.wheeled.is_some_and(|(was, at)| was == id && crate::clock::elapsed(at) < SAME_TURN);
         if !same {
@@ -416,17 +417,6 @@ impl Create {
             }
             Dm::Shut => {}
         }
-    }
-
-    /// An automation clip for knob `id`. SHIM
-    fn automate(&mut self, s: &mut State, id: ParamId) {
-        let Some(v) = self.project.learned(id) else { return };
-        self.edit();
-        let track = self.project.clips.iter().map(|c| c.track + 1).max().unwrap_or(0);
-        let kind = Kind::Automation { param: id, points: vec![Point::new(0.0, v), Point::new(1.0, v)] };
-        self.project.clips.push(Clip::new(track, 0, 16, kind));
-        (self.section, self.song) = (SONG, true);
-        say(s, self.project.knob_label(id).unwrap_or_default());
     }
 
     /// The knob menu over everything else in Create.
@@ -1053,7 +1043,13 @@ impl Create {
     }
 
     /// Rows with an optional way to forget each, scrolled together.
-    pub(super) fn rows(&mut self, p: &mut Painter, s: &mut State, r: Rect, rows: &[(String, bool, Fx, Option<Fx>)]) {
+    pub(super) fn list_rows(
+        &mut self,
+        p: &mut Painter,
+        s: &mut State,
+        r: Rect,
+        rows: &[(String, bool, Fx, Option<Fx>)],
+    ) {
         // Short names stand closer.
         let longest = rows.iter().map(|x| p.text_width(kit::LABEL, &x.0)).fold(0.0, f32::max);
         let cols = ((r.w / (longest + 40.0).clamp(120.0, 280.0)).floor() as usize).max(1);
@@ -1086,7 +1082,7 @@ impl Create {
         if rows.is_empty() {
             return kit::centred(p, r, SMALL, "No presets yet: turn the knobs, then KEEP");
         }
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 
     /// The places of stepped knob `id` to pick from.
@@ -1098,14 +1094,14 @@ impl Create {
         let on = (knob.value(at) - knob.desc.min).round() as usize;
         let row = |(k, x): (usize, &&str)| ((*x).to_owned(), k == on, Fx::Choose(id, k as u8), None);
         let rows: Vec<_> = names.iter().enumerate().map(row).collect();
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 
     fn key_list(&mut self, p: &mut Painter, s: &mut State, r: Rect, now: Option<usize>) {
         let mut rows = vec![("Its own sound".to_owned(), now.is_none(), Fx::Key(None), None)];
         let all = self.project.channels.iter().enumerate();
         rows.extend(all.map(|(n, c)| (c.name.clone(), now == Some(n), Fx::Key(Some(n)), None)));
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 
     fn chain_list(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
@@ -1122,7 +1118,7 @@ impl Create {
         if rows.is_empty() {
             return kit::centred(p, r, SMALL, "No chains kept yet: KEEP CHAIN on a strip keeps its effects");
         }
-        self.rows(p, s, r, &rows);
+        self.list_rows(p, s, r, &rows);
     }
 }
 

@@ -161,7 +161,21 @@ impl Create {
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
             _ => 60,
         };
+        self.sound_key(key);
+    }
+
+    /// Plays `key` on the open channel at the next frame, letting go of the one still heard.
+    fn sound_key(&mut self, key: u8) {
+        if let (Some((ch, was, Some(_))), Some(live)) = (self.panel.heard, &self.live) {
+            live.audition(ch, was, 0.0);
+        }
         self.panel.heard = Some((self.channel, key, None));
+    }
+
+    /// Plays `key` on the open channel, once the studio is up.
+    pub(super) fn hear(&mut self, s: &mut State, key: u8) {
+        self.start(s);
+        self.sound_key(key);
     }
 
     pub(super) fn sound_press(&mut self, s: &mut State, t: Sp) {

@@ -242,7 +242,7 @@ impl Create {
             let all = live.map(|(all, at)| all.parameters(at)).unwrap_or_default();
             let rows: Vec<_> =
                 all.into_iter().map(|(id, name)| (name, taken.contains(&id), Fx::Plug(Pl::Take(id)), None)).collect();
-            return self.rows(p, s, body, &rows);
+            return self.list_rows(p, s, body, &rows);
         }
         let names: Vec<String> =
             live.map(|(all, at)| all.knobs(at)).unwrap_or_default().into_iter().map(|x| x.name).collect();
@@ -281,7 +281,7 @@ impl Create {
         let r = Rect::new(r.x + S2, r.y, r.w - S2 * 2.0, r.h - S1);
         if self.fx.over == Over::Instruments {
             let rows: Vec<_> = shelf(true).into_iter().map(|(name, t)| (name, false, Fx::Plug(t), None)).collect();
-            return self.rows(p, s, r, &rows);
+            return self.list_rows(p, s, r, &rows);
         }
         let body = self.plug_head(p, s, r, None);
         let Sound::Plugin(plugin) = &self.project.channels[self.channel].sound else { return };
