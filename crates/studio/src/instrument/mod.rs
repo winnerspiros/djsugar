@@ -1,7 +1,8 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
 //! synth with the trio and the bass in front of it; strings and bars worked out from how they move; a drawbar
 //! organ; one drum designed from the ground up; an electric piano; a piano; six operators pushing one
-//! another; and a synth of partials.
+//! another; a synth of partials; and a cloud of
+//! grains.
 
 mod bass;
 pub mod deep;
@@ -9,6 +10,7 @@ pub mod drum;
 mod drums;
 pub mod epiano;
 mod front;
+pub mod grains;
 mod held;
 pub mod kit;
 pub mod knobs;
@@ -128,6 +130,11 @@ pub enum Kind {
         #[serde(default)]
         image: Option<u32>,
     },
+    /// A cloud of short pieces of a bank sample, from any place in it.
+    Grains {
+        #[serde(default)]
+        sample: Option<u32>,
+    },
 }
 
 impl Kind {
@@ -135,7 +142,9 @@ impl Kind {
     pub fn samples(&self) -> Vec<u32> {
         match self {
             Kind::Sampler { sample, .. } => vec![*sample],
-            Kind::Deep { table: id } | Kind::Partials { image: id } => id.iter().copied().collect(),
+            Kind::Deep { table: id } | Kind::Partials { image: id } | Kind::Grains { sample: id } => {
+                id.iter().copied().collect()
+            }
             Kind::Zones { regions } => {
                 let mut ids: Vec<u32> = regions.iter().map(|r| r.sample).collect();
                 ids.sort_unstable();
@@ -168,6 +177,7 @@ impl InstrumentSpec {
             Kind::Piano => &piano::PARAMS,
             Kind::Six => &six::PARAMS,
             Kind::Partials { .. } => &partials::PARAMS,
+            Kind::Grains { .. } => &grains::PARAMS,
         }
     }
 
@@ -184,6 +194,7 @@ impl InstrumentSpec {
             Kind::Piano => &piano::KNOBS,
             Kind::Six => &six::KNOBS,
             Kind::Partials { .. } => &partials::KNOBS,
+            Kind::Grains { .. } => &grains::KNOBS,
             _ => &[],
         }
     }
@@ -201,6 +212,7 @@ impl InstrumentSpec {
             Kind::Piano => &piano::GROUPS,
             Kind::Six => &six::GROUPS,
             Kind::Partials { .. } => &partials::GROUPS,
+            Kind::Grains { .. } => &grains::GROUPS,
             Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
@@ -246,6 +258,7 @@ impl InstrumentSpec {
             Kind::Bass => &[(bass::GLIDE, 0.2)],
             Kind::Six => &[(six::at::GLIDE, 0.2), (six::at::MODE, 2.0)],
             Kind::Partials { .. } => &[(partials::at::GLIDE, 0.2), (partials::at::MODE, 2.0)],
+            Kind::Grains { .. } => &[(grains::GLIDE, 0.2), (grains::MODE, 2.0)],
             _ => return,
         };
         if self.value(knobs[0].0) > 0.0 {
@@ -285,6 +298,7 @@ impl InstrumentSpec {
                 let own = image.and_then(|id| partials::Image::of(bank.get(id)?));
                 Box::new(partials::new(rate, own))
             }
+            Kind::Grains { sample } => Box::new(grains::new(rate, sample.and_then(|id| bank.get(id).cloned()))),
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -393,6 +407,7 @@ mod tests {
             Kind::Piano,
             Kind::Six,
             Kind::Partials { image: Some(1) },
+            Kind::Grains { sample: Some(1) },
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);

@@ -2,7 +2,7 @@
 //! the matrix of operators that push one another, with the classic layouts as small drawings to choose from.
 
 use djsugar_studio::instrument::six::{self, LAYOUTS, patch::Layout};
-use djsugar_studio::instrument::{InstrumentSpec, Kind, deep, knobs::Shown};
+use djsugar_studio::instrument::{InstrumentSpec, Kind, deep, grains, knobs::Shown, partials};
 use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
@@ -11,7 +11,7 @@ use super::fxui::{Fx, Over};
 use super::kit::{self, S1, S2, S3};
 use super::{Cr, Create, Grab, SMALL, TEXT, TOUCH, chip, fade, hit};
 use crate::create::knobs::CHANNEL_KNOB;
-use crate::create::look;
+use crate::create::{Sound, look};
 use crate::state::{State, Target};
 
 /// The share of an envelope's picture its held level takes, where the key may be down for any time.
@@ -311,6 +311,54 @@ impl Create {
         self.fx.over = Over::None;
     }
 
+    /// The knobs that say where in its sample `spec` plays, where the ones from `first` have them: the place, and how
+    /// far about it.
+    pub(super) fn place_knobs(spec: &InstrumentSpec, first: usize) -> Option<(usize, Option<usize>)> {
+        match spec.kind {
+            Kind::Grains { .. } if first == 0 => Some((grains::POSITION, Some(grains::SPRAY))),
+            Kind::Partials { .. } if first == partials::at::SPEED => Some((partials::at::START, None)),
+            _ => None,
+        }
+    }
+
+    /// The sample `spec` plays in `r`, with the place it plays from: held anywhere, a drag across moves the place,
+    /// one up and down how far about it. False where there is none to show.
+    pub(super) fn place_picture(
+        &mut self,
+        p: &mut Painter,
+        s: &mut State,
+        r: Rect,
+        spec: &InstrumentSpec,
+        first: usize,
+        tint: u32,
+    ) -> bool {
+        let Some((place, about)) = Self::place_knobs(spec, first) else { return false };
+        kit::well(p, r);
+        let g = Rect::new(r.x + S2, r.y + 22.0, r.w - S2 * 2.0, r.h - 22.0 - S2);
+        let Some((peaks, secs)) = self.synth_look() else {
+            let has = matches!(self.project.channels[self.channel].sound, Sound::Grains(_) | Sound::Partials(_));
+            let (title, hint) = match has {
+                true => ("Looking at the sample", ""),
+                false => ("No sample here", "Open a sample's channel and tap To grains or To partials"),
+            };
+            kit::empty(p, r, kit::Icon::Sound, title, hint);
+            return true;
+        };
+        let (at, spray) = (spec.value(place), about.map_or(0.0, |n| spec.value(n)));
+        // As far either side as a grain may be thrown.
+        let far = (spray * spray * 0.6 / secs.max(0.01)).max(0.004);
+        look::waveform(p, g, peaks, |u| if (u - at).abs() <= far { tint } else { fade(tint, 0x50) });
+        let (x, w) = (g.x + (at - far).max(0.0) * g.w, ((at + far).min(1.0) - (at - far).max(0.0)) * g.w);
+        p.rect(x, g.y, w, g.h, 0.0, fade(tint, 0x18));
+        p.rect(g.x + at * g.w - 1.0, g.y, 2.0, g.h, 1.0, look::HEAD);
+        let said = format!("{:.2} of {secs:.2} s", at * secs);
+        p.text(g.x, r.y + 15.0, Style { colour: kit::TEXT2, ..kit::CAPTION }, &said);
+        let t = Fx::Env(place as u8, about.map_or(NONE, |n| n as u8));
+        hit(s, r, Target::Create(Cr::Fx(t)));
+        self.fx.graph = g;
+        true
+    }
+
     pub(super) fn env_press(&mut self, a: u8, b: u8) {
         let at = |n: u8| self.source_knob(usize::from(n)).and_then(|id| self.project.learned(id)).unwrap_or_default();
         let grab = Grab::Pair(at(a), if b == NONE { 0.0 } else { at(b) });
@@ -402,7 +450,6 @@ impl Create {
 mod tests {
     use super::super::tests::paint_at;
     use super::*;
-    use crate::create::Sound;
     use crate::state::{Key, Mods, View};
 
     fn open(kind: Kind, part: &str) -> State {
@@ -470,6 +517,35 @@ mod tests {
             assert_eq!(areas.len(), 4);
             assert!(areas.windows(2).all(|w| w[0].x + w[0].w <= w[1].x + 0.5), "{areas:?}");
         }
+    }
+
+    #[test]
+    fn a_drag_over_the_sample_moves_the_place_its_grains_come_from() {
+        let path = std::env::temp_dir().join(format!("create-grains-{}.wav", std::process::id()));
+        let tone: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.02).sin() * 0.5).collect();
+        std::fs::write(&path, crate::sounds::wav(2, 48_000, &tone)).unwrap();
+        let mut s = open(Kind::Six, "Voice");
+        let c = s.create.channel;
+        s.create.project.channels[c].sound = Sound::Grains(path.clone());
+        paint_at(&mut s, 890.0, 411.0);
+        for _ in 0..200 {
+            s.with_create(|c, s| c.sound_tick(s));
+            if s.create.synth_look().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(s.create.synth_look().is_some_and(|l| (l.1 - 1.0).abs() < 0.01));
+        paint_at(&mut s, 890.0, 411.0);
+        let t = Cr::Fx(Fx::Env(grains::POSITION as u8, grains::SPRAY as u8));
+        let r = s.rect_of(Target::Create(t)).expect("the sample's picture");
+        let was = (value(&s, grains::POSITION), value(&s, grains::SPRAY));
+        let w = s.create.fx.graph.w;
+        s.create_press(t, (r.x + 20.0, r.y + 60.0));
+        s.create_drag(t, r.x + 20.0 + w * 0.5, r.y + 40.0);
+        s.create_release(t, (r.x + 20.0 + w * 0.5, r.y + 40.0));
+        assert!((value(&s, grains::POSITION) - was.0 - 0.5).abs() < 0.01 && value(&s, grains::SPRAY) > was.1);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -546,6 +622,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         shot(&mut s, "presets");
+        let path = std::env::temp_dir().join("create-grains-shot.wav");
+        let word = |i: usize| (i as f32 * 0.05).sin() * (i as f32 * 0.000_13).sin().powi(2) * 0.8;
+        std::fs::write(&path, crate::sounds::wav(2, 48_000, &(0..192_000).map(word).collect::<Vec<_>>())).unwrap();
+        let mut s = open(Kind::Six, "Voice");
+        let c = s.create.channel;
+        s.create.project.channels[c].sound = Sound::Grains(path);
+        while s.create.synth_look().is_none() {
+            s.with_create(|c, s| c.sound_tick(s));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        shot(&mut s, "grains");
         let mut s = open(Kind::Deep { table: None }, "Oscillator A");
         s.with_create(|c, s| c.fx_press(s, Fx::Wave(super::super::fxui_wave::Wv::Open)));
         shot(&mut s, "wave");

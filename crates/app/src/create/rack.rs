@@ -41,6 +41,8 @@ pub enum Sound {
     Table(PathBuf),
     /// The additive synth playing a sound file by its partials.
     Partials(PathBuf),
+    /// The grain player holding a place in a sound file.
+    Grains(PathBuf),
 }
 
 /// Where a hardware channel's notes go.
@@ -286,6 +288,7 @@ impl Channel {
             Sound::Kit(_) | Sound::Multi(..) => InstrumentSpec::new(Inst::Zones { regions: Vec::new() }),
             Sound::Table(_) => own_table(),
             Sound::Partials(_) => own_partials(),
+            Sound::Grains(_) => InstrumentSpec::new(Inst::Grains { sample: None }),
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].spec(),
             Sound::Studio(spec) => spec.clone(),
             Sound::Plugin(_) | Sound::Midi(_) => return None,

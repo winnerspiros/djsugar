@@ -143,7 +143,7 @@ fn source(ch: &Channel, slides: bool, made: Option<Inst>) -> Option<studio::Trac
             }
         }
         Sound::Synth { .. } if !slides => set(&mut spec, SYNTH_GLIDE, 0.0),
-        Sound::Table(_) | Sound::Partials(_) => spec.kind = made?,
+        Sound::Table(_) | Sound::Partials(_) | Sound::Grains(_) => spec.kind = made?,
         // A drum's pitch is its part's tuning.
         Sound::Drum(_) if ch.pitch != 0.0 => {
             let part = DRUM_KEYS.iter().position(|k| *k == ch.step_key()).unwrap_or(0);
@@ -413,6 +413,9 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             (Sound::Partials(path), _) => {
                 (decoded.raw(path)).map(|s| Inst::Partials { image: Some(put(&mut sp, &mut bank, path, s)) })
             }
+            (Sound::Grains(path), _) => {
+                (decoded.raw(path)).map(|s| Inst::Grains { sample: Some(put(&mut sp, &mut bank, path, s)) })
+            }
             (_, Some((sample, slices))) => Some(Inst::Sampler { sample, slices }),
             _ => regions.map(|regions| Inst::Zones { regions }),
         };
@@ -661,14 +664,16 @@ mod tests {
         p.channels.iter_mut().take(4).for_each(|c| c.mute = true);
         let out = render(&p, What::Pattern(0), RATE);
         assert!(out[RATE as usize / 5..].iter().any(|x| x.abs() > 0.05), "and is heard");
-        // The same file taken apart into its partials.
-        let mut apart = p.clone();
-        apart.channels[4].sound = Sound::Partials(path.clone());
-        let sp = built(&apart).project;
-        let studio::TrackSource::Instrument(spec) = &sp.tracks[4].source else { panic!("an instrument") };
-        assert!(matches!(spec.kind, Inst::Partials { image: Some(_) }));
-        let out = render(&apart, What::Pattern(0), RATE);
-        assert!(out[RATE as usize / 5..].iter().any(|x| x.abs() > 0.05), "and is heard");
+        // The same file taken apart into its partials, and as grains.
+        for sound in [Sound::Partials(path.clone()), Sound::Grains(path.clone())] {
+            let mut apart = p.clone();
+            apart.channels[4].sound = sound;
+            let sp = built(&apart).project;
+            let studio::TrackSource::Instrument(spec) = &sp.tracks[4].source else { panic!("an instrument") };
+            assert!(matches!(spec.kind, Inst::Partials { image: Some(_) } | Inst::Grains { sample: Some(_) }));
+            let out = render(&apart, What::Pattern(0), RATE);
+            assert!(out[RATE as usize / 5..].iter().any(|x| x.abs() > 0.05), "and is heard");
+        }
         // A slid note slides any synth that has no glide of its own.
         p.patterns[0].notes[4][0].slide = true;
         let studio::TrackSource::Instrument(spec) = &built(&p).project.tracks[4].source else { panic!("still one") };

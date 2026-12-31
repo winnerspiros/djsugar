@@ -170,12 +170,16 @@ impl Create {
         // The picture beside the knobs on a phone held across, over them where it is tall.
         let shape = Envelope::of(&spec, first, count);
         let (pic, board) = if body.h < 420.0 {
-            let w = (body.w * if shape.is_some() { 0.46 } else { 0.34 }).floor();
+            let sampled = Self::place_knobs(&spec, first).is_some();
+            let w = (body.w * if shape.is_some() || sampled { 0.46 } else { 0.34 }).floor();
             (Rect::new(body.x + body.w - w, body.y, w, body.h), Rect::new(body.x, body.y, body.w - w - S2, body.h))
         } else {
             let h = (body.h * 0.36).floor();
             (Rect::new(body.x, body.y, body.w, h), Rect::new(body.x, body.y + h + S2, body.w, body.h - h - S2))
         };
+        if self.place_picture(p, s, pic, &spec, first, tint) {
+            return self.board(p, s, board, &items, tint);
+        }
         match shape {
             Some(e) => self.envelope_picture(p, s, pic, &e, tint),
             None => self.note_heard(p, s, pic, &spec, tint),
@@ -257,6 +261,7 @@ mod tests {
             Kind::Piano,
             Kind::Six,
             Kind::Partials { image: None },
+            Kind::Grains { sample: None },
         ]) {
             let spec = InstrumentSpec::new(kind.clone());
             let parts = spec.groups().len().max(1);

@@ -101,6 +101,7 @@ impl Sound {
             Sound::Multi(p, n) => json!({"multi": p.to_string_lossy(), "of": n}),
             Sound::Table(p) => json!({"table": p.to_string_lossy()}),
             Sound::Partials(p) => json!({"partials": p.to_string_lossy()}),
+            Sound::Grains(p) => json!({"grains": p.to_string_lossy()}),
             Sound::Preset(n) => json!({"preset": PRESETS[usize::from(*n).min(PRESETS.len() - 1)].name}),
             Sound::Studio(spec) => json!({"studio": spec}),
             Sound::Plugin(p) => json!({"plugin": p}),
@@ -121,6 +122,8 @@ impl Sound {
             Sound::Table(p.into())
         } else if let Some(p) = v.get("partials").and_then(Value::as_str) {
             Sound::Partials(p.into())
+        } else if let Some(p) = v.get("grains").and_then(Value::as_str) {
+            Sound::Grains(p.into())
         } else if let Some(name) = v.get("preset").and_then(Value::as_str) {
             Sound::Preset(PRESETS.iter().position(|p| p.name == name).unwrap_or(0) as u16)
         } else if let Some(spec) =
@@ -577,7 +580,7 @@ impl Project {
     fn each_file(&mut self, f: &mut dyn FnMut(&mut PathBuf)) {
         for c in &mut self.channels {
             match &mut c.sound {
-                Sound::Sample(p, _) | Sound::Multi(p, _) | Sound::Table(p) | Sound::Partials(p)
+                Sound::Sample(p, _) | Sound::Multi(p, _) | Sound::Table(p) | Sound::Partials(p) | Sound::Grains(p)
                     if !p.as_os_str().is_empty() =>
                 {
                     f(p);
@@ -654,6 +657,7 @@ mod tests {
         p.add_channel("Drum pads", Sound::Kit(pads::Kit::drums()));
         p.add_channel("Piano", Sound::Multi("/music/piano.sf2".into(), 3));
         p.add_channel("Voice synth", Sound::Table("/music/voice.wav".into()));
+        p.add_channel("Voice cloud", Sound::Grains("/music/voice.wav".into()));
         p.add_channel("Voice apart", Sound::Partials("/music/voice.wav".into()));
         p.add_channel("Own", Sound::Studio(InstrumentSpec { params: vec![1.5], ..InstrumentSpec::new(Inst::Bass808) }));
         let midi = MidiOut { port: "Minitaur".into(), channel: 3, program: Some(7), bank: Some(130) };

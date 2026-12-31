@@ -1501,6 +1501,7 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
         Sound::Table(_) => (Icon::Bass, kit::NOTE, "Table"),
         Sound::Partials(_) => (Icon::Spectrum, kit::NOTE, "Partials"),
+        Sound::Grains(_) => (Icon::Steps, kit::NOTE, "Grains"),
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }

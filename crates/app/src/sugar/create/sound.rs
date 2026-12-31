@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use djsugar_studio::instrument::FIRST_SLICE_KEY;
 use djsugar_studio::instrument::presets::{Family, PRESETS, Preset, Trait, Traits, of};
 use djsugar_studio::instrument::sampler::knob;
+use djsugar_studio::instrument::{FIRST_SLICE_KEY, grains};
 use djsugar_studio::pitch::{self, Sung};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
@@ -50,6 +50,8 @@ pub enum Sp {
     Table,
     /// The sample taken apart into its partials, for the additive synth to play at any speed on any key.
     Partials,
+    /// The sample as a cloud of grains, from where its kept part starts.
+    Grains,
     Pitch(i8),
     FadeIn(i8),
     FadeOut(i8),
@@ -314,13 +316,26 @@ impl Create {
                 Some(dir) => self.tune_to_keys(s, &dir),
                 None => say(s, "No room to keep it".to_owned()),
             },
-            Sp::Table | Sp::Partials => {
-                let Sound::Sample(path, _) = &self.project.channels[ch].sound else { return };
-                let path = path.clone();
+            Sp::Table | Sp::Partials | Sp::Grains => {
+                let Sound::Sample(path, e) = &self.project.channels[ch].sound else { return };
+                let (path, from) = (path.clone(), e.start.min(e.end));
+                let note = self.looked().and_then(|l| l.2.note);
                 self.edit();
-                let into = if t == Sp::Table { Sound::Table } else { Sound::Partials };
+                let into = match t {
+                    Sp::Table => Sound::Table,
+                    Sp::Partials => Sound::Partials,
+                    _ => Sound::Grains,
+                };
                 self.project.channels[ch].sound = into(path);
                 self.project.channels[ch].knobs.clear();
+                if t == Sp::Grains {
+                    // From the trim's start, its own note on its key.
+                    let ch = &mut self.project.channels[ch];
+                    ch.turn(grains::POSITION, from.max(0.02));
+                    if let Some(key) = note {
+                        ch.turn(grains::ROOT, key);
+                    }
+                }
                 // What can be done with it now are its knobs.
                 self.fx.knobs = true;
                 self.start(s);
@@ -602,6 +617,14 @@ impl Create {
         }
     }
 
+    /// The shape and seconds of the sound file the open channel's synth plays, once it was looked at.
+    pub(super) fn synth_look(&self) -> Option<(&[f32], f32)> {
+        let (Sound::Partials(path) | Sound::Grains(path)) = &self.project.channels.get(self.channel)?.sound else {
+            return None;
+        };
+        self.panel.look.as_ref().filter(|l| l.0 == *path).map(|l| (&l.1[..], l.2))
+    }
+
     /// Starts working out the open sample's look when it changed, and takes it once made.
     fn look_tick(&mut self) {
         if let Some(slot) = &self.panel.looking
@@ -610,7 +633,8 @@ impl Create {
             self.panel.look = Some(got);
             self.panel.looking = None;
         }
-        let Some(Sound::Sample(path, _)) = self.project.channels.get(self.channel).map(|c| &c.sound) else { return };
+        let sound = self.project.channels.get(self.channel).map(|c| &c.sound);
+        let Some(Sound::Sample(path, _) | Sound::Partials(path) | Sound::Grains(path)) = sound else { return };
         if self.panel.looking.is_some() || self.panel.look.as_ref().is_some_and(|l| &l.0 == path) {
             return;
         }
@@ -883,6 +907,7 @@ impl Create {
             apart.then(|| ("To keys".to_owned(), false, Sp::ToKeys)),
             Some(("To synth".to_owned(), false, Sp::Table)),
             Some(("To partials".to_owned(), false, Sp::Partials)),
+            Some(("To grains".to_owned(), false, Sp::Grains)),
             Some(("Reset".to_owned(), false, Sp::Reset)),
         ];
         let mut x = r.x + 8.0;
@@ -1108,6 +1133,15 @@ mod tests {
         assert_eq!(s.create.project.channels[c].sound, Sound::Partials("/x/loop.wav".into()));
         assert!(s.create.knobs_shown(), "its knobs are what it is played with now");
         s.create_press(Cr::Undo, (0.0, 0.0));
+        s.create.sample_edit().unwrap().start = 0.4;
+        press(&mut s, Sp::Grains);
+        let ch = &s.create.project.channels[c];
+        assert_eq!(
+            (&ch.sound, ch.spec().unwrap().value(grains::POSITION)),
+            (&Sound::Grains("/x/loop.wav".into()), 0.4)
+        );
+        s.create_press(Cr::Undo, (0.0, 0.0));
+        s.create.sample_edit().unwrap().start = 0.0;
         assert!(edit_of(&s, c).is_plain());
     }
 
