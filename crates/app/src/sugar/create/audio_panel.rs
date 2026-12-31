@@ -219,6 +219,10 @@ impl Create {
         if held > 0.0 {
             now += &format!(", {held:.1} ms a buffer");
         }
+        let missed = s.control.as_deref().map_or(0.0, |c| c.value("[App]", "audio_latency_overload_count"));
+        if missed > 0.0 {
+            now += &format!(", {missed:.0} dropouts so far");
+        }
         let told = [now].into_iter().chain(s.control.as_deref().and_then(|c| c.route_status().into_iter().next()));
         for line in told.filter(|l| !l.is_empty()) {
             if kit::within(r, Rect::new(right.x, right.y, 1.0, 16.0)) {
