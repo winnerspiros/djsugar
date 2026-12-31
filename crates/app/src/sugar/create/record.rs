@@ -397,24 +397,28 @@ fn told(strips: usize, lost: Option<&(usize, String)>, input: &Came) -> String {
         (None, Came::Lost(why)) => out.push(format!("{why}: the input's take is lost")),
         (None, _) => {}
     }
+    if let Came::Nothing(why) = input
+        && !why.is_empty()
+    {
+        out.push((*why).to_owned());
+    }
     let whole = out.is_empty();
     match (strips, input) {
         (0, Came::Kept(1)) => out.push("The take is on the song".into()),
         (0, Came::Kept(n)) => out.push(format!("{n} takes are on the song: Take steps through them")),
         (0, _) => {}
-        (n, Came::Kept(_)) => {
-            out.push(format!("On the song: {} and the input's", count(n, "a strip's take", "strips' takes")))
+        (n, Came::Kept(k)) => {
+            let input = match k {
+                1 => "the input's".to_owned(),
+                k => format!("{k} of the input: Take steps through them"),
+            };
+            out.push(format!("On the song: {} and {input}", count(n, "a strip's take", "strips' takes")));
         }
         (n, _) if whole => {
             let of = if n == 1 { "The strip is" } else { "The strips are" };
             out.push(format!("{of} on the song as sound: mute what played it to hear the take alone"));
         }
         (n, _) => out.push(format!("On the song: {}", count(n, "a strip's take", "strips' takes"))),
-    }
-    if let Came::Nothing(why) = input
-        && !why.is_empty()
-    {
-        out.push((*why).to_owned());
     }
     if out.is_empty() { "The armed strips played nothing".into() } else { out.join(". ") }
 }
@@ -1253,12 +1257,8 @@ mod tests {
             (0, None, bad(), "No space: the input's take is lost"),
             (1, None, none(), "The strip is on the song as sound: mute what played it to hear the take alone"),
             (2, None, Came::Kept(1), "On the song: 2 strips' takes and the input's"),
-            (
-                1,
-                None,
-                silent(),
-                "The strip is on the song as sound: mute what played it to hear the take alone. Nothing was heard",
-            ),
+            (1, None, Came::Kept(3), "On the song: a strip's take and 3 of the input: Take steps through them"),
+            (1, None, silent(), "Nothing was heard. On the song: a strip's take"),
             (2, None, bad(), "No space: the input's take is lost. On the song: 2 strips' takes"),
             (0, Some(lost(1)), none(), "No space: a strip's take is lost"),
             (0, Some(lost(3)), bad(), "No space: 3 strips' takes and the input's are lost"),
@@ -1267,7 +1267,7 @@ mod tests {
                 1,
                 Some(lost(1)),
                 silent(),
-                "No space: a strip's take is lost. On the song: a strip's take. Nothing was heard",
+                "No space: a strip's take is lost. Nothing was heard. On the song: a strip's take",
             ),
             (
                 2,
