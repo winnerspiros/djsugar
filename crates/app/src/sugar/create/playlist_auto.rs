@@ -182,7 +182,7 @@ impl Create {
     /// The first track with nothing on it from step `at` for `len`, after the ones that play there.
     pub(super) fn free_track(&self, at: u32, len: u32) -> usize {
         let hit = |t: usize| self.project.clips.iter().any(|c| c.track == t && c.at < at + len && c.at + c.len > at);
-        (0..).find(|&t| !hit(t)).unwrap_or(0)
+        (0..).find(|&t| self.free(t) && !hit(t)).unwrap_or(0)
     }
 
     /// Scrolls the song so clip `i` is on the screen.

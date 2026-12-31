@@ -145,6 +145,8 @@ pub enum Ed {
     /// The library's picked song, and the song here rendered to a strip (0 the master), opened.
     Picked,
     Bounce(u16),
+    /// The sound of the chosen pad.
+    Pad,
     Unmark,
     /// The notes of a tune to move to other keys, opened and shut; all brought to the key, or in tune.
     Tune,
@@ -343,6 +345,8 @@ const TABS: [(Icon, &str); 8] = [
 #[derive(Clone, Debug, PartialEq)]
 enum Home {
     Channel(PathBuf),
+    /// The pads that played this file, whole or slices of it.
+    Pads(PathBuf),
     /// The arrangement's clip that played this file from this step.
     Clip(PathBuf, u32),
     Nowhere,
@@ -1241,6 +1245,12 @@ impl Create {
                 }
                 return;
             }
+            Ed::Pad => {
+                if let Some(path) = self.pad_file() {
+                    self.ed_open(Home::Pads(path.clone()), super::stem(&path), path);
+                }
+                return;
+            }
             Ed::Bounce(strip) => return self.ed_bounce(usize::from(strip)),
             Ed::Rec if self.rec.recording() => return self.rec_end(s),
             Ed::Rec => return self.rec_begin(s, Dest::Editor),
@@ -1554,7 +1564,7 @@ impl Create {
             Ed::Clips => self.ed_save(s, Where::Clips),
             Ed::ToFile => self.ed_save(s, Where::File),
             Ed::Files => self.ed_save(s, Where::Files),
-            Ed::Channel | Ed::Clip | Ed::Rec | Ed::Picked | Ed::Bounce(_) => {}
+            Ed::Channel | Ed::Clip | Ed::Pad | Ed::Rec | Ed::Picked | Ed::Bounce(_) => {}
         }
     }
 
@@ -1893,6 +1903,7 @@ impl Create {
             e.kept = of;
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
+                Home::Pads(_) => Home::Pads(path),
                 _ => Home::Channel(path),
             };
         }
@@ -1921,6 +1932,14 @@ impl Create {
                     }
                 }
                 found
+            }
+            Home::Pads(was) => {
+                let longer = sugar_decode::seconds(was).map_or(1.0, |w| (w / secs.max(1e-6)) as f32);
+                let kits = self.project.channels.iter_mut().filter_map(|c| match &mut c.sound {
+                    Sound::Kit(k) => Some(k),
+                    _ => None,
+                });
+                kits.filter_map(|k| k.play_instead(was, path, longer).then_some(())).count() > 0
             }
             Home::Clip(was, at) => {
                 let steps = |secs: f64| (secs / self.project.seconds_per_step()).ceil().max(1.0) as u32;
@@ -2475,6 +2494,29 @@ mod tests {
         assert_eq!(sugar_decode::file(&path).unwrap().frames.len(), RATE - left);
         press(&mut s, Ed::Done);
         assert!(!s.create.editing(), "kept, it leaves at once");
+        done(dir);
+    }
+
+    #[test]
+    fn a_pads_sound_is_edited_and_its_slices_stay_where_they_were() {
+        use crate::create::pads::Kit;
+        let (mut s, dir) = opened("pad", vec![0.25; RATE]);
+        press(&mut s, Ed::Done);
+        let kit = Kit::slices(&dir.join("loop.wav"), &[(0.0, 0.25), (0.25, 0.5), (0.5, 1.0)], Some(120.0));
+        s.create.channel = s.create.project.add_channel("Loop", Sound::Kit(kit));
+        press(&mut s, Ed::Pad);
+        settle(&mut s);
+        super::super::tests::paint_at(&mut s, 900.0, 420.0);
+        ed(&mut s).snap = Snap::Off;
+        drag(&mut s, 0.75, 1.0);
+        press(&mut s, Ed::Delete);
+        press(&mut s, Ed::Keep);
+        settle(&mut s);
+        let c = s.create.channel;
+        let Sound::Kit(k) = &s.create.project.channels[c].sound else { panic!("pads") };
+        assert!(k.cut.as_ref().unwrap().starts_with(dir.join("create")), "{:?}", k.cut);
+        let (a, b) = (k.slice(1).unwrap(), k.slice(2).unwrap());
+        assert!((a.0 - 1.0 / 3.0).abs() < 0.01 && (a.1 - 2.0 / 3.0).abs() < 0.01 && b.1 == 1.0, "{a:?} {b:?}");
         done(dir);
     }
 

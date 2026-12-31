@@ -521,6 +521,22 @@ impl Create {
         }
     }
 
+    /// Where a sound of so many steps carried to `at` would go, drawn on the song, and that in words.
+    pub(super) fn drop_look(&self, p: &mut Painter, steps: u32, at: (f32, f32)) -> String {
+        let (from, track) = self.drop_spot(at);
+        let name = self.track_name(track);
+        if !self.free(track) {
+            return format!("{name} is locked");
+        }
+        let g = self.lanes;
+        let x = |step: f32| (g.r.x + (step - g.x0) * g.px).clamp(g.r.x, g.r.x + g.r.w);
+        let start = from as f32 / STEP as f32;
+        let (y, h) = self.track_box(track);
+        let (a, b, low) = (x(start), x(start + steps.max(1) as f32), (y + h).min(g.r.y + g.r.h));
+        p.outlined(a, y + 2.0, (b - a).max(3.0), (low - y - 5.0).max(3.0), 4.0, fade(SUGAR, 0x30), 1.5, SUGAR);
+        format!("{}, {name}", self.place_words(from))
+    }
+
     /// The song's tempo lane in `r` (the song from `x`): its curve, points and metre changes, named at the left.
     fn tempo_lane(&mut self, p: &mut Painter, s: &mut State, r: Rect, x: f32) {
         let (pr, px, x0) = (&self.project, self.song_px, self.song_x);

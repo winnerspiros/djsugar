@@ -24,6 +24,8 @@ pub struct Carry {
     pub name: String,
     pub what: Browsed,
     pub at: (f32, f32),
+    /// How many steps of the song a file takes.
+    pub steps: u32,
 }
 
 /// Where a carried sound would land.
@@ -56,7 +58,11 @@ impl Create {
             return false;
         }
         let Some((name, what)) = self.browsed(s, i) else { return false };
-        self.carry = Some(Box::new(Carry { name, what, at }));
+        let steps = match &what {
+            Browsed::File(f) if self.section == SONG => self.steps_of(f),
+            _ => 0,
+        };
+        self.carry = Some(Box::new(Carry { name, what, at, steps }));
         true
     }
 
@@ -145,7 +151,8 @@ impl Create {
             Some(Land::On(i, r)) => (format!("Replace {}", self.project.channels[i].name), Some(inner(r))),
             Some(Land::New) => ("New channel".into(), Some(inner(self.bars.areas[0]))),
             Some(Land::Pad(i, r)) => (format!("Onto pad {}", i + 1), Some(inner(r))),
-            Some(Land::Song) => ("Onto the song".into(), Some(inner(self.bars.areas[2]))),
+            Some(Land::Song) if matches!(c.what, Browsed::Sound(_)) => ("New channel".into(), None),
+            Some(Land::Song) => (self.drop_look(p, c.steps, c.at), None),
             None => ("Let go to put it back".into(), None),
         };
         if let Some(r) = lit {

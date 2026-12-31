@@ -481,6 +481,8 @@ pub struct Built {
     /// By channel; None for a sample that would not decode.
     pub tracks: Vec<Option<u16>>,
     pub strips: Vec<u16>,
+    /// How long a step of each channel sounds, where that is as long as its sample.
+    pub rings: Vec<Option<i64>>,
 }
 
 /// The engine's knob for the project's knob `id`, and its value there at `place` (0 to 1): what to send while it is
@@ -598,6 +600,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     let whole: Vec<u32> = p.patterns.iter().map(|q| q.ticks() / STEP).collect();
     let alone = |strip: usize| p.strips.get(strip).is_some_and(|s| s.solo);
     let mut tracks = vec![None; p.channels.len()];
+    let mut rings = vec![None; p.channels.len()];
     for (ci, ch) in p.channels.iter().enumerate() {
         let file = match &ch.sound {
             Sound::Sample(path, edit) => sample(&mut sp, &mut bank, decoded, path, edit),
@@ -617,6 +620,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             let frames = slices.first().map_or(s.len(), |x| x.1 - x.0);
             Some((frames as f64 / f64::from(s.rate) * bpm / 60.0 * studio::PPQ as f64).ceil() as i64)
         });
+        rings[ci] = ring;
         // Its own notes and those of the channels it is layered under.
         let from =
             (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
@@ -640,7 +644,6 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let mut t = track(id, &ch.name, source);
         t.figure = ch.play.figure((p.root, p.scale), p.swing, ch.pitched());
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
-        t.strip.solo = ch.solo || alone(ch.strip);
         t.strip.output = into(ch.strip);
         let voice = play::Voice::new(p, ci, ring);
         let to = |&o: &usize| strips.get(o).copied().unwrap_or(0);
@@ -648,6 +651,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             Sound::Kit(kit) => kit.strips().iter().map(to).collect(),
             _ => ch.outputs.iter().map(to).collect(),
         };
+        // Its strip heard alone, what goes to others stays out; heard alone itself, all of it is in.
+        t.strip.solo = ch.solo || (t.outputs.is_empty() && alone(ch.strip));
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
@@ -745,7 +750,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         }
     }
     decoded.settle();
-    Built { project: sp, bank, tracks, strips }
+    Built { project: sp, bank, tracks, strips, rings }
 }
 
 /// The studio at `rate`, with the helper its plugins run in. A render's threads stay behind the decks' sound.
@@ -844,14 +849,21 @@ mod tests {
         to_studio(p, &clips(p, What::Song), 0, &mut Decoded::default())
     }
 
+    /// A file of a test, gone with it.
+    struct Lent(PathBuf);
+
+    impl Drop for Lent {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     /// `secs` of a tone in a file of its own.
-    fn tone(name: &str, secs: u32) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("create-crew-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
+    fn tone(name: &str, secs: u32) -> Lent {
+        let path = std::env::temp_dir().join(format!("create-crew-{}-{name}", std::process::id()));
         let flat: Vec<f32> = (0..secs * RATE).flat_map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect();
         std::fs::write(&path, crate::sounds::wav(2, RATE, &flat)).unwrap();
-        path
+        Lent(path)
     }
 
     fn audio(b: &Built) -> Option<(AudioClip, usize)> {
@@ -874,9 +886,9 @@ mod tests {
 
     #[test]
     fn a_long_song_never_holds_a_live_build_and_plays_in_time_until_it_is_stretched() {
-        let path = tone("Long.wav", 16);
+        let file = tone("Long.wav", 16);
         let mut p = Project { bpm: 120.0, clips: Vec::new(), ..Project::default() };
-        p.clips.push(Clip { fit: true, tempo: 100.0, offset: 8, ..Clip::new(0, 0, 64, Kind::Audio(path)) });
+        p.clips.push(Clip { fit: true, tempo: 100.0, offset: 8, ..Clip::new(0, 0, 64, Kind::Audio(file.0.clone())) });
         let mut d = Decoded::live();
         assert!(audio(&to_studio(&p, &p.clips, 0, &mut d)).is_none() && d.busy(), "the build goes on without it");
         while !d.collect() {
@@ -1094,6 +1106,16 @@ mod tests {
         assert!((peak(&p, 3) / loud - 0.5).abs() < 0.02, "{} of {loud}", peak(&p, 3));
         p.channels[c].mute = true;
         assert!(peak(&p, 3) < loud * 0.02);
+        // Its channel's strip alone leaves the snare out, its own or the channel alone lets it through.
+        p.channels[c].mute = false;
+        p.channels[c].volume *= 2.0;
+        p.channels[c].strip = 1;
+        p.strips[1].solo = true;
+        assert!(peak(&p, 0) < loud * 0.02, "{}", peak(&p, 0));
+        (p.strips[1].solo, p.strips[3].solo) = (false, true);
+        assert!(peak(&p, 0) > loud * 0.5);
+        (p.strips[3].solo, p.channels[c].solo) = (false, true);
+        assert!(peak(&p, 0) > loud * 0.5);
     }
 
     #[test]

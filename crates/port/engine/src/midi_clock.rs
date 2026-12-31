@@ -599,26 +599,47 @@ impl Timecoder {
     }
 }
 
-/// The machine commands that go with `events`, the clock's Start, Continue and Stop: recorders that know no clock are
-/// sent to the same place and played and stopped with it.
-fn machine(events: &[Timed], snap: Option<Snapshot>) -> Vec<Timed> {
-    let mut out = Vec::new();
-    for &(t, m) in events {
-        match m {
-            Message::Start | Message::Continue => {
-                if let Some(s) = snap {
-                    let at = (s.seconds + (t - s.heard_at) / 1e6).max(0.0);
-                    // A place's own four bytes: its rate and hours, minutes, seconds and frames.
-                    let time = crate::mtc::full(crate::mtc::Time::from_seconds(at, TIMECODE_RATE), TIMECODE_RATE);
-                    out.push((t, Message::Locate([time[5], time[6], time[7], time[8]])));
-                }
-                out.push((t, Message::Machine(2)));
+/// The machine commands that go with the clock, for recorders that know none: sent to the same place and played and
+/// stopped with the music, which the clock may outlast.
+#[derive(Default)]
+struct Machine {
+    rolling: bool,
+}
+
+impl Machine {
+    /// Adds what goes with `events`, the clock's messages from now on; `ticking` between its Start and Stop.
+    fn follow(&mut self, events: &mut Vec<Timed>, snap: Option<Snapshot>, on: bool, ticking: bool, now: f64) {
+        let mut out = Vec::new();
+        let place = |t: f64, out: &mut Vec<Timed>| {
+            if let Some(s) = snap {
+                let at = (s.seconds + (t - s.heard_at) / 1e6).max(0.0);
+                // A place's own four bytes: its rate and hours, minutes, seconds and frames.
+                let time = crate::mtc::full(crate::mtc::Time::from_seconds(at, TIMECODE_RATE), TIMECODE_RATE);
+                out.push((t, Message::Locate([time[5], time[6], time[7], time[8]])));
             }
-            Message::Stop => out.push((t, Message::Machine(1))),
-            _ => {}
+            out.push((t, Message::Machine(2)));
+        };
+        for &(t, m) in events.iter().filter(|_| on) {
+            match m {
+                Message::Start | Message::Continue => {
+                    place(t, &mut out);
+                    self.rolling = true;
+                }
+                Message::Stop if std::mem::take(&mut self.rolling) => out.push((t, Message::Machine(1))),
+                _ => {}
+            }
         }
+        let playing = snap.is_some_and(|s| s.playing());
+        if self.rolling && !(on && playing) {
+            out.push((now, Message::Machine(1)));
+            self.rolling = false;
+        } else if on && playing && ticking && !self.rolling {
+            // The clock ran on while the music stood still.
+            place(now, &mut out);
+            self.rolling = true;
+        }
+        events.extend(out);
     }
-    out
 }
 
 /// The clock thread's work, apart from opening ports, so a test can drive
@@ -626,6 +647,7 @@ fn machine(events: &[Timed], snap: Option<Snapshot>) -> Vec<Timed> {
 struct Sender {
     generator: Generator,
     timecode: Timecoder,
+    machine: Machine,
     outputs: Vec<Output>,
     events: Vec<Timed>,
 }
@@ -641,10 +663,7 @@ impl Sender {
         let horizon = now + self.lookahead();
         self.events.clear();
         self.generator.poll(snap, enabled, keep_running, now, horizon, &mut self.events);
-        if mmc {
-            let commands = machine(&self.events, snap);
-            self.events.extend(commands);
-        }
+        self.machine.follow(&mut self.events, snap, mmc, self.generator.running(), now);
         self.timecode.poll(snap, timecode, now, horizon, &mut self.events);
         self.events.sort_by(|a, b| a.0.total_cmp(&b.0));
         for o in &mut self.outputs {
@@ -743,6 +762,7 @@ fn run(
     let mut sender = Sender {
         generator: Generator::default(),
         timecode: Timecoder::default(),
+        machine: Machine::default(),
         outputs: Vec::new(),
         events: Vec::new(),
     };
@@ -771,10 +791,12 @@ fn run(
                 .collect();
             // Gear on a dropped output shouldn't keep playing.
             for mut o in old {
-                if let Some(sink) = o.sink.as_mut()
-                    && sender.generator.running()
-                {
+                let Some(sink) = o.sink.as_mut() else { continue };
+                if sender.generator.running() {
                     sink.send(&Message::Stop.bytes());
+                }
+                if sender.machine.rolling {
+                    sink.send(&Message::Machine(1).bytes());
                 }
             }
             *shared.status.lock().unwrap() = sender
@@ -893,13 +915,29 @@ mod tests {
     }
 
     #[test]
-    fn recorders_are_sent_to_the_place_and_played_with_the_clock() {
-        let at = snap(1e6, 8.0, 120.0);
-        let out = machine(&[(1e6, Message::Clock), (1.5e6, Message::Continue), (2e6, Message::Stop)], at);
+    fn recorders_are_sent_to_the_place_and_played_and_stopped_with_the_music() {
+        let song = |playing: bool| {
+            let tempo = if playing { 120.0 } else { 0.0 };
+            Some(Snapshot { heard_at: 1e6, beat: 8.0, tempo, seconds: 4.0, song: true })
+        };
+        let mut m = Machine::default();
+        let mut go = |events: &[Timed], playing, on, now| {
+            let mut all = events.to_vec();
+            m.follow(&mut all, song(playing), on, true, now);
+            all.split_off(events.len())
+        };
+        let out = go(&[(1e6, Message::Clock), (1.5e6, Message::Continue)], true, true, 1e6);
         // Beat 8 at 120 is four seconds in, and it plays half a second on.
         assert_eq!(out[0].1.bytes(), [0xF0, 0x7F, 0x7F, 0x06, 0x44, 0x06, 0x01, 0x20, 0, 4, 12, 0, 0xF7]);
-        assert_eq!(out[1..], [(1.5e6, Message::Machine(2)), (2e6, Message::Machine(1))]);
-        assert_eq!(out[2].1.bytes(), [0xF0, 0x7F, 0x7F, 0x06, 1, 0xF7]);
+        assert_eq!(out[1..], [(1.5e6, Message::Machine(2))]);
+        assert_eq!(go(&[(2e6, Message::Stop)], false, true, 2e6), [(2e6, Message::Machine(1))]);
+        assert_eq!(Message::Machine(1).bytes(), [0xF0, 0x7F, 0x7F, 0x06, 1, 0xF7]);
+        // A clock kept on over a stop: the recorder stops all the same, and goes on with the music.
+        assert_eq!(go(&[(3e6, Message::Clock)], true, true, 3e6).len(), 2);
+        assert_eq!(go(&[(4e6, Message::Clock)], false, true, 4e6), [(4e6, Message::Machine(1))]);
+        assert!(go(&[(5e6, Message::Clock)], false, true, 5e6).is_empty());
+        assert_eq!(go(&[], true, true, 6e6).len(), 2);
+        assert_eq!(go(&[], true, false, 7e6), [(7e6, Message::Machine(1))], "turned off while it rolls");
     }
 
     #[test]
@@ -1091,6 +1129,7 @@ mod tests {
         let mut sender = Sender {
             generator: Generator::default(),
             timecode: Timecoder::default(),
+            machine: Machine::default(),
             outputs: vec![Output {
                 config: OutputConfig { port: "test".into(), offset_ms: 0.0 },
                 sink: Some(Box::new(Recorder(sent.clone(), clock.clone()))),

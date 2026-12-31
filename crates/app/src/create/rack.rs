@@ -12,6 +12,7 @@ use djsugar_studio::instrument::wavetable::{OWN, Sheet, TABLES};
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
+use super::devices::To;
 use super::pads::Kit;
 use super::render::TICK;
 use super::sound::{Edit, Slicing};
@@ -56,7 +57,7 @@ pub struct MidiOut {
     pub program: Option<u8>,
     pub bank: Option<u16>,
     /// Its knobs: MIDI controllers, and where those turned stand. The others are not sent.
-    pub controls: Vec<(u8, Option<u8>)>,
+    pub controls: Vec<(u8, Option<f32>)>,
 }
 
 pub const DRUMS: [&str; 6] = ["Kick", "Snare", "Clap", "Hat", "Open hat", "Tom"];
@@ -412,7 +413,7 @@ impl Channel {
     pub fn pitched(&self) -> bool {
         match self.spec().map(|s| s.kind) {
             Some(Inst::Drums) => false,
-            Some(Inst::Sampler { .. }) => self.step_key() == 60,
+            Some(Inst::Sampler { .. }) => !matches!(&self.sound, Sound::Sample(_, e) if e.slicing != Slicing::Whole),
             Some(Inst::Zones { .. }) => !matches!(self.sound, Sound::Kit(_)),
             _ => true,
         }
@@ -693,7 +694,11 @@ impl Project {
         if c >= self.channels.len() || self.channels.len() == 1 {
             return;
         }
-        self.channels.remove(c);
+        let gone = self.channels.remove(c).id;
+        // Its number may be another's one day: the keys that played it play what is open.
+        for z in self.zones.iter_mut().filter(|z| z.to == To::Channel(gone)) {
+            z.to = To::Open;
+        }
         for p in &mut self.patterns {
             p.rows(|r| r.drop_row(c));
         }
@@ -842,9 +847,10 @@ impl Project {
     }
 
     /// What channel `c`'s chord and arpeggio play, written as its notes in every pattern in place of its steps and
-    /// notes; how many. The channel's own chord and arpeggio are left for the caller to take off.
-    pub fn figure_to_notes(&mut self, c: usize) -> usize {
-        let made: Vec<Vec<Note>> = self.patterns.iter().map(|q| super::play::worked_out(self, q, c)).collect();
+    /// notes; how many. A step sounds for `ring` where that is as long as its sample. The channel's own chord and
+    /// arpeggio are left for the caller to take off.
+    pub fn figure_to_notes(&mut self, c: usize, ring: Option<i64>) -> usize {
+        let made: Vec<Vec<Note>> = self.patterns.iter().map(|q| super::play::worked_out(self, q, c, ring)).collect();
         let count = made.iter().map(Vec::len).sum();
         for (q, notes) in self.patterns.iter_mut().zip(made) {
             q.steps[c].fill(0);
@@ -867,7 +873,15 @@ impl Project {
         let n = self.patterns.len();
         self.patterns.push(p);
         for (c, ch) in from.channels.iter().enumerate().filter(|(c, _)| !theirs.is_empty(*c)) {
-            let same = |o: &Channel| o.name == ch.name && o.sound == ch.sound;
+            // The strips a kit's pads went to there do not come along, so they make it no other.
+            let bare = |c: &Channel| {
+                let mut c = c.clone();
+                c.pad_strips(|_| None);
+                c.sound
+            };
+            let kits =
+                |o: &Channel| matches!((&o.sound, &ch.sound), (Sound::Kit(_), Sound::Kit(_))) && bare(o) == bare(ch);
+            let same = |o: &Channel| o.name == ch.name && (o.sound == ch.sound || kits(o));
             let to = self.channels.iter().position(same).unwrap_or_else(|| {
                 let to = self.add_channel(&ch.name, ch.sound.clone());
                 // Its own way of playing comes along; what it was routed to and layered on does not.
@@ -899,6 +913,21 @@ mod tests {
     #[test]
     fn moving_cloning_and_removing_a_channel_keeps_what_names_it() {
         let mut p = Project::default();
+        // Keys and controls of the gear: those of the channel taken away go, the rest go along.
+        let mut q = Project::default();
+        let last = q.add_channel("New", Sound::Bass808);
+        q.add_zone("Keys", false);
+        q.zones[0].to = To::Channel(q.channels[last].id);
+        let tie = |strip: usize| {
+            let id = ParamId::new(strip as u16, Slot::Source, 0);
+            format!("{}\tcc 0 1\tabsolute\t0\t1\t0\t", id.pack())
+        };
+        let open = usize::from(super::super::links::OPEN);
+        q.ties = vec![tie(last), tie(2), tie(open)];
+        q.remove_channel(1);
+        assert_eq!(q.ties, [tie(last - 1), tie(1), tie(open)]);
+        q.remove_channel(last - 1);
+        assert_eq!((q.zones[0].to, q.ties.len()), (To::Open, 2));
         p.channels[0].layers = vec![4];
         p.strips[2].inserts[0] = Insert { key: Some(0), ..Insert::new(6) };
         p.clips.push(Clip::new(1, 0, 16, ride(4)));
@@ -997,5 +1026,13 @@ mod tests {
         let n = a.take_pattern(&b, 0).unwrap();
         assert_eq!((a.channels.len(), a.channels[5].name.as_str()), (6, "Pad"));
         assert_eq!((a.patterns[n].steps[0][0], a.patterns[n].notes[5].len()), (100, 1));
+        // A kit with a pad on a strip there is one channel here, however many patterns play it.
+        let mut kit = Kit::drums();
+        kit.pads[2].strip = Some(3);
+        let k = b.add_channel("Kit", Sound::Kit(kit));
+        b.patterns[0].notes[k].push(Note::new(0, 24, 38, 90));
+        a.take_pattern(&b, 0).unwrap();
+        a.take_pattern(&b, 0).unwrap();
+        assert_eq!(a.channels.len(), 7);
     }
 }

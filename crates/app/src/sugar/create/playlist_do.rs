@@ -185,6 +185,10 @@ impl Create {
                 self.touch.lane_edit = false;
                 return self.cut_at((at * STEP as f32) as u32, |i, _| v.is_empty() || v.contains(&i));
             }
+            Ct::SplitBox => {
+                self.touch.lane_edit = false;
+                return self.cut_box();
+            }
             Ct::Bounce => return self.bounce(s),
             Ct::Stems => return self.split_stems(s),
             Ct::Halve => return self.right_tempo(s, 0.5),
@@ -213,6 +217,15 @@ impl Create {
             Ct::Unique => {
                 p.make_unique(&v);
             }
+            Ct::Reverse | Ct::Fit | Ct::Plain => {
+                for i in v.into_iter().filter(|&i| audio(&self.project.clips[i])).collect::<Vec<_>>() {
+                    self.same_part(i, |q| match c {
+                        Ct::Reverse => q.reverse = !first.reverse,
+                        Ct::Fit => q.fit = !first.fit,
+                        _ => (q.gain, q.clip_pan, q.pitch, q.speed, q.fades) = (1.0, 0.0, 0.0, 1.0, (0, 0)),
+                    });
+                }
+            }
             Ct::Parts => self.split_parts(s, &v),
             Ct::Merge => match p.merge_clips(&v) {
                 Some(i) => self.choose(vec![i], Some(i)),
@@ -224,12 +237,7 @@ impl Create {
                     match c {
                         Ct::Mute => q.mute = !first.mute,
                         Ct::Colour(n) => q.colour = n,
-                        Ct::Reverse if audio(q) => q.reverse = !first.reverse,
-                        Ct::Fit if audio(q) => q.fit = !first.fit,
                         Ct::Curve(n) if audio(q) => q.curve = n,
-                        Ct::Plain if audio(q) => {
-                            (q.gain, q.clip_pan, q.pitch, q.speed, q.fades) = (1.0, 0.0, 0.0, 1.0, (0, 0));
-                        }
                         Ct::Take(n) => {
                             if let (Kind::Audio(path), Some(t)) = (&mut q.kind, q.takes.get(usize::from(n))) {
                                 path.clone_from(t);

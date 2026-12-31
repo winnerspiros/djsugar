@@ -32,13 +32,36 @@ impl Songs for Fake {
 }
 
 /// A fresh folder of its own: tests running at once with the same name do not clear each other's.
-pub(crate) fn dir(name: &str) -> PathBuf {
+pub(crate) fn dir(name: &str) -> Temp {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let d = std::env::temp_dir().join(format!("djsugar-mix-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    Temp(d)
+}
+
+/// A folder taken away with what is in it once the test is done with it, passed or failed.
+pub(crate) struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for Temp {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Temp {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
 }
 
 /// A mono song as a 16-bit stereo WAV at the synthesiser's rate.

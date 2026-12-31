@@ -136,9 +136,9 @@ impl Create {
     }
 
     /// Turns the control called `name` by the gear's knob, now at `v`: by as much as the knob moved, so nothing
-    /// jumps. An endless one tells its steps about the middle.
-    pub(super) fn turned_by_gear(&mut self, s: &mut State, name: &str, v: f32, endless: bool) {
-        let was = if endless { Some(0.5) } else { self.midi.touches.last.insert(name.to_owned(), v) };
+    /// jumps. An endless one tells its steps about `middle`.
+    pub(super) fn turned_by_gear(&mut self, s: &mut State, name: &str, v: f32, middle: Option<f32>) {
+        let was = middle.or_else(|| self.midi.touches.last.insert(name.to_owned(), v));
         let by = (v - was.unwrap_or(v)) * TRAVEL;
         if by == 0.0 {
             return;
@@ -208,6 +208,8 @@ impl Create {
 mod tests {
     use super::super::rack::{Page, Rk};
     use super::super::tests::paint_at;
+    use djsugar_controllers::learn::Mode;
+
     use super::super::{MIXER, RACK};
     use super::*;
     use crate::state::View;
@@ -272,6 +274,14 @@ mod tests {
         s.with_create(|c, s| c.finger_up(s));
         s.with_create(|c, s| c.press(s, Cr::Undo));
         assert_eq!(s.create.project.swing, 0.5);
+        // An endless knob over half the way goes half as far a click, up as down.
+        s.create.links().change(0, |b| (b.mode, b.high) = (Mode::Relative, 0.5));
+        paint_at(&mut s, 1920.0, 1080.0);
+        for v in [1, 1, 1, 1, 127, 127] {
+            send(&mut s, [0xb0, 21, v]);
+        }
+        let got = s.create.project.swing;
+        assert!((got - (0.5 + 1.0 / 127.0)).abs() < 0.002, "{got}");
     }
 
     #[test]
