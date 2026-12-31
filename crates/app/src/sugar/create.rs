@@ -464,7 +464,7 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Trio", Inst::Trio),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
-            ("Organ", Inst::Organ),
+            ("Tone wheel organ", Inst::Organ),
             ("Piano", Inst::Piano),
             ("Electric piano", Inst::Epiano),
             ("Drum designer", Inst::Drum),
@@ -992,7 +992,9 @@ impl Create {
             (Cr::Shell(t), _) => self.shell_drag(t, (dx, dy)),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
-            (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
+            (Cr::Sound(sound::Sp::Preset(_) | sound::Sp::Own(_)), Some(Grab::Level(from))) => {
+                self.presets_drag(from, dy)
+            }
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
             (Cr::Fader(_), Some(Grab::Level(_))) => self.fader_drag(dy),
             (Cr::Turn(id), Some(Grab::Level(v))) => self.turn_drag(id, v, (dx, dy)),

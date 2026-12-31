@@ -1,5 +1,5 @@
 //! The SOUND section: the open channel's sound. A preset browser that plays each preset as it is picked, says
-//! which instrument plays it and keeps the starred ones together, a
+//! which instrument plays it and shows the browser's starred ones together with the sounds you kept yourself, a
 //! sample editor (trim, fades, reverse, gain, pitch, tempo and key fit, slices), recording from the mic, and
 //! a library song split into stems on the chip in one tap.
 
@@ -29,6 +29,11 @@ pub enum Sp {
     Star(u16),
     /// The favourites, of every family.
     Starred,
+    /// The open channel's sound, every knob where it stands, kept among the user's own.
+    Keep,
+    /// One of the user's own sounds, and the corner that forgets it.
+    Own(u16),
+    Forget(u16),
     /// The previous or next preset.
     Step(i8),
     Hear,
@@ -97,8 +102,8 @@ pub struct Panel {
     grid: Rect,
     scroll: f32,
     find: bool,
-    /// The favourite presets by their places, read from the store when first looked at.
-    stars: Option<Vec<u16>>,
+    /// The player's own sounds by name, and the count of the browser's changes they were read at.
+    own: Option<(u32, Vec<(String, PathBuf)>)>,
     look: Option<Look>,
     looking: Option<Arc<Mutex<Option<Look>>>>,
     split: Option<(String, Arc<Mutex<Option<Split>>>)>,
@@ -134,9 +139,9 @@ fn family_index(f: Family) -> u8 {
 /// What `Panel::family` is while the favourites are shown.
 const STARRED: u8 = Family::ALL.len() as u8;
 
-/// The favourite presets, by name, in the store.
-fn stars_file() -> Option<PathBuf> {
-    crate::store::dir().map(|d| d.join("create-favourites.json"))
+/// What the browser stars preset `n` under.
+fn star_key(n: usize) -> Option<String> {
+    Some(format!("sound {}", PRESETS.get(n)?.name))
 }
 
 /// A five-pointed star about `(x, y)`: bold when kept.
@@ -237,18 +242,23 @@ impl Create {
         match t {
             Sp::Family(f) => (self.panel.family, self.panel.scroll) = (f, 0.0),
             Sp::Starred => (self.panel.family, self.panel.scroll) = (STARRED, 0.0),
-            Sp::Star(n) => {
-                let stars = self.stars();
-                match stars.iter().position(|k| *k == n) {
-                    Some(k) => {
-                        stars.remove(k);
-                    }
-                    None => stars.push(n),
+            Sp::Own(_) => self.grab = Some(super::Grab::Level(self.panel.scroll)),
+            // The browser keeps it, as its own button does: the channel whole, samples and all.
+            Sp::Keep => {
+                self.browser_press(s, super::browser::Br::Keep);
+                (self.panel.family, self.panel.scroll) = (STARRED, 0.0);
+            }
+            Sp::Forget(n) => {
+                if let Some((_, file)) = self.own_sounds().get(usize::from(n)) {
+                    let _ = std::fs::remove_file(file);
+                    self.browser.changes += 1;
                 }
-                let names: Vec<&str> = stars.iter().filter_map(|k| Some(PRESETS.get(usize::from(*k))?.name)).collect();
-                let text = serde_json::to_string(&names).unwrap_or_default();
-                if let Some(Err(e)) = stars_file().map(|f| std::fs::write(f, text)) {
-                    say(s, format!("Could not keep it: {e}"));
+            }
+            // The browser's own stars, so a preset starred here is starred there.
+            Sp::Star(n) => {
+                if let Some(key) = star_key(usize::from(n)) {
+                    self.browser.kept().star(&key);
+                    self.browser.keep();
                 }
             }
             // Picked when the finger lifts, so the grid can be dragged along.
@@ -324,16 +334,26 @@ impl Create {
             self.set_preset(s, usize::from(n));
             self.panel.find = false;
         }
+        if let Sp::Own(n) = t
+            && let Some((_, file)) = self.own_sounds().get(usize::from(n)).cloned()
+        {
+            self.take_own(s, file);
+        }
     }
 
-    /// The favourite presets, as kept the last time.
-    fn stars(&mut self) -> &mut Vec<u16> {
-        self.panel.stars.get_or_insert_with(|| {
-            let text = stars_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-            let names: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
-            let place = |n: &String| PRESETS.iter().position(|p| p.name == n).map(|i| i as u16);
-            names.iter().filter_map(place).collect()
-        })
+    /// The player's own sounds, read again when the browser has kept or lost one.
+    fn own_sounds(&mut self) -> &[(String, PathBuf)] {
+        let now = self.browser.changes;
+        if self.panel.own.as_ref().is_none_or(|o| o.0 != now) {
+            self.panel.own = Some((now, crate::create::presets::all()));
+        }
+        self.panel.own.as_ref().map_or(&[], |o| &o.1)
+    }
+
+    /// The presets the browser has starred, by their places.
+    fn stars(&mut self) -> Vec<u16> {
+        let names = self.browser.kept().stars.iter().filter_map(|s| s.strip_prefix("sound "));
+        names.filter_map(|n| PRESETS.iter().position(|p| p.name == n)).map(|i| i as u16).collect()
     }
 
     /// The preset grid moved along by `dy` from where it was scrolled to `from`.
@@ -673,9 +693,10 @@ impl Create {
         chip(p, s, Rect::new(r.x + r.w - 2.0 * w - 14.0, y, w, 36.0), "<", false, Cr::Sound(Sp::Step(-1)));
         chip(p, s, Rect::new(r.x + r.w - w - 8.0, y, w, 36.0), ">", false, Cr::Sound(Sp::Step(1)));
         y += 44.0;
-        let stars = self.stars().clone();
+        let stars = self.stars();
         // Big tiles, as many across as fit at a thumb's width.
-        let cols = ((r.w - 16.0) / 170.0).floor().max(2.0);
+        // Wider on a wide screen, where each tile also says which instrument plays it.
+        let cols = ((r.w - 16.0) / if r.w >= 1100.0 { 236.0 } else { 170.0 }).floor().max(2.0);
         let tw = (r.w - 16.0 - (cols - 1.0) * 6.0) / cols;
         // Whole rows only, scrolled a row at a time, over the hint's line while no preset plays here.
         let line = ROW + 6.0;
@@ -683,14 +704,18 @@ impl Create {
             Some(family) => djsugar_studio::instrument::presets::of(*family).collect(),
             None => stars.iter().filter_map(|k| Some((usize::from(*k), PRESETS.get(usize::from(*k))?))).collect(),
         };
+        // Among the favourites: a tile that keeps the open sound, then the user's own, then the starred.
+        let own: Vec<String> =
+            if starred { self.own_sounds().iter().map(|o| o.0.clone()).collect() } else { Vec::new() };
+        let lead = if starred { 1 + own.len() } else { 0 };
         let low = r.y + r.h - if current.is_none() { 22.0 } else { 0.0 };
         let fit = ((low - y + 6.0) / line).floor().max(1.0);
-        let rows = (all.len() as f32 / cols).ceil();
+        let rows = ((lead + all.len()) as f32 / cols).ceil();
         let most = (rows - fit).max(0.0) * line;
         if std::mem::take(&mut self.panel.find)
             && let Some(k) = all.iter().position(|a| current == Some(a.0))
         {
-            let at = (k as f32 / cols).floor() * line;
+            let at = ((lead + k) as f32 / cols).floor() * line;
             self.panel.scroll = self.panel.scroll.clamp((at - (fit - 1.0) * line).max(0.0), at);
         }
         self.panel.scroll = self.panel.scroll.min(most);
@@ -701,13 +726,36 @@ impl Create {
             p.rect(x, y, 3.0, h, 1.5, kit::INK0);
             p.rect(x, y + h * first / rows, 3.0, h * fit / rows, 1.5, kit::TEXT3);
         }
-        for (k, &(i, preset)) in all.iter().enumerate() {
+        for k in 0..lead + all.len() {
             let row = (k as f32 / cols).floor() - first;
             if row < 0.0 || row >= fit {
                 continue;
             }
             let (cx, cy) = (r.x + 8.0 + (k as f32 % cols) * (tw + 6.0), y + row * line);
             let b = Rect::new(cx, cy, tw, ROW);
+            if k < lead {
+                // The tile that keeps, or one of the user's own with the corner that forgets it.
+                let t = if k == 0 { Sp::Keep } else { Sp::Own(k as u16 - 1) };
+                let (d, _) = kit::face(p, s, b, kit::Look::Plain, Target::Create(Cr::Sound(t)));
+                let (mark, name) =
+                    if k == 0 { (kit::Icon::Plus, "Keep this sound") } else { (kit::Icon::Sound, own[k - 1].as_str()) };
+                kit::icon(p, (d.x + 20.0, d.y + d.h * 0.5), 8.0, mark, SUGAR);
+                p.text_in(d.x + 38.0, d.y + d.h * 0.5 + 4.5, d.w - if k == 0 { 46.0 } else { 72.0 }, BODY, name);
+                hit(s, b, Target::Create(Cr::Sound(t)));
+                if k > 0 {
+                    let corner = Rect::new(b.x + b.w - TOUCH, b.y, TOUCH, b.h);
+                    kit::icon(
+                        p,
+                        (corner.x + TOUCH * 0.5, corner.y + corner.h * 0.5),
+                        6.0,
+                        kit::Icon::Close,
+                        kit::TEXT3,
+                    );
+                    hit(s, corner, Target::Create(Cr::Sound(Sp::Forget(k as u16 - 1))));
+                }
+                continue;
+            }
+            let (i, preset) = all[k - lead];
             let on = current == Some(i);
             let t = Target::Create(Cr::Sound(Sp::Preset(i as u16)));
             let (d, _) = kit::face(p, s, b, if on { kit::Look::On(SUGAR) } else { kit::Look::Plain }, t);
@@ -725,7 +773,7 @@ impl Create {
             star(p, (corner.x + TOUCH * 0.5, corner.y + corner.h * 0.5), 7.0, stars.contains(&(i as u16)));
             hit(s, corner, Target::Create(Cr::Sound(Sp::Star(i as u16))));
         }
-        let hint = match (starred && all.is_empty(), current) {
+        let hint = match (starred && all.is_empty() && own.is_empty(), current) {
             (true, _) => "Tap a preset's star to keep it here",
             (false, None) => "Tap a preset to hear it and play it on this channel",
             _ => "",
@@ -900,10 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn a_starred_preset_is_kept_among_the_favourites_until_its_star_is_tapped_again() {
-        let dir = std::env::temp_dir().join(format!("djsugar-stars-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::store::keep_in(Some(dir.clone()));
+    fn a_starred_preset_is_among_the_favourites_here_and_in_the_browser_until_its_star_is_tapped_again() {
         let mut s = state();
         let place = |name: &str| PRESETS.iter().position(|p| p.name == name).unwrap() as u16;
         let (pad, kick) = (place("Warm pad"), place("Kick 808"));
@@ -911,34 +956,111 @@ mod tests {
             press(&mut s, Sp::Family(family_index(Family::Pad)));
             super::super::tests::paint_at(&mut s, w, h);
             // Every star is a finger wide, on the screen, and on its own preset's tile.
-            for x in s.hits.iter().filter(|x| matches!(x.target, Target::Create(Cr::Sound(Sp::Star(_) | Sp::Starred))))
-            {
+            let stars =
+                |x: &&crate::state::Hit| matches!(x.target, Target::Create(Cr::Sound(Sp::Star(_) | Sp::Starred)));
+            for x in s.hits.iter().filter(stars) {
                 assert!(x.rect.w >= TOUCH - 0.5 && x.rect.x >= 0.0 && x.rect.x + x.rect.w <= w, "{:?}", x.rect);
             }
             let star = s.rect_of(Target::Create(Cr::Sound(Sp::Star(pad)))).expect("its star");
             let tile = s.hits.iter().find(|x| x.target == Target::Create(Cr::Sound(Sp::Preset(pad)))).unwrap().rect;
-            assert!(tile.hit(star.x + star.w * 0.5, star.y + star.h * 0.5));
-            assert_eq!(
-                s.over(star.x + star.w * 0.5, star.y + star.h * 0.5),
-                Some(Target::Create(Cr::Sound(Sp::Star(pad))))
-            );
+            let mid = (star.x + star.w * 0.5, star.y + star.h * 0.5);
+            assert!(tile.hit(mid.0, mid.1));
+            assert_eq!(s.over(mid.0, mid.1), Some(Target::Create(Cr::Sound(Sp::Star(pad)))));
         }
         let before = s.create.project.channels[s.create.channel].sound.clone();
         press(&mut s, Sp::Star(pad));
         press(&mut s, Sp::Star(kick));
         assert_eq!(s.create.project.channels[s.create.channel].sound, before, "a star picks no preset");
+        assert!(s.create.browser.kept().starred("sound Warm pad"), "the browser has it starred too");
         press(&mut s, Sp::Starred);
         super::super::tests::paint_at(&mut s, 772.0, 360.0);
         let shown = |s: &State, n: u16| s.rect_of(Target::Create(Cr::Sound(Sp::Preset(n)))).is_some();
         assert!(shown(&s, pad) && shown(&s, kick), "of any family");
-        // The next launch reads them back.
+        // A favourite of another family picked leaves the favourites shown.
+        press(&mut s, Sp::Preset(kick));
+        assert_eq!(s.create.project.channels[s.create.channel].sound, Sound::Preset(kick));
+        press(&mut s, Sp::Star(pad));
+        super::super::tests::paint_at(&mut s, 772.0, 360.0);
+        assert!(!shown(&s, pad) && shown(&s, kick));
+    }
+
+    #[test]
+    fn a_sound_made_with_the_knobs_is_kept_played_again_and_forgotten() {
+        use djsugar_studio::instrument::InstrumentSpec;
+        use djsugar_studio::param::{ParamId, Slot};
+
+        use crate::create::CHANNEL_KNOB;
+        let dir = std::env::temp_dir().join(format!("djsugar-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::keep_in(Some(dir.clone()));
+        let mut s = state();
+        // An organ with a drawbar pushed in, under a name of its own.
+        let c = s.create.channel;
+        let organ = InstrumentSpec::new(djsugar_studio::instrument::Kind::Organ);
+        s.create.project.set_sound(c, Sound::Studio(organ));
+        s.create.project.channels[c].name = "Sunday".into();
+        s.with_create(|cr, _| cr.project.set_learned(ParamId::new(c as u16, Slot::Source, CHANNEL_KNOB), 0.25));
+        let made = s.create.project.channels[c].spec().unwrap();
+        assert_eq!(made.value(0), 2.0);
+        press(&mut s, Sp::Keep);
+        // The next launch shows it among the favourites, a finger wide with its corner, and plays it on any channel.
         let mut next = state();
         press(&mut next, Sp::Starred);
+        for (w, h) in [(772.0, 360.0), (1920.0, 1080.0)] {
+            super::super::tests::paint_at(&mut next, w, h);
+            for t in [Sp::Keep, Sp::Own(0), Sp::Forget(0)] {
+                let r = next.rect_of(Target::Create(Cr::Sound(t))).unwrap_or_else(|| panic!("{t:?} at {w}"));
+                assert!(r.w >= TOUCH - 0.5 && r.h >= TOUCH - 0.5 && r.x >= 0.0 && r.x + r.w <= w, "{t:?}: {r:?}");
+            }
+            assert!(next.rect_of(Target::Create(Cr::Sound(Sp::Own(1)))).is_none(), "one sound was kept");
+        }
+        press(&mut next, Sp::Own(0));
+        let ch = &next.create.project.channels[next.create.channel];
+        assert_eq!((ch.name.as_str(), ch.spec().unwrap()), ("Sunday", made.clone()));
+        next.create_press(Cr::Undo, (0.0, 0.0));
+        assert_ne!(next.create.project.channels[next.create.channel].name, "Sunday", "undo takes it back");
+        press(&mut next, Sp::Forget(0));
         super::super::tests::paint_at(&mut next, 772.0, 360.0);
-        assert!(shown(&next, pad) && shown(&next, kick));
-        press(&mut next, Sp::Star(pad));
-        super::super::tests::paint_at(&mut next, 772.0, 360.0);
-        assert!(!shown(&next, pad) && shown(&next, kick));
+        assert!(next.rect_of(Target::Create(Cr::Sound(Sp::Own(0)))).is_none());
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "writes pictures"]
+    fn sound_shots() {
+        let Ok(out) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&out).unwrap();
+        let dir = std::env::temp_dir().join(format!("djsugar-sound-shots-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::keep_in(Some(dir.clone()));
+        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+            let mut s = state();
+            let place = |name: &str| PRESETS.iter().position(|p| p.name == name).unwrap();
+            for name in ["Warm pad", "Kick 808", "Grand piano", "Jazz drawbars"] {
+                press(&mut s, Sp::Star(place(name) as u16));
+            }
+            s.with_create(|c, s| c.set_preset(s, place("Stage tines")));
+            press(&mut s, Sp::Keep);
+            for (family, name) in [(Family::Keys, "keys"), (Family::Drum, "drum")] {
+                press(&mut s, Sp::Family(family_index(family)));
+                super::super::tests::shot(&mut s, (w, h, scale), &format!("{out}/sound-{name}-{tag}.png"));
+            }
+            press(&mut s, Sp::Starred);
+            super::super::tests::shot(&mut s, (w, h, scale), &format!("{out}/sound-favourites-{tag}.png"));
+            for (kind, name) in [
+                (djsugar_studio::instrument::Kind::Organ, "organ"),
+                (djsugar_studio::instrument::Kind::Piano, "piano"),
+                (djsugar_studio::instrument::Kind::Drum, "drum-knobs"),
+            ] {
+                let c = s.create.channel;
+                s.create.project.set_sound(c, Sound::Studio(djsugar_studio::instrument::InstrumentSpec::new(kind)));
+                s.create.fx.knobs = true;
+                super::super::tests::shot(&mut s, (w, h, scale), &format!("{out}/sound-{name}-{tag}.png"));
+                s.create.fx.knobs = false;
+            }
+        }
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }
