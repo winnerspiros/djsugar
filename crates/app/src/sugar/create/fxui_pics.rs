@@ -269,6 +269,15 @@ fn pads(kind: &EffectKind, spec: &EffectSpec) -> Option<(u8, u8)> {
         EffectKind::Gate => (3, 0),
         EffectKind::Duck => (2, 0),
         EffectKind::Width => (2, 0),
+        // The chains and the three-band tools by what shapes them most, not by their first two knobs.
+        EffectKind::Strip => (9, 10),
+        EffectKind::Rig => (3, 13),
+        EffectKind::Voice => (2, 6),
+        EffectKind::Drums => (0, 2),
+        EffectKind::Master => (4, 3),
+        EffectKind::Heat => (3, 4),
+        EffectKind::Imager => (4, 2),
+        EffectKind::Tilt => (1, 0),
         // Drawn, played by ear, or dragged by its own handles.
         EffectKind::StepGate
         | EffectKind::Replay
