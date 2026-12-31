@@ -24,6 +24,7 @@ mod kit;
 mod linear;
 mod looper;
 mod lows;
+mod lush;
 mod master;
 mod modulation;
 mod opto;
@@ -71,6 +72,7 @@ pub use imager::*;
 pub use linear::*;
 pub use looper::*;
 pub use lows::*;
+pub use lush::*;
 pub use master::*;
 pub use modulation::*;
 pub use opto::*;
@@ -312,6 +314,7 @@ effects! {
     Drums "Drums" Chain DRUMS_PARAMS Drums;
     Master "Master" Chain MASTER_PARAMS Master;
     Lows "Low end" Chain LOWS_PARAMS Lows;
+    Lush "Lush" Chain LUSH_PARAMS Lush;
 }
 
 impl EffectKind {
