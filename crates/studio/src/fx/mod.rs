@@ -8,6 +8,7 @@ mod dynamics;
 mod eq;
 mod filter;
 mod grain;
+mod heat;
 mod hush;
 mod imager;
 mod kit;
@@ -33,6 +34,7 @@ use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
 pub use grain::*;
+pub use heat::*;
 pub use hush::*;
 pub use imager::*;
 pub use linear::*;
@@ -238,6 +240,7 @@ effects! {
     Grain "Grain" Delay GRAIN_PARAMS Grain;
     Smear "Smear" Filter SMEAR_PARAMS Smear;
     Imager "Imager" Stereo IMAGER_PARAMS Imager;
+    Heat "Heat" Drive HEAT_PARAMS Heat;
 }
 
 impl EffectKind {
@@ -364,6 +367,7 @@ impl EffectSpec {
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
             (EffectKind::Grain, 9) => &SWITCH,
             (EffectKind::Imager, 5) => &SOLOS,
+            (EffectKind::Heat, 8) => &HEATS,
             _ => return None,
         })
     }
