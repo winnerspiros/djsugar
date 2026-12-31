@@ -773,7 +773,7 @@ impl Create {
             Ed::Done => {
                 if e.dirty() && e.leaving.is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
                     e.leaving = Some(crate::clock::now());
-                    return say(s, "Not kept yet: tap DONE again to leave it".into());
+                    return say(s, "Not kept yet: tap Done again to leave it".into());
                 }
                 self.editor.open = None;
                 if let Some(d) = &mut self.booth {
@@ -855,7 +855,7 @@ impl Create {
             Ed::Each => {
                 e.each ^= true;
                 if e.each && e.doc().regions(&e.span()).len() < 2 {
-                    say(s, "Work goes to each slice by itself: mark some with BEATS, HITS or MARK".into());
+                    say(s, "Work goes to each slice by itself: mark some with Beats, Hits or Mark".into());
                 }
             }
             Ed::Again => {
@@ -1013,7 +1013,7 @@ impl Create {
             _ => vec![e.span()],
         };
         if to == Where::Channels && !(2..=CHANNELS).contains(&spans.len()) {
-            return say(s, format!("Mark 2 to {CHANNELS} slices first, with BEATS, HITS or MARK"));
+            return say(s, format!("Mark 2 to {CHANNELS} slices first, with Beats, Hits or Mark"));
         }
         e.save(to, spans.into_iter().enumerate().map(|(k, r)| (file(k + 1), r)).collect());
     }
@@ -1479,7 +1479,7 @@ mod tests {
         assert!(ed(&mut s).doc().read(0..RATE).left.windows(2).all(|w| w[1] >= w[0]), "as it was");
         s.create_press(Cr::Undo, (0.0, 0.0));
         s.create_press(Cr::Undo, (0.0, 0.0));
-        assert_eq!((ed(&mut s).hist.at(), ed(&mut s).doc().len()), (0, RATE), "the transport's UNDO steps the editor");
+        assert_eq!((ed(&mut s).hist.at(), ed(&mut s).doc().len()), (0, RATE), "the transport's Undo steps the editor");
         s.create_press(Cr::Redo, (0.0, 0.0));
         press(&mut s, Ed::Keep);
         settle(&mut s);

@@ -11,7 +11,8 @@ use djsugar_studio::instrument::presets::{Family, PRESETS};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
-use super::{BODY, Cr, Create, DIM, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
+use super::{BODY, Cr, Create, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
+use crate::create::look;
 use crate::create::sound::{Edit, Heard, Slicing, hear};
 use crate::create::{Note, STEP, Sound};
 use crate::state::{State, Target};
@@ -433,9 +434,15 @@ impl Create {
         let (mut x, y) = (r.x + 8.0, r.y + 4.0);
         let ch = &self.project.channels[self.channel];
         let name = ch.name.clone();
-        p.text_in(x, y + 24.0, 160.0, Style { colour: TEXT, ..BODY }, &name);
+        let (mark, _, kind) = super::sound_mark(&self.project.channels[self.channel].sound);
+        kit::badge(p, Rect::new(x, y, 36.0, 36.0), mark, look::hue(self.channel));
+        p.text_in(x + 46.0, y + 17.0, 114.0, kit::TITLE, &name);
+        p.text_in(x + 46.0, y + 32.0, 114.0, kit::CAPTION, kind);
         x += 168.0;
-        x = chip(p, s, Rect::new(x, y, 84.0, 36.0), "Hear", false, Cr::Sound(Sp::Hear)) + 6.0;
+        let hear = Target::Create(Cr::Sound(Sp::Hear));
+        let face = (Some(kit::Icon::Play), "Hear");
+        kit::tool(p, s, Rect::new(x, y, 84.0, 36.0), face, kit::Look::Main(SUGAR), hear);
+        x += 90.0;
         let on = self.rec.recording();
         let rec = if on { format!("Stop {:.1}s", self.rec.seconds()) } else { "Record".to_owned() };
         let rx = x;
@@ -451,7 +458,7 @@ impl Create {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
         self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
-        let body = Rect::new(r.x, y + 42.0, r.w, r.h - 46.0);
+        let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
         if self.knobs_shown() {
             return self.synth_panel(p, s, body);
         }
@@ -517,13 +524,20 @@ impl Create {
             let (cx, cy) = (r.x + 8.0 + (k as f32 % cols) * (tw + 6.0), y + row * line);
             let b = Rect::new(cx, cy, tw, ROW);
             let on = current == Some(i);
-            p.rect(b.x, b.y, b.w, b.h, 8.0, if on { SUGAR } else { kit::INK3 });
-            let ink = if on { super::ON_SUGAR } else { TEXT };
-            p.text_in(b.x + 12.0, b.y + b.h * 0.5 + 4.0, b.w - 24.0, Style { colour: ink, ..BODY }, preset.name);
+            let t = Target::Create(Cr::Sound(Sp::Preset(i as u16)));
+            let (d, _) = kit::face(p, s, b, if on { kit::Look::On(SUGAR) } else { kit::Look::Plain }, t);
+            let (mark, hue, _) = super::sound_mark(&Sound::Preset(i as u16));
+            kit::icon(p, (d.x + 20.0, d.y + d.h * 0.5), 8.0, mark, hue);
+            p.text_in(d.x + 38.0, d.y + d.h * 0.5 + 4.5, d.w - 46.0, BODY, preset.name);
             hit(s, b, Target::Create(Cr::Sound(Sp::Preset(i as u16))));
         }
         if current.is_none() {
-            p.text(r.x + 10.0, r.y + r.h - 10.0, SMALL, "Tap a preset to hear it and play it on this channel");
+            p.text(
+                r.x + 10.0,
+                r.y + r.h - 10.0,
+                Style { colour: kit::TEXT3, ..SMALL },
+                "Tap a preset to hear it and play it on this channel",
+            );
         }
     }
 
@@ -545,18 +559,14 @@ impl Create {
         // The waveform: the part kept bright, slices and fades drawn over it.
         let wave = Rect::new(r.x + 8.0, r.y + 20.0, r.w - 16.0, (r.h * 0.4).clamp(96.0, 180.0));
         self.panel.wave = wave;
-        p.rect(wave.x, wave.y, wave.w, wave.h, 8.0, kit::INK0);
+        kit::well(p, wave);
         let (a, b) = (e.start.min(e.end), e.start.max(e.end));
         if let Some((_, peaks, secs, _, _)) = &self.panel.look {
-            let mid = wave.y + wave.h * 0.5;
-            let bw = wave.w / peaks.len() as f32;
-            for (i, &v) in peaks.iter().enumerate() {
-                let u = i as f32 / peaks.len() as f32;
+            let hue = look::hue(self.channel);
+            look::waveform(p, wave, peaks, |u| {
                 let at = if e.reverse { a + b - u } else { u };
-                let kept = (a..=b).contains(&at);
-                let h = (v.min(1.0) * wave.h * 0.45).max(1.0);
-                p.rect(wave.x + i as f32 * bw, mid - h, bw.max(1.0), h * 2.0, 0.0, if kept { SUGAR } else { DIM });
-            }
+                if (a..=b).contains(&at) { hue } else { kit::LINE }
+            });
             let span = (b - a) * secs;
             let fade_w = |ms: u16| (f32::from(ms) / 1000.0 / span.max(0.01)).min(1.0) * (b - a) * wave.w;
             let (x0, x1) = (wave.x + a * wave.w, wave.x + b * wave.w);
@@ -776,7 +786,7 @@ mod tests {
                 let t = if sampled { Sp::Reverse } else { Sp::Preset(0) };
                 let r = s.rect_of(Target::Create(Cr::Sound(t))).unwrap_or_else(|| panic!("{t:?} at {w}"));
                 assert!(r.h >= 36.0 && r.x + r.w <= w + 0.5, "{t:?} at {w}: {r:?}");
-                let hear = s.rect_of(Target::Create(Cr::Sound(Sp::Hear))).expect("HEAR is drawn");
+                let hear = s.rect_of(Target::Create(Cr::Sound(Sp::Hear))).expect("Hear is drawn");
                 assert!(hear.w >= TOUCH);
             }
         }

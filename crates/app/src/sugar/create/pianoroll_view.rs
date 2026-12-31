@@ -14,7 +14,6 @@ use super::{Cr, Create, WIDE};
 use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
-use crate::theme;
 
 /// The keyboard's width, the ruler's height, the overview's, and the seam's between notes and lane.
 const KEYS: f32 = TOUCH + 4.0;
@@ -152,7 +151,7 @@ impl Create {
         }
         // The corner over the keys names the chord chosen, or playing.
         let corner = Rect::new(r.x, g.y - RULER, KEYS - 2.0, RULER);
-        p.rect(corner.x, corner.y, corner.w, corner.h, 0.0, theme::CONTROL);
+        p.rect(corner.x, corner.y, corner.w, corner.h, 0.0, kit::INK2);
         if let Some(name) = said {
             kit::centred(p, corner, Style { colour: kit::SUGAR, ..TINY }, &name);
         }
@@ -188,9 +187,9 @@ impl Create {
         let bw = 64.0;
         p.text(r.x + S3, y + 28.0, Style { colour: kit::SUGAR, ..kit::TITLE }, tool.name());
         let mut x = r.x + r.w - S2 - bw;
-        kit::button(p, s, Rect::new(x, y, bw, TOUCH), "Keep", Look::On(kit::SUGAR), t(Pr::Done(true)));
+        kit::button(p, s, Rect::new(x, y, bw, TOUCH), "Keep", Look::Main(kit::SUGAR), t(Pr::Done(true)));
         x -= TOUCH + S1;
-        kit::button(p, s, Rect::new(x, y, TOUCH, TOUCH), "X", Look::Plain, t(Pr::Done(false)));
+        kit::icon_button(p, s, Rect::new(x, y, TOUCH, TOUCH), kit::Icon::Close, Look::Plain, t(Pr::Done(false)));
         x -= TOUCH + S1;
         if x > r.x + S3 + p.text_width(kit::TITLE, tool.name()) + S1 {
             kit::button(p, s, Rect::new(x, y, TOUCH, TOUCH), "Reset", Look::Quiet, t(Pr::Reset));
@@ -268,8 +267,7 @@ impl Create {
         self.roll.list_y = self.roll.list_y.min((y + S1 - h).max(0.0));
         let by = at.y - self.roll.list_y;
         hit(s, r, t(Pr::Away));
-        p.glow(at.x, at.y + S1, w, h, kit::R3, 18.0, fade(rgb(0x000000), 0xa0));
-        p.outlined(at.x, at.y, w, h, kit::R3, kit::INK2, 1.0, kit::LINE);
+        kit::sheet(p, Rect::new(at.x, at.y, w, h));
         hit(s, Rect::new(at.x, at.y, w, h), t(Pr::List));
         let shown = |y: f32, h2: f32| y >= at.y - 1.0 && y + h2 <= at.y + h + 1.0;
         for ((title, items), (ty, chips)) in parts.iter().zip(laid) {
@@ -284,7 +282,8 @@ impl Create {
                         _ if *on => Look::On(kit::SUGAR),
                         _ => Look::Plain,
                     };
-                    kit::button(p, s, b, label, look, t(*pr));
+                    let mark = super::mark_of(Cr::Roll(*pr)).map(|m| m.0);
+                    kit::tool(p, s, b, (mark, label), look, t(*pr));
                 }
             }
         }
@@ -446,7 +445,7 @@ fn rows(p: &mut Painter, roll: &Roll, project: &Project, sound: &Sound, x: f32, 
             p.rect(x, top, KEYS - 2.0, h - 1.0, 0.0, kit::INK3);
             p.text_in(x + 3.0, top + h * 0.5 + 3.5, KEYS - 6.0, TINY, name);
         } else if roll.fold > 0 && key % 12 != 0 && h > 9.0 {
-            let ink = if look::black(key) { rgb(0xb8b4ac) } else { rgb(0x55524c) };
+            let ink = if look::black(key) { kit::TEXT2 } else { kit::INK1 };
             p.text(x + 4.0, top + h * 0.5 + 3.5, Style { colour: ink, ..TINY }, NAMES[usize::from(key % 12)]);
         }
         let ground = if in_scale(key, root, scale) { look::ROW_IN } else { look::ROW_OUT };
@@ -455,14 +454,14 @@ fn rows(p: &mut Painter, roll: &Roll, project: &Project, sound: &Sound, x: f32, 
             p.rect(r.x, top + h - 1.0, r.w, 1.0, 0.0, fade(kit::SUGAR, 0x30));
         }
     }
-    p.rect(r.x - 2.0, r.y, 2.0, r.h, 0.0, rgb(0x050506));
+    p.rect(r.x - 2.0, r.y, 2.0, r.h, 0.0, kit::INK0);
 }
 
 /// The bar, beat and snap lines, the ruler, and the part past the pattern's end shaded.
 fn lines(p: &mut Painter, roll: &mut Roll, project: &Project, pat: &Pattern) {
     let g = roll.grid;
     let r = g.r;
-    p.rect(r.x, r.y - RULER, r.w, RULER, 0.0, theme::CONTROL);
+    p.rect(r.x, r.y - RULER, r.w, RULER, 0.0, kit::INK2);
     let bar = project.bar_steps().max(1) * STEP;
     let beat = (16 * STEP / u32::from(project.sig.1.max(1))).max(1);
     let wide = |t: u32| t as f32 / STEP as f32 * g.px;
@@ -495,7 +494,7 @@ fn lines(p: &mut Painter, roll: &mut Roll, project: &Project, pat: &Pattern) {
             p.rect(x, r.y - RULER, 1.0, RULER, 0.0, look::BAR);
             roll.text.clear();
             let _ = write!(roll.text, "{}", tick / bar + 1);
-            p.text(x + 9.0, r.y - 8.0, Style { colour: kit::TEXT, ..kit::CAPTION }, &roll.text);
+            look::ruled(p, (x + 6.0, r.y - 7.0), true, &roll.text);
         }
     }
     let end = g.x_of(pat.ticks() as f32).max(r.x);
@@ -538,9 +537,9 @@ fn ghosts(p: &mut Painter, roll: &Roll, pat: &Pattern, ch: usize, (key, pitched)
         let tint = look::hue(c);
         for b in notes.iter().filter(|n| !n.mute).filter_map(|n| place(roll, n)) {
             if b.w > 6.0 {
-                p.outlined(b.x, b.y, b.w, b.h, 3.0, fade(tint, 0x1c), 1.0, fade(tint, 0x50));
+                p.rect(b.x, b.y, b.w, b.h, 3.0, look::mix(look::ROW_OUT, tint, 0.24));
             } else {
-                p.rect(b.x, b.y, b.w, b.h, 0.0, fade(tint, 0x40));
+                p.rect(b.x, b.y, b.w, b.h, 0.0, look::mix(look::ROW_OUT, tint, 0.24));
             }
         }
     }
@@ -570,38 +569,17 @@ fn notes(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32) {
     }
 }
 
-/// A note: its hue as strong as its velocity and chance, that velocity along its foot, its name when there is
-/// room. A chosen one is ringed and glows, a muted one is only its outline.
+/// A note: its hue as strong as its velocity and chance, its name when there is room (see [`look::note`]); among very
+/// many, only a block.
 fn block(p: &mut Painter, b: Rect, n: &Note, tint: u32, chosen: bool, plain: bool, text: &mut String) {
-    let round = (b.h * 0.2).min(b.w * 0.5).clamp(0.0, 4.0);
-    if n.mute {
-        let ink = if chosen { look::HEAD } else { look::mix(tint, rgb(0x777777), 0.5) };
-        p.outlined(b.x, b.y, b.w, b.h, round, fade(tint, 0x10), 1.0, ink);
+    if plain && !chosen && !n.mute {
+        p.rect(b.x, b.y, b.w, b.h, 0.0, look::mix(kit::INK1, tint, 0.42 + 0.58 * f32::from(n.vel) / 127.0));
         return;
     }
-    let vel = f32::from(n.vel) / 127.0;
-    let strength = (0.45 + 0.55 * vel) * (0.35 + 0.65 * f32::from(n.chance.min(100)) / 100.0);
-    let body = look::mix(rgb(0x1a1a1e), tint, strength);
-    if (plain || b.w < 6.0) && !chosen {
-        p.rect(b.x, b.y, b.w, b.h, 0.0, body);
-        return;
-    }
-    if chosen {
-        p.glow(b.x - 1.0, b.y - 1.0, b.w + 2.0, b.h + 2.0, round + 1.0, 8.0, fade(tint, 0x90));
-    }
-    let edge = look::mix(tint, look::HEAD, if chosen { 0.8 } else { 0.1 });
-    p.gradient(b.x, b.y, b.w, b.h, round, look::mix(body, look::HEAD, 0.18), body, 1.0, edge);
-    let foot = (b.w - 4.0) * vel;
-    if b.h > 12.0 && foot > 1.0 {
-        p.rect(b.x + 2.0, b.y + b.h - 3.0, foot, 1.5, 0.75, sugar_ui::rgba(0xffff_ff60));
-    }
-    if b.w > 24.0 && b.h >= 11.0 {
-        text.clear();
-        let _ = write!(text, "{}{}", NAMES[usize::from(n.pitch % 12)], i32::from(n.pitch / 12) - 1);
-        let ink = if strength > 0.55 { rgb(0x121214) } else { look::HEAD };
-        let x = if n.slide { 10.0 } else { 4.0 };
-        p.text_in(b.x + x, b.y + b.h * 0.5 + 3.0, b.w - x - 2.0, Style { colour: ink, ..TINY }, text);
-    }
+    text.clear();
+    let _ = write!(text, "{}{}", NAMES[usize::from(n.pitch % 12)], i32::from(n.pitch / 12) - 1);
+    let tone = look::Tone { vel: n.vel, chance: n.chance, chosen, muted: n.mute };
+    look::note(p, b, tint, tone, (if n.slide { 6.0 } else { 0.0 }, text));
 }
 
 /// A slid note's glide, drawn from the note it comes from.
@@ -641,7 +619,7 @@ fn held(p: &mut Painter, roll: &Roll) {
 /// The lane: each note's level as a stalk with a head, from the bottom or, for pan and pitch, the middle line.
 fn levels(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32, v: Rect) {
     let g = roll.grid;
-    p.rect(v.x, v.y, v.w, v.h, 0.0, theme::WELL);
+    p.rect(v.x, v.y, v.w, v.h, 0.0, look::GROUND);
     for q in [0.25, 0.5, 0.75] {
         let ink = if q == 0.5 { look::BEAT } else { look::SIXTEENTH };
         p.rect(v.x, v.y + 6.0 + (v.h - 10.0) * q, v.w, 1.0, 0.0, ink);
@@ -665,12 +643,12 @@ fn levels(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32, v: Rect) {
             } else {
                 hue(n, tint)
             };
-            p.rect(x, y0, 2.0, (y1 - y0).max(1.0), 1.0, ink);
+            p.rect(x, y0, 3.0, (y1 - y0).max(1.0), 1.5, fade(ink, 0x90));
             if !plain {
                 // A thin tail as long as the note, so a chord's and a long note's levels read apart.
                 let tail = ((n.len as f32 / STEP as f32 * g.px) - 3.0).min(v.x + v.w - x);
                 p.rect(x, y_of(u) - 0.5, tail.max(0.0), 1.0, 0.0, fade(ink, 0x50));
-                p.disc(x + 1.0, y_of(u), 4.0, look::mix(ink, look::HEAD, 0.35), ink);
+                p.rect(x - 2.5, y_of(u) - 4.0, 8.0, 8.0, 4.0, look::mix(ink, look::HEAD, 0.25));
             }
             let near = matches!(roll.hold, Some(Hold::Lane { .. })) && (x - roll.at.0).abs() < g.px.max(12.0);
             if near || (over && roll.sel.len() == 1) {

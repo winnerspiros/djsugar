@@ -155,7 +155,7 @@ impl Create {
 
     /// One note of `spec` drawn in `r`: its loudness from the key down to its end, and its wave; a tap plays it.
     fn note_heard(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec, tint: u32) {
-        p.outlined(r.x, r.y, r.w, r.h, kit::R3, sugar_ui::rgb(0x0c0d10), 1.0, kit::LINE_SOFT);
+        kit::well(p, r);
         hit(s, r, Target::Create(Cr::Sound(sound::Sp::Hear)));
         if !spec.kind.samples().is_empty() {
             return kit::centred(p, r, SMALL, "Tap to hear it");

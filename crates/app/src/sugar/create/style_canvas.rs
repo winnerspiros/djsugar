@@ -4,7 +4,8 @@
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb, rgba};
 
-use super::style::{INK0, INK1, INK2, INK3, INK4, LINE, R1, TEXT, TEXT2, TEXT3};
+use super::style::{INK0, INK1, INK2, INK3, INK4, LINE, R1, SUGAR, TEXT, TEXT2, TEXT3};
+use super::style_icons::{Icon, icon};
 use crate::create::COLOURS;
 
 /// The roll's ground, rows in and out of the scale, and its sixteenth, beat and bar lines.
@@ -140,12 +141,12 @@ pub struct Tone {
     pub muted: bool,
 }
 
-/// A note block: its hue as strong as its velocity, named when there is room; a chosen one is bright and ringed,
-/// a muted one only an outline.
-pub fn note(p: &mut Painter, b: Rect, hue: u32, tone: Tone, pitch: u8) {
-    let r = R1.min(b.h * 0.3);
+/// A note block: its hue as strong as its velocity, with `name` in it when there is room, `lead` in from its start;
+/// a chosen one is bright and ringed, a muted one only an outline.
+pub fn note(p: &mut Painter, b: Rect, hue: u32, tone: Tone, (lead, name): (f32, &str)) {
+    let r = R1.min(b.h * 0.3).min(b.w * 0.5);
     if tone.muted {
-        p.outlined(b.x, b.y, b.w, b.h, r, clear(hue, 0x14), 1.0, clear(hue, 0x70));
+        p.outlined(b.x, b.y, b.w, b.h, r, clear(hue, 0x10), 1.0, if tone.chosen { HEAD } else { clear(hue, 0x70) });
         return;
     }
     let strength = (0.42 + 0.58 * f32::from(tone.vel) / 127.0) * (0.5 + 0.5 * f32::from(tone.chance.min(100)) / 100.0);
@@ -153,12 +154,14 @@ pub fn note(p: &mut Painter, b: Rect, hue: u32, tone: Tone, pitch: u8) {
     if tone.chosen {
         p.glow(b.x, b.y, b.w, b.h, r, 9.0, clear(hue, 0x70));
         p.outlined(b.x, b.y, b.w, b.h, r, mix(body, HEAD, 0.35), 1.5, HEAD);
+    } else if b.w < 6.0 {
+        p.rect(b.x, b.y, b.w, b.h, 0.0, body);
     } else {
         p.outlined(b.x, b.y, b.w, b.h, r, body, 1.0, mix(body, HEAD, 0.22));
     }
-    if b.w > 26.0 && b.h >= 11.0 {
+    if b.w > 24.0 + lead && b.h >= 11.0 {
         let st = Style::new(9.0, Weight::Bold, if strength > 0.5 || tone.chosen { INK0 } else { HEAD });
-        p.text_in(b.x + 5.0, b.y + b.h * 0.5 + 3.2, b.w - 7.0, st, &name(pitch));
+        p.text_in(b.x + 5.0 + lead, b.y + b.h * 0.5 + 3.2, b.w - 7.0 - lead, st, name);
     }
 }
 
@@ -206,18 +209,6 @@ pub fn waveform(p: &mut Painter, r: Rect, peaks: &[f32], ink: impl Fn(f32) -> u3
     }
 }
 
-/// A curve through `n + 1` points across, filled softly to the height `floor`.
-pub fn curve(p: &mut Painter, n: usize, floor: f32, ink: u32, at: impl Fn(usize) -> (f32, f32)) {
-    let mut a = at(0);
-    for i in 1..=n {
-        let b = at(i);
-        let y = (a.1 + b.1) * 0.5;
-        p.rect(a.0, y.min(floor), b.0 - a.0, (floor - y).abs(), 0.0, clear(ink, 0x20));
-        p.line(a, b, 2.0, ink);
-        a = b;
-    }
-}
-
 /// The playhead: a bright line under a small head, with a breath of light to each side.
 pub fn head(p: &mut Painter, x: f32, y: f32, h: f32) {
     p.glow(x - 3.0, y, 8.0, h, 0.0, 9.0, rgba(0xfff4_fa30));
@@ -230,13 +221,24 @@ pub fn ruled(p: &mut Painter, (x, y): (f32, f32), strong: bool, label: &str) {
     p.text(x, y, Style::new(10.0, Weight::Semibold, if strong { TEXT2 } else { TEXT3 }), label);
 }
 
-/// A flag on a ruler with its name; `h` is how far down its staff reaches.
-pub fn flag(p: &mut Painter, (x, y): (f32, f32), h: f32, hue: u32, label: &str) {
-    let w = p.text_width(CLIP_NAME, label).min(110.0) + 11.0;
+/// A flag on a ruler with its name, and a mark before it when it is a button too; `h` is how far down its staff
+/// reaches.
+pub fn flag(p: &mut Painter, (x, y): (f32, f32), h: f32, hue: u32, mark: Option<Icon>, label: &str) {
+    let lead = if mark.is_some() { 12.0 } else { 0.0 };
+    let w = p.text_width(CLIP_NAME, label).min(110.0) + 11.0 + lead;
     p.rect(x, y, 1.5, h, 0.0, hue);
     p.rect(x, y, w, CLIP_HEAD, R1, mix(INK2, hue, 0.4));
     p.rim(1.0, clear(hue, 0x90));
-    p.text_in(x + 6.0, y + 11.0, w - 9.0, CLIP_NAME, label);
+    if let Some(mark) = mark {
+        icon(p, (x + 9.0, y + 7.5), 4.0, mark, TEXT);
+    }
+    p.text_in(x + 6.0 + lead, y + 11.0, w - 9.0 - lead, CLIP_NAME, label);
+}
+
+/// Where playing starts, on a ruler: a pink pin from `y`, `h` tall.
+pub fn cursor(p: &mut Painter, x: f32, y: f32, h: f32) {
+    p.rect(x - 1.0, y, 2.0, h, 0.0, SUGAR);
+    p.rect(x - 4.0, y, 8.0, 5.0, 2.0, SUGAR);
 }
 
 /// A lane's own ground beside a song: a panel's shade over a soft line.

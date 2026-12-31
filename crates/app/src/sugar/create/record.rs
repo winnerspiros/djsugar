@@ -353,7 +353,7 @@ impl Create {
         } else {
             #[cfg(target_os = "android")]
             if !crate::android::mic() {
-                say(s, "Allow DJ Sugar to use the microphone, then tap REC".into());
+                say(s, "Allow DJ Sugar to use the microphone, then tap Rec".into());
                 return false;
             }
             Line::open(&r.inputs[r.input], r.pick).map(|(l, heard)| (Input::Line(l), Some(heard)))
@@ -579,7 +579,7 @@ impl Create {
         self.clip = Some(put(&mut self.project, on, files, made.origin, made.span));
         self.section = SONG;
         let told = if n > 1 {
-            format!("{n} takes are on the song: TAKE steps through them")
+            format!("{n} takes are on the song: Take steps through them")
         } else {
             "The take is on the song".into()
         };

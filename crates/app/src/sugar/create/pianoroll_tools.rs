@@ -47,7 +47,7 @@ pub const QUICK: [(&str, Quick); 16] = [
     ("Glue", Quick::Glue),
     ("Short", Quick::Short),
     ("Reverse", Quick::Flip),
-    ("x2 LONG", Quick::Double),
+    ("x2 Long", Quick::Double),
     ("/2 Long", Quick::Half),
     ("-Oct", Quick::Up(-12)),
     ("-1", Quick::Up(-1)),

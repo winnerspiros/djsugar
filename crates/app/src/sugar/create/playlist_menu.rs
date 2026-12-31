@@ -117,7 +117,7 @@ impl Create {
                     row(
                         self.picked
                             .as_ref()
-                            .map_or("Audio: pick a sound in BROWSE".into(), |x| format!("Audio: {}", x.0)),
+                            .map_or("Audio: pick a sound in Browse".into(), |x| format!("Audio: {}", x.0)),
                         self.place == 1,
                         Sg::Audio,
                     ),
@@ -423,8 +423,7 @@ impl Create {
         let y = at.1.min(r.y + r.h - tall - kit::S1).max(r.y + kit::S1);
         p.layer();
         let mark = p.mark();
-        p.glow(x, y + 4.0, w, tall, kit::R3, 18.0, fade(rgb(0x000000), 0xa0));
-        p.outlined(x, y, w, tall, kit::R3, kit::INK2, 1.0, kit::LINE);
+        kit::sheet(p, Rect::new(x, y, w, tall));
         for (i, q) in rows.iter().enumerate() {
             let (col, line) = (i / deep, i % deep);
             if line < first || line >= first + shown {
@@ -446,7 +445,12 @@ impl Create {
                 tx += 20.0;
             }
             let ink = Style { colour: if q.on { SUGAR } else { TEXT }, ..BODY };
-            p.text_in(tx, b.y + b.h * 0.5 + 4.3, b.x + b.w - tx - kit::S1, ink, &q.label);
+            // A list behind a row has its arrow at the end rather than typed after its name.
+            let (label, more) = q.label.strip_suffix(" >").map_or((q.label.as_str(), false), |l| (l, true));
+            p.text_in(tx, b.y + b.h * 0.5 + 4.3, b.x + b.w - tx - if more { 22.0 } else { kit::S1 }, ink, label);
+            if more {
+                kit::icon(p, (b.x + b.w - 14.0, b.y + b.h * 0.5), 5.5, Icon::Right, kit::TEXT3);
+            }
             hit(s, b, t);
         }
         // More rows above or below: a bar at the side as long as the share shown.

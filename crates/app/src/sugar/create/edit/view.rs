@@ -76,7 +76,7 @@ impl Session {
                 plain("Draw pan", ed(Ed::Draw(true))),
                 step(format!("{:+.0} dB", v(Par::Gain)), Par::Gain),
                 act("Gain", Act::Gain),
-                step(format!("{:.0} dB PEAK", v(Par::Peak)), Par::Peak),
+                step(format!("{:.0} dB peak", v(Par::Peak)), Par::Peak),
                 act("Normalize", Act::Normalize),
                 step(format!("{:.0} LUFS", v(Par::Loudness)), Par::Loudness),
                 act("Loudness", Act::Loudness),
@@ -107,7 +107,7 @@ impl Session {
                         lit(self.noise.is_some()),
                         ed(Ed::Learn),
                     ),
-                    step(format!("-{:.0} dB NOISE", v(Par::Denoise)), Par::Denoise),
+                    step(format!("-{:.0} dB noise", v(Par::Denoise)), Par::Denoise),
                     plain("Hear", ed(Ed::Try(Act::Denoise))),
                     act("Denoise", Act::Denoise),
                     step(format!("Clicks {:.0}%", v(Par::Clicks)), Par::Clicks),
@@ -284,7 +284,7 @@ impl Session {
         p.rect(wave.x, wave.y, wave.w, wave.h, kit::R2, kit::INK0);
         hit(s, wave, Target::Create(Cr::Edit(Ed::Wave)));
         if self.doc().is_empty() {
-            return kit::centred(p, wave, kit::BODY, "Empty: record with REC, or paste");
+            return kit::centred(p, wave, kit::BODY, "Empty: record with Rec, or paste");
         }
         let inside = |x: f32| x.clamp(wave.x, wave.x + wave.w);
         if let Some(q) = &self.sel {

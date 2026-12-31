@@ -10,15 +10,14 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::rack_steps::{self as steps, Lane, PLAIN, Row, Sweep, Work};
 use super::rack_tracker::Tracker;
 use super::{
-    BODY, BROWSE, Cr, Create, DIM, LABEL, Named, ON_SUGAR, PIANO, RACK, RACK_WIDE, ROW, SMALL, SUGAR, TEXT, TOUCH,
-    chip, fade, hit, kit, say,
+    BODY, BROWSE, Cr, Create, DIM, LABEL, Named, PIANO, RACK, RACK_WIDE, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade,
+    hit, kit, say,
 };
 use crate::create::tools::{FILLS, Fill, fill};
 use crate::create::{
     Arp, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, COLOURS, Channel, MOST_STEPS, PPQ, Pattern, STEP, ideas, look,
 };
 use crate::state::{Key, Mods, State, Target};
-use crate::theme;
 
 /// What a press in the rack touched, past the rows' own [`Cr::Channel`], [`Cr::Mute`] and [`Cr::Step`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -886,7 +885,7 @@ impl Create {
             }
             x += b.w + kit::S1;
         } else {
-            items.extend([("<", false, Cr::Pattern(-1)), (">", false, Cr::Pattern(1))]);
+            items.extend([("Back", false, Cr::Pattern(-1)), ("Next", false, Cr::Pattern(1))]);
         }
         items.push(("Tools", tools, Cr::Rack(Rk::Sheet(self.rack.tools))));
         items.push(("Graph", graph, Cr::Rack(Rk::Graph)));
@@ -904,12 +903,18 @@ impl Create {
             self.bars.strip = Some(Rect::new(x, y, end - x, TOUCH));
             self.tool_row(p, s, r, &items);
         } else {
-            for (label, on, t) in items {
-                let w = (p.text_width(LABEL, label) + 20.0).max(TOUCH);
-                if x + w <= end {
-                    x = chip(p, s, Rect::new(x, y, w, TOUCH), label, on, t) + kit::S1;
-                }
-            }
+            // Only a row's worth, so nothing is pushed under the steps on a narrow window.
+            let wide = |p: &Painter, i: &(&str, bool, Cr)| {
+                kit::tool_width(p, super::mark_of(i.2).map(|m| m.0), i.0, false) + kit::S4
+            };
+            let mut room = end - x;
+            let fit = items.iter().take_while(|i| {
+                room -= wide(p, i);
+                room >= 0.0
+            });
+            let fit = fit.count();
+            x = self.tool_row(p, s, Rect::new(x - kit::S2, r.y + 3.0, end - x + kit::S4, TOUCH), &items[..fit]).0;
+            x += kit::S2;
             if x + TOUCH <= end {
                 self.swing_knob(p, s, Rect::new(x, y, TOUCH, TOUCH));
                 x += TOUCH + kit::S1;
@@ -1005,11 +1010,10 @@ impl Create {
         for k in seen.clone() {
             let cx = x0 + k as f32 * cell;
             if playing == Some(k) {
-                p.rect(cx + 2.0, r.y + 2.0, cell - 4.0, RULE - 4.0, 3.0, fade(look::HEAD, 0x30));
+                p.rect(cx + 3.0, r.y + RULE - 4.0, cell - 6.0, 3.0, 1.5, look::HEAD);
             }
             if k % steps::BEAT == 0 {
-                let ink = if k % bar == 0 { TEXT } else { DIM };
-                p.text(cx + 4.0, r.y + 13.0, Style::new(9.0, Weight::Bold, ink), super::number(&mut line, k / 4 + 1));
+                look::ruled(p, (cx + 4.0, r.y + 12.0), k % bar == 0, super::number(&mut line, k / 4 + 1));
             }
         }
         let list = Rect::new(r.x, r.y + RULE, r.w, r.h - RULE);
@@ -1034,24 +1038,28 @@ impl Create {
         if steps::empty(pat) && !shown.is_empty() {
             let w = (r.w - left - 24.0).min(220.0);
             let b = Rect::new(r.x + left + 4.0, list.y + (list.h.min(rows) - TOUCH).max(0.0) * 0.5, w, TOUCH);
-            p.glow(b.x, b.y + 2.0, b.w, b.h, 10.0, 10.0, fade(SUGAR, 0x50));
-            p.gradient(b.x, b.y, b.w, b.h, 10.0, look::mix(SUGAR, look::HEAD, 0.2), SUGAR, 0.0, 0);
-            theme::centred(p, b, Style { colour: ON_SUGAR, ..LABEL }, "Make a beat");
-            hit(s, b, Target::Create(Cr::Starter));
+            let face = (Some(kit::Icon::Wand), "Make a beat");
+            kit::tool(p, s, b, face, kit::Look::Main(SUGAR), Target::Create(Cr::Starter));
         }
         let y = list.y + rows - self.scroll[0] + kit::S1;
         if y + TOUCH <= list.y + list.h {
             let docked = self.docked();
             let mut x = r.x + kit::S1;
             if !docked {
-                x = chip(p, s, Rect::new(x, y, 104.0, TOUCH), "+ Channel", true, Cr::Section(BROWSE)) + kit::S1;
+                let add = Rect::new(x, y + 6.0, 124.0, 36.0);
+                let face = (Some(kit::Icon::Plus), "Add channel");
+                kit::tool(p, s, add, face, kit::Look::Main(SUGAR), Target::Create(Cr::Section(BROWSE)));
+                x += add.w + kit::S1;
             }
-            x = chip(p, s, Rect::new(x, y, 132.0, TOUCH), "Remove channel", false, Cr::RemoveChannel);
+            let remove = Rect::new(x, y + 6.0, 144.0, 36.0);
+            let face = (Some(kit::Icon::Delete), "Remove channel");
+            kit::tool(p, s, remove, face, kit::Look::Quiet, Target::Create(Cr::RemoveChannel));
+            x += remove.w;
             let hint = match docked {
                 true => "Drag a sound here from the browser; drag along a row to paint steps, up or down for velocity",
                 false => "Drag along a row to paint steps, up or down for velocity; hold a name for its channel",
             };
-            p.text_in(x + 12.0, y + 28.0, r.x + r.w - x - 16.0, SMALL, hint);
+            p.text_in(x + 12.0, y + 28.0, r.x + r.w - x - 16.0, Style { colour: kit::TEXT3, ..SMALL }, hint);
         }
     }
 
@@ -1068,15 +1076,20 @@ impl Create {
         let (on, tint) = (c == self.channel, self.tint(c));
         let nb = Rect::new(r.x + 2.0, r.y + 4.0, name_w, ROW - 8.0);
         let t = Target::Create(Cr::Channel(c));
-        let fill = match () {
-            () if on => look::mix(tint, rgb(0x161618), 0.55),
-            () if s.lit(t) => kit::INK4,
-            () => theme::RAISED,
-        };
-        p.rect(nb.x, nb.y, nb.w, nb.h, 6.0, fill);
-        p.rect(nb.x, nb.y + 6.0, 3.0, nb.h - 12.0, 1.5, tint);
+        let fill = look::mix(kit::INK2, tint, if on { 0.24 } else { 0.0 } + 0.12 * kit::lift(s, t));
+        let edge = if on { look::mix(kit::INK2, tint, 0.6) } else { kit::LINE_SOFT };
+        p.outlined(nb.x, nb.y, nb.w, nb.h, kit::R2, fill, 1.0, edge);
         let name = self.named(Named::Channel(c), &ch.name);
-        p.text_in(nb.x + 10.0, nb.y + nb.h * 0.5 + 4.5, nb.w - 14.0, BODY, &name);
+        let mut x = nb.x + 10.0;
+        if wide {
+            kit::icon(p, (nb.x + 17.0, nb.y + nb.h * 0.5), 7.5, super::sound_mark(&ch.sound).0, tint);
+            x += 22.0;
+        } else {
+            p.rect(nb.x + 3.0, nb.y + 10.0, 2.5, nb.h - 20.0, 1.25, tint);
+        }
+        let weight = if on { Weight::Semibold } else { Weight::Regular };
+        let st = Style { colour: if ch.mute { kit::TEXT3 } else { TEXT }, weight, ..BODY };
+        p.text_in(x, nb.y + nb.h * 0.5 + 4.5, nb.x + nb.w - x - 4.0, st, &name);
         hit(s, nb, t);
         let mb = Rect::new(nb.x + nb.w, r.y, TOUCH, ROW);
         look::light(p, mb.x + mb.w * 0.5, mb.y + mb.h * 0.5, tint, !ch.mute, ch.solo);
@@ -1090,7 +1103,8 @@ impl Create {
         self.volume_knob(p, s, Rect::new(pan.x + TOUCH, r.y, TOUCH, ROW), c);
         line.clear();
         let _ = write!(line, "Mix {}", ch.strip);
-        chip(p, s, Rect::new(pan.x + 2.0 * TOUCH + 4.0, r.y + 4.0, TOUCH, ROW - 8.0), line, false, Cr::Route(c));
+        let route = Rect::new(pan.x + 2.0 * TOUCH, r.y + 6.0, TOUCH + 6.0, ROW - 12.0);
+        kit::button(p, s, route, line, kit::Look::Quiet, Target::Create(Cr::Route(c)));
     }
 
     /// A row's steps from `seen`, its loop's repeats dimmed; a channel with notes and no steps shows those.
@@ -1136,7 +1150,7 @@ impl Create {
     fn row_notes(&self, p: &mut Painter, s: &mut State, b: Rect, (cell, first): (f32, usize), c: usize) {
         let notes = &self.project.patterns[self.pattern].notes[c];
         let tint = self.tint(c);
-        p.rect(b.x + 2.0, b.y + 4.0, b.w - 4.0, b.h - 8.0, 6.0, look::mix(tint, rgb(0x101012), 0.85));
+        p.rect(b.x + 2.0, b.y + 4.0, b.w - 4.0, b.h - 8.0, 6.0, look::mix(kit::INK1, tint, 0.15));
         let (lo, hi) = notes.iter().fold((127u8, 0u8), |(lo, hi), n| (n.pitch.min(lo), n.pitch.max(hi)));
         let rows = f32::from(hi.saturating_sub(lo)) + 1.0;
         let h = ((b.h - 16.0) / rows).clamp(2.0, 8.0);
@@ -1182,7 +1196,7 @@ impl Create {
         let (x0, cell, (from, to)) = (self.rack.x0, self.rack.cell, self.rack.seen);
         let v = Rect::new(x0 + from as f32 * cell, top, (to - from) as f32 * cell, r.y + r.h - top - kit::S1);
         self.rack.bars = v;
-        p.rect(v.x, v.y, v.w, v.h, kit::R1, theme::WELL);
+        p.rect(v.x, v.y, v.w, v.h, kit::R1, look::GROUND);
         let (y0, room) = (v.y + 6.0, v.h - 12.0);
         if lane.centred() {
             p.rect(v.x, y0 + room * 0.5, v.w, 1.0, 0.0, look::BEAT);

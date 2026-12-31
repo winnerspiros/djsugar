@@ -403,7 +403,7 @@ impl Create {
             Pd::Layer(n) => self.pads.layer = usize::from(n),
             Pd::AddPicked => match self.picked.clone() {
                 Some((name, path)) => self.add_layer(s, &name, Source::File(path)),
-                None => say(s, "Pick a song or a stem in BROWSE first".into()),
+                None => say(s, "Pick a song or a stem in Browse first".into()),
             },
             Pd::AddDrum => self.add_layer(s, part_name(0), Source::Drum(0)),
             Pd::NextDrum => {
@@ -426,7 +426,7 @@ impl Create {
             }
             Pd::Chop => match self.picked.clone() {
                 Some((name, path)) => self.chop(s, name, path),
-                None => say(s, "Pick a song or a stem in BROWSE first".into()),
+                None => say(s, "Pick a song or a stem in Browse first".into()),
             },
             Pd::ChopOpen => {
                 let open = self.project.channels.get(self.channel);
@@ -1045,7 +1045,7 @@ impl Create {
                 hit(s, wave, Target::Create(Cr::Pads(Pd::Wave)));
             }
             None => {
-                p.text_in(wave.x, wave.y + 20.0, wave.w, SMALL, "This pad is empty: LAYERS puts sounds on it");
+                p.text_in(wave.x, wave.y + 20.0, wave.w, SMALL, "This pad is empty: Layers puts sounds on it");
             }
         }
     }
@@ -1066,8 +1066,8 @@ impl Create {
         let mut y = r.y + row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &items);
         if pad.layers.is_empty() {
             let why = match &self.picked {
-                Some((name, _)) => format!("Empty: + PICKED puts {name} here"),
-                None => "Empty: + DRUM adds a built-in one, BROWSE picks a song or stem".to_owned(),
+                Some((name, _)) => format!("Empty: + Picked puts {name} here"),
+                None => "Empty: + Drum adds a built-in one, Browse picks a song or stem".to_owned(),
             };
             p.text_in(r.x, y + 16.0, r.w, SMALL, &why);
             return;
@@ -1098,7 +1098,7 @@ impl Create {
         else {
             let label = if self.pads.chopping.is_some() { "Cutting..." } else { "Cut to pads" };
             row(p, s, Rect::new(r.x, r.y, r.w, CHIP), &[(label, self.picked.is_some(), Pd::Chop)]);
-            let name = self.picked.as_ref().map_or("nothing yet: pick a loop, song or stem in BROWSE", |x| &x.0);
+            let name = self.picked.as_ref().map_or("nothing yet: pick a loop, song or stem in Browse", |x| &x.0);
             p.text_in(r.x, r.y + LINE + 16.0, r.w, SMALL, &format!("Cuts the picked sound at its hits: {name}"));
             return;
         };

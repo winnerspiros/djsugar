@@ -52,7 +52,7 @@ const ROW_HIGH: f32 = 160.0;
 const EDGE: f32 = 12.0;
 const NEAR: f32 = 16.0;
 /// A clip's title bar, which always moves it.
-pub(super) const CLIP_TITLE: f32 = 14.0;
+pub(super) const CLIP_TITLE: f32 = super::style_canvas::CLIP_HEAD;
 /// Within this of the song's sides a held clip scrolls it, and how many points a second it goes there.
 const SIDE: f32 = 28.0;
 const GLIDE: f32 = 520.0;

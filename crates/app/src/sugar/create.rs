@@ -63,13 +63,11 @@ use crate::create::render::{self, What};
 use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::{COLOURS, CURVES, Clip, DRUMS, History, Kind, Note, PPQ, Project, STEP, Sound, WAVES};
 use crate::state::{Key, Mods, State, Target, View};
-use crate::theme;
 
 use style_marks::mark_of;
 
 use kit::{BODY, Icon, LABEL, Look, SMALL, SUGAR, TEXT, TOUCH};
 const DIM: u32 = kit::TEXT2;
-const ON_SUGAR: u32 = kit::ON_ACCENT;
 const SECTIONS: [&str; 6] = ["Rack", "Piano", "Song", "Mixer", "Sound", "Browse"];
 const SECTION_MARKS: [Icon; 6] = [Icon::Rack, Icon::Piano, Icon::Song, Icon::Mixer, Icon::Sound, Icon::Browse];
 const RACK: u8 = 0;
@@ -91,15 +89,11 @@ const SIGS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (5, 4)];
 const BROWSE_TABS: [&str; 3] = ["Sounds", "Library", "Stems"];
 /// The ruler over the playlist: dragged along for the loop region, tapped for where playing starts.
 const RULER: f32 = 34.0;
-// The song view's own shades: the bed, every other bar, beat lines, the loop and the section markers.
-const SONG_BED: u32 = rgb(0x121214);
-const SONG_ALT: u32 = rgb(0x161619);
-const SONG_BEAT: u32 = rgb(0x1c1c20);
-const FAINT: u32 = theme::FAINT;
-const LOOP: u32 = rgb(0x5fd4c8);
-const MARK: u32 = rgb(0x7fb8ff);
-const CUE: u32 = rgb(0xff7a1a);
-const CLIP_NAME: Style = Style::new(9.0, Weight::Bold, TEXT);
+// The song view's own marks: the loop, the sections, the tempo and an effect's cue.
+const LOOP: u32 = kit::LOWS;
+const MARK: u32 = kit::AUDIO;
+const TEMPO: u32 = kit::AUTO;
+const CUE: u32 = kit::DRUMS;
 /// How deep folders are looked through for MIDI files, and how many entries at most.
 const MIDI_DEPTH: usize = 3;
 const MIDI_LOOK: usize = 4000;
@@ -108,7 +102,6 @@ const STEM_NAMES: [&str; 4] = ["drums", "bass", "other", "vocals"];
 const TEMPO_ROW: f32 = 30.0;
 const TEMPO_LO: f32 = 60.0;
 const TEMPO_HI: f32 = 200.0;
-const TEMPO: u32 = rgb(0xf5e663);
 
 /// The tempo at height `y` of the tempo lane `r`.
 fn tempo_of(r: Rect, y: f32) -> f32 {
@@ -1065,7 +1058,7 @@ impl Create {
                 arrange::auto_arrange(&mut self.project, self.pattern);
                 self.choose(Vec::new(), None);
                 self.fit_song();
-                say(s, "A song grown from the pattern: press UNDO to go back".into());
+                say(s, "A song grown from the pattern: press Undo to go back".into());
             }
             Cr::NextSection => {
                 self.edit();
@@ -1929,9 +1922,17 @@ fn tool_row(bars: &mut Bars, p: &mut Painter, s: &mut State, r: Rect, items: &[(
 /// A button by itself, lit when on, with the mark it is known by; returns where it ends.
 fn chip(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, t: Cr) -> f32 {
     let look = if on { Look::On(SUGAR) } else { Look::Plain };
-    match t {
-        Cr::Pattern(_) => kit::icon_button(p, s, r, mark_of(t).map_or(Icon::More, |m| m.0), look, Target::Create(t)),
-        _ => kit::tool(p, s, r, (mark_of(t).map(|m| m.0), label), look, Target::Create(t)),
+    // An arrow written as a sign is drawn as one.
+    let sign = match label {
+        "<" => Some(Icon::Left),
+        ">" => Some(Icon::Right),
+        "-" => Some(Icon::Minus),
+        "+" => Some(Icon::Plus),
+        _ => None,
+    };
+    match sign {
+        Some(mark) => kit::icon_button(p, s, r, mark, look, Target::Create(t)),
+        None => kit::tool(p, s, r, (mark_of(t).map(|m| m.0), label), look, Target::Create(t)),
     }
     r.x + r.w
 }
@@ -2309,7 +2310,7 @@ mod tests {
         tap(&mut s, Cr::Fill(1));
         let ch = s.create.channel;
         let on = s.create.project.patterns[0].steps[ch].iter().filter(|&&v| v > 0).count();
-        assert_eq!(on, 4, "FILL 4 lights every fourth step");
+        assert_eq!(on, 4, "Fill 4 lights every fourth step");
     }
 
     #[test]

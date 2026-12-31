@@ -5,10 +5,10 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, rgb};
 
 use super::style::{
-    BODY, CAPTION, INK0, INK2, INK3, INK4, LABEL, LEVELS, LINE, LINE_SOFT, ON_ACCENT, R1, R2, R3, REC, S1, S2, S3,
-    SMALL, SUGAR, TEXT, TEXT2, TEXT3, TITLE, TOUCH, lift, pushed, touch,
+    BODY, CAPTION, INK0, INK2, INK3, INK4, LABEL, LINE, LINE_SOFT, ON_ACCENT, R1, R2, R3, REC, S1, S2, S3, SMALL,
+    SUGAR, TEXT, TEXT2, TEXT3, TITLE, TOUCH, lift, pushed, touch,
 };
-use super::style_canvas::{HEAD, dial, mix};
+use super::style_canvas::{HEAD, mix};
 use super::style_icons::{Icon, icon};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
@@ -171,11 +171,6 @@ pub fn marked_tabs<'a>(
     }
 }
 
-/// A panel's ground.
-pub fn panel(p: &mut Painter, r: Rect) {
-    p.outlined(r.x, r.y, r.w, r.h, R3, INK2, 1.0, LINE_SOFT);
-}
-
 /// A sheet over the view: a panel lifted off it by its shadow.
 pub fn sheet(p: &mut Painter, r: Rect) {
     p.glow(r.x, r.y + S2, r.w, r.h, R3, 24.0, fade(BLACK, 0xb0));
@@ -231,60 +226,17 @@ pub fn empty(p: &mut Painter, r: Rect, mark: Icon, title: &str, hint: &str) {
     centred(p, Rect::new(r.x, y + 14.0, r.w, 16.0), SMALL, hint);
 }
 
-/// A knob in `r`: its name over it and its value under it, lit from `from` (its middle, for one that turns both
-/// ways). `u` and `from` are 0 to 1.
-pub struct Knob<'a> {
-    pub name: &'a str,
-    pub value: &'a str,
-    pub u: f32,
-    pub from: f32,
-    pub hue: u32,
-}
-
-pub fn turner(p: &mut Painter, s: &mut State, r: Rect, k: &Knob<'_>, t: Target) {
-    let size = (r.w - S2).min(r.h - 32.0).clamp(28.0, 60.0);
-    let c = (r.x + r.w * 0.5, r.y + 15.0 + size * 0.5);
-    let push = lift(s, t);
-    centred(p, Rect::new(r.x, r.y, r.w, 12.0), Style { colour: TEXT2, ..CAPTION }, k.name);
-    dial(p, c, size * 0.5, (k.from, k.u), k.hue, push);
-    let ink = mix(TEXT, k.hue, push);
-    centred(p, Rect::new(r.x, c.1 + size * 0.5 + 2.0, r.w, 14.0), Style { colour: ink, ..CAPTION }, k.value);
-    hit(s, r, t);
-}
-
-/// A fader's groove along `r`, filled in `hue` from its foot to `u`, and its cap: a sugar cube, the brightest thing
-/// on the strip, a line in `hue` across it where the level is read.
+/// A fader's groove along the middle of `r`, filled in `hue` from its foot to `u`, and its cap as wide as `r`: a
+/// sugar cube, the brightest thing on the strip, with a line in `hue` where the level is read.
 pub fn fader(p: &mut Painter, r: Rect, u: f32, hue: u32, push: f32) {
     let (cx, y) = (r.x + r.w * 0.5, r.y + r.h * (1.0 - u.clamp(0.0, 1.0)));
     p.rect(cx - 2.0, r.y, 4.0, r.h, 2.0, INK0);
     p.rect(cx - 2.0, y, 4.0, r.y + r.h - y, 2.0, mix(INK2, hue, 0.6 + 0.4 * push));
-    let (w, h) = (r.w.clamp(22.0, 32.0), 20.0);
+    let (w, h) = (r.w, 20.0);
     p.glow(cx - w * 0.5, y - h * 0.5 + 3.0, w, h, R1, 7.0, fade(BLACK, 0xa0));
     let cube = mix(rgb(0xd9d3de), HEAD, push);
     p.gradient(cx - w * 0.5, y - h * 0.5, w, h, R1, mix(cube, HEAD, 0.6), mix(cube, BLACK, 0.18), 0.0, 0);
     p.rect(cx - w * 0.5 + 3.0, y - 1.25, w - 6.0, 2.5, 1.25, mix(hue, BLACK, 0.25));
-}
-
-/// Where a level sits on a meter, 0 to 1, with -60 dB at the foot and +6 at the top.
-pub fn meter_at(gain: f32) -> f32 {
-    if gain <= 1e-5 { 0.0 } else { ((20.0 * gain.log10() + 60.0) / 66.0).clamp(0.0, 1.0) }
-}
-
-/// A meter: a dark well, the level safe, hot over -12 dB and over at -3, and the peak held as a line.
-pub fn meter(p: &mut Painter, r: Rect, (level, held): (f32, f32)) {
-    p.rect(r.x, r.y, r.w, r.h, 1.5, INK0);
-    let top = meter_at(level);
-    let (hot, over) = (48.0 / 66.0, 57.0 / 66.0);
-    for ((lo, hi), ink) in [(0.0, hot), (hot, over), (over, 1.0)].into_iter().zip(LEVELS) {
-        let h = (top.min(hi) - lo).max(0.0) * r.h;
-        if h > 0.0 {
-            p.rect(r.x, r.y + r.h * (1.0 - lo) - h, r.w, h, 0.0, ink);
-        }
-    }
-    if held > 1e-4 {
-        let y = r.y + r.h * (1.0 - meter_at(held));
-        p.rect(r.x, y - 1.0, r.w, 2.0, 0.0, if held >= 1.0 { REC } else { TEXT });
-    }
 }
 
 #[cfg(test)]
@@ -298,12 +250,5 @@ mod tests {
         let st = super::super::style::NUMBER;
         let end = digits(&mut p, 10.0, 30.0, st, "111.1.1");
         assert_eq!(end, digits(&mut p, 10.0, 30.0, st, "888.4.4"));
-    }
-
-    #[test]
-    fn a_meter_reads_decibels() {
-        assert_eq!(meter_at(0.0), 0.0);
-        assert!((meter_at(1.0) - 60.0 / 66.0).abs() < 1e-4);
-        assert_eq!(meter_at(10.0), 1.0);
     }
 }

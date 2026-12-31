@@ -39,7 +39,6 @@ pub enum Icon {
     Snap,
     Chord,
     Key,
-    Scale,
     Slide,
     Ghost,
     Select,
@@ -47,7 +46,6 @@ pub enum Icon {
     Solo,
     Delete,
     Split,
-    Colour,
     Wand,
     Next,
     Mark,
@@ -188,7 +186,6 @@ fn parts(mark: Icon) -> &'static [Part] {
         }
         Icon::Chord => &[Fill(-10, -9, 14, 5, 2), Fill(-10, -2, 14, 5, 2), Fill(-10, 5, 14, 5, 2), Line(9, -9, 9, 9)],
         Icon::Key => &[Dot(-4, 6, 4), Line(-1, 6, -1, -10), Line(-1, -10, 7, -7)],
-        Icon::Scale => &[Path(&[(-10, 8), (-5, 8), (-5, 3), (0, 3), (0, -3), (5, -3), (5, -8), (10, -8)])],
         Icon::Slide => &[Dot(-8, 7, 2), Dot(8, -7, 2), Path(&[(-8, 7), (-2, 5), (2, -5), (8, -7)])],
         Icon::Ghost => &[Box(-10, -10, 12, 12, 3), Fill(-2, -2, 12, 12, 3)],
         Icon::Select => &[
@@ -218,7 +215,6 @@ fn parts(mark: Icon) -> &'static [Part] {
             Path(&[(-4, -6), (-10, -6), (-10, 6), (-4, 6)]),
             Path(&[(4, -6), (10, -6), (10, 6), (4, 6)]),
         ],
-        Icon::Colour => &[Dot(0, -5, 5), Dot(-5, 4, 5), Dot(5, 4, 5)],
         Icon::Wand => &[
             Line(-9, 9, 3, -3),
             Line(7, -11, 7, -5),
