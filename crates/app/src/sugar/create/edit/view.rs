@@ -84,9 +84,7 @@ impl Session {
                 if let Some(op) = &self.last {
                     all.push(plain(format!("Again: {}", op.name()), ed(Ed::Again)));
                 }
-                all.extend([act("Trim ends", Act::TrimEnds), act("Shorten gaps", Act::Close)]);
-                all.push(step(format!("Gaps {:.1} s", v(Par::Gap)), Par::Gap));
-                all.push(step(format!("Under {} dB", num(v(Par::Gate), false)), Par::Gate));
+                all.push(act("Trim ends", Act::TrimEnds));
                 all.extend([pick("Halve", Pick::Half), pick("Double", Pick::Double)]);
                 all.extend([pick("Back", Pick::Along(-1)), pick("On", Pick::Along(1))]);
                 all.extend([pick("Part before", Pick::Part(-1)), pick("Part after", Pick::Part(1))]);
@@ -175,7 +173,10 @@ impl Session {
                     let name = self.preset.checked_sub(1).and_then(|k| ready.get(k)).map_or("Plain", |p| p.name);
                     all.push(stepper(name, ed(Ed::Preset(-1)), ed(Ed::Preset(1))));
                 }
-                all.extend([plain("Hear", ed(Ed::Try(Act::Effect))), act("Put on", Act::Effect)]);
+                all.extend([
+                    plain("Hear", ed(Ed::Try(Act::Effect))),
+                    button("Put on", Look::Main(kit::SUGAR), ed(Ed::Do(Act::Effect))),
+                ]);
                 all.extend([act("Voice only", Act::Voice), act("No voice", Act::NoVoice)]);
                 let name = like.map_or_else(|| "Like this".into(), |n| n.chars().take(14).collect::<String>());
                 all.push(button(name, lit(like.is_some()), ed(Ed::Like)));

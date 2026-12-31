@@ -24,6 +24,8 @@ pub const PEAK: usize = 512;
 struct Kept {
     /// Whether what comes is kept, or only its level told.
     on: bool,
+    /// Whether it is kept from the first sound on, and none has come yet.
+    waits: bool,
     gain: f32,
     /// Lanes to a frame, one after another in all that is held.
     lanes: usize,
@@ -44,6 +46,7 @@ impl Kept {
     fn new(on: bool, gain: f32, most: usize, lanes: usize) -> Kept {
         Kept {
             on,
+            waits: false,
             gain,
             lanes,
             frames: Vec::new(),
@@ -61,6 +64,14 @@ impl Kept {
     fn hear(&mut self, x: &[[f32; 2]], came: u64) {
         let top = |x: &[[f32; 2]]| x.iter().fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
         self.level = self.level.max(top(x) * self.gain);
+        if self.waits && top(x) * self.gain >= HEARD {
+            // A little of what came just before belongs to it, so its attack is whole.
+            let lead = ((self.most / BEFORE) / 20 / self.lanes * self.lanes).min(self.before.len());
+            self.frames = self.before.split_off(self.before.len() - lead).into();
+            self.before.clear();
+            self.from = came.saturating_sub((lead / self.lanes) as u64);
+            (self.on, self.waits) = (true, false);
+        }
         if !self.on {
             self.before.extend(x.iter().map(|f| f.map(|v| v * self.gain)));
             self.before.drain(..self.before.len().saturating_sub(self.most));
@@ -77,6 +88,8 @@ impl Kept {
     }
 }
 
+/// An input this loud is sound and not its own hiss: 40 dB under full.
+const HEARD: f32 = 0.01;
 /// Seconds held of what came before Record was pressed.
 pub const BEFORE: usize = 60;
 
@@ -142,7 +155,7 @@ impl Tape {
                     }
                     if let Ok(mut k) = kept.lock() {
                         k.hear(&x, total);
-                        if !k.on && k.looked.elapsed() > AWAY {
+                        if !k.on && !k.waits && k.looked.elapsed() > AWAY {
                             away.store(true, Ordering::Release);
                             last = true;
                         }
@@ -174,12 +187,23 @@ impl Tape {
         }
     }
 
+    /// Keeps what comes from the first sound on; silence before it is left out.
+    pub fn wait(&self) {
+        if let Ok(mut k) = self.kept.lock() {
+            *k = Kept { waits: true, ..Kept::new(false, k.gain, k.most, k.lanes) };
+        }
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.kept.lock().is_ok_and(|k| k.waits)
+    }
+
     /// Stops keeping, and hands over what was: the sound, and the input's count at its first frame.
     pub fn cut(&self) -> (Vec<Vec<[f32; 2]>>, u64) {
         // What has come but was not looked for yet belongs to the take.
         std::thread::sleep(LOOK * 2);
         let Ok(mut k) = self.kept.lock() else { return (vec![Vec::new()], 0) };
-        k.on = false;
+        (k.on, k.waits) = (false, false);
         let all = std::mem::take(&mut k.frames);
         if self.lanes == 1 {
             return (vec![all], k.from);
@@ -392,6 +416,22 @@ mod tests {
         let got = passes(&b, (48_000.0, 48_000.0), 0.0, (0, u64::MAX), false);
         let spans: Vec<_> = got.iter().map(|p| (p.from, p.to)).collect();
         assert_eq!(spans, [(0, 51_200), (99_200, 124_800)], "a buffer's gap in the notes changes nothing");
+    }
+
+    #[test]
+    fn a_tape_that_waits_begins_just_before_the_first_sound() {
+        let mut k = Kept { waits: true, ..Kept::new(false, 1.0, BEFORE * 48_000, 2) };
+        let quiet = vec![[0.001; 2]; 9_600];
+        for n in 0..3 {
+            k.hear(&quiet, n * 4_800);
+        }
+        assert!(k.waits && !k.on && k.frames.is_empty());
+        k.hear(&vec![[0.5; 2]; 960], 14_400);
+        // A twentieth of a second of both inputs, then the sound.
+        assert!(k.on && !k.waits);
+        assert_eq!((k.frames.len(), k.from, k.frames[2_399][0], k.frames[2_400][0]), (3_360, 13_200, 0.001, 0.5));
+        k.hear(&quiet, 14_880);
+        assert_eq!(k.frames.len(), 3_360 + 9_600, "silence after it is part of the take");
     }
 
     #[test]

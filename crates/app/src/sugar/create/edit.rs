@@ -2398,7 +2398,7 @@ impl Create {
         };
         e.beat = self.project.seconds_per_step() * 4.0;
         let playing = self.rec.placed(self.booth.as_ref().and_then(|b| b.playing()));
-        let taking = self.rec.recording().then(|| format!("Stop {:.1}s", self.rec.seconds()));
+        let taking = self.rec.recording().then(|| self.rec.stop());
         let snap = match e.snap {
             Snap::Off => "Snap off",
             Snap::Zero => "Snap zero",

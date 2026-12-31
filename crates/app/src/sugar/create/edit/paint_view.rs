@@ -132,7 +132,7 @@ impl Session {
         };
         all.extend([
             plain("Hear it", ed(Ed::Try(Act::Isolate))),
-            act("Erase", Act::Erase),
+            button("Erase", Look::Main(kit::SUGAR), ed(Ed::Do(Act::Erase))),
             act("Blend in", Act::Blend),
             step(format!("{:+.0} dB", v(Par::BoxGain)), Par::BoxGain),
             act("Set level", Act::BoxGain),

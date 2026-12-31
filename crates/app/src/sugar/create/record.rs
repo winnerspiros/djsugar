@@ -55,6 +55,8 @@ pub enum Rc {
     Loop,
     /// Whether a take in the editor goes in between, in place of what is there, or on top.
     Way,
+    /// Whether a take in the editor begins with the first sound that comes.
+    Wait,
     /// Milliseconds a take is moved earlier.
     Nudge(i8),
     /// Plays a sound and listens for it, to know how late the input comes.
@@ -206,6 +208,7 @@ pub struct Recorder {
     /// Bars played before the punch in; 0 plays from the cursor.
     lead: i32,
     way: Way,
+    wait: bool,
     looped: bool,
     /// Milliseconds.
     nudge: i32,
@@ -245,6 +248,7 @@ impl Default for Recorder {
             punch: (false, false),
             lead: 1,
             way: Way::Insert,
+            wait: false,
             looped: false,
             nudge: 0,
             tape: None,
@@ -295,6 +299,14 @@ impl Recorder {
         self.tape.as_ref().filter(|_| self.recording()).map_or(0.0, Tape::seconds)
     }
 
+    /// What the button that ends the take says.
+    pub fn stop(&self) -> String {
+        if self.tape.as_ref().is_some_and(Tape::is_waiting) {
+            return "Waiting".into();
+        }
+        format!("Stop {:.1}s", self.seconds())
+    }
+
     /// The inputs there are now, the one used last still picked.
     pub fn look(&mut self) {
         let first = self.inputs.is_empty();
@@ -315,6 +327,7 @@ impl Recorder {
         self.nudge = n("nudge").unwrap_or(0).clamp(-500, 500);
         self.way = Way::ALL.into_iter().find(|w| of("way") == Some(w.1)).map_or(Way::Insert, |w| w.0);
         self.lead = n("lead").unwrap_or(1).clamp(0, LEADS);
+        self.wait = n("wait") == Some(1);
         let late = text.lines().filter_map(|l| l.strip_prefix("late=")?.split_once(' '));
         self.late = late.filter_map(|(ms, name)| Some((name.to_owned(), ms.parse().ok()?))).collect();
         of("input").map(str::to_owned)
@@ -323,7 +336,10 @@ impl Recorder {
     fn save(&self) {
         let name = self.inputs.get(self.input).map_or("", String::as_str);
         let (gain, nudge, lead, way) = (self.gain, self.nudge, self.lead, self.way.label());
-        let mut text = format!("input={name}\ngain={gain:.0}\nnudge={nudge}\nlead={lead}\nway={way}\n");
+        let mut text = format!(
+            "input={name}\ngain={gain:.0}\nnudge={nudge}\nlead={lead}\nway={way}\nwait={}\n",
+            u8::from(self.wait)
+        );
         for (name, ms) in &self.late {
             text += &format!("late={ms:.2} {name}\n");
         }
@@ -701,6 +717,10 @@ impl Create {
                 r.way = r.way.next();
                 r.save();
             }
+            Rc::Wait => {
+                r.wait ^= true;
+                r.save();
+            }
             Rc::Lead(by) => {
                 r.lead = (r.lead + i32::from(by)).clamp(0, LEADS);
                 r.save();
@@ -805,7 +825,8 @@ impl Create {
         let over = (dest == Dest::Editor).then(|| self.ed_over(way, bars, looped)).flatten().map(Box::new);
         self.rec.taking = Some(Taking { dest, clock, kept, round, beats: Vec::new(), ran: false, quiet: None, over });
         if let Some(t) = &self.rec.tape {
-            t.keep();
+            let alone = dest == Dest::Editor && self.rec.way == Way::Insert;
+            if alone && self.rec.wait { t.wait() } else { t.keep() }
         }
         if !song {
             self.hear_back();
@@ -1079,7 +1100,7 @@ impl Create {
         let c = &self.rec;
         let on = |b: bool, tint: u32| if b { Look::On(tint) } else { Look::Quiet };
         let rec = c.recording();
-        let label = if rec { format!("Stop {:.1}s", c.seconds()) } else { "Record".into() };
+        let label = if rec { c.stop() } else { "Record".into() };
         let name = c.inputs.get(c.input).map_or("Input", String::as_str);
         let name: String = name.chars().take(22).collect();
         let pick = match c.picks.get(c.pick).map(Vec::as_slice) {
@@ -1113,6 +1134,9 @@ impl Create {
         items.push(row::stepper(gain, cr(Rc::Gain(-1)), cr(Rc::Gain(1))));
         if editor {
             items.push(row::button(c.way.label(), on(c.way != Way::Insert, kit::REC), cr(Rc::Way)));
+            if c.way == Way::Insert {
+                items.push(row::button("Wait for sound", on(c.wait, kit::REC), cr(Rc::Wait)));
+            }
         } else {
             items.extend([
                 row::button("Punch in", on(c.punch.0, kit::REC), cr(Rc::PunchIn)),
