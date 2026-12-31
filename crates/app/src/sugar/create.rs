@@ -797,7 +797,13 @@ impl Create {
         (self.grab, self.touch.lane_edit) = (None, false);
         // A touch anywhere takes the name typed so far.
         if let Some((what, _)) = self.naming {
+            self.windows.stirred = false;
             self.typed_end(true);
+            if self.windows.stirred
+                && matches!(t, Cr::Win(windows::Wn::Mine(_) | windows::Wn::Name(_) | windows::Wn::Forget(_)))
+            {
+                return;
+            }
             // The lists of files are in another order now: what was touched is not what is there.
             if matches!((what, t), (Named::File(..), Cr::File(_))) {
                 self.shelf.moved = true;
