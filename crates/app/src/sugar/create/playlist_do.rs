@@ -190,7 +190,7 @@ impl Create {
             Ct::Double => return self.double(),
             Ct::Split => return self.split_clip(),
             Ct::SplitHere => {
-                let at = self.playhead().filter(|_| self.what() == What::Song).unwrap_or(self.cursor as f32);
+                let at = self.head().filter(|_| self.what() == What::Song).unwrap_or(self.cursor as f32);
                 self.touch.lane_edit = false;
                 return self.cut_at((at * STEP as f32) as u32, |i, _| v.is_empty() || v.contains(&i));
             }
@@ -533,7 +533,7 @@ impl Create {
     }
 
     fn arr_do(&mut self, s: &mut State, a: Ar) {
-        self.midi.paused = None;
+        self.unpause();
         let n = self.project.arrangement;
         match a {
             Ar::Rename => return self.rename(s, Named::Arrangement(n)),
@@ -685,12 +685,12 @@ impl Create {
 
     /// The song open and the number of its arrangement open, for work that ends when others may be.
     pub(super) fn arrangement_open(&self) -> Home {
-        (self.history.song(), self.project.arrangements[self.project.arrangement].id)
+        (self.history.song, self.project.arrangements[self.project.arrangement].id)
     }
 
     /// Where that arrangement is; None when it is gone, or its song is.
     pub(super) fn arrangement_at(&self, (song, id): Home) -> Option<usize> {
-        self.project.arrangements.iter().position(|a| a.id == id).filter(|_| self.history.song() == song)
+        self.project.arrangements.iter().position(|a| a.id == id).filter(|_| self.history.song == song)
     }
 
     /// The clips of arrangement `n`, open or not.

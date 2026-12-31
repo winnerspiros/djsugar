@@ -12,12 +12,15 @@ use djsugar_controllers::mmc::Transport;
 use djsugar_controllers::surface::{Hui, Mackie, Profile, hello};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_SEND, Slot};
 
+use super::pianoroll_step::Hand;
 use super::playlist::Hold;
+use super::shell::Sh;
+use super::transport::Tp;
 use super::{Cr, Create, PIANO, edit::Ed, record::Rc, say};
 use crate::create::devices::{Devices, port_key};
 use crate::create::gear::{self, Goal, Map, Moved};
 use crate::create::links::{Did, Links, OPEN, Pickup, Tie, on_surface, shown_there};
-use crate::create::live::{Heard, Live, Plan};
+use crate::create::live::{Heard, Live};
 use crate::create::render::What;
 use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::sync::{Buttons, Sync};
@@ -47,18 +50,6 @@ type PadKeys = Arc<Mutex<Vec<(String, [Option<(u8, u8)>; 128])>>>;
 /// Where how keys, pads and takes work is kept.
 pub fn ways_file() -> Option<std::path::PathBuf> {
     crate::store::dir().map(|d| d.join("create-keys.txt"))
-}
-
-/// What played when it was paused and how, with the cursor where, the step it had come to, and the studio's count of
-/// times it was played or stopped.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Paused {
-    what: What,
-    plan: Plan,
-    region: Option<(u32, u32)>,
-    cursor: u32,
-    at: f32,
-    turns: u32,
 }
 
 /// Create's MIDI state.
@@ -92,14 +83,14 @@ pub struct Desk {
     by_hand: HashMap<String, (String, f32)>,
     /// Ports of a surface's name that turned out plain knob boxes.
     plain: HashSet<String>,
-    /// Where the gear's Pause stopped it, to go on from; anything else that plays, stops or moves it ends that.
-    pub(super) paused: Option<Paused>,
     /// The surfaces as heard while another view is shown, apart so their banks stay as they were left here.
     elsewhere: Surfaces,
     /// The keyboards there were at the last look, and when that was.
     keyboards: (Vec<String>, Option<Instant>),
     /// The ports greeted, to greet one plugged in anew.
     met: Vec<String>,
+    /// The ports there were, to let go of what is held on one pulled out.
+    plugged: Vec<String>,
     pub sync: Option<Sync>,
     pub(super) panel: super::midi_panel::Panel,
     pub(super) touches: super::midi_touch::Touches,
@@ -139,8 +130,11 @@ impl Desk {
 }
 
 /// Buttons MIDI learn and the maps of known gear can press, by name.
-pub(super) const ACTIONS: [(&str, Cr); 32] = [
+pub(super) const ACTIONS: [(&str, Cr); 35] = [
     ("play", Cr::Play),
+    ("pause", Cr::Transport(Tp::Pause)),
+    ("to the start", Cr::Transport(Tp::Start)),
+    ("tap the tempo", Cr::Shell(Sh::Tap)),
     ("record", Cr::Record),
     ("click", Cr::Click),
     ("count in", Cr::CountIn),
@@ -183,6 +177,8 @@ pub fn action_name(t: Cr) -> Option<String> {
         Cr::StripMute(i) => one("strip mute", i),
         Cr::StripSolo(i) => one("strip solo", i),
         Cr::Step(c, k) => Some(format!("step {} {}", c + 1, k + 1)),
+        // Either side of the switch: a button of the gear goes from one to the other.
+        Cr::Transport(Tp::Mode(_)) => action_name(Cr::Mode),
         _ => ACTIONS.iter().find(|a| a.1 == t).map(|a| a.0.to_owned()),
     }
 }
@@ -237,9 +233,13 @@ impl Create {
     }
 
     /// Puts what is played on keyboards into the open pattern while recording: held as long as the keys were, where
-    /// the loop was, or stepped in one after another when stopped. Over the song it goes where the song is.
+    /// the loop was, or stepped in one after another when stopped (see [`super::pianoroll_step`]). Over the song it
+    /// goes where the song is.
     pub(super) fn take_keys(&mut self) {
-        let Some(heard) = self.live.as_mut().map(Live::heard) else { return };
+        let what = self.what();
+        let Some(live) = &mut self.live else { return };
+        live.opened(what);
+        let heard = live.heard();
         let playing = self.live.as_ref().is_some_and(Live::playing);
         if !playing && !self.midi.fresh.is_empty() && heard.is_empty() {
             self.midi.fresh.clear();
@@ -248,27 +248,28 @@ impl Create {
         for &h in &heard {
             match h {
                 Heard::Down { key, vel, channel, playing, along } => {
-                    self.capture.hear(now, key, vel);
+                    // A key that sounds two channels is struck once.
+                    if !along {
+                        self.capture.hear(now, key, vel);
+                    }
                     self.pads_heard(channel, key);
-                    if self.recording && !playing {
-                        self.roll_records();
-                        self.edit();
+                    if !playing && (self.takes_notes() && !self.waiting() || self.roll.steps.on) {
                         // A key that sounds two channels is one step.
-                        let step = self.snap_ticks().max(1);
-                        let at = if along { self.roll.marker.saturating_sub(step) } else { self.roll.marker };
-                        self.project.record(self.pattern, channel, key, vel, at);
-                        self.roll.marker = at + step;
-                        self.roll_recorded();
+                        self.step_down(Hand::Midi, channel, key, vel);
                     }
                 }
-                Heard::Note(channel, n) if self.recording => self.keep_take(channel, n),
+                Heard::Up { channel, key } => self.step_up(Hand::Midi, channel, key),
+                Heard::Note(channel, n) if self.takes_notes() => self.keep_take(channel, n),
                 // A roll has lines of its own, finer than the grid may be.
-                Heard::Rolled(channel, n, line) if self.recording => {
+                Heard::Rolled(channel, n, line) if self.takes_notes() => {
                     let at = if self.midi.recording.on_grid { line } else { n.at };
                     self.keep_on(channel, Note { at, ..n }, 1);
                 }
                 Heard::Note(..) | Heard::Rolled(..) => {}
             }
+        }
+        for (channel, n) in self.key_starts() {
+            self.keep_take(channel, n);
         }
     }
 
@@ -405,7 +406,7 @@ impl Create {
             return action_name(t).map(Tie::Do).or_else(|| super::midi_touch::tie(t));
         };
         let ours = match id.slot {
-            Slot::Source => usize::from(id.strip) == self.channel,
+            Slot::Source | Slot::Shape => usize::from(id.strip) == self.channel,
             _ => usize::from(id.strip) == self.open_strip(),
         };
         Some(Tie::Knob(if self.midi.follow && ours { ParamId { strip: OPEN, ..id } } else { id }))
@@ -588,15 +589,14 @@ impl Create {
         match name {
             "stop" => {
                 // Stopped already, back to the start.
-                self.midi.paused = None;
-                if self.live.as_ref().is_some_and(Live::playing) { self.play(s) } else { self.cursor = 0 }
+                if self.head().is_some() || self.waiting() { self.stop(s) } else { self.cursor = 0 }
             }
             "song back" => {
-                self.midi.paused = None;
+                self.unpause();
                 self.cursor = self.project.bar_start(self.cursor.saturating_sub(1));
             }
             "song on" => {
-                self.midi.paused = None;
+                self.unpause();
                 self.cursor = self.project.bar_start(self.cursor) + bar;
             }
             "bank left" => self.midi.surfaces.shift(-(crate::create::surface::STRIPS as isize)),
@@ -794,7 +794,7 @@ impl Create {
         for (port, b) in got {
             let stops = matches!(b, Transport::Stop | Transport::Halt | Transport::Pause);
             if stops && self.button_heard(&port, b) {
-                self.halt(b == Transport::Pause);
+                if b == Transport::Pause { self.hold_now() } else { self.stop_now() }
             }
         }
         let acts: Vec<Surfaced> = self.midi.surfaced.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
@@ -811,53 +811,14 @@ impl Create {
                 }
             };
             if stops {
-                self.halt(false);
+                self.stop_now();
             }
         }
         let moved = self.live.as_ref().map(Live::moved).unwrap_or_default();
         for (port, m) in moved {
             if self.stop_pressed(&port, m) {
-                self.halt(false);
+                self.stop_now();
             }
-        }
-    }
-
-    /// Stops the song if it plays, its place kept when it is to go on by the next `pause`.
-    fn halt(&mut self, pause: bool) {
-        let at = self.playhead();
-        if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
-            let counting = live.counting().is_some();
-            live.stop();
-            let turns = live.turns();
-            let (what, plan, cursor) = (self.what(), live.planned(), self.cursor);
-            let region = self.plan(false).region;
-            // Still counting in, there is nothing to go on with: it is counted in again.
-            let at = at.filter(|_| pause && !counting);
-            self.midi.paused = at.map(|at| Paused { what, plan, region, cursor, at, turns });
-        } else if !pause {
-            self.midi.paused = None;
-        }
-    }
-
-    /// Whether nothing was played, stopped, moved or opened since it was paused.
-    fn still_paused(&self, p: &Paused) -> bool {
-        let (region, cursor) = (self.plan(false).region, self.cursor);
-        (p.what, p.region, p.cursor) == (self.what(), region, cursor)
-            && self.live.as_ref().is_some_and(|l| l.turns() == p.turns)
-    }
-
-    /// Plays on from where it was paused, at once: it is the same pass that goes on, so no bar is counted in and what
-    /// was launched stays as it was laid. It starts where it did, wherever the cursor went while it played.
-    fn resume(&mut self, s: &mut State, paused: Option<Paused>) {
-        let Some(Paused { what, plan, at, .. }) = paused else { return };
-        let plan = Plan { lead: 0, click: self.click, ..plan };
-        if self.start(s)
-            && let Some(live) = &mut self.live
-        {
-            live.plan(plan);
-            live.sync(&self.project, what);
-            live.play();
-            live.jump(at);
         }
     }
 
@@ -889,19 +850,17 @@ impl Create {
             return;
         }
         let playing = self.live.as_ref().is_some_and(Live::playing);
-        let paused = self.midi.paused.take().filter(|p| self.still_paused(p));
+        let paused = self.under_way() && self.held();
         match b {
             Transport::Start if !playing => {
+                self.unpause();
                 self.cursor = 0;
                 self.play(s);
             }
-            Transport::Play | Transport::Continue | Transport::Pause if !playing && paused.is_some() => {
-                self.resume(s, paused);
-            }
             Transport::Play | Transport::Continue if !playing => self.play(s),
-            Transport::Stop | Transport::Halt if playing => self.play(s),
-            // Pressed again it goes on, but only from a pause of its own.
-            Transport::Pause if playing => self.halt(true),
+            Transport::Stop | Transport::Halt => self.stop(s),
+            // Pressed again it goes on, but only from a pause.
+            Transport::Pause if playing || paused => self.pause(s),
             Transport::Record | Transport::RecordOff => {
                 let on = b == Transport::Record;
                 if self.recording != on {
@@ -917,12 +876,7 @@ impl Create {
                 let step = self.project.step_at(to);
                 self.go(s, step);
             }
-            Transport::Start
-            | Transport::Play
-            | Transport::Continue
-            | Transport::Stop
-            | Transport::Halt
-            | Transport::Pause => {}
+            Transport::Start | Transport::Play | Transport::Continue | Transport::Pause => {}
         }
     }
 
@@ -998,15 +952,19 @@ impl Create {
         }
         self.greet(s);
         let Some(desk) = &s.desk else { return };
+        if let Some(live) = self.live.as_ref().filter(|l| l.gear_holds()) {
+            let now: Vec<String> = desk.ports().into_iter().map(|p| p.0).collect();
+            live.unplugged(|p| !now.iter().any(|x| x == p) && self.midi.plugged.iter().any(|x| x == p));
+            self.midi.plugged = now;
+        }
         let outs = desk.outputs();
         if !outs.iter().any(|o| o.1.is_some_and(|p| p != Profile::Keys)) {
             return;
         }
         let playing = self.live.as_ref().is_some_and(Live::playing);
         let len = self.project.patterns[self.pattern].len.max(1) as f32;
-        let at = self.playhead().unwrap_or(self.cursor as f32);
+        let at = self.head().unwrap_or(self.cursor as f32);
         let step = self.playhead().filter(|_| !self.song).map(|at| (at % len) as usize);
-        let bar = self.project.bar_steps().max(1) as f32;
         let peaks: Vec<f32> = self.desk.meters.iter().map(super::mixer::Meter::level).collect();
         let now = Shown {
             project: &self.project,
@@ -1017,7 +975,7 @@ impl Create {
             looping: self.project.looped.is_some(),
             click: self.click,
             step,
-            at: ((at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1, (at % 4.0) as u32 + 1),
+            at: self.project.bar_beat(at),
             peaks: &peaks,
         };
         let mut played = Vec::new();
@@ -1094,12 +1052,12 @@ impl Create {
             }
             Act::Mute(_) | Act::Solo(_) | Act::Select(_) => {}
             Act::Play if !playing => self.play(s),
-            Act::Stop if playing => self.play(s),
-            Act::Stop => (self.cursor, self.midi.paused) = (0, None),
+            Act::Stop if playing || self.head().is_some() || self.waiting() => self.stop(s),
+            Act::Stop => self.cursor = 0,
             Act::Play => {}
             Act::Record => self.recording ^= true,
             Act::Jog(by) => {
-                self.midi.paused = None;
+                self.unpause();
                 self.cursor = self.cursor.saturating_add_signed(i32::from(by));
             }
             Act::Launch(track, n) => {
@@ -1201,6 +1159,7 @@ mod tests {
             for t in some.into_iter().chain(ACTIONS.map(|a| a.1)) {
                 assert_eq!(action_name(t).as_deref().and_then(action), Some(t));
             }
+            assert_eq!(action_name(Cr::Transport(Tp::Mode(true))).as_deref(), Some("song or pattern"));
             c.learning = false;
             c.do_action(s, "mute 1");
             c.do_action(s, "step 2 3");
@@ -1334,13 +1293,6 @@ mod tests {
         assert_eq!(c.pressed("Keys", [0x90, 40, 90]), ["play"]);
         c.midi.devices.set("Keys", |d| d.knobs = false);
         assert!(c.pressed("Keys", [0x90, 40, 90]).is_empty());
-        let paused =
-            Some(Paused { what: What::Song, plan: Plan::default(), region: None, cursor: 0, at: 20.0, turns: 0 });
-        c.midi.paused = paused;
-        c.halt(true);
-        assert_eq!(c.midi.paused, paused, "paused already");
-        c.halt(false);
-        assert_eq!(c.midi.paused, None);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use studio::instrument::region::{Looping, Region};
 use studio::instrument::{DRUM_PARTS, drum_hit, kits::made};
 use studio::onsets::{Hit, Onsets, crossing, cut};
 
-pub use studio::instrument::kit::{BANK, Kit, LAYERS, Layer, Order, PADS, Pad, Played, Source, Turn};
+pub use studio::instrument::kit::{BANK, Kit, LAYERS, Layer, Loop, Order, PADS, Pad, Played, Source, Turn};
 pub use studio::instrument::map::{Map, Zone};
 
 use super::render::{RATE, put};
@@ -480,10 +480,10 @@ impl Look {
     }
 
     /// The part between shares `span` cut every `beats` of its tempo `bpm`, the last slice what is left; cut on the
-    /// hit where one is struck near the line. As many as the pads hold.
+    /// hit where one is struck near the line. They may be more than there are pads.
     pub fn every(&self, span: (f32, f32), beats: f64, bpm: f64) -> Vec<(f32, f32)> {
         let step = (beats * 60.0 / bpm.max(1.0) / self.seconds.max(1e-6)) as f32;
-        let n = (((span.1 - span.0) / step - 0.05).ceil().max(1.0) as usize).min(PADS);
+        let n = ((span.1 - span.0) / step - 0.05).ceil().max(1.0) as usize;
         let line = |i: usize| span.0 + step * i as f32;
         self.between(
             span,
@@ -712,7 +712,7 @@ mod tests {
         assert!(beats.iter().enumerate().all(|(i, b)| near(*b, (i as f32 / 8.0, (i + 1) as f32 / 8.0))), "{beats:?}");
         let bars = look.every((0.0, 0.75), 4.0, 120.0);
         assert!(bars.len() == 2 && near(bars[1], (0.5, 0.75)), "{bars:?}");
-        assert_eq!(look.every((0.0, 1.0), 0.0625, 120.0).len(), PADS, "as many as there are pads");
+        assert_eq!(look.every((0.0, 1.0), 0.0625, 120.0).len(), 128, "to the end, though no kit holds them");
         assert_eq!(look.at_marks((0.0, 1.0)), [(0.0, 1.0)], "no markers, no cuts");
         // A last line whose hit lies past the end is no cut: no slice ends before it starts.
         let odd = look.every((0.0, 0.4999), 1.95, 120.0);

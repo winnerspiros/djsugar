@@ -19,10 +19,11 @@ use super::rack::{self, Rk};
 use super::record::Rc;
 use super::shell::Sh;
 use super::sound::Sp;
+use super::transport::{Sheet, Tp};
 use super::wave::Wt;
 use super::windows::Wn;
 use super::*;
-use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
+use crate::create::SONG_PITCH;
 
 /// What a control does, and the key that does it too.
 pub(super) type Hint = (&'static str, &'static str);
@@ -31,20 +32,22 @@ pub(super) type Hint = (&'static str, &'static str);
 pub(super) fn hint(t: Cr) -> Hint {
     match t {
         Cr::Play => ("Plays from the cursor, or stops", "Space"),
-        Cr::Record => ("Records the keys you play, and the knobs you turn, while it plays", "R"),
-        Cr::Click => ("The metronome", "Ctrl M"),
-        Cr::CountIn => ("Counts a bar before recording starts", "Ctrl P"),
+        Cr::Record => ("Records the keys you play and the knobs you turn, while it plays; hold for how", "R"),
+        Cr::Click => ("The metronome; hold for its sound", "Ctrl M"),
+        Cr::CountIn => ("Counts in before recording starts; hold for how long", "Ctrl P"),
         Cr::Learn => ("Touch a knob, then move a control on your keyboard to join them", "Ctrl Shift K"),
         Cr::Mode => ("Play the open pattern round and round, or the whole song", "L"),
         Cr::Tempo(_) => ("The tempo a step slower or faster", ""),
-        Cr::Turn(id) if id == TEMPO_ID => ("Drag for the tempo, with Shift finely; hold to type it", ""),
         Cr::Turn(SONG_PITCH) => ("Moves the whole song up or down, drums left as they are; double tap for none", ""),
         Cr::Turn(_) => ("Drag to turn, with Shift finely; double tap to put back; hold for more", ""),
         Cr::Fader(_) => ("Drag for the level, with Shift finely; double tap for 0 dB", ""),
-        Cr::Sig => ("Beats to a bar", ""),
+        Cr::Sig => ("The time signature: beats to a bar and what a beat is", ""),
+        Cr::Transport(t) => transport(t),
         Cr::Undo => ("Takes the last change back", "Ctrl Z"),
         Cr::Redo => ("Puts it in again", "Ctrl Y"),
-        Cr::Save => ("Keeps the song; the version before it goes to Backups", "Ctrl S"),
+        Cr::Save => {
+            ("Keeps the song, dotted while it has edits not kept; the version before it goes to Backups", "Ctrl S")
+        }
         Cr::Files => ("Templates, recent songs, every change so far, backups and MIDI files", "Ctrl O"),
         Cr::Export => ("Writes the song out as a sound file", "Ctrl R"),
         Cr::Section(RACK) => ("The channels and their steps", "F6"),
@@ -118,6 +121,9 @@ fn shell(t: Sh) -> Hint {
     match t {
         Sh::Tap => ("Tap in time to set the tempo", "Ctrl Shift T"),
         Sh::Scope => ("The master's sound: its wave, its spectrum, its width", ""),
+        Sh::Letters => {
+            ("Letters play the open channel, Z from C and Q an octave up, louder with Shift", "Ctrl Shift P")
+        }
         Sh::Ask => ("Touch anything to be told what it does", "Shift F1"),
     }
 }
@@ -137,6 +143,7 @@ fn window(t: Wn) -> Hint {
         Wn::Away => ("", ""),
         Wn::Ready(_) | Wn::Mine(_) => ("Lays the views out like this", ""),
         Wn::Keep => ("Keeps how the views stand now, to come back to", ""),
+        Wn::Name(_) => ("A name of your own for this layout", ""),
         Wn::Forget(_) => ("Lets this layout go", ""),
         Wn::Show(_) => ("Every change so far, beside the others", "Ctrl Alt Z"),
         Wn::Column(_) => ("Where the browser stands", ""),
@@ -173,7 +180,9 @@ fn file(t: Fl) -> Hint {
         Fl::Do(Do::Copy) => ("Another file of the same song", ""),
         Fl::Do(Do::Keep) => ("Puts a copy among the templates, or back among your songs", ""),
         Fl::Do(Do::Start) => ("New song starts from this one", ""),
-        Fl::Do(Do::Delete) => ("Takes the file away; a song's last version stays in Backups", ""),
+        Fl::Do(Do::Delete) => {
+            ("Takes the file away, a song's to Backups; one opened from elsewhere only leaves the list", "")
+        }
         Fl::Shut => ("", ""),
         Fl::New => ("Starts over from the template you picked; what is open is kept first", "Ctrl N"),
         Fl::Every(_) => ("How long edits may wait to be written by themselves", ""),
@@ -482,6 +491,41 @@ fn more(t: Mo) -> Hint {
     (say, if t == Mo::Close { "Shift Delete" } else { "" })
 }
 
+fn transport(t: Tp) -> Hint {
+    match t {
+        Tp::Pause => ("Holds playing where it is, and goes on from there", "Ctrl Space"),
+        Tp::Mode(_) => ("Play the open pattern round and round, or the whole song", "L"),
+        Tp::Start => ("Back to the start", ""),
+        Tp::Clock => ("Where the music is: tap for bars or minutes, drag to move through it", ""),
+        Tp::Bpm => ("The tempo: drag up or down, across for hundredths; tap for more, hold to tie it", ""),
+        Tp::Open(Sheet::Engine) => ("How hard the engine works, and the voices sounding; tap for what they cost", ""),
+        Tp::Open(Sheet::Tempo) => ("The tempo typed, tapped, doubled or halved", ""),
+        Tp::Open(Sheet::Metre) => ("Beats to a bar and what a beat is", ""),
+        Tp::Open(Sheet::Click) => ("The metronome's sound and level", ""),
+        Tp::Open(Sheet::Record) => ("What recording takes, and how it starts", ""),
+        Tp::Shut => ("Shuts the sheet", ""),
+        Tp::By(_) => ("The tempo by hundredths", ""),
+        Tp::Times(_) => ("The tempo doubled or halved", ""),
+        Tp::Deck => ("The tempo of the song on the deck", ""),
+        Tp::Type => ("Type the tempo", ""),
+        Tp::Beats(_) => ("Beats to a bar", ""),
+        Tp::Unit(_) => ("What note a beat is", ""),
+        Tp::Sig(..) => ("Beats to a bar and what a beat is", ""),
+        Tp::Here(_) => ("For the whole song, or from the cursor's bar on", ""),
+        Tp::Sound(_) => ("What the metronome sounds like", ""),
+        Tp::Split(_) => ("Clicks to a beat", ""),
+        Tp::Level => ("How loud the metronome is", ""),
+        Tp::Accent => ("The first beat of a bar louder", ""),
+        Tp::Only => ("The metronome is heard only while recording", ""),
+        Tp::Bars(_) => ("Bars counted in", ""),
+        Tp::Every => ("The count-in comes before every play, not only a take", ""),
+        Tp::Wait => ("Playing waits for the first key you strike, and starts with it", ""),
+        Tp::Notes => ("Recording takes the keys you play", ""),
+        Tp::Knobs => ("Recording takes the knobs you turn", ""),
+        Tp::Forget => ("Forgets the sound that came late", ""),
+    }
+}
+
 fn in_rack(t: Rk) -> Hint {
     use rack::Page;
     use rack_arp::Fg;
@@ -489,6 +533,8 @@ fn in_rack(t: Rk) -> Hint {
         Rk::Sheet(Page::Pattern) => ("The patterns: pick, move, split, colour", ""),
         Rk::Sheet(Page::Steps) => ("Works on the open channel's steps", ""),
         Rk::Sheet(Page::Play) => ("How the channel plays: chords, arpeggio, echo, swing", ""),
+        Rk::Sheet(Page::Arp) => ("The channel's chord and arpeggio", ""),
+        Rk::Sheet(Page::Shape) => ("Envelopes, LFOs and a filter around the sound", ""),
         Rk::Sheet(Page::Channel) => ("The channel's strip, group, colour and order", ""),
         Rk::Ground => ("Drag to scroll", ""),
         Rk::Graph => ("Each step's level, pan and pitch as bars", "G"),
@@ -503,7 +549,21 @@ fn in_rack(t: Rk) -> Hint {
         Rk::Octave => ("The octave your letter keys play", ""),
         Rk::Skip => ("How far the cursor moves after a note", ""),
         Rk::Flip => ("The pattern's next steps", ""),
-        Rk::Filter => ("Shows one group of channels, or all", ""),
+        Rk::Sheet(Page::Show) => ("Shows one kind or group of channels, or all", ""),
+        Rk::Show(_) => ("Shows these channels alone", ""),
+        Rk::Many => ("Tap names to choose several channels", ""),
+        Rk::Everyone => ("Chooses every channel shown", ""),
+        Rk::Length => ("Drag to change the pattern's length", ""),
+        Rk::LongAs(_) => ("Makes the pattern this many bars long", ""),
+        Rk::Twice => ("Twice as long, with all in it again", ""),
+        Rk::Half => ("Keeps the first half of the pattern", ""),
+        Rk::Fit => ("As long as what is in it", ""),
+        Rk::SwingAs(_) => ("Sets the song's swing", ""),
+        Rk::CardKnob(_) => ("Drag to change the step", ""),
+        Rk::CardGo(_) => ("The step beside", ""),
+        Rk::CardPlain => ("Puts every value of the step back to plain", ""),
+        Rk::CardOff => ("Takes the step off", ""),
+        Rk::CardShut => ("Shuts the step's card", ""),
         Rk::Notes(_) => ("Opens the channel's notes", ""),
         Rk::Swing => ("How late the off steps play", ""),
         Rk::Pick(_) => ("Opens the pattern", ""),
@@ -537,7 +597,26 @@ fn in_rack(t: Rk) -> Hint {
         Rk::Figure(_) => ("The chord and arpeggio one key plays", ""),
         Rk::Mono => ("One note at a time", ""),
         Rk::Layer(_) => ("This channel plays along with the open one", ""),
+        Rk::Keys => ("Drag the root, the lowest or the highest key", ""),
+        Rk::Layering(_) => ("Which of the layers play each note", ""),
+        Rk::Own => ("Its own sound beside the layers", ""),
+        Rk::NewLayer => ("A channel over this one, for others to join", ""),
+        Rk::Shape(_) => ("What is put around the channel's sound", ""),
+        Rk::Die(_) => ("What a throw of the dice goes by", ""),
+        Rk::DiceBeats => ("More hits on the beat", ""),
+        Rk::DiceKeep => ("Throws values, and leaves the steps there", ""),
+        Rk::MoreTools => ("The rest of the graph's tools", ""),
+        Rk::CopyLine => ("Keeps this lane's line, for another", ""),
+        Rk::PasteLine => ("Puts the kept line on this lane", ""),
+        Rk::Mute => ("Mutes the channel, and all chosen with it", ""),
+        Rk::Solo => ("Only this channel, and all chosen with it", ""),
         Rk::Colour(_) => ("Colours the channel", ""),
+        Rk::EachColour => ("Gives each chosen channel its own colour", ""),
+        Rk::EachStrip => ("Gives each chosen channel its own mixer strip", ""),
+        Rk::InARow => ("Puts them on strips beside each other", ""),
+        Rk::NameStrip => ("Names and colours the strip after the channel", ""),
+        Rk::GroupMute(_) => ("Mutes the whole group", ""),
+        Rk::GroupSolo(_) => ("Only this group is heard", ""),
         Rk::Clone => ("The channel again, with its steps", "Ctrl D"),
         Rk::Move(_) => ("Moves the channel up or down", "Alt Up, Down"),
         Rk::Strip(_) => ("The mixer strip it plays into", ""),
@@ -552,19 +631,25 @@ fn in_rack(t: Rk) -> Hint {
 }
 
 fn mix(t: Mx) -> Hint {
+    use super::mixer_slots::Act;
     use mixer::Tool;
     match t {
-        Mx::Pick(_) => ("Chooses the strip; its effects and sends are beside", "Left, Right"),
+        Mx::Pick(_) => ("Chooses the strip; drag it to another place, or hold it and drag", "Left, Right"),
         Mx::Feed(_) => ("The chosen strip plays into this one, or no longer", ""),
-        Mx::Add => ("A new strip", ""),
+        Mx::Add => ("One more insert after the last", ""),
+        Mx::All => ("Fills the mixer up to 125 inserts and the master", ""),
+        Mx::Tidy => ("Takes away the inserts nothing uses", ""),
+        Mx::Overview => ("Every strip: drag along it to go there, tap to choose one", "Page Up, Down"),
         Mx::Routes => ("What plays into what, as a grid", "R"),
         Mx::Link => ("Strips tapped move together", ""),
         Mx::Compare => ("Kept mixes to go back and forth between", ""),
         Mx::Shut => ("Back to the strips", "Escape"),
         Mx::Tab(_) => ("The chosen strip's effects, sends or colour", ""),
-        Mx::Slot(_) => ("Opens the effect; drag it to another place", ""),
-        Mx::SlotOn(_) => ("The effect on or off", ""),
-        Mx::Fill => ("Adds an effect", "Enter"),
+        Mx::Slot(_) | Mx::Row(..) => {
+            ("Opens the effect; drag it to any strip, with Ctrl a copy; right click for more", "")
+        }
+        Mx::SlotOn(_) | Mx::Lamp(..) => ("The effect on or off", ""),
+        Mx::Fill | Mx::Plus(_) => ("Adds an effect", "Enter"),
         Mx::Pre(_) => ("The send taken before or after the fader", ""),
         Mx::Unsend(_) => ("Takes the send away", ""),
         Mx::Ask(mixer::Ask::Mixes) => ("Mixes kept by name, to go back to", ""),
@@ -592,6 +677,17 @@ fn mix(t: Mx) -> Hint {
         Mx::Hold => ("How long the meters' peaks stay", ""),
         Mx::Map | Mx::Node(_) => ("What plays into what, drawn as a map", ""),
         Mx::Follow(_) => ("Knobs that follow how loud a sound is", ""),
+        Mx::Act(a) => match a {
+            Act::On => ("The effect on or off", ""),
+            Act::Replace => ("Another effect in its place", ""),
+            Act::Out => ("Takes the effect off the strip", ""),
+            Act::Copy => ("Keeps a copy to paste on any strip", ""),
+            Act::Paste => ("Puts the copied effect after this one", ""),
+            Act::Double => ("The effect again, after itself", ""),
+            Act::Up | Act::Down => ("Sound goes through it sooner or later", ""),
+            Act::Move => ("Picks the strip it goes to", ""),
+        },
+        Mx::ActShut => ("Shuts the list", "Escape"),
         Mx::Auto(_) => ("Sets levels, sides and room for every part, to hear before you keep it", ""),
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => ("", ""),

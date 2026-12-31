@@ -9,10 +9,10 @@ mod ideas;
 mod more;
 pub mod presets;
 pub use ideas::{Around, fitted, run as suggested};
-pub use more::{CHOOSE, MORE, More, props_start, space};
+pub use more::{CHOOSE, HUES, MORE, More, props_start, space};
 
 /// What the tools know of the song.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Ctx {
     /// Ticks to a snap, a bar, and the pattern.
     pub snap: u32,
@@ -22,6 +22,8 @@ pub struct Ctx {
     pub scale: usize,
     /// The lane shown, of [`super::pianoroll::LANES`]: what LEVELS and LFO work on.
     pub lane: usize,
+    /// Where the notes of the pattern's other channels start, in order: what QUANTIZE can follow.
+    pub others: Vec<u32>,
 }
 
 /// Notes and the places in them of the chosen ones, in order.
@@ -42,7 +44,9 @@ pub enum Quick {
     Up(i8),
     ToScale,
     Mute,
+    /// Glides in from the note before; or, not heard itself, slides those sounding to its key.
     Slide,
+    Carry,
     More(More),
 }
 
@@ -53,7 +57,7 @@ impl Quick {
     }
 }
 
-pub const QUICK: [(&str, Quick); 16] = [
+pub const QUICK: [(&str, Quick); 17] = [
     ("Quantize", Quick::Quantize),
     ("Starts", Quick::Starts),
     ("Legato", Quick::Legato),
@@ -69,7 +73,8 @@ pub const QUICK: [(&str, Quick); 16] = [
     ("+Oct", Quick::Up(12)),
     ("Fit scale", Quick::ToScale),
     ("Mute", Quick::Mute),
-    ("Slide", Quick::Slide),
+    ("Slide", Quick::Carry),
+    ("Glide", Quick::Slide),
 ];
 
 /// A tool with knobs, its changes heard and seen as they turn.
@@ -141,11 +146,12 @@ const ORDERS: &[&str] = &["Up", "Down", "Up down", "Down up", "Out in", "Random"
 const STRUMS: &[&str] = &["Up", "Down", "In turns"];
 const SIDES: &[&str] = &["Before", "After"];
 const LIMITS: &[&str] = &["Octave", "Edge", "Remove"];
+const FOLLOWS: &[&str] = &["Grid", "Channels"];
 const FITS: &[&str] = &["Off", "Nearest", "Down", "Up"];
 const SHAPES: &[&str] = &["Sine", "Triangle", "Saw up", "Saw down", "Square", "Steps"];
 
 /// The most knobs a tool has.
-pub const KNOBS: usize = 14;
+pub const KNOBS: usize = 15;
 
 impl Tool {
     pub const ALL: [Tool; 23] = [
@@ -225,6 +231,8 @@ impl Tool {
             pc("Lengths", 0, 100, 0),
             pc("Swing", 0, 100, 0),
             pc("Reach", 5, 100, 100),
+            pc("Ends", 0, 100, 0),
+            list("Follow", FOLLOWS, 0),
         ];
         const CHOP: &[Knob] = &[
             list("Step", RATES, 0),
@@ -247,6 +255,8 @@ impl Tool {
             pc("Gate", 5, 150, 90),
             int("Repeat", 1, 4, 1),
             pc("Accent", 0, 100, 0),
+            list("Rhythm", RHYTHMS, 0),
+            pc("Rests", 0, 90, 0),
         ];
         const FLAM: &[Knob] = &[
             Knob { name: "Time", lo: 1, hi: 24, start: 4, say: Say::Ticks },
@@ -271,9 +281,10 @@ impl Tool {
             pc("Length", 0, 100, 0),
             pc("Pan", 0, 100, 0),
             pc("Fine pitch", 0, 100, 0),
-            pc("Mod", 0, 100, 0),
+            pc("Mod X", 0, 100, 0),
             int("Octaves", 0, 2, 0),
             int("Roll", 1, 99, 1),
+            pc("Mod Y", 0, 100, 0),
         ];
         const LEVELS: &[Knob] =
             &[pc("From", 0, 200, 100), pc("To", 0, 200, 100), pc("Offset", -100, 100, 0), pc("Curve", -100, 100, 0)];
@@ -335,6 +346,9 @@ impl Tool {
     /// [`suggested`] the other channels too.
     pub fn run(self, notes: &[Note], sel: &[usize], k: &[i32; KNOBS], c: &Ctx) -> Picked {
         let (rest, mut part) = split(notes, sel);
+        // What is made of chords and lengths leaves slides as they are: they are no notes of a chord.
+        let made = [Tool::Chop, Tool::Strum, Tool::Arp, Tool::Flam, Tool::Joins, Tool::Echo, Tool::Euclid];
+        let slides: Vec<Note> = part.extract_if(.., |n| made.contains(&self) && n.carry).collect();
         match self {
             Tool::Quantize => quantize(&mut part, k, c),
             Tool::Chop => part = chop(&part, k, c),
@@ -365,6 +379,7 @@ impl Tool {
             }
             Tool::Groove => more::groove(&mut part, k, c),
         }
+        part.extend(slides);
         // A riff is new: what was there stays beside it.
         join(if self == Tool::Riff { notes.to_vec() } else { rest }, part)
     }
@@ -389,6 +404,9 @@ impl Knob {
 pub fn quick(q: Quick, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
     let (rest, mut part) = split(notes, sel);
     let grid = c.snap.max(1);
+    // Slides are no notes to cut, join or hold others up to.
+    let slides = matches!(q, Quick::Legato | Quick::Chop | Quick::Glue);
+    let slides: Vec<Note> = part.extract_if(.., |n| slides && n.carry).collect();
     match q {
         Quick::Quantize | Quick::Starts => {
             for n in &mut part {
@@ -417,10 +435,15 @@ pub fn quick(q: Quick, notes: &[Note], sel: &[usize], c: &Ctx) -> Picked {
         }
         Quick::Slide => {
             let on = part.iter().any(|n| !n.slide);
-            part.iter_mut().for_each(|n| n.slide = on);
+            part.iter_mut().for_each(|n| (n.slide, n.carry) = (on, n.carry && !on));
+        }
+        Quick::Carry => {
+            let on = part.iter().any(|n| !n.carry);
+            part.iter_mut().for_each(|n| (n.carry, n.slide) = (on, n.slide && !on));
         }
         Quick::More(m) => return more::quick(m, notes, sel, c),
     }
+    part.extend(slides);
     join(rest, part)
 }
 
@@ -481,25 +504,39 @@ fn chords(notes: &[Note]) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// Starts and ends drawn a share of the way to the grid, every other step of it late by the swing; notes further
-/// from their step than the reach stay where they were played.
+/// Starts, lengths and ends drawn a share of the way to the grid, every other step of it late by the swing, or to
+/// where the other channels' notes start; notes further from there than the reach stay where they were played.
 fn quantize(part: &mut [Note], k: &[i32; KNOBS], c: &Ctx) {
     let grid = rate(k[0], c);
-    let (starts, lengths, reach) = (share(k[1]), share(k[2]), share(k[4]) * grid as f32 * 0.5);
+    let (starts, lengths, ends, follow) = (share(k[1]), share(k[2]), share(k[5]), k[6] > 0);
+    let reach = (share(k[4]) * grid as f32 * 0.5).max(0.5);
     let late = |step: u32| if step % 2 == 1 { grid as f32 * 0.5 * share(k[3]) } else { 0.0 };
+    let near = |a: &f32, b: &f32, t: f32| (a - t).abs().total_cmp(&(b - t).abs());
+    let to = |t: u32| {
+        let at = t as f32;
+        let to = if follow {
+            let after = c.others.partition_point(|&o| o < t);
+            let sides = [after.checked_sub(1), Some(after)].into_iter().flatten();
+            sides.filter_map(|i| c.others.get(i)).map(|&o| o as f32).min_by(|a, b| near(a, b, at))
+        } else {
+            // The nearest step as swung, of the one under it and its neighbours.
+            let under = t / grid;
+            (under.saturating_sub(1)..=under + 1).map(|s| (s * grid) as f32 + late(s)).min_by(|a, b| near(a, b, at))
+        };
+        // Past the last step of the grid there is always another; what the others play can be bars away.
+        to.filter(|to| (to - at).abs() <= reach || k[4] == 100 && !follow).unwrap_or(at)
+    };
     for n in part {
-        // The nearest step as swung, of the one under it and its neighbours.
-        let at = n.at as f32;
-        let under = n.at / grid;
-        let to = (under.saturating_sub(1)..=under + 1)
-            .map(|s| (s * grid) as f32 + late(s))
-            .min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()))
-            .unwrap_or(at);
-        if (to - at).abs() <= reach.max(0.5) || k[4] == 100 {
-            n.at = (at + (to - at) * starts).round() as u32;
-        }
+        let end = n.at + n.len;
+        n.at = (n.at as f32 + (to(n.at) - n.at as f32) * starts).round() as u32;
         let len = round_to(n.len, grid).max(grid) as f32;
         n.len = (n.len as f32 + (len - n.len as f32) * lengths).round().max(1.0) as u32;
+        if ends > 0.0 {
+            // An end drawn onto the start goes on to the step after it.
+            let (was, on) = ((n.at + n.len) as f32, to(end));
+            let on = if on <= n.at as f32 { (n.at + grid) as f32 } else { on };
+            n.len = ((was + (on - was) * ends).round() as u32).saturating_sub(n.at).max(1);
+        }
     }
 }
 
@@ -529,25 +566,30 @@ fn cut_up(part: &[Note], by: impl Fn(&Note) -> Vec<u32>) -> Vec<Note> {
     out
 }
 
+/// The lengths a rhythm of [`RHYTHMS`] goes round in, `s` ticks to a step. In the off beat one every other is a rest.
+fn rhythm(k: i32, s: u32) -> Vec<u32> {
+    match k {
+        1 => vec![s, (s / 2).max(1), (s / 2).max(1)],
+        2 => vec![(s * 3 / 2).max(1), (s * 3 / 2).max(1), s],
+        3 | 4 => {
+            // Each piece shorter than the last down to a quarter of the step, or the other way.
+            let mut v: Vec<u32> = (0..8).map(|i| (s * (8 - i) / 6).max(s / 4).max(1)).collect();
+            if k == 4 {
+                v.reverse();
+            }
+            v
+        }
+        _ => vec![s.max(1)],
+    }
+}
+
 fn chop(part: &[Note], k: &[i32; KNOBS], c: &Ctx) -> Vec<Note> {
     let s = rate(k[0], c);
     let (gate, fade) = (share(k[2]), share(k[3]));
+    let steps = rhythm(k[1], s);
     let mut out = Vec::new();
     for n in part {
         // The rhythm repeats from the note's own start, or from the bar.
-        let steps: Vec<u32> = match k[1] {
-            1 => vec![s, (s / 2).max(1), (s / 2).max(1)],
-            2 => vec![(s * 3 / 2).max(1), (s * 3 / 2).max(1), s],
-            3 | 4 => {
-                // Each piece shorter than the last down to a quarter of the step, or the other way.
-                let mut v: Vec<u32> = (0..8).map(|i| (s * (8 - i) / 6).max(s / 4).max(1)).collect();
-                if k[1] == 4 {
-                    v.reverse();
-                }
-                v
-            }
-            _ => vec![s.max(1)],
-        };
         let whole: u32 = steps.iter().sum();
         let before = if k[4] > 0 { n.at % whole } else { 0 };
         let mut at = 0;
@@ -596,7 +638,7 @@ fn strum(part: &mut [Note], k: &[i32; KNOBS]) {
 
 /// Each chord played a note at a time over its length.
 fn arp(part: &[Note], k: &[i32; KNOBS], c: &Ctx) -> Vec<Note> {
-    let step = rate(k[0], c);
+    let steps = rhythm(k[6], rate(k[0], c));
     let (octaves, repeat) = (k[2].clamp(1, 4) as u8, k[4].max(1) as usize);
     let mut out = Vec::new();
     for r in chords(part) {
@@ -636,7 +678,16 @@ fn arp(part: &[Note], k: &[i32; KNOBS], c: &Ctx) -> Vec<Note> {
             _ => {}
         }
         let (mut at, mut i) = (chord[0].at, 0);
-        while at < end {
+        for (turn, &step) in steps.iter().cycle().enumerate() {
+            if at >= end {
+                break;
+            }
+            // Over a rest the run waits; the first of a chord is always heard, but in the off beat.
+            let rests = turn > 0 && dice(chord.len() as i32, turn, chord[0].at) < share(k[7]);
+            if rests || (k[6] == 5 && turn % 2 == 0) {
+                at += step;
+                continue;
+            }
             let len = (((step.min(end - at)) as f32 * share(k[3])) as u32).max(1);
             let pick = match k[1] {
                 5 => (dice(run.len() as i32, i / repeat, at) * run.len() as f32) as usize,
@@ -795,6 +846,7 @@ fn random(part: &mut [Note], k: &[i32; KNOBS]) {
         n.pan = (f32::from(n.pan) + d(4, k[3], 64.0)).round().clamp(-64.0, 63.0) as i8;
         n.fine = (f32::from(n.fine) + d(5, k[4], 100.0)).round().clamp(-100.0, 100.0) as i8;
         n.modulation = (f32::from(n.modulation) + d(6, k[5], 127.0)).round().clamp(0.0, 127.0) as u8;
+        n.mod_y = (f32::from(n.mod_y) + d(8, k[8], 127.0)).round().clamp(0.0, 127.0) as u8;
         let oct = ((dice(k[7], i, 7) * (2 * k[6] + 1) as f32) as i32 - k[6]) * 12;
         let key = i32::from(n.pitch) + oct;
         if (0..128).contains(&key) {
@@ -905,23 +957,27 @@ fn riff(k: &[i32; KNOBS], c: &Ctx) -> Vec<Note> {
     out
 }
 
+/// Where the line from `a` to `b` (tick, key) cuts `n`, on the nearest `grid`; None when it does not cross it.
+pub fn cut_at(n: &Note, a: (f32, f32), b: (f32, f32), grid: u32) -> Option<u32> {
+    let (lo, hi) = (a.1.min(b.1), a.1.max(b.1));
+    let mid = f32::from(n.pitch) + 0.5;
+    // Across the row's middle, or for a tap or a level line, the row it is in.
+    let at = if (lo..=hi).contains(&mid) && hi > lo {
+        a.0 + (b.0 - a.0) * (mid - a.1) / (b.1 - a.1)
+    } else if hi - lo < 1.0 && a.1.floor() == f32::from(n.pitch) {
+        a.0
+    } else {
+        return None;
+    };
+    let cut = (at / grid.max(1) as f32).round() * grid.max(1) as f32;
+    (cut > n.at as f32 && cut < (n.at + n.len) as f32).then_some(cut as u32)
+}
+
 /// The notes cut in two where the line from `a` to `b` (tick, key) crosses them, on the nearest `grid`.
 pub fn slice(notes: &[Note], a: (f32, f32), b: (f32, f32), grid: u32) -> Picked {
     let (mut out, mut sel) = (Vec::with_capacity(notes.len()), Vec::new());
-    let (lo, hi) = (a.1.min(b.1), a.1.max(b.1));
     for n in notes {
-        let mid = f32::from(n.pitch) + 0.5;
-        // Across the row's middle, or for a tap or a level line, the row it is in.
-        let at = if (lo..=hi).contains(&mid) && hi > lo {
-            a.0 + (b.0 - a.0) * (mid - a.1) / (b.1 - a.1)
-        } else if hi - lo < 1.0 && a.1.floor() == f32::from(n.pitch) {
-            a.0
-        } else {
-            f32::NAN
-        };
-        let cut = (at / grid.max(1) as f32).round() * grid.max(1) as f32;
-        if cut > n.at as f32 && cut < (n.at + n.len) as f32 {
-            let cut = cut as u32;
+        if let Some(cut) = cut_at(n, a, b, grid) {
             sel.extend([out.len(), out.len() + 1]);
             out.push(Note { len: cut - n.at, ..*n });
             out.push(Note { at: cut, len: n.at + n.len - cut, slide: false, ..*n });
@@ -948,7 +1004,7 @@ mod tests {
     use super::*;
     use crate::create::PPQ;
 
-    const C: Ctx = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0 };
+    const C: Ctx = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0, others: Vec::new() };
 
     fn n(at: u32, len: u32, pitch: u8) -> Note {
         Note::new(at, len, pitch, 100)
@@ -1010,6 +1066,24 @@ mod tests {
     }
 
     #[test]
+    fn quantize_draws_ends_to_the_grid_and_follows_the_other_channels() {
+        let run = |v: &[Note], set: &[(&str, i32)]| at(&run(Tool::Quantize, v, set));
+        assert_eq!(run(&[n(2, 27, 60)], &[("Starts", 0), ("Ends", 100)]), [(2, 22, 60)], "the start stays");
+        assert_eq!(run(&[n(2, 27, 60)], &[("Ends", 100)]), [(0, 24, 60)]);
+        assert_eq!(run(&[n(0, 28, 60)], &[("Ends", 50)]), [(0, 26, 60)]);
+        assert_eq!(run(&[n(0, 5, 60)], &[("Ends", 100)]), [(0, 24, 60)], "no note is lost");
+        let c = Ctx { others: vec![3, 27, 80], ..C };
+        let mut k = Tool::Quantize.start();
+        k[6] = 1;
+        let v = [n(0, 20, 60), n(24, 20, 62), n(48, 20, 64), n(90, 6, 65)];
+        let got = |k: &[i32; KNOBS], c: &Ctx| at(&Tool::Quantize.run(&v, &[], k, c).0);
+        assert_eq!(got(&k, &c), [(3, 20, 60), (27, 20, 62), (48, 20, 64), (80, 6, 65)], "one plays with none near");
+        k[4] = 50;
+        assert_eq!(got(&k, &c)[3], (90, 6, 65), "past the reach");
+        assert_eq!(got(&k, &C), at(&v), "nothing to follow");
+    }
+
+    #[test]
     fn chop_cuts_by_rhythm_gate_and_bar() {
         assert_eq!(quick(Quick::Chop, &[n(0, 96, 60)], &[], &C).0.len(), 4);
         let v = run(Tool::Chop, &[n(0, 96, 60)], &[("Rhythm", 1), ("Gate", 50)]);
@@ -1040,6 +1114,13 @@ mod tests {
         assert_eq!(keys(&[("Octaves", 2)]), [60, 64, 67, 72, 76, 79]);
         assert_eq!(keys(&[("Repeat", 2)]), [60, 60, 64, 64, 67, 67]);
         assert_eq!(keys(&[("Order", 6)]).len(), 18, "the whole chord each step");
+        let gallop = run(Tool::Arp, &chord(0, 96), &[("Rhythm", 1), ("Gate", 100)]);
+        assert_eq!(at(&gallop)[..4], [(0, 24, 60), (24, 12, 64), (36, 12, 67), (48, 24, 60)]);
+        let off = run(Tool::Arp, &chord(0, 96), &[("Rhythm", 5), ("Gate", 100)]);
+        assert_eq!(at(&off), [(24, 24, 60), (72, 24, 64)], "between the beats, no note of the run lost");
+        let rests = run(Tool::Arp, &chord(0, 384), &[("Rests", 50)]);
+        assert!(rests.len() > 3 && rests.len() < 14 && rests[0].at == 0, "{} notes", rests.len());
+        assert!(rests.windows(2).all(|w| w[0].pitch != w[1].pitch), "the run goes on where it was");
     }
 
     #[test]

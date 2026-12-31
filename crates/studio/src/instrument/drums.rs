@@ -1,7 +1,7 @@
 //! Synthesised drums: a kit of eight parts on the General MIDI keys, and a gliding, overdriven 808 bass.
 
 use super::Instrument;
-use crate::dsp::{Biquad, Noise, Shape, coef, db_to_gain, fast_exp2, fast_sin, fast_tanh, wrapped};
+use crate::dsp::{Biquad, Bite, Noise, Shape, coef, db_to_gain, fast_exp2, fast_sin, fast_tanh, wrapped};
 use crate::param::{Desc, desc};
 use crate::sample::Sample;
 
@@ -65,8 +65,12 @@ struct Hit {
     /// How much of the tone's drop in pitch is left.
     drop: f32,
     filter: Biquad,
-    /// Semitones this hit is bent by.
+    /// Semitones this hit is bent by, and where it stands.
     bend: f32,
+    pan: f32,
+    /// How bright this hit is made, and how much longer it rings, 0 to 1.
+    slide: f32,
+    pressure: f32,
 }
 
 #[derive(Debug)]
@@ -106,17 +110,28 @@ impl Instrument for DrumMachine {
         let (shape, hz, q) = NOISE[part];
         let mut filter = Biquad::default();
         filter.set(shape, hz, q, 0.0, self.rate);
-        self.hits[part] =
-            Hit { on: true, t: 0, velocity, phase: 0.0, amp: 1.0, noise_amp: 1.0, drop: 1.0, filter, bend: 0.0 };
+        self.hits[part] = Hit { on: true, velocity, amp: 1.0, noise_amp: 1.0, drop: 1.0, filter, ..Hit::default() };
     }
 
-    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
+    fn beside(&mut self, key: u8, _velocity: f32) {
+        if key == KEYS[4] {
+            self.hits[5].on = false;
+        }
+    }
+
+    fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
         let Some(part) = KEYS.iter().position(|&k| k == key) else { return };
         let h = &mut self.hits[part];
         // Noise has no pitch of its own: its filter moves instead.
         let (shape, hz, q) = NOISE[part];
         h.filter.set(shape, (hz * (bend / 12.0).exp2()).min(self.rate * 0.45), q, 0.0, self.rate);
-        h.bend = bend;
+        (h.bend, h.pressure, h.slide) = (bend, pressure.clamp(0.0, 1.0), slide.clamp(0.0, 1.0));
+    }
+
+    fn pan(&mut self, key: u8, pan: f32) {
+        if let Some(part) = KEYS.iter().position(|&k| k == key) {
+            self.hits[part].pan = pan.clamp(-1.0, 1.0);
+        }
     }
 
     fn note_off(&mut self, _key: u8) {}
@@ -131,6 +146,10 @@ impl Instrument for DrumMachine {
         self.hits.iter().all(|h| !h.on)
     }
 
+    fn voices(&self) -> usize {
+        self.hits.iter().filter(|h| h.on).count()
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         if let Some(d) = DRUM_PARAMS.get(index) {
             self.p[index] = value.clamp(d.min, d.max);
@@ -142,6 +161,10 @@ impl Instrument for DrumMachine {
         for (part, h) in self.hits.iter_mut().enumerate().filter(|h| h.1.on) {
             let [level, tune, decay] = [self.p[3 * part], self.p[3 * part + 1], self.p[3 * part + 2]];
             let g = db_to_gain(level) * h.velocity;
+            let side = [g * (1.0 - h.pan).min(1.0), g * (1.0 + h.pan).min(1.0)];
+            // Leant on, a drum rings up to three times as long.
+            let decay = decay * (1.0 + 2.0 * h.pressure);
+            let bite = Bite::new(h.slide);
             let tune = ((tune + h.bend) / 12.0).exp2();
             // Tone base and drop, tone decay, noise decay, tone share (ms and Hz).
             let (base, drop, tone_ms, noise_ms, tone_mix) = match part {
@@ -165,9 +188,9 @@ impl Instrument for DrumMachine {
                 // The clap's three quick bursts before its tail.
                 let burst = if part == 3 && ms < 30.0 { 1.0 - (ms % 10.0) / 10.0 } else { 1.0 };
                 let n = h.filter.run(0, self.noise.white()) * h.noise_amp * burst;
-                let y = (tone * tone_mix + n * (1.0 - tone_mix * 0.5)) * g;
-                *l += y;
-                *r += y;
+                let y = bite.run(tone * tone_mix + n * (1.0 - tone_mix * 0.5));
+                *l += y * side[0];
+                *r += y * side[1];
                 h.amp *= ta;
                 h.noise_amp *= na;
                 h.t += 1;
@@ -200,7 +223,18 @@ pub struct Bass808 {
     amp: f32,
     punch: f32,
     velocity: f32,
+    /// The note's own bend, pan, brightness and length, and the last three on their way there: the voice sounds
+    /// on from note to note, so none may jump.
+    bend: f32,
+    pressure: f32,
+    asked: [f32; 2],
+    now: [f32; 2],
+    /// Nothing of the note is heard yet.
+    new: bool,
 }
+
+/// Its glide knob.
+pub(super) const BASS_GLIDE: usize = 3;
 
 impl Bass808 {
     pub fn new(rate: f32) -> Self {
@@ -214,6 +248,11 @@ impl Bass808 {
             amp: 0.0,
             punch: 0.0,
             velocity: 0.0,
+            bend: 0.0,
+            pressure: 0.0,
+            asked: [0.0; 2],
+            now: [0.0; 2],
+            new: false,
         }
     }
 }
@@ -221,10 +260,14 @@ impl Bass808 {
 impl Instrument for Bass808 {
     fn note_on(&mut self, key: u8, velocity: f32) {
         self.target = f32::from(key);
+        // It goes on from the pitch heard, bent or not.
+        self.pitch += self.bend;
+        (self.bend, self.pressure, self.asked, self.new) = (0.0, 0.0, [0.0; 2], true);
         if self.key.is_none() || self.amp < 1e-3 {
             self.pitch = self.target;
             self.phase = 0.0;
             self.punch = 1.0;
+            self.now = [0.0; 2];
         }
         self.key = Some(key);
         self.amp = 1.0;
@@ -234,6 +277,28 @@ impl Instrument for Bass808 {
     fn note_off(&mut self, key: u8) {
         if self.key == Some(key) {
             self.key = None;
+        }
+    }
+
+    fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
+        if self.key == Some(key) {
+            (self.asked[1], self.pressure) = (slide.clamp(0.0, 1.0), pressure.clamp(0.0, 1.0));
+            if self.punch == 1.0 {
+                self.now[1] = self.asked[1];
+            } else if self.new {
+                // Taken over from another note it glides to its bend as well as to its key.
+                self.pitch -= bend - self.bend;
+            }
+            self.bend = bend;
+        }
+    }
+
+    fn pan(&mut self, key: u8, pan: f32) {
+        if self.key == Some(key) {
+            self.asked[0] = pan.clamp(-1.0, 1.0);
+            if self.punch == 1.0 {
+                self.now[0] = self.asked[0];
+            }
         }
     }
 
@@ -258,17 +323,25 @@ impl Instrument for Bass808 {
         }
         let [tune, decay, drive, glide, punch, volume] = self.p;
         let (glide, fall, punch_fall) = (coef(glide, self.rate), coef(decay, self.rate), coef(8.0, self.rate));
+        self.new = false;
+        // Leant on, it rings up to three times as long.
+        let fall = fall.powf(1.0 / (1.0 + 2.0 * self.pressure));
         // Held notes ring their full decay; a released one fades in 60 ms.
         let fall = if self.key.is_some() { fall } else { fall.min(coef(60.0, self.rate)) };
-        let k = 1.0 + 8.0 * drive;
-        let g = db_to_gain(volume) * self.velocity / k.tanh();
+        let g = db_to_gain(volume) * self.velocity;
+        let ease = coef(3.0, self.rate);
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            for (now, asked) in self.now.iter_mut().zip(self.asked) {
+                *now = asked + (*now - asked) * ease;
+            }
+            let [pan, slide] = self.now;
+            let k = 1.0 + 8.0 * drive + 12.0 * slide;
             self.pitch = self.target + (self.pitch - self.target) * glide;
-            let hz = 440.0 * fast_exp2((self.pitch + tune + punch * self.punch - 69.0) * (1.0 / 12.0));
+            let hz = 440.0 * fast_exp2((self.pitch + self.bend + tune + punch * self.punch - 69.0) * (1.0 / 12.0));
             self.phase = wrapped(self.phase + hz / self.rate);
-            let y = fast_tanh(fast_sin(self.phase) * k) * self.amp * g;
-            *l += y;
-            *r += y;
+            let y = fast_tanh(fast_sin(self.phase) * k) / fast_tanh(k) * self.amp * g;
+            *l += y * (1.0 - pan).min(1.0);
+            *r += y * (1.0 + pan).min(1.0);
             self.amp *= fall;
             self.punch *= punch_fall;
         }
@@ -294,6 +367,27 @@ mod tests {
         };
         let (plain, up) = (turns(0.0), turns(12.0));
         assert!((up / plain - 2.0).abs() < 0.25, "an octave up: {plain} turns, then {up}");
+    }
+
+    #[test]
+    fn an_808_starts_where_it_is_bent_and_goes_on_from_the_pitch_heard() {
+        let heard = |b: &Bass808| b.pitch + b.bend;
+        let mut b = Bass808::new(48_000.0);
+        let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+        b.note_on(40, 1.0);
+        b.expression(40, 0.5, 0.0, 0.0);
+        assert_eq!(heard(&b), 40.5, "a fresh note is in its own tune at once");
+        b.render(&mut l, &mut r);
+        assert!((heard(&b) - 40.5).abs() < 1e-3);
+        // Taken over while it sounds, it glides to the next key and that one's bend: nothing jumps.
+        b.note_on(47, 1.0);
+        b.expression(47, -2.0, 0.0, 0.0);
+        assert!((heard(&b) - 40.5).abs() < 1e-3, "{}", heard(&b));
+        (0..200).for_each(|_| b.render(&mut l, &mut r));
+        assert!((heard(&b) - 45.0).abs() < 0.01, "{}", heard(&b));
+        // The wheel is followed at once.
+        b.expression(47, 2.0, 0.0, 0.0);
+        assert!((heard(&b) - 49.0).abs() < 0.01);
     }
 
     #[test]

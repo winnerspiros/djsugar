@@ -9,8 +9,8 @@ use sugar_ui::{Painter, Style};
 use super::hints::hint;
 use super::kit::{self, Icon, Look, S2, S3, S4, SUGAR, TEXT, TOUCH};
 use super::*;
+use crate::create::SONG_PITCH;
 use crate::create::look;
-use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
 
 /// Taps further apart than this start a new tempo; this many of the last ones make it.
 const PAUSE: Duration = Duration::from_millis(2000);
@@ -27,6 +27,8 @@ pub enum Sh {
     Scope,
     /// "What is this" on or off: a touch then tells what a control does, and does nothing.
     Ask,
+    /// The computer's letters play the open channel, or are commands again.
+    Letters,
 }
 
 /// The shell's own state, one field of [`Create`].
@@ -37,8 +39,8 @@ pub struct Shell {
     pub(super) asking: bool,
     /// The touch now down was told of in place of done.
     pub(super) told: bool,
-    /// The load shown, following the engine's slowly enough to read.
-    load: f32,
+    /// The master's sound, whatever strip the mixer listens to.
+    ear: fxui_pics::Ear,
 }
 
 /// The tempo tapped so far, from the first of `taps` to the last, once there are two.
@@ -54,6 +56,7 @@ impl Create {
             Sh::Tap => self.tap_tempo(crate::clock::now()),
             Sh::Scope => self.shell.scope = (self.shell.scope + 1) % 3,
             Sh::Ask => self.shell.asking ^= true,
+            Sh::Letters => self.letters_turn(),
         }
     }
 
@@ -73,30 +76,46 @@ impl Create {
             if second {
                 self.edit();
             }
-            self.project.bpm = (bpm.clamp(40.0, 240.0) * 10.0).round() / 10.0;
+            self.project.bpm = crate::create::pulse::tempo((bpm * 10.0).round() / 10.0);
         }
     }
 
-    /// The master in the transport, from `x` in the `room` left: its sound drawn, its level a side, and its knob.
-    /// Returns where it ends.
-    pub(super) fn master_well(&mut self, p: &mut Painter, s: &mut State, x: f32, y: f32, room: f32) -> f32 {
-        let picture = if room >= 200.0 { 120.0 } else { 0.0 };
-        let both = room >= picture + 74.0 + TOUCH;
-        let w = picture + if both { 74.0 + TOUCH } else { 74.0 };
-        if room < w {
+    /// How wide the master stands in `room`: its picture given up first, then the pitch.
+    pub(super) fn master_width(room: f32) -> f32 {
+        let dials = 74.0 + TOUCH;
+        if room >= dials + 64.0 {
+            room.min(dials + 120.0)
+        } else {
+            [dials, 74.0].into_iter().find(|&w| w <= room).unwrap_or(0.0)
+        }
+    }
+
+    /// The master in the transport, from `x` in the `room` left: its sound drawn, its level a side, and its knobs,
+    /// which say how they stand while they are touched. `whole`, the picture takes all of the room. Where it ends.
+    pub(super) fn master_well(
+        &mut self,
+        p: &mut Painter,
+        s: &mut State,
+        x: f32,
+        y: f32,
+        room: f32,
+        whole: bool,
+    ) -> f32 {
+        let w = if whole { room } else { Self::master_width(room) };
+        if w == 0.0 {
             return x;
         }
+        let both = w > 74.0;
+        let picture = if both { w - 74.0 - TOUCH } else { 0.0 };
         let r = Rect::new(x, y, w, TOUCH);
         kit::well(p, r);
         if picture > 0.0 {
-            if !self.shows(MIXER) {
-                self.listen(0);
-            }
+            self.shell.ear.hear_master(self.live.as_ref());
             let g = Rect::new(r.x + S2, r.y + 6.0, picture - S3, r.h - S3);
             match self.shell.scope {
-                0 => self.ear.wave(p, g, SUGAR),
-                1 => self.ear.draw(p, g, look::mix(kit::INK0, SUGAR, 0.8)),
-                _ => self.ear.field(p, g, SUGAR),
+                0 => self.shell.ear.wave(p, g, SUGAR),
+                1 => self.shell.ear.draw(p, g, look::mix(kit::INK0, SUGAR, 0.8)),
+                _ => self.shell.ear.field(p, g, SUGAR),
             }
             hit(s, Rect::new(r.x, r.y, picture, r.h), Target::Create(Cr::Shell(Sh::Scope)));
         }
@@ -109,14 +128,16 @@ impl Create {
             let knob = Rect::new(r.x + picture + 26.0 + n as f32 * TOUCH, r.y, TOUCH, TOUCH);
             let at = self.project.learned(id).unwrap_or_default();
             let c = (knob.x + 24.0, knob.y + 19.0);
-            look::small_dial(p, c, 14.0, (from, at), if n == 0 { SUGAR } else { kit::NOTE }, name);
-            hit(s, knob, Target::Create(Cr::Turn(id)));
+            let t = Target::Create(Cr::Turn(id));
+            let says = if kit::lift(s, t) > 0.3 { self.knob_value(id) } else { None };
+            let says = says.as_deref().unwrap_or(name);
+            look::small_dial(p, c, 14.0, (from, at), if n == 0 { SUGAR } else { kit::NOTE }, says);
+            hit(s, knob, t);
         }
         r.x + r.w
     }
 
-    /// The line at a desktop's foot: what is under the pointer and its key at the left, how the engine does at the
-    /// right.
+    /// The line at a desktop's foot: what is under the pointer, and its key.
     pub(super) fn foot(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK2);
         p.rect(r.x, r.y, r.w, 1.0, 0.0, kit::INK0);
@@ -133,9 +154,15 @@ impl Create {
         let (d, ink) = kit::face(p, s, asks, look, ask);
         kit::centred(p, d, Style { colour: ink, ..kit::CAPTION }, "What is this");
         hit(s, Rect::new(asks.x, r.y, asks.w, r.h), ask);
+        let play = Target::Create(Cr::Shell(Sh::Letters));
+        let plays = Rect::new(asks.x + asks.w + 2.0, asks.y, 86.0, asks.h);
+        let look = if self.letters.on { Look::On(SUGAR) } else { Look::Quiet };
+        let (d, ink) = kit::face(p, s, plays, look, play);
+        kit::centred(p, d, Style { colour: ink, ..kit::CAPTION }, "Letters play");
+        hit(s, Rect::new(plays.x, r.y, plays.w, r.h), play);
         let mut line = std::mem::take(&mut self.bars.line);
         line.clear();
-        let mut x = asks.x + asks.w + S3;
+        let mut x = plays.x + plays.w + S3;
         if let Some(Target::Create(t)) = s.over_now() {
             // A knob's name and value as they are now, then what the control does and its key.
             self.told(t, &mut line);
@@ -154,36 +181,6 @@ impl Create {
             p.text(x, base, SMALL, "Touch anything to be told what it does");
         }
         self.bars.line = line;
-        let Some(live) = &self.live else { return };
-        let told = live.telemetry();
-        self.shell.load += (told.load().clamp(0.0, 1.0) - self.shell.load) * 0.1;
-        let (load, late) = (self.shell.load, told.late());
-        let ink = kit::LEVELS[if load < 0.6 { 0 } else { usize::from(load >= 0.85) + 1 }];
-        let bar = Rect::new(r.x + r.w - S3 - 64.0, r.y + r.h * 0.5 - 2.0, 64.0, 4.0);
-        p.rect(bar.x, bar.y, bar.w, bar.h, 2.0, kit::INK0);
-        p.rect(bar.x, bar.y, bar.w * load, bar.h, 2.0, ink);
-        let mut line = std::mem::take(&mut self.bars.line);
-        line.clear();
-        let _ = write!(line, "Load {:.0}%", load * 100.0);
-        if late > 0 {
-            let _ = write!(line, "   {late} late");
-        }
-        let w = p.text_width(kit::CAPTION, &line);
-        p.text(bar.x - S2 - w, base, kit::CAPTION, &line);
-        self.bars.line = line;
-    }
-
-    /// The tempo's own place in the display: its number, turned by a drag or the wheel, held for its list.
-    pub(super) fn tempo_number(&self, p: &mut Painter, s: &mut State, r: Rect) {
-        let t = Target::Create(Cr::Turn(TEMPO_ID));
-        let bpm = self.project.bpm;
-        let mut line = String::with_capacity(8);
-        let _ = if bpm.fract().abs() < 0.05 { write!(line, "{bpm:.0}") } else { write!(line, "{bpm:.1}") };
-        let ink = look::mix(TEXT, SUGAR, kit::lift(s, t));
-        let st = Style { colour: ink, ..kit::TITLE };
-        kit::centred(p, Rect::new(r.x, r.y + 4.0, r.w, 24.0), st, &line);
-        kit::centred(p, Rect::new(r.x, r.y + 28.0, r.w, 12.0), kit::CAPTION, "BPM");
-        hit(s, r, t);
     }
 }
 

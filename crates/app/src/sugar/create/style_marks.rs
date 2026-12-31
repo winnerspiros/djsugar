@@ -10,9 +10,11 @@ use super::{
     pads::Pd,
     pianoroll, playlist, playlist_auto,
     rack::Rk,
+    rack_shape,
     record::Rc,
     shell::Sh,
     sound::Sp,
+    transport::Tp,
     zones::Zn,
 };
 
@@ -71,6 +73,8 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Shell(Sh::Tap) => (Icon::Tempo, 0),
         Cr::Shell(Sh::Ask) => (Icon::Eye, 0),
         Cr::Key(_) => (Icon::Search, 0),
+        Cr::Transport(Tp::Pause) => (Icon::Pause, 0),
+        Cr::Transport(Tp::Start) => (Icon::Start, 0),
         _ => return None,
     })
 }
@@ -97,11 +101,13 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Menu(Menu::Phrases) => (Icon::Note, 2),
         Pr::Menu(Menu::Lane) => (Icon::Steps, 3),
         Pr::Quick(Quick::Mute) => (Icon::Mute, 1),
-        Pr::Quick(Quick::Slide) => (Icon::Slide, 1),
-        Pr::Mode(m) => {
+        Pr::Quick(Quick::Carry) => (Icon::Slide, 1),
+        Pr::Quick(Quick::Slide) => (Icon::Link, 1),
+        Pr::Mode(m) | Pr::Modes(m) => {
             let mark = match m {
                 Mode::Draw => Icon::Pencil,
                 Mode::Paint => Icon::Brush,
+                Mode::Hits => Icon::Drum,
                 Mode::Erase => Icon::Eraser,
                 Mode::Mute => Icon::Mute,
                 Mode::Slice => Icon::Split,
@@ -119,7 +125,20 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Follow => (Icon::Next, 3),
         Pr::Aloud => (Icon::Volume, 3),
         Pr::Typing => (Icon::Piano, 3),
+        Pr::Step(super::pianoroll_step::St::On) => (Icon::Steps, 2),
         Pr::Fit => (Icon::Fit, 3),
+        Pr::Zoom(n) => {
+            let mark = match n {
+                0 => Icon::Plus,
+                1 => Icon::Minus,
+                super::pianoroll_touch::ZOOM_CHOSEN => Icon::Select,
+                super::pianoroll_touch::ZOOM_BACK => Icon::Undo,
+                _ => Icon::Metre,
+            };
+            (mark, 3)
+        }
+        Pr::LoopSpan => (Icon::Loop, 3),
+        Pr::FromMarker => (Icon::Play, 3),
         Pr::Copy => (Icon::Clone, 1),
         Pr::Cut => (Icon::Split, 1),
         Pr::Paste => (Icon::Paste, 1),
@@ -127,6 +146,9 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Delete => (Icon::Delete, 1),
         Pr::All | Pr::Invert => (Icon::Select, 1),
         Pr::Line => (Icon::Fade, 3),
+        Pr::Together => (Icon::Link, 3),
+        Pr::Second => (Icon::Views, 3),
+        Pr::Stretch => (Icon::Length, 1),
         Pr::Listen => (Icon::Mic, 2),
         Pr::Steps => (Icon::Rack, 2),
         Pr::Keep | Pr::KeepMidi => (Icon::Save, 2),
@@ -145,7 +167,6 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Names => (Icon::Chord, 3),
         Pr::Backdrop => (Icon::Sound, 3),
         Pr::LaneSize => (Icon::Length, 3),
-        Pr::LoopSpan => (Icon::Loop, 3),
         Pr::MarkHere => (Icon::Mark, 3),
         Pr::KeepKnobs => (Icon::Save, 2),
         _ => return None,
@@ -230,30 +251,52 @@ fn song(t: playlist::Sg) -> Option<(Icon, u8)> {
 
 fn rack(t: Rk) -> Option<(Icon, u8)> {
     Some(match t {
+        Rk::Sheet(super::rack::Page::Show) => (Icon::Filter, 1),
         Rk::Sheet(_) => (Icon::Tools, 0),
+        Rk::Many | Rk::Everyone => (Icon::Select, 1),
+        Rk::Mute => (Icon::Mute, 1),
+        Rk::Solo => (Icon::Solo, 1),
+        Rk::InARow | Rk::NameStrip => (Icon::Route, 1),
         Rk::Graph => (Icon::Steps, 0),
         Rk::Tracker => (Icon::Song, 0),
-        Rk::Filter => (Icon::Filter, 1),
         Rk::Invert => (Icon::Ghost, 1),
         Rk::Mono => (Icon::Note, 1),
         Rk::Random => (Icon::Dice, 1),
+        Rk::Length | Rk::Half | Rk::Fit => (Icon::Length, 1),
+        Rk::Twice => (Icon::Clone, 1),
         Rk::Cut => (Icon::Split, 1),
-        Rk::Copy | Rk::Clone => (Icon::Clone, 1),
-        Rk::Paste => (Icon::Paste, 1),
+        Rk::Copy | Rk::Clone | Rk::CopyLine => (Icon::Clone, 1),
+        Rk::Paste | Rk::PasteLine => (Icon::Paste, 1),
         Rk::ToNotes => (Icon::Piano, 2),
         Rk::ToSteps => (Icon::Rack, 2),
         Rk::Replace => (Icon::Sound, 1),
+        Rk::Shape(rack_shape::Sh::Copy) => (Icon::Clone, 1),
+        Rk::Shape(rack_shape::Sh::Paste) => (Icon::Paste, 1),
         Rk::PatternRemove | Rk::Unused | Rk::Wipe => (Icon::Delete, 1),
         Rk::PatternSplit => (Icon::Split, 1),
-        Rk::NewStrip | Rk::PatternEmpty => (Icon::Plus, 1),
+        Rk::NewStrip | Rk::EachStrip | Rk::PatternEmpty | Rk::NewLayer => (Icon::Plus, 1),
         _ => return None,
     })
 }
 
 fn mix(t: Mx) -> Option<(Icon, u8)> {
     use super::mixer::{Ask, Tool, groups::Gp};
+    use super::mixer_slots::Act;
     Some(match t {
         Mx::Auto(_) => (Icon::Wand, 0),
+        Mx::Act(a) => (
+            match a {
+                Act::On => Icon::Power,
+                Act::Replace => Icon::Sound,
+                Act::Out => Icon::Delete,
+                Act::Copy | Act::Double => Icon::Clone,
+                Act::Paste => Icon::Paste,
+                Act::Up => Icon::Up,
+                Act::Down => Icon::Down,
+                Act::Move => Icon::Route,
+            },
+            1,
+        ),
         Mx::Add => (Icon::Plus, 0),
         Mx::Routes => (Icon::Route, 0),
         Mx::Link => (Icon::Link, 0),
@@ -335,7 +378,7 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
                 }
                 Pick::Step => Icon::Select,
                 Pick::Rest => Icon::End,
-                Pick::Before => Icon::Start,
+                Pick::Before => Icon::Before,
             },
             4,
         ),

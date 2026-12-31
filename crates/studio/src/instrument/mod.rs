@@ -62,8 +62,12 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn quiet(&mut self) {
         self.all_off();
     }
+    /// A note was struck on another of this same instrument, one a voice: what it silences or counts here follows.
+    fn beside(&mut self, _key: u8, _velocity: f32) {}
     /// A sounding note bent (semitones), pressed and slid (0 to 1); instruments without expression ignore it.
     fn expression(&mut self, _key: u8, _bend: f32, _pressure: f32, _slide: f32) {}
+    /// The MIDI channel, 0 to 15, the next note of `key` goes out on; only plugins have more than one.
+    fn channel(&mut self, _key: u8, _channel: u8) {}
     /// A sounding note placed left (-1) to right (1); instruments without voices of their own ignore it.
     fn pan(&mut self, _key: u8, _pan: f32) {}
     /// Where the song is, told before each step's notes; instruments with nothing in time with it ignore it.
@@ -71,6 +75,10 @@ pub trait Instrument: Send + std::fmt::Debug {
     /// No voice sounds, so `render` would add nothing until the next note.
     fn idle(&self) -> bool {
         false
+    }
+    /// How many voices sound now, for the load meter; one for an instrument that keeps no count.
+    fn voices(&self) -> usize {
+        usize::from(!self.idle())
     }
     /// Frames its sound comes late.
     fn latency(&self) -> usize {
@@ -385,8 +393,32 @@ impl InstrumentSpec {
     pub fn build(&self, bank: &Bank, rate: f32) -> Box<dyn Instrument> {
         match self.shape.is_empty() {
             true => self.plain(bank, rate),
-            false => Box::new(shape::Shaped::new(rate, &self.shape, || self.plain(bank, rate))),
+            false => {
+                let own = self.own();
+                let mut alone = self.clone();
+                alone.params = (0..self.descs().len()).map(|i| if own.owns(i) { 0.0 } else { self.value(i) }).collect();
+                let at = |i: Option<usize>| i.map_or(0.0, |i| self.value(i));
+                let knobs = (at(own.glide), at(own.one.knob()));
+                Box::new(shape::Shaped::new(rate, &self.shape, (own, knobs), || alone.plain(bank, rate)))
+            }
         }
+    }
+
+    /// The knobs it glides and keeps to one voice by, which a shape around it takes over.
+    fn own(&self) -> Own {
+        let millis: fn(f32) -> f32 = |v| v * 0.001;
+        let (glide, time, one) = match self.kind {
+            Kind::Synth => (Some(synth::GLIDE), millis, One::Gliding),
+            Kind::Sampler { .. } | Kind::Zones { .. } => {
+                (Some(sampler::knob::GLIDE), millis, One::Voices(sampler::knob::VOICES))
+            }
+            Kind::Bass808 => (Some(drums::BASS_GLIDE), millis, One::Always),
+            Kind::Deep { .. } => (Some(deep::at::GLIDE), knobs::seconds as fn(f32) -> f32, One::Mode(deep::at::MODE)),
+            Kind::Trio => (Some(trio::GLIDE), knobs::seconds as fn(f32) -> f32, One::Mode(trio::MODE)),
+            Kind::Bass => (Some(bass::GLIDE), knobs::seconds as fn(f32) -> f32, One::Always),
+            _ => (None, millis, One::Never),
+        };
+        Own { glide, time, one }
     }
 
     /// The instrument alone.
@@ -421,6 +453,43 @@ impl InstrumentSpec {
             inst.set(i, self.value(i));
         }
         inst
+    }
+}
+
+/// How an instrument glides and keeps to one voice by knobs of its own.
+#[derive(Clone, Copy, Debug)]
+struct Own {
+    glide: Option<usize>,
+    /// Its glide knob in seconds.
+    time: fn(f32) -> f32,
+    one: One,
+}
+
+/// When an instrument plays one note at a time.
+#[derive(Clone, Copy, Debug)]
+enum One {
+    Never,
+    Always,
+    /// While it glides.
+    Gliding,
+    /// By a knob of many, one struck anew or one joined.
+    Mode(usize),
+    /// By how many voices a knob leaves it.
+    Voices(usize),
+}
+
+impl One {
+    fn knob(self) -> Option<usize> {
+        match self {
+            One::Mode(i) | One::Voices(i) => Some(i),
+            _ => None,
+        }
+    }
+}
+
+impl Own {
+    fn owns(&self, i: usize) -> bool {
+        self.glide == Some(i) || self.one.knob() == Some(i)
     }
 }
 
@@ -467,12 +536,20 @@ mod tests {
         let mut bank = Bank::default();
         let tone = (0..32_000).map(|i| (i as f32 * 0.1).sin() * 0.5).collect();
         bank.insert(1, crate::Sample::mono(rate, tone));
-        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Fm, Kind::Sampler { sample: 1, slices: Vec::new() }]
-        {
+        for kind in [
+            Kind::Synth,
+            Kind::Deep { table: None },
+            Kind::Fm,
+            Kind::Sampler { sample: 1, slices: Vec::new() },
+            Kind::Struck,
+            Kind::Epiano,
+            Kind::Piano,
+        ] {
             let mut spec = InstrumentSpec::new(kind);
             spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
             let release =
-                spec.descs().iter().position(|d| d.name.to_lowercase().contains("release")).expect("a release knob");
+                spec.descs().iter().position(|d| ["release", "damp"].iter().any(|w| d.name.to_lowercase().contains(w)));
+            let release = release.expect("a release knob");
             // A fifth of a second or so, on whichever travel the knob has.
             spec.params[release] = if spec.descs()[release].max > 1.0 { 200.0 } else { 0.3 };
             let mut inst = spec.build(&bank, rate);
@@ -495,6 +572,85 @@ mod tests {
             let (plain, fast, slow, after) = (tail(None), tail(Some(3.0)), tail(Some(-0.75)), tail(None));
             assert!(fast < plain * 0.2 && slow > plain * 1.3, "{:?}: {fast} {plain} {slow}", spec.kind);
             assert!((after / plain - 1.0).abs() < 0.3, "{:?}: {after} after {plain}", spec.kind);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_instrument_plays_a_notes_own_pan_bend_and_modulations_and_the_next_note_plain() {
+        let rate = 24_000.0;
+        let mut bank = Bank::default();
+        let tone = (0..24_000).map(|i| (i as f32 * 0.1).sin() * 0.5).collect();
+        bank.insert(1, crate::Sample::mono(rate, tone));
+        let kinds = [
+            Kind::Synth,
+            Kind::Sampler { sample: 1, slices: Vec::new() },
+            Kind::Drums,
+            Kind::Bass808,
+            Kind::Deep { table: None },
+            Kind::Trio,
+            Kind::Bass,
+            Kind::Struck,
+            Kind::Organ,
+            Kind::Drum,
+            Kind::Epiano,
+            Kind::Piano,
+        ];
+        for kind in kinds {
+            let key = if kind == Kind::Drums { 38 } else { 48 };
+            let spec = InstrumentSpec::new(kind);
+            // Bend, pressure, slide, and pan of one note; what it plays on each side.
+            let play = |of: [f32; 4]| {
+                let mut inst = spec.build(&bank, rate);
+                let (mut l, mut r) = (vec![0.0; 9600], vec![0.0; 9600]);
+                crate::rt_guard::assert_no_alloc(|| {
+                    inst.note_on(key, 0.6);
+                    inst.expression(key, of[0], of[1], of[2]);
+                    inst.pan(key, of[3]);
+                    for (a, b) in l.chunks_mut(64).zip(r.chunks_mut(64)) {
+                        inst.render(a, b);
+                    }
+                });
+                assert!(l.iter().chain(&r).all(|x| x.is_finite() && x.abs() < 4.0), "{:?} {of:?}", spec.kind);
+                (l, r)
+            };
+            let loud = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let (l, r) = play([0.0; 4]);
+            for of in [[0.5, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] {
+                let gap: Vec<f32> = play(of).0.iter().zip(&l).map(|(a, b)| a - b).collect();
+                assert!(loud(&gap) > loud(&l) * 0.02, "{:?} does not hear {of:?}", spec.kind);
+            }
+            let (left, right) = play([0.0, 0.0, 0.0, -1.0]);
+            let was = loud(&r) / loud(&l);
+            assert!(loud(&right) < loud(&left) * was * 0.3, "{:?} is not panned", spec.kind);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_plain_note_after_a_bent_bright_one_is_plain() {
+        let rate = 24_000.0;
+        for kind in [Kind::Drums, Kind::Bass808, Kind::Organ, Kind::Drum, Kind::Epiano, Kind::Struck] {
+            let key = if kind == Kind::Drums { 50 } else { 48 };
+            let spec = InstrumentSpec::new(kind);
+            let turns = |first: bool| {
+                let mut inst = spec.build(&Bank::default(), rate);
+                let (mut l, mut r) = (vec![0.0; 48_000], vec![0.0; 48_000]);
+                if first {
+                    inst.note_on(key, 1.0);
+                    inst.expression(key, 7.0, 0.0, 1.0);
+                    inst.render(&mut l[..2400], &mut r[..2400]);
+                    inst.note_off(key);
+                    (0..40).for_each(|_| inst.render(&mut l, &mut r));
+                }
+                l.fill(0.0);
+                r.fill(0.0);
+                inst.note_on(key, 1.0);
+                inst.render(&mut l[..2400], &mut r[..2400]);
+                l[..2400].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32
+            };
+            let (alone, after) = (turns(false), turns(true));
+            assert!((after - alone).abs() <= alone * 0.15 + 2.0, "{:?}: {after} turns, {alone} alone", spec.kind);
         }
     }
 
@@ -632,6 +788,43 @@ mod tests {
         assert!((hz - 440.0).abs() < 6.0, "an octave up from 220 Hz: {hz} Hz");
         assert!(s.voices.iter().any(|v| v.key == 57 && v.pressure == 1.0));
         assert!(!s.voices.iter().any(|v| v.bend < 0.0), "a key not sounding is left alone");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_pitched_instrument_is_carried_by_a_slide_and_starts_the_next_note_plain() {
+        let mut bank = Bank::default();
+        // A second of A3, to be played from its own key.
+        let tone = |i: i32| (i as f32 * 220.0 / 48_000.0 * std::f32::consts::TAU).sin() * 0.5;
+        bank.insert(1, crate::Sample::mono(48_000.0, (0..96_000).map(tone).collect()));
+        let sampler = Kind::Sampler { sample: 1, slices: Vec::new() };
+        let kinds = [Kind::Synth, Kind::Deep { table: None }, Kind::Trio, Kind::Bass, Kind::Bass808, sampler];
+        for kind in kinds.into_iter().chain([Kind::Organ, Kind::Piano, Kind::Epiano, Kind::Struck]) {
+            let mut inst = InstrumentSpec::new(kind.clone()).build(&bank, 48_000.0);
+            let mut heard = |key: Option<u8>, bend: Option<f32>| {
+                if let Some(k) = key {
+                    inst.note_on(k, 0.8);
+                }
+                let (mut l, mut r) = (vec![0.0; 24_000], vec![0.0; 24_000]);
+                for (l, r) in l.chunks_mut(64).zip(r.chunks_mut(64)) {
+                    bend.iter().for_each(|b| inst.expression(57, *b, 0.0, 0.0));
+                    inst.render(l, r);
+                }
+                if key.is_none() {
+                    inst.note_off(57);
+                    (0..1500).for_each(|_| inst.render(&mut [0.0; 64], &mut [0.0; 64]));
+                }
+                crate::pitch::note(&crate::Sample::mono(48_000.0, l), 4800, 24_000)
+            };
+            let (plain, up, next) = (heard(Some(57), None), heard(None, Some(7.0)), heard(Some(57), None));
+            let (Some(plain), Some(up), Some(next)) = (plain, up, next) else {
+                panic!("{kind:?}: {plain:?}, {up:?}, {next:?}")
+            };
+            // An octave heard for another is the ear's doing, not the slide's.
+            let off = |x: f32| (x + 6.0).rem_euclid(12.0) - 6.0;
+            assert!(off(up - plain - 7.0).abs() < 0.3, "{kind:?}: carried a fifth up, {plain} to {up}");
+            assert!(off(next - plain).abs() < 0.3, "{kind:?}: the next note is plain, {plain} then {next}");
+        }
     }
 
     #[test]

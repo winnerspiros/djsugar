@@ -7,11 +7,18 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::kit::{self, Look, S1, S2, S3, TOUCH};
-use super::pianoroll::{FOLDS, Hold, LANES, MODES, Menu, Mode, Pr, Roll, SNAPS, drum, keys_of, level, rest, unit};
+use super::pianoroll::{
+    COLOUR_LANE, FOLDS, Hold, LANE_NAMES, LANE_ORDER, LANES, MODES, Menu, Mode, NOTES_SNAP, Pr, Roll, SNAPS, drum,
+    keys_of, level, rest, unit,
+};
 use super::pianoroll_chords::{self as chords, CHORDS, VOICINGS};
-use super::pianoroll_tools::{CHOOSE, MORE, QUICK, Quick, Tool};
+use super::pianoroll_lanes as lanes;
+use super::pianoroll_slides as slides;
+use super::pianoroll_step::{self as steps, St};
+use super::pianoroll_tools::{self as tools, CHOOSE, HUES, MORE, QUICK, Quick, Tool};
+use super::pianoroll_touch::ZOOMS;
 use super::{Cr, Create, Named, WIDE};
-use crate::create::{COLOURS, NAMES, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
+use crate::create::{NAMES, NOTE_COLOURS, Note, Pattern, Project, SCALES, STEP, Sound, ideas, in_scale, look};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 
@@ -56,10 +63,10 @@ fn panel(body: &mut Rect, n: usize) -> (Rect, usize) {
 type Entry = (String, bool, Pr);
 
 /// A note's colour: its own, else the channel's.
-fn hue(n: &Note, tint: u32) -> u32 {
+pub(super) fn hue(n: &Note, tint: u32) -> u32 {
     match usize::from(n.colour) {
         0 => tint,
-        c => rgb(COLOURS[c % COLOURS.len()]),
+        c => rgb(NOTE_COLOURS[c % NOTE_COLOURS.len()]),
     }
 }
 
@@ -71,6 +78,11 @@ impl Create {
     pub(super) fn piano_roll(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let top = self.roll_bar(p, s, r);
         let mut body = Rect::new(r.x, r.y + top, r.w, r.h - top);
+        if self.roll.steps.on {
+            let h = steps::height(body.w);
+            steps::bar(p, s, &self.roll.steps, Rect::new(body.x, body.y, body.w, h));
+            (body.y, body.h) = (body.y + h, body.h - h);
+        }
         // An open tool stands beside the notes, or under them on an upright phone, so they are seen to change.
         // A tool whose settings can be kept has a button for them where its first knob would be.
         let cells = |tool: Tool| tool.knobs().len() + usize::from(tool.keeps());
@@ -102,7 +114,7 @@ impl Create {
             row.push((ch, false, c(Pr::Menu(Menu::Channel))));
             row.extend(MODES.iter().enumerate().map(|(k, m)| (m.0, k == mode, c(Pr::Mode(m.1)))));
         } else {
-            row.push((MODES[mode].0, true, c(Pr::Menu(Menu::Mode))));
+            row.push((MODES[mode].0, true, c(Pr::Modes(roll.mode))));
         }
         let edits =
             [("Del", false, c(Pr::Delete)), ("Dup", false, c(Pr::Dup)), ("Mute", muted, c(Pr::Quick(Quick::Mute)))];
@@ -118,12 +130,13 @@ impl Create {
             (key.as_str(), roll.lock, c(Pr::Menu(Menu::Key))),
             ("Phrases", false, c(Pr::Menu(Menu::Phrases))),
             ("View", false, c(Pr::Menu(Menu::View))),
-            ("Slide", roll.slide, c(Pr::Quick(Quick::Slide))),
+            ("Slide", roll.carry, c(Pr::Quick(Quick::Carry))),
+            ("Glide", roll.slide, c(Pr::Quick(Quick::Slide))),
+            ("Step", roll.steps.on, c(Pr::Step(St::On))),
         ]);
         if wide {
-            // Its MUTE stands among the modes.
+            // Mute stands among the modes; to delete and duplicate are in the list, and on the keys.
             row.push(("Notes", false, c(Pr::Menu(Menu::Notes))));
-            row.extend(&edits[..2]);
         } else {
             row.push((ch, false, c(Pr::Menu(Menu::Channel))));
         }
@@ -132,13 +145,18 @@ impl Create {
 
     fn roll_body(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let said = self.roll_chord_name();
-        let looped = self.roll_looped();
         let behind = self.roll_backdrop();
         let head = self.roll_head();
         let over = if r.h > 460.0 { OVER } else { 0.0 };
         let top = r.y + over + RULER;
         let room = r.y + r.h - top - SEAM;
-        let lane = if self.roll.lane_size < 0.05 { 0.0 } else { (room * self.roll.lane_size).max(56.0) };
+        // Room for a palette a finger high over the colours, in each of two lanes when there are two.
+        let need = |l: usize| if l == COLOUR_LANE { TOUCH * 1.75 } else { 56.0 };
+        let least = match self.roll.second {
+            Some(l) => need(l).max(need(self.roll.lane)) * 2.0 + S1,
+            None => need(self.roll.lane),
+        };
+        let lane = if self.roll.lane_size < 0.05 { 0.0 } else { (room * self.roll.lane_size).max(least) };
         let g = Rect::new(r.x + KEYS, top, r.w - KEYS, (room - lane).max(TOUCH));
         let v = Rect::new(g.x, g.y + g.h + SEAM, g.w, lane);
         let (pat, ch) = (&self.project.patterns[self.pattern], self.channel);
@@ -163,12 +181,12 @@ impl Create {
         if roll.names {
             names::names(p, roll, &self.project, pat);
         }
-        if let Some(span) = looped {
-            names::looped(p, roll, span);
-        }
         ghosts(p, roll, pat, ch, (self.project.channels[ch].step_key(), self.project.channels[ch].pitched()));
+        steps::draw(p, roll);
         notes(p, roll, open, look::hue(ch));
         held(p, roll);
+        self.cuts(p);
+        let roll = &mut self.roll;
         let head = head.map(|at| roll.grid.x_of(at * STEP as f32)).filter(|x| *x >= g.x && *x < g.x + g.w);
         if let Some(x) = head {
             look::head(p, x, g.y - RULER, g.h + RULER);
@@ -192,11 +210,36 @@ impl Create {
             _ => None,
         };
         marks::marks(p, s, roll, pat, typed);
+        roll.other_r = Rect::new(0.0, 0.0, 0.0, 0.0);
         if lane > 0.0 {
-            levels(p, roll, open, look::hue(ch), v);
-            hit(s, v, t(Pr::Lane));
-            let b = Rect::new(r.x + 1.0, v.y, KEYS - 4.0, v.h.min(TOUCH));
-            kit::button(p, s, b, LANES[roll.lane], Look::Plain, t(Pr::Menu(Menu::Lane)));
+            // Two lanes share the room where each has enough.
+            let half = (v.h - S1) * 0.5;
+            let second = roll.second.filter(|_| half >= TOUCH);
+            let at = |under: bool| match second {
+                Some(_) => Rect::new(v.x, if under { v.y + half + S1 } else { v.y }, v.w, half),
+                None => v,
+            };
+            if second.is_some() {
+                p.rect(corner.x, v.y + half, r.w, S1, 0.0, kit::INK2);
+            }
+            let shown = [Some((roll.lane, at(roll.low))), second.map(|l| (l, at(!roll.low)))];
+            for (n, (l, v)) in shown.into_iter().flatten().enumerate() {
+                let r = if l == COLOUR_LANE {
+                    lanes::colours(p, s, roll, open, look::hue(ch), v)
+                } else {
+                    levels(p, roll, l, open, look::hue(ch), v);
+                    v
+                };
+                hit(s, r, t(Pr::Lane));
+                let b = Rect::new(corner.x + 1.0, v.y, KEYS - 4.0, v.h.min(TOUCH));
+                if n == 0 {
+                    roll.lane_r = r;
+                    kit::button(p, s, b, LANES[l], Look::Plain, t(Pr::Menu(Menu::Lane)));
+                } else {
+                    roll.other_r = r;
+                    kit::button(p, s, b, LANES[l], Look::Quiet, t(Pr::Other));
+                }
+            }
         }
         let seam = Rect::new(r.x, g.y + g.h, r.w, SEAM);
         p.rect(seam.x, seam.y, seam.w, seam.h, 0.0, kit::INK2);
@@ -207,6 +250,26 @@ impl Create {
             let span = self.roll_span();
             overview(p, &self.roll, &self.project.patterns[self.pattern].notes[ch], look::hue(ch), span);
             hit(s, self.roll.over, t(Pr::Overview));
+        }
+    }
+
+    /// The line a slice is drawn along and, on each note it crosses, where it will be cut.
+    fn cuts(&self, p: &mut Painter) {
+        let Some(Hold::Slice { from }) = self.roll.hold else { return };
+        let (g, at) = (self.roll.grid, self.roll.at);
+        let to = (g.tick_at(at.0), g.row_at(at.1));
+        let (a, b) = self.slice_line(from, to);
+        let on =
+            |tick: f32, row: f32| (g.x_of(tick).clamp(g.r.x, g.r.x + g.r.w), g.y_of(row).clamp(g.r.y, g.r.y + g.r.h));
+        p.line(on(a.0, from.1), on(b.0, to.1), 1.5, fade(kit::REC, 0xa0));
+        let snap = self.snap_ticks();
+        for n in self.roll_notes() {
+            let Some(cut) = tools::cut_at(n, a, b, snap) else { continue };
+            let x = g.x_of(cut as f32);
+            if let Some(b) = place(&self.roll, n).filter(|b| x >= b.x && x <= b.x + b.w) {
+                p.rect(x - 1.5, b.y - 1.0, 3.0, b.h + 2.0, 0.0, kit::INK0);
+                p.rect(x - 0.5, b.y - 1.0, 1.0, b.h + 2.0, 0.0, kit::REC);
+            }
         }
     }
 
@@ -285,7 +348,7 @@ impl Create {
         }
         let w = (r.w - S2 * 2.0).min(if keys {
             720.0
-        } else if matches!(menu, Menu::Chord | Menu::Tools) {
+        } else if matches!(menu, Menu::Chord | Menu::Tools | Menu::Mode) {
             620.0
         } else {
             480.0
@@ -320,7 +383,11 @@ impl Create {
                 let b = Rect::new(b.x, b.y + by, b.w, b.h);
                 if shown(b.y, b.h) {
                     let look = match *pr {
-                        Pr::Colour(n) if n > 0 => Look::On(rgb(COLOURS[usize::from(n)])),
+                        // The one new notes take is solid.
+                        Pr::Colour(n) if n > 0 => {
+                            let tint = rgb(NOTE_COLOURS[usize::from(n)]);
+                            if *on { Look::Main(tint) } else { Look::On(tint) }
+                        }
                         _ if *on => Look::On(kit::SUGAR),
                         _ => Look::Plain,
                     };
@@ -343,6 +410,19 @@ impl Create {
             of.iter().enumerate().map(|(k, l)| ((*l).to_owned(), k == on, pr(k as u8))).collect()
         };
         let one = |l: &str, on: bool, pr: Pr| (l.to_owned(), on, pr);
+        let lanes = || -> Vec<Entry> {
+            let each = LANE_ORDER.iter().map(|&l| (LANE_NAMES[usize::from(l)], usize::from(l)));
+            each.map(|(name, l)| one(name, l == roll.lane, Pr::LaneKind(l as u8))).collect()
+        };
+        const COLOUR: &str = "Colour, and MIDI channel";
+        let colours = || {
+            let mark = |k: usize| if k == 0 { HUES[0].to_owned() } else { k.to_string() };
+            let mut all: Vec<Entry> = (0..NOTE_COLOURS.len())
+                .map(|k| (mark(k), usize::from(roll.last.colour) == k, Pr::Colour(k as u8)))
+                .collect();
+            all.push(one("Choose all of it", false, Pr::SameColour));
+            all
+        };
         match menu {
             Menu::Mode | Menu::Notes => {
                 let modes = MODES.iter().map(|m| one(m.0, m.1 == roll.mode, Pr::Mode(m.1))).collect();
@@ -355,13 +435,9 @@ impl Create {
                     one("Duplicate", false, Pr::Dup),
                     one("Delete", false, Pr::Delete),
                     one("Properties", false, Pr::Tool(Tool::Props)),
+                    one("Ends stretch all", roll.stretch, Pr::Stretch),
                 ];
                 let among = CHOOSE.iter().map(|m| one(m.0, false, Pr::Quick(Quick::More(m.1)))).collect();
-                // The one new notes take has a mark.
-                let mark = |k: usize| if usize::from(roll.last.colour) == k { "*" } else { "" };
-                let mut colours = vec![one("Channel's", roll.last.colour == 0, Pr::Colour(0))];
-                colours.extend((1..COLOURS.len()).map(|k| one(mark(k), false, Pr::Colour(k as u8))));
-                colours.push(one("Choose all of it", false, Pr::SameColour));
                 // Every other channel, to send the chosen notes to.
                 let others = self.project.channels.iter().enumerate().filter(|(k, _)| *k != self.channel);
                 let mut send = vec![one("Leave a copy", roll.copying, Pr::Copying)];
@@ -370,7 +446,7 @@ impl Create {
                     ("Chosen notes", chosen),
                     ("Of them, choose", among),
                     ("Send them to", send),
-                    ("Colour", colours),
+                    (COLOUR, colours()),
                 ];
                 if menu == Menu::Mode {
                     parts.insert(0, ("A touch", modes));
@@ -382,8 +458,17 @@ impl Create {
                 vec![("Channel", chs.map(|(k, c)| (c.name.clone(), k == self.channel, Pr::Channel(k))).collect())]
             }
             Menu::Snap => {
-                let of: Vec<&str> = SNAPS.iter().map(|s| s.0).collect();
-                vec![("Notes land on", names(&of, roll.snap, Pr::Snap))]
+                let some = |on: &dyn Fn(usize, &str) -> bool| -> Vec<Entry> {
+                    let all = SNAPS.iter().enumerate().filter(|(k, s)| on(*k, s.0));
+                    all.map(|(k, s)| one(s.0, k == roll.snap, Pr::Snap(k as u8))).collect()
+                };
+                let loose = |k: usize| k == 0 || k >= NOTES_SNAP;
+                vec![
+                    ("Notes land on", some(&|k, l| !loose(k) && !l.ends_with(['T', 'D']))),
+                    ("Triplets", some(&|k, l| !loose(k) && l.ends_with('T'))),
+                    ("Dotted", some(&|k, l| !loose(k) && l.ends_with('D'))),
+                    ("As the zoom has it, the notes around, or nowhere", some(&|k, _| loose(k))),
+                ]
             }
             Menu::Key => {
                 let scales: Vec<&str> = SCALES.iter().map(|s| s.0).collect();
@@ -394,9 +479,9 @@ impl Create {
                     one("Notes move with the key", roll.rekey, Pr::Rekey),
                 ];
                 vec![
+                    ("Notes", on.to_vec()),
                     ("Key", names(&NAMES, self.project.root.into(), Pr::Root)),
                     ("Scale", names(&scales, self.project.scale, Pr::Scale)),
-                    ("Notes", on.to_vec()),
                 ]
             }
             Menu::Chord => {
@@ -419,7 +504,8 @@ impl Create {
             }
             Menu::Tools => {
                 let more = MORE.iter().map(|m| (m.0, Quick::More(m.1)));
-                let quicks = QUICK.iter().copied().chain(more).map(|q| one(q.0, false, Pr::Quick(q.1))).collect();
+                let on = |q| q == Quick::Carry && roll.carry || q == Quick::Slide && roll.slide;
+                let quicks = QUICK.iter().copied().chain(more).map(|q| one(q.0, on(q.1), Pr::Quick(q.1))).collect();
                 let tools = Tool::ALL.iter().filter(|t| !t.suggests());
                 let tools = tools.map(|&l| one(l.name(), false, Pr::Tool(l))).collect();
                 let feels: Vec<&str> = ideas::FEELS.iter().map(|f| f.0).collect();
@@ -491,6 +577,7 @@ impl Create {
             }
             Menu::View => vec![
                 ("Rows", names(&FOLDS, roll.fold, Pr::Fold)),
+                ("Zoom", names(&ZOOMS, usize::MAX, Pr::Zoom)),
                 (
                     "Show",
                     vec![
@@ -505,19 +592,31 @@ impl Create {
                 (
                     "Play",
                     vec![
+                        one("From marker", false, Pr::FromMarker),
+                        one("Loop the chosen", roll.part.is_some(), Pr::LoopSpan),
                         one("Hear notes", roll.aloud, Pr::Aloud),
                         one("Type notes", roll.typing, Pr::Typing),
+                        one("Step input", roll.steps.on, Pr::Step(St::On)),
                         one("Record replaces", self.midi.recording.replace, Pr::Replace),
-                        one("Loop the chosen", self.roll_looped().is_some(), Pr::LoopSpan),
                     ],
                 ),
             ],
+            Menu::Lane if roll.lane == COLOUR_LANE => vec![
+                ("Lane", lanes()),
+                ("A drag along the lane gives notes", colours()),
+                (
+                    "Draw",
+                    vec![one("Two lanes", roll.second.is_some(), Pr::Second), one("Lane size", false, Pr::LaneSize)],
+                ),
+            ],
             Menu::Lane => vec![
-                ("Lane", names(&LANES, roll.lane, Pr::LaneKind)),
+                ("Lane", lanes()),
                 (
                     "Draw",
                     vec![
                         one("Straight lines", roll.line, Pr::Line),
+                        one("Move together", roll.together, Pr::Together),
+                        one("Two lanes", roll.second.is_some(), Pr::Second),
                         one("Lane size", false, Pr::LaneSize),
                         one("Levels", false, Pr::Tool(Tool::Levels)),
                         one("LFO", false, Pr::Tool(Tool::Lfo)),
@@ -611,6 +710,17 @@ fn lines(p: &mut Painter, roll: &mut Roll, project: &Project, pat: &Pattern) {
         p.rect(end, r.y, r.x + r.w - end, r.h, 0.0, fade(rgb(0x000000), 0x60));
         p.rect(end, r.y - RULER, 2.0, r.h + RULER, 0.0, fade(kit::SUGAR, 0x70));
     }
+    // The part played round, as the song's own loop is drawn, and the rest of the pattern a little darker.
+    if let Some((a, b)) = roll.part {
+        let (x0, x1) = (g.x_of(a as f32).clamp(r.x, r.x + r.w), g.x_of(b as f32).clamp(r.x, r.x + r.w));
+        for (from, to) in [(r.x, x0), (x1, end.min(r.x + r.w))] {
+            p.rect(from, r.y, (to - from).max(0.0), r.h, 0.0, fade(rgb(0x000000), 0x38));
+        }
+        p.rect(x0, r.y - 5.0, x1 - x0, 3.0, 1.5, kit::LOWS);
+        for x in [x0, x1] {
+            p.rect(x - 0.5, r.y, 1.0, r.h, 0.0, fade(kit::LOWS, 0x60));
+        }
+    }
     if let Some(Hold::Range { from, moved: true }) = roll.hold {
         let to = g.tick_at(roll.at.0);
         let (a, b) = (g.x_of(from.min(to)).max(r.x), g.x_of(from.max(to)).min(r.x + r.w));
@@ -662,13 +772,17 @@ fn notes(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32) {
     let mut starts = std::mem::take(&mut roll.starts);
     starts.clear();
     if open.iter().any(|n| n.slide) {
-        starts.extend(open.iter().filter(|n| !n.mute).map(|n| (n.at, n.len, n.pitch)));
+        starts.extend(open.iter().filter(|n| !n.mute && !n.carry).map(|n| (n.at, n.len, n.pitch)));
         starts.sort_unstable();
     }
     for over in [false, true] {
         for (_, n) in open.iter().enumerate().filter(|(i, _)| roll.chosen[*i] == over) {
             let Some(b) = place(roll, n) else { continue };
             shown += 1;
+            if n.carry {
+                slides::block(p, b, n, hue(n, tint), over);
+                continue;
+            }
             block(p, b, n, hue(n, tint), over, plain, &mut roll.text);
             if n.slide {
                 let k = starts.partition_point(|s| s.0 < n.at);
@@ -677,6 +791,7 @@ fn notes(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32) {
         }
     }
     (roll.shown, roll.starts) = (shown, starts);
+    slides::draw(p, roll, open, |n| hue(n, tint));
     // A chosen note's end has a grip to pull, where it is wide enough to have one.
     for n in open.iter().zip(&roll.chosen).filter(|(_, c)| **c).map(|(n, _)| n) {
         let whole = g.x_of((n.at + n.len) as f32) <= g.r.x + g.r.w;
@@ -725,21 +840,20 @@ fn held(p: &mut Painter, roll: &Roll) {
             let (w, h) = ((a.0 - at.0).abs(), (a.1 - at.1).abs());
             p.outlined(x, y, w, h, 2.0, fade(ink, 0x14), 1.0, fade(ink, 0xa0));
         }
-        Some(Hold::Slice { from }) => p.line(on(from), at, 1.5, kit::REC),
         Some(Hold::Hear) => p.rect(at.0, r.y, 1.5, r.h, 0.0, kit::PLAY),
         _ => {}
     }
 }
 
 /// The lane: each note's level as a stalk with a head, from the bottom or, for pan and pitch, the middle line.
-fn levels(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32, v: Rect) {
+fn levels(p: &mut Painter, roll: &mut Roll, lane: usize, open: &[Note], tint: u32, v: Rect) {
     let g = roll.grid;
     p.rect(v.x, v.y, v.w, v.h, 0.0, look::GROUND);
     for q in [0.25, 0.5, 0.75] {
         let ink = if q == 0.5 { look::BEAT } else { look::SIXTEENTH };
         p.rect(v.x, v.y + 6.0 + (v.h - 10.0) * q, v.w, 1.0, 0.0, ink);
     }
-    let (lane, mid) = (roll.lane, rest(roll.lane));
+    let mid = rest(lane);
     let y_of = |u: f32| v.y + 6.0 + (v.h - 10.0) * (1.0 - u);
     let mut said: Option<(f32, i32)> = None;
     let plain = roll.shown > MANY;
@@ -765,7 +879,9 @@ fn levels(p: &mut Painter, roll: &mut Roll, open: &[Note], tint: u32, v: Rect) {
                 p.rect(x, y_of(u) - 0.5, tail.max(0.0), 1.0, 0.0, fade(ink, 0x50));
                 p.rect(x - 2.5, y_of(u) - 4.0, 8.0, 8.0, 4.0, look::mix(ink, look::HEAD, 0.25));
             }
-            let near = matches!(roll.hold, Some(Hold::Lane { .. })) && (x - roll.at.0).abs() < g.px.max(12.0);
+            let near = lane == roll.lane
+                && matches!(roll.hold, Some(Hold::Lane { .. }))
+                && (x - roll.at.0).abs() < g.px.max(12.0);
             if near || (over && roll.sel.len() == 1) {
                 said = Some((x, value));
             }

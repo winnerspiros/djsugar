@@ -260,17 +260,17 @@ struct Piece {
     strip: Option<usize>,
 }
 
-/// The strips channel `c` is heard on: its own, or those its pads go to, as far as what is soloed lets them through.
+/// The strips channel `c` is heard on: its own and those its other outputs or its pads go to, as far as what is soloed lets them through.
 fn heard_on(p: &Project, c: usize) -> Vec<usize> {
     let ch = &p.channels[c];
     let last = p.strips.len() - 1;
-    let mut on = match &ch.sound {
+    let mut on: Vec<usize> = match &ch.sound {
         Sound::Kit(kit) => {
             let solo = kit.pads.iter().any(|q| q.solo);
             let sounding = kit.pads.iter().filter(|q| !q.layers.is_empty() && !q.mute && (q.solo || !solo));
             sounding.map(|q| q.strip.unwrap_or(ch.strip).min(last)).collect()
         }
-        _ => vec![ch.strip.min(last)],
+        _ => std::iter::once(&ch.strip).chain(&ch.outputs).map(|s| (*s).min(last)).collect(),
     };
     on.sort_unstable();
     on.dedup();
@@ -451,19 +451,22 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
             let nowhere = q.strips.len();
             for (c, ch) in q.channels.iter_mut().enumerate() {
                 ch.solo = false;
-                if x.channels.contains(&c) || unheard.contains(&ch.strip) {
-                    // Of a kit, the pads that go another way, or are not heard, play into a strip that is silent: they
-                    // still cut the others off.
-                    let own = ch.strip;
+                // A kit's pads may play into a strip others listen to though its own does not.
+                let pads = if let Sound::Kit(kit) = &ch.sound { kit.strips() } else { Vec::new() };
+                let keys_one = pads.iter().chain([&ch.strip]).any(|s| unheard.contains(s));
+                if x.channels.contains(&c) || keys_one {
+                    // Of one with several outputs, what goes another way, or is not heard, plays into a strip that is
+                    // silent: a kit's pads there still cut the others off.
+                    let on = if x.channels.contains(&c) { heard_on(p, c) } else { Vec::new() };
+                    let ours = |s: usize| unheard.contains(&s) || x.strip.map_or(on.contains(&s), |only| only == s);
+                    ch.outputs.iter_mut().filter(|o| !ours(**o)).for_each(|o| *o = nowhere);
                     if let Sound::Kit(kit) = &mut ch.sound {
-                        let on = if x.channels.contains(&c) { heard_on(p, c) } else { Vec::new() };
-                        let ours = |s: usize| unheard.contains(&s) || x.strip.map_or(on.contains(&s), |only| only == s);
                         let away = |q: &&mut Pad| q.strip.is_some_and(|s| !ours(s));
                         kit.pads.iter_mut().filter(away).for_each(|q| q.strip = Some(nowhere));
-                        // The rest stay the channel's own sound, which is what a compressor hears of it.
-                        if !ours(own) {
-                            ch.strip = nowhere;
-                        }
+                    }
+                    // The rest stay the channel's own sound, which is what a compressor hears of it.
+                    if !ours(ch.strip) {
+                        ch.strip = nowhere;
                     }
                     continue;
                 }
@@ -913,6 +916,11 @@ mod tests {
             assert!(t.frames.iter().any(|x| x[0].abs() > 0.01), "{} sounds", f.display());
             assert_eq!(djsugar_engine::tags::read(f).unwrap().bpm, 124.0, "{}", f.display());
         }
+        let size = |ext: &str| {
+            let f = files.iter().find(|f| f.extension().is_some_and(|x| x == ext)).unwrap();
+            std::fs::metadata(f).unwrap().len()
+        };
+        assert!(size("flac") < size("wav"), "{} bytes of FLAC for {} of WAV", size("flac"), size("wav"));
         let again = export(&Project::default(), &o, 0, &d, &Job::default()).unwrap();
         assert!(again.iter().all(|f| !files.contains(f)), "a file there already is left alone");
         assert_eq!(std::fs::read_dir(&*d).unwrap().count(), 2 * KINDS.len(), "and nothing half made is left");
@@ -966,9 +974,17 @@ mod tests {
         p.patterns[0].notes[c] =
             [(36, 200), (38, 240), (46, 96), (42, 120)].map(|(k, at)| super::super::Note::new(at, 24, k, 100)).to_vec();
         assert_eq!(heard_on(&p, c), [1, 3]);
+        let mut several = p.clone();
+        (several.channels[4].outputs, several.strips[3].solo) = (vec![3], true);
+        assert_eq!(heard_on(&several, 4), [3], "an instrument's second output, heard alone");
         // Its kick ducks the snare's strip, there in a stem too.
         p.strips[3].inserts[0] = super::super::Insert { key: Some(Ear::Channel(c)), ..super::super::Insert::new(6) };
         assert_eq!(add_up(&p, &d), (5, 3));
+        // The drums sent through it too: what plays by itself in a stem is ducked as it is among the rest.
+        let mut through = p.clone();
+        (through.strips[1].sends, through.strips[0].volume) =
+            (vec![super::super::SendTo { to: 3, level: 0.5, pre: false }], 0.25);
+        add_up(&through, &d);
         p.strips[3].solo = true;
         assert_eq!(heard_on(&p, c), [3], "with its strip alone heard, so is the snare");
         (p.strips[3].solo, p.strips[2].solo, p.strips[1].output) = (false, true, 2);

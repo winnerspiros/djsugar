@@ -45,7 +45,7 @@ pub enum Menu {
 pub(super) type Item = (String, bool, Option<u32>);
 
 /// Choke groups a pad can be in.
-const GROUPS: u8 = 8;
+pub(super) const GROUPS: u8 = 8;
 /// The lowest and highest keys a pad is given from the list.
 const KEYS: std::ops::RangeInclusive<u8> = 24..=96;
 /// What a loop is cut into: the beats of a slice, and slices of the same length.
@@ -139,13 +139,14 @@ impl Create {
 
     fn pad_edit(&mut self, s: &mut State, act: Act) {
         match act {
-            Act::Swap => {
-                self.pads.moving = Some(super::Moving::Swap);
-                say(s, "Now tap the pad to swap it with".into());
-            }
-            Act::Copy => {
-                self.pads.moving = Some(super::Moving::Copy);
-                say(s, "Now tap the pad to copy it onto".into());
+            Act::Swap | Act::Copy => {
+                let how = if matches!(act, Act::Swap) { super::Moving::Swap } else { super::Moving::Copy };
+                // Picked again, it is called off.
+                if self.pads.moving.take() != Some(how) {
+                    self.pads.moving = Some(how);
+                    let what = if how == super::Moving::Swap { "swap it with" } else { "copy it onto" };
+                    say(s, format!("Now tap the pad to {what}"));
+                }
             }
             Act::Empty => self.change(|p| *p = Pad::default()),
             Act::Rename => self.pads_press(s, super::Pd::Rename),
@@ -437,16 +438,21 @@ impl Create {
     /// The chosen pad on a channel of its own.
     fn pad_to_channel(&mut self, s: &mut State) {
         let (c, i) = (self.channel, self.pads.chosen);
+        let apart =
+            if self.project.pad_chokes(c, i) { "; it and the pads left no longer cut each other off" } else { "" };
         self.edit();
         match self.project.pad_to_channel(c, i) {
-            Some(n) => say(s, format!("{} is a channel now, with its notes", self.project.channels[n].name)),
+            Some(n) => say(s, format!("{} is a channel now, with its notes{apart}", self.project.channels[n].name)),
             None => say(s, "This pad is empty".into()),
         }
     }
 
     fn all_to_channels(&mut self, s: &mut State) {
+        let c = self.channel;
+        let chokes = (0..self.kit().map_or(0, |k| k.pads.len())).any(|i| self.project.pad_chokes(c, i));
+        let apart = if chokes { "; hats and others that cut each other off ring on" } else { "" };
         self.edit();
-        let n = self.project.pads_to_channels(self.channel);
-        say(s, format!("{n} pads are channels now, with their notes"));
+        let n = self.project.pads_to_channels(c);
+        say(s, format!("{n} pads are channels now, with their notes{apart}"));
     }
 }

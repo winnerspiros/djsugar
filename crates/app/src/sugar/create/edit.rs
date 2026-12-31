@@ -49,7 +49,7 @@ use ops::{Done, Drawn, Op, Time, Voices};
 use paint::{How, Mask, Scale, Sight, Stroke};
 pub use pick::Pick;
 use view::{EFFECT, KNOB, LEAST, LEVEL, OVER, PAINT, RULER, SLICE, TIME, TOLD};
-use whence::{Followed, Played, Whence};
+use whence::{Played, Whence};
 
 /// What a press in the editor touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -600,6 +600,8 @@ pub struct Editor {
     clip: Option<(f32, Vec<Piece>)>,
     /// Joins are left as they fall.
     rough: bool,
+    /// Where that came from, for what goes by it, and its length.
+    from: Option<(Whence, usize)>,
     /// The tone to match others to: of what, and its spectrum once it has been listened to.
     like: Option<(String, Tone)>,
     listening: Option<(String, Slot<Tone>)>,
@@ -1764,6 +1766,7 @@ impl Create {
             let Some((rate, pieces)) = self.editor.clip.clone() else {
                 return say(s, "Nothing was cut or copied".into());
             };
+            let long = doc::length(&pieces);
             let d_rate = if d.rate > 0.0 { d.rate } else { rate };
             let pieces = if rate == d_rate {
                 pieces
@@ -1791,6 +1794,12 @@ impl Create {
                     "Mix in"
                 }
             };
+            // What goes by the sound that was copied goes by it here too.
+            if t != Ed::PasteMix
+                && let Some((from, was)) = self.editor.from.as_ref().filter(|f| f.1 == long)
+            {
+                d.whence.pasted(r.start, n, from, *was);
+            }
             if smooth && t != Ed::PasteMix {
                 d.lead(r.start, over);
                 d.lead(r.start + n, over);
@@ -1801,6 +1810,7 @@ impl Create {
         let Some(r) = e.sel.clone() else { return say(s, "Drag over a part first".into()) };
         if let Ed::Cut | Ed::Copy = t {
             self.editor.clip = Some((d.rate, d.slice(r.clone())));
+            self.editor.from = Some((d.whence.copied(&r), r.len()));
         }
         let label = match t {
             Ed::Copy => return say(s, format!("{} copied", clock(d.secs(r.len())))),
@@ -1992,7 +2002,7 @@ impl Create {
         let d = e.doc().clone();
         let (d, name, mut home) = (if cut { d.sliced(span) } else { d }, e.name.clone(), e.home.clone());
         let Some(path) = files.first().cloned() else { return };
-        let mut parts = Vec::new();
+        let mut next = Played::next(path.clone(), &d);
         if to == Where::File {
             let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             s.scan();
@@ -2006,7 +2016,7 @@ impl Create {
         let per = self.project.seconds_per_step();
         let ticks = |frames: usize| (d.secs(frames) / per * f64::from(STEP)).round() as u32;
         let told = match to {
-            Where::Home => match self.ed_home(&mut home, &d, &path, &mut parts) {
+            Where::Home => match self.ed_home(&mut home, &d, &path, &mut next) {
                 Some(how) => format!("{name} is kept{how}"),
                 None => {
                     // Where it came from is gone: this is its home from now on.
@@ -2107,7 +2117,7 @@ impl Create {
             }
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
-                Home::Pads(..) => Home::Pads(path.clone(), Some(Box::new(Played::kept(path, &d, parts)))),
+                Home::Pads(..) if next.anywhere() => Home::Pads(path, Some(Box::new(next))),
                 _ => Home::Channel(path),
             };
         }
@@ -2117,7 +2127,7 @@ impl Create {
 
     /// The channel or clip that played the file the document was read from plays `path` now, and a
     /// word on what that changed; none when it is gone. What of the file it played, it plays still, wherever that is.
-    fn ed_home(&mut self, home: &mut Home, d: &Doc, path: &Path, parts: &mut Vec<Followed>) -> Option<&'static str> {
+    fn ed_home(&mut self, home: &mut Home, d: &Doc, path: &Path, next: &mut Played) -> Option<&'static str> {
         let (long, base) = self.editor.open.as_deref()?.base.clone();
         let n = d.len().max(1) as f64;
         match home {
@@ -2147,7 +2157,7 @@ impl Create {
             Home::Pads(_, Some(played)) => {
                 let ids = self.project.engine_ids().0;
                 let all = self.project.channels.iter_mut().zip(ids).filter_map(|(c, id)| match &mut c.sound {
-                    Sound::Kit(k) => played.put(k, id, d, path, parts).then_some(()),
+                    Sound::Kit(k) => played.put(k, id, d, next).then_some(()),
                     _ => None,
                 });
                 (all.count() > 0).then_some("")
@@ -2540,7 +2550,7 @@ impl Create {
     }
 
     pub(super) fn ed_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
-        if !self.editing() || self.files || self.editor.open.is_none() {
+        if !self.editing() || self.files || self.editor.open.is_none() || self.keys.by_name {
             return false;
         }
         let t = match key {
@@ -2558,7 +2568,7 @@ impl Create {
             Key::Tab => Ed::Pick(Pick::Part(if m.shift { -1 } else { 1 })),
             Key::Char('a') if m.ctrl => Ed::All,
             Key::Char('t') if m.ctrl => Ed::Crop,
-            Key::Char('s') if m.ctrl => Ed::Keep,
+            Key::Char('s') if m.ctrl && !m.shift => Ed::Keep,
             Key::Delete | Key::Backspace if m.shift => Ed::Do(Act::Silence),
             Key::Delete | Key::Backspace => Ed::Delete,
             Key::Char('m') if !m.ctrl => Ed::Mark,
@@ -2751,6 +2761,23 @@ mod tests {
     }
 
     #[test]
+    fn save_by_name_keeps_the_song_with_the_editor_open() {
+        let (mut s, dir) = opened("by-name", vec![0.1; 4800]);
+        s.create.path = None;
+        super::super::keys::tests::at_command(&mut s, "Save");
+        assert!(s.create.editing() && s.create.path.as_ref().is_some_and(|p| p.is_file()), "{:?}", s.create.path);
+        s.create.path = None;
+        assert!(s.create_key(Key::Char('s'), Mods { ctrl: true, shift: true, ..Mods::default() }));
+        assert!(s.create.path.is_some() && ed(&mut s).job.is_none(), "a version of the song, not the sound");
+        // So do its keys, once the editor's own command is taken off them.
+        s.create.path = None;
+        s.create.shelf.choices.keys.push(("Sound editor/Keep the sound".into(), String::new()));
+        assert!(s.create_key(Key::Char('s'), Mods { ctrl: true, ..Mods::default() }));
+        assert!(s.create.path.is_some() && ed(&mut s).job.is_none(), "the song is saved, not the sound");
+        done(dir);
+    }
+
+    #[test]
     fn a_part_dragged_over_is_cut_pasted_undone_and_the_channel_keeps_the_result() {
         let (mut s, dir) = opened("cut", (0..RATE).map(|i| i as f32 / RATE as f32).collect());
         ed(&mut s).snap = Snap::Off;
@@ -2812,6 +2839,24 @@ mod tests {
                 assert!((p.0 - w.0).abs() < 0.01 && (p.1 - w.1).abs() < 0.01, "slice {i}: {p:?}, not {w:?}");
             }
         };
+        // With no pad left to play it, it is a channel, and that one from then on.
+        let (mut s, dir) = opened("pad-gone", vec![0.25; RATE]);
+        press(&mut s, Ed::Done);
+        let kit = Kit::slices(&dir.join("loop.wav"), &parts, Some(120.0));
+        s.create.channel = s.create.project.add_channel("Loop", Sound::Kit(kit));
+        press(&mut s, Ed::Pad);
+        settle(&mut s);
+        let c = s.create.channel;
+        s.create.project.channels[c].sound = Sound::Kit(Kit::default());
+        let n = s.create.project.channels.len();
+        for _ in 0..2 {
+            press(&mut s, Ed::Do(Act::Reverse));
+            settle(&mut s);
+            press(&mut s, Ed::Keep);
+            settle(&mut s);
+        }
+        assert_eq!(s.create.project.channels.len(), n + 1);
+        done(dir);
         // The first quarter taken out: the rest are where their sound is now, as long as they were.
         let k = edited("pad-cut", &|s| {
             drag(s, 0.0, 0.25);

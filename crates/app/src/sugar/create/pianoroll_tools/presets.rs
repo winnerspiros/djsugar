@@ -12,12 +12,12 @@ use crate::create::projects_dir;
 pub type Preset = (&'static str, &'static [i32]);
 
 const QUANTIZE: &[Preset] = &[
-    ("Tight sixteenths", &[5, 100, 0, 0, 100]),
-    ("Half way there", &[5, 50, 0, 0, 100]),
-    ("Swung sixteenths", &[5, 100, 0, 35, 100]),
-    ("Lengths too", &[5, 100, 100, 0, 100]),
-    ("Eighth triplets", &[6, 100, 0, 0, 100]),
-    ("Only the near ones", &[5, 100, 0, 0, 30]),
+    ("Tight sixteenths", &[5, 100, 0, 0, 100, 0, 0]),
+    ("Half way there", &[5, 50, 0, 0, 100, 0, 0]),
+    ("Swung sixteenths", &[5, 100, 0, 35, 100, 0, 0]),
+    ("Lengths too", &[5, 100, 100, 0, 100, 0, 0]),
+    ("Eighth triplets", &[6, 100, 0, 0, 100, 0, 0]),
+    ("Only the near ones", &[5, 100, 0, 0, 30, 0, 0]),
 ];
 const CHOP: &[Preset] = &[
     ("Sixteenths", &[5, 0, 100, 0, 0]),
@@ -35,22 +35,22 @@ const STRUM: &[Preset] = &[
     ("Slow spread", &[32, 0, -30, 0, 0]),
 ];
 const ARP: &[Preset] = &[
-    ("Up in sixteenths", &[5, 0, 1, 90, 1, 0]),
-    ("Up and down, two octaves", &[5, 2, 2, 90, 1, 0]),
-    ("Chord stabs", &[5, 6, 1, 50, 1, 40]),
-    ("Random thirty-seconds", &[3, 5, 2, 80, 1, 20]),
-    ("Rolling triplets", &[6, 0, 2, 100, 1, 30]),
-    ("Each note twice", &[5, 0, 1, 90, 2, 0]),
-    ("Outside in, slow", &[7, 4, 1, 120, 1, 0]),
+    ("Up in sixteenths", &[5, 0, 1, 90, 1, 0, 0, 0]),
+    ("Up and down, two octaves", &[5, 2, 2, 90, 1, 0, 0, 0]),
+    ("Chord stabs", &[5, 6, 1, 50, 1, 40, 0, 0]),
+    ("Random thirty-seconds", &[3, 5, 2, 80, 1, 20, 0, 0]),
+    ("Rolling triplets", &[6, 0, 2, 100, 1, 30, 0, 0]),
+    ("Each note twice", &[5, 0, 1, 90, 2, 0, 0, 0]),
+    ("Outside in, slow", &[7, 4, 1, 120, 1, 0, 0, 0]),
 ];
 const FLAM: &[Preset] =
     &[("Flam", &[4, 0, 1, 60]), ("Drag", &[3, 0, 2, 50]), ("Ruff", &[2, 0, 3, 45]), ("Echo after", &[8, 1, 2, 50])];
 const RANDOM: &[Preset] = &[
-    ("A human touch", &[12, 4, 0, 0, 0, 0, 0, 1]),
-    ("Loose", &[25, 10, 10, 0, 0, 0, 0, 1]),
-    ("Spread wide", &[15, 0, 0, 60, 0, 0, 0, 1]),
-    ("Out of tune", &[10, 0, 0, 0, 25, 0, 0, 1]),
-    ("Up and down octaves", &[10, 0, 0, 0, 0, 0, 1, 1]),
+    ("A human touch", &[12, 4, 0, 0, 0, 0, 0, 1, 0]),
+    ("Loose", &[25, 10, 10, 0, 0, 0, 0, 1, 0]),
+    ("Spread wide", &[15, 0, 0, 60, 0, 0, 0, 1, 0]),
+    ("Out of tune", &[10, 0, 0, 0, 25, 0, 0, 1, 0]),
+    ("Up and down octaves", &[10, 0, 0, 0, 0, 0, 1, 1, 0]),
 ];
 const LEVELS: &[Preset] = &[
     ("Fade in", &[20, 100, 0, 0]),
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn every_ready_made_setting_fits_its_tool_and_does_something() {
-        let c = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0 };
+        let c = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0, others: Vec::new() };
         let notes: Vec<Note> =
             [(3, 60), (3, 64), (3, 67), (200, 62), (290, 65)].map(|(at, k)| Note::new(at, 70, k, 100)).to_vec();
         for tool in Tool::ALL {

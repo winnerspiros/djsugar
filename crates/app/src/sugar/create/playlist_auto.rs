@@ -134,9 +134,12 @@ impl Create {
 
     /// Every knob of channel or strip `n` a line can turn, for the list one is picked from.
     pub(super) fn knobs_of(&self, n: u16, channel: bool) -> Vec<ParamId> {
-        let slots = 0..if channel { 1 } else { SLOTS as u8 + 1 };
+        // A shape's knobs once the channel has one, or they would crowd the list for nothing.
+        let shaped = self.project.channels.get(usize::from(n)).is_some_and(|c| !c.shape.is_empty());
+        let slots = 0..if channel { 1 + u8::from(shaped) } else { SLOTS as u8 + 1 };
         let slot = |k: u8| match k {
-            _ if channel => Slot::Source,
+            0 if channel => Slot::Source,
+            _ if channel => Slot::Shape,
             0 => Slot::Strip,
             k => Slot::Insert(k - 1),
         };
@@ -401,7 +404,7 @@ impl Create {
         if self.list.auto.moves.is_empty() {
             return;
         }
-        let at = self.playhead().filter(|_| self.recording && self.song && !self.launch);
+        let at = self.playhead().filter(|_| self.takes_knobs() && self.song && !self.launch);
         let Some(at) = at else {
             let done = std::mem::take(&mut self.list.auto.moves);
             return self.write_moves(done);

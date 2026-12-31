@@ -61,6 +61,27 @@ pub fn fast_tanh(x: f32) -> f32 {
     (e - 1.0) / (e + 1.0)
 }
 
+/// What a note's modulation adds to a sound with no filter of its own to open: overtones, by a soft clip driven
+/// harder, brought back so that it is hardly louder. At 0 the sound is left as it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Bite {
+    push: f32,
+    back: f32,
+}
+
+impl Bite {
+    /// `amount` is 0 to 1.
+    pub fn new(amount: f32) -> Self {
+        let push = if amount > 0.0 { 1.0 + 9.0 * amount.min(1.0) } else { 0.0 };
+        Self { push, back: push.max(1.0).powf(-0.6) }
+    }
+
+    #[inline]
+    pub fn run(self, x: f32) -> f32 {
+        if self.push == 0.0 { x } else { fast_tanh(x * self.push) * self.back }
+    }
+}
+
 /// A phase in turns that moved on by less than one, back in 0 to 1. `fract` calls into the system's library on
 /// processors without a rounding instruction.
 #[inline]

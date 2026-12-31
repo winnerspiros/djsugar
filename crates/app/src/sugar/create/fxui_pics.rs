@@ -343,6 +343,19 @@ fn db_grid(p: &mut Painter, g: Rect, y_of: impl Fn(f32) -> f32, marks: &[f32]) {
 impl Ear {
     /// Listens to the watched strip; false when nothing new played since.
     fn hear(&mut self, live: Option<&crate::create::live::Live>) -> bool {
+        self.take(live, |live, l, r| live.scope(l, r))
+    }
+
+    /// Listens to the master, whichever strip is watched.
+    pub(super) fn hear_master(&mut self, live: Option<&crate::create::live::Live>) {
+        self.take(live, |live, l, r| live.master_scope(l, r));
+    }
+
+    fn take(
+        &mut self,
+        live: Option<&crate::create::live::Live>,
+        newest: impl Fn(&crate::create::live::Live, &mut [f32], &mut [f32]) -> u64,
+    ) -> bool {
         self.left.resize(LOOK, 0.0);
         self.right.resize(LOOK, 0.0);
         let Some(live) = live.filter(|l| l.playing()) else {
@@ -351,7 +364,7 @@ impl Ear {
             self.right.fill(0.0);
             return false;
         };
-        let now = live.scope(&mut self.left, &mut self.right);
+        let now = newest(live, &mut self.left, &mut self.right);
         if std::mem::replace(&mut self.seen, now) == now {
             return false;
         }

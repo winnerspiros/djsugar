@@ -22,6 +22,9 @@ pub const COMP_PARAMS: [Desc; 10] = [
 /// What a [`Compressor`] follows.
 pub const FOLLOWS: [&str; 2] = ["Peaks", "Average"];
 
+/// A level this low tells nothing of what was heard before it.
+const GONE: f32 = 1e-4;
+
 /// The gain a compressor curve gives a level (both dB), with a soft knee.
 #[inline]
 fn curve(level: f32, threshold: f32, slope: f32, knee: f32) -> f32 {
@@ -147,6 +150,10 @@ impl Effect for Compressor {
     fn reset(&mut self) {
         (self.env, self.power, self.slow, self.reduction) = (0.0, 0.0, 0.0, 0.0);
         self.low.clear();
+    }
+
+    fn settled(&self) -> bool {
+        self.env.max(self.slow) < GONE
     }
 
     fn tail(&self) -> usize {
@@ -290,6 +297,10 @@ impl Effect for Multiband {
         [&mut self.low, &mut self.high, &mut self.turn].into_iter().for_each(Split::clear);
         self.env = [0.0; 3];
         self.reduction = 0.0;
+    }
+
+    fn settled(&self) -> bool {
+        self.env.iter().all(|e| *e < GONE)
     }
 
     fn tail(&self) -> usize {
@@ -750,6 +761,10 @@ impl Effect for Duck {
 
     fn reset(&mut self) {
         self.env = 0.0;
+    }
+
+    fn settled(&self) -> bool {
+        self.env < GONE
     }
 
     fn tail(&self) -> usize {

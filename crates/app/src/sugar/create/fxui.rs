@@ -18,7 +18,7 @@ use super::mixer::keys::listens;
 use super::mixer::{SAFE, TINY, VALUE, cut, tint_of, toggle};
 use super::{Cr, Create, Grab, MIXER, Named, SMALL, SOUND, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::look;
-use crate::create::{Ear, Insert, KNOBS, SLOTS, effect_kind};
+use crate::create::{CHANNEL_PITCH, Ear, Insert, KNOBS, SLOTS, TEMPO, effect_kind};
 use crate::state::{State, Target};
 
 /// How far a finger goes, in points, to turn a knob all the way; and how much finer with Shift held.
@@ -186,7 +186,7 @@ pub struct Panel {
     /// The user's own presets and chains, read from the store when first looked at.
     kept: Option<Vec<Kept>>,
     /// The knob whose menu is open and where it stands; the knob last wheeled and when.
-    menu: Option<(ParamId, Rect)>,
+    pub(super) menu: Option<(ParamId, Rect)>,
     wheeled: Option<(ParamId, std::time::Instant)>,
     /// Where the finger drawing over a picture was last.
     pen: Option<(f32, f32)>,
@@ -343,6 +343,23 @@ fn ready_made(kind: u8, n: usize) -> Option<Insert> {
     Some(ins)
 }
 
+/// The first of tabs `widths` wide to show in `room`, so that the `open` one shows and, where it can, one either side:
+/// 0 while all of them fit.
+fn first_shown(widths: &[f32], open: usize, room: f32) -> usize {
+    let wide = |of: &[f32]| of.iter().map(|w| w + S1).sum::<f32>() - S1;
+    if wide(widths) <= room {
+        return 0;
+    }
+    let last = (open + 2).min(widths.len());
+    let near = open.saturating_sub(1);
+    // As far back as still leaves the one after it on the screen.
+    (0..near).find(|&n| wide(&widths[n..last]) <= room).unwrap_or(if wide(&widths[near..=open]) <= room {
+        near
+    } else {
+        open
+    })
+}
+
 /// The band a knob called "3 Freq" is of, and what it is called there.
 fn band_of(d: &Desc) -> Option<u8> {
     d.name.split_once(' ').and_then(|(n, _)| n.parse().ok())
@@ -405,7 +422,16 @@ impl Create {
             let marks = 8.0;
             return self.dial_to(id, if self.fine_drag { at } else { (at * marks).round() / marks });
         }
-        self.dial_to(id, from + (dx - dy) / TURN * self.fine());
+        let at = from + (dx - dy) / TURN * self.fine();
+        let channel = self.project.channels.get_mut(usize::from(id.strip));
+        match channel.filter(|_| (id.slot, id.index) == (Slot::Source, CHANNEL_PITCH) && !self.fine_drag) {
+            // A channel's pitch goes by whole semitones, its cents left as they are; with Shift it goes freely.
+            Some(ch) => {
+                let cents = ch.pitch - ch.pitch.round();
+                ch.pitch = ((at * 48.0).round() - 24.0 + cents).clamp(-24.0, 24.0);
+            }
+            None => self.dial_to(id, at),
+        }
     }
 
     /// A knob put back where it starts.
@@ -415,15 +441,20 @@ impl Create {
         self.project.set_learned(id, u);
     }
 
-    /// A wheel over the dial of `id`; turned on by the same wheel, it stays one step to undo.
-    pub(super) fn turn_wheel(&mut self, id: ParamId, dy: f32, fine: bool) {
-        self.turned(id);
+    /// The step to undo a wheel over `id` makes, one for all it turns in one go.
+    pub(super) fn wheel_edit(&mut self, id: ParamId) {
         let now = crate::clock::now();
         let same = self.fx.wheeled.is_some_and(|(was, at)| was == id && crate::clock::elapsed(at) < SAME_TURN);
         if !same {
             self.edit();
         }
         self.fx.wheeled = Some((id, now));
+    }
+
+    /// A wheel over the dial of `id`; turned on by the same wheel, it stays one step to undo.
+    pub(super) fn turn_wheel(&mut self, id: ParamId, dy: f32, fine: bool) {
+        self.turned(id);
+        self.wheel_edit(id);
         if let Some(at) = self.dial_at(id) {
             self.dial_to(id, at + dy.signum() * if fine { NOTCH * FINE } else { NOTCH });
         }
@@ -431,6 +462,11 @@ impl Create {
 
     /// The value of `id` as it is typed: decibels for a level, percent for a share or a pan, else the knob's own.
     pub(super) fn knob_value(&self, id: ParamId) -> Option<String> {
+        if id == TEMPO {
+            let mut line = String::new();
+            super::transport::bpm_text(&mut line, self.project.bpm);
+            return Some(line);
+        }
         self.knob_at(id, self.project.learned(id)?).map(|x| x.0)
     }
 
@@ -448,6 +484,13 @@ impl Create {
 
     /// A value typed for `id`, as [`Create::knob_value`] shows it.
     pub(super) fn knob_typed(&mut self, id: ParamId, text: &str) {
+        // A song can go slower and faster than the controls of the gear turn it.
+        if id == TEMPO {
+            if let Some(v) = number(text) {
+                self.project.bpm = crate::create::pulse::tempo(v);
+            }
+            return;
+        }
         if let Some(place) = self.knob_read(id, text) {
             self.project.set_learned(id, place);
         }
@@ -865,9 +908,13 @@ impl Create {
             .filter(|x| !x.1.is_empty())
             .map(|(n, x)| (n, self.slot_name(x), x.off))
             .collect();
-        for (n, label, off) in &filled {
-            let w = (p.text_width(kit::LABEL, label) + 18.0).max(TOUCH);
-            if x + w > r.x + r.w - kw - S3 {
+        // Where not all of them fit, the open one shows with the one before it and as many after as there is room for.
+        let widths: Vec<f32> = filled.iter().map(|f| (p.text_width(kit::LABEL, &f.1) + 18.0).max(TOUCH)).collect();
+        let end = r.x + r.w - kw - S3;
+        let open = filled.iter().position(|f| f.0 == usize::from(k)).unwrap_or(0);
+        let from = first_shown(&widths, open, end - x);
+        for ((n, label, off), &w) in filled.iter().zip(&widths).skip(from) {
+            if x + w > end {
                 break;
             }
             let look = match (*n == usize::from(k), *off) {
@@ -1336,6 +1383,19 @@ mod tests {
 
     fn knob(n: u8) -> ParamId {
         ParamId::new(1, Slot::Insert(0), n)
+    }
+
+    #[test]
+    fn the_open_one_of_ten_tabs_always_shows_with_its_neighbours() {
+        let widths = [60.0; 10];
+        assert_eq!(first_shown(&widths, 9, 700.0), 0, "all fit");
+        for open in 0..10 {
+            let from = first_shown(&widths, open, 260.0);
+            let shown = from..from + 4;
+            assert!(shown.contains(&open) && shown.contains(&(open + 1).min(9)), "{open} from {from}");
+            assert!(open == 0 || shown.contains(&(open - 1)), "{open} from {from}");
+        }
+        assert_eq!(first_shown(&widths, 5, 70.0), 5, "room for one alone");
     }
 
     #[test]

@@ -25,6 +25,7 @@ pub mod render;
 pub mod sample;
 pub mod sequence;
 mod sinc;
+pub mod slides;
 pub mod tempo;
 pub mod warp;
 
@@ -66,6 +67,8 @@ impl Setup {
     }
 }
 
+#[cfg(test)]
+mod full_desk;
 #[cfg(test)]
 #[allow(
     unsafe_code,

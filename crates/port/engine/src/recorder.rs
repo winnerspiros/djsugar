@@ -963,6 +963,29 @@ mod tests {
         assert_eq!(cue_time(3725.0), "62:05:00");
     }
 
+    /// Sound with nothing to foretell in it takes no more room as FLAC than as it is.
+    #[test]
+    fn loud_noise_is_never_longer_as_flac_than_as_it_is() {
+        for bits in [16u16, 24] {
+            let path = std::env::temp_dir().join(format!("djsugar-noise-{}-{bits}.flac", std::process::id()));
+            let mut sink = Box::new(FlacSink::create(&path, 48_000, bits, None).unwrap());
+            let mut x = 1u32;
+            let mut noise = || {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                x as i32 as f32 / 2_147_483_648.0
+            };
+            // Loud, and one side alone; the last block is a short one.
+            let samples: Vec<f32> = (0..FLAC_BLOCK * 9).flat_map(|_| [noise(), noise() * 0.02]).collect();
+            sink.write(&samples).unwrap();
+            sink.write(&samples[..200]).unwrap();
+            sink.finish().unwrap();
+            let plain = (samples.len() + 200) as u64 * u64::from(bits / 8);
+            let len = std::fs::metadata(&path).unwrap().len();
+            let _ = std::fs::remove_file(&path);
+            assert!(len < plain + plain / 100, "{bits} bits: {len} bytes for {plain}");
+        }
+    }
+
     /// Records a deck playing, in both formats, and reads the files back.
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]

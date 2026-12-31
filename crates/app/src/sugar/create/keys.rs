@@ -13,7 +13,7 @@ use crate::create::look;
 
 /// Where a command works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum At {
+pub(super) enum At {
     All,
     Rack,
     Piano,
@@ -77,6 +77,8 @@ pub struct Keys {
     room: f32,
     /// The command whose new keys are waited for, and what came of the last.
     asking: Option<u16>,
+    /// A command is done for what it is called: its keys mean only that, whatever takes keys at the moment.
+    pub(super) by_name: bool,
     told: String,
 }
 
@@ -108,6 +110,9 @@ static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
         press(All, "Count in", "ctrl+p", Cr::CountIn),
         key(All, "Pattern or song", "l"),
         key(All, "Tap the tempo", "ctrl+shift+t"),
+        press(All, "Letters play the channel", "ctrl+shift+p", Cr::Shell(shell::Sh::Letters)),
+        act(All, "Letters an octave down", "ctrl+shift+pagedown", |c, s| c.letters_octave(s, -1)),
+        act(All, "Letters an octave up", "ctrl+shift+pageup", |c, s| c.letters_octave(s, 1)),
         press(All, "Learn a control", "ctrl+shift+k", Cr::Learn),
         key(All, "Undo", "ctrl+z"),
         key(All, "Redo", "ctrl+y"),
@@ -187,6 +192,8 @@ static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
         key(Piano, "Zoom back", "shift+z"),
         key(Piano, "Zoom to the chosen notes", "shift+f"),
         key(Piano, "Slide notes", "s"),
+        key(Piano, "Glide notes", "shift+s"),
+        key(Piano, "Step input", "shift+t"),
         key(Piano, "Lock", "k"),
         key(Piano, "Other channels' notes", "g"),
         key(Piano, "Up a semitone", "shift+up"),
@@ -295,6 +302,10 @@ static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
         key(Mixer, "Down 1 dB", "down"),
         key(Mixer, "Move the strip left", "alt+left"),
         key(Mixer, "Move the strip right", "alt+right"),
+        key(Mixer, "The master", "home"),
+        key(Mixer, "The last strip", "end"),
+        key(Mixer, "Eight strips back", "pageup"),
+        key(Mixer, "Eight strips along", "pagedown"),
         key(Mixer, "Mute", "m"),
         key(Mixer, "Solo", "s"),
         key(Mixer, "Routing", "r"),
@@ -378,7 +389,7 @@ impl Create {
     }
 
     /// Where the keys go now, before they mean what they do everywhere.
-    fn place(&self) -> At {
+    pub(super) fn place(&self) -> At {
         match self.section {
             _ if self.files => At::All,
             _ if self.editing() => At::Wave,
@@ -394,12 +405,15 @@ impl Create {
     fn plays_letters(&self) -> bool {
         match self.place() {
             At::Rack => self.rack.tracker.on,
-            At::Piano => self.roll.typing,
+            At::Piano => self.roll.typing || self.roll.steps.on,
             _ => false,
         }
     }
 
     pub(super) fn key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        if !self.keys.open {
+            self.keys.asking = None;
+        }
         if let Some(n) = self.keys.asking {
             self.put_on_keys(usize::from(n), key, m);
             return true;
@@ -413,12 +427,20 @@ impl Create {
         if letter && self.plays_letters() && self.shell_key(s, key, m) {
             return true;
         }
+        if letter && self.letters_down(s, key, m) {
+            return true;
+        }
         let here = self.place();
         let on = |at: At| (0..COMMANDS.len()).find(|&n| COMMANDS[n].at == at && self.chord_of(n) == Some(chord));
         if let Some(n) = on(here).or_else(|| on(At::All)) {
             // Its own keys go through as they came: a view may read more into them.
             if matches!(COMMANDS[n].act, Act::Key) && COMMANDS[n].shipped() == Some(chord) {
-                return self.shell_key(s, key, m);
+                // The view's own command was taken off these keys, so the view is not to read them.
+                let off = |c: &Command| c.at == here && c.shipped() == Some(chord);
+                self.keys.by_name = COMMANDS[n].at != here && COMMANDS.iter().any(off);
+                let done = self.shell_key(s, key, m);
+                self.keys.by_name = false;
+                return done;
             }
             return self.run(s, n);
         }
@@ -429,6 +451,10 @@ impl Create {
 
     fn run(&mut self, s: &mut State, n: usize) -> bool {
         let c = &COMMANDS[n];
+        if c.at == At::Wave && !self.editing() {
+            say(s, "Open a sound in the editor first".into());
+            return true;
+        }
         // One of a view's is done in it, wherever the list was opened.
         let at = match c.at {
             At::Rack => Some(RACK),
@@ -448,7 +474,10 @@ impl Create {
             Act::Do(f) => f(self, s),
             Act::Key => {
                 let Some(d) = c.shipped() else { return false };
-                return self.shell_key(s, d.key, Mods { shift: d.shift, ctrl: d.ctrl, alt: d.alt, meta: d.meta });
+                self.keys.by_name = c.at != At::Wave;
+                let done = self.shell_key(s, d.key, Mods { shift: d.shift, ctrl: d.ctrl, alt: d.alt, meta: d.meta });
+                self.keys.by_name = false;
+                return done;
             }
         }
         self.clamp();
@@ -738,7 +767,7 @@ impl Create {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{paint_at, tap};
     use super::*;
 
@@ -751,12 +780,71 @@ mod tests {
         s
     }
 
+    /// Does the command called `name`, as its keys would.
+    pub fn at_command(s: &mut State, name: &str) {
+        let n = COMMANDS.iter().position(|c| c.name == name).unwrap_or_else(|| panic!("{name}"));
+        s.with_create(|c, s| c.run(s, n));
+    }
+
     fn at(name: &str) -> u16 {
         COMMANDS.iter().position(|c| c.id() == name).unwrap_or_else(|| panic!("{name}")) as u16
     }
 
     const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, meta: false };
     const CTRL: Mods = Mods { ctrl: true, ..NONE };
+
+    #[test]
+    fn with_the_tracker_open_a_command_by_name_is_not_a_key_of_its() {
+        let mut s = desk();
+        (s.create.section, s.create.rack.tracker.on, s.create.channel) = (RACK, true, 1);
+        let at = |s: &State| format!("{:?}", s.create.rack.tracker);
+        let was = at(&s);
+        at_command(&mut s, "Channel below");
+        assert_eq!((s.create.channel, at(&s)), (2, was));
+        at_command(&mut s, "Graph");
+        assert!(s.create.rack.graph && !s.create.rack.tracker.on, "the graph is shown in its place");
+    }
+
+    #[test]
+    fn a_command_done_from_the_list_does_that_and_nothing_else() {
+        let (mut s, dir) = super::super::files::tests::state("commands");
+        paint_at(&mut s, DESK.0, DESK.1);
+        // Keys asked for, then another command tapped instead: the next key is no answer.
+        s.with_create(|c, s| c.keys_press(s, Kk::Shut));
+        let called = |name: &str| COMMANDS.iter().position(|c| c.name == name).unwrap() as u16;
+        s.with_create(|c, s| c.keys_press(s, Kk::Ask(called("Undo"))));
+        s.with_create(|c, s| c.keys_tap(s, Kk::Run(called("Rack"))));
+        s.create_key(Key::Space, NONE);
+        assert!(s.create.shelf.choices.keys.is_empty());
+        // One for the sound editor with nothing open there leaves the song alone.
+        s.create.section = SONG;
+        let was = s.create.project.clone();
+        s.create.list.sel = vec![0];
+        for n in (0..COMMANDS.len()).filter(|&n| COMMANDS[n].at == At::Wave) {
+            s.with_create(|c, s| c.run(s, n));
+        }
+        assert!(s.create.project == was && s.create.path.is_none());
+        // Letters that are notes for now are still commands by name.
+        (s.create.section, s.create.roll.typing) = (PIANO, true);
+        for (n, c) in COMMANDS.iter().enumerate().filter(|(_, c)| c.at == At::Piano && c.keys.len() == 1) {
+            s.with_create(|c, s| c.run(s, n));
+            assert!(s.create.roll.typing, "{}", c.name);
+        }
+        let notes = |p: &crate::create::Project| p.patterns.iter().map(|q| q.notes.clone()).collect::<Vec<_>>();
+        assert_eq!(notes(&s.create.project), notes(&was), "none was typed as a note");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tab_in_the_tracker_goes_across_it() {
+        let mut s = desk();
+        (s.create.section, s.create.rack.tracker.on) = (RACK, true);
+        let at = |s: &State| format!("{:?}", s.create.rack.tracker);
+        let was = at(&s);
+        assert!(s.create_key(Key::Tab, NONE));
+        assert!(at(&s) != was && s.create.section == RACK);
+    }
 
     #[test]
     fn every_command_has_its_own_name_and_keys_in_its_place() {
@@ -901,6 +989,11 @@ mod tests {
                 (s.create.keys.find, s.create.keys.asking) = (find.into(), ask);
                 super::super::tests::shot(&mut s, size, &format!("{dir}/keys-{tag}-{name}.ppm"));
             }
+            // The letters playing, the song with edits not kept.
+            let mut s = desk();
+            s.fingered = tag == "phone";
+            (s.create.letters.on, s.create.dirty) = (true, true);
+            super::super::tests::shot(&mut s, size, &format!("{dir}/keys-{tag}-letters.ppm"));
         }
     }
 }

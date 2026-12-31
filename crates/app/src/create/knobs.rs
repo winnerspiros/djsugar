@@ -3,6 +3,7 @@
 //! channel's own knobs and its instrument's as that channel's source, and the song's tempo.
 
 use djsugar_studio::automation::Scale;
+use djsugar_studio::instrument::shape;
 use djsugar_studio::param::{
     Desc, INSERT_MIX, INSERT_ON, ParamId, STRIP_FLIP, STRIP_FX, STRIP_GAIN, STRIP_MUTE, STRIP_PAN, STRIP_SEND,
     STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot, desc,
@@ -29,6 +30,11 @@ pub const SONG_PITCH: ParamId = ParamId { strip: u16::MAX, slot: Slot::Strip, in
 /// Whether knob `id` is the whole song's, on no strip or channel.
 pub fn of_song(id: ParamId) -> bool {
     id.strip == u16::MAX
+}
+
+/// Whether knob `id` is on a channel: its own, its instrument's or its shape's.
+pub fn of_channel(id: ParamId) -> bool {
+    matches!(id.slot, Slot::Source | Slot::Shape)
 }
 
 const LEVEL: Desc = desc("Volume", 0.0, 1.0, 0.8);
@@ -116,9 +122,9 @@ impl Project {
                 }
             });
         }
-        // The shape's track is a channel's, not a strip's, and no dial of the app's stands on it.
         if id.slot == Slot::Shape {
-            return None;
+            self.channels.get(usize::from(id.strip))?.spec()?;
+            return shape::PARAMS.get(usize::from(id.index)).copied().map(Knob::new);
         }
         let s = self.strips.get(usize::from(id.strip))?;
         if let Slot::Insert(k) = id.slot {
@@ -165,6 +171,7 @@ impl Project {
                 Sound::Midi(m) => m.value(k - CHANNEL_KNOB)?,
                 _ => self.channels[n].spec()?.value(usize::from(k - CHANNEL_KNOB)),
             },
+            (Slot::Shape, k) => self.channels[n].shaped(usize::from(k)),
             (Slot::Insert(k), index) => {
                 let ins = &self.strips[n].inserts[usize::from(k)];
                 match index {
@@ -188,7 +195,6 @@ impl Project {
                     k => s.sends[usize::from(k - STRIP_SEND)].level,
                 }
             }
-            (Slot::Shape, _) => return None,
         };
         Some(knob.place(value))
     }
@@ -210,6 +216,7 @@ impl Project {
                 Sound::Midi(m) => m.turn(k - CHANNEL_KNOB, v),
                 _ => self.channels[n].turn(usize::from(k - CHANNEL_KNOB), v),
             },
+            (Slot::Shape, k) => self.channels[n].turn_shape(usize::from(k), v),
             (Slot::Insert(k), index) => {
                 let ins = &mut self.strips[n].inserts[usize::from(k)];
                 match index {
@@ -233,7 +240,6 @@ impl Project {
                     k => s.sends[usize::from(k - STRIP_SEND)].level = v,
                 }
             }
-            (Slot::Shape, _) => {}
         }
     }
 
@@ -261,7 +267,7 @@ impl Project {
         let n = usize::from(id.strip);
         Some(match id.slot {
             _ if of_song(id) => knob.into(),
-            Slot::Source => format!("{} {knob}", self.channels[n].name),
+            Slot::Source | Slot::Shape => format!("{} {knob}", self.channels[n].name),
             Slot::Insert(k) => {
                 let ins = &self.strips[n].inserts[usize::from(k)];
                 format!("{} {} {knob}", self.strips[n].name, render::effect(self, ins).kind.name())
@@ -271,7 +277,6 @@ impl Project {
                 format!("{} to {}", self.strips[n].name, self.strips.get(to).map_or("", |s| s.name.as_str()))
             }
             Slot::Strip => format!("{} {knob}", self.strips[n].name),
-            Slot::Shape => return None,
         })
     }
 }
@@ -284,20 +289,22 @@ mod tests {
     /// Every knob of a project with a bit of everything.
     fn all(p: &Project) -> Vec<ParamId> {
         let n = p.strips.len().max(p.channels.len()) as u16;
-        let slots = [Slot::Strip, Slot::Source, Slot::Insert(0), Slot::Insert(9)];
+        let slots = [Slot::Strip, Slot::Source, Slot::Shape, Slot::Insert(0), Slot::Insert(9)];
         let ids =
             (0..n).flat_map(|s| slots.into_iter().flat_map(move |t| (0..=255).map(move |i| ParamId::new(s, t, i))));
         ids.chain([TEMPO, SONG_PITCH]).filter(|&id| p.knob(id).is_some()).collect()
     }
 
-    /// A shape's id names a channel's track: it must not turn the mixer strip of the same number.
+    /// A shape's knob is its channel's: it must not turn the mixer strip of the same number.
     #[test]
     fn a_shape_is_no_strip_knob() {
         let mut p = Project::default();
         let (id, was) = (ParamId::new(1, Slot::Shape, STRIP_GAIN), p.strips[1].volume);
-        p.set_learned(id, 0.0);
-        assert!(p.knob(id).is_none() && p.learned(id).is_none() && p.knob_label(id).is_none());
-        assert_eq!(p.strips[1].volume, was);
+        for place in [0.0, 1.0] {
+            p.set_learned(id, place);
+            assert_eq!(p.strips[1].volume, was);
+        }
+        assert!(p.knob_label(id).is_none_or(|l| l.starts_with(&p.channels[1].name)));
     }
 
     #[test]
