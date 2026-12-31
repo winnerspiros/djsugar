@@ -464,6 +464,7 @@ fn sounds() -> &'static [(String, Sound)] {
             v.push((name.to_owned(), Sound::Synth { wave, attack, release, glide: 80 }));
         }
         v.push(("808".to_owned(), Sound::Bass808));
+        v.push(("Wavetable synth".to_owned(), Sound::Studio(crate::create::rack::moving_table())));
         // The studio's synths as they start, to be made into anything with their knobs.
         for (name, kind) in [
             ("Deep synth", Inst::Deep { table: None }),

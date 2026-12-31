@@ -957,6 +957,25 @@ mod tests {
     }
 
     #[test]
+    fn the_browsers_wavetable_synth_and_the_wavetable_presets_open_on_it() {
+        let mut s = open();
+        super::super::tests::add_sound(&mut s, "Wavetable synth");
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.wave_shown());
+        assert_eq!(TABLES[value(&s, knob(0, at::TABLE)) as usize], "Formant");
+        assert!(reach(&s.create.deep().unwrap(), target::OSC + target::OSC_POSITION).is_some(), "and it moves");
+        let presets = &djsugar_studio::instrument::presets::PRESETS;
+        let n = presets.iter().position(|p| p.name == "Many mouths").unwrap();
+        let c = s.create.channel;
+        s.create.project.set_sound(c, Sound::Preset(n as u16));
+        paint_at(&mut s, 890.0, 411.0);
+        assert_eq!(TABLES[value(&s, knob(0, at::TABLE)) as usize], "Choir");
+        // Drawn on, the preset's other knobs stay.
+        s.with_create(|c, s| c.draw_open(s));
+        assert_eq!((value(&s, at::SCATTER), value(&s, knob(0, at::TABLE))), (0.5, OWN as f32));
+    }
+
+    #[test]
     fn everything_on_every_part_can_be_touched_apart_from_the_rest() {
         for (w, h) in SIZES {
             for (part, moved) in [(0, 0), (COPIES, 0), (FILTER, 0), (MOTION, 0), (MOTION, 5)] {

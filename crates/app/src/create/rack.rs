@@ -7,7 +7,7 @@ use std::sync::Arc;
 use djsugar_studio::fx::PluginRef;
 use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::instrument::sampler::knob;
-use djsugar_studio::instrument::wavetable::Sheet;
+use djsugar_studio::instrument::wavetable::{OWN, Sheet, TABLES};
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
@@ -68,13 +68,21 @@ const SHAPES: [f32; 4] = [3.0, 0.0, 1.0, 2.0];
 
 /// The deep synth with its first oscillator on its own table, a slow LFO moving through it.
 fn own_table() -> InstrumentSpec {
+    moving(OWN)
+}
+
+/// The same on a ready-made table, to start a wavetable sound from.
+pub fn moving_table() -> InstrumentSpec {
+    moving(TABLES.iter().position(|t| *t == "Formant").unwrap_or(0))
+}
+
+fn moving(table: usize) -> InstrumentSpec {
     use djsugar_studio::instrument::deep::at;
     use djsugar_studio::instrument::deep::patch::{source, target};
-    use djsugar_studio::instrument::wavetable::OWN;
     let mut spec = InstrumentSpec::new(Inst::Deep { table: None });
     spec.params = spec.descs().iter().map(|d| d.default).collect();
     let knobs = [
-        (at::TABLE, OWN as f32),
+        (at::TABLE, table as f32),
         (at::POSITION, 0.5),
         (at::LFO + at::RATE, -2.0),
         (at::LFO + at::SHAPE, 1.0),

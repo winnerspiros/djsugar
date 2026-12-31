@@ -4,6 +4,7 @@
 mod deep;
 mod more;
 mod quick;
+mod tables;
 
 use super::deep::at;
 use super::{InstrumentSpec, Kind};
@@ -202,7 +203,7 @@ const FIRST: [Preset; 32] = [
 ];
 
 /// The presets as they came, set by set.
-const PARTS: [&[Preset]; 9] = [
+const PARTS: [&[Preset]; 10] = [
     &FIRST,
     &deep::PRESETS,
     &quick::TRIO,
@@ -212,6 +213,7 @@ const PARTS: [&[Preset]; 9] = [
     &more::DRUM,
     &more::EPIANO,
     &more::PIANO,
+    &tables::PRESETS,
 ];
 
 const COUNT: usize = {
