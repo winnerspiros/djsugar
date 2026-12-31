@@ -567,6 +567,11 @@ impl StripNode {
         running.fold(self.nudge.late.frames() + self.held(), |sum, i| sum.saturating_add(i.fx.tail()))
     }
 
+    /// Whether all in it has let go of what it heard: see [`crate::fx::Effect::settled`].
+    pub(crate) fn settled(&self) -> bool {
+        self.inserts.iter().filter(|i| i.on && self.fx_on).all(|i| i.fx.settled())
+    }
+
     /// Runs the followers, the delay, the trim and the slots over `at` of the strip's buffer, at most [`MOST`] frames.
     /// `keys` gives what an ear hears over the same frames.
     pub(crate) fn run_inserts<'a>(

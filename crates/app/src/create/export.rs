@@ -975,6 +975,11 @@ mod tests {
         // Its kick ducks the snare's strip, there in a stem too.
         p.strips[3].inserts[0] = super::super::Insert { key: Some(Ear::Channel(c)), ..super::super::Insert::new(6) };
         assert_eq!(add_up(&p, &d), (5, 3));
+        // The drums sent through it too: what plays by itself in a stem is ducked as it is among the rest.
+        let mut through = p.clone();
+        (through.strips[1].sends, through.strips[0].volume) =
+            (vec![super::super::SendTo { to: 3, level: 0.5, pre: false }], 0.25);
+        add_up(&through, &d);
         p.strips[3].solo = true;
         assert_eq!(heard_on(&p, c), [3], "with its strip alone heard, so is the snare");
         (p.strips[3].solo, p.strips[2].solo, p.strips[1].output) = (false, true, 2);

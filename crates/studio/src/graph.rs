@@ -29,6 +29,8 @@ pub const BLOCK: usize = 512;
 const STEPS: usize = BLOCK.div_ceil(SUB);
 /// Below this (-120 dB) a tail has rung out.
 const SILENT: f32 = 1e-6;
+/// Frames of silence a strip waits at most for its effects to let go: a gate never does.
+const SETTLES: usize = 144_000;
 /// How much of a jump in the sound is left after each frame: gone in about 3 ms.
 const FADE: f32 = 0.96;
 /// How many events back to look for notes that still sound at a place played from.
@@ -1361,7 +1363,7 @@ impl Node {
         }
         if fed {
             self.still = 0;
-        } else if self.still >= self.strip.tail() {
+        } else if self.still >= self.strip.tail() && (self.still >= SETTLES || self.strip.settled()) {
             if !self.quiet {
                 self.quiet = true;
                 let copies = self.input.iter_mut().chain(&mut self.dry);
@@ -1687,6 +1689,29 @@ mod tests {
         let out = play(&mut e, 480_000);
         let echo = 960_000 + 18_000 - 528_000;
         assert!(out[echo].abs() > 0.1, "awake for the next");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_compressor_lets_go_while_nothing_plays() {
+        // A hit two seconds after a loud sound is as loud as one with nothing before it.
+        let hit = |after_loud: bool| {
+            let mut p = Project::new("Let go");
+            let t = audio(&mut p, "Hit", 1, 4 * PPQ, PPQ / 8);
+            if after_loud {
+                p.track_mut(t).unwrap().clips.insert(0, Clip::audio(0, PPQ / 2, 3));
+            }
+            let mut comp = EffectSpec::new(EffectKind::Compressor);
+            // Every sound turned far down, and let go in a tenth of a second or so.
+            comp.params = vec![-50.0, 20.0, 1.0, 100.0, 0.0, 0.0, 1.0, 20.0, 0.0, 0.0];
+            p.track_mut(t).unwrap().strip.inserts.push(comp);
+            let (_s, mut e) = live(&p, &bank());
+            let out = play(&mut e, 240_000);
+            assert!(quiet(&e, t), "and it sleeps in the end");
+            out[95_000..100_000].iter().fold(0.0f32, |m, x| m.max(x.abs()))
+        };
+        let (alone, after) = (hit(false), hit(true));
+        assert!(alone > 0.0 && (after / alone - 1.0).abs() < 0.02, "{after} for {alone}");
     }
 
     /// A held chord on a synth.
