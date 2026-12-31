@@ -609,7 +609,6 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     let into =
         |strip: usize| if strip == 0 { Output::Master } else { Output::Bus(strips[strip.min(strips.len() - 1)]) };
     let whole: Vec<u32> = p.patterns.iter().map(|q| q.ticks() / STEP).collect();
-    let alone = |strip: usize| p.strips.get(strip).is_some_and(|s| s.solo);
     let mut tracks = vec![None; p.channels.len()];
     let mut rings = vec![None; p.channels.len()];
     for (ci, ch) in p.channels.iter().enumerate() {
@@ -706,7 +705,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         if sp.track(id).is_none() {
             let to = p.track(c.track);
             let mut t = track(id, "Audio", studio::TrackSource::Audio);
-            (t.strip.output, t.strip.solo) = (into(to.strip), alone(to.strip));
+            t.strip.output = into(to.strip);
             sp.tracks.push(t);
         }
         if let Some(t) = sp.track_mut(id) {

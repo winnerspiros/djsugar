@@ -203,8 +203,8 @@ pub enum Heard {
     Down { channel: usize, key: u8, vel: u8, playing: bool, along: bool },
     /// A note let go of, placed in the music as it plays.
     Note(usize, Note),
-    /// A strike of a roll, on its line already.
-    Rolled(usize, Note),
+    /// A strike of a roll as it fell, and the tick of the line it stands for.
+    Rolled(usize, Note, u32),
 }
 
 /// One port's hands, and where each key it holds sounds.
@@ -819,11 +819,14 @@ impl Live {
             // Said to be playing either way: a roll while stopped is no row of steps.
             out.push(Heard::Down { channel, key: r.key, vel, playing: true, along: false });
             // The engine puts each on its line, so nothing is taken off for how late it is heard.
-            let on = Stroke { channel: channel as u16, key: r.key, vel, tick: r.tick, along: false };
-            if playing {
+            let half = r.every as f64 * 0.5;
+            let mut placed = |tick: f64| {
+                let on = Stroke { channel: channel as u16, key: r.key, vel, tick, along: false };
                 self.take.stroke(on, here);
-                let off = Stroke { vel: 0, tick: r.tick + r.every as f64 * 0.5, ..on };
-                out.extend(self.take.stroke(off, here).map(|(c, n)| Heard::Rolled(c, n)));
+                self.take.stroke(Stroke { vel: 0, tick: tick + half, ..on }, here)
+            };
+            if playing && let (Some((c, n)), Some((_, line))) = (placed(r.tick), placed(r.line)) {
+                out.push(Heard::Rolled(c, n, line.at));
             }
         }
         for mut s in self.heard.try_iter() {
