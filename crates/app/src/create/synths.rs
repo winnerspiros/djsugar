@@ -10,7 +10,7 @@ use djsugar_controllers::port::Port;
 use djsugar_studio::{Telemetry, sequence};
 
 use super::render::Built;
-use super::{MidiOut, Project, Sound};
+use super::{MidiOut, Project, Sound, midi};
 
 /// How often the song's place is looked at while it plays notes out, and otherwise.
 const TICK: Duration = Duration::from_millis(1);
@@ -70,14 +70,21 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
         let on = |e: &sequence::Event| e.channel.checked_sub(1).unwrap_or(m.channel) & 0xf;
         let mut given = [[false; 4]; 16];
         for e in &events {
-            let own = [e.pan, e.bend, e.modulation, e.mod_y];
+            let own = [e.pan, e.modulation, e.mod_y, e.bend];
             given[usize::from(on(e))].iter_mut().zip(own).for_each(|(g, v)| *g |= v != 0.0);
+        }
+        // The wheel is set to reach as far as slides take it.
+        for c in (0..16u8).filter(|&c| given[usize::from(c)][3]) {
+            s.set.extend(midi::reach(c).map(|m| (port, m)));
         }
         for e in events {
             let c = on(&e);
-            if e.velocity > 0.0 {
+            if e.velocity > 0.0 || e.moves {
                 let sent = own(&e, c).into_iter().zip(given[usize::from(c)]).filter(|(_, given)| *given);
                 s.lines.extend(sent.map(|(bytes, _)| Line { at: e.at, port, bytes }));
+            }
+            if e.moves {
+                continue;
             }
             let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
             let bytes = match e.velocity > 0.0 {
@@ -100,20 +107,17 @@ pub fn score(p: &Project, b: &Built, from: i64, rate: f32) -> Score {
     s
 }
 
-/// The semitones a synth's wheel bends by unless it is set otherwise.
-const WHEEL: f32 = 2.0;
-
-/// A note's own pan, fine pitch and two modulations as a synth on channel `c` is told them ahead of it: controller
-/// 10, the wheel, and the controllers for brightness and resonance. Where any note of a channel has one, every note
-/// there sends it, so none keeps the last one's.
+/// A note's own pan, two modulations and bend as a synth on channel `c` is told them ahead of it: controller 10, the
+/// controllers for brightness and resonance, and the wheel. Where any note of a channel has one, every note there
+/// sends it, so none keeps the last one's, round a loop neither.
 fn own(e: &sequence::Event, c: u8) -> [[u8; 3]; 4] {
     let seven = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
-    let wheel = (8192.0 + e.bend / WHEEL * 8191.0).round().clamp(0.0, 16_383.0) as u16;
+    let [lo, hi] = midi::wheel(e.bend);
     [
         [0xb0 | c, 10, (64.0 + e.pan * 64.0).round().clamp(0.0, 127.0) as u8],
-        [0xe0 | c, (wheel & 0x7f) as u8, (wheel >> 7) as u8],
         [0xb0 | c, 74, seven(e.modulation)],
         [0xb0 | c, 71, seven(e.mod_y)],
+        [0xe0 | c, lo, hi],
     ]
 }
 
@@ -384,6 +388,15 @@ mod tests {
         // The bass is a little under full on its fader.
         assert_eq!(s.lines[0], Line { at: 24_000, port: 0, bytes: [0x92, 40, 111] });
         assert_eq!((s.lines[1].at, s.lines[1].bytes[0], s.lines.len()), (36_000, 0x82, 2));
+        // A slide turns the wheel up to its key, and the next note starts with it back.
+        let slide = super::super::Note { carry: true, ..super::super::Note::new(108, 12, 52, 100) };
+        p.patterns[0].notes[4].extend([slide, super::super::Note::new(192, 24, 40, 127)]);
+        let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
+        let s = score(&p, &b, 0, 48_000.0);
+        assert_eq!(s.set[3..], [(0, [0xb2, 101, 0]), (0, [0xb2, 100, 0]), (0, [0xb2, 6, 24])]);
+        let wheel: Vec<_> = s.lines.iter().filter(|l| l.bytes[0] == 0xe2).map(|l| (l.at, l.bytes[2])).collect();
+        assert_eq!((wheel[wheel.len() - 2], wheel[wheel.len() - 1]), ((30_000, 96), (48_000, 64)));
+        assert_eq!(s.lines.iter().filter(|l| l.bytes[0] == 0x92).count(), 2, "the slide strikes no key");
         p.channels[4].mute = true;
         let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
         assert!(score(&p, &b, 0, 48_000.0).lines.is_empty());
@@ -401,9 +414,10 @@ mod tests {
         let b = to_studio(&p, &clips(&p, What::Pattern(0)), 0, &mut Decoded::default());
         let sent: Vec<[u8; 3]> = score(&p, &b, 0, 48_000.0).lines.iter().map(|l| l.bytes).collect();
         let vel = sent.iter().find(|b| b[0] == 0x92).expect("a note")[2];
-        let first = [[0xb2, 10, 0], [0xe2, 0, 96], [0xb2, 74, 127], [0x92, 60, vel]];
+        let [lo, hi] = midi::wheel(1.0);
+        let first = [[0xb2, 10, 0], [0xb2, 74, 127], [0xe2, lo, hi], [0x92, 60, vel]];
         assert_eq!(sent[..4], first);
-        assert_eq!(sent[5..9], [[0xb2, 10, 64], [0xe2, 0, 64], [0xb2, 74, 0], [0x92, 60, vel]], "the next is plain");
+        assert_eq!(sent[5..9], [[0xb2, 10, 64], [0xb2, 74, 0], [0xe2, 0, 64], [0x92, 60, vel]], "the next is plain");
         assert_eq!(sent[10..12], [[0xb4, 71, 127], [0x94, 60, vel]], "the fifth colour is the fifth channel");
         assert_eq!(sent[12][0], 0x84, "and is let go there");
     }

@@ -7,13 +7,14 @@ use std::sync::Arc;
 use crate::automation::Ease;
 use crate::project::{ClipBody, Pattern, Track};
 use crate::sample::{Bank, Sample};
+use crate::slides::{Held, ramps};
 use crate::tempo::{TempoMap, Tick, swing};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Event {
     pub at: u64,
     pub key: u8,
-    /// 0 lets the note go.
+    /// 0 lets the note go, or moves it.
     pub velocity: f32,
     /// The note's own pan, bend and two modulations, given as it starts.
     pub pan: f32,
@@ -24,7 +25,12 @@ pub struct Event {
     pub channel: u8,
     /// How fast the key is let go, 0 to 1, given as it ends.
     pub release: f32,
+    /// Neither a start nor an end: a slide has the sounding key at this pan, bend and modulation by now.
+    pub moves: bool,
 }
+
+/// The fewest frames between two steps of a slide.
+const SLIDE_STEP: u64 = 64;
 
 /// Whether pass `rep` of note `i` in a clip at `start` plays, by its chance: the same every render.
 fn lucky(chance: f32, start: Tick, rep: Tick, i: usize) -> bool {
@@ -38,7 +44,7 @@ fn lucky(chance: f32, start: Tick, rep: Tick, i: usize) -> bool {
 }
 
 /// The note events of a track, sorted with releases before starts at the same sample. A key struck again while
-/// it sounds is let go first, so the older note's end never cuts the newer one.
+/// it sounds is let go first, so the older note's end never cuts the newer one. Slides move what they carry.
 pub fn events(track: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Vec<Event> {
     // Each pattern's notes as they start, swung, so the clips' notes come out nearly in order.
     let used = |id: u32| track.clips.iter().any(|c| matches!(c.body, ClipBody::Pattern { id: i, .. } if i == id));
@@ -55,8 +61,9 @@ pub fn events(track: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Vec<Even
     let mut clock = tempo.clock();
     let mut at = |t: Tick| clock(t).round().max(0.0) as u64;
     // Each note's start, and where it would end.
-    let mut notes: Vec<(Event, u64)> = Vec::new();
-    for clip in track.clips.iter().filter(|c| !c.mute && c.len > 0) {
+    let mut notes: Vec<(Event, u64, u32)> = Vec::new();
+    let mut slides: Vec<Held> = Vec::new();
+    for (place, clip) in track.clips.iter().enumerate().filter(|(_, c)| !c.mute && c.len > 0) {
         let ClipBody::Pattern { id, offset } = clip.body else { continue };
         let Some((p, order)) = by_id.get(&id) else { continue };
         let end = clip.start + clip.len;
@@ -74,6 +81,14 @@ pub fn events(track: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Vec<Even
                 if on < clip.start || !lucky(n.chance, clip.start, rep, i) {
                     continue;
                 }
+                // A clip's slides move its own notes.
+                let group = (place as u32) << 8 | u32::from(n.group);
+                if n.carry {
+                    let (at, end) = (at(on), at(on + n.len.max(1)));
+                    let (key, bend, pan, modulation) = (n.key, n.bend, n.pan, n.modulation);
+                    slides.push(Held { at, end, key, group, bend, pan, modulation });
+                    continue;
+                }
                 let e = Event {
                     at: at(on),
                     key: n.key,
@@ -84,8 +99,9 @@ pub fn events(track: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Vec<Even
                     mod_y: n.mod_y,
                     channel: n.channel,
                     release: n.release,
+                    moves: false,
                 };
-                notes.push((e, at((on + n.len.max(1)).min(end))));
+                notes.push((e, at((on + n.len.max(1)).min(end)), group));
             }
             rep += 1;
         }
@@ -94,22 +110,50 @@ pub fn events(track: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Vec<Even
     // From the last back, each note ends where its key is struck next, if that comes first.
     let mut next = [u64::MAX; 256];
     let mut ends: Vec<Event> = Vec::with_capacity(notes.len());
-    for (e, off) in notes.iter().rev() {
+    for (e, off, _) in notes.iter_mut().rev() {
         let again = &mut next[usize::from(e.key)];
-        ends.push(Event { at: (*off).min(*again), velocity: 0.0, ..*e });
+        *off = (*off).min(*again);
+        ends.push(Event { at: *off, velocity: 0.0, ..*e });
         *again = e.at;
     }
     ends.reverse();
     ends.sort_by_key(|e| e.at);
     let mut out = Vec::with_capacity(notes.len() * 2);
     let mut ends = ends.into_iter().peekable();
-    for (e, _) in notes {
+    let moves = slid(&notes, slides);
+    for (e, ..) in notes {
         while let Some(end) = ends.next_if(|x| x.at <= e.at) {
             out.push(end);
         }
         out.push(e);
     }
     out.extend(ends);
+    if moves.is_empty() {
+        return out;
+    }
+    // Among the rest in time, after a note that starts just then.
+    out.extend(moves);
+    out.sort_by_key(|e| e.at);
+    out
+}
+
+/// The moves `slides` make of `notes`, each with where it ends and its group, in time order.
+fn slid(notes: &[(Event, u64, u32)], mut slides: Vec<Held>) -> Vec<Event> {
+    if slides.is_empty() {
+        return Vec::new();
+    }
+    slides.sort_by_key(|s| s.at);
+    let held = |&(e, end, group): &(Event, u64, u32)| {
+        let Event { at, key, bend, pan, modulation, .. } = e;
+        Held { at, end, key, group, bend, pan, modulation }
+    };
+    let held: Vec<Held> = notes.iter().map(held).collect();
+    let mut out = Vec::new();
+    for r in ramps(&held, &slides) {
+        let e = Event { velocity: 0.0, moves: true, ..notes[r.note].0 };
+        out.extend(r.steps(SLIDE_STEP).map(|(at, [bend, pan, modulation])| Event { at, bend, pan, modulation, ..e }));
+    }
+    out.sort_by_key(|e| e.at);
     out
 }
 
@@ -376,6 +420,28 @@ mod tests {
         let ev = events(p.track(t).unwrap(), &p.patterns, &TempoMap::new(120.0));
         let ons: Vec<(u64, u8)> = ev.iter().filter(|e| e.velocity > 0.0).map(|e| (e.at - 24_000, e.key)).collect();
         assert_eq!(ons, [(0, 60), (23_500, 60), (30_000, 62)], "the last pass's late note is past the clip");
+    }
+
+    #[test]
+    fn a_slide_is_not_heard_and_carries_its_own_colour_to_its_key() {
+        let (mut p, t) = project();
+        let other = Note { group: 1, ..Note::new(0, PPQ, 48, 0.5) };
+        let slide = Note { carry: true, ..Note::new(PPQ / 4, PPQ / 4, 67, 1.0) };
+        p.patterns[0].notes = vec![Note::new(0, PPQ, 60, 1.0), other, slide];
+        p.track_mut(t).unwrap().clips[0].len = PPQ;
+        let ev = events(p.track(t).unwrap(), &p.patterns, &TempoMap::new(120.0));
+        let ons: Vec<u8> = ev.iter().filter(|e| e.velocity > 0.0).map(|e| e.key).collect();
+        assert_eq!(ons, [60, 48]);
+        let moves: Vec<&Event> = ev.iter().filter(|e| e.moves).collect();
+        assert!(moves.iter().all(|e| e.key == 60 && e.at > 30_000 && e.at <= 36_000));
+        assert_eq!((moves.len(), moves[69].at, moves[69].bend), (70, 36_000, 7.0));
+        assert!(ev.windows(2).all(|w| w[0].at <= w[1].at));
+        assert_eq!(ev.iter().filter(|e| e.velocity == 0.0 && !e.moves).count(), 2, "each note ends once");
+        // A slide in another clip of the track moves nothing here.
+        p.patterns[0].notes.pop();
+        let alone = p.add_pattern("Slide", PPQ, vec![slide]);
+        p.track_mut(t).unwrap().clips.push(Clip::pattern(PPQ, PPQ, alone));
+        assert!(events(p.track(t).unwrap(), &p.patterns, &p.tempo).iter().all(|e| !e.moves));
     }
 
     #[test]

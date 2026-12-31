@@ -102,6 +102,12 @@ pub struct Note {
     /// How fast its key is let go, 0 to 1.
     #[serde(default = "half")]
     pub release: f32,
+    /// A slide: not heard itself, it carries the notes of its `group` that sound as it starts to its key over its
+    /// length (see [`crate::slides`]).
+    #[serde(default)]
+    pub carry: bool,
+    #[serde(default)]
+    pub group: u8,
 }
 
 fn half() -> f32 {
@@ -129,6 +135,8 @@ impl Note {
             mod_y: 0.0,
             channel: 0,
             release,
+            carry: false,
+            group: 0,
         }
     }
 }

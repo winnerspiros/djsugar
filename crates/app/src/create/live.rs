@@ -182,6 +182,8 @@ pub type Sent = (Box<str>, [u8; 3]);
 pub enum Heard {
     /// A key going down on a channel, and whether the music plays.
     Down { channel: usize, key: u8, vel: u8, playing: bool },
+    /// A key let go.
+    Up { channel: usize, key: u8 },
     /// A note let go of, placed in the music as it plays.
     Note(usize, Note),
 }
@@ -519,6 +521,13 @@ impl Live {
         }
     }
 
+    /// A key of `channel` struck now, or let go at 0, told as a keyboard's is; it is heard by [`Live::audition`].
+    pub fn stroke(&self, channel: usize, key: u8, vel: u8) {
+        let Ok(channel) = u16::try_from(channel) else { return };
+        let _ = self.hear.try_send(Stroke { channel, key, vel, tick: self.studio.telemetry().tick() });
+        self.waiting.store(true, Ordering::Relaxed);
+    }
+
     /// The sounds decoded so far, to add to.
     pub fn decoded(&mut self) -> &mut Decoded {
         &mut self.decoded
@@ -615,6 +624,8 @@ impl Live {
             s.tick -= late;
             if s.vel > 0 {
                 out.push(Heard::Down { channel: usize::from(s.channel), key: s.key, vel: s.vel, playing });
+            } else {
+                out.push(Heard::Up { channel: usize::from(s.channel), key: s.key });
             }
             if playing && let Some((c, n)) = self.take.stroke(s, here) {
                 out.push(Heard::Note(c, n));
@@ -1028,8 +1039,9 @@ mod tests {
         assert!(live.waiting());
         let heard = live.heard();
         assert_eq!(heard[0], Heard::Down { channel: c, key: 64, vel: 127, playing: true });
-        let Heard::Note(to, n) = heard[1] else { panic!("{heard:?}") };
-        assert_eq!((to, n.pitch, n.vel, heard.len()), (c, 64, 127, 2));
+        assert_eq!(heard[1], Heard::Up { channel: c, key: 64 });
+        let Heard::Note(to, n) = heard[2] else { panic!("{heard:?}") };
+        assert_eq!((to, n.pitch, n.vel, heard.len()), (c, 64, 127, 3));
         assert!(!live.waiting());
         assert_eq!(live.moved().last(), Some(&("Keys".into(), [0xB0, 1, 9])), "a knob turned reaches MIDI learn");
         // A pad plays its channel of the rack, on the key its steps play.
