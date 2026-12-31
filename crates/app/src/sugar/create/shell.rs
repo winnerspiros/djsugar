@@ -363,7 +363,7 @@ impl Create {
         let mark = p.mark();
         let line = 21.0;
         let tall = KEYS.iter().map(|k| k.1.len()).max().unwrap_or(0) as f32 * line + 76.0;
-        let w = (r.w - S5W).min(1240.0);
+        let w = (r.w - S5W).min(1480.0);
         let at = Rect::new(r.x + (r.w - w) * 0.5, r.y + (r.h - tall).max(0.0) * 0.5, w, tall.min(r.h));
         kit::sheet(p, at);
         p.text(at.x + S4, at.y + 28.0, kit::TITLE, "Shortcuts");

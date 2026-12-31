@@ -604,8 +604,8 @@ impl Create {
         if let Named::Tag(n) = what {
             return self.tag_preset(n, name);
         }
-        if let Named::Flag(i) = what {
-            return self.ed_named(i, name);
+        if let Named::Flag(_) = what {
+            return self.ed_named(name);
         }
         self.edit();
         let slot = match what {
@@ -1114,7 +1114,7 @@ impl Create {
             return true;
         }
         if let Cr::Edit(t) = t {
-            self.ed_release(t, at);
+            self.ed_release(s, t, at);
             return true;
         }
         if self.touch.pinch.take().is_some() {

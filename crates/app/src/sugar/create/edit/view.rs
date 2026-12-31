@@ -9,22 +9,23 @@ use sugar_ui::{Painter, Style};
 use super::super::{Cr, hit, kit};
 use super::doc::Peak;
 use super::row::{self, Item};
-use super::{Act, Blob, Ed, Grab, Lane, NEAR, PICKS, Par, Pick, Session, Snap, clock, level, ops, spectrum};
+use super::{Act, Blob, Ed, Grab, Lane, NEAR, PICKS, Par, Pick, Session, Snap, clock, level, ops, paint_view};
 use crate::create::{KNOBS, effect_kind, insert_name, look, render};
 use crate::state::{State, Target};
 use crate::sugar::fade;
 use kit::{Look, TOUCH};
 
 const TIME: usize = 2;
-pub(super) const EFFECT: usize = 4;
+pub(super) const CLEAN: usize = 3;
+pub(super) const PAINT: usize = 4;
+pub(super) const EFFECT: usize = 5;
+pub(super) const SLICE: usize = 6;
 /// A knob's cell.
 pub(super) const KNOB: f32 = 60.0;
 /// The overview, the ruler and the line of readouts round the waveform.
 pub(super) const OVER: f32 = 22.0;
 pub(super) const RULER: f32 = 18.0;
 pub(super) const TOLD: f32 = 16.0;
-/// The grid's steps, as notes of the song's tempo.
-const GRIDS: [&str; 7] = ["1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars"];
 /// The least height the waveform keeps.
 pub(super) const LEAST: f32 = 84.0;
 
@@ -81,7 +82,7 @@ impl Session {
                 if let Some(op) = &self.last {
                     all.push(plain(format!("Again: {}", op.name()), ed(Ed::Again)));
                 }
-                all.extend([act("Trim ends", Act::TrimEnds), plain("Shorten gaps", ed(Ed::Gaps))]);
+                all.extend([act("Trim ends", Act::TrimEnds), act("Shorten gaps", Act::Close)]);
                 all.push(step(format!("Gaps {:.1} s", v(Par::Gap)), Par::Gap));
                 all.push(step(format!("Under {} dB", num(v(Par::Gate), false)), Par::Gate));
                 all.extend([pick("Halve", Pick::Half), pick("Double", Pick::Double)]);
@@ -137,7 +138,6 @@ impl Session {
             TIME => {
                 let mut all = vec![
                     plain("Notes", ed(Ed::Tune)),
-                    button("Warp", lit(self.warping), ed(Ed::Warp)),
                     stepper(self.nature.name(), ed(Ed::Kind(-1)), ed(Ed::Kind(1))),
                     step(format!("Length {}%", num(v(Par::Length), false)), Par::Length),
                     step(format!("Pitch {}", num(v(Par::Pitch), true)), Par::Pitch),
@@ -153,7 +153,7 @@ impl Session {
                 };
                 all.extend([
                     plain("Hear", ed(Ed::Try(Act::Stretch))),
-                    act("Stretch", Act::Stretch),
+                    button("Stretch", Look::Main(kit::SUGAR), ed(Ed::Do(Act::Stretch))),
                     act("Fit tempo", Act::FitTempo),
                     act("Fit key", Act::FitKey),
                     step(beats, Par::Beats),
@@ -163,34 +163,8 @@ impl Session {
                 ]);
                 all
             }
-            3 => {
-                let mut all = vec![
-                    button(
-                        if self.noise.is_some() { "Noise learnt" } else { "Learn noise" },
-                        lit(self.noise.is_some()),
-                        ed(Ed::Learn),
-                    ),
-                    step(format!("-{:.0} dB noise", v(Par::Denoise)), Par::Denoise),
-                    plain("Hear", ed(Ed::Try(Act::Denoise))),
-                    act("Denoise", Act::Denoise),
-                    step(format!("Clicks {:.0}%", v(Par::Clicks)), Par::Clicks),
-                    act("Declick", Act::Declick),
-                    act("Unclip", Act::Declip),
-                    act("Hum", Act::Dehum),
-                    step(format!("Under {:.0} dB", v(Par::Gate)), Par::Gate),
-                    act("Gate", Act::Gate),
-                    act("Trim ends", Act::TrimEnds),
-                ];
-                if self.spectral {
-                    all.extend([
-                        act("Erase box", Act::Erase),
-                        act("Only box", Act::Isolate),
-                        step(format!("Box {:+.0} dB", v(Par::BoxGain)), Par::BoxGain),
-                        act("Set box", Act::BoxGain),
-                    ]);
-                }
-                all
-            }
+            CLEAN => self.clean_tools(),
+            PAINT => self.paint_tools(),
             EFFECT => {
                 let name = insert_name(self.fx.kind);
                 let mut all = vec![stepper(name, ed(Ed::Effect(-1)), ed(Ed::Effect(1)))];
@@ -208,27 +182,7 @@ impl Session {
                 }
                 all
             }
-            5 => vec![
-                plain("Mark", ed(Ed::Mark)),
-                plain("Region", ed(Ed::Region)),
-                button("Markers", lit(self.flagging), ed(Ed::Flags)),
-                plain("Beats", ed(Ed::Beats)),
-                step(format!("Sense {:.0}%", v(Par::Sense)), Par::Sense),
-                plain("Hits", ed(Ed::Hits)),
-                plain("Notes", ed(Ed::Notes)),
-                step(self.grid().into(), Par::Grid),
-                plain("Grid", ed(Ed::Grid)),
-                step(format!("Pull {:.0}%", v(Par::Pull)), Par::Pull),
-                plain("Quantize", ed(Ed::Quantize)),
-                stepper(self.nature.name(), ed(Ed::Kind(-1)), ed(Ed::Kind(1))),
-                plain("Clear", ed(Ed::Unmark)),
-                button("Work on each", lit(self.each), ed(Ed::Each)),
-                button("Slices to keys", Look::Main(kit::SUGAR), ed(Ed::Keys)),
-                plain("To channels", ed(Ed::Channels)),
-                step(format!("Key {}", look::name(v(Par::Root) as u8)), Par::Root),
-                button("Loop this", lit(self.doc().looped.is_some()), ed(Ed::SetLoop)),
-                act("Smooth loop", Act::Round),
-            ],
+            SLICE => self.slice_tools(),
             _ => vec![
                 button("Keep", Look::Main(kit::SUGAR), ed(Ed::Keep)),
                 plain("New channel", ed(Ed::NewChannel)),
@@ -240,7 +194,7 @@ impl Session {
     }
 
     /// A step of the grid as a note.
-    fn grid(&self) -> &'static str {
+    pub(super) fn grid(&self) -> &'static str {
         GRIDS[(self.val(Par::Grid) as usize).min(GRIDS.len() - 1)]
     }
 
@@ -284,13 +238,6 @@ impl Session {
             self.grab = found.map(|(i, b)| Grab::Blob(i, b.by, y));
             return;
         }
-        let taken = |m: &usize| (self.x_of(*m) - x).abs() < NEAR;
-        if self.warping
-            && let Some(i) = self.doc().marks.iter().position(taken)
-        {
-            self.grab = Some(Grab::Pull(i, self.doc().marks[i]));
-            return;
-        }
         if self.drawing_level.is_some() {
             let (at, high) = (self.frame_at(x), self.height_at(y));
             let near = (f64::from(NEAR) * self.per) as usize;
@@ -307,6 +254,9 @@ impl Session {
             };
             self.grab = Some(Grab::Point(i, new));
             return;
+        }
+        if self.painting() {
+            return self.brush_down(x, y);
         }
         if shift {
             self.extend(self.snapped(self.frame_at(x)));
@@ -329,7 +279,7 @@ impl Session {
     }
 
     /// How high in the waveform `y` is, 0 its foot and 1 its top.
-    fn height_at(&self, y: f32) -> f32 {
+    pub(super) fn height_at(&self, y: f32) -> f32 {
         (1.0 - (y - self.wave.y) / self.wave.h.max(1.0)).clamp(0.0, 1.0)
     }
 
@@ -348,19 +298,10 @@ impl Session {
                     self.cursor = r.start;
                 }
                 if self.spectral {
-                    let hz =
-                        |y: f32| spectrum::pitch_at(1.0 - ((y - self.wave.y) / self.wave.h.max(1.0)).clamp(0.0, 1.0));
+                    let hz = |y: f32| self.sight.at(self.height_at(y));
                     let (a, b) = (hz(y0.max(y)), hz(y0.min(y)));
                     self.band = ((y - y0).abs() >= PICKS).then_some((a, b));
                 }
-            }
-            Some(Grab::Pull(i, _)) => {
-                let marks = &self.doc().marks;
-                let lo = i.checked_sub(1).map_or(0, |k| marks[k]) + 1;
-                let hi = marks.get(i + 1).copied().unwrap_or(self.doc().len()).max(lo + 1) - 1;
-                // Onto a beat when beats are snapped to; elsewhere where the finger is.
-                let to = if self.snap == Snap::Beat { to } else { self.frame_at(x) };
-                self.grab = Some(Grab::Pull(i, to.clamp(lo, hi)));
             }
             Some(Grab::Blob(i, was, y0)) => {
                 let rows = (y0 - y) / self.rows_of().1.max(1.0);
@@ -371,6 +312,7 @@ impl Session {
                     b.by = (if free { to } else { to.round() } - b.key).clamp(-24.0, 24.0);
                 }
             }
+            Some(Grab::Brush) => self.brush_on(x, y),
             Some(Grab::Point(i, _)) => {
                 let (at, high) = (self.frame_at(x), self.height_at(y));
                 let n = self.doc().len();
@@ -379,7 +321,11 @@ impl Session {
                 let lo = i.checked_sub(1).map_or(0, |k| points[k].0 + 1);
                 let hi = points.get(i + 1).map_or(n, |p| p.0.saturating_sub(1));
                 if let Some(p) = points.get_mut(i) {
-                    *p = (at.clamp(lo, hi.max(lo)), if (high - 0.5).abs() < 0.03 { 0.5 } else { high });
+                    // With no room between them it only goes up and down.
+                    *p = (
+                        if hi >= lo { at.clamp(lo, hi) } else { p.0 },
+                        if (high - 0.5).abs() < 0.03 { 0.5 } else { high },
+                    );
                 }
             }
             Some(Grab::Edge(end)) => {
@@ -426,7 +372,9 @@ impl Session {
         }
         let seen = self.spectral && self.picture(p);
         if seen {
+            self.veiled(p, wave);
             p.layer();
+            self.pitches(p, wave);
         }
         if self.tune.is_some() {
             self.blobs(p, wave);
@@ -445,15 +393,11 @@ impl Session {
             line(p, l.span.start, 1.5, fade(kit::PLAY, 0xa0));
             line(p, l.span.end, 1.5, fade(kit::PLAY, 0xa0));
         }
-        if let Some(Grab::Pull(i, to)) = self.grab {
-            line(p, to, 2.0, kit::SUGAR);
-            line(p, self.doc().marks[i], 1.0, kit::TEXT3);
-        }
         self.draw_flags(p, wave);
         match (&self.sel, self.band.filter(|_| self.spectral)) {
             (Some(q), Some((lo, hi))) => {
                 let (a, b) = (inside(self.x_of(q.start)), inside(self.x_of(q.end)));
-                let y = |hz: f32| wave.y + (1.0 - spectrum::height_of(hz).clamp(0.0, 1.0)) * wave.h;
+                let y = |hz: f32| wave.y + (1.0 - self.sight.shown(hz).clamp(0.0, 1.0)) * wave.h;
                 p.outlined(
                     a,
                     y(hi),
@@ -776,6 +720,9 @@ impl Session {
         }
         if let Some((lo, hi)) = self.band {
             and(format!("{lo:.0} to {hi:.0} Hz").into());
+        } else if let Some((hz, db)) = self.probe.filter(|_| self.spectral) {
+            and(paint_view::pitch_of(hz).into());
+            and(format!("{db:.0} dB there").into());
         }
         if let Some(h) = self.heard {
             if let Some(g) = h.grid {

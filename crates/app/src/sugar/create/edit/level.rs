@@ -1,7 +1,5 @@
-//! How the sound stands about its middle line and between its sides, and where it is silent: a DC offset found and
-//! taken out, one that wanders followed; both sides brought to one loudness; long silences found, to be closed.
-
-use std::ops::Range;
+//! How the sound stands about its middle line and between its sides: a DC offset found and taken out, one that
+//! wanders followed; both sides brought to one loudness.
 
 use djsugar_studio::Sample;
 
@@ -83,34 +81,6 @@ pub fn evened(mut s: Sample) -> Result<(Sample, f32), &'static str> {
     Ok((s, 20.0 * (l / r).log10()))
 }
 
-/// The least of a silence left on either side of what sounds, in seconds.
-const BREATH: f32 = 0.02;
-
-/// What to take out of `s` for no part of it to stay under `over` longer than `most` seconds: the middle of each
-/// silence, so what sounds keeps the air about it.
-pub fn gaps(s: &Sample, over: f32, most: f32) -> Vec<Range<usize>> {
-    let n = s.len();
-    let (least, breath) = ((s.rate * most) as usize, (s.rate * BREATH.max(most * 0.5)) as usize);
-    let quiet = |i: usize| s.left[i].abs().max(s.right[i].abs()) <= over;
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < n {
-        if !quiet(i) {
-            i += 1;
-            continue;
-        }
-        let from = i;
-        while i < n && quiet(i) {
-            i += 1;
-        }
-        let part = if from == 0 { 0 } else { from + breath }..if i == n { n } else { i.saturating_sub(breath) };
-        if i - from > least.max(1) && part.start < part.end {
-            out.push(part);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,18 +127,5 @@ mod tests {
         let (out, by) = evened(Sample::stereo(RATE, spiky, vec![0.5; 4_000])).unwrap();
         assert!(by < 0.0 && out.left.iter().chain(&out.right).all(|v| v.abs() <= 1.0));
         assert!(evened(Sample::stereo(RATE, vec![0.0; 9], vec![0.5; 9])).is_err());
-    }
-
-    #[test]
-    fn long_silences_are_found_and_short_ones_left() {
-        let mut x = vec![0.5; 40_000];
-        x[..2_000].fill(0.0);
-        x[10_000..10_800].fill(0.0);
-        x[20_000..30_000].fill(0.001);
-        x[39_000..].fill(0.0);
-        let s = Sample::mono(RATE, x);
-        assert_eq!(gaps(&s, 0.01, 0.12), [0..1_520, 20_480..29_520, 39_480..40_000]);
-        assert_eq!(gaps(&s, 0.01, 1.0).first(), Some(&(24_000..26_000)), "a second is left of it");
-        assert!(gaps(&s, 0.0001, 5.0).is_empty());
     }
 }
