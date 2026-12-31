@@ -1,0 +1,296 @@
+//! Drum kits: the ready ones, the player's own kept as files, and folders of drum samples, each sample put on the
+//! pad its name says.
+
+use std::path::{Path, PathBuf};
+
+use super::pads::{BANK, DEPTH, ENTRIES, Kit, PADS, Pad, Source, audio_in};
+use super::{Channel, Note, Project, Sound};
+
+pub use djsugar_studio::instrument::kits::{names, ready};
+
+/// The folder kits are kept in.
+pub fn dir() -> Option<PathBuf> {
+    super::projects_dir().map(|d| d.join("kits"))
+}
+
+fn named(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// The kits kept in `dir`, by name.
+pub fn kept(dir: &Path) -> Vec<(String, PathBuf)> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let mut v: Vec<_> = files.filter(|p| p.extension().is_some_and(|x| x == "json")).map(|p| (named(&p), p)).collect();
+    v.sort_by_key(|x| x.0.to_lowercase());
+    v
+}
+
+/// Keeps `kit` in `dir` under `name`; its file. One there already is left alone.
+pub fn keep(kit: &Kit, name: &str, dir: &Path) -> Result<PathBuf, String> {
+    let mut kit = kit.clone();
+    // A strip is the project's, not the kit's.
+    kit.pads.iter_mut().for_each(|p| p.strip = None);
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let name = crate::prepare::mix::export::file_name("{name}", name, "", "");
+    let path = super::render::free(dir, &name, "json");
+    let text = serde_json::to_string(&kit).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+pub fn load(path: &Path) -> Option<Kit> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// The words a drum sample's name has, and the pad each belongs on; the first that is there decides.
+const WORDS: [(&[&str], usize); 15] = [
+    (&["openhat", "openhihat", "hatopen", "hihatopen", "ohh", "oh", "open"], 10),
+    (&["pedalhat", "hatpedal", "pedal", "phh", "foot"], 8),
+    (&["closedhat", "hihat", "hat", "hats", "hh", "chh", "ch", "closed"], 6),
+    (&["kick", "kik", "bd", "bassdrum", "kk"], 0),
+    (&["rimshot", "rim", "sidestick", "stick", "rs"], 1),
+    (&["snare", "sd", "sn", "snr"], 2),
+    (&["clap", "claps", "cp", "handclap", "snap", "snaps"], 3),
+    (&["floortom", "tomfloor"], 5),
+    (&["lowtom", "tomlow", "lt", "tomlo", "ltom"], 7),
+    (&["midtom", "tommid", "mt", "mtom"], 9),
+    (&["hightom", "tomhigh", "hitom", "tomhi", "ht", "htom"], 11),
+    (&["tom", "toms"], 9),
+    (&["ride"], 15),
+    (&["crash", "cymbal", "cym", "splash", "china"], 13),
+    (&["perc", "percussion", "shaker", "cowbell", "conga", "bongo", "tamb", "tambourine", "clave", "block"], 14),
+];
+
+/// The pad of a bank a sample called `name` belongs on: found by its words, whole or two run together, so that
+/// "Kick_01", "BD 3" and "open-hat" all are.
+fn place(name: &str) -> Option<usize> {
+    let mut words: Vec<String> = vec![String::new()];
+    let mut last = ' ';
+    for c in name.chars() {
+        // "SnareTight" is two words.
+        if !c.is_alphabetic() || (c.is_uppercase() && last.is_lowercase()) {
+            words.push(String::new());
+        }
+        if c.is_alphabetic()
+            && let Some(w) = words.last_mut()
+        {
+            w.extend(c.to_lowercase());
+        }
+        last = c;
+    }
+    words.retain(|w| !w.is_empty());
+    let pairs: Vec<String> = words.windows(2).map(|w| w.concat()).collect();
+    let is = |of: &[&str]| words.iter().chain(&pairs).any(|w| of.contains(&w.as_str()));
+    // A pair says more than either of its words: "open hat" is no closed one.
+    WORDS.iter().find(|(of, _)| is(of)).map(|w| w.1)
+}
+
+/// A kit of the samples in `files`: each on the pad its name says, a second of a kind on the same pad of the next
+/// bank, and those that say nothing on the pads left over.
+pub fn of_files(files: &[PathBuf]) -> Kit {
+    let mut kit = Kit::default();
+    let mut rest = Vec::new();
+    let free = |kit: &Kit, i: usize| kit.pads.get(i).is_none_or(|p| p.layers.is_empty());
+    for f in files {
+        let name = named(f);
+        let on = place(&name).and_then(|at| (at..PADS).step_by(BANK).find(|&i| free(&kit, i)).map(|i| (at, i)));
+        let Some((at, i)) = on else {
+            rest.push((name, f));
+            continue;
+        };
+        let choke = u8::from(matches!(at, 6 | 8 | 10));
+        *kit.pad_mut(i) = Pad { choke, ..Pad::of(&name, Source::File(f.clone())) };
+    }
+    for (name, f) in rest {
+        let Some(i) = kit.free() else { break };
+        *kit.pad_mut(i) = Pad::of(&name, Source::File(f.clone()));
+    }
+    kit.pad_mut(BANK - 1);
+    kit
+}
+
+/// The folders in `dirs` that hold a drum kit: three kinds of drum at least, by their files' names.
+pub fn find(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let (mut found, mut looked) = (Vec::new(), 0);
+    let mut todo: Vec<(PathBuf, usize)> = dirs.into_iter().map(|d| (d, 0)).collect();
+    let mut seen = std::collections::HashSet::new();
+    while let Some((dir, deep)) = todo.pop() {
+        if !seen.insert(dir.clone()) || looked > ENTRIES {
+            continue;
+        }
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            looked += 1;
+            let hidden = e.file_name().to_string_lossy().starts_with('.');
+            if deep < DEPTH && !hidden && e.file_type().is_ok_and(|k| k.is_dir()) {
+                todo.push((e.path(), deep + 1));
+            }
+        }
+        let kinds: std::collections::HashSet<usize> = audio_in(&dir).iter().filter_map(|f| place(&named(f))).collect();
+        if kinds.len() >= 3 {
+            found.push(dir);
+        }
+    }
+    found.sort_by_cached_key(|p| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase());
+    found
+}
+
+impl Project {
+    /// A channel of its own for pad `i` of channel `c`, after the others: its settings, its strip and its notes in
+    /// every pattern, and the channel's steps when `steps`. None for an empty pad.
+    fn part_pad(&mut self, c: usize, i: usize, steps: bool) -> Option<usize> {
+        let ch = self.channels.get(c)?.clone();
+        let Sound::Kit(kit) = &ch.sound else { return None };
+        let pad = kit.pads.get(i).filter(|p| !p.layers.is_empty())?;
+        let key = kit.key_of(i);
+        let own = Pad { key: Some(key), strip: None, mute: false, solo: false, ..pad.clone() };
+        // Cut from a loop, it still follows the song's tempo as the loop did.
+        let alone = Kit { pads: vec![own], cut: None, bpm: kit.bpm, fit: kit.fit };
+        let name = if pad.name.is_empty() { format!("Pad {}", i + 1) } else { pad.name.clone() };
+        let n = self.add_channel(&name, Sound::Kit(alone.clone()));
+        self.channels[n] = Channel {
+            id: self.channels[n].id,
+            strip: pad.strip.unwrap_or(ch.strip),
+            name,
+            sound: Sound::Kit(alone),
+            colour: pad.colour,
+            mute: ch.mute || pad.mute || (kit.pads.iter().any(|p| p.solo) && !pad.solo),
+            layers: Vec::new(),
+            ..ch.clone()
+        };
+        for p in &mut self.patterns {
+            p.notes[n] = p.notes[c].iter().filter(|n| n.pitch == key).copied().collect();
+            if steps {
+                p.steps[n] = p.steps[c].clone();
+                p.hits[n] = p.hits[c].clone();
+            }
+            p.loops[n] = p.loops[c];
+        }
+        Some(n)
+    }
+
+    /// Pad `i` of channel `c` taken out to a channel of its own with its notes; that channel.
+    pub fn pad_to_channel(&mut self, c: usize, i: usize) -> Option<usize> {
+        let n = self.part_pad(c, i, false)?;
+        let Sound::Kit(kit) = &mut self.channels[c].sound else { return None };
+        let key = kit.key_of(i);
+        kit.pads[i] = Pad::default();
+        let shared = (0..kit.pads.len()).any(|k| !kit.pads[k].layers.is_empty() && kit.key_of(k) == key);
+        if !shared {
+            self.patterns.iter_mut().for_each(|p| p.notes[c].retain(|n| n.pitch != key));
+        }
+        Some(n)
+    }
+
+    /// Every pad of channel `c` on a channel of its own, the channel itself muted. How many there are.
+    pub fn pads_to_channels(&mut self, c: usize) -> usize {
+        let Some(Sound::Kit(kit)) = self.channels.get(c).map(|ch| &ch.sound) else { return 0 };
+        // The channel's steps play its first pad.
+        let made = (0..kit.pads.len()).fold(0, |made, i| made + usize::from(self.part_pad(c, i, made == 0).is_some()));
+        if made > 0 {
+            self.channels[c].mute = true;
+        }
+        made
+    }
+
+    /// Pad `i` of channel `c` plays on `key` from now on (none: its place's), and its notes in every pattern go
+    /// with it.
+    pub fn set_pad_key(&mut self, c: usize, i: usize, key: Option<u8>) {
+        let Some(Sound::Kit(kit)) = self.channels.get_mut(c).map(|ch| &mut ch.sound) else { return };
+        let was = kit.key_of(i);
+        kit.pad_mut(i).key = key.filter(|k| *k != Kit::key(i));
+        let now = kit.key_of(i);
+        // Notes another pad plays as well stay with it.
+        let shared = (0..kit.pads.len()).any(|k| k != i && !kit.pads[k].layers.is_empty() && kit.key_of(k) == was);
+        if shared || was == now {
+            return;
+        }
+        for n in self.patterns.iter_mut().flat_map(|p| &mut p.notes[c]).filter(|n| n.pitch == was) {
+            n.pitch = now;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_samples_name_says_its_pad() {
+        for (name, at) in [
+            ("Kick_01", 0),
+            ("BD 3", 0),
+            ("SnareTight", 2),
+            ("open-hat", 10),
+            ("Hat Open 2", 10),
+            ("CH", 6),
+            ("Hi-Hat closed", 6),
+            ("808 Rimshot", 1),
+            ("Low Tom", 7),
+            ("tom", 9),
+            ("RideBell", 15),
+            ("Crash", 13),
+            ("cowbell hit", 14),
+        ] {
+            assert_eq!(place(name), Some(at), "{name}");
+        }
+        assert_eq!((place("Chord stab"), place("Vox"), place("")), (None, None, None));
+    }
+
+    #[test]
+    fn a_folder_of_drums_is_a_kit_and_a_kept_kit_comes_back() {
+        let dir = std::env::temp_dir().join(format!("create-kits-{}", std::process::id()));
+        let drums = dir.join("music").join("My drums");
+        std::fs::create_dir_all(&drums).unwrap();
+        std::fs::create_dir_all(dir.join("music").join("Songs")).unwrap();
+        for n in ["Kick 1.wav", "Kick 2.wav", "Snare.wav", "Hat.wav", "Hat open.wav", "Vox.wav"] {
+            std::fs::write(drums.join(n), b"").unwrap();
+        }
+        std::fs::write(dir.join("music").join("Songs").join("Kick it.mp3"), b"").unwrap();
+        assert_eq!(find(vec![dir.join("music")]), std::slice::from_ref(&drums));
+        let mut kit = of_files(&audio_in(&drums));
+        let on = |k: &Kit| {
+            let named = k.pads.iter().enumerate().filter(|(_, p)| !p.layers.is_empty());
+            named.map(|(i, p)| (i, p.name.clone())).collect::<Vec<_>>()
+        };
+        let want = [(0, "Kick 1"), (1, "Vox"), (2, "Snare"), (6, "Hat"), (10, "Hat open"), (16, "Kick 2")];
+        assert_eq!(on(&kit), want.map(|(i, n)| (i, n.to_owned())));
+        assert_eq!((kit.pads[6].choke, kit.pads[10].choke, kit.pads[2].choke), (1, 1, 0));
+        kit.pads[2].strip = Some(2);
+        let own = dir.join("kits");
+        let path = keep(&kit, "My: drums", &own).unwrap();
+        assert_ne!(keep(&kit, "My: drums", &own).unwrap(), path, "one there already is left alone");
+        assert_eq!(kept(&own).len(), 2);
+        let back = load(&path).unwrap();
+        assert_eq!((on(&back), back.pads[2].strip), (on(&kit), None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pads_part_into_channels_with_their_notes() {
+        let mut p = Project::default();
+        let mut kit = ready(0).unwrap();
+        (kit.pads[2].strip, kit.pads[2].colour, kit.pads[3].mute) = (Some(2), 4, true);
+        let c = p.add_channel("Drums", Sound::Kit(kit));
+        p.patterns[0].notes[c] = vec![Note::new(0, 24, 36, 100), Note::new(96, 24, 38, 90), Note::new(192, 24, 38, 80)];
+        p.patterns[0].steps[c][4] = 77;
+        let before = p.channels.len();
+        assert_eq!(p.pads_to_channels(c), BANK);
+        let snare = &p.channels[before + 2];
+        assert_eq!((snare.name.as_str(), snare.strip, snare.colour, snare.step_key()), ("Snare", 2, 4, 38));
+        assert_eq!(p.patterns[0].notes[before + 2].len(), 2);
+        assert_eq!((p.patterns[0].steps[before][4], p.patterns[0].steps[before + 1][4]), (77, 0));
+        assert!(p.channels[c].mute && p.channels[before + 3].mute && !snare.mute);
+        assert_eq!(p.pads_to_channels(0), 0, "a channel without pads has none to part");
+        // One alone leaves its pad and takes its notes along.
+        p.channels[c].mute = false;
+        let n = p.pad_to_channel(c, 2).unwrap();
+        assert_eq!((p.channels[n].name.as_str(), p.patterns[0].notes[n].len()), ("Snare", 2));
+        assert_eq!(p.patterns[0].notes[c].iter().map(|n| n.pitch).collect::<Vec<_>>(), [36]);
+        assert!(p.pad_to_channel(c, 2).is_none(), "it is empty now");
+        // A pad put on another key keeps its notes.
+        p.set_pad_key(c, 0, Some(60));
+        assert_eq!((p.patterns[0].notes[c][0].pitch, p.channels[c].step_key()), (60, 60));
+        p.set_pad_key(c, 0, None);
+        assert_eq!(p.patterns[0].notes[c][0].pitch, 36);
+    }
+}

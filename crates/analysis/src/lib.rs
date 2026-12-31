@@ -227,6 +227,12 @@ pub fn key(rate: u32, frames: &[[f32; 2]]) -> Option<Key> {
             }
         }
     }
+    key_of(&chroma)
+}
+
+/// The key whose notes stand out as much as those of `chroma` do, the strength of each pitch class from C; none for
+/// silence.
+pub fn key_of(chroma: &[f32; 12]) -> Option<Key> {
     if chroma.iter().all(|&c| c == 0.0) {
         return None;
     }

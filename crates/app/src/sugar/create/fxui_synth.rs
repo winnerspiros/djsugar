@@ -10,10 +10,11 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::fxui::{Fx, Item, Over};
+use super::fxui_grips::{KEY, SPAN, drawn, moment};
 use super::fxui_pics::{peaks, trace};
 use super::kit::{self, S1, S2, S3};
 use super::mixer::{TINY, cut};
-use super::{Cr, Create, SMALL, TOUCH, chip, fade, hit, sound};
+use super::{Cr, Create, TOUCH, chip, fade, hit, sound};
 use crate::create::knobs::CHANNEL_KNOB;
 use crate::create::look;
 use crate::state::{State, Target};
@@ -43,18 +44,27 @@ pub(super) struct Heard {
     job: Option<(InstrumentSpec, Arc<Mutex<Option<Note>>>)>,
 }
 
+impl Heard {
+    /// A note is being played to be drawn.
+    pub(super) fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
 /// Plays one note of `spec` in the middle of its range.
 fn play(spec: &InstrumentSpec) -> Note {
     let key = match spec.kind {
         Kind::Drums => DRUM_KEYS[0],
         Kind::Drum => djsugar_studio::instrument::drum::HOME,
-        _ => 48,
+        _ => KEY,
     };
     let mut inst = spec.build(&Bank::default(), RATE);
-    let n = ((HELD + RING) * RATE) as usize;
+    // A picture turned by hand is of the note with its key down, to its end.
+    let (held, all) = if drawn(&spec.kind) { (SPAN, SPAN) } else { (HELD, HELD + RING) };
+    let n = (all * RATE) as usize;
     let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
     inst.note_on(key, 0.8);
-    let held = (HELD * RATE) as usize;
+    let held = (held * RATE) as usize;
     for at in (0..n).step_by(64) {
         if at <= held && held < at + 64 {
             inst.note_off(key);
@@ -67,14 +77,21 @@ fn play(spec: &InstrumentSpec) -> Note {
     let from = (4800..n - 2048).find(|&i| mid[i - 1] <= 0.0 && mid[i] > 0.0).unwrap_or(4800);
     let top = mid[from..from + 1600].iter().fold(1e-4f32, |m, v| m.max(v.abs()));
     let wave = (0..WAVE).map(|k| mid[from + k * 1600 / WAVE] / top).collect();
-    Note { loud: peaks(&mid, COLUMNS).collect(), wave }
+    // One that is turned by hand by the columns of its own picture, which has more room for the start.
+    let loud = if drawn(&spec.kind) {
+        let at = |k: usize| ((moment(k as f32 / COLUMNS as f32) * RATE) as usize).min(n);
+        (0..COLUMNS).map(|k| mid[at(k)..at(k + 1)].iter().fold(0.0f32, |m, v| m.max(v.abs()))).collect()
+    } else {
+        peaks(&mid, COLUMNS).collect()
+    };
+    Note { loud, wave }
 }
 
 impl Create {
     /// The switch between the open channel's presets and its knobs, where it has any.
     pub(super) fn knobs_chip(&self, p: &mut Painter, s: &mut State, r: Rect) {
         if !self.project.channels[self.channel].descs().is_empty() {
-            chip(p, s, r, "Knobs", self.fx.knobs, Cr::Fx(Fx::Knobs));
+            chip(p, s, r, "Knobs", self.fx.knobs && !self.wave_shown(), Cr::Fx(Fx::Knobs));
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.plug_chip(p, s, Rect::new(r.x - r.w - S2, r.y, r.w, r.h));
@@ -145,25 +162,37 @@ impl Create {
                 })
             })
             .collect();
+        // A sound of samples has its own picture; the knobs have all the room.
+        if !spec.kind.samples().is_empty() {
+            return self.board(p, s, body, &items, tint);
+        }
         // The picture beside the knobs on a phone held across, over them where it is tall.
         let (pic, board) = if body.h < 420.0 {
             let w = (body.w * 0.34).floor();
             (Rect::new(body.x + body.w - w, body.y, w, body.h), Rect::new(body.x, body.y, body.w - w - S2, body.h))
         } else {
-            let h = (body.h * 0.36).floor();
+            // The picture takes what the knobs leave: each row of dials and of stepped knobs what it needs.
+            let stepped = items.iter().filter(|x| x.places.is_some()).count();
+            let rows = (items.len() - stepped).div_ceil(((body.w / 150.0) as usize).max(1));
+            let need = stepped as f32 * (TOUCH + S1) + rows as f32 * 132.0;
+            let bars = spec.kind == Kind::Organ && first == 0;
+            let need = if bars { 400.0 } else { need };
+            let h = (body.h - need - S2).clamp(body.h * 0.36, body.h * 0.7).floor();
             (Rect::new(body.x, body.y, body.w, h), Rect::new(body.x, body.y + h + S2, body.w, body.h - h - S2))
         };
         self.note_heard(p, s, pic, &spec, tint);
-        self.board(p, s, board, &items, tint);
+        self.fx.travel = 0.0;
+        if spec.kind == Kind::Organ && first == 0 {
+            self.drawbars(p, s, board, &spec, tint);
+        } else {
+            self.board(p, s, board, &items, tint);
+        }
     }
 
     /// One note of `spec` drawn in `r`: its loudness from the key down to its end, and its wave; a tap plays it.
     fn note_heard(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec, tint: u32) {
         kit::well(p, r);
         hit(s, r, Target::Create(Cr::Sound(sound::Sp::Hear)));
-        if !spec.kind.samples().is_empty() {
-            return kit::centred(p, r, SMALL, "Tap to hear it");
-        }
         let heard = &mut self.heard_note;
         if let Some((of, job)) = &heard.job
             && let Some(note) = job.lock().ok().and_then(|mut g| g.take())
@@ -183,7 +212,12 @@ impl Create {
             heard.job = Some((spec.clone(), slot));
         }
         // Another instrument's note says nothing of this one; this one's with a knob elsewhere stays until the next.
-        let Some((_, note)) = heard.done.as_ref().filter(|d| d.0.kind == spec.kind) else { return };
+        let note = heard.done.as_ref().filter(|d| d.0.kind == spec.kind).map(|d| &d.1);
+        if drawn(&spec.kind) {
+            let loud = note.map(|n| n.loud.clone()).unwrap_or_default();
+            return self.grips_picture(p, s, r, spec, &loud, tint);
+        }
+        let Some(note) = note else { return };
         let half = (r.h - S2 * 3.0) * 0.5;
         let (top, low) = (Rect::new(r.x + S2, r.y + S2, r.w - S2 * 2.0, half), r.y + S2 * 2.0 + half);
         // Its loudness on decibels, so what rings on still shows.
@@ -196,7 +230,8 @@ impl Create {
         let mid = low + half * 0.5;
         p.rect(top.x, mid, top.w, 1.0, 0.0, kit::LINE);
         let last = note.wave.len() - 1;
-        let n = top.w.max(2.0) as usize;
+        // No more points than the wave has, or it is drawn in steps.
+        let n = (top.w.max(2.0) as usize).min(last);
         let y = |k: usize| mid - note.wave[(k * last / n).min(last)].clamp(-1.0, 1.0) * half * 0.46;
         trace(p, Rect::new(top.x, low, top.w, half), n, y, tint, 0.0, 0);
     }
@@ -222,7 +257,9 @@ mod tests {
     #[test]
     fn every_knob_of_every_instrument_is_on_a_page_a_finger_can_turn() {
         let older = [Kind::Synth, Kind::Drums, Kind::Bass808, Kind::Trio, Kind::Bass, Kind::Deep { table: None }];
-        for kind in older.into_iter().chain([Kind::Organ, Kind::Drum, Kind::Epiano, Kind::Piano]) {
+        for kind in
+            older.into_iter().chain([Kind::Organ, Kind::Drum, Kind::Epiano, Kind::Piano, Kind::Struck, Kind::Boom, Kind::Fm])
+        {
             let spec = InstrumentSpec::new(kind.clone());
             let parts = spec.groups().len().max(1);
             for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {

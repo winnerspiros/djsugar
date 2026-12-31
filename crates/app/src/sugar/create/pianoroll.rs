@@ -83,6 +83,8 @@ pub enum Menu {
     Key,
     Chord,
     Tools,
+    /// Notes suggested to fit what the song plays.
+    Ideas,
     /// Phrases kept, to put in at the marker.
     Phrases,
     View,
@@ -114,6 +116,11 @@ pub enum Pr {
     Voicing(u8),
     /// A chord of the key, put in where the marker stands.
     Offer(u8),
+    /// One of the chords that go well after what is at the marker, put in there.
+    Next(u8),
+    /// The song's key found from its notes; and chords, a bass and a melody on channels of their own.
+    FindKey,
+    WholeTune,
     Progression(u8),
     Feel(u8),
     Catch,
@@ -135,6 +142,8 @@ pub enum Pr {
     Tool(Tool),
     Knob(u8),
     Reset,
+    /// The next idea of an open tool that has many.
+    Another,
     Done(bool),
     Fold(u8),
     Ghosts,
@@ -285,6 +294,9 @@ pub struct Open {
     pub tool: Tool,
     base: Vec<Note>,
     sel: Vec<usize>,
+    /// What the other channels play, for a tool that fits to it, and the rounds they came in before it.
+    around: tools::Around,
+    loops: Vec<u32>,
 }
 
 /// Two fingers on the notes as they met: the gaps between them, the view then, and the tick and row in their
@@ -372,6 +384,9 @@ pub struct Roll {
     pub menu_x: f32,
     pub list_y: f32,
     pub open: Option<Open>,
+    /// Which idea the last whole tune was, and the notes it gave each channel, by id.
+    pub tune_idea: i32,
+    pub tune: Vec<(u16, Vec<Note>)>,
     /// Each tool's knobs as last left.
     pub knobs: [[i32; KNOBS]; Tool::ALL.len()],
     /// As last drawn.
@@ -457,6 +472,8 @@ impl Default for Roll {
             menu_x: 0.0,
             list_y: 0.0,
             open: None,
+            tune_idea: 0,
+            tune: Vec::new(),
             knobs: Tool::ALL.map(Tool::start),
             grid: Grid { r: none, px: 28.0, row: 0.0, x0: 0.0, y0: 60.0 },
             rows,
@@ -561,7 +578,7 @@ enum With {
 }
 
 /// The letters and what each does: what the keys read, and what the lists write beside a button.
-const TYPED: [(With, char, Pr); 45] = [
+const TYPED: [(With, char, Pr); 49] = [
     (With::None, 'p', Pr::Mode(Mode::Draw)),
     (With::None, 'b', Pr::Mode(Mode::Paint)),
     (With::None, 'd', Pr::Mode(Mode::Erase)),
@@ -606,6 +623,10 @@ const TYPED: [(With, char, Pr); 45] = [
     (With::Alt, 'h', Pr::Tool(Tool::Euclid)),
     (With::Alt, 't', Pr::Tool(Tool::Stretch)),
     (With::Alt, 'n', Pr::Tool(Tool::Harmony)),
+    (With::Alt, 'c', Pr::Tool(Tool::Chords)),
+    (With::Alt, 'i', Pr::Tool(Tool::Melody)),
+    (With::Alt, 'b', Pr::Tool(Tool::Bass)),
+    (With::Alt, 'v', Pr::Tool(Tool::Voices)),
     (With::Alt, 'm', Pr::Quick(Quick::Mute)),
 ];
 
@@ -767,7 +788,7 @@ impl Roll {
 }
 
 impl Create {
-    fn roll_notes(&self) -> &[Note] {
+    pub(super) fn roll_notes(&self) -> &[Note] {
         let p = self.project.patterns.get(self.pattern).and_then(|p| p.notes.get(self.channel));
         p.map_or(&[], Vec::as_slice)
     }
@@ -789,7 +810,7 @@ impl Create {
         }
     }
 
-    fn roll_ctx(&self) -> Ctx {
+    pub(super) fn roll_ctx(&self) -> Ctx {
         Ctx {
             snap: self.snap_ticks(),
             bar: self.project.bar_steps() * STEP,
@@ -910,6 +931,17 @@ impl Create {
             }
         }
         (from..notes.len()).collect()
+    }
+
+    /// Puts the chord of `keys` down at the marker, set out as chosen and `len` long, and the marker after it.
+    fn offer(&mut self, keys: &[u8], len: u32) {
+        let mut keys: Vec<i32> = keys.iter().map(|&k| k.into()).collect();
+        let at = self.roll.marker;
+        let was = std::mem::replace(&mut self.roll.last.len, len);
+        self.roll.sel = self.put_chord(at, &chords::voiced(&mut keys, self.roll.voicing));
+        self.roll.last.len = was;
+        self.roll.marker = at + len;
+        self.hush();
     }
 
     /// Asks for `keys` to sound, once the sound has the notes as they now are.
@@ -1199,6 +1231,7 @@ impl Create {
             t,
             Pr::Done(_)
                 | Pr::Reset
+                | Pr::Another
                 | Pr::Mode(_)
                 | Pr::Snap(_)
                 | Pr::Lock
@@ -1243,14 +1276,18 @@ impl Create {
             Pr::Offer(n) => {
                 let (own, borrowed) = chords::offered(self.project.root, self.project.scale);
                 let Some(c) = own.into_iter().chain(borrowed).nth(n.into()) else { return };
-                let mut keys: Vec<i32> = c.keys.iter().map(|&k| k.into()).collect();
-                let (at, len) = (self.roll.marker, self.new_len().max(PPQ));
-                let was = std::mem::replace(&mut self.roll.last.len, len);
-                self.roll.sel = self.put_chord(at, &chords::voiced(&mut keys, self.roll.voicing));
-                self.roll.last.len = was;
-                self.roll.marker = at + len;
-                self.hush();
+                self.offer(&c.keys, self.new_len().max(PPQ));
             }
+            Pr::Next(n) => {
+                if let Some(keys) = self.roll_next_keys(n.into()) {
+                    self.offer(&keys, ctx.bar);
+                }
+            }
+            Pr::FindKey => {
+                self.roll_edit();
+                self.roll.told = Some(self.find_key());
+            }
+            Pr::WholeTune => self.roll.told = Some(self.whole_tune()),
             Pr::Progression(n) => {
                 self.add_notes(ideas::progression(ctx.root, ctx.scale, n.into(), ctx.bar));
             }
@@ -1359,10 +1396,18 @@ impl Create {
                 }
             }
             Pr::Tool(tool) => self.open_tool(tool),
+            Pr::Another => {
+                let Some(tool) = self.roll.open.as_ref().map(|o| o.tool) else { return };
+                let Some(k) = tool.idea_knob() else { return };
+                let knob = tool.knobs()[k];
+                let v = self.roll.knobs[tool as usize][k];
+                self.set_knob(tool, k, if v >= knob.hi { knob.lo } else { v + 1 });
+            }
             Pr::Reset => {
                 if let Some(o) = &self.roll.open {
                     self.roll.knobs[o.tool as usize] = o.tool.start();
                     self.limit_to_notes();
+                    self.idea_to_song();
                     self.props_from_notes();
                     self.run_tool();
                 }
@@ -2009,13 +2054,20 @@ impl Create {
     /// Opens a tool on the chosen notes, or all: done at once with its knobs as last left, then as they turn.
     fn open_tool(&mut self, tool: Tool) {
         let base = self.roll_notes().to_vec();
-        if base.is_empty() && tool != Tool::Riff {
+        if base.is_empty() && (!tool.adds() || tool == Tool::Voices) {
+            if tool == Tool::Voices {
+                self.roll.told = Some("Put a tune in first: voices go with its notes".into());
+            }
             return;
         }
-        self.roll.open = Some(Open { tool, base, sel: self.roll.sel.clone() });
-        if tool == Tool::Limit {
-            self.limit_to_notes();
+        let (mut around, mut loops) = Default::default();
+        if tool.suggests() {
+            around = self.roll_around(self.channel);
+            loops = self.project.patterns[self.pattern].loops.clone();
         }
+        self.roll.open = Some(Open { tool, base, sel: self.roll.sel.clone(), around, loops });
+        self.limit_to_notes();
+        self.idea_to_song();
         self.props_from_notes();
         self.run_tool();
     }
@@ -2027,6 +2079,14 @@ impl Create {
         if let Some(k) = tools::props_start(&o.base, &o.sel, &ctx) {
             self.roll.knobs[Tool::Props as usize] = k;
         }
+    }
+
+    /// A tool that suggests starts as long as the song is, and where its notes lie.
+    fn idea_to_song(&mut self) {
+        let Some(o) = self.roll.open.as_ref().filter(|o| o.tool.suggests()) else { return };
+        let mut k = self.roll.knobs[o.tool as usize];
+        tools::fitted(o.tool, &o.base, &o.sel, self.idea_bars(), &mut k);
+        self.roll.knobs[o.tool as usize] = k;
     }
 
     /// LIMIT starts from the notes' own lowest and highest.
@@ -2041,8 +2101,29 @@ impl Create {
     fn run_tool(&mut self) {
         let ctx = self.roll_ctx();
         let Some(o) = &self.roll.open else { return };
-        let done = o.tool.run(&o.base, &o.sel, &self.roll.knobs[o.tool as usize], &ctx);
+        let k = &self.roll.knobs[o.tool as usize];
+        if !o.tool.suggests() {
+            let done = o.tool.run(&o.base, &o.sel, k, &ctx);
+            return self.roll_put(done);
+        }
+        let (done, loops) = (tools::suggested(o.tool, &o.base, &o.sel, k, &ctx, &o.around), o.loops.clone());
+        self.roll_put((o.base.clone(), Vec::new()));
+        self.roll_rounds(loops);
+        self.roll_grow(done);
+    }
+
+    /// The channels come round after `loops` steps again.
+    fn roll_rounds(&mut self, loops: Vec<u32>) {
+        if let Some(pat) = self.project.patterns.get_mut(self.pattern).filter(|p| p.loops.len() == loops.len()) {
+            pat.loops = loops;
+        }
+    }
+
+    /// The open channel's notes become `done`, and the others go round under them where they are longer.
+    fn roll_grow(&mut self, done: tools::Picked) {
+        let was = self.project.patterns.get(self.pattern).map_or(0, |p| p.ticks() / STEP);
         self.roll_put(done);
+        self.go_round(was);
     }
 
     /// Shuts the open tool: what it did is kept as one step for undo, or the notes are put back.
@@ -2051,10 +2132,17 @@ impl Create {
         let whole = o.sel.is_empty();
         let done = (self.roll_notes().to_vec(), std::mem::take(&mut self.roll.sel));
         self.roll_put((o.base, o.sel));
+        if o.tool.suggests() {
+            self.roll_rounds(o.loops);
+        }
         if keep && done.0 != self.roll_notes() {
             self.edit();
-            self.roll_put(done);
-            if whole && o.tool != Tool::Riff {
+            if o.tool.suggests() {
+                self.roll_grow(done);
+            } else {
+                self.roll_put(done);
+            }
+            if whole && !o.tool.adds() {
                 self.roll.sel.clear();
             }
         }
@@ -2565,6 +2653,7 @@ mod tests {
                 Menu::Key,
                 Menu::Chord,
                 Menu::Tools,
+                Menu::Ideas,
                 Menu::Phrases,
                 Menu::View,
                 Menu::Lane,
@@ -3194,7 +3283,7 @@ mod tests {
         let tune = [(0, 3, 72), (3, 1, 74), (4, 2, 75), (6, 2, 79), (8, 4, 77), (12, 1, 75), (13, 3, 74)];
         let mut song: Vec<(u32, u32, u8)> = tune.to_vec();
         song.extend(chord(0, [60, 63, 67]).into_iter().chain(chord(8, [56, 60, 65])));
-        let menus = [Menu::Mode, Menu::Key, Menu::Chord, Menu::Tools, Menu::View, Menu::Lane];
+        let menus = [Menu::Mode, Menu::Key, Menu::Chord, Menu::Tools, Menu::Ideas, Menu::View, Menu::Lane];
         for (tag, w, h, scale) in
             [("phone", 2316u32, 1080u32, 2.6f32), ("desk", 1920, 1080, 1.0), ("upright", 1080, 2316, 2.6)]
         {
@@ -3232,6 +3321,9 @@ mod tests {
                 c.roll.sel = vec![7, 8, 9];
                 c.open_tool(Tool::Props);
             });
+            shoot("chords", &|c| c.open_tool(Tool::Chords));
+            shoot("melody", &|c| c.open_tool(Tool::Melody));
+            shoot("tune", &|c| c.roll_do(Pr::WholeTune));
             shoot("notes", &|c| c.roll.menu = Some(Menu::Notes));
         }
     }

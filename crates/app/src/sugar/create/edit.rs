@@ -103,6 +103,7 @@ pub enum Ed {
     Tune,
     InKey,
     InTune,
+    Mouth,
     Keys,
     Channels,
     Keep,
@@ -333,6 +334,8 @@ pub struct Session {
     last: Option<Op>,
     warping: bool,
     drums: bool,
+    /// Notes moved keep the voice's own mouth.
+    voice: bool,
     /// The notes heard, while they are being tuned.
     tune: Option<Vec<Blob>>,
     page: usize,
@@ -480,6 +483,7 @@ impl Session {
             last: None,
             warping: false,
             drums: false,
+            voice: true,
             tune: None,
             page: 0,
             noise: None,
@@ -630,11 +634,12 @@ impl Session {
             Act::Round => Op::Round,
             Act::Tune => {
                 let moved = self.tune.iter().flatten().filter(|b| b.by != 0.0);
-                let notes: Vec<_> = moved.map(|b| warp::Shift { from: b.from, to: b.to, by: b.by }).collect();
+                let notes: Vec<_> =
+                    moved.map(|b| warp::Shift { from: b.from, to: b.to, key: b.key, by: b.by }).collect();
                 if notes.is_empty() {
                     return Err("Drag a note up or down first".into());
                 }
-                Op::Tune(notes)
+                Op::Tune { notes, voice: self.voice }
             }
             // It needs the tone kept outside the document: see [`Create::ed_op`].
             Act::Match => return Err("Pick a sound to be like, and tap Like this".into()),
@@ -648,7 +653,7 @@ impl Session {
     fn work(&mut self, op: Op, want: Want) {
         let d = self.doc().clone();
         let span = match (&op, &d.looped) {
-            (Op::Shape(_) | Op::Tune(_), _) => 0..d.len(),
+            (Op::Shape(_) | Op::Tune { .. }, _) => 0..d.len(),
             (Op::Round, Some(l)) if self.sel.is_none() => l.span.clone(),
             _ => self.span(),
         };
@@ -658,7 +663,7 @@ impl Session {
     fn work_on(&mut self, op: Op, span: Range<usize>, want: Want) {
         let d = self.doc().clone();
         // What is made for this span alone is not work to do again elsewhere, nor to each slice.
-        let own = matches!(op, Op::Shape(_) | Op::Round | Op::Tune(_) | Op::Warp { .. });
+        let own = matches!(op, Op::Shape(_) | Op::Round | Op::Tune { .. } | Op::Warp { .. });
         let label = op.name().to_owned();
         if want == Want::Apply && !own {
             self.last = Some(op.clone());
@@ -1042,6 +1047,7 @@ impl Create {
             Ed::Beats | Ed::Hits | Ed::Notes | Ed::Grid => self.ed_marks(s, t),
             Ed::Quantize => self.ed_quantize(s),
             Ed::Drums => e.drums ^= true,
+            Ed::Mouth => e.voice ^= true,
             Ed::Warp => {
                 e.warping ^= true;
                 if e.warping && e.doc().marks.is_empty() {
@@ -2159,6 +2165,43 @@ mod tests {
                     &format!("{out}/{tag}-edit-{}.ppm", name.to_lowercase()),
                 );
             }
+        }
+        done(dir);
+    }
+
+    /// A tune's notes on their keys, one of them moved, as pictures.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn tune_shots() {
+        let Ok(out) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&out).unwrap();
+        let mut x = Vec::new();
+        let mut turn = 0.0f32;
+        for (k, n) in [(57.2, 3), (60.0, 2), (61.8, 1), (64.1, 4), (62.0, 2), (0.0, 1), (60.3, 5)] {
+            let long = RATE * n / 6;
+            for i in 0..long {
+                let sway = (i as f32 / RATE as f32 * 34.0).sin() * 0.12;
+                turn += 440.0 * ((k + sway - 69.0) / 12.0f32).exp2() / RATE as f32;
+                let t = i as f32 / long as f32;
+                let loud = if k > 0.0 { (t * 14.0).min(1.0) * (1.2 - t).min(1.0) * 0.6 } else { 0.0 };
+                let v = turn.fract() * std::f32::consts::TAU;
+                x.push((v.sin() + (2.0 * v).sin() * 0.4) * loud);
+            }
+        }
+        let (mut s, dir) = opened("tuneshots", x);
+        (s.create.project.root, s.create.project.scale) = (0, 1);
+        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+            press(&mut s, Ed::Tab(2));
+            ed(&mut s).tune = None;
+            press(&mut s, Ed::Tune);
+            settle(&mut s);
+            press(&mut s, Ed::InKey);
+            if let Some(b) = ed(&mut s).tune.as_mut().and_then(|t| t.get_mut(3)) {
+                b.by = 67.0 - b.key;
+            }
+            super::super::tests::paint_at(&mut s, w as f32 / scale, h as f32 / scale);
+            settle(&mut s);
+            super::super::tests::shot(&mut s, (w, h, scale), &format!("{out}/{tag}-tune.ppm"));
         }
         done(dir);
     }

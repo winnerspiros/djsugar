@@ -94,10 +94,10 @@ pub const TABLES: [&str; 29] = [
 pub const OWN: usize = 16;
 
 /// The sine and cosine part of each harmonic from 1; 0 is unused.
-type Spectrum = [[f32; 2]; HARMONICS + 1];
+pub(super) type Spectrum = [[f32; 2]; HARMONICS + 1];
 
 /// The Fourier transforms cycles are made and read with.
-struct Fourier(RealFftPlanner<f32>);
+pub(super) struct Fourier(RealFftPlanner<f32>);
 
 impl Fourier {
     fn new() -> Self {
@@ -105,7 +105,7 @@ impl Fourier {
     }
 
     /// The harmonics of one cycle.
-    fn analyse(&mut self, cycle: &[f32], out: &mut Spectrum) {
+    pub(super) fn analyse(&mut self, cycle: &[f32], out: &mut Spectrum) {
         let n = cycle.len();
         let plan = self.0.plan_fft_forward(n);
         let (mut x, mut bins) = (cycle.to_vec(), plan.make_output_vec());
@@ -157,7 +157,7 @@ impl std::fmt::Debug for Table {
 }
 
 impl Table {
-    fn new(frames: usize, spectrum: impl FnMut(&mut Fourier, f32, &mut Spectrum)) -> Self {
+    pub(super) fn new(frames: usize, spectrum: impl FnMut(&mut Fourier, f32, &mut Spectrum)) -> Self {
         Self::made(frames, true, spectrum)
     }
 
