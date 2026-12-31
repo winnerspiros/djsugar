@@ -975,7 +975,7 @@ mod tests {
                 x as i32 as f32 / 2_147_483_648.0
             };
             // Loud, and one side alone; the last block is a short one.
-            let samples: Vec<f32> = (0..FLAC_BLOCK * 9).flat_map(|_| [noise(), noise() * 0.02]).collect();
+            let samples: Vec<f32> = (0..sugar_flac::BLOCK * 9).flat_map(|_| [noise(), noise() * 0.02]).collect();
             sink.write(&samples).unwrap();
             sink.write(&samples[..200]).unwrap();
             sink.finish().unwrap();
