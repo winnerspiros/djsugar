@@ -227,7 +227,7 @@ fn is_fader(id: ParamId) -> bool {
 }
 
 /// The number typed for a knob: with `k` for thousands, and "inf" for silence.
-fn number(text: &str) -> Option<f32> {
+pub(super) fn number(text: &str) -> Option<f32> {
     let t = text.trim().to_ascii_lowercase();
     if t.contains("inf") {
         return Some(-120.0);
@@ -394,13 +394,20 @@ impl Create {
 
     /// A value typed for `id`, as [`Create::knob_value`] shows it.
     pub(super) fn knob_typed(&mut self, id: ParamId, text: &str) {
-        let (Some(v), Some(knob)) = (number(text), self.project.knob(id)) else { return };
+        if let Some(place) = self.knob_read(id, text) {
+            self.project.set_learned(id, place);
+        }
+    }
+
+    /// The place, 0 to 1 over its travel, of a value typed for `id`.
+    pub(super) fn knob_read(&self, id: ParamId, text: &str) -> Option<f32> {
+        let (v, knob) = (number(text)?, self.project.knob(id)?);
         let v = match (knob.scale, share(&knob.desc)) {
             (Scale::Level, _) => 10f32.powf(v / 20.0),
             (_, true) => v / 100.0,
             _ => v,
         };
-        self.project.set_learned(id, knob.place(v.clamp(knob.desc.min, knob.desc.max)));
+        Some(knob.place(v.clamp(knob.desc.min, knob.desc.max)))
     }
 
     /// The menu of knob `id`, opened beside it.
@@ -645,7 +652,7 @@ impl Create {
             }
             Fx::Pad(a, b) => self.pad_press(a, b),
             Fx::Grip => self.grip_press(),
-            Fx::Bars(n) => self.set_bars(n),
+            Fx::Bars(n) => self.set_bars(s, n),
             Fx::Draw => {
                 self.edit();
                 self.fx.pen = Some(self.tap);

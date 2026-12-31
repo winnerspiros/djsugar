@@ -10,7 +10,7 @@ use crate::fx::{EffectSpec, KeyTap, PluginRef};
 use crate::instrument::{InstrumentSpec, shape};
 use crate::param::{
     Desc, INSERT_MIX, INSERT_ON, INSERT_PARAMS, ParamId, ParamInfo, SEND_PARAM, STRIP_FLIP, STRIP_FX, STRIP_GAIN,
-    STRIP_MUTE, STRIP_PAN, STRIP_PARAMS, STRIP_SEND, STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot,
+    STRIP_MUTE, STRIP_PAN, STRIP_PARAMS, STRIP_SEND, STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot, WHEEL,
 };
 use crate::sample::{Bank, Sample};
 use crate::tempo::{TempoMap, Tick};
@@ -26,6 +26,10 @@ pub struct Project {
     /// The span that repeats while looping.
     #[serde(default)]
     pub looped: Option<(Tick, Tick)>,
+    /// Where the song's own start is, when what is played here starts elsewhere in it or after a count-in: beats are
+    /// counted from there.
+    #[serde(default)]
+    pub origin: Tick,
     #[serde(default)]
     pub patterns: Vec<Pattern>,
     #[serde(default)]
@@ -396,6 +400,7 @@ impl Project {
             name: name.to_string(),
             tempo: TempoMap::default(),
             looped: None,
+            origin: 0,
             patterns: Vec::new(),
             tracks: Vec::new(),
             buses: Vec::new(),
@@ -583,6 +588,7 @@ impl Project {
                 (usize::from(id.index) < fx.descs().len()).then(|| fx.value(usize::from(id.index)))
             }
             Slot::Source => match &self.track(id.strip)?.source {
+                TrackSource::Instrument(_) if id.index >= WHEEL => Some(0.0),
                 TrackSource::Instrument(i) if usize::from(id.index) < i.descs().len() => {
                     Some(i.value(usize::from(id.index)))
                 }

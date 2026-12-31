@@ -3504,6 +3504,9 @@ impl State {
         laps.lap("the editor");
         self.games_tick();
         laps.lap("the games");
+        if self.view != View::Create {
+            self.create.gear_elsewhere();
+        }
         self.light_tick();
         laps.lap("the lights");
         crate::flow::audience::sense(
@@ -8563,6 +8566,11 @@ impl State {
         }
     }
 
+    /// Each output the MIDI clock goes to, and whether it is open and sent to.
+    pub(crate) fn clock_outputs(&self) -> Vec<djsugar_engine::midi_clock::OutputStatus> {
+        self.control.as_deref().map(|c| c.clock_outputs()).unwrap_or_default()
+    }
+
     /// The MIDI clock Create follows, while the decks are set to follow one.
     pub(crate) fn clock_in(&self) -> Option<djsugar_engine::clock_in::Reading> {
         self.control.as_deref()?.clock_in()
@@ -10790,6 +10798,14 @@ impl State {
         }
     }
 
+    /// Plays the main mix from channels `pair` of `device` (empty the system's own).
+    pub(crate) fn play_from(&mut self, device: String, pair: u16) {
+        let Some(o) = self.outs.first_mut() else { return };
+        o.hold = crate::settings::known_hold(&device, None).unwrap_or(o.hold);
+        (o.device, o.pair) = (device, pair);
+        self.apply_outputs();
+    }
+
     /// Output `i` to the next device: the system's, then each listed; on a device it was lined up on before,
     /// it is held back as it was then.
     /// Opens a Sound menu under what was tapped.
@@ -11412,7 +11428,7 @@ impl State {
         }
     }
 
-    /// Says that a change takes effect once the app starts again, as the audio output only opens at the start.
+    /// Says that a change takes effect once the app starts again, as the engine's rate is set at the start.
     fn restart_note(&mut self) {
         self.toast = Some(("Restart DJ Sugar for this to take effect".into(), crate::clock::now()));
     }
@@ -11423,7 +11439,7 @@ impl State {
     }
 
     /// Sets a setting and applies what changes at once.
-    fn set_pref(&mut self, o: crate::settings::Opt, v: u8) {
+    pub(crate) fn set_pref(&mut self, o: crate::settings::Opt, v: u8) {
         use crate::settings::Opt;
         self.settings.set(o, v);
         match o {
@@ -11431,7 +11447,12 @@ impl State {
             Opt::PartyMic if v != 0 && !crate::android::permit_mic() => {
                 self.status = Some("Allow the microphone for party mode".into());
             }
-            Opt::SampleRate | Opt::Buffer | Opt::LowLatency | Opt::Driver => self.restart_note(),
+            Opt::SampleRate => self.restart_note(),
+            Opt::Buffer | Opt::LowLatency | Opt::Driver => {
+                if let Some(c) = &self.control {
+                    c.reopen(&self.settings, &self.outs);
+                }
+            }
             Opt::Air => djsugar_engine::set_air(v != 0),
             Opt::VinylSound => djsugar_engine::set_vinyl_sound(v != 0),
             Opt::DeckEq => djsugar_engine::set_deck_eq(usize::from(v)),

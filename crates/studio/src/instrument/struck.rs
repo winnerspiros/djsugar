@@ -253,6 +253,9 @@ struct Voice {
     chord: u64,
     wait: u32,
     begun: bool,
+    /// When its key went down, in frames, and frames until it is let go when its key was up before it was struck.
+    born: u64,
+    lasts: u32,
     /// How much is left of the pick or the finger on it, and that noise's dull part.
     scrape: f32,
     scraped: f32,
@@ -270,6 +273,7 @@ pub struct Struck {
     /// The strum going on, and frames since it began.
     chord: u64,
     since: u32,
+    frames: u64,
     speaker: Svf,
 }
 
@@ -291,6 +295,7 @@ impl Struck {
             tremolo: 0.0,
             chord: 0,
             since: u32::MAX / 2,
+            frames: 0,
             speaker: Svf::default(),
         }
     }
@@ -485,6 +490,7 @@ impl Instrument for Struck {
             strings: [a, b],
             comb: v.comb,
             chord: self.chord,
+            born: self.frames,
             scrape: self.p[PICK] * (0.4 + 0.6 * velocity),
             ..Voice::default()
         };
@@ -507,13 +513,19 @@ impl Instrument for Struck {
         // The finger lifted is heard too, less than the one put down.
         let lift = self.p[PICK] * 0.35;
         for v in self.voices.iter_mut().filter(|v| v.on && v.key == key && v.held) {
-            v.held = false;
+            // A chord shorter than its strum: every string is struck, and held for as long as its key was.
+            if v.wait > 0 {
+                v.lasts = (self.frames - v.born).clamp(1, u64::from(u32::MAX)) as u32;
+                continue;
+            }
+            (v.held, v.lasts) = (false, 0);
             v.scrape = v.scrape.max(lift);
         }
     }
 
     fn all_off(&mut self) {
-        self.voices.iter_mut().for_each(|v| v.held = false);
+        // What a strum has not reached yet is not struck any more.
+        self.voices.iter_mut().for_each(|v| (v.held, v.lasts, v.on) = (false, 0, v.on && v.wait == 0));
     }
 
     fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
@@ -576,6 +588,7 @@ impl Instrument for Struck {
         for (left, right) in left.chunks_mut(STEP).zip(right.chunks_mut(STEP)) {
             let n = left.len();
             self.since = self.since.saturating_add(n as u32);
+            self.frames += n as u64;
             let mut all = [[0.0f32; 2]; STEP];
             for v in self.voices.iter_mut().filter(|v| v.on) {
                 if v.wait > 0 {
@@ -583,6 +596,10 @@ impl Instrument for Struck {
                     continue;
                 }
                 v.begun = true;
+                if v.lasts > 0 {
+                    v.lasts = v.lasts.saturating_sub(n as u32);
+                    v.held = v.lasts > 0;
+                }
                 if v.bend != v.bent {
                     Self::tune(&p, self.rate, v);
                 }
@@ -848,5 +865,29 @@ mod tests {
         assert!(up.windows(2).all(|w| (w[1].1 - w[0].1).abs_diff(960) <= 64), "{up:?}");
         assert_eq!(order(-20.0).iter().map(|b| b.0).collect::<Vec<_>>(), [57, 52, 45]);
         assert!(order(0.0).iter().all(|b| b.1 == 0), "all at once without one");
+        // Let go before the strum is through, the last string is still held as long as the first was.
+        let mut s = struck(&[(STRUM, 40.0)]);
+        [45, 52, 57].into_iter().for_each(|k| s.note_on(k, 0.8));
+        render(&mut s, 2400);
+        [45, 52, 57].into_iter().for_each(|k| s.note_off(k));
+        let held = |s: &Struck| s.voices.iter().filter(|v| v.begun && v.held).map(|v| v.key).collect::<Vec<_>>();
+        assert!(held(&s).is_empty());
+        render(&mut s, 2400);
+        assert_eq!(held(&s), [57]);
+        render(&mut s, 2400);
+        assert!(held(&s).is_empty());
+        // Stopped while one of those is held, it is let go for good.
+        [45, 52, 57].into_iter().for_each(|k| s.note_on(k, 0.8));
+        render(&mut s, 2400);
+        [45, 52, 57].into_iter().for_each(|k| s.note_off(k));
+        render(&mut s, 2400);
+        s.all_off();
+        render(&mut s, 64);
+        assert!(held(&s).is_empty());
+        let mut s = struck(&[(STRUM, 80.0)]);
+        [45, 52, 57].into_iter().for_each(|k| s.note_on(k, 0.8));
+        render(&mut s, 64);
+        s.all_off();
+        assert_eq!(s.voices.iter().filter(|v| v.on).count(), 1, "stopped, the strum goes no further");
     }
 }

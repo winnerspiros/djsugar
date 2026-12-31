@@ -98,7 +98,7 @@ pub fn voiced(keys: &mut Vec<i32>, voicing: usize) -> Vec<u8> {
 }
 
 /// The chords told apart, as steps over the root and what is written after it. The first that fits is the name.
-const KNOWN: [(&[u8], &str); 22] = [
+pub const KNOWN: [(&[u8], &str); 22] = [
     (&[0, 4, 7], ""),
     (&[0, 3, 7], "m"),
     (&[0, 3, 6], "dim"),

@@ -14,6 +14,8 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod astray;
+mod audio_panel;
 mod browser;
 mod browser_beat;
 mod browser_files;
@@ -65,6 +67,7 @@ mod record;
 mod shell;
 mod sound;
 mod sound_keep;
+mod sound_shelf;
 mod style;
 pub(crate) mod style_canvas;
 mod style_controls;
@@ -211,6 +214,7 @@ pub enum Cr {
     Sheet(browser_files::Sh),
     Out(export::Ex),
     Midi(midi_panel::Md),
+    Audio(audio_panel::Au),
     /// The rest of the SONG section: its lists, tools, tracks and knobs.
     Song(playlist::Sg),
     /// A name touched, to type a new one over it.
@@ -238,8 +242,17 @@ pub enum Named {
     Group(usize),
     /// A pad of the open channel's kit.
     Pad(usize),
+    /// What is typed to find one of the song's actions by its name: no name of anything.
+    Action,
     /// The formula of a strip's follower.
     Formula(usize, usize),
+    /// A marker or part of the sound in the editor.
+    Flag(usize),
+    /// A number of the song's.
+    Song(playlist::Typed),
+    /// Words the presets are searched for, and a tag of the player's own for preset `n`.
+    Presets,
+    Tag(usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -320,6 +333,7 @@ pub struct Create {
     midi: Box<midi::Desk>,
     browser: Box<browser::Browser>,
     sheet: browser_files::Sheet,
+    cards: audio_panel::Panel,
     out: export::Sheet,
     tap: (f32, f32),
     grab: Option<Grab>,
@@ -425,6 +439,7 @@ impl Default for Create {
             midi: Box::new(midi::Desk::kept()),
             browser: Box::default(),
             sheet: Default::default(),
+            cards: Default::default(),
             out: Default::default(),
             tap: (0.0, 0.0),
             grab: None,
@@ -527,6 +542,7 @@ impl Create {
     pub fn moving(&self) -> bool {
         self.out.busy()
             || self.sheet.busy()
+            || self.cards.busy()
             || self.browser.busy()
             || self.midi_waiting()
             || self.midi.panel.busy()
@@ -534,6 +550,7 @@ impl Create {
             || self.live.as_ref().is_some_and(|l| l.listen().at().is_some())
             || self.list.waves.busy()
             || self.list.bounce.is_some()
+            || self.list.astray.is_some()
             || self.list.stems.is_some()
             || self.list.pan.moving()
             || self.live.as_ref().is_some_and(Live::loading)
@@ -553,7 +570,7 @@ impl Create {
     }
 
     fn edit(&mut self) {
-        self.history.keep(&self.project);
+        self.automix_step();
         self.dirty = true;
     }
 
@@ -580,10 +597,22 @@ impl Create {
     pub(crate) fn typed_end(&mut self, keep: bool) {
         self.finding = false;
         let Some((what, text)) = self.naming.take() else { return };
+        if what == Named::Action {
+            return self.found(text, keep);
+        }
         let name = text.trim();
+        if keep && what == Named::Presets {
+            return self.search_presets(name);
+        }
         // A formula taken out whole leaves the loudness alone.
         if !keep || (name.is_empty() && !matches!(what, Named::Formula(..))) {
             return;
+        }
+        if let Named::Tag(n) = what {
+            return self.tag_preset(n, name);
+        }
+        if let Named::Flag(i) = what {
+            return self.ed_named(i, name);
         }
         self.edit();
         let slot = match what {
@@ -591,8 +620,10 @@ impl Create {
             Named::Track(i) => Some(&mut self.project.track_mut(i).name),
             Named::Marker(i) => self.project.markers.get_mut(i).map(|m| &mut m.name),
             Named::Clip(i) => self.project.clips.get_mut(i).map(|c| &mut c.name),
+            Named::Action => None,
             Named::Arrangement(i) => self.project.arrangements.get_mut(i).map(|a| &mut a.name),
             Named::Value(id) => return self.knob_typed(id, name),
+            Named::Song(t) => return self.song_typed(t, name),
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
             Named::Pattern(i) => self.project.patterns.get_mut(i).map(|p| &mut p.name),
             Named::Group(i) => self.project.channels.get_mut(i).map(|c| &mut c.group),
@@ -603,6 +634,8 @@ impl Create {
             Named::Formula(i, n) => {
                 self.project.strips.get_mut(i).and_then(|s| s.followers.get_mut(n)).map(|f| &mut f.formula)
             }
+            Named::Flag(_) => None,
+            Named::Presets | Named::Tag(_) => None,
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -616,8 +649,10 @@ impl Create {
             Named::Track(i) => Some(self.project.track(i).name),
             Named::Marker(i) => self.project.markers.get(i).map(|m| m.name.clone()),
             Named::Clip(i) => (i < self.project.clips.len()).then(|| self.clip_name(i)),
+            Named::Action => Some(self.list.finder.query.clone()),
             Named::Arrangement(i) => self.project.arrangements.get(i).map(|a| a.name.clone()),
             Named::Value(id) => self.knob_value(id),
+            Named::Song(t) => self.song_value(t),
             Named::Channel(i) => self.project.channels.get(i).map(|c| c.name.clone()),
             Named::Pattern(i) => self.project.patterns.get(i).map(|p| p.name.clone()),
             Named::Group(i) => self.project.channels.get(i).map(|c| c.group.clone()),
@@ -628,6 +663,9 @@ impl Create {
             Named::Formula(i, n) => {
                 self.project.strips.get(i).and_then(|s| s.followers.get(n)).map(|f| f.formula.clone())
             }
+            Named::Flag(i) => self.ed_flag_name(i),
+            Named::Presets => Some(self.panel.shelf.words.clone()),
+            Named::Tag(_) => Some(String::new()),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
@@ -710,6 +748,7 @@ impl Create {
 
     /// Plays or stops the studio in the main mix, beside whatever the decks play.
     fn play(&mut self, s: &mut State) {
+        self.midi.paused = None;
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
@@ -750,6 +789,7 @@ impl Create {
     /// Keeps the studio playing the project as edited, and takes a finished export: told of and looked for.
     fn refresh(&mut self, s: &mut State) {
         self.clamp();
+        self.keys_ready(s);
         self.take_moves(s);
         self.take_keys();
         self.echo(s);
@@ -770,13 +810,14 @@ impl Create {
             // Only the click follows while playing: the start and count-in hold until the next play.
             let held = if live.playing() { live.planned() } else { plan };
             live.plan(Plan { click, ..held });
-            if let Some(moved) = live.plugin_windows(&self.project) {
-                if moved.edit {
-                    self.history.keep(&self.project);
-                    self.dirty = true;
-                }
-                self.project = moved.project;
+        }
+        if let Some(moved) = self.live.as_mut().and_then(|l| l.plugin_windows(&self.project)) {
+            if moved.edit {
+                self.edit();
             }
+            self.project = moved.project;
+        }
+        if let Some(live) = &mut self.live {
             live.sync(&self.project, what);
         }
         self.aim_keys();
@@ -805,8 +846,9 @@ impl Create {
     fn press_now(&mut self, s: &mut State, t: Cr) {
         (self.grab, self.touch.lane_edit) = (None, false);
         // A touch anywhere takes the name typed so far.
-        if self.naming.is_some() {
-            self.typed_end(true);
+        // (The words that find an action are no name: a touch picks from the list, it does not press Enter.)
+        if let Some(what) = self.naming.as_ref().map(|n| n.0) {
+            self.typed_end(what != Named::Action);
         }
         // An open tool of the roll is kept by whatever else is pressed; an undo only puts its notes back.
         if !matches!(t, Cr::Roll(_) | Cr::Play | Cr::Click | Cr::More | Cr::Shield) && self.roll_leave(t == Cr::Undo) {
@@ -848,6 +890,7 @@ impl Create {
                 self.project.sig = SIGS[at % SIGS.len()];
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
+            Cr::Undo | Cr::Redo if self.automix_end() => say(s, "Auto mix let go: the mix is as it was".into()),
             Cr::Undo => {
                 self.history.undo(&mut self.project);
                 self.roll.sel.clear();
@@ -916,6 +959,7 @@ impl Create {
                 };
             }
             Cr::NewArrangement => {
+                self.midi.paused = None;
                 self.edit();
                 self.project.add_arrangement();
                 self.choose(Vec::new(), None);
@@ -927,7 +971,7 @@ impl Create {
             }
             Cr::Export => self.open_sheet(Some(browser_files::EXPORT)),
             // Pressed when the finger lifts, so the page can be dragged along by them.
-            Cr::Out(_) | Cr::Midi(_) => self.grab = Some(Grab::Level(self.sheet.scroll)),
+            Cr::Out(_) | Cr::Midi(_) | Cr::Audio(_) => self.grab = Some(Grab::Level(self.sheet.scroll)),
             Cr::Sheet(t) => self.sheet_press(s, t),
             Cr::Browse(t) => self.browser_press(s, t),
             Cr::Metre => {
@@ -1059,7 +1103,7 @@ impl Create {
             (Cr::Fx(t), _) => self.fx_drag(t, x, y),
             (Cr::Item(_), Some(Grab::Level(from))) => self.scroll[3] = (from - dy).max(0.0),
             (Cr::File(f), Some(Grab::Level(from))) => self.file_drag(f, from, dy),
-            (Cr::Sheet(browser_files::Sh::Body) | Cr::Out(_) | Cr::Midi(_), Some(Grab::Level(from))) => {
+            (Cr::Sheet(browser_files::Sh::Body) | Cr::Out(_) | Cr::Midi(_) | Cr::Audio(_), Some(Grab::Level(from))) => {
                 self.sheet.scroll = (from - dy).max(0.0);
             }
             (Cr::Rack(_) | Cr::Channel(_) | Cr::Mute(_), Some(Grab::Level(from))) => {
@@ -1126,6 +1170,7 @@ impl Create {
             (Cr::Item(i), Some(_)) => self.browse_tap(s, i),
             (Cr::Out(t), _) => self.export_press(s, t),
             (Cr::Midi(t), _) => self.midi_press(s, t),
+            (Cr::Audio(t), _) => self.audio_press(s, t),
             (Cr::File(f), _) => self.file_tap(s, f),
             _ => {}
         }
@@ -1777,7 +1822,7 @@ impl State {
     /// Whether holding `t`, or a right click on it, does something of its own.
     pub(crate) fn create_holds(t: Cr) -> bool {
         use playlist::Sg;
-        let song = matches!(t, Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_)));
+        let song = matches!(t, Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_) | Sg::Turn(_)));
         let roll = matches!(t, Cr::Roll(pianoroll::Pr::Grid | pianoroll::Pr::Lane));
         song || roll || matches!(t, Cr::Mute(_) | Cr::Turn(_) | Cr::Fader(_)) || Create::rack_holds(t)
     }
@@ -1795,7 +1840,7 @@ impl State {
             }
             Cr::Lane | Cr::Ruler | Cr::Song(_) => {
                 c.grab = None;
-                c.song_hold(t, at);
+                c.song_hold(s, t, at);
             }
             Cr::Roll(t) => {
                 c.roll.mods = s.wheel_mods;
@@ -2296,6 +2341,29 @@ mod tests {
                     }
                     std::fs::write(format!("{dir}/{name}_{tag}.ppm"), out).unwrap();
                 });
+            }
+        }
+    }
+
+    /// The SOUND page's presets narrowed by tags, as pictures where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn preset_shots() {
+        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            (s.create.section, s.create.channel) = (SOUND, 4);
+            s.create.project.channels[4].sound = Sound::Preset(17);
+            for (name, t) in [
+                ("", sound::Sp::Family(11)),
+                ("-tags", sound::Sp::Tags),
+                ("-tagged", sound::Sp::Tag(0)),
+                ("-narrowed", sound::Sp::Tags),
+            ] {
+                s.create_press(Cr::Sound(t), (0.0, 0.0));
+                shot(&mut s, (w, h, scale), &format!("{dir}/presets{name}_{tag}.ppm"));
             }
         }
     }

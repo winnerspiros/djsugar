@@ -1,12 +1,13 @@
 //! The audio editor's document: sound held as pieces of shared buffers, so a cut, a paste or an undo moves
 //! pointers and never the sound itself, with markers and a loop that stay on the sound they were put on.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use djsugar_studio::Sample;
 
-use crate::create::cue::Looped;
+use crate::create::cue::{Cues, Looped, Part};
 
 /// Frames to one entry of a buffer's peaks.
 const BLOCK: usize = 256;
@@ -65,8 +66,15 @@ pub struct Doc {
     pub pieces: Vec<Piece>,
     /// Frames, in order, each once.
     pub marks: Vec<usize>,
+    /// The names of the marks that have one, by their frame.
+    pub names: BTreeMap<usize, String>,
+    /// Stretches with a name, in order of where they start.
+    pub parts: Vec<Part>,
     /// The part a sampler goes round while a key is held.
     pub looped: Option<Looped>,
+    /// Places something else goes by, such as where a loop's slices start and end: each stays with its sound through
+    /// every edit, and one whose sound is cut out is where the cut was.
+    pub pins: Vec<usize>,
 }
 
 impl PartialEq for Doc {
@@ -74,6 +82,8 @@ impl PartialEq for Doc {
     fn eq(&self, o: &Doc) -> bool {
         let same = |a: &Piece, b: &Piece| Arc::ptr_eq(&a.buf, &b.buf) && (a.from, a.len) == (b.from, b.len);
         self.marks == o.marks
+            && self.names == o.names
+            && self.parts == o.parts
             && self.looped == o.looped
             && self.pieces.len() == o.pieces.len()
             && self.pieces.iter().zip(&o.pieces).all(|(a, b)| same(a, b))
@@ -101,7 +111,7 @@ pub fn length(pieces: &[Piece]) -> usize {
 impl Doc {
     pub fn new(s: Sample) -> Doc {
         let rate = s.rate;
-        Doc { rate, pieces: whole(s), marks: Vec::new(), looped: None }
+        Doc { rate, pieces: whole(s), ..Doc::default() }
     }
 
     pub fn len(&self) -> usize {
@@ -147,12 +157,16 @@ impl Doc {
             m if m > r.start => Some(r.start + ((m - r.start) as f64 * now as f64 / was as f64) as usize),
             m => Some(m),
         };
+        self.pins.iter_mut().for_each(|p| *p = to(*p).unwrap_or(r.start));
         self.marks = self.marks.iter().filter_map(|m| to(*m)).collect();
         self.marks.dedup();
-        self.looped = self.looped.take().and_then(|l| {
-            let (a, b) = (to(l.span.start).unwrap_or(r.start), to(l.span.end).unwrap_or(r.start));
-            (b > a + 1).then_some(Looped { span: a..b, ..l })
-        });
+        self.names = std::mem::take(&mut self.names).into_iter().filter_map(|(m, n)| Some((to(m)?, n))).collect();
+        let span = |s: &Range<usize>| {
+            let (a, b) = (to(s.start).unwrap_or(r.start), to(s.end).unwrap_or(r.start));
+            (b > a + 1).then_some(a..b)
+        };
+        self.looped = self.looped.take().and_then(|l| Some(Looped { span: span(&l.span)?, ..l }));
+        self.parts = self.parts.drain(..).filter_map(|p| Some(Part { span: span(&p.span)?, ..p })).collect();
     }
 
     /// Only `r` kept.
@@ -161,10 +175,37 @@ impl Doc {
         self.pieces = cut(&self.pieces, &r);
         self.marks.retain(|m| r.contains(m));
         self.marks.iter_mut().for_each(|m| *m -= r.start);
-        self.looped = self.looped.take().and_then(|l| {
-            let (a, b) = (l.span.start.max(r.start), l.span.end.min(r.end));
-            (b > a + 1).then(|| Looped { span: a - r.start..b - r.start, ..l })
-        });
+        self.pins.iter_mut().for_each(|p| *p = (*p).clamp(r.start, r.end) - r.start);
+        let names = self.names.range(r.clone()).map(|(m, n)| (m - r.start, n.clone())).collect();
+        self.names = names;
+        let span = |s: &Range<usize>| {
+            let (a, b) = (s.start.max(r.start), s.end.min(r.end));
+            (b > a + 1).then(|| a - r.start..b - r.start)
+        };
+        self.looped = self.looped.take().and_then(|l| Some(Looped { span: span(&l.span)?, ..l }));
+        self.parts = self.parts.drain(..).filter_map(|p| Some(Part { span: span(&p.span)?, ..p })).collect();
+    }
+
+    /// All that is marked in it, to be written with it. A mark on the very start parts nothing.
+    pub fn cues(&self) -> Cues {
+        Cues {
+            marks: self.marks.iter().copied().filter(|m| *m > 0).collect(),
+            names: self.names.clone(),
+            parts: self.parts.clone(),
+            looped: self.looped.clone(),
+        }
+    }
+
+    /// Takes in what is marked in the file it was read from, as far as it goes.
+    pub fn mark_as(&mut self, c: Cues) {
+        let n = self.len();
+        self.marks = c.marks;
+        self.marks.retain(|m| *m < n);
+        self.names = c.names;
+        self.names.retain(|m, _| *m < n);
+        self.parts = c.parts;
+        self.parts.retain(|p| p.span.end <= n);
+        self.looped = c.looped.filter(|l| l.span.end <= n);
     }
 
     /// `s` summed onto the sound from `at`, the document made longer where it reaches past the end.
@@ -191,6 +232,49 @@ impl Doc {
         } else {
             self.marks.insert(i, at.min(self.len()));
         }
+        self.known();
+    }
+
+    /// A mark that went takes its name along.
+    fn known(&mut self) {
+        let marks = &self.marks;
+        self.names.retain(|m, _| marks.binary_search(m).is_ok());
+    }
+
+    /// Mark `i` put at frame `to` under its own name; no further than its neighbours.
+    pub fn move_mark(&mut self, i: usize, to: usize) {
+        let Some(&was) = self.marks.get(i) else { return };
+        let lo = i.checked_sub(1).map_or(0, |k| self.marks[k] + 1);
+        let hi = self.marks.get(i + 1).map_or(self.len(), |m| m - 1);
+        let to = to.clamp(lo, hi.max(lo));
+        self.marks[i] = to;
+        if let Some(name) = self.names.remove(&was) {
+            self.names.insert(to, name);
+        }
+    }
+
+    /// The marks inside `r` put at `to`, one for one and with their names when they are as many.
+    pub fn place_marks(&mut self, r: &Range<usize>, to: &[usize]) {
+        let was: Vec<usize> = self.marks.iter().copied().filter(|m| *m > r.start && *m < r.end).collect();
+        let same = was.len() == to.len();
+        let names: Vec<_> = was.iter().zip(to).filter_map(|(m, to)| Some((*to, self.names.get(m)?.clone()))).collect();
+        self.set_marks(r, to.iter().copied());
+        if same {
+            self.names.extend(names);
+        }
+    }
+
+    /// `span` named as a part of its own, in place of one there already.
+    pub fn name_part(&mut self, span: Range<usize>, name: String) {
+        self.parts.retain(|p| p.span != span);
+        let i = self.parts.partition_point(|p| (p.span.start, p.span.end) < (span.start, span.end));
+        self.parts.insert(i, Part { span, name });
+    }
+
+    /// What `span` is called: its part's name, or that of the mark it starts on.
+    pub fn name_of(&self, span: &Range<usize>) -> Option<&str> {
+        let part = self.parts.iter().find(|p| p.span == *span).map(|p| p.name.as_str());
+        part.or_else(|| self.names.get(&span.start).map(String::as_str)).filter(|n| !n.is_empty())
     }
 
     /// The marks inside `r` replaced with `marks`.
@@ -199,6 +283,7 @@ impl Doc {
         self.marks.extend(marks.into_iter().filter(|m| r.contains(m)));
         self.marks.sort_unstable();
         self.marks.dedup();
+        self.known();
     }
 
     /// The spans between the marks inside `r`, its own ends included.
@@ -351,11 +436,12 @@ mod tests {
     #[test]
     fn cuts_and_pastes_move_sound_and_marks_without_copying_it() {
         let mut d = Doc::new(ramp(10));
-        d.marks = vec![2, 5, 8];
+        (d.marks, d.pins) = (vec![2, 5, 8], vec![0, 5, 8]);
         let clip = d.slice(3..6);
         d.replace(3..6, Vec::new());
         assert_eq!(heard(&d), [0.0, 1.0, 2.0, 6.0, 7.0, 8.0, 9.0]);
         assert_eq!(d.marks, [2, 5], "the one cut out goes, the one after moves");
+        assert_eq!(d.pins, [0, 3, 5], "a place cut out is where the cut was");
         d.replace(1..1, clip.clone());
         assert_eq!(heard(&d), [0.0, 3.0, 4.0, 5.0, 1.0, 2.0, 6.0, 7.0, 8.0, 9.0]);
         assert!(Arc::ptr_eq(&d.pieces[0].buf, &clip[0].buf), "still the same buffer");
@@ -377,6 +463,31 @@ mod tests {
         assert_eq!(d.looped, looped(0..30));
         d.replace(0..30, Vec::new());
         assert_eq!(d.looped, None);
+    }
+
+    #[test]
+    fn names_and_parts_go_with_their_sound() {
+        let mut d = Doc::new(ramp(100));
+        d.marks = vec![20, 50, 80];
+        d.names = BTreeMap::from([(20, "A".into()), (80, "C".into())]);
+        d.name_part(50..90, "Late".into());
+        d.name_part(10..40, "Early".into());
+        d.replace(0..10, Vec::new());
+        assert_eq!((d.names.get(&10).unwrap().as_str(), d.names.get(&70).unwrap().as_str()), ("A", "C"));
+        assert_eq!(d.parts.iter().map(|p| p.span.clone()).collect::<Vec<_>>(), [0..30, 40..80]);
+        assert_eq!((d.name_of(&(40..80)), d.name_of(&(10..40)), d.name_of(&(40..70))), (Some("Late"), Some("A"), None));
+        d.move_mark(0, 60);
+        assert_eq!((d.marks[0], d.names.get(&39).unwrap().as_str()), (39, "A"), "no further than the next");
+        d.toggle_mark(39, 2);
+        assert_eq!(d.names.len(), 1, "its name went with it");
+        d.place_marks(&(30..90), &[42, 71]);
+        assert_eq!((d.marks.clone(), d.names.get(&71).unwrap().as_str()), (vec![42, 71], "C"));
+        d.crop(70..90);
+        assert_eq!((d.marks.clone(), d.names.get(&1).unwrap().as_str()), (vec![1], "C"));
+        assert_eq!(d.parts, [Part { span: 0..10, name: "Late".into() }]);
+        let mut again = Doc::new(ramp(20));
+        again.mark_as(d.cues());
+        assert_eq!((again.marks, again.names, again.parts), (d.marks, d.names, d.parts));
     }
 
     #[test]

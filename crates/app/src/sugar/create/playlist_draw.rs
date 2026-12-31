@@ -1,7 +1,7 @@
 //! The SONG section drawn: its few buttons, the overview, the ruler and tempo lane, the tracks, and the clips with
 //! what is inside them.
 
-use super::playlist::{CLIP_TITLE, Hold, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tr};
+use super::playlist::{CLIP_TITLE, Hold, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tr, tempo_text};
 use super::playlist_menu::{Menu, roomy, tint};
 use super::*;
 use crate::create::look;
@@ -518,6 +518,22 @@ impl Create {
         }
     }
 
+    /// Where a sound of so many steps carried to `at` would go, drawn on the song, and that in words.
+    pub(super) fn drop_look(&self, p: &mut Painter, steps: u32, at: (f32, f32)) -> String {
+        let (from, track) = self.drop_spot(at);
+        let name = self.track_name(track);
+        if !self.free(track) {
+            return format!("{name} is locked");
+        }
+        let g = self.lanes;
+        let x = |step: f32| (g.r.x + (step - g.x0) * g.px).clamp(g.r.x, g.r.x + g.r.w);
+        let start = from as f32 / STEP as f32;
+        let (y, h) = self.track_box(track);
+        let (a, b, low) = (x(start), x(start + steps.max(1) as f32), (y + h).min(g.r.y + g.r.h));
+        p.outlined(a, y + 2.0, (b - a).max(3.0), (low - y - 5.0).max(3.0), 4.0, fade(SUGAR, 0x30), 1.5, SUGAR);
+        format!("{}, {name}", self.place_words(from))
+    }
+
     /// The song's tempo lane in `r` (the song from `x`): its curve, points and metre changes, named at the left.
     fn tempo_lane(&mut self, p: &mut Painter, s: &mut State, r: Rect, x: f32) {
         let (pr, px, x0) = (&self.project, self.song_px, self.song_x);
@@ -539,7 +555,7 @@ impl Create {
             let qx = lane.x + (step as f32 - x0) * px;
             if qx >= lane.x - 4.0 && qx <= lane.x + lane.w {
                 p.outlined(qx - 4.0, y(bpm) - 4.0, 8.0, 8.0, 4.0, kit::INK1, 2.0, TEMPO);
-                p.text(qx + 7.0, lane.y + 11.0, Style { colour: TEMPO, ..kit::CAPTION }, &format!("{bpm:.0}"));
+                p.text(qx + 7.0, lane.y + 11.0, Style { colour: TEMPO, ..kit::CAPTION }, &tempo_text(bpm));
             }
         }
         for &(step, (n, d)) in &pr.metre {

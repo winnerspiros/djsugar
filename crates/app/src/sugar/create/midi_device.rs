@@ -133,6 +133,7 @@ impl Create {
                 match tie_sets::read(&dir, &name, &key) {
                     Ok(ties) => {
                         say(s, format!("{} ties of {name} are on it", ties.len()));
+                        self.midi.panel.tie = None;
                         self.links().put_on(&key, ties);
                         self.keep_links();
                     }
