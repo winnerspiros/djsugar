@@ -523,7 +523,10 @@ impl Live {
     }
 
     pub fn stop(&self) {
-        self.turns.set(self.turns.get() + 1);
+        // A clock that stops after it says nothing new.
+        if self.playing() {
+            self.turns.set(self.turns.get() + 1);
+        }
         self.studio.stop();
         self.studio.send(Command::Panic);
     }
@@ -1157,6 +1160,9 @@ mod tests {
             assert!((at - want).abs() < 0.1, "{region:?} from {from}: {at}");
             live.stop();
             voice.render(&mut l, &mut r);
+            let turns = live.turns();
+            live.stop();
+            assert_eq!(live.turns(), turns, "stopped already");
         }
     }
 

@@ -869,6 +869,7 @@ impl Create {
                 };
             }
             Cr::NewArrangement => {
+                self.midi.paused = None;
                 self.edit();
                 self.project.add_arrangement();
                 self.choose(Vec::new(), None);

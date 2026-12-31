@@ -47,12 +47,12 @@ pub fn ways_file() -> Option<std::path::PathBuf> {
     crate::store::dir().map(|d| d.join("create-keys.txt"))
 }
 
-/// What played when it was paused, in which arrangement and with the cursor where, the step it had come to, and the
-/// studio's count of times it was played or stopped.
+/// What played when it was paused and how, with the cursor where, the step it had come to, and the studio's count of
+/// times it was played or stopped.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Paused {
     what: What,
-    arrangement: usize,
+    plan: Plan,
     cursor: u32,
     at: f32,
     turns: u32,
@@ -716,10 +716,13 @@ impl Create {
     fn halt(&mut self, pause: bool) {
         let at = self.playhead();
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
+            let counting = live.counting().is_some();
             live.stop();
             let turns = live.turns();
-            let (what, arrangement, cursor) = (self.what(), self.project.arrangement, self.cursor);
-            self.midi.paused = at.filter(|_| pause).map(|at| Paused { what, arrangement, cursor, at, turns });
+            let (what, plan, cursor) = (self.what(), live.planned(), self.cursor);
+            // Still counting in, there is nothing to go on with: it is counted in again.
+            let at = at.filter(|_| pause && !counting);
+            self.midi.paused = at.map(|at| Paused { what, plan, cursor, at, turns });
         } else if !pause {
             self.midi.paused = None;
         }
@@ -727,15 +730,14 @@ impl Create {
 
     /// Whether nothing was played, stopped, moved or opened since it was paused.
     fn still_paused(&self, p: &Paused) -> bool {
-        let here = (self.what(), self.project.arrangement, self.cursor);
-        (p.what, p.arrangement, p.cursor) == here && self.live.as_ref().is_some_and(|l| l.turns() == p.turns)
+        (p.what, p.cursor) == (self.what(), self.cursor) && self.live.as_ref().is_some_and(|l| l.turns() == p.turns)
     }
 
     /// Plays on from where it was paused, at once: it is the same pass that goes on, so no bar is counted in and what
-    /// was launched stays as it was laid.
+    /// was launched stays as it was laid. It starts where it did, wherever the cursor went while it played.
     fn resume(&mut self, s: &mut State, paused: Option<Paused>) {
-        let Some(Paused { what, at, .. }) = paused else { return };
-        let plan = Plan { lead: 0, ..self.plan(true) };
+        let Some(Paused { what, plan, at, .. }) = paused else { return };
+        let plan = Plan { lead: 0, click: self.click, ..plan };
         if self.start(s)
             && let Some(live) = &mut self.live
         {
@@ -1067,7 +1069,7 @@ mod tests {
         assert_eq!(c.pressed("Keys", [0x90, 40, 90]), ["play"]);
         c.midi.devices.set("Keys", |d| d.knobs = false);
         assert!(c.pressed("Keys", [0x90, 40, 90]).is_empty());
-        let paused = Some(Paused { what: What::Song, arrangement: 0, cursor: 0, at: 20.0, turns: 0 });
+        let paused = Some(Paused { what: What::Song, plan: Plan::default(), cursor: 0, at: 20.0, turns: 0 });
         c.midi.paused = paused;
         c.halt(true);
         assert_eq!(c.midi.paused, paused, "paused already");
