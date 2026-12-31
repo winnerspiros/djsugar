@@ -71,6 +71,24 @@ pub enum Engine {
     Epiano,
 }
 
+impl Engine {
+    /// What a browser calls the instrument behind a preset.
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::Synth => "Classic",
+            Engine::Bass808 => "808",
+            Engine::Drums => "Kit",
+            Engine::Deep => "Deep",
+            Engine::Trio => "Trio",
+            Engine::Bass => "Bass",
+            Engine::Struck => "Struck",
+            Engine::Organ => "Organ",
+            Engine::Drum => "Drum",
+            Engine::Epiano => "Electric",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Preset {
     pub name: &'static str,
