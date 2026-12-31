@@ -166,6 +166,8 @@ pub struct Organ {
     rotary: Rotary,
     /// A note's modulation has the speaker turning fast.
     fast: bool,
+    /// It was asked to since the last frame heard: other notes of the same chord do not take that back.
+    asked: bool,
     /// Frames since anything sounded.
     quiet: usize,
 }
@@ -200,6 +202,7 @@ impl Organ {
             scan: 0.0,
             rotary,
             fast: false,
+            asked: false,
             quiet: 0,
         };
         o.quiet = o.tail();
@@ -295,7 +298,8 @@ impl Instrument for Organ {
             self.perc[w] += gain * self.taper[w];
         }
         // The next note without modulation lets the speaker slow down again.
-        if std::mem::take(&mut self.fast) {
+        if self.fast && !self.asked {
+            self.fast = false;
             self.speaker();
         }
         self.tick = (self.tick + 0.5 * gain).min(1.0);
@@ -328,8 +332,10 @@ impl Instrument for Organ {
             self.bend = bend;
             self.retune = true;
         }
-        if (slide > FASTER) != self.fast {
-            self.fast = !self.fast;
+        let fast = slide > FASTER || self.asked;
+        self.asked = fast && (self.asked || !self.fast);
+        if fast != self.fast {
+            self.fast = fast;
             self.speaker();
         }
     }
@@ -353,6 +359,7 @@ impl Instrument for Organ {
     }
 
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.asked = false;
         if self.idle() {
             return;
         }
@@ -627,8 +634,10 @@ mod tests {
         o.expression(60, 0.0, 0.0, 0.5);
         assert!(!o.fast, "a pad's slide at rest asks for nothing");
         o.expression(60, 0.0, 0.0, 1.0);
-        assert!(o.fast);
         o.note_on(64, 1.0);
+        assert!(o.fast, "a plain note of the same chord does not take it back");
+        render(&mut o, 64);
+        o.note_on(67, 1.0);
         assert!(!o.fast);
     }
 }

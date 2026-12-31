@@ -107,8 +107,8 @@ pub struct Panel {
     looking: Option<Arc<Mutex<Option<Look>>>>,
     split: Option<(String, Arc<Mutex<Option<Split>>>)>,
     pub(super) keeping: Option<super::sound_keep::Keeping>,
-    /// The drum last put in key: its channel's id, where that left its pitch, and where it was.
-    pub(super) keyed: Option<(u16, f32, f32)>,
+    /// The drum last put in key.
+    pub(super) keyed: Option<super::sound_keep::Keyed>,
     wave: Rect,
     /// The trim edge a drag on the waveform holds: start or end.
     holding_end: bool,
@@ -391,7 +391,8 @@ impl Create {
         if named {
             ch.name = p.name.to_owned();
         }
-        ch.sound = Sound::Preset(n as u16);
+        // Knobs turned on the sound before were its own.
+        self.project.set_sound(self.channel, Sound::Preset(n as u16));
         // Among the favourites, a preset of another family leaves them shown.
         if self.panel.family < STARRED {
             self.panel.family = family_index(p.family);
@@ -563,6 +564,7 @@ impl Create {
             }
         }
         self.look_tick();
+        self.heard_note.collect();
         self.keep_tick(s);
         let Some((title, slot)) = &self.panel.split else { return };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };

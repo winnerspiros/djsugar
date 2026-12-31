@@ -126,6 +126,17 @@ fn fall(u: f32, curve: f32) -> f32 {
     (fast_exp2(-k * u) - end) / (1.0 - end)
 }
 
+/// The key that sounds as `key` does with the knobs `at` gives, but without being put octaves lower to stay under.
+pub fn unfolded(at: impl Fn(usize) -> f32, key: u8) -> u8 {
+    let mut key = key;
+    // Keys that follow by less than a semitone each have no such key.
+    while at(TRACK) > 0.99 && at(UNDER) < 127.0 && key >= 12 && at(PITCH) + f32::from(key) - f32::from(HOME) > at(UNDER)
+    {
+        key -= 12;
+    }
+    key
+}
+
 /// A hit's two curves: the picture draws what the sound plays.
 #[derive(Clone, Copy, Debug)]
 pub struct Curves {
@@ -235,6 +246,15 @@ struct Hit {
     wait: f32,
 }
 
+/// A key held down, and how its note is played: it sounds so again when what was played over it is let go.
+#[derive(Clone, Copy, Debug, Default)]
+struct Down {
+    key: u8,
+    gain: f32,
+    pan: f32,
+    bend: f32,
+}
+
 #[derive(Debug)]
 pub struct Boom {
     rate: f32,
@@ -242,7 +262,7 @@ pub struct Boom {
     hits: [Hit; HITS],
     /// The hit that sounds, among them.
     now: usize,
-    keys: [u8; HELD],
+    keys: [Down; HELD],
     down: usize,
     noise: Noise,
     weight: Biquad,
@@ -278,7 +298,7 @@ impl Boom {
             p: PARAMS.map(|d| d.default),
             hits: [Hit::default(); HITS],
             now: 0,
-            keys: [0; HELD],
+            keys: [Down::default(); HELD],
             down: 0,
             noise: Noise::default(),
             weight: Biquad::default(),
@@ -312,7 +332,7 @@ impl Boom {
 
     /// Takes `key` out of those held.
     fn forget(&mut self, key: u8) {
-        if let Some(at) = self.keys[..self.down].iter().position(|k| *k == key) {
+        if let Some(at) = self.keys[..self.down].iter().position(|k| k.key == key) {
             self.keys[at..self.down].rotate_left(1);
             self.down -= 1;
         }
@@ -324,17 +344,14 @@ impl Boom {
     }
 
     /// Carries the sounding hit over to `key`, by as much as the keys are apart whatever octave it sounds in.
-    fn slide_to(&mut self, key: u8, struck: Option<f32>) {
-        let (track, again) = (self.p[TRACK], self.p[OVER] >= 0.5 && struck.is_some());
+    fn slide_to(&mut self, Down { key, gain, pan, bend }: Down, struck: bool) {
+        let (track, again) = (self.p[TRACK], self.p[OVER] >= 0.5 && struck);
         let glide = seconds(self.p[GLIDE]);
         let curves = Curves::new(|i| self.p[i]);
         let h = &mut self.hits[self.now];
-        let mut there = h.from + (h.to - h.from) * h.slid;
-        if let Some(gain) = struck {
-            // The new note is played as it says; how the one before was bent and placed ends with it.
-            there += h.bend;
-            (h.gain, h.bend, h.pan) = (gain, 0.0, 0.0);
-        }
+        // The note slid to is played as it says; how the one before was bent and placed ends with it.
+        let there = h.from + (h.to - h.from) * h.slid + h.bend - bend;
+        (h.gain, h.bend, h.pan) = (gain, bend, pan);
         (h.from, h.to) = (there, h.to + (f32::from(key) - f32::from(h.key)) * track);
         h.slid = if glide > 1e-4 { 0.0 } else { 1.0 };
         (h.key, h.held) = (key, true);
@@ -375,12 +392,12 @@ impl Instrument for Boom {
             self.keys.rotate_left(1);
             self.down -= 1;
         }
-        self.keys[self.down] = key;
+        self.keys[self.down] = Down { key, gain, ..Down::default() };
         self.down += 1;
         self.quiet = 0;
         let h = &self.hits[self.now];
         if self.slides() && h.on && h.held && !h.cut && h.key != key {
-            return self.slide_to(key, Some(gain));
+            return self.slide_to(self.keys[self.down - 1], true);
         }
         self.hits.iter_mut().for_each(|h| h.cut = true);
         // The quietest gives way: with several cut short at once, one that is all but over.
@@ -412,7 +429,7 @@ impl Instrument for Boom {
         }
         // Back to a key still held under it.
         match self.down.checked_sub(1).map(|i| self.keys[i]) {
-            Some(under) if self.slides() => self.slide_to(under, None),
+            Some(under) if self.slides() => self.slide_to(under, false),
             _ => self.hits[self.now].held = false,
         }
     }
@@ -423,11 +440,14 @@ impl Instrument for Boom {
     }
 
     fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
+        self.keys[..self.down].iter_mut().filter(|k| k.key == key).for_each(|k| k.bend = bend);
         self.hits.iter_mut().filter(|h| h.key == key && h.held).for_each(|h| h.bend = bend);
     }
 
     fn pan(&mut self, key: u8, pan: f32) {
-        self.hits.iter_mut().filter(|h| h.key == key && h.held).for_each(|h| h.pan = pan.clamp(-1.0, 1.0));
+        let pan = pan.clamp(-1.0, 1.0);
+        self.keys[..self.down].iter_mut().filter(|k| k.key == key).for_each(|k| k.pan = pan);
+        self.hits.iter_mut().filter(|h| h.key == key && h.held).for_each(|h| h.pan = pan);
     }
 
     fn idle(&self) -> bool {
@@ -716,7 +736,12 @@ mod tests {
         assert!((key_of(&l2[12_000..]) - 43.0).abs() < 0.05, "in tune: {}", key_of(&l2[12_000..]));
         assert!((peak(&l2[12_000..]) - peak(&r2[12_000..])).abs() < 1e-3, "in the middle");
         assert!(peak(&l2[12_000..]) > 2.5 * peak(&l[12_000..]), "as hard as it was played");
-        assert!(jump(&[l, l2].concat()) < 0.03 && jump(&[r, r2].concat()) < 0.03, "none of it clicks");
+        // Let go, the key still held is as it was before.
+        b.note_off(43);
+        let [l3, r3] = render(&mut b, 24_000);
+        assert!((key_of(&l3[12_000..]) - 36.5).abs() < 0.05 && peak(&r3[12_000..]) < 1e-3);
+        assert!((peak(&l3[12_000..]) / peak(&l[12_000..]) - 1.0).abs() < 0.02);
+        assert!(jump(&[l, l2, l3].concat()) < 0.03 && jump(&[r, r2, r3].concat()) < 0.03, "none of it clicks");
     }
 
     #[test]
