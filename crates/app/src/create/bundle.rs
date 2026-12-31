@@ -24,14 +24,29 @@ pub(super) fn strings(v: &mut Value, f: &mut impl FnMut(&mut String)) {
     }
 }
 
+/// The files of `p` that hold many sounds: its multi-samples, and those a pad or a zone plays one sound of.
+fn of_many(p: &Project) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for c in &p.channels {
+        let mut sound = c.sound.clone();
+        let single = |f: &&mut PathBuf| !crate::library::is_audio(f);
+        match &mut sound {
+            Sound::Multi(path, _) => out.push(path.clone()),
+            Sound::Kit(k) => out.extend(k.files().filter(single).map(|f| f.clone())),
+            Sound::Zones(m) => out.extend(m.files().filter(single).map(|f| f.clone())),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Writes `p` and the sounds it names to `to`; how many sounds, and those that are gone.
 pub fn pack(p: &Project, to: &Path) -> Result<(usize, Vec<PathBuf>), String> {
     let mut json = p.to_json();
     let (mut names, mut gone): (HashMap<PathBuf, String>, Vec<PathBuf>) = (HashMap::new(), Vec::new());
     // The multi-samples, each in a folder of its own with all it plays: where it goes, by where it is.
     let (mut multis, mut folders, mut parts): (HashMap<String, String>, Vec<String>, Vec<_>) = Default::default();
-    for c in &p.channels {
-        let Sound::Multi(path, _) = &c.sound else { continue };
+    for path in &of_many(p) {
         let own = path.to_string_lossy().into_owned();
         if own.is_empty() || multis.contains_key(&own) || gone.contains(path) {
             continue;
@@ -207,9 +222,14 @@ mod tests {
         for (n, at) in [&map, &dir.join("Keys"), &lib, &map, &dir.join("no.sfz")].into_iter().enumerate() {
             p.add_channel(&n.to_string(), Sound::Multi(at.clone(), 0));
         }
+        // Zones laid by hand: a recording of their own, and a sound out of the library.
+        let (own, mut zones) = (sound("Songs/own.wav"), pads::Map::default());
+        zones.add("Own", pads::Source::File(own), 60);
+        zones.add("Kick", pads::Source::Of { file: lib.clone(), preset: 0, sound: 0 }, 72);
+        p.add_channel("By hand", Sound::Zones(zones));
         let zip = dir.join("Beat.zip");
         let (count, gone) = pack(&p, &zip).unwrap();
-        assert_eq!((count, gone), (4, vec![dir.join("Lib/Presets/gone.wav"), dir.join("no.sfz")]));
+        assert_eq!((count, gone), (5, vec![dir.join("Lib/Presets/gone.wav"), dir.join("no.sfz")]));
         let load = |p: &Project, n: usize| match &p.channels[first + n].sound {
             Sound::Multi(at, 0) => (at.clone(), pads::load(at, 0).map(|l| (l.regions, l.sounds.len()))),
             other => panic!("{other:?}"),
@@ -225,8 +245,31 @@ mod tests {
             assert!(n == 4 || now.is_some() && at.starts_with(dir.join("out/Beat")), "{}", at.display());
         }
         assert_eq!(load(&q, 0).0, load(&q, 3).0, "one map played twice is kept once");
+        let Sound::Zones(mut zones) = q.channels[first + 5].sound.clone() else { panic!("zones") };
+        assert!(zones.files().all(|f| f.starts_with(dir.join("out/Beat")) && f.is_file()), "{zones:?}");
+        let pads::Source::Of { file, .. } = &zones.zones[1].source else { panic!("{zones:?}") };
+        assert_eq!(*file, load(&q, 2).0, "the library beside its own channel's, once");
         let said = std::fs::read_to_string(load(&q, 0).0).unwrap();
         assert!(!said.contains("Songs"), "no word of where it was: {said}");
+        // Zones laid out by hand take along the files they play and the multi-samples they take sounds from.
+        std::fs::create_dir_all(dir.join("Own")).unwrap();
+        let (own, font) = (sound("Own/low.wav"), dir.join("Fonts/Piano.sf2"));
+        std::fs::create_dir_all(font.parent().unwrap()).unwrap();
+        std::fs::write(&font, b"RIFF").unwrap();
+        let mut map = pads::Map::default();
+        map.add("Low", pads::Source::File(own), 36);
+        map.add("High", pads::Source::Of { file: font.clone(), preset: 0, sound: 2 }, 72);
+        let mut p = Project::default();
+        let c = p.add_channel("Own keys", Sound::Zones(map));
+        let zip = dir.join("Zones.zip");
+        assert_eq!(pack(&p, &zip).unwrap(), (2, Vec::new()));
+        std::fs::remove_dir_all(dir.join("Own")).unwrap();
+        std::fs::remove_dir_all(dir.join("Fonts")).unwrap();
+        let (q, _) = open(&zip, &dir.join("out")).unwrap();
+        let Sound::Zones(map) = &q.channels[c].sound else { panic!("zones") };
+        let files: Vec<PathBuf> = map.clone().files().map(|f| f.clone()).collect();
+        assert!(files.iter().all(|f| f.is_file() && f.starts_with(dir.join("out/Zones"))), "{files:?}");
+        assert!(matches!(&map.zones[1].source, pads::Source::Of { preset: 0, sound: 2, .. }));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

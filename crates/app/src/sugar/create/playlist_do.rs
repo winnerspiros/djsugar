@@ -1,7 +1,7 @@
 //! What the SONG section's buttons, lists and keys do: to the chosen clips, a track, a marker's section, the song's
 //! time and its arrangements, and a performance launched live.
 
-use super::playlist::{Ar, Ct, Hold, Kn, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, Tm, Tr};
+use super::playlist::{Ar, Ct, Hold, Home, Kn, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, Tm, Tr};
 use super::playlist_perf::{MOTIONS, SYNC};
 use super::*;
 use crate::create::{SIZES, Track};
@@ -357,18 +357,7 @@ impl Create {
     fn pattern_now(&self, n: usize) -> Option<usize> {
         let all = &self.project.patterns;
         let Some(was) = self.list.copied_of.get(&n) else { return (n < all.len()).then_some(n) };
-        let named = |p: &crate::create::Pattern| p.name == was.name;
-        let plays = |p: &crate::create::Pattern| (&p.steps, &p.notes, p.len) == (&was.steps, &was.notes, was.len);
-        let here = |is: &dyn Fn(&crate::create::Pattern) -> bool| all.get(n).is_some_and(is).then_some(n);
-        // By both its name and its notes, then by one of them, where it was before elsewhere. Renamed and changed as
-        // well, it is told by none having come or gone.
-        here(&|p| named(p) && plays(p))
-            .or_else(|| all.iter().position(|p| named(p) && plays(p)))
-            .or_else(|| here(&named))
-            .or_else(|| all.iter().position(named))
-            .or_else(|| here(&plays))
-            .or_else(|| all.iter().position(plays))
-            .or((all.len() == self.list.copied_among).then_some(n))
+        found_again(all, was, n, self.list.copied_among)
     }
 
     /// Another project is about to be opened: what was chosen, launched or on its way for this one is let go. A copied
@@ -552,11 +541,6 @@ impl Create {
                 p.open_arrangement(if n == 0 { 1 } else { n - 1 });
                 p.arrangements.remove(n);
                 p.arrangement -= usize::from(p.arrangement > n);
-                // What is on its way for one of the others finds it by its new number, for this one nowhere.
-                let bounce = self.list.bounce.as_mut().map(|b| &mut b.3);
-                for k in bounce.into_iter().chain(self.list.stems.as_mut().map(|x| &mut x.3)) {
-                    *k = if *k == n { usize::MAX } else { *k - usize::from(*k > n) };
-                }
             }
             Ar::Remove => {}
         }
@@ -615,18 +599,18 @@ impl Create {
         let master = crate::create::Strip::new("Master");
         p.strips[0] = crate::create::Strip { volume: 1.0, ..master };
         let name = format!("{} bounce", stem(std::path::Path::new(&self.clip_name(v[0]))));
-        let job: Job = Arc::default();
+        let job = super::playlist::Bounced::default();
         let put = job.clone();
         let label = name.clone();
         std::thread::spawn(move || {
-            let got = render_bounce(&p, (from, to), &dir, &label);
+            let got = render_bounce(&p, None, (from, to), &dir, &label);
             if let Ok(mut g) = put.lock() {
                 *g = Some(got);
             }
         });
         let clip = Clip::new(track, from, to - from, Kind::Audio(PathBuf::new()));
         let from = v.iter().map(|&i| self.project.clips[i].clone()).collect();
-        self.list.bounce = Some((job, from, clip, self.project.arrangement));
+        self.list.bounce = Some((job, from, clip, self.arrangement_open()));
         say(s, format!("Making {name}..."));
     }
 
@@ -639,14 +623,15 @@ impl Create {
         let Some((job, ..)) = &self.list.bounce else { return };
         let Some(got) = job.lock().ok().and_then(|mut g| g.take()) else { return };
         let Some((_, v, mut clip, arrangement)) = self.list.bounce.take() else { return };
-        let path = match got {
-            Ok(path) => path,
+        let (path, gain) = match got {
+            Ok(made) => made,
             Err(e) => return say(s, e),
         };
-        if arrangement >= self.project.arrangements.len() {
-            return say(s, format!("Its arrangement was deleted: the sound is {}", path.display()));
-        }
+        let Some(arrangement) = self.arrangement_at(arrangement) else {
+            return say(s, format!("What it was made for is gone: the sound is {}", path.display()));
+        };
         self.edit();
+        clip.gain = gain;
         self.in_arrangement(arrangement, |c| {
             // Those still there as they were, wherever they are among the clips now.
             for was in v {
@@ -678,13 +663,7 @@ impl Create {
     pub(super) fn patterns_went(&mut self, was: Option<Vec<crate::create::Pattern>>) {
         let Some(was) = was.filter(|was| *was != self.project.patterns) else { return };
         let all = &self.project.patterns;
-        let went = |(k, p): (usize, &crate::create::Pattern)| {
-            let named = |q: &crate::create::Pattern| q.name == p.name;
-            let same = all.get(k).filter(|q| *q == p).map(|_| k).or_else(|| all.iter().position(|q| q == p));
-            let by_name = || all.get(k).filter(|q| named(q)).map(|_| k).or_else(|| all.iter().position(named));
-            same.or_else(by_name).or((all.len() == was.len()).then_some(k))
-        };
-        let at: Vec<Option<usize>> = was.iter().enumerate().map(went).collect();
+        let at: Vec<Option<usize>> = was.iter().enumerate().map(|(k, p)| found_again(all, p, k, was.len())).collect();
         let at = |k: usize| at.get(k).copied().flatten();
         self.list.perf.renumber(at);
         self.project.stage.retain_mut(|c| match &mut c.kind {
@@ -693,13 +672,23 @@ impl Create {
         });
     }
 
+    /// The song open and the number of its arrangement open, for work that ends when others may be.
+    pub(super) fn arrangement_open(&self) -> Home {
+        (self.history.song(), self.project.arrangements[self.project.arrangement].id)
+    }
+
+    /// Where that arrangement is; None when it is gone, or its song is.
+    pub(super) fn arrangement_at(&self, (song, id): Home) -> Option<usize> {
+        self.project.arrangements.iter().position(|a| a.id == id).filter(|_| self.history.song() == song)
+    }
+
     /// The clips of arrangement `n`, open or not.
     pub(super) fn clips_in(&self, n: usize) -> &[Clip] {
         let p = &self.project;
         if n == p.arrangement { &p.clips } else { p.arrangements.get(n).map_or(&[], |a| &a.clips) }
     }
 
-    /// Has `f` done in arrangement `n`, or in the one open when that is gone, which is the one open afterwards.
+    /// Has `f` done in arrangement `n`; the one open now is open afterwards.
     pub(super) fn in_arrangement(&mut self, n: usize, f: impl FnOnce(&mut Self)) {
         let open = self.project.arrangement;
         self.project.open_arrangement(n);
@@ -722,18 +711,33 @@ impl Create {
     }
 }
 
+/// Where in `all` the pattern is that was `was`, at `n` of `among`: told by both its name and its notes, then by one of
+/// them, there before elsewhere. Renamed and changed as well, it is told by none having come or gone.
+fn found_again(all: &[crate::create::Pattern], was: &crate::create::Pattern, n: usize, among: usize) -> Option<usize> {
+    let named = |p: &crate::create::Pattern| p.name == was.name;
+    let plays = |p: &crate::create::Pattern| (&p.steps, &p.notes, p.len) == (&was.steps, &was.notes, was.len);
+    let find = |is: &dyn Fn(&crate::create::Pattern) -> bool| {
+        all.get(n).is_some_and(is).then_some(n).or_else(|| all.iter().position(is))
+    };
+    let both = |p: &crate::create::Pattern| named(p) && plays(p);
+    find(&both).or_else(|| find(&named)).or_else(|| find(&plays)).or((all.len() == among).then_some(n))
+}
+
 /// The pattern a clip plays, by its place.
 fn pattern_of(c: &Clip) -> Option<usize> {
     if let Kind::Pattern(n) = c.kind { Some(n) } else { None }
 }
 
-/// `p`'s clips from step `from` to `to` played into a lossless file in `dir`.
+/// `p`'s clips from step `from` to `to` played into a lossless file in `dir`, as mixer strip `strip` puts them out or,
+/// without one, the master. Also the gain a clip of the file needs: a mix over full scale is written lower, so that
+/// none of it is cut off.
 pub(super) fn render_bounce(
     p: &crate::create::Project,
+    strip: Option<usize>,
     (from, to): (u32, u32),
     dir: &std::path::Path,
     name: &str,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, f32), String> {
     use djsugar_studio as studio;
     let err = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(err)?;
@@ -741,17 +745,24 @@ pub(super) fn render_bounce(
     let rate = format.rate(render::RATE);
     let b = render::to_studio(p, &p.clips, 0, &mut render::Decoded::default());
     let tick = |step: u32| i64::from(step * STEP) * render::TICK;
-    let setup = studio::Setup::new(rate as f32);
-    let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (tick(from), tick(to)), 0.0);
-    let frames: Vec<f32> = out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect();
-    if frames.iter().all(|v| v.abs() < 1e-4) {
-        return Err("Those clips are silent: nothing to bounce".into());
+    let setup = render::setup(rate as f32);
+    let target = strip.and_then(|i| b.strips.get(i)).map_or(studio::Target::Master, |&id| studio::Target::Stem(id));
+    let out = studio::render(&b.project, &b.bank, &setup, target, (tick(from), tick(to)), 0.0);
+    let mut frames: Vec<f32> = out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect();
+    let peak = frames.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    if peak < 1e-4 {
+        return Err("Nothing sounds there: nothing to bounce".into());
+    }
+    // A clip's gain goes no higher.
+    let gain = peak.clamp(1.0, 4.0);
+    if gain > 1.0 {
+        frames.iter_mut().for_each(|v| *v /= gain);
     }
     let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' { c } else { '_' }).collect();
     let path = (1..).map(|n| dir.join(format!("{clean} {n}.{}", format.extension()))).find(|f| !f.exists());
     let path = path.unwrap_or_else(|| dir.join(clean));
     djsugar_engine::audio_out::write_file(&path, format, rate, &frames).map_err(err)?;
-    Ok(path)
+    Ok((path, gain))
 }
 
 /// Opens an empty track at `n`, those from there on moving down.
