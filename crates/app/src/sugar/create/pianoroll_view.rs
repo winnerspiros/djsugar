@@ -386,6 +386,10 @@ impl Create {
                     ("At once", quicks),
                     ("Feel", names(&feels, usize::MAX, Pr::Feel)),
                     ("Make notes", catch),
+                    (
+                        "Time",
+                        vec![one("Insert space", false, Pr::Space(true)), one("Delete space", false, Pr::Space(false))],
+                    ),
                 ]
             }
             Menu::Phrases => {
@@ -396,7 +400,8 @@ impl Create {
                     (_, true) => "A tap takes it away for good",
                     _ => "A tap puts it in at the marker",
                 };
-                let mut acts = vec![one("Keep these notes", false, Pr::Keep)];
+                let mut acts =
+                    vec![one("Keep these notes", false, Pr::Keep), one("Keep as a MIDI file", false, Pr::KeepMidi)];
                 if !kept.is_empty() {
                     acts.push(one("Forget", roll.forget, Pr::Forget));
                 }
@@ -413,7 +418,14 @@ impl Create {
                         one("Lane size", roll.lane_size > 0.0, Pr::LaneSize),
                     ],
                 ),
-                ("Play", vec![one("Hear notes", roll.aloud, Pr::Aloud), one("Type notes", roll.typing, Pr::Typing)]),
+                (
+                    "Play",
+                    vec![
+                        one("Hear notes", roll.aloud, Pr::Aloud),
+                        one("Type notes", roll.typing, Pr::Typing),
+                        one("Record replaces", self.midi.recording.replace, Pr::Replace),
+                    ],
+                ),
             ],
             Menu::Lane => vec![
                 ("Lane", names(&LANES, roll.lane, Pr::LaneKind)),
