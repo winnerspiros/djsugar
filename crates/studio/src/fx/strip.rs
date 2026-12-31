@@ -9,7 +9,7 @@ use crate::param::{Desc, desc};
 
 pub const STRIP_PARAMS: [Desc; 17] = [
     desc("Low cut", 10.0, 1000.0, 10.0),
-    desc("Gate threshold", -80.0, 0.0, -80.0),
+    desc("Gate", -80.0, 0.0, -80.0),
     desc("Low freq", 20.0, 1000.0, 100.0),
     desc("Low gain", -24.0, 24.0, 0.0),
     desc("Mid freq", 40.0, 16_000.0, 1000.0),

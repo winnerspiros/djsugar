@@ -717,7 +717,7 @@ impl Create {
             Drop::Loose => None,
         };
         if let Some(r) = place {
-            p.outlined(r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h - 6.0, R2, fade(SUGAR, 0x24), 1.5, fade(SUGAR, 0xc0));
+            p.outlined(r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h - 6.0, R2, fade(SUGAR, 0x10), 1.5, fade(SUGAR, 0xc0));
         }
         for (m, d) in self.marks(v, at) {
             let on = d == drop;

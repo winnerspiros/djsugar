@@ -588,7 +588,8 @@ impl Sampler {
         let looping = if b - a < 8 { Looping::Off } else { looping };
         let fade = match looping {
             Looping::Forward | Looping::Held => {
-                ((self.p[LOOP_FADE] * 0.001 * z.sample.rate) as usize).min(a).min((b - a) / 2)
+                let fade = if z.region.loop_fade > 0.0 { z.region.loop_fade } else { self.p[LOOP_FADE] };
+                ((fade * 0.001 * z.sample.rate) as usize).min(a).min((b - a) / 2)
             }
             _ => 0,
         };

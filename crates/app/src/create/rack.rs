@@ -14,7 +14,7 @@ use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kin
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
 use super::devices::To;
-use super::pads::Kit;
+use super::pads::{Kit, Map};
 use super::render::TICK;
 use super::sound::{Edit, Slicing};
 use super::{Kind, PPQ, Project, STEP};
@@ -46,6 +46,8 @@ pub enum Sound {
     Table(PathBuf),
     /// The deep synth with a wavetable drawn or taken in, kept in the project itself.
     Wave(Arc<Sheet>),
+    /// A multi-sample laid out by hand.
+    Zones(Map),
     /// The additive synth playing a sound file by its partials.
     Partials(PathBuf),
     /// The grain player holding a place in a sound file.
@@ -454,7 +456,9 @@ impl Channel {
                 spec
             }
             Sound::Sample(..) => InstrumentSpec::new(Inst::Sampler { sample: 0, slices: Vec::new() }),
-            Sound::Kit(_) | Sound::Multi(..) => InstrumentSpec::new(Inst::Zones { regions: Vec::new() }),
+            Sound::Kit(_) | Sound::Multi(..) | Sound::Zones(_) => {
+                InstrumentSpec::new(Inst::Zones { regions: Vec::new() })
+            }
             Sound::Table(_) | Sound::Wave(_) => own_table(),
             Sound::Partials(_) => own_partials(),
             Sound::Grains(_) => InstrumentSpec::new(Inst::Grains { sample: None }),

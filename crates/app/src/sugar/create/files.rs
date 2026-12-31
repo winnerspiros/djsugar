@@ -244,6 +244,7 @@ impl Create {
                 let was = self.history.song;
                 if self.history.jump(i, &mut self.project) {
                     self.patterns_went(launched);
+                    self.list.perf.relight(&mut self.project);
                     self.panel.keeping = None;
                     self.dirty = true;
                     self.song_changed(was);
@@ -306,10 +307,12 @@ impl Create {
         self.panel.keeping = None;
         self.rec_let_go();
         self.editor.let_go();
+        self.zones.let_go();
         self.panel.keyed.clear();
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.look_for_sounds(false);
         self.unpause();
+        self.roll.part = None;
         self.saved();
         self.clamp();
     }

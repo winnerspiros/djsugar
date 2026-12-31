@@ -1102,7 +1102,7 @@ impl Create {
         if let Some(k) = self.rec.keeping.take() {
             self.rec.lost = k.safe;
         }
-        if let Some(t) = self.rec.taking.take_if(|t| matches!(t.dest, Dest::Song(_))) {
+        if let Some(t) = self.rec.taking.take_if(|t| t.dest != Dest::Editor) {
             if let Some(tape) = &self.rec.tape {
                 tape.cut();
             }
@@ -1110,6 +1110,9 @@ impl Create {
                 desk.note(None);
             }
             self.rec.lost = t.safe;
+            if !self.rec.open {
+                self.line_down();
+            }
         }
     }
 

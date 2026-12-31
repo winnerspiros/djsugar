@@ -95,6 +95,7 @@ mod transport;
 mod wave;
 mod wave_draw;
 pub(crate) mod windows;
+mod zones;
 use crate::create::arrange;
 use crate::create::ideas;
 use crate::create::live::Live;
@@ -227,6 +228,7 @@ pub enum Cr {
     Wave(wave::Wt),
     /// The pads, slices and multi-samples of the SOUND section.
     Pads(pads::Pd),
+    Zones(zones::Zn),
     /// An empty pattern's invite: the starter beat put in its steps.
     Starter,
     /// The next style's beat.
@@ -338,8 +340,6 @@ impl Grid {
     }
 }
 
-type Job = Arc<Mutex<Option<Result<PathBuf, String>>>>;
-
 /// Create's own state, one field of `State`.
 #[derive(Debug)]
 pub struct Create {
@@ -400,6 +400,7 @@ pub struct Create {
     panel: sound::Panel,
     wave: Box<wave::Page>,
     pads: Box<pads::Panel>,
+    zones: Box<zones::Panel>,
     editor: edit::Editor,
     rec: record::Recorder,
     /// The next beat its button gives; keys heard lately.
@@ -444,6 +445,8 @@ struct Bars {
     strip: Option<Rect>,
     spill: Vec<(std::ops::Range<usize>, bool, Cr)>,
     spilt: String,
+    /// Where a passing message goes: under the bars, where no button is.
+    notice: f32,
     /// Kept between frames so painting one allocates nothing: the browser's rows and a line of text.
     line: String,
     /// The song's bar starts.
@@ -507,6 +510,7 @@ impl Default for Create {
             panel: sound::Panel::default(),
             wave: Box::default(),
             pads: Box::default(),
+            zones: Box::default(),
             editor: edit::Editor::default(),
             rec: record::Recorder::default(),
             beat: 0,
@@ -615,6 +619,7 @@ impl Create {
             || self.keys_move()
             || self.transport_moves()
             || self.pads.busy()
+            || self.zones.busy()
             || self.desk.busy()
             || self.rec.busy()
             || self.editor.busy()
@@ -916,6 +921,7 @@ impl Create {
         self.roll_tick();
         self.roll_heard(s);
         self.pads_tick(s);
+        self.zones_tick(s);
         self.ed_tick(s);
         self.rec_tick(s);
         self.desk_tick(s);
@@ -971,6 +977,7 @@ impl Create {
             Cr::Wave(t) => self.wave_press(s, t),
             Cr::Rack(t) => self.rack_press(s, t),
             Cr::Pads(t) => self.pads_press(s, t),
+            Cr::Zones(t) => self.zones_press(s, t),
             Cr::Edit(t) => self.ed_press(s, t),
             Cr::Rec(t) => self.rec_press(s, t),
             Cr::Shell(t) => self.shell_press(t),
@@ -1205,6 +1212,7 @@ impl Create {
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Wave(t), _) => self.wave_drag(t, (x, y)),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
+            (Cr::Zones(t), _) => self.zones_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_) | sound::Sp::Own(_)), Some(Grab::Level(from))) => {
                 self.presets_drag(from, dy)
             }
@@ -1242,6 +1250,9 @@ impl Create {
         }
         if let Cr::Pads(t) = t {
             return self.pads_release(s, t, at);
+        }
+        if let Cr::Zones(t) = t {
+            return self.zones_release(t);
         }
         if let Cr::Edit(t) = t {
             self.ed_release(s, t, at);
@@ -1432,6 +1443,7 @@ impl Create {
         self.bars.spill.clear();
         self.bars.spilt.clear();
         let body = if wide { self.desk_bar(p, s, r, glide) } else { self.phone_bar(p, s, r, glide) };
+        self.bars.notice = body.y + if wide || self.files { 2.0 * TOUCH } else { kit::S2 };
         let mark = p.mark();
         if self.files {
             self.draw_sheet(p, s, body);
@@ -1560,6 +1572,11 @@ impl Create {
         kit::tool(p, s, more, (Some(Icon::More), "More"), look, Target::Create(Cr::More));
         self.bars.strip = Some(strip);
         Rect::new(r.x, r.y + h, r.w, r.h - h)
+    }
+
+    /// The top of a passing message over Create.
+    pub(super) fn notice_top(&self) -> f32 {
+        self.bars.notice
     }
 
     /// Whether what is open has a row of tools: a phone held upright keeps room for them only then.
@@ -1838,6 +1855,7 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         },
         Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
+        Sound::Zones(_) => (Icon::Keys, kit::AUDIO, "Zones"),
         Sound::Table(_) | Sound::Wave(_) => (Icon::Bass, kit::NOTE, "Table"),
         Sound::Partials(_) => (Icon::Spectrum, kit::NOTE, "Partials"),
         Sound::Grains(_) => (Icon::Steps, kit::NOTE, "Grains"),
@@ -2284,6 +2302,41 @@ mod tests {
                 tap(&mut s, t);
                 let r = s.rect_of(Target::Create(t)).unwrap_or_else(|| panic!("{t:?} at {w}"));
                 assert!(r.w >= TOUCH && r.x + r.w <= w + 0.5, "{t:?} at {w}: {r:?}");
+            }
+        }
+    }
+
+    /// What Create says for a moment stands under its bars, clear of the buttons at its foot.
+    #[test]
+    fn a_passing_message_stands_under_the_bars() {
+        for (w, h) in [(915.0, 412.0), (412.0, 915.0), (1920.0, 1080.0)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            paint_at(&mut s, w, h);
+            let bar = s.rect_of(Target::Create(Cr::Play)).expect("the transport is drawn");
+            let top = s.create.notice_top();
+            assert!(top >= bar.y + bar.h && top < h * 0.35, "at {w}: {top} under {bar:?}");
+        }
+    }
+
+    /// On a phone every view's controls are a finger wide; strips dragged along may be lower.
+    #[test]
+    fn what_a_finger_presses_on_a_phone_is_big_enough() {
+        for t in 0..4 {
+            for n in RACK..=BROWSE {
+                let mut s = State::new(None, |_| None, None, 48_000);
+                (s.view, s.fingered) = (View::Create, true);
+                s.create.project = crate::create::template(t);
+                s.create.section = n;
+                paint_at(&mut s, 890.0, 411.0);
+                paint_at(&mut s, 890.0, 411.0);
+                for h in &s.hits {
+                    let Target::Create(c) = h.target else { continue };
+                    let long =
+                        matches!(c, Cr::Ruler | Cr::TempoLane | Cr::Roll(pianoroll::Pr::Ruler | pianoroll::Pr::Seam));
+                    let least = if long { 20.0 } else { 34.0 };
+                    assert!(h.rect.w.min(h.rect.h) >= least, "view {n}, template {t}: {c:?} {:?}", h.rect);
+                }
             }
         }
     }

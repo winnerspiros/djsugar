@@ -22,6 +22,8 @@ use crate::create::{Insert, KNOBS, effect_kind, look};
 use crate::state::{State, Target};
 
 const GRID: u32 = look::SIXTEENTH;
+/// The room a level meter takes at the end of a picture.
+const METER: f32 = 18.0;
 /// The decibels either side of flat an equalizer's picture spans.
 const EQ_DB: f32 = 24.0;
 /// Points across the live spectrum, and what it falls a frame in dB.
@@ -123,9 +125,12 @@ fn tones(n: usize) -> Vec<f32> {
 
 /// How `kind` is probed; none for one drawn from the live sound.
 fn probe(kind: &EffectKind, spec: &EffectSpec, bpm: f32) -> Option<Shown> {
-    Some(match kind.group()? {
+    use EffectKind::{Air, Amp, Backwards, Bass, Heat, Smear, Tape, Vinyl};
+    // Smear leaves every frequency as loud as it was: what it does shows in time, as an echo's does.
+    let group = if *kind == Smear { Group::Delay } else { kind.group()? };
+    Some(match group {
         // What colours by frequency more than by level: a tone in every band, quiet and then heard again.
-        Group::Drive if matches!(kind, EffectKind::Air | EffectKind::Bass | EffectKind::Tape | EffectKind::Amp) => {
+        Group::Drive if matches!(kind, Air | Bass | Tape | Amp | Heat | Vinyl) => {
             let mut l = tones(WINDOW * 3);
             let mut r = l.clone();
             through(spec, bpm, &mut l, &mut r);
@@ -148,8 +153,10 @@ fn probe(kind: &EffectKind, spec: &EffectSpec, bpm: f32) -> Option<Shown> {
         }
         Group::Delay | Group::Reverb => {
             let mut l = vec![0.0; (RATE * 6.0) as usize];
-            for (i, v) in l.iter_mut().take(240).enumerate() {
-                *v = (1.0 - i as f32 / 240.0) * if i % 2 == 0 { 1.0 } else { -0.4 };
+            // A tick; for Backwards half a beat that dies away, so that what comes back is seen to grow.
+            let long = if *kind == Backwards { (RATE * 30.0 / bpm.max(20.0)) as usize } else { 240 };
+            for (i, v) in l.iter_mut().take(long).enumerate() {
+                *v = (1.0 - i as f32 / long as f32) * if i % 2 == 0 { 1.0 } else { -0.4 };
             }
             let mut r = l.clone();
             through(spec, bpm, &mut l, &mut r);
@@ -258,7 +265,7 @@ fn warp_lane(g: Rect, lane: usize) -> Rect {
 fn pads(kind: &EffectKind, spec: &EffectSpec) -> Option<(u8, u8)> {
     Some(match kind {
         EffectKind::Distortion => (2, 0),
-        EffectKind::Filter | EffectKind::Delay => (1, 2),
+        EffectKind::Filter | EffectKind::Delay | EffectKind::Backwards => (1, 2),
         EffectKind::Phaser => (2, 1),
         EffectKind::Clipper => (1, 0),
         EffectKind::Compressor => (0, 1),
@@ -266,6 +273,15 @@ fn pads(kind: &EffectKind, spec: &EffectSpec) -> Option<(u8, u8)> {
         EffectKind::Gate => (3, 0),
         EffectKind::Duck => (2, 0),
         EffectKind::Width => (2, 0),
+        // The chains and the three-band tools by what shapes them most, not by their first two knobs.
+        EffectKind::Strip => (9, 10),
+        EffectKind::Rig => (3, 13),
+        EffectKind::Voice => (2, 6),
+        EffectKind::Drums => (0, 2),
+        EffectKind::Master => (4, 3),
+        EffectKind::Heat => (3, 4),
+        EffectKind::Imager => (4, 2),
+        EffectKind::Tilt => (1, 0),
         // Drawn, played by ear, or dragged by its own handles.
         EffectKind::StepGate
         | EffectKind::Replay
@@ -542,7 +558,8 @@ impl Create {
             hit(s, r, Target::Create(Cr::Fx(Fx::Pad(a, b))));
         }
         match kind.group() {
-            Some(Group::Dynamics) => {
+            // The chains have a compressor or a leveler in them: its work is what moves.
+            Some(Group::Dynamics | Group::Chain) => {
                 let level = self.level_past((i, k));
                 if matches!(kind, EffectKind::Compressor | EffectKind::Limiter) {
                     let side = g.h.min(g.w * 0.5);
@@ -583,9 +600,9 @@ impl Create {
             let (d, names) = (spec.descs(), Style { colour: kit::TEXT3, ..TINY });
             let (a, b) = (usize::from(a), usize::from(b));
             let across = format!("{} >", d[a].name);
-            // Inside the picture: under it stand the frequencies.
-            p.text(g.x + g.w - S1 - p.text_width(names, &across), g.y + g.h - S1, names, &across);
-            p.text(r.x + S1, r.y + 10.0, names, &format!("^ {}", d[b].name));
+            // Inside the picture, clear of a meter at its end: under it stand the frequencies.
+            p.text(g.x + g.w - METER - p.text_width(names, &across), g.y + g.h - S1, names, &across);
+            p.text(g.x + S1, r.y + 10.0, names, &format!("^ {}", d[b].name));
             if s.pressed(Target::Create(Cr::Fx(Fx::Pad(a as u8, b as u8)))) {
                 let at = |n: usize| self.open_knob(n as u8).and_then(|id| self.project.learned(id)).unwrap_or_default();
                 let (x, y) = (g.x + g.w * at(a), g.y + g.h * (1.0 - at(b)));
@@ -1033,6 +1050,15 @@ mod tests {
         assert!(secs <= 0.75, "one echo a quarter second in needs no more: {secs}");
         let col = |t: f32| (t / secs * v.len() as f32) as usize;
         assert!(v[col(0.25)][0] > 0.05 && v[col(0.12)][0] < 1e-3, "silence, then the echo");
+    }
+
+    #[test]
+    fn backwards_is_shown_by_a_sound_that_dies_away_and_comes_back_growing() {
+        let Shown::Tail(v, secs) = asked(EffectKind::Backwards, &[]) else { panic!("a tail") };
+        let at = |t: f32| v[(t / secs * v.len() as f32) as usize][0];
+        // At 120 BPM half a beat is a quarter second: it dies away, and its second beat ends with it grown back.
+        assert!(at(0.02) > 0.4 && at(0.2) < 0.15, "dying away: {} {}", at(0.02), at(0.2));
+        assert!(at(0.5) < 1e-3 && at(0.8) < 0.15 && at(0.97) > 0.4, "{} {} {}", at(0.5), at(0.8), at(0.97));
     }
 
     #[test]

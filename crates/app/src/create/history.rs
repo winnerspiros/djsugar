@@ -300,6 +300,7 @@ impl History {
         self.stamp += 1;
         let last = self.back.last();
         let kept = self.kept(before, last);
+        // The same song opened again is another one: its first step is its own.
         if last.is_none_or(|l| l.song != kept.song || !l.same(&kept)) {
             self.back.push(kept);
             if self.back.len() > MOST {
@@ -414,6 +415,20 @@ mod tests {
         p.bpm = 150.0;
         h.take_back(&mut p);
         assert_eq!((p.bpm, h.song), (140.0, 1));
+    }
+
+    #[test]
+    fn a_song_opened_again_as_it_was_is_not_the_one_before_it_after_an_undo() {
+        let (mut h, mut p) = (History::default(), Project::default());
+        h.keep(&p);
+        h.another();
+        let open = h.song;
+        h.keep(&p);
+        p.bpm = 99.0;
+        assert!(h.undo(&mut p));
+        assert_eq!((h.song, p.bpm), (open, Project::default().bpm));
+        assert!(h.undo(&mut p) && h.song != open, "the one before it is saved to its own file, alike as they are");
+        assert!(!h.undo(&mut p));
     }
 
     #[test]

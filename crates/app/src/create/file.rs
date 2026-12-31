@@ -105,6 +105,7 @@ impl Sound {
             Sound::Sample(p, e) if e.is_plain() => json!({"sample": p.to_string_lossy()}),
             Sound::Sample(p, e) => json!({"sample": p.to_string_lossy(), "edit": e.to_json()}),
             Sound::Kit(k) => json!({"kit": k}),
+            Sound::Zones(m) => json!({"zones": m}),
             Sound::Multi(p, n) => json!({"multi": p.to_string_lossy(), "of": n}),
             Sound::Table(p) => json!({"table": p.to_string_lossy()}),
             Sound::Wave(w) => json!({"wavetable": tables::to_text(w)}),
@@ -124,6 +125,8 @@ impl Sound {
             Sound::Sample(p.into(), v.get("edit").map(sound::Edit::from_json).unwrap_or_default())
         } else if let Some(k) = v.get("kit") {
             Sound::Kit(serde_json::from_value(k.clone()).unwrap_or_default())
+        } else if let Some(m) = v.get("zones") {
+            Sound::Zones(serde_json::from_value(m.clone()).unwrap_or_default())
         } else if let Some(p) = v.get("multi").and_then(Value::as_str) {
             Sound::Multi(p.into(), v.int("of") as u16)
         } else if let Some(p) = v.get("table").and_then(Value::as_str) {
@@ -561,15 +564,15 @@ impl Clip {
 
 impl Project {
     pub fn to_json(&self) -> Value {
-        let arrangement = |name: &str, clips: &[Clip], markers: &[Marker], looped: Option<(u32, u32)>| {
+        let arrangement = |id: u32, name: &str, clips: &[Clip], markers: &[Marker], looped: Option<(u32, u32)>| {
             json!({
-                "name": name, "clips": list(clips, Clip::to_json),
+                "id": id, "name": name, "clips": list(clips, Clip::to_json),
                 "markers": list(markers, |m| json!([m.at, m.name])), "loop": looped,
             })
         };
         let arrangements = self.arrangements.iter().enumerate().map(|(i, a)| match i == self.arrangement {
-            true => arrangement(&a.name, &self.clips, &self.markers, self.looped),
-            false => arrangement(&a.name, &a.clips, &a.markers, a.looped),
+            true => arrangement(a.id, &a.name, &self.clips, &self.markers, self.looped),
+            false => arrangement(a.id, &a.name, &a.clips, &a.markers, a.looped),
         });
         json!({
             "version": VERSION, "name": self.name, "about": self.about, "bpm": self.bpm, "pitch": self.pitch, "sig": self.sig,
@@ -601,6 +604,7 @@ impl Project {
         let clips = |v: &Value| v.list("clips").iter().filter_map(Clip::from_json).collect::<Vec<_>>();
         let pair = |x: &Value| Some((whole(x.get(0)?)?, whole(x.get(1)?)?)).filter(|(a, b)| b > a);
         let arrangement = |a: &Value| Arrangement {
+            id: a.int("id") as u32,
             name: a.text("name"),
             clips: clips(a),
             markers: {
@@ -614,9 +618,10 @@ impl Project {
             // The oldest files keep one arrangement's clips at the top.
             arrangements.push(Arrangement { name: "Arrangement 1".into(), clips: clips(v), ..Arrangement::default() });
         }
+        super::number_arrangements(&mut arrangements);
         let open = (v.int("open") as usize).min(arrangements.len() - 1);
         let out = std::mem::take(&mut arrangements[open]);
-        arrangements[open].name.clone_from(&out.name);
+        (arrangements[open].id, arrangements[open].name) = (out.id, out.name.clone());
         let track = |t: &Value| Track {
             name: t.text("name"),
             colour: t.colour(),
@@ -813,6 +818,10 @@ mod tests {
         sheet.duplicate(0);
         sheet.draw(1, (0.0, -1.0), (0.5, 0.25));
         p.add_channel("Drawn", Sound::Wave(Arc::new(sheet)));
+        let mut map = pads::Map::default();
+        map.add("Low", pads::Source::File("/music/low.wav".into()), 36);
+        map.add("High", pads::Source::Of { file: "/music/piano.sf2".into(), preset: 1, sound: 4 }, 72);
+        p.add_channel("Own keys", Sound::Zones(map));
         p.add_channel("Voice cloud", Sound::Grains("/music/voice.wav".into()));
         p.add_channel("Voice apart", Sound::Partials("/music/voice.wav".into()));
         p.add_channel("Own", Sound::Studio(InstrumentSpec { params: vec![1.5], ..InstrumentSpec::new(Inst::Bass808) }));

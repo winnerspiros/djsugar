@@ -612,7 +612,7 @@ fn ours(mut song: Song, ppq: u32, path: &Path) -> Read {
     let mut unknown = BTreeSet::new();
     p.arrangements.clear();
     for (n, a) in song.arrangements.iter().enumerate() {
-        let mut out = crate::create::Arrangement { name: a.name.clone(), ..Default::default() };
+        let mut out = crate::create::Arrangement { id: n as u32, name: a.name.clone(), ..Default::default() };
         if out.name.is_empty() {
             out.name = format!("Arrangement {}", n + 1);
         }
@@ -632,6 +632,7 @@ fn ours(mut song: Song, ppq: u32, path: &Path) -> Read {
         out.markers.sort_by_key(|m| m.at);
         p.arrangements.push(out);
     }
+    crate::create::number_arrangements(&mut p.arrangements);
     p.metre.sort_by_key(|m| m.0);
     p.metre.dedup_by_key(|m| m.0);
     if !unknown.is_empty() {

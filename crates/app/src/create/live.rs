@@ -133,6 +133,8 @@ pub struct Live {
     synths: Option<Synths>,
     gear: Gear,
     rate: f32,
+    /// How often it was played or stopped, by whoever did.
+    turns: std::cell::Cell<u32>,
     /// The tempo heard from a clock followed, eased, and whether it ran at the last look.
     followed: Option<(f64, bool)>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -323,6 +325,7 @@ impl Live {
             synths: None,
             gear: Gear::default(),
             rate,
+            turns: std::cell::Cell::new(0),
             followed: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             windows: Windows::default(),
@@ -526,6 +529,7 @@ impl Live {
         match (ran, r.running) {
             (false, true) => {
                 self.studio.locate(tick(r.at.beat).max(0.0) as i64);
+                self.counted();
                 self.studio.play();
             }
             (true, false) => self.stop(),
@@ -555,6 +559,7 @@ impl Live {
         self.studio.telemetry().meters.reset_loudness();
         let start = self.built.as_ref().and_then(|b| part(&b.0, b.1, b.2)).map_or(0, |p| i64::from(p.0) * TICK);
         self.studio.locate(start);
+        self.counted();
         self.studio.play();
     }
 
@@ -564,7 +569,17 @@ impl Live {
             self.studio.telemetry().meters.reset_loudness();
         }
         self.studio.locate(i64::from(tick) * TICK);
+        self.counted();
         self.studio.play();
+    }
+
+    /// A number that is another once it is played or stopped again.
+    pub fn turns(&self) -> u32 {
+        self.turns.get()
+    }
+
+    fn counted(&self) {
+        self.turns.set(self.turns.get() + 1);
     }
 
     /// The count-in still to go, in steps, while it runs.
@@ -575,12 +590,17 @@ impl Live {
     }
 
     pub fn stop(&self) {
+        // A clock that stops after it says nothing new.
+        if self.playing() {
+            self.counted();
+        }
         self.studio.stop();
         self.studio.send(Command::Panic);
     }
 
     /// Plays on from where it was stopped, as if it had not been.
     pub fn resume(&self) {
+        self.counted();
         self.studio.play();
     }
 

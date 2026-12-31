@@ -25,7 +25,16 @@ impl Create {
     /// The ticks that go round when the open pattern plays: none once the loop is let go or the pattern has
     /// shrunk under it.
     pub(in super::super) fn roll_looped(&self) -> Option<(u32, u32)> {
+        let (a, b) = self.roll.part?;
         let len = self.project.patterns.get(self.pattern)?.ticks();
-        self.roll.part.map(|(a, b)| (a, b.min(len))).filter(|(a, b)| a < b)
+        Some((a, b.min(len))).filter(|(a, b)| a < b)
+    }
+
+    /// Each frame: a part the pattern has shrunk away from is let go, so that the next press takes a new one and
+    /// the old one does not come back when the pattern grows again.
+    pub(super) fn roll_loop_stays(&mut self) {
+        if self.roll.part.is_some() && self.roll_looped().is_none() {
+            self.roll.part = None;
+        }
     }
 }

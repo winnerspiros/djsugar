@@ -97,6 +97,7 @@ pub(super) fn source_name(s: &Source) -> String {
         Source::Drum(n) => part_name(*n).to_owned(),
         Source::Made(n) => n.clone(),
         Source::File(f) => super::stem(f),
+        Source::Of { file, sound, .. } => format!("{} {}", super::stem(file), sound + 1),
     }
 }
 

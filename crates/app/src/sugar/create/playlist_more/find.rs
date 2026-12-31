@@ -80,13 +80,22 @@ impl Create {
             Some((Named::Action, text)) if *text != self.list.finder.query => self.list.finder.query.clone_from(text),
             _ => {}
         }
-        if std::mem::take(&mut self.list.finder.run) && open {
+        // Enter waits for a finger that holds clips by their places to lift; with the list shut it asks nothing.
+        self.list.finder.run &= open;
+        if self.list.finder.run && self.list.hold.is_none() {
+            self.list.finder.run = false;
             let first = self.first_found(s);
             self.shut_menu();
             if let Some(row) = first {
                 self.list.finder.last = Some(row.clone());
                 self.press(s, row.act);
             }
+        }
+        // A touch that only moved the list ended the typing: with the list still open, it goes on.
+        let open = self.list.menu == Some(Menu::More(Page::Find));
+        if open && self.naming.is_none() && self.list.hold.is_none() && !self.list.finder.run {
+            self.rename(s, Named::Action);
+            s.caret = crate::edit::Caret::end(&self.list.finder.query);
         }
     }
 
@@ -185,7 +194,7 @@ fn also(act: Cr) -> &'static str {
             Mo::Loop(_) => "loop sample",
             Mo::Marks => "sections structure",
             Mo::OnBar => "downbeat align phase grid beat",
-            Mo::Lead => "project bpm set detect match",
+            Mo::Lead => "project bpm set detect match follow",
             Mo::Chords(_) | Mo::PlayChords | Mo::PlayBass | Mo::ReadChords | Mo::NoChords => "harmony progression",
             _ => "",
         },

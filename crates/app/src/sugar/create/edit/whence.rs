@@ -226,11 +226,39 @@ impl Whence {
         (out.unwrap_or(at..at), how)
     }
 
-    /// Where the frames `r` of the document as it was `then` are now; none when nothing is left of them.
-    pub fn since(&self, then: &Whence, r: &Range<f64>) -> Option<Range<f64>> {
-        let runs = then.0.iter().map(|x| (x, both(&x.now, r))).filter(|(_, b)| long(b) > NEAR);
-        let of = Whence(runs.map(|(x, b)| x.at(b)).collect());
-        Some(self.find(&of, then).0).filter(|r| long(r) >= NEAR)
+    /// What the frames `r` of the document are made of.
+    fn among(&self, r: &Range<f64>) -> Whence {
+        let runs = self.0.iter().map(|x| (x, both(&x.now, r))).filter(|(_, b)| long(b) > NEAR);
+        Whence(runs.map(|(x, b)| x.at(b)).collect())
+    }
+
+    /// How long all of `of` that is in this document lasts here.
+    fn lasts(&self, of: &Whence) -> f64 {
+        let runs = of.0.iter().flat_map(|o| self.0.iter().filter(move |r| r.of == o.of).map(move |r| (r, o)));
+        runs.map(|(r, o)| (r, both(&r.was, &o.was)))
+            .filter(|(_, w)| long(w) >= NEAR)
+            .map(|(r, w)| long(&r.put(&w)))
+            .sum()
+    }
+
+    /// Where the frames `r` of the document as it was `then` are now, from the first to the last, and whether nothing
+    /// that was beside them then lies among them now; none when nothing is left of them.
+    pub fn since(&self, then: &Whence, r: &Range<f64>) -> Option<(Range<f64>, bool)> {
+        let of = then.among(r);
+        let now = Some(self.find(&of, then).0).filter(|r| long(r) >= NEAR)?;
+        let here = self.among(&now);
+        let known = then.0.iter().filter(|t| long(&t.now) >= NEAR);
+        let of_then =
+            known.flat_map(|t| here.0.iter().filter(move |h| h.of == t.of).map(move |h| (h, both(&h.was, &t.was))));
+        let all: f64 = of_then.filter(|(_, w)| long(w) >= NEAR).map(|(h, w)| long(&h.put(&w))).sum();
+        let own = all - self.lasts(&of) < 1.0;
+        Some((now, own))
+    }
+
+    /// How many times slower most of the frames `r` of the document as it was `then` are now.
+    pub fn slower(&self, then: &Whence, r: &Range<f64>) -> f64 {
+        let how = self.find(&then.among(r), then).1;
+        slowness(&how.into_iter().map(|(n, now, was)| (n, now / was)).collect::<Vec<_>>()).unwrap_or(1.0)
     }
 
     /// Whether `other` is of the same sound.
@@ -692,5 +720,29 @@ mod tests {
         k.swap(1, 5);
         again(&mut k, &second, &at_first, "c.wav");
         near(&k, &[FOUR[0], FOUR[2], FOUR[3], FOUR[1]]);
+    }
+
+    #[test]
+    fn a_pad_given_pasted_sound_plays_it_on_after_the_next_keep() {
+        let (mut k, played, mut d) = played(&FOUR);
+        d.replace(1000..1000, sound(500));
+        let next = again(&mut k, &played, &d, "b.wav");
+        k.pads[3].layers[0].part = (0.5, 1.0);
+        let same = d.clone();
+        let last = again(&mut k, &next, &same, "c.wav");
+        assert_eq!(k.slice(3), Some((0.5, 1.0)), "what was pasted too");
+        d.replace(0..250, Vec::new());
+        let last = again(&mut k, &last, &d, "e.wav");
+        let (a, b) = k.slice(3).unwrap();
+        assert!((a - 0.4).abs() < 1e-3 && b == 1.0, "{a} {b}");
+        // Opened and pasted sound slowed by as much is one tempo, though one was slowed before.
+        let was = k.bpm.unwrap();
+        d.rework(0..500, sound(750), &[], 1.5);
+        let kept = again(&mut k, &last, &d, "f.wav");
+        let n = d.len();
+        d.rework(0..n, sound(n * 2), &[], 2.0);
+        k.pads[0].layers[0].part = (0.0, 1.0);
+        again(&mut k, &kept, &d, "g.wav");
+        assert!((k.bpm.unwrap() - was / 2.0).abs() < 0.01, "{:?} from {was}", k.bpm);
     }
 }

@@ -2,6 +2,7 @@
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
 mod about;
+mod backwards;
 mod blur;
 mod carve;
 mod chain;
@@ -55,6 +56,7 @@ mod warp;
 
 use serde::{Deserialize, Serialize};
 
+pub use backwards::*;
 pub use blur::*;
 pub use carve::*;
 pub use convolve::*;
@@ -332,6 +334,7 @@ effects! {
     Lush "Lush" Chain LUSH_PARAMS Lush;
     Sift "Sift" Dynamics SIFT_PARAMS Sift;
     Throw "Throw" Delay THROW_PARAMS Throw;
+    Backwards "Backwards" Delay BACKWARDS_PARAMS Backwards;
 }
 
 impl EffectKind {
@@ -576,7 +579,9 @@ fn unit(kind: &EffectKind, d: &Desc) -> Unit {
         "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" | "shift" | "fine" | "is" => {
             Unit::Hz
         }
-        "threshold" | "gain" | "makeup" | "knee" | "ceiling" | "drive" | "output" | "floor" | "range" => Unit::Db,
+        "threshold" | "gate" | "gain" | "makeup" | "knee" | "ceiling" | "drive" | "output" | "floor" | "range" => {
+            Unit::Db
+        }
         _ => Unit::Number,
     }
 }
