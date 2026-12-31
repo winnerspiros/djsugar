@@ -351,6 +351,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     }
     let into =
         |strip: usize| if strip == 0 { Output::Master } else { Output::Bus(strips[strip.min(strips.len() - 1)]) };
+    let whole: Vec<u32> = p.patterns.iter().map(|q| q.ticks() / STEP).collect();
     let alone = |strip: usize| p.strips.get(strip).is_some_and(|s| s.solo);
     let mut tracks = vec![None; p.channels.len()];
     for (ci, ch) in p.channels.iter().enumerate() {
@@ -376,12 +377,14 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         (t.strip.gain_db, t.strip.pan, t.strip.mute) = (db(ch.volume), ch.pan, ch.mute);
         t.strip.solo = ch.solo || alone(ch.strip);
         t.strip.output = into(ch.strip);
+        let voice = play::Voice::new(p, ci, ring);
         let mut made: HashMap<usize, Vec<u32>> = HashMap::new();
         for c in clips.iter().filter(|c| !c.mute) {
             let Kind::Pattern(pi) = c.kind else { continue };
             let Some(pat) = p.patterns.get(pi) else { continue };
             let ids = made.entry(pi).or_insert_with(|| {
-                let parts = from.iter().filter(|&&c| !pat.is_empty(c)).map(|&c| play::notes(p, pat, c, ci, ring));
+                let used = from.iter().filter(|&&c| !pat.is_empty(c));
+                let parts = used.map(|&c| play::notes(p, pat, whole[pi], c, voice));
                 parts.map(|(notes, len)| sp.add_pattern(&pat.name, len, notes)).collect()
             });
             for &id in ids.iter() {

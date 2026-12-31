@@ -79,7 +79,7 @@ fn f64_at(d: &[u8], at: usize) -> f64 {
 /// Text as two bytes a letter, or one in files from before version 11.5.
 fn text(d: &[u8], wide: bool) -> String {
     let s = if wide {
-        let units: Vec<u16> = d.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        let units: Vec<u16> = d.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
         String::from_utf16_lossy(&units)
     } else {
         d.iter().map(|&b| char::from(b)).collect()
@@ -300,7 +300,7 @@ fn listen(b: &mut Bytes, ppq: u32) -> Song {
             150 => song.patterns.entry(pat).or_default().colour = e.value,
             164 => song.patterns.entry(pat).or_default().len = e.value,
             224 => {
-                let notes = e.data.chunks_exact(24).map(|n| note(n, ppq));
+                let notes = e.data.as_chunks::<24>().0.iter().map(|n| note(n, ppq));
                 song.patterns.entry(pat).or_default().notes.extend(notes);
             }
             201 => plugin = named(&e),
@@ -408,8 +408,8 @@ fn channel(c: &mut Chan, e: &Event, wide: bool, plugin: &mut String) {
         }
         234 => {
             let n = u32_at(e.data, 17) as usize;
-            let of = |p: &[u8]| (f64_at(p, 0), f64_at(p, 8), f32::from_bits(u32_at(p, 16)));
-            c.points = e.data.get(21..).unwrap_or_default().chunks_exact(24).take(n).map(of).collect();
+            let of = |p: &[u8; 24]| (f64_at(p, 0), f64_at(p, 8), f32::from_bits(u32_at(p, 16)));
+            c.points = e.data.get(21..).unwrap_or_default().as_chunks::<24>().0.iter().take(n).map(of).collect();
         }
         _ => {}
     }
@@ -417,7 +417,7 @@ fn channel(c: &mut Chan, e: &Event, wide: bool, plugin: &mut String) {
 
 /// A note record: place, flags, channel, length, key, group, then a byte each of fine pitch, release, pan, velocity
 /// and two controls.
-fn note(d: &[u8], ppq: u32) -> (usize, Note) {
+fn note(d: &[u8; 24], ppq: u32) -> (usize, Note) {
     let at = tick(u32_at(d, 0), ppq);
     // A step of the rack is a note with no length.
     let len = u32_at(d, 8);
@@ -466,7 +466,7 @@ fn link(d: &[u8], song: &mut Song) {
 
 /// The mixer's knobs, 12 bytes each: the knob, its strip and its value.
 fn mixer(d: &[u8], inserts: &mut [Ins]) {
-    for r in d.chunks_exact(12) {
+    for r in d.as_chunks::<12>().0 {
         let (param, value) = (u16::from(r[4]), u32_at(r, 8) as i32 as f32);
         let Some(i) = strip_of(u16_at(r, 6)).and_then(|n| inserts.get_mut(n)) else { continue };
         match param {

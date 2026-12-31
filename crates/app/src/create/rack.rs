@@ -234,7 +234,7 @@ impl Channel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Note {
     pub at: u32,
     pub len: u32,
@@ -256,7 +256,22 @@ pub struct Note {
     pub colour: u8,
 }
 
+/// Two words compared at once instead of twelve fields in turn: a playing song's notes are compared every frame.
+impl PartialEq for Note {
+    fn eq(&self, other: &Self) -> bool {
+        self.words() == other.words()
+    }
+}
+
 impl Note {
+    /// All it holds, packed.
+    fn words(&self) -> (u64, u128) {
+        let Note { at, len, pitch, vel, slide, mute, chance, pan, fine, modulation, release, colour } = *self;
+        let small = [pitch, vel, u8::from(slide), u8::from(mute), chance, pan as u8, fine as u8, modulation, release];
+        let small = small.into_iter().chain([colour]).fold(0, |w, b| w << 8 | u128::from(b));
+        (u64::from(at) << 32 | u64::from(len), small)
+    }
+
     /// A plain note: played every pass, centred, in tune.
     pub fn new(at: u32, len: u32, pitch: u8, vel: u8) -> Self {
         Note {
@@ -355,7 +370,11 @@ impl Pattern {
 
     /// The steps channel `c` repeats after.
     pub fn loop_of(&self, c: usize) -> u32 {
-        let whole = self.ticks() / STEP;
+        self.loop_in(c, self.ticks() / STEP)
+    }
+
+    /// [`Pattern::loop_of`] in a pattern known to be `whole` steps long.
+    pub fn loop_in(&self, c: usize, whole: u32) -> u32 {
         match self.loops.get(c) {
             Some(&n) if n > 0 => n.min(whole),
             _ => whole,

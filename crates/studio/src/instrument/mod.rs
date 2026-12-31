@@ -100,13 +100,13 @@ impl Kind {
     pub fn samples(&self) -> Vec<u32> {
         match self {
             Kind::Sampler { sample, .. } => vec![*sample],
+            Kind::Deep { table } => table.iter().copied().collect(),
             Kind::Zones { regions } => {
                 let mut ids: Vec<u32> = regions.iter().map(|r| r.sample).collect();
                 ids.sort_unstable();
                 ids.dedup();
                 ids
             }
-            Kind::Deep { table } => table.iter().copied().collect(),
             Kind::Synth | Kind::Drums | Kind::Bass808 | Kind::Trio | Kind::Bass | Kind::Struck => Vec::new(),
         }
     }

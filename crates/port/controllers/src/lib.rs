@@ -69,7 +69,7 @@ pub mod share;
 pub mod surface;
 pub mod ump;
 pub mod usb;
-mod zip;
+pub mod zip;
 
 use std::path::PathBuf;
 
