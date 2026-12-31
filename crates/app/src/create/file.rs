@@ -154,12 +154,12 @@ impl Play {
         json!({
             "arp": self.arp.name(), "arp_step": self.arp_step, "octaves": self.octaves, "echoes": self.echoes,
             "echo_step": self.echo_step, "echo_fall": self.echo_fall, "echo_pitch": self.echo_pitch, "gate": self.gate,
-            "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift,
+            "cut": self.cut, "mono": self.mono, "swing": self.swing, "shift": self.shift, "chord": self.chord_name(),
         })
     }
 
     fn from_json(v: &Value) -> Self {
-        let (d, arp) = (Play::default(), v.text("arp"));
+        let (d, arp, chord) = (Play::default(), v.text("arp"), v.text("chord"));
         let int = |k: &str, or: i64, a: i64, b: i64| v.get(k).and_then(Value::as_i64).unwrap_or(or).clamp(a, b);
         Play {
             arp: Arp::ALL.into_iter().find(|a| a.name() == arp).unwrap_or_default(),
@@ -174,6 +174,7 @@ impl Play {
             mono: v.on("mono"),
             swing: v.num("swing", 1.0).clamp(0.0, 1.0),
             shift: int("shift", 0, -i64::from(STEP), i64::from(STEP)) as i32,
+            chord: Play::CHORDS.iter().position(|c| c.0 == chord).unwrap_or(0) as u8,
         }
     }
 }
@@ -675,6 +676,7 @@ mod tests {
             mono: true,
             swing: 0.25,
             shift: -5,
+            chord: 11,
         };
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {

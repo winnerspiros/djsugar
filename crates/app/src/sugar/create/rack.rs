@@ -146,7 +146,7 @@ fn of(u: f32, most: f32) -> f32 {
 }
 
 /// How a channel plays, a knob each, in the order the PLAY page shows them.
-const KNOBS: [Knob; 13] = [
+const KNOBS: [Knob; 14] = [
     Knob { name: "Volume", get: |c| c.volume, set: |c, u| c.volume = u, text: |c| format!("{:.0}%", c.volume * 100.0) },
     Knob {
         name: "Pan",
@@ -223,6 +223,12 @@ const KNOBS: [Knob; 13] = [
         get: |c| (f32::from(c.play.echo_pitch) + 12.0) / 24.0,
         set: |c, u| c.play.echo_pitch = (of(u, 24.0) - 12.0) as i8,
         text: |c| format!("{:+}", c.play.echo_pitch),
+    },
+    Knob {
+        name: "Chord",
+        get: |c| f32::from(c.play.chord) / (crate::create::Play::CHORDS.len() - 1) as f32,
+        set: |c, u| c.play.chord = of(u, (crate::create::Play::CHORDS.len() - 1) as f32) as u8,
+        text: |c| c.play.chord_name().into(),
     },
 ];
 
