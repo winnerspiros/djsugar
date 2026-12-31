@@ -357,6 +357,14 @@ fn a_library_song_lands_in_the_songs_time_and_key() {
     let c = s.create.project.clips.last().unwrap().clone();
     assert_eq!((c.at, c.track, c.fit, c.tempo, c.pitch), (32, 2, true, 120.0, -2.0));
     assert_eq!(c.len, 128, "sixteen seconds at 120 are eight bars, whatever the song's tempo");
+    // Heard at twice its tempo: set right it plays half as fast, over half the steps.
+    let last = s.create.project.clips.len() - 1;
+    s.create.choose(vec![last], Some(last));
+    clip(&mut s, Ct::Halve);
+    let c = &s.create.project.clips[last];
+    assert_eq!((c.tempo, c.len, c.fit), (60.0, 64, true));
+    clip(&mut s, Ct::Twice);
+    assert_eq!(s.create.project.clips[last].len, 128);
     // Alone in an empty project it gives the project its tempo and key.
     s.create.project = crate::create::template(0);
     s.create.project.clips.clear();

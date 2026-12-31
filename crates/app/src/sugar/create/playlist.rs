@@ -122,6 +122,9 @@ pub enum Ct {
     Open,
     Reverse,
     Fit,
+    /// A fitted sound's own tempo set right when it was heard at twice or at half of it.
+    Halve,
+    Twice,
     Stretch,
     Curve(u8),
     Take(u8),
@@ -255,9 +258,11 @@ impl Kn {
         let v = self.of(c);
         match self {
             Kn::Gain if v < 0.001 => ("Gain", "off".into()),
+            Kn::Gain if (v - 1.0).abs() < 0.005 => ("Gain", "0 dB".into()),
             Kn::Gain => ("Gain", format!("{:+.1} dB", 20.0 * v.log10())),
             Kn::Pan if v.abs() < 0.01 => ("Pan", "centre".into()),
             Kn::Pan => ("Pan", format!("{:.0}{}", v.abs() * 100.0, if v < 0.0 { "L" } else { "R" })),
+            Kn::Pitch if v == 0.0 => ("Pitch", "0 st".into()),
             Kn::Pitch => ("Pitch", format!("{v:+.0} st")),
             Kn::Speed => ("Speed", format!("{:.0}%", v * 100.0)),
         }
