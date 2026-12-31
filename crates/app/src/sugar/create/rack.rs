@@ -10,8 +10,8 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::rack_steps::{self as steps, Lane, PLAIN, Row, Sweep, Work};
 use super::rack_tracker::Tracker;
 use super::{
-    BODY, BROWSE, Cr, Create, DIM, LABEL, Named, ON_SUGAR, PIANO, RACK, RACK_WIDE, ROW, SMALL, SUGAR, TEXT, TOUCH,
-    chip, fade, hit, kit, say,
+    BODY, BROWSE, Cr, Create, DIM, LABEL, Named, ON_SUGAR, PIANO, RACK, RACK_WIDE, ROW, SMALL, SOUND, SUGAR, TEXT,
+    TOUCH, chip, fade, hit, kit, say,
 };
 use crate::create::tools::{FILLS, Fill, fill};
 use crate::create::{
@@ -75,10 +75,11 @@ pub enum Rk {
     /// Steps made notes, or notes steps.
     ToNotes,
     ToSteps,
-    /// How the channel plays: a knob of [`KNOBS`], the arpeggio's order, one note at a time, a layer.
+    /// How the channel plays: a knob of [`KNOBS`], the arpeggio's order, one note at a time, every note gliding, a layer.
     Knob(u8),
     Arp(u8),
     Mono,
+    Glide,
     Layer(usize),
     /// The channel itself.
     Colour(u8),
@@ -146,8 +147,24 @@ fn of(u: f32, most: f32) -> f32 {
     (u * most).round()
 }
 
+/// A knob of how much a key moves its note's velocity, pan or modulation.
+macro_rules! tracking {
+    ($name:literal, $n:literal) => {
+        Knob {
+            name: $name,
+            get: |c| (c.play.track[$n] + 1.0) * 0.5,
+            set: |c, u| c.play.track[$n] = (u * 200.0 - 100.0).round() * 0.01,
+            text: |c| format!("{:+.0}%", c.play.track[$n] * 100.0),
+        }
+    };
+}
+
+/// The knobs' groups on the page: each one's name and how many of [`KNOBS`] are in it.
+const GROUPS: [(&str, usize); 5] =
+    [("LEVEL", 3), ("TIME AND VOICES", 5), ("ARPEGGIO", 2), ("ECHO", 4), ("ROOT, AND WHAT A KEY MOVES", 5)];
+
 /// How a channel plays, a knob each, in the order the PLAY page shows them.
-const KNOBS: [Knob; 13] = [
+const KNOBS: [Knob; 19] = [
     Knob { name: "VOLUME", get: |c| c.volume, set: |c, u| c.volume = u, text: |c| format!("{:.0}%", c.volume * 100.0) },
     Knob {
         name: "PAN",
@@ -190,41 +207,62 @@ const KNOBS: [Knob; 13] = [
         text: |c| if c.play.cut == 0 { "None".into() } else { format!("{}", c.play.cut) },
     },
     Knob {
-        name: "ARP RATE",
+        name: "VOICES",
+        get: |c| f32::from(c.play.voices) / 16.0,
+        set: |c, u| c.play.voices = of(u, 16.0) as u8,
+        text: |c| if c.play.voices == 0 { "All".into() } else { format!("{}", c.play.voices) },
+    },
+    Knob {
+        name: "RATE",
         get: |c| rate(c.play.arp_step) as f32 / (RATES.len() - 1) as f32,
         set: |c, u| c.play.arp_step = RATES[of(u, (RATES.len() - 1) as f32) as usize].1,
         text: |c| RATES[rate(c.play.arp_step)].0.into(),
     },
     Knob {
-        name: "ARP OCT",
+        name: "OCTAVES",
         get: |c| f32::from(c.play.octaves.max(1) - 1) / 3.0,
         set: |c, u| c.play.octaves = 1 + of(u, 3.0) as u8,
         text: |c| format!("{}", c.play.octaves.max(1)),
     },
     Knob {
-        name: "ECHOES",
+        name: "REPEATS",
         get: |c| f32::from(c.play.echoes) / 8.0,
         set: |c, u| c.play.echoes = of(u, 8.0) as u8,
         text: |c| if c.play.echoes == 0 { "Off".into() } else { format!("{}", c.play.echoes) },
     },
     Knob {
-        name: "ECHO RATE",
+        name: "RATE",
         get: |c| rate(c.play.echo_step) as f32 / (RATES.len() - 1) as f32,
         set: |c, u| c.play.echo_step = RATES[of(u, (RATES.len() - 1) as f32) as usize].1,
         text: |c| RATES[rate(c.play.echo_step)].0.into(),
     },
     Knob {
-        name: "ECHO FALL",
+        name: "LEVEL",
         get: |c| c.play.echo_fall,
         set: |c, u| c.play.echo_fall = u,
         text: |c| format!("{:.0}%", c.play.echo_fall * 100.0),
     },
     Knob {
-        name: "ECHO PITCH",
+        name: "PITCH",
         get: |c| (f32::from(c.play.echo_pitch) + 12.0) / 24.0,
         set: |c, u| c.play.echo_pitch = (of(u, 24.0) - 12.0) as i8,
         text: |c| format!("{:+}", c.play.echo_pitch),
     },
+    Knob {
+        name: "ROOT KEY",
+        get: |c| f32::from(c.play.root) / 127.0,
+        set: |c, u| c.play.root = of(u, 127.0) as u8,
+        text: |c| look::name(c.play.root),
+    },
+    Knob {
+        name: "MIDDLE",
+        get: |c| f32::from(c.play.track_mid) / 127.0,
+        set: |c, u| c.play.track_mid = of(u, 127.0) as u8,
+        text: |c| look::name(c.play.track_mid),
+    },
+    tracking!("VELOCITY", 0),
+    tracking!("PAN", 1),
+    tracking!("MOD", 2),
 ];
 
 /// Which of the document's knobs the first of [`KNOBS`] are.
@@ -511,6 +549,7 @@ impl Create {
             }
             Rk::Arp(n) => self.project.channels[c].play.arp = Arp::ALL[usize::from(n) % Arp::ALL.len()],
             Rk::Mono => self.project.channels[c].play.mono ^= true,
+            Rk::Glide => self.project.channels[c].play.glide ^= true,
             Rk::Layer(k) => {
                 let l = &mut self.project.channels[c].layers;
                 match l.iter().position(|&x| x == k) {
@@ -1359,30 +1398,43 @@ impl Create {
     fn play_page(&self, p: &mut Painter, s: &mut State, f: &mut Leaf) {
         let c = self.channel;
         let ch = &self.project.channels[c];
-        f.title(p, &ch.name);
-        f.chip(p, s, "ONE NOTE AT A TIME", ch.play.mono, Cr::Rack(Rk::Mono));
-        f.line();
-        let tint = self.tint(c);
-        for (n, k) in KNOBS.iter().enumerate() {
-            let Some(b) = f.place(70.0, 68.0) else { continue };
-            let (cx, cy) = (b.x + b.w * 0.5, b.y + 22.0);
-            look::knob(p, cx, cy, 17.0, (k.get)(ch), tint, k.name);
-            kit::centred(p, Rect::new(b.x, b.y + 50.0, b.w, 14.0), SMALL, &(k.text)(ch));
-            // The document's own knobs are turned as any other is: learned, automated, typed in.
-            let t = match DOCUMENT.get(n) {
-                Some(&id) => knob_of(c, id),
-                None => Target::Create(Cr::Rack(Rk::Knob(n as u8))),
-            };
-            hit(s, b, t);
-        }
-        f.title(p, "ARPEGGIO");
-        for (n, a) in Arp::ALL.iter().enumerate() {
-            f.chip(p, s, a.name(), ch.play.arp == *a, Cr::Rack(Rk::Arp(n as u8)));
+        let mut from = 0;
+        for (n, (title, many)) in GROUPS.iter().enumerate() {
+            f.title(p, title);
+            if n == 2 {
+                for (n, a) in Arp::ALL.iter().enumerate() {
+                    f.chip(p, s, a.name(), ch.play.arp == *a, Cr::Rack(Rk::Arp(n as u8)));
+                }
+                f.line();
+            }
+            for n in from..from + many {
+                self.play_knob(p, s, f, n);
+            }
+            from += many;
+            if n == 1 {
+                f.line();
+                f.chip(p, s, "ONE NOTE AT A TIME", ch.play.mono, Cr::Rack(Rk::Mono));
+                f.chip(p, s, "GLIDE", ch.play.glide, Cr::Rack(Rk::Glide));
+            }
         }
         f.title(p, "ITS NOTES ALSO PLAY");
         for (k, other) in self.project.channels.iter().enumerate().filter(|(k, _)| *k != c) {
             f.chip(p, s, &other.name, ch.layers.contains(&k), Cr::Rack(Rk::Layer(k)));
         }
+    }
+
+    /// Knob `n` of [`KNOBS`], its name and value under it.
+    fn play_knob(&self, p: &mut Painter, s: &mut State, f: &mut Leaf, n: usize) {
+        let Some(b) = f.place(70.0, 68.0) else { return };
+        let (k, ch) = (&KNOBS[n], &self.project.channels[self.channel]);
+        look::knob(p, b.x + b.w * 0.5, b.y + 22.0, 17.0, (k.get)(ch), self.tint(self.channel), k.name);
+        kit::centred(p, Rect::new(b.x, b.y + 50.0, b.w, 14.0), SMALL, &(k.text)(ch));
+        // The document's own knobs are turned as any other is: learned, automated, typed in.
+        let t = match DOCUMENT.get(n) {
+            Some(&id) => knob_of(self.channel, id),
+            None => Target::Create(Cr::Rack(Rk::Knob(n as u8))),
+        };
+        hit(s, b, t);
     }
 
     fn channel_page(&self, p: &mut Painter, s: &mut State, f: &mut Leaf) {
@@ -1391,6 +1443,7 @@ impl Create {
         f.title(p, &self.named(Named::Channel(c), &ch.name));
         for (label, on, t) in [
             ("NAME", false, Cr::Rename(Named::Channel(c))),
+            ("EDIT SOUND", false, Cr::Section(SOUND)),
             ("REPLACE SOUND", self.rack.replacing, Cr::Rack(Rk::Replace)),
             ("CLONE", false, Cr::Rack(Rk::Clone)),
             ("UP", false, Cr::Rack(Rk::Move(-1))),

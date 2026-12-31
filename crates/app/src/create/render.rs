@@ -154,6 +154,14 @@ fn source(ch: &Channel, slides: bool, sample: Option<(u32, Slices)>) -> Option<s
             let v = (spec.value(tune) + ch.pitch).clamp(d.min, d.max);
             set(&mut spec, tune, v);
         }
+        // Every note told to glide, an instrument whose own glide is at nothing takes a short one.
+        _ if ch.play.glide => {
+            if let Some((i, d)) = spec.descs().iter().enumerate().find(|(_, d)| d.name == "Glide")
+                && spec.value(i) == d.min
+            {
+                set(&mut spec, i, if d.max > 1.0 { 80.0 } else { 0.3 });
+            }
+        }
         _ => {}
     }
     Some(studio::TrackSource::Instrument(spec))
@@ -369,7 +377,8 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
         let from =
             (0..p.channels.len()).filter(|&c| c == ci || (p.channels[c].layers.contains(&ci) && !p.channels[c].mute));
         let from: Vec<usize> = from.collect();
-        let slides = p.patterns.iter().any(|pat| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide)));
+        let slid = |pat: &super::Pattern| from.iter().any(|&c| pat.notes[c].iter().any(|n| n.slide));
+        let slides = ch.play.glide || p.patterns.iter().any(slid);
         let Some(source) = source(ch, slides, file) else { continue };
         let id = tracks_of[ci];
         tracks[ci] = Some(id);
