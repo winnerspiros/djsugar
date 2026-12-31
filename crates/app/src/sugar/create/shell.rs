@@ -17,6 +17,8 @@ const TAPS: usize = 8;
 /// Both views keep this much height, and the bar between them takes this much.
 const LEAST: f32 = 220.0;
 const SEAM: f32 = 44.0;
+/// The least a view's own window is drawn at.
+const WINDOW: (f32, f32) = (640.0, LEAST + SEAM);
 /// The foot line's height.
 pub(super) const FOOT: f32 = 24.0;
 
@@ -29,6 +31,9 @@ pub enum Sh {
     Split,
     Under(u8),
     Seam,
+    /// The second view lifted out into a window of its own over the first, or put back; the window's corner.
+    Lift,
+    Corner,
     /// The master's picture stepped on: its wave, spectrum and field.
     Scope,
     /// The list of keys opened or shut.
@@ -44,6 +49,9 @@ pub struct Shell {
     below: bool,
     share: f32,
     held: f32,
+    /// The second view's window, while it is lifted out, and as a finger took it.
+    window: Option<Rect>,
+    taken: Rect,
     /// Where the two views and the room of both were last drawn.
     views: [Rect; 2],
     room: Rect,
@@ -63,6 +71,8 @@ impl Default for Shell {
             below: false,
             share: 0.5,
             held: 0.5,
+            window: None,
+            taken: none,
             views: [none; 2],
             room: none,
             scope: 0,
@@ -98,7 +108,15 @@ impl Create {
                 };
             }
             Sh::Under(n) => self.show_under(n),
-            Sh::Seam => self.shell.held = self.shell.share,
+            Sh::Seam | Sh::Corner => {
+                self.shell.held = self.shell.share;
+                self.shell.taken = self.shell.window.unwrap_or(self.shell.room);
+            }
+            Sh::Lift => {
+                let r = self.shell.room;
+                let mid = Rect::new(r.x + r.w * 0.3, r.y + r.h * 0.42, r.w * 0.66, r.h * 0.54);
+                self.shell.window = if self.shell.window.is_some() { None } else { Some(mid) };
+            }
             Sh::Scope => self.shell.scope = (self.shell.scope + 1) % 3,
             Sh::Keys => {
                 self.shell.keys ^= true;
@@ -107,10 +125,22 @@ impl Create {
         }
     }
 
-    pub(super) fn shell_drag(&mut self, t: Sh, dy: f32) {
-        if t == Sh::Seam {
-            self.shell.share = self.shell.held + dy / self.shell.room.h.max(1.0);
+    pub(super) fn shell_drag(&mut self, t: Sh, (dx, dy): (f32, f32)) {
+        let was = self.shell.taken;
+        match (t, &mut self.shell.window) {
+            (Sh::Seam, Some(at)) => (at.x, at.y) = (was.x + dx, was.y + dy),
+            (Sh::Corner, Some(at)) => (at.w, at.h) = (was.w + dx, was.h + dy),
+            (Sh::Seam, None) => self.shell.share = self.shell.held + dy / self.shell.room.h.max(1.0),
+            _ => {}
         }
+    }
+
+    /// The second view's window kept on the screen and big enough to work in.
+    fn window_in(&mut self, room: Rect) -> Option<Rect> {
+        let at = self.shell.window.as_mut()?;
+        (at.w, at.h) = (at.w.clamp(WINDOW.0.min(room.w), room.w), at.h.clamp(WINDOW.1.min(room.h), room.h));
+        (at.x, at.y) = (at.x.clamp(room.x, room.x + room.w - at.w), at.y.clamp(room.y, room.y + room.h - at.h));
+        Some(*at)
     }
 
     /// A tap in time: the tempo is the mean of the last few, to a tenth.
@@ -154,8 +184,10 @@ impl Create {
     /// Works in the view under `at`, when there are two: its keys, wheel and pinches are then its own.
     pub(super) fn work_at(&mut self, (x, y): (f32, f32)) {
         let Some(other) = self.shell.other else { return };
-        let there = usize::from(!self.shell.below);
-        if self.shell.views[there].hit(x, y) {
+        // A window lies over the view under it.
+        let low = self.shell.views[1].hit(x, y);
+        let there = if low { 1 } else { usize::from(!self.shell.views[0].hit(x, y)) * 2 };
+        if there == usize::from(!self.shell.below) {
             self.shell.other = Some(self.section);
             self.section = other;
             self.shell.below ^= true;
@@ -178,21 +210,42 @@ impl Create {
         let room = body.h - SEAM;
         self.shell.share = self.shell.share.clamp(LEAST / room, 1.0 - LEAST / room);
         self.shell.room = body;
-        let up = Rect::new(body.x, body.y, body.w, (room * self.shell.share).floor());
-        let seam = Rect::new(body.x, up.y + up.h, body.w, SEAM);
-        let low = Rect::new(body.x, seam.y + SEAM, body.w, body.y + body.h - seam.y - SEAM);
+        let window = self.window_in(body);
+        let (up, seam, low) = match window {
+            Some(w) => {
+                let low = Rect::new(w.x + 1.0, w.y + SEAM, w.w - 2.0, w.h - SEAM - 1.0);
+                (body, Rect::new(w.x, w.y, w.w, SEAM), low)
+            }
+            None => {
+                let up = Rect::new(body.x, body.y, body.w, (room * self.shell.share).floor());
+                let seam = Rect::new(body.x, up.y + up.h, body.w, SEAM);
+                (up, seam, Rect::new(body.x, seam.y + SEAM, body.w, body.y + body.h - seam.y - SEAM))
+            }
+        };
         let (now, below) = (self.section, self.shell.below);
         let other = self.shell.other.unwrap_or(now);
-        // The view worked in is drawn last, so what each view keeps of the screen is its own.
-        for (k, at) in [(!below, up), (below, low)].into_iter().enumerate().map(|(i, (mine, at))| ((i, mine), at)) {
-            let (_, mine) = k;
+        for (mine, at) in [(!below, up), (below, low)] {
+            if let Some(w) = window.filter(|_| at.y == low.y) {
+                // Touches meant for the window go no further than it.
+                kit::sheet(p, w);
+                hit(s, w, Target::Create(Cr::Shield));
+            }
             self.section = if mine { now } else { other };
             self.view(p, s, at);
             p.layer();
         }
         self.section = now;
-        self.shell.views = [up, low];
+        self.shell.views = [up, window.unwrap_or(low)];
         self.seam(p, s, seam, if below { now } else { other });
+        if let Some(w) = window {
+            let c = Target::Create(Cr::Shell(Sh::Corner));
+            let ink = look::mix(kit::TEXT3, TEXT, kit::lift(s, c));
+            for k in [4.0, 8.0, 12.0] {
+                p.line((w.x + w.w - 3.0 - k, w.y + w.h - 3.0), (w.x + w.w - 3.0, w.y + w.h - 3.0 - k), 1.5, ink);
+            }
+            p.outlined(w.x, w.y, w.w, w.h, 3.0, 0, 1.0, kit::TEXT3);
+            hit(s, Rect::new(w.x + w.w - 28.0, w.y + w.h - 28.0, 28.0, 28.0), c);
+        }
         // A line in the accent marks the one keys go to.
         let at = if below { low } else { up };
         p.rect(at.x, at.y, at.w, 2.0, 0.0, SUGAR);
@@ -211,6 +264,12 @@ impl Create {
         let at = (usize::from(low), f32::from(low));
         kit::marked_tabs(p, s, tabs, items, at, |n| Target::Create(Cr::Shell(Sh::Under(n as u8))));
         let shut = Rect::new(r.x + r.w - S2 - 40.0, r.y + 4.0, 40.0, r.h - S2);
+        let lift = Rect::new(shut.x - 44.0, shut.y, shut.w, shut.h);
+        let (mark, t) = match self.shell.window {
+            Some(_) => (Icon::Views, Target::Create(Cr::Shell(Sh::Lift))),
+            None => (Icon::Ghost, Target::Create(Cr::Shell(Sh::Lift))),
+        };
+        kit::icon_button(p, s, lift, mark, Look::Quiet, t);
         kit::icon_button(p, s, shut, Icon::Close, Look::Quiet, Target::Create(Cr::Shell(Sh::Split)));
     }
 
@@ -385,6 +444,8 @@ fn hint(t: Cr) -> (&'static str, &'static str) {
         Cr::Shell(Sh::Split) => ("Two views at once, one over the other", "F10"),
         Cr::Shell(Sh::Under(_)) => ("What the lower view shows", ""),
         Cr::Shell(Sh::Seam) => ("Drag to share the room between the two views", ""),
+        Cr::Shell(Sh::Lift) => ("The second view in a window of its own, or back under the first", ""),
+        Cr::Shell(Sh::Corner) => ("Drag for the window's size", ""),
         Cr::Shell(Sh::Scope) => ("The master's sound: its wave, its spectrum, its width", ""),
         Cr::Shell(Sh::Keys) => ("Every key and what it does", "F1"),
         Cr::Roll(pianoroll::Pr::Grid) => ("Draw notes; pull an end for the length; hold for a box", ""),
@@ -541,11 +602,39 @@ mod tests {
         tap(&mut s, Cr::Shell(Sh::Under(SONG)));
         assert_eq!((s.create.section, s.create.shell.other), (MIXER, Some(SONG)), "they trade places");
         s.create.shell_press(Sh::Seam);
-        s.create.shell_drag(Sh::Seam, -5000.0);
+        s.create.shell_drag(Sh::Seam, (0.0, -5000.0));
         paint_at(&mut s, DESK.0, DESK.1);
         assert!(s.create.shell.views[0].h >= LEAST - 1.0, "neither is dragged away");
         tap(&mut s, Cr::Shell(Sh::Split));
         assert!(s.create.shell.other.is_none());
+    }
+
+    #[test]
+    fn a_view_lifted_out_moves_and_sizes_as_a_window_over_the_other() {
+        let mut s = desk();
+        s.create.section = SONG;
+        for t in [Sh::Split, Sh::Lift] {
+            tap(&mut s, Cr::Shell(t));
+            paint_at(&mut s, DESK.0, DESK.1);
+        }
+        let [under, w] = s.create.shell.views;
+        assert_eq!(under.h, s.create.shell.room.h, "the first view has all the room");
+        s.create.work_at((w.x + 40.0, w.y + 200.0));
+        assert_eq!(s.create.section, PIANO, "the window is over what lies under it");
+        s.create.work_at((under.x + 20.0, under.y + 20.0));
+        assert_eq!(s.create.section, SONG);
+        // Dragged far away it stays on the screen; pulled small it stays big enough to work in.
+        for (t, by) in [(Sh::Seam, (9000.0, 9000.0)), (Sh::Corner, (-9000.0, -9000.0))] {
+            s.create.shell_press(t);
+            s.create.shell_drag(t, by);
+            paint_at(&mut s, DESK.0, DESK.1);
+        }
+        let at = s.create.shell.window.expect("still lifted out");
+        assert_eq!((at.w, at.h), WINDOW);
+        let room = s.create.shell.room;
+        assert!(at.x + at.w <= room.x + room.w + 0.5 && at.y + at.h <= room.y + room.h + 0.5);
+        tap(&mut s, Cr::Shell(Sh::Lift));
+        assert!(s.create.shell.window.is_none() && s.create.shell.other.is_some(), "put back under");
     }
 
     #[test]
@@ -585,9 +674,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = desk();
         s.create.project = crate::create::template(2);
-        for (name, a, b, keys) in
-            [("song-piano", SONG, PIANO, false), ("rack-mixer", RACK, MIXER, false), ("keys", SONG, PIANO, true)]
-        {
+        for (name, a, b, keys) in [
+            ("song-piano", SONG, PIANO, false),
+            ("rack-mixer", RACK, MIXER, false),
+            ("window", SONG, MIXER, false),
+            ("keys", SONG, PIANO, true),
+        ] {
+            if name == "window" {
+                s.create.shell_press(Sh::Lift);
+            }
             (s.create.section, s.create.shell.other, s.create.shell.keys) = (a, Some(b), keys);
             s.create.bars.was = None;
             super::super::tests::shot(&mut s, (1920, 1080, 1.0), &format!("{dir}/shell-{name}.ppm"));

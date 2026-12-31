@@ -1286,7 +1286,7 @@ impl Create {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
         match (t, self.grab) {
             (Cr::Roll(_), _) => self.roll_drag(x, y),
-            (Cr::Shell(t), _) => self.shell_drag(t, dy),
+            (Cr::Shell(t), _) => self.shell_drag(t, (dx, dy)),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
