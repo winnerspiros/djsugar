@@ -592,15 +592,27 @@ impl StripNode {
     }
 
     /// Goes on from `old`, this strip before an edit: the same effects keep sounding, matched by kind and order, and
-    /// the fader moves from where it was. Trades boxes only, so it neither allocates nor frees.
-    pub(crate) fn adopt(&mut self, old: &mut StripNode) {
+    /// the fader moves from where it was. Trades boxes only, so it neither allocates nor frees. False when an effect
+    /// that is heard came, went or changed places, so that the sound may jump.
+    pub(crate) fn adopt(&mut self, old: &mut StripNode) -> bool {
+        let heard = |i: &Insert| i.heard.0 != 0.0;
+        let mut gone = old.inserts.iter().filter(|i| heard(i)).count();
+        let (mut whole, mut last) = (true, 0);
         for i in 0..self.inserts.len() {
             let alike = |a: &Insert, b: &Insert| a.kind == b.kind && a.impulse == b.impulse;
             let nth = self.inserts[..i].iter().filter(|x| alike(x, &self.inserts[i])).count();
             let new = &mut self.inserts[i];
-            let mut same = old.inserts.iter_mut().filter(|x| alike(x, new));
-            if let Some(o) = same.nth(nth) {
-                new.adopt(o);
+            let mut same = old.inserts.iter_mut().enumerate().filter(|(_, x)| alike(x, new));
+            match same.nth(nth) {
+                Some((at, o)) => {
+                    if heard(o) {
+                        gone -= 1;
+                        whole &= at >= last;
+                        last = at;
+                    }
+                    new.adopt(o);
+                }
+                None => whole &= !heard(new),
             }
         }
         if self.nudge.frames() == old.nudge.frames() {
@@ -614,6 +626,7 @@ impl StripNode {
         self.heard = old.heard;
         self.heard_trim = old.heard_trim;
         std::mem::swap(&mut self.levels, &mut old.levels);
+        whole && gone == 0
     }
 }
 

@@ -737,7 +737,7 @@ impl Graph {
                     k.quiet = o.quiet;
                 }
             }
-            new.strip.adopt(&mut was.strip);
+            whole &= new.strip.adopt(&mut was.strip) || was.quiet;
             new.still = was.still;
             was.quiet = true;
             whole &= was.inputs.iter().all(|y| y.quiet > 0);
