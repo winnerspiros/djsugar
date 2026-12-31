@@ -322,7 +322,7 @@ impl Session {
                 let n = self.doc().len();
                 let points = self.points();
                 // It stays between its neighbours, and comes to rest on the middle when near it.
-                let lo = i.checked_sub(1).map_or(0, |k| points[k].0 + 1);
+                let lo = i.checked_sub(1).and_then(|k| points.get(k)).map_or(0, |p| p.0 + 1);
                 let hi = points.get(i + 1).map_or(n, |p| p.0.saturating_sub(1));
                 if let Some(p) = points.get_mut(i) {
                     // With no room between them it only goes up and down.

@@ -1634,6 +1634,67 @@ fn a_line_drawn_quickly_replaces_all_it_goes_over() {
     assert!(points.len() > 5 && !points.iter().any(|q| q.at > from && q.at < to), "{points:?}");
 }
 
+#[test]
+fn a_moved_pattern_undone_while_launched_is_still_the_one_that_plays() {
+    let mut s = song(DESK);
+    let p = &mut s.create.project;
+    let n = p.add_pattern();
+    (p.patterns[n].name, p.patterns[0].name) = ("Break".into(), "Beat".into());
+    p.clips = vec![Clip::new(0, 0, 16, Kind::Pattern(n))];
+    s.create.launch_mode();
+    s.create.list.perf.launch(&mut s.create.project, 0, None);
+    s.create.section = RACK;
+    s.create.pattern = n;
+    s.create.edit();
+    s.create.project.move_pattern(n, 0);
+    s.create.list.perf.renumber(|k| Some(crate::create::rack::carried(k, n, 0)));
+    s.create.section = SONG;
+    let plays = |s: &State| {
+        let p = &s.create.project;
+        assert!(!p.stage.is_empty() && p.clips[0].launched);
+        p.stage.iter().all(|c| matches!(c.kind, Kind::Pattern(k) if p.patterns[k].name == "Break"))
+    };
+    assert!(plays(&s));
+    s.create_key(Key::Char('z'), CTRL);
+    assert!(plays(&s), "undone");
+    s.create.list.perf.tick(&mut s.create.project, 900.0);
+    assert!(plays(&s), "and as it is laid on");
+    s.create_key(Key::Char('y'), CTRL);
+    assert!(plays(&s), "done again");
+}
+
+#[test]
+fn a_copy_is_told_from_what_it_was_copied_from_and_a_cut_pins_only_what_it_cuts() {
+    let mut s = song(DESK);
+    let p = &mut s.create.project;
+    p.patterns[0].name = "A".into();
+    let n = p.clone_pattern(0);
+    p.patterns[n].name = "A copy".into();
+    p.clips = vec![Clip::new(0, 0, 16, Kind::Pattern(n))];
+    s.create.choose(vec![0], Some(0));
+    s.create_key(Key::Char('c'), CTRL);
+    s.create.project.move_pattern(n, 0);
+    s.create.project.clips.clear();
+    s.create_key(Key::Char('v'), CTRL);
+    let Kind::Pattern(k) = s.create.project.clips[0].kind else { panic!() };
+    assert_eq!(s.create.project.patterns[k].name, "A copy");
+    let pad = read_tune(&mut s, "pads", 8);
+    let fill = |t| Clip { fit: true, ..Clip::new(t, 0, 32, Kind::Audio(pad.clone())) };
+    s.create.project.clips = vec![fill(1), fill(2)];
+    s.create.choose(vec![0], Some(0));
+    clip(&mut s, Ct::Split);
+    let tempos: Vec<f32> = s.create.project.clips.iter().map(|c| c.tempo).collect();
+    assert_eq!(tempos, [60.0, 0.0, 60.0], "the other goes on filling its clip");
+    // An arrangement deleted while something is made for one after it.
+    s.create.project.add_arrangement();
+    let made = Clip::new(0, 0, 16, Kind::Audio(PathBuf::new()));
+    s.create.list.bounce = Some((Arc::default(), Vec::new(), made, 1));
+    s.create.project.open_arrangement(0);
+    pick(&mut s, DESK, Menu::Arrangement, Cr::Song(Sg::Arr(Ar::Remove)));
+    assert_eq!(s.create.list.bounce.as_ref().map(|b| b.3), Some(0));
+    let _ = std::fs::remove_file(pad);
+}
+
 /// Long presses, second fingers and launching anywhere on the page, in any order: nothing stays held once the fingers
 /// are up, what is chosen is there, and undo goes back to the song it was.
 #[test]
