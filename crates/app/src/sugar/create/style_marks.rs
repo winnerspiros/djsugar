@@ -258,7 +258,7 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
         Ed::Crop => (Icon::Fit, 1),
         Ed::Mark | Ed::Flags => (Icon::Mark, 1),
         Ed::Region => (Icon::Select, 1),
-        Ed::Try(_) => (Icon::Volume, 2),
+        Ed::Try(_) | Ed::Rest(_) => (Icon::Volume, 2),
         Ed::Learn => (Icon::Mic, 2),
         Ed::Beats | Ed::Hits => (Icon::Steps, 2),
         Ed::NewChannel => (Icon::Rack, 2),

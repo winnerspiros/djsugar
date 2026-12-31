@@ -116,11 +116,19 @@ pub enum Op {
     Stretch(Time),
     /// So many times as fast, as a tape is: higher and shorter together.
     Speed(f64),
-    /// By a print of the noise; its quietest moments when none was taken.
-    Denoise(Option<Box<spectrum::Print>>, f32),
-    Declick(f32),
+    /// What is taken for the noise, the decibels it is lowered by, and how much louder it may be than it was found.
+    Denoise(spectrum::Hiss, f32, f32),
+    Declick(f32, repair::Tick),
     Declip,
     Dehum,
+    /// Low thumps so many decibels over the usual lows.
+    Depop(f32),
+    /// The room's ring lowered by a share, 0 to 1, a room that takes so many seconds to die away.
+    Deroom(f32, f32),
+    /// All of it drawn anew as the sound beside it goes.
+    Redraw,
+    /// Silence under so many decibels made short.
+    Close(f32),
     /// Quiet parts under so many decibels silenced.
     Gate(f32),
     /// The silence at both ends taken off, under so many decibels.
@@ -151,6 +159,18 @@ impl Done {
     fn new(sound: Sample) -> Done {
         Done { sound, tail: None, said: None, starts: Vec::new() }
     }
+
+    /// What was taken out of `own` to make this.
+    pub fn less(self, own: &Sample) -> Result<Done, String> {
+        if self.sound.len() != own.len() {
+            return Err("It is of another length now: only hearing it tells".into());
+        }
+        let mut gone = own.clone();
+        for (g, x) in gone.left.iter_mut().zip(&self.sound.left).chain(gone.right.iter_mut().zip(&self.sound.right)) {
+            *g -= x;
+        }
+        Ok(Done::new(gone))
+    }
 }
 
 /// How long an effect may ring on, the level it is let die to, and what it hears ahead to settle.
@@ -176,7 +196,12 @@ impl Op {
             Op::Stretch(..) => "Stretch",
             Op::Speed(_) => "Speed",
             Op::Denoise(..) => "Denoise",
-            Op::Declick(_) => "Declick",
+            Op::Declick(_, repair::Tick::Click) => "Declick",
+            Op::Declick(_, repair::Tick::Crackle) => "Decrackle",
+            Op::Depop(_) => "Remove pops",
+            Op::Deroom(..) => "Less room",
+            Op::Redraw => "Redraw",
+            Op::Close(_) => "Close gaps",
             Op::Declip => "Repair clipping",
             Op::Dehum => "Remove hum",
             Op::Gate(_) => "Gate",
@@ -194,9 +219,10 @@ impl Op {
     /// Seconds of the sound on either side it wants to hear, for its edges to come out as its middle does.
     pub fn margin(&self) -> f32 {
         match self {
-            Op::Denoise(..) | Op::Dehum | Op::Effect(_) | Op::Match(..) => 0.5,
+            Op::Denoise(..) | Op::Dehum | Op::Depop(_) | Op::Deroom(..) | Op::Effect(_) | Op::Match(..) => 0.5,
+            Op::Redraw => 2.0,
             Op::Round => ROUND,
-            Op::Band(..) | Op::Declick(_) | Op::Declip => 0.1,
+            Op::Band(..) | Op::Declick(..) | Op::Declip => 0.1,
             Op::Stretch(_) => 0.01,
             _ => 0.0,
         }
@@ -216,6 +242,12 @@ impl Op {
                 let own = s.trimmed(lead, lead + n);
                 let made = self.work(own.clone())?;
                 return Ok(Done { sound: seamed(made.sound, &own, lead > 0, after > 0), ..made });
+            }
+            Op::Redraw => {
+                let most = repair::HOLE;
+                let why = || format!("Pick up to {most} s, with sound beside it to go by");
+                let made = repair::redraw(s, lead..lead + n).ok_or_else(why)?;
+                return Ok(Done::new(made.trimmed(lead, lead + n)));
             }
             Op::Match(to, share) => return effect(&matched(&s.trimmed(lead, lead + n), to, *share), s, lead, after),
             Op::Round => return round(s, lead, after),
@@ -309,11 +341,34 @@ impl Op {
             Op::Silence => super::doc::silence(s.rate, n),
             Op::Stretch(t) => Warp { vowels: t.vowels, ..Warp::even(t.nature, n, t.ratio, t.semis) }.run(&s),
             Op::Speed(by) => respeed(&s, *by),
-            Op::Denoise(print, db) => {
-                let own = || Box::new(spectrum::Print::of(&s, false));
-                spectrum::denoise(&s, &print.clone().unwrap_or_else(own), *db)
+            Op::Denoise(hiss, db, over) => spectrum::denoise(&s, hiss, *db, *over),
+            Op::Declick(sense, tick) => {
+                let (out, n) = repair::declick(&s, *sense, *tick);
+                if n == 0 {
+                    return Err("None were heard here: turn it up for the smaller ones".into());
+                }
+                let name = if *tick == repair::Tick::Click { "clicks" } else { "crackles" };
+                said = Some(format!("{n} {name} out"));
+                out
             }
-            Op::Declick(sense) => repair::declick(&s, *sense),
+            Op::Depop(over) => {
+                let (out, n) = repair::depop(&s, *over);
+                if n == 0 {
+                    return Err("No pops were heard here".into());
+                }
+                said = Some(format!("{n} pops out"));
+                out
+            }
+            Op::Deroom(share, secs) => spectrum::deroom(&s, *share, *secs),
+            Op::Redraw => return Err("There is nothing beside it to go by".into()),
+            Op::Close(db) => {
+                let (out, secs) = closed(&s, db_to_gain(*db));
+                if secs == 0.0 {
+                    return Err("No silence that long is in it".into());
+                }
+                said = Some(format!("{secs:.1} s of silence out"));
+                out
+            }
             Op::Declip => {
                 let (out, n) = repair::declip(&s);
                 if n == 0 {
@@ -406,6 +461,58 @@ pub fn sounding(s: &Sample, over: f32) -> Option<std::ops::Range<usize>> {
     let first = s.left.iter().zip(&s.right).position(|(l, r)| l.abs().max(r.abs()) > over)?;
     let last = s.left.iter().zip(&s.right).rposition(|(l, r)| l.abs().max(r.abs()) > over)?;
     Some(first..last + 1)
+}
+
+/// A pause is longer than this, and is made this long, in seconds.
+const PAUSE: f32 = 0.4;
+const KEPT: f32 = 0.2;
+
+/// The spans of `s` under `over` that last for a pause.
+fn pauses(s: &Sample, over: f32) -> Vec<std::ops::Range<usize>> {
+    let (open, per) = loud(s, over);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < open.len() {
+        let same = open[i..].iter().take_while(|o| **o == open[i]).count();
+        if !open[i] && same as f32 * LOOK >= PAUSE {
+            out.push(i * per..((i + same) * per).min(s.len()));
+        }
+        i += same;
+    }
+    out
+}
+
+/// Where the sound comes back after a pause, a breath ahead of it.
+pub fn returns(s: &Sample, over: f32) -> Vec<usize> {
+    let ahead = (s.rate * 0.02) as usize;
+    pauses(s, over).into_iter().filter(|p| p.end < s.len()).map(|p| p.end - ahead).collect()
+}
+
+/// `s` with its pauses made short, and the seconds taken out.
+fn closed(s: &Sample, over: f32) -> (Sample, f32) {
+    let keep = (s.rate * KEPT) as usize;
+    let cross = (s.rate * 0.01) as usize;
+    let mut out = super::doc::silence(s.rate, 0);
+    let (mut from, mut taken) = (0, 0);
+    for p in pauses(s, over) {
+        // Half of what is kept on each side, so what dies away and what is breathed in are not cut.
+        let (a, b) = (p.start + keep / 2, p.end - keep / 2);
+        out.left.extend_from_slice(&s.left[from..a]);
+        out.right.extend_from_slice(&s.right[from..a]);
+        // The quiet before the cut gives way to the quiet after it.
+        let end = out.left.len();
+        for k in 0..cross.min(a - from) {
+            let t = (k + 1) as f32 / cross as f32;
+            let (at, new) = (end - cross + k, b - cross + k);
+            out.left[at] += (s.left[new] - out.left[at]) * t;
+            out.right[at] += (s.right[new] - out.right[at]) * t;
+        }
+        taken += b - a;
+        from = b;
+    }
+    out.left.extend_from_slice(&s.left[from..]);
+    out.right.extend_from_slice(&s.right[from..]);
+    (out, taken as f32 / s.rate)
 }
 
 fn gated(mut s: Sample, over: f32) -> Sample {
@@ -573,6 +680,34 @@ mod tests {
         assert_eq!((g.left[12_000], g.left[14_050]), (0.5, 0.001), "a short gap stays");
         assert_eq!(run(Op::TrimEnds(-40.0), &s).sound.len(), 10_000);
         assert!(Op::TrimEnds(0.0).run(&s, 0, 0).is_err());
+    }
+
+    #[test]
+    fn pauses_are_found_and_made_short() {
+        let mut x = vec![0.0; 96_000];
+        x[..12_000].fill(0.3);
+        x[60_000..80_000].fill(0.3);
+        let s = Sample::mono(RATE, x);
+        let at = returns(&s, 0.01);
+        assert!(at.len() == 1 && at[0].abs_diff(60_000) <= 1_440, "{at:?}");
+        let d = run(Op::Close(-40.0), &s);
+        assert_eq!(d.sound.len(), 96_000 - (48_000 - 9_600));
+        assert_eq!((d.sound.left[11_000], d.sound.left[16_000], d.sound.left[23_000]), (0.3, 0.0, 0.3));
+        assert!(Op::Close(-40.0).run(&tone(200.0, 48_000), 0, 0).is_err());
+    }
+
+    #[test]
+    fn what_goes_is_what_was_there_less_what_stays() {
+        let s = tone(440.0, 48_000);
+        let op = Op::Band((300.0, 600.0), 0.0, 1.0);
+        let (own, made) = (s.trimmed(9_000, 39_000), op.run(&s, 9_000, 9_000).unwrap());
+        let gone = made.less(&own).unwrap();
+        assert!((gone.sound.left[15_000] + made_at(&op, &s, 15_000) - own.left[15_000]).abs() < 1e-6);
+        assert!(run(Op::Speed(2.0), &s).less(&s).is_err(), "at another length there is no telling");
+    }
+
+    fn made_at(op: &Op, s: &Sample, i: usize) -> f32 {
+        op.run(s, 9_000, 9_000).unwrap().sound.left[i]
     }
 
     #[test]

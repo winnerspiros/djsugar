@@ -116,20 +116,97 @@ impl Print {
     }
 }
 
+/// Seconds of sound a noise that changes is taken to be the same over, and one look at how quiet it gets.
+const SAME: f32 = 1.2;
+const LOOK: f32 = 0.2;
+/// How far the quietest of a noise, smoothed, lies under its mean, as power.
+const UNDER: f32 = 1.9;
+
+/// A noise that changes as the sound goes on: how quiet each pitch gets, by the [`LOOK`].
+struct Along {
+    /// Windows to a look.
+    per: usize,
+    looks: Vec<Vec<f32>>,
+}
+
+impl Along {
+    fn of(x: &[f32], rate: f32) -> Along {
+        let n = window(rate);
+        let per = ((LOOK * rate / (n / DEEP) as f32) as usize).max(1);
+        let mut looks: Vec<Vec<f32>> = Vec::new();
+        let (mut smooth, mut count) = (vec![0.0f32; n / 2 + 1], 0);
+        rework(x, n, |_, spec| {
+            if count % per == 0 {
+                looks.push(vec![f32::MAX; n / 2 + 1]);
+            }
+            let low = looks.last_mut();
+            for ((s, c), low) in smooth.iter_mut().zip(spec.iter()).zip(low.into_iter().flatten()) {
+                let p = c.norm_sqr();
+                *s = if count < DEEP { p.max(*s) } else { *s * 0.8 + p * 0.2 };
+                *low = low.min(*s);
+            }
+            count += 1;
+        });
+        // Each look takes the quietest of those about it.
+        let reach = ((SAME * 0.5 / LOOK) as usize).max(1);
+        let near = |k: usize| k.saturating_sub(reach)..(k + reach + 1).min(looks.len());
+        let least = |k: usize, bin: usize| looks[near(k)].iter().map(|l| l[bin]).fold(f32::MAX, f32::min) * UNDER;
+        let looks = (0..looks.len()).map(|k| (0..=n / 2).map(|bin| least(k, bin)).collect()).collect();
+        Along { per, looks }
+    }
+
+    /// The noise at each pitch of window `w`.
+    fn at(&self, w: usize) -> &[f32] {
+        self.looks.get(w / self.per).or(self.looks.last()).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// What is taken for the noise.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hiss {
+    /// A print taken of it.
+    Learnt(Box<Print>),
+    /// What the sound's quietest moments are like.
+    Quietest,
+    /// The quietest each pitch has been lately, for a noise that comes and goes.
+    Changing,
+}
+
 /// How much of the last frame's answer the next one leans on: less lets the noise's leavings twinkle.
 const LEAN: f32 = 0.97;
 /// The noise is taken to be this much louder than its print, for the moments it is above its mean.
 const OVER: f32 = 1.6;
 
-/// `s` with the noise of `print` lowered by up to `db`.
-pub fn denoise(s: &Sample, print: &Print, db: f32) -> Sample {
+/// `s` with its noise lowered by up to `db`, all of it that is under `over` decibels more than it was found to be.
+pub fn denoise(s: &Sample, hiss: &Hiss, db: f32, over: f32) -> Sample {
     let n = window(s.rate);
     let floor = 10f32.powf(-db.abs() / 20.0);
+    let louder = OVER * 10f32.powf(over / 10.0);
+    let own;
+    let print = match hiss {
+        Hiss::Learnt(p) => Some(&**p),
+        Hiss::Quietest => {
+            own = Print::of(s, false);
+            Some(&own)
+        }
+        Hiss::Changing => None,
+    };
     sides(s, |x, side| {
-        let noise: Vec<f32> = (0..=n / 2).map(|k| (print.at(side, k, n, s.rate) * OVER).max(1e-12)).collect();
+        let along = print.is_none().then(|| Along::of(x, s.rate));
+        let mut noise: Vec<f32> = match print {
+            Some(p) => (0..=n / 2).map(|k| (p.at(side, k, n, s.rate) * louder).max(1e-12)).collect(),
+            None => vec![1e-12; n / 2 + 1],
+        };
         // How far each bin's sound stood over the noise in the frame before, as it was let through.
         let mut stood = vec![0.0f32; n / 2 + 1];
+        let mut count = 0;
         rework(x, n, |_, spec| {
+            if let Some(a) = &along {
+                // Eased from look to look, so no step is heard.
+                let ease = if count == 0 { 1.0 } else { 0.1 };
+                noise.iter_mut().zip(a.at(count)).for_each(|(v, to)| *v += ((to * louder).max(1e-12) - *v) * ease);
+            }
+            count += 1;
             for ((c, &v), before) in spec.iter_mut().zip(&noise).zip(&mut stood) {
                 let now = c.norm_sqr() / v;
                 let over = LEAN * *before + (1.0 - LEAN) * (now - 1.0).max(0.0);
@@ -137,6 +214,39 @@ pub fn denoise(s: &Sample, print: &Print, db: f32) -> Sample {
                 *before = gain * gain * now;
                 *c *= gain.max(floor);
             }
+        })
+    })
+}
+
+/// Seconds after a sound its room is heard by itself, and how long the room takes to fall by 60 dB at most.
+const LATE: f32 = 0.045;
+
+/// `s` with the ring of its room lowered by `share` (0 to 1), a room that dies away in `secs`: what is heard at each
+/// pitch a moment after a sound, no louder than that sound leaves behind, is taken to be the room's.
+pub fn deroom(s: &Sample, share: f32, secs: f32) -> Sample {
+    let n = window(s.rate) / 2;
+    let hop = n as f32 / DEEP as f32 / s.rate;
+    let late = ((LATE / hop).round() as usize).max(1);
+    let fall = 10f32.powf(-6.0 * hop / secs.max(0.05));
+    // What of a sound's power is still there when only the room is left.
+    let left = 10f32.powf(-6.0 * LATE / secs.max(0.05));
+    let floor = 0.06f32;
+    sides(s, |x, _| {
+        let mut past = std::collections::VecDeque::from(vec![vec![0.0f32; n / 2 + 1]; late]);
+        let mut room = vec![0.0f32; n / 2 + 1];
+        let mut gains = vec![1.0f32; n / 2 + 1];
+        rework(x, n, |_, spec| {
+            let mut now = past.pop_front().unwrap_or_default();
+            for (((r, was), c), g) in room.iter_mut().zip(&mut now).zip(spec.iter_mut()).zip(&mut gains) {
+                *r = (*r * fall).max(*was * left);
+                let p = c.norm_sqr();
+                *was = p;
+                let own = (1.0 - (share * 1.5 * *r / p.max(1e-12)).min(1.0)).sqrt().max(floor);
+                // Down at once but not in a jump, up as a new sound comes.
+                *g += (own - *g) * if own > *g { 0.8 } else { 0.5 };
+                *c *= *g;
+            }
+            past.push_back(now);
         })
     })
 }
@@ -307,12 +417,62 @@ mod tests {
         let s = Sample::mono(RATE, x);
         for picked in [true, false] {
             let of = if picked { s.trimmed(0, 40_000) } else { s.clone() };
-            let out = denoise(&s, &Print::of(&of, picked), 30.0);
+            let hiss = if picked { Hiss::Learnt(Box::new(Print::of(&of, true))) } else { Hiss::Quietest };
+            let out = denoise(&s, &hiss, 30.0, 0.0);
             let (before, after) = (power(&s.left[4_000..40_000]), power(&out.left[4_000..40_000]));
             assert!(before - after > 18.0, "hiss {before} to {after} dB, picked {picked}");
             let (tone, kept) = (power(&tone(440.0, 48_000, 0.4)), power(&out.left[60_000..90_000]));
             assert!((tone - kept).abs() < 0.5, "tone {tone} to {kept} dB");
         }
+    }
+
+    #[test]
+    fn a_noise_that_grows_is_followed() {
+        let n = 240_000;
+        // Hiss that comes up by 20 dB half way, under a tone that comes and goes.
+        let hiss: Vec<f32> =
+            noise(n, 0.05).iter().enumerate().map(|(i, x)| if i < n / 2 { x * 0.1 } else { *x }).collect();
+        let on = |i: usize| (i / 24_000) % 2 == 1;
+        let x = hiss.iter().zip(tone(440.0, n, 0.4)).enumerate().map(|(i, (h, t))| if on(i) { h + t } else { *h });
+        let s = Sample::mono(RATE, x.collect());
+        let out = denoise(&s, &Hiss::Changing, 30.0, 0.0);
+        for at in [50_000..70_000, 194_000..214_000] {
+            let (before, after) = (power(&s.left[at.clone()]), power(&out.left[at.clone()]));
+            assert!(before - after > 14.0, "{at:?}: {before} to {after} dB");
+        }
+        let (tone, kept) = (power(&tone(440.0, 48_000, 0.4)), power(&out.left[220_000..238_000]));
+        assert!((tone - kept).abs() < 1.0, "tone {tone} to {kept} dB");
+        let fixed = denoise(&s, &Hiss::Quietest, 30.0, 0.0);
+        let late = 194_000..214_000;
+        assert!(power(&fixed.left[late.clone()]) > power(&out.left[late]) + 6.0, "one print does not do for both");
+    }
+
+    #[test]
+    fn the_ring_of_a_room_is_lowered_and_the_sound_in_it_kept() {
+        // Short bursts, and what a room of half a second makes of them.
+        let mut dry = vec![0.0f32; 96_000];
+        for at in (4_800..90_000).step_by(24_000) {
+            for (i, v) in noise(2_400, 0.5).iter().enumerate() {
+                dry[at + i] += v;
+            }
+        }
+        let tail: Vec<f32> = noise(24_000, 1.0)
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * 0.02 * 10f32.powf(-3.0 * i as f32 / 24_000.0))
+            .collect();
+        let mut wet = dry.clone();
+        for (at, d) in dry.iter().enumerate().filter(|d| *d.1 != 0.0) {
+            wet[at..].iter_mut().zip(&tail).for_each(|(w, t)| *w += d * t);
+        }
+        let s = Sample::mono(RATE, wet);
+        let out = deroom(&s, 1.0, 0.5);
+        let ring = 4_800 + 2_400 + 4_800..4_800 + 2_400 + 14_400;
+        let (before, after) = (power(&s.left[ring.clone()]), power(&out.left[ring]));
+        assert!(before - after > 9.0, "the ring {before} to {after} dB");
+        let own = 28_800..31_000;
+        let (before, after) = (power(&s.left[own.clone()]), power(&out.left[own]));
+        assert!(before - after < 1.5, "the sound {before} to {after} dB");
     }
 
     #[test]

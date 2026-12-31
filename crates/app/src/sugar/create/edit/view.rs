@@ -123,23 +123,7 @@ impl Session {
                 all
             }
             3 => {
-                let mut all = vec![
-                    button(
-                        if self.noise.is_some() { "Noise learnt" } else { "Learn noise" },
-                        lit(self.noise.is_some()),
-                        ed(Ed::Learn),
-                    ),
-                    step(format!("-{:.0} dB noise", v(Par::Denoise)), Par::Denoise),
-                    plain("Hear", ed(Ed::Try(Act::Denoise))),
-                    act("Denoise", Act::Denoise),
-                    step(format!("Clicks {:.0}%", v(Par::Clicks)), Par::Clicks),
-                    act("Declick", Act::Declick),
-                    act("Unclip", Act::Declip),
-                    act("Hum", Act::Dehum),
-                    step(format!("Under {:.0} dB", v(Par::Gate)), Par::Gate),
-                    act("Gate", Act::Gate),
-                    act("Trim ends", Act::TrimEnds),
-                ];
+                let mut all = self.clean_tools();
                 if self.spectral {
                     all.extend([
                         act("Erase box", Act::Erase),
@@ -175,6 +159,7 @@ impl Session {
                 step(format!("Sense {:.0}%", v(Par::Sense)), Par::Sense),
                 plain("Hits", ed(Ed::Hits)),
                 plain("Notes", ed(Ed::Notes)),
+                plain("Pauses", ed(Ed::Pauses)),
                 step(GRIDS[(v(Par::Grid) as usize).min(GRIDS.len() - 1)].into(), Par::Grid),
                 plain("Grid", ed(Ed::Grid)),
                 plain("Clear", ed(Ed::Unmark)),
