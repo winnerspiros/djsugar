@@ -2989,7 +2989,10 @@ mod tests {
         assert_eq!(s.create.roll.marker, 4 * STEP);
         paint_at(&mut s, DESK.0, DESK.1);
         let flag = s.rect_of(Target::Create(Cr::Roll(Pr::Mark(1)))).expect("a marker in view has its flag");
-        assert!(flag.w >= 47.5 && flag.y < s.create.roll.grid.r.y, "{flag:?}");
+        assert!(flag.w >= 43.5 && flag.h >= 30.0 && flag.y < s.create.roll.grid.r.y, "{flag:?}");
+        let ruler = s.create.roll.grid.r.y - 16.0;
+        let under = s.hits.iter().rev().find(|h| h.rect.hit(flag.x + 4.0, ruler)).map(|h| h.target);
+        assert_eq!(under, Some(Target::Create(Cr::Roll(Pr::Ruler))), "the ruler over it is free");
         swipe(&mut s, Pr::Mark(1), &[(flag.x + 4.0, flag.y + 4.0)]);
         assert_eq!(s.create.roll.marker, 16 * STEP, "a tap takes the cursor there");
         swipe(&mut s, Pr::Mark(1), &[(flag.x + 4.0, flag.y + 4.0)]);
@@ -3619,6 +3622,12 @@ mod tests {
             shoot("loop", &|c| {
                 c.roll.sel = vec![7, 8, 9];
                 c.roll_do(Pr::LoopSpan);
+            });
+            shoot("marks", &|c| {
+                c.roll.marker = 8 * STEP;
+                c.roll_do(Pr::MarkHere);
+                c.roll.marker = 0;
+                c.roll_do(Pr::MarkHere);
             });
             shoot("presets", &|c| {
                 c.open_tool(Tool::Arp);

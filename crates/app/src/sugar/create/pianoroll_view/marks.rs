@@ -5,13 +5,15 @@ use sugar_layout::Rect;
 use sugar_ui::Painter;
 
 use super::super::pianoroll::{Pr, Roll};
-use super::{RULER, kit, t};
+use super::{kit, t};
 use crate::create::{Pattern, STEP, look};
 use crate::state::State;
 use crate::sugar::{fade, hit};
 
-/// The least width of a flag's touch.
-const TOUCH_W: f32 = 56.0;
+/// The least width of a flag's touch, and how far it reaches over and under the flag: the ruler above it
+/// stays free for the cursor.
+const TOUCH_W: f32 = 44.0;
+const REACH: f32 = 8.0;
 
 /// Draws the markers of `pat`; `typed` is the marker being named and what has been typed for it so far.
 pub fn marks(p: &mut Painter, s: &mut State, roll: &Roll, pat: &Pattern, typed: Option<(usize, &str)>) {
@@ -26,8 +28,7 @@ pub fn marks(p: &mut Painter, s: &mut State, roll: &Roll, pat: &Pattern, typed: 
             Some((_, text)) => look::flag(p, (x, r.y), look::CLIP_HEAD, kit::AUDIO, None, &format!("{text}|")),
             None => look::flag(p, (x, r.y), look::CLIP_HEAD, kit::AUDIO, None, &m.name),
         }
-        // From the ruler over it down to the flag's foot, so a finger finds it.
         let w = TOUCH_W.min(r.x + r.w - x);
-        hit(s, Rect::new(x, r.y - RULER, w, RULER + look::CLIP_HEAD), t(Pr::Mark(i as u16)));
+        hit(s, Rect::new(x, r.y - REACH, w, look::CLIP_HEAD + REACH * 2.0), t(Pr::Mark(i as u16)));
     }
 }
