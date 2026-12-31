@@ -736,9 +736,9 @@ impl Create {
             self.play(s);
         }
         let (strips, failed) = self.lay_strips(&t);
-        // Whatever else there is to say, a strip's take that is lost comes first.
+        // A strip's take that is lost is told with whatever else there is to say.
         let tell = |s: &mut State, text: String| match &failed {
-            Some(why) => say(s, format!("A strip's take was not kept: {why}")),
+            Some(why) => say(s, format!("A strip's take was not kept: {why}. {text}")),
             None => say(s, text),
         };
         if strips > 0 {
@@ -750,8 +750,9 @@ impl Create {
             if let Some(desk) = &mut self.booth {
                 desk.note(None);
             }
-            if strips == 0 || failed.is_some() {
-                tell(s, "The armed strips played nothing".into());
+            if strips == 0 {
+                let none = if failed.is_some() { "Nothing is on the song" } else { "The armed strips played nothing" };
+                tell(s, none.into());
             }
             return;
         }
@@ -825,9 +826,13 @@ impl Create {
     /// ends the take.
     pub(super) fn rec_tick(&mut self, s: &mut State) {
         // Back from another page, the input let go meanwhile is taken up again.
-        // One left unkept by a take of strips waits for its end: the take goes by the notes that letting go would stop.
-        if !self.rec.recording() && self.rec.tape.as_ref().is_some_and(Tape::is_away) {
-            self.line_down();
+        if self.rec.tape.as_ref().is_some_and(Tape::is_away) {
+            if self.rec.recording() {
+                // A take of strips goes on by the desk's notes: only the input itself is let go.
+                self.rec.close();
+            } else {
+                self.line_down();
+            }
             if self.rec.open {
                 self.line_up(s);
             }

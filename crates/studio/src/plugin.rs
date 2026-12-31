@@ -600,8 +600,9 @@ impl Plugins {
         *lock(&self.start) = Some(start.clone());
         let quarter = crate::PPQ as f64;
         // In the song's own beats, as the transport tells them.
-        let song = |tick: crate::Tick| (tick + p.tempo.origin) as f64 / quarter;
-        let metres = p.tempo.meters().iter().map(|m| (song(m.tick), m.beats, m.unit)).collect();
+        let song =
+            |n: usize, tick: crate::Tick| (if n == 0 { p.tempo.bar } else { tick + p.tempo.origin }) as f64 / quarter;
+        let metres = p.tempo.meters().iter().enumerate().map(|(n, m)| (song(n, m.tick), m.beats, m.unit)).collect();
         *lock(&self.metres) = Arc::new(metres);
         let title = |at: Place| {
             let strip = p.strip_name(at.strip).unwrap_or_default();
@@ -969,14 +970,14 @@ mod tests {
     #[test]
     fn a_plugin_hears_the_metre_of_the_song_where_only_part_of_it_plays() {
         let mut p = Project::new("S");
-        // Played from the song's 32nd beat, which is four in a bar until the 64th.
-        p.tempo.origin = 32 * crate::PPQ;
-        p.tempo.set_meter(32 * crate::PPQ, 3, 4);
+        // Played from the song's 34th beat, inside a bar of four; from the 64th on there are three.
+        (p.tempo.origin, p.tempo.bar) = (34 * crate::PPQ, 32 * crate::PPQ);
+        p.tempo.set_meter(30 * crate::PPQ, 3, 4);
         let plugins = Plugins::default();
         plugins.arrange(&p, &Setup::new(48_000.0));
         let metres = lock(&plugins.metres).clone();
         let at = |beat: f64| metre_at(&metres, beat).map(|m| (m.beats, m.bar));
-        assert_eq!((at(33.0), at(63.0), at(68.0)), (Some((4, 32.0)), Some((4, 60.0)), Some((3, 67.0))));
+        assert_eq!((at(35.0), at(63.0), at(68.0)), (Some((4, 32.0)), Some((4, 60.0)), Some((3, 67.0))));
     }
 
     #[test]

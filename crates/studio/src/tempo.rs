@@ -69,6 +69,9 @@ pub struct TempoMap {
     /// start.
     #[serde(default)]
     pub origin: Tick,
+    /// The song's tick a bar starts at in the time signature playing begins in: at tick 0 it may be inside a bar.
+    #[serde(default)]
+    pub bar: Tick,
     #[serde(skip)]
     spans: Vec<Span>,
     #[serde(skip)]
@@ -87,6 +90,7 @@ impl TempoMap {
     pub fn new(bpm: f64) -> Self {
         let mut m = Self {
             origin: 0,
+            bar: 0,
             changes: vec![Change { tick: 0, bpm, ramp: false }],
             meters: vec![COMMON],
             spans: Vec::new(),
