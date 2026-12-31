@@ -78,12 +78,10 @@ impl Create {
         let lane = TEMPO_ROW;
         let low = if self.clip_knobs_shown() && self.clip.is_some() { KNOBS_ROW } else { 0.0 };
         // Track names down the left, as wide as the screen can spare.
-        let names_w = if room {
-            136.0
-        } else if r.w >= 1000.0 {
-            116.0
-        } else {
-            92.0
+        let names_w = match r.w {
+            _ if room => 136.0,
+            w if w >= 1000.0 => 112.0,
+            _ => 92.0,
         };
         let above = top + over + head + lane;
         let g = Rect::new(r.x + names_w, r.y + above, r.w - names_w, (r.h - above - low).max(self.list.row));
@@ -369,9 +367,10 @@ impl Create {
                 p.tri(arrow, 0.5, TEXT);
             }
         }
-        // A track with nothing on it yet has no light to show.
+        // An empty track with no name has nothing to light: its light comes with its first clip, or when it is
+        // muted or soloed ahead of one.
         if named || track.mute || track.solo {
-            look::light(p, r.x + r.w - 16.0, mid, ink, !track.mute, track.solo);
+            look::light(p, r.x + r.w - 16.0, mid, if named { ink } else { kit::TEXT3 }, !track.mute, track.solo);
         }
         hit(s, r, Target::Create(Cr::Song(Sg::Header(t as u16))));
         let light = Rect::new(r.x + r.w - 34.0, r.y, 34.0, r.h);
@@ -450,8 +449,11 @@ impl Create {
             let dot = tint((c.group % (COLOURS.len() as u32 - 1)) as u8 + 1);
             p.rect(b.x + b.w - 9.0, b.y + 4.0, 6.0, 6.0, 3.0, dot);
         }
-        let st = Style { colour: words, ..look::CLIP_NAME };
-        p.text_in(nx, b.y + 11.0, b.w - (nx - b.x) - if c.group > 0 { 12.0 } else { 4.0 }, st, &name);
+        // Narrower than this a name is a letter and dots: what is inside says more.
+        if b.w >= 40.0 {
+            let st = Style { colour: words, ..look::CLIP_NAME };
+            p.text_in(nx, b.y + 11.0, b.w - (nx - b.x) - if c.group > 0 { 12.0 } else { 4.0 }, st, &name);
+        }
     }
 
     /// What the finger is drawing over the song: a box of clips, or the line a cut will fall on.
@@ -749,6 +751,21 @@ fn line_look(p: &mut Painter, (whole, body): (Rect, Rect), points: &[Point], ink
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_names_get_more_room_as_the_song_gets_wider() {
+        let names = |w: f32, h: f32| {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            s.create.section = SONG;
+            super::super::tests::paint_at(&mut s, w, h);
+            let whole = s.create.bars.areas[2];
+            s.create.lanes.r.x - whole.x
+        };
+        for ((w, h), want) in [((900.0, 412.0), 92.0), ((1400.0, 412.0), 112.0), ((1400.0, 900.0), 136.0)] {
+            assert!((names(w, h) - want).abs() < 0.01, "{w} by {h}: {} for {want}", names(w, h));
+        }
+    }
 
     #[test]
     fn a_pattern_is_drawn_from_its_marks_in_order_and_each_channel_by_its_row() {

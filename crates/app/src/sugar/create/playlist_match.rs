@@ -166,7 +166,7 @@ impl Create {
         say(s, format!("{name}: {} stems, a track each", stems.len()));
     }
 
-    fn own_tempo(&mut self, path: &Path) -> Option<f32> {
+    pub(super) fn own_tempo(&mut self, path: &Path) -> Option<f32> {
         let kept = meta_cache::get(path).map(|m| m.bpm).filter(|&b| b > 0.0);
         kept.or_else(|| self.list.waves.heard(path)?.0.map(|b| b as f32))
     }
