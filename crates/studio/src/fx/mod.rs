@@ -25,6 +25,7 @@ mod stereo;
 mod strip;
 #[cfg(test)]
 mod testkit;
+mod vinyl;
 mod vocoder;
 
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,7 @@ pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use strip::*;
+pub use vinyl::*;
 pub use vocoder::*;
 
 use crate::param::{Desc, desc};
@@ -251,6 +253,7 @@ effects! {
     Heat "Heat" Drive HEAT_PARAMS Heat;
     Double "Double" Modulation DOUBLE_PARAMS Double;
     Strip "Strip" Dynamics STRIP_PARAMS Strip;
+    Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
 }
 
 impl EffectKind {
@@ -382,6 +385,7 @@ impl EffectSpec {
             (EffectKind::Heat, 8) => &HEATS,
             (EffectKind::Double, 0) => &VOICES,
             (EffectKind::Strip, 15) => &STRIP_ORDERS,
+            (EffectKind::Vinyl, 3) => &MAINS,
             _ => return None,
         })
     }
