@@ -175,7 +175,7 @@ macro_rules! op {
             knob(concat!("Op ", $o, " lean"), -1.0, 1.0, 0.0, Shown::Percent),
             knob(concat!("Op ", $o, " fold"), 0.0, 1.0, 0.0, Shown::Percent),
             choice(concat!("Op ", $o, " ratio"), &RATIO_NAMES, $ratio),
-            knob(concat!("Op ", $o, " fine"), -100.0, 100.0, 0.0, Shown::Cents),
+            knob(concat!("Op ", $o, " fine"), -250.0, 250.0, 0.0, Shown::Cents),
             knob(concat!("Op ", $o, " offset"), -1.0, 1.0, 0.0, Shown::Offset),
             knob(concat!("Op ", $o, " phase"), 0.0, 1.0, 0.0, Shown::Turn),
             knob(concat!("Op ", $o, " output"), 0.0, 1.0, $out, Shown::Percent),
@@ -432,6 +432,19 @@ fn reach(way: u8, v: f32, own: bool) -> f32 {
     }
 }
 
+/// The matrix knob by which an operator pushes another's phase, or its own, by `turns`; all the way up where that is
+/// further than it goes.
+pub fn pushing(turns: f32, own: bool) -> f32 {
+    (turns / reach(PHASE, 1.0, own)).clamp(0.0, 1.0).sqrt()
+}
+
+/// The ratio knob and the cents on top that play `times` the note's pitch.
+pub fn ratio(times: f32) -> (usize, f32) {
+    let cents = |r: f32| 1200.0 * (times / r).log2();
+    let near = (1..RATIOS.len()).min_by(|&a, &b| cents(RATIOS[a].1).abs().total_cmp(&cents(RATIOS[b].1).abs()));
+    near.map_or((UNISON, 0.0), |n| (n, cents(RATIOS[n].1).clamp(-250.0, 250.0)))
+}
+
 impl Patch {
     /// Worked out for `rate` frames a second, which the voices run at.
     pub fn new(p: &[f32; at::COUNT], rate: f32) -> Self {
@@ -681,6 +694,19 @@ mod tests {
         assert!(RATIOS.windows(2).all(|w| w[0].1 < w[1].1));
         // A knob's place packs into a byte, with room for the channel's own eight before it.
         const { assert!(at::COUNT + 8 <= 256) };
+    }
+
+    #[test]
+    fn any_pitch_an_old_keyboard_had_is_a_ratio_and_cents() {
+        for coarse in 0..32 {
+            for fine in 0..100 {
+                let times = if coarse == 0 { 0.5 } else { coarse as f32 } * (1.0 + fine as f32 / 100.0);
+                let (n, cents) = ratio(times);
+                // Higher than this hardly any key has room for.
+                assert!(times > 36.0 || (RATIOS[n].1 * (cents / 1200.0).exp2() / times - 1.0).abs() < 1e-4, "{times}");
+            }
+        }
+        assert!((reach(PHASE, pushing(0.5, false), false) - 0.5).abs() < 1e-5 && pushing(9.0, true) == 1.0);
     }
 
     #[test]

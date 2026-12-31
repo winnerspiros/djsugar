@@ -24,6 +24,7 @@ mod export;
 mod files;
 mod fxui;
 mod fxui_bars;
+mod fxui_fm;
 mod fxui_grips;
 mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1169,6 +1170,7 @@ impl Create {
                 self.project.channels[c].mute ^= true;
             }
             (Cr::Sound(t), _) => self.sound_release(s, t),
+            (Cr::Fx(fxui::Fx::Fm(fxui_fm::Fm::Route(n))), _) => self.fm_pick(n),
             (Cr::Item(i), Some(_)) => self.browse_tap(s, i),
             (Cr::Out(t), _) => self.export_press(s, t),
             (Cr::Midi(t), _) => self.midi_press(s, t),
