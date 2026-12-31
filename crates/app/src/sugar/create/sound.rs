@@ -1,7 +1,6 @@
-//! The SOUND section: the open channel's sound. A preset browser that plays each preset as it is picked, says
-//! which instrument plays it and shows the browser's starred ones together with the sounds you kept yourself, a
-//! sample editor (trim, fades, reverse, gain, pitch, tempo and key fit, slices), recording from the mic, and
-//! a library song split into stems on the chip in one tap.
+//! The SOUND section: the open channel's sound. Presets heard as they are picked, with the starred ones and the sounds
+//! kept, a sample editor (trim, fades, reverse, gain, pitch, tempo and key fit, slices), recording from the mic, and a
+//! library song split into stems on the chip in one tap.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

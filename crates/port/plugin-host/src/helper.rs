@@ -158,7 +158,6 @@ fn main() {
     // Main thread: serve the plugin's main-thread requests, and its editor window,
     // until DJ Sugar lets go. Exiting without tearing the plugin down is deliberate:
     // a plugin can't crash on the way out if it is never asked to clean up.
-    // `{name}` in it is the plugin's own name for itself.
     let title = title.map_or_else(|| info.name.clone(), |t| t.replace("{name}", &info.name));
     let mut editor = EditorWindow::new(title);
     while !audio.is_finished() {

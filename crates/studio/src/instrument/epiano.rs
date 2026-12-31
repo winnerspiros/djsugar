@@ -1,7 +1,6 @@
-//! An electric piano: a tine, a reed or a string in front of a pickup. What swings is nearly a sine; the pickup hears
-//! it bent, more the harder the key is hit, so a soft note is round and a hard one barks, and the bark dies away
-//! before the note does. A bell rings over the tine's first moment, a knock comes from the key, and the amplifier
-//! adds its tremolo, chorus and dirt.
+//! An electric piano: a tine, a reed or a string in front of a pickup, which hears its swing bent, more the harder the
+//! key is hit: a soft note is round, a hard one barks and the bark dies first. A bell rings over the tine's start, a
+//! knock comes from the key, and the amplifier adds tremolo, chorus and dirt.
 
 use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
 use super::{Instrument, VOICES, pick_voice};

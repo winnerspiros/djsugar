@@ -1,7 +1,6 @@
-//! A piano, worked out from its strings: every partial of a note rings at the pitch a stiff string gives it and
-//! falls away at its own rate, a second string a hair off makes the tone beat and linger, the hammer leaves out
-//! what it cannot reach and a soft one reaches less, and the top keys have no dampers. A grand, an upright or an
-//! old upright out of tune with itself.
+//! A piano worked out from its strings: every partial rings at a stiff string's pitch and falls away at its own rate, a
+//! second string a hair off makes the tone beat and linger, a soft hammer reaches less of them, and the top keys have
+//! no dampers. A grand, an upright or an old upright out of tune with itself.
 
 use std::f32::consts::{PI, TAU};
 

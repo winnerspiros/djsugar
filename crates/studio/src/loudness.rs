@@ -1,7 +1,6 @@
-//! Loudness after ITU-R BS.1770 and EBU Tech 3341/3342: momentary, short-term and gated integrated LUFS, loudness
-//! range, true peak from four-times oversampling and the stereo correlation. [`measure`] takes a whole render and adds
-//! a third-octave spectrum with the EQ moves it suggests; [`Meter`] follows the master as it plays, on the audio
-//! thread without allocating; [`Analyser`] turns the newest samples into a spectrum to draw.
+//! Loudness after ITU-R BS.1770 and EBU Tech 3341/3342, with true peak and stereo correlation. [`measure`] takes a
+//! whole render and adds a third-octave spectrum with the EQ moves it suggests; [`Meter`] follows the master on the
+//! audio thread without allocating; [`Analyser`] turns the newest samples into a spectrum to draw.
 
 use std::f64::consts::PI;
 use std::sync::Arc;

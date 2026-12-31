@@ -259,10 +259,9 @@ pub fn tune(s: &Sample) -> Vec<Sung> {
         l.key = l.key.filter(|_| l.level >= QUIET * loudest);
     }
     let lean = lean(&all);
-    // A look is of its window's middle. A note that comes out of quiet is placed closer: it starts after the last
-    // turn of it (one period long) that is still quiet beside its loudest, looked for in its first clear window
-    // and, out of silence, the window before. A note ends as far into its last window as it still fills: the
-    // share is how loud that window is beside the note's loudest, squared.
+    // A look is of its window's middle. Out of quiet, a note starts after the last period still quiet beside its
+    // loudest, looked for in its first clear window and the one before; it ends as far into its last window as it
+    // still fills, which is how loud that window is beside its loudest, squared.
     let (w, len) = (ear.window(), sound.len());
     let start = |o: &Open| {
         let first = o.from * hop;
