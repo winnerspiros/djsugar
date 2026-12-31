@@ -45,7 +45,9 @@ pub(super) fn hint(t: Cr) -> Hint {
         Cr::Transport(t) => transport(t),
         Cr::Undo => ("Takes the last change back", "Ctrl Z"),
         Cr::Redo => ("Puts it in again", "Ctrl Y"),
-        Cr::Save => ("Keeps the song; the version before it goes to Backups", "Ctrl S"),
+        Cr::Save => {
+            ("Keeps the song, dotted while it has edits not kept; the version before it goes to Backups", "Ctrl S")
+        }
         Cr::Files => ("Templates, recent songs, every change so far, backups and MIDI files", "Ctrl O"),
         Cr::Export => ("Writes the song out as a sound file", "Ctrl R"),
         Cr::Section(RACK) => ("The channels and their steps", "F6"),
@@ -118,6 +120,9 @@ fn shell(t: Sh) -> Hint {
     match t {
         Sh::Tap => ("Tap in time to set the tempo", "Ctrl Shift T"),
         Sh::Scope => ("The master's sound: its wave, its spectrum, its width", ""),
+        Sh::Letters => {
+            ("Letters play the open channel, Z from C and Q an octave up, louder with Shift", "Ctrl Shift P")
+        }
         Sh::Ask => ("Touch anything to be told what it does", "Shift F1"),
     }
 }
@@ -137,6 +142,7 @@ fn window(t: Wn) -> Hint {
         Wn::Away => ("", ""),
         Wn::Ready(_) | Wn::Mine(_) => ("Lays the views out like this", ""),
         Wn::Keep => ("Keeps how the views stand now, to come back to", ""),
+        Wn::Name(_) => ("A name of your own for this layout", ""),
         Wn::Forget(_) => ("Lets this layout go", ""),
         Wn::Show(_) => ("Every change so far, beside the others", "Ctrl Alt Z"),
         Wn::Column(_) => ("Where the browser stands", ""),
@@ -173,7 +179,9 @@ fn file(t: Fl) -> Hint {
         Fl::Do(Do::Copy) => ("Another file of the same song", ""),
         Fl::Do(Do::Keep) => ("Puts a copy among the templates, or back among your songs", ""),
         Fl::Do(Do::Start) => ("New song starts from this one", ""),
-        Fl::Do(Do::Delete) => ("Takes the file away; a song's last version stays in Backups", ""),
+        Fl::Do(Do::Delete) => {
+            ("Takes the file away, a song's to Backups; one opened from elsewhere only leaves the list", "")
+        }
         Fl::Shut => ("", ""),
         Fl::New => ("Starts over from the template you picked; what is open is kept first", "Ctrl N"),
         Fl::Every(_) => ("How long edits may wait to be written by themselves", ""),

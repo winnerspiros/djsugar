@@ -186,7 +186,7 @@ pub struct Panel {
     /// The user's own presets and chains, read from the store when first looked at.
     kept: Option<Vec<Kept>>,
     /// The knob whose menu is open and where it stands; the knob last wheeled and when.
-    menu: Option<(ParamId, Rect)>,
+    pub(super) menu: Option<(ParamId, Rect)>,
     wheeled: Option<(ParamId, std::time::Instant)>,
     /// Where the finger drawing over a picture was last.
     pen: Option<(f32, f32)>,

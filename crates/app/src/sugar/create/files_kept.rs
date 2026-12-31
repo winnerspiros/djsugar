@@ -8,7 +8,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use super::browser_files::templates_dir;
-use super::files::{AUTOSAVE_NAME, Fl, List, seconds};
+use super::files::{Fl, List, RUNS, autosave_name, is_autosave, seconds};
 use super::kit::{self, Icon, LABEL, Look, S1, S2, S3, S4, SMALL, SUGAR, TEXT, TITLE, TOUCH};
 use super::{Cr, Create, Named, hit, say, stem};
 use crate::create::keeper::{self, Choices, EVERY, VERSIONS};
@@ -41,13 +41,36 @@ pub struct Left {
 }
 
 /// `name` in the folder of `beside`, or with a number after it when that is taken.
-fn free(beside: &std::path::Path, name: &str) -> PathBuf {
+pub(super) fn free(beside: &std::path::Path, name: &str) -> PathBuf {
     let ext = beside.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "json".into());
     let to = |n: u32| match n {
         1 => beside.with_file_name(format!("{name}.{ext}")),
         n => beside.with_file_name(format!("{name} {n}.{ext}")),
     };
-    (1..).map(to).find(|p| !p.exists()).unwrap_or_else(|| to(1))
+    (1..).map(to).find(|p| !p.exists() && !is_autosave(p)).unwrap_or_else(|| to(1))
+}
+
+/// Whether the file at `p` is among the player's songs, templates or backups, not one opened from elsewhere.
+fn ours(p: &std::path::Path) -> bool {
+    projects_dir().is_some_and(|d| p.starts_with(d))
+}
+
+/// Holds the autosave `path` for this run of the app until it ends; false when another copy has it.
+fn hold(path: &std::path::Path) -> bool {
+    static HELD: std::sync::Mutex<Vec<(PathBuf, std::fs::File)>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut held) = HELD.lock() else { return true };
+    if held.iter().any(|h| h.0 == path) {
+        return true;
+    }
+    let _ = path.parent().map(std::fs::create_dir_all);
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock"));
+    // Where files cannot be locked there is nothing to tell copies apart by.
+    let Ok(lock) = lock else { return true };
+    if matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+        return false;
+    }
+    held.push((path.to_owned(), lock));
+    true
 }
 
 impl Create {
@@ -57,7 +80,13 @@ impl Create {
         self.shelf.choices = Choices::load();
         self.windows_kept();
         let Some(dir) = projects_dir() else { return };
-        let auto = dir.join(AUTOSAVE_NAME);
+        // The first no other copy of the app writes to.
+        let auto = (1..=RUNS).map(|n| dir.join(autosave_name(n))).find(|p| hold(p));
+        self.shelf.auto = auto.clone();
+        // What a copy left that ended while this one's place was another's is found too.
+        let left = |p: &PathBuf| p.exists() && hold(p);
+        let found = (1..=RUNS).map(|n| dir.join(autosave_name(n))).find(left);
+        let auto = found.or(auto).unwrap_or_else(|| dir.join(autosave_name(1)));
         let reopen = self.shelf.choices.reopen;
         if let Ok(p) = Project::load(&auto) {
             let at = auto.metadata().and_then(|m| m.modified()).map_or(0, seconds);
@@ -123,7 +152,9 @@ impl Create {
                 } else {
                     "Keep at the top"
                 };
-                let zip = self.shelf.recent.get(i).is_some_and(|k| k.path.extension().is_some_and(|x| x == "zip"));
+                let path = self.shelf.recent.get(i).map(|k| k.path.as_path());
+                let is = |x: &str| path.and_then(|p| p.extension()).is_some_and(|e| e == x);
+                let (zip, json) = (is("zip"), is("json"));
                 let mut v = vec![(Icon::Files, "Open", Do::Open)];
                 if !zip {
                     v.push((Icon::Plus, "Add to this song", Do::Add));
@@ -133,10 +164,13 @@ impl Create {
                     (Icon::Pencil, "Rename", Do::Rename),
                     (Icon::Clone, "Copy", Do::Copy),
                 ]);
-                if !zip {
+                if json {
                     v.push((Icon::Wand, "Make a template", Do::Keep));
                 }
-                v.push((Icon::Delete, "Delete", Do::Delete));
+                v.push(match path.is_some_and(ours) {
+                    true => (Icon::Delete, "Delete", Do::Delete),
+                    false => (Icon::Close, "Take off the list", Do::Delete),
+                });
                 v
             }
             List::New => {
@@ -219,21 +253,25 @@ impl Create {
             return std::fs::copy(p, to).map(|_| format!("New songs can start from {}", stem(p)));
         }
         let name = self.shelf.backups.get(i).map_or_else(|| stem(p), |k| k.name.clone());
-        let to = free(&dir.join("x.json"), &name);
+        let to = free(&dir.join("x").with_extension(p.extension().unwrap_or("json".as_ref())), &name);
         std::fs::copy(p, &to).map(|_| format!("{} is among your songs again", stem(&to)))
     }
 
-    /// Takes a file away; a song goes to the backups first, to be had back from there.
+    /// Takes a file away; a song goes to the backups first, to be had back from there, and one opened from elsewhere
+    /// only leaves the list.
     fn delete_file(&mut self, list: List, p: &std::path::Path) -> std::io::Result<String> {
-        let json = p.extension().is_some_and(|x| x == "json");
+        if !ours(p) {
+            self.shelf.choices.moved(p, None);
+            self.shelf.choices.save();
+            return Ok(format!("{} is off the list. Its file stays where it is", stem(p)));
+        }
         let said = if list == List::Recent
-            && json
             && let Some(dir) = projects_dir()
         {
-            let v = std::fs::read(p)?;
-            let to = dir.join("Backups").join(format!("{}~{}.json", stem(p), seconds(SystemTime::now())));
+            let ext = p.extension().unwrap_or_default().to_string_lossy();
+            let to = dir.join("Backups").join(format!("{}~{}.{ext}", stem(p), seconds(SystemTime::now())));
             std::fs::create_dir_all(dir.join("Backups"))?;
-            std::fs::write(to, v)?;
+            std::fs::copy(p, to)?;
             format!("{} is deleted, its last version is in Backups", stem(p))
         } else {
             format!("{} is deleted", stem(p).split('~').next().unwrap_or_default())
@@ -241,9 +279,7 @@ impl Create {
         std::fs::remove_file(p)?;
         self.shelf.choices.moved(p, None);
         self.shelf.choices.save();
-        if self.path.as_deref() == Some(p) {
-            self.path = None;
-        }
+        self.song_moved(p, None);
         Ok(said)
     }
 
@@ -276,8 +312,9 @@ impl Create {
         c.moved(&from, Some(&to));
         c.save();
         if self.path.as_deref() == Some(&from) {
-            (self.path, self.project.name) = (Some(to), name);
+            self.project.name = name;
         }
+        self.song_moved(&from, Some(&to));
         self.find_files();
     }
 
@@ -411,6 +448,113 @@ mod tests {
 
     fn names(s: &State) -> Vec<&str> {
         s.create.shelf.recent.iter().map(|k| k.name.as_str()).collect()
+    }
+
+    #[test]
+    fn an_autosave_a_backup_or_a_template_opened_is_a_song_with_no_file() {
+        let (mut s, dir) = state("apart");
+        let kept = dir.join("create");
+        paint_at(&mut s, 1600.0, 1000.0);
+        for of in ["Autosave.json", "Backups/Song~5.json", "templates/Mine.json"] {
+            std::fs::create_dir_all(kept.join(of).parent().unwrap()).unwrap();
+            Project { name: "Kept".into(), bpm: 71.0, ..template(0) }.save(&kept.join(of)).unwrap();
+            let was = std::fs::read(kept.join(of)).unwrap();
+            s.with_create(|c, s| c.open_file(s, kept.join(of)));
+            assert_eq!((s.create.path.clone(), s.create.project.bpm), (None, 71.0), "{of}");
+            assert_eq!(s.create.unsaved(), of.starts_with("Auto"));
+            s.create.project.bpm = 72.0;
+            s.create_press(Cr::Save, (0.0, 0.0));
+            assert_eq!(Project::load(s.create.path.as_ref().unwrap()).unwrap().bpm, 72.0);
+            assert!(!of.contains('/') || std::fs::read(kept.join(of)).unwrap() == was, "{of} stays as it was");
+        }
+        // One that cannot be opened leaves the open song its file.
+        std::fs::write(kept.join("Backups/Song~5.json"), "[").unwrap();
+        s.with_create(|c, s| {
+            c.find_files();
+            let i = c.shelf.backups.iter().position(|k| k.name == "Song").unwrap();
+            c.file_tap(s, Fl::Row(List::Backups, i));
+        });
+        assert!(s.create.path.is_some());
+        // No song has the autosave's name.
+        s.create.project.name = "Autosave".into();
+        s.create.path = None;
+        s.create_press(Cr::Save, (0.0, 0.0));
+        assert_eq!(s.create.path, Some(kept.join("Autosave 2.json")));
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_song_opened_from_elsewhere_only_leaves_the_list_and_a_bundle_goes_to_the_backups() {
+        let (mut s, dir) = state("elsewhere");
+        let (kept, theirs) = (dir.join("create"), dir.join("Their beat.flp"));
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(&theirs, "theirs").unwrap();
+        std::fs::write(kept.join("Whole.zip"), "whole").unwrap();
+        s.with_create(|c, _| {
+            c.shelf.choices.opened(&theirs, 9);
+            c.find_files();
+        });
+        for name in ["Their beat", "Whole"] {
+            let i = s.create.shelf.recent.iter().position(|k| k.name == name).expect("it is listed");
+            let deeds = s.create.deeds(List::Recent, i);
+            assert!(!deeds.iter().any(|d| d.1 == "Make a template"), "{name} cannot be one");
+            assert_eq!(deeds.last().unwrap().1, if name == "Whole" { "Delete" } else { "Take off the list" });
+            s.create.shelf.menu = Some((List::Recent, i));
+            s.with_create(|c, s| c.file_do(s, Do::Delete));
+            assert!(s.create.shelf.recent.iter().all(|k| k.name != name));
+        }
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs", "a file that is not ours stays");
+        assert!(!kept.join("Whole.zip").exists());
+        assert_eq!(std::fs::read(&s.create.shelf.backups[0].path).unwrap(), b"whole");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tap_that_ends_a_renaming_opens_nothing() {
+        let (mut s, dir) = state("retap");
+        for name in ["One", "Two", "Three"] {
+            Project { name: name.into(), ..template(0) }
+                .save(&dir.join("create").join(format!("{name}.json")))
+                .unwrap();
+        }
+        turn(&mut s, PROJECT);
+        s.with_create(|c, _| c.find_files());
+        paint_at(&mut s, 1600.0, 1000.0);
+        s.with_create(|c, s| c.rename(s, Named::File(List::Recent, 2)));
+        s.type_text("Renamed");
+        let (was, name) = (s.create.path.clone(), s.create.project.name.clone());
+        tap(&mut s, Cr::File(Fl::Row(List::Recent, 0)));
+        assert_eq!((&s.create.path, &s.create.project.name), (&was, &name));
+        assert!(s.create.shelf.recent.iter().any(|k| k.name == "Renamed"));
+        tap(&mut s, Cr::File(Fl::Row(List::Recent, 0)));
+        assert!(s.create.path.is_some(), "the next one does");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn another_copy_of_the_app_keeps_an_autosave_of_its_own() {
+        let (mut s, dir) = state("copies");
+        let kept = dir.join("create");
+        std::fs::create_dir_all(&kept).unwrap();
+        // The other copy's, as it runs.
+        let lock = std::fs::File::create(kept.join("Autosave.lock")).unwrap();
+        lock.try_lock().unwrap();
+        template(1).save(&kept.join("Autosave.json")).unwrap();
+        paint_at(&mut s, 1600.0, 1000.0);
+        assert!(s.create.shelf.left.is_none() && kept.join("Autosave.json").exists(), "it is not taken");
+        assert_eq!(s.create.shelf.auto, Some(kept.join("Autosave~2.json")));
+        turn(&mut s, PROJECT);
+        s.with_create(|c, _| c.find_files());
+        assert!(s.create.shelf.recent.is_empty(), "nor listed among the songs");
+        // Once that copy has ended, what it left is found.
+        drop(lock);
+        s.with_create(|c, s| c.first_look(s));
+        assert!(s.create.shelf.left.is_some() && !kept.join("Autosave.json").exists());
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

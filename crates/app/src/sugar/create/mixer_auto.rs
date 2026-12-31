@@ -53,7 +53,7 @@ pub(super) struct Auto {
     /// The mix heard is the one after it.
     after: bool,
     /// The song it is for, as the history tells them apart.
-    song: u64,
+    song: usize,
     /// The project it was last worked out for, and that with it.
     seen: Option<Project>,
     mixed: Option<Project>,
@@ -214,7 +214,7 @@ impl Create {
             cast,
             joined: false,
             after: true,
-            song: self.history.song(),
+            song: self.history.song,
             seen: None,
             mixed: None,
             turned: None,
@@ -226,7 +226,7 @@ impl Create {
     pub(super) fn automix_tick(&mut self, s: &mut State) {
         let Some(a) = &self.desk.auto else { return };
         // Another song may be open by now, by undo too, and a part be gone or play something else.
-        if a.song != self.history.song() {
+        if a.song != self.history.song {
             return self.automix_end();
         }
         if balance::found(&a.parts, &self.project).is_none() {

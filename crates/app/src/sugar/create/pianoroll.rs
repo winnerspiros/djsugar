@@ -616,8 +616,8 @@ pub(super) const TWICE: Duration = Duration::from_millis(400);
 /// A tapped note is heard at least this long.
 const RING: Duration = Duration::from_millis(220);
 /// Lowest C, then the keys over it, on the computer's two rows of letters.
-const LOW_KEYS: &str = "zsxdcvgbhnjm";
-const HIGH_KEYS: &str = "q2w3er5t6y7ui9o0p";
+pub(super) const LOW_KEYS: &str = "zsxdcvgbhnjm";
+pub(super) const HIGH_KEYS: &str = "q2w3er5t6y7ui9o0p";
 
 /// Where a lane rests: pan and pitch stand from their middle, the rest from the bottom.
 pub fn rest(lane: usize) -> f32 {
@@ -2573,7 +2573,9 @@ impl Create {
                 self.roll.zoom((g.x + g.w * 0.5, g.y + g.h * 0.5), by, 1.0);
                 return true;
             }
-            Key::Char(c) if !m.ctrl && !m.alt && !m.meta && (self.roll.typing || self.roll.steps.on) => {
+            Key::Char(c)
+                if !m.ctrl && !m.alt && !m.meta && !self.keys.by_name && (self.roll.typing || self.roll.steps.on) =>
+            {
                 let low = LOW_KEYS.find(c).map(|k| 60 + k as u8);
                 let Some(key) = low.or_else(|| HIGH_KEYS.find(c).map(|k| 72 + k as u8)) else { return false };
                 self.drop_hold();

@@ -2494,7 +2494,7 @@ impl Create {
     }
 
     pub(super) fn ed_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
-        if !self.editing() || self.files || self.editor.open.is_none() {
+        if !self.editing() || self.files || self.editor.open.is_none() || self.keys.by_name {
             return false;
         }
         let t = match key {
@@ -2702,6 +2702,15 @@ mod tests {
     fn done(dir: PathBuf) {
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_by_name_keeps_the_song_with_the_editor_open() {
+        let (mut s, dir) = opened("by-name", vec![0.1; 4800]);
+        s.create.path = None;
+        super::super::keys::tests::at_command(&mut s, "Save");
+        assert!(s.create.editing() && s.create.path.as_ref().is_some_and(|p| p.is_file()), "{:?}", s.create.path);
+        done(dir);
     }
 
     #[test]

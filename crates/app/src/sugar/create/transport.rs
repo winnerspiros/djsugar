@@ -607,7 +607,11 @@ impl Create {
             () if self.transport.paused.is_some() => "Paused",
             () => &self.project.name,
         };
-        p.text_in(r.x + S3, r.y + 38.0, r.w - S4, kit::CAPTION, under);
+        // The name of a song with edits its file lacks has a dot after it.
+        let w = p.text_in(r.x + S3, r.y + 38.0, r.w - S4 - S2, kit::CAPTION, under);
+        if self.unsaved() {
+            p.rect(r.x + S3 + w + 5.0, r.y + 32.0, 5.0, 5.0, 2.5, SUGAR);
+        }
         let track = Rect::new(r.x + S3, r.y + r.h - 5.0, r.w - 2.0 * S3, 2.0);
         let len = self.length();
         if len > 0.0 {

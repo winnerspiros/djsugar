@@ -13,6 +13,8 @@ const MOST: usize = 500;
 /// The project in shared parts.
 #[derive(Clone, Debug)]
 struct Kept {
+    /// Which of the songs opened it is of.
+    song: usize,
     /// All that is small, its big lists empty.
     rest: Arc<Project>,
     channels: Arc<[Arc<Channel>]>,
@@ -20,8 +22,6 @@ struct Kept {
     strips: Arc<[Arc<Strip>]>,
     clips: Arc<[Clip]>,
     arrangements: Arc<[Arc<Arrangement>]>,
-    /// Which of the songs opened it is of.
-    song: u64,
 }
 
 /// Whether two parts are alike: at once when they are one, as steps beside each other mostly share them.
@@ -68,9 +68,10 @@ fn rest_of(p: &Project) -> Project {
 }
 
 impl Kept {
-    fn new(p: &Project, was: Option<&Kept>) -> Self {
+    fn new(p: &Project, song: usize, was: Option<&Kept>) -> Self {
         let rest = rest_of(p);
         Kept {
+            song,
             rest: was.filter(|w| *w.rest == rest).map_or_else(|| Arc::new(rest), |w| w.rest.clone()),
             channels: shared(&p.channels, was.map(|w| &w.channels)),
             patterns: shared(&p.patterns, was.map(|w| &w.patterns)),
@@ -79,13 +80,13 @@ impl Kept {
                 .filter(|w| w.clips[..] == p.clips[..])
                 .map_or_else(|| p.clips.as_slice().into(), |w| w.clips.clone()),
             arrangements: shared(&p.arrangements, was.map(|w| &w.arrangements)),
-            song: 0,
         }
     }
 
     /// Whether it is what `other` is.
     fn same(&self, other: &Kept) -> bool {
-        same(&self.rest, &other.rest)
+        self.song == other.song
+            && same(&self.rest, &other.rest)
             && same(&self.channels, &other.channels)
             && same(&self.patterns, &other.patterns)
             && same(&self.strips, &other.strips)
@@ -110,6 +111,9 @@ impl Kept {
     /// What the edit from this to `after` was, in a few words.
     fn change(&self, after: &Kept) -> String {
         let (a, b) = (&*self.rest, &*after.rest);
+        if self.song != after.song {
+            return format!("Opened {}", b.name);
+        }
         if !same(&self.channels, &after.channels) {
             return changed(&self.channels, &after.channels, "channel", |c| &c.name, channel_change);
         }
@@ -271,11 +275,12 @@ pub struct History {
     ahead: Vec<Kept>,
     /// When each edit was made: those that stand, then those undone from the first.
     made: Vec<Instant>,
+    /// Which song is open, by a number of its own for each opened: going back over the opening of one changes it.
+    pub song: usize,
     /// Counts every change here, for a list drawn from it to know when it is old.
     pub stamp: u64,
-    /// The song open now, by when it was opened, and the newest: undo can go back to one before it.
-    song: u64,
-    newest: u64,
+    /// The last number given to one.
+    newest: usize,
 }
 
 impl History {
@@ -285,14 +290,9 @@ impl History {
         self.song = self.newest;
     }
 
-    /// Tells one opened song from the next.
-    pub fn song(&self) -> u64 {
-        self.song
-    }
-
     /// The project as it is now, of the song open.
     fn kept(&self, now: &Project, was: Option<&Kept>) -> Kept {
-        Kept { song: self.song, ..Kept::new(now, was) }
+        Kept::new(now, self.song, was)
     }
 
     /// Keeps `before` as the step back from an edit about to be made.
@@ -327,6 +327,18 @@ impl History {
             self.made.remove(self.back.len());
         }
         false
+    }
+
+    /// Back over the edit just begun, which may have changed nothing so far: never over the one before it.
+    pub fn take_back(&mut self, now: &mut Project) {
+        let here = self.here(now);
+        if self.back.last().is_some_and(|k| k.same(&here)) {
+            self.back.pop();
+            self.made.truncate(self.back.len());
+            self.stamp += 1;
+        } else {
+            self.undo(now);
+        }
     }
 
     pub fn redo(&mut self, now: &mut Project) -> bool {
@@ -389,6 +401,20 @@ impl History {
 mod tests {
     use super::super::{Insert, Note, Sound};
     use super::*;
+
+    #[test]
+    fn an_edit_begun_is_taken_back_and_never_the_one_before_it() {
+        let (mut p, mut h) = (Project::default(), History::default());
+        h.keep(&p);
+        (p.bpm, h.song) = (140.0, 1);
+        h.keep(&p);
+        h.take_back(&mut p);
+        assert_eq!((p.bpm, h.song, h.list(&p).1, h.made.len()), (140.0, 1, 1, 1), "it changed nothing yet");
+        h.keep(&p);
+        p.bpm = 150.0;
+        h.take_back(&mut p);
+        assert_eq!((p.bpm, h.song), (140.0, 1));
+    }
 
     #[test]
     fn undo_and_redo_walk_the_edits() {
@@ -496,27 +522,27 @@ mod tests {
     #[test]
     fn it_knows_which_song_undo_came_to() {
         let (mut p, mut h) = (Project::default(), History::default());
-        let first = h.song();
+        let first = h.song;
         h.keep(&p);
         p.bpm = 99.0;
         h.keep(&p);
         h.another();
         p = Project { bpm: 140.0, ..Project::default() };
-        let second = h.song();
+        let second = h.song;
         h.keep(&p);
         p.bpm = 141.0;
-        assert!(h.undo(&mut p) && first != second && h.song() == second);
-        assert!(h.undo(&mut p) && p.bpm == 99.0 && h.song() == first);
-        assert!(h.redo(&mut p) && h.song() == second);
-        assert!(h.jump(0, &mut p) && h.song() == first);
+        assert!(h.undo(&mut p) && first != second && h.song == second);
+        assert!(h.undo(&mut p) && p.bpm == 99.0 && h.song == first);
+        assert!(h.redo(&mut p) && h.song == second);
+        assert!(h.jump(0, &mut p) && h.song == first);
         // One just like the song it takes the place of is another all the same.
         let (mut p, mut h) = (Project::default(), History::default());
         h.keep(&p);
         h.another();
-        let second = h.song();
+        let second = h.song;
         h.keep(&p);
         p.bpm = 90.0;
-        assert!(h.undo(&mut p) && h.song() == second);
+        assert!(h.undo(&mut p) && h.song == second);
     }
 
     #[test]

@@ -40,6 +40,7 @@ mod mix;
 mod models;
 mod mods;
 mod open;
+pub mod own;
 mod pick;
 mod plays;
 mod pool;
@@ -145,6 +146,9 @@ pub struct Ui {
     started: bool,
     painter: Painter,
     state: Box<State>,
+    /// The windows of its own Create has, and the one what comes next happens in.
+    panes: Vec<own::Pane>,
+    aim: Option<u32>,
     size: (f32, f32),
     scale: f32,
     /// Where the page starts in the window, in pixels: past the left and top insets when kept clear of.
@@ -268,6 +272,8 @@ impl Ui {
             started: false,
             painter: Painter::new(Fonts::new(FONT).with_spare(spare_font)),
             state,
+            panes: Vec::new(),
+            aim: None,
             size: (1.0, 1.0),
             inset: (0.0, 0.0),
             scale: 1.0,
@@ -549,15 +555,17 @@ impl Ui {
     }
 
     pub fn pointer_down(&mut self, id: u64, x: f32, y: f32) {
-        self.state.pointer_down(id, (x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale);
+        let (x, y) = self.point(x, y);
+        self.state.pointer_down(id, x, y);
     }
 
     pub fn pointer_move(&mut self, id: u64, x: f32, y: f32) {
-        self.state.pointer_move(id, (x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale);
+        let (x, y) = self.point(x, y);
+        self.state.pointer_move(id, x, y);
     }
 
     pub fn pointer_up(&mut self, id: u64, y: f32) {
-        self.state.pointer_up(id, (y - self.inset.1) / self.scale);
+        self.state.pointer_up(id, self.point(0.0, y).1);
     }
 
     pub fn text(&mut self, text: &str) {
@@ -576,7 +584,8 @@ impl Ui {
 
     /// A right click at a point, in pixels.
     pub fn context(&mut self, x: f32, y: f32) {
-        self.state.context((x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale);
+        let (x, y) = self.point(x, y);
+        self.state.context(x, y);
     }
 
     /// The right button is let go of: what its drag began ends.
@@ -912,7 +921,8 @@ impl Ui {
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
-        self.state.wheel((x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale, dy);
+        let (x, y) = self.point(x, y);
+        self.state.wheel(x, y, dy);
     }
 
     /// The modifier keys held now, for the wheel and drags.
@@ -921,7 +931,8 @@ impl Ui {
     }
 
     pub fn pinch(&mut self, x: f32, y: f32, by: f32) {
-        self.state.pinch((x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale, by);
+        let (x, y) = self.point(x, y);
+        self.state.pinch(x, y, by);
     }
 }
 
@@ -988,6 +999,16 @@ pub mod native {
         renderer: Renderer<'static>,
     }
 
+    /// A view's window.
+    #[cfg(not(target_os = "ios"))]
+    struct Own {
+        id: u32,
+        gpu: Gpu,
+        shown: bool,
+        front: u32,
+        ime: bool,
+    }
+
     struct Native {
         ui: Ui,
         gpu: Option<Gpu>,
@@ -1000,6 +1021,9 @@ pub mod native {
         next: Option<std::time::Instant>,
         /// The rate of the screen the window is on, in millihertz, read as it opens, moves or changes size.
         hz: Option<u32>,
+        /// Create's views in windows of their own.
+        #[cfg(not(target_os = "ios"))]
+        owns: Vec<Own>,
         /// The venue screens' windows on the other monitors.
         #[cfg(not(target_os = "ios"))]
         outs: crate::video::out::display_window::Outs,
@@ -1077,6 +1101,107 @@ pub mod native {
         }
     }
 
+    #[cfg(not(target_os = "ios"))]
+    impl Native {
+        /// Opens the windows newly wanted, shuts those no longer, and puts them away or up with the page.
+        fn owns_step(&mut self, event_loop: &ActiveEventLoop) {
+            let wanted = self.ui.windows();
+            if wanted.is_empty() && self.owns.is_empty() {
+                return;
+            }
+            self.owns.retain(|o| wanted.iter().any(|w| w.id == o.id));
+            self.ui.windows_gone(|id| wanted.iter().any(|w| w.id == id));
+            // The main window's frames move everything along: put away, the others go with it.
+            let away = self.gpu.as_ref().is_some_and(|g| g.window.is_minimized() == Some(true));
+            for mut w in wanted {
+                w.shown &= !away;
+                if let Some(o) = self.owns.iter_mut().find(|o| o.id == w.id) {
+                    if o.shown != w.shown {
+                        o.shown = w.shown;
+                        o.gpu.window.set_visible(w.shown);
+                    }
+                    if w.front > std::mem::replace(&mut o.front, w.front) {
+                        o.gpu.window.set_minimized(false);
+                        o.gpu.window.focus_window();
+                    }
+                    continue;
+                }
+                if !w.shown {
+                    continue;
+                }
+                let attrs = Window::default_attributes()
+                    .with_title(w.title)
+                    .with_min_inner_size(winit::dpi::LogicalSize::new(360.0, 240.0))
+                    .with_inner_size(winit::dpi::PhysicalSize::new(w.size.0, w.size.1));
+                let made = event_loop.create_window(attrs).map_err(|e| e.to_string()).and_then(|window| {
+                    let (window, size) = (Arc::new(window), w.size);
+                    // The main window waits for the refresh; waiting here too would halve the rate of both.
+                    let vsync = sugar_ui::Vsync::Fast;
+                    let backend = crate::settings::renderer();
+                    let renderer = Renderer::new(window.clone(), size.0, size.1, None, None, backend, vsync)
+                        .map_err(|e| e.to_string())?;
+                    Ok(Gpu { window, renderer })
+                });
+                match made {
+                    Ok(gpu) => {
+                        self.owns.push(Own { id: w.id, gpu, shown: true, front: w.front, ime: false });
+                        self.own_resize(self.owns.len() - 1);
+                    }
+                    Err(e) => {
+                        crate::log::note(&format!("a view's own window could not be opened: {e}"));
+                        self.ui.window_closed(w.id);
+                    }
+                }
+                if let Some(gpu) = &self.gpu {
+                    gpu.window.request_redraw();
+                }
+            }
+        }
+
+        fn own_resize(&mut self, i: usize) {
+            let o = &mut self.owns[i];
+            let size = o.gpu.window.inner_size();
+            o.gpu.renderer.resize(size.width, size.height);
+            self.ui.window_resize(o.id, size.width, size.height, o.gpu.window.scale_factor() as f32 * crate::UI_SCALE);
+            o.gpu.window.request_redraw();
+        }
+
+        /// Draws the views' windows, after the main one has.
+        fn owns_draw(&mut self) {
+            let typing = self.ui.typing();
+            for o in self.owns.iter_mut().filter(|o| o.shown) {
+                if typing != o.ime {
+                    o.ime = typing;
+                    o.gpu.window.set_ime_allowed(typing);
+                }
+                o.gpu.window.pre_present_notify();
+                self.ui.window_render(o.id, &mut o.gpu.renderer);
+            }
+        }
+
+        /// What only a view's own window does on `event`; true when that is all there is to it. The rest is the
+        /// same in every window, aimed at the one it came to.
+        fn own_event(&mut self, i: usize, event: &WindowEvent) -> bool {
+            match event {
+                WindowEvent::CloseRequested => {
+                    let o = self.owns.remove(i);
+                    self.ui.window_closed(o.id);
+                }
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.own_resize(i),
+                WindowEvent::RedrawRequested => {
+                    let o = &mut self.owns[i];
+                    o.gpu.window.pre_present_notify();
+                    self.ui.window_render(o.id, &mut o.gpu.renderer);
+                    return true;
+                }
+                WindowEvent::Moved(_) => return true,
+                _ => return false,
+            }
+            self.redraw();
+            true
+        }
+    }
+
     impl ApplicationHandler for Native {
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
             crate::stage("resumed");
@@ -1133,6 +1258,7 @@ pub mod native {
         #[cfg(not(target_os = "ios"))]
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
             use winit::event_loop::ControlFlow;
+            self.owns_step(event_loop);
             let screens = self.outs.step(event_loop, self.gpu.as_ref().map(|g| &*g.window));
             let wake = |at: Option<std::time::Instant>| match at.into_iter().chain(screens).min() {
                 Some(at) => ControlFlow::WaitUntil(at),
@@ -1166,6 +1292,16 @@ pub mod native {
             if self.outs.owns(id) {
                 return;
             }
+            #[cfg(not(target_os = "ios"))]
+            {
+                let own = self.owns.iter().position(|o| o.gpu.window.id() == id);
+                self.ui.aim(own.map(|i| self.owns[i].id));
+                if let Some(i) = own
+                    && self.own_event(i, &event)
+                {
+                    return;
+                }
+            }
             #[cfg(target_os = "ios")]
             let _ = id;
             match event {
@@ -1183,6 +1319,9 @@ pub mod native {
                     if let Some(gpu) = &mut self.gpu {
                         gpu.window.pre_present_notify();
                         self.ui.render(&mut gpu.renderer);
+                        #[cfg(not(target_os = "ios"))]
+                        self.owns_draw();
+                        let Some(gpu) = &mut self.gpu else { return };
                         if !self.drawn {
                             self.drawn = true;
                             crate::stage("first frame");
@@ -1426,8 +1565,12 @@ pub mod native {
             next: None,
             hz: None,
             #[cfg(not(target_os = "ios"))]
+            owns: Vec::new(),
+            #[cfg(not(target_os = "ios"))]
             outs: Default::default(),
         };
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        app.ui.owns_windows();
         event_loop.run_app(&mut app).unwrap_or_else(|e| fail(&e));
     }
 }

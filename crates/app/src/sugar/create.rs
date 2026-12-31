@@ -36,6 +36,7 @@ mod hardware;
 mod hints;
 mod keys;
 mod kit;
+mod letters;
 mod midi;
 mod midi_device;
 mod midi_panel;
@@ -93,8 +94,7 @@ mod style_marks;
 mod transport;
 mod wave;
 mod wave_draw;
-#[allow(dead_code, reason = "called once the system's own windows show views")]
-mod windows;
+pub(crate) mod windows;
 use crate::create::arrange;
 use crate::create::ideas;
 use crate::create::live::Live;
@@ -290,6 +290,8 @@ pub enum Named {
     /// The kept song, or template, of a row in the file panel.
     File(files::List, usize),
     Crowd(u8),
+    /// One of the player's own layouts of the views.
+    Layout(usize),
 }
 
 /// Whether two fingers on `t` zoom and move the song view, or the piano roll's.
@@ -405,6 +407,7 @@ pub struct Create {
     capture: ideas::Capture,
     desk: Box<mixer::Desk>,
     shell: Box<shell::Shell>,
+    letters: Box<letters::Letters>,
     windows: Box<windows::Desk>,
     keys: Box<keys::Keys>,
     /// A command found by its name, done on the next frame.
@@ -510,6 +513,7 @@ impl Default for Create {
             capture: ideas::Capture::default(),
             desk: Box::default(),
             shell: Box::default(),
+            letters: Box::default(),
             windows: Box::default(),
             keys: Box::default(),
             keys_due: None,
@@ -677,6 +681,9 @@ impl Create {
         if let Named::File(list, i) = what {
             return self.file_renamed(list, i, name);
         }
+        if let Named::Layout(i) = what {
+            return self.layout_renamed(i, name);
+        }
         // A value looked at and left as it is shown is not rounded to that, nor is a clip given its pattern's name.
         let shown = match what {
             Named::Value(id) => self.knob_value(id),
@@ -714,7 +721,7 @@ impl Create {
             Named::Flag(_) => None,
             Named::Presets | Named::Tag(_) => None,
             Named::Mix(i) => self.project.mixes.get_mut(i).map(|m| &mut m.name),
-            Named::File(..) => None,
+            Named::File(..) | Named::Layout(_) => None,
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -751,6 +758,7 @@ impl Create {
             Named::Mix(i) => self.project.mixes.get(i).map(|m| m.name.clone()),
             Named::File(list, i) => self.file_called(list, i),
             Named::Crowd(n) => rack_pick::groups(&self.project).into_iter().nth(usize::from(n)),
+            Named::Layout(i) => self.mine().nth(i).map(|d| d.0.clone()),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
@@ -941,6 +949,11 @@ impl Create {
         // (The words that find an action are no name: a touch picks from the list, it does not press Enter.)
         if let Some(what) = self.naming.as_ref().map(|n| n.0) {
             self.typed_end(what != Named::Action);
+            // The lists of files are in another order now: what was touched is not what is there.
+            if matches!((what, t), (Named::File(..), Cr::File(_))) {
+                self.shelf.moved = true;
+                return;
+            }
         }
         // An open tool of the roll is kept by whatever else is pressed; an undo only puts its notes back.
         if !matches!(t, Cr::Roll(_) | Cr::Play | Cr::Click | Cr::More | Cr::Shield) && self.roll_leave(t == Cr::Undo) {
@@ -984,10 +997,12 @@ impl Create {
             Cr::Undo => {
                 let lanes = self.lanes_mark();
                 let launched = self.launched_patterns();
+                let was = self.history.song;
                 self.dirty |= self.history.undo(&mut self.project);
                 self.lanes_find(lanes);
                 self.patterns_went(launched);
                 self.panel.keeping = None;
+                self.song_changed(was);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
@@ -995,10 +1010,12 @@ impl Create {
             Cr::Redo => {
                 let lanes = self.lanes_mark();
                 let launched = self.launched_patterns();
+                let was = self.history.song;
                 self.dirty |= self.history.redo(&mut self.project);
                 self.lanes_find(lanes);
                 self.patterns_went(launched);
                 self.panel.keeping = None;
+                self.song_changed(was);
                 self.roll.sel.clear();
                 self.list.sel.clear();
                 self.list.perf.relight(&mut self.project);
@@ -1080,6 +1097,7 @@ impl Create {
             }
             Cr::Section(n) => {
                 self.section = n;
+                self.bring_up(n);
                 self.roll.centre |= n == PIANO;
                 if n == BROWSE {
                     self.browse_tab(s, self.browse);
@@ -1305,7 +1323,15 @@ impl Create {
             Key::Escape if self.windows_shut() => {}
             Key::Escape if self.list.menu.is_none() && !self.files && self.lanes_key() => {}
             Key::Escape if self.shell.asking => self.shell.asking = false,
-            Key::Tab if !m.ctrl && !m.alt && !self.editing() => return self.next_view(m.shift),
+            // The tracker's own Tab goes from column to column.
+            Key::Tab
+                if !m.ctrl
+                    && !m.alt
+                    && !self.editing()
+                    && (self.keys.by_name || self.place() != keys::At::Rack || !self.rack.tracker.on) =>
+            {
+                return self.next_view(m.shift);
+            }
             Key::Char('w') if m.ctrl => return self.shut_this(),
             Key::Escape if self.transport_shut() => {}
             Key::Space if m.ctrl => self.press(s, Cr::Transport(transport::Tp::Pause)),
@@ -1433,7 +1459,9 @@ impl Create {
         }
         self.left_card(p, s, body);
         self.transport_sheet(p, s, r);
-        self.draw_knob_menu(p, s, r);
+        if !self.menu_afar() {
+            self.draw_knob_menu(p, s, r);
+        }
         self.carried(p, s);
         self.layouts(p, s, r);
         self.keys_sheet(p, s, r);
@@ -1638,8 +1666,8 @@ impl Create {
         items.push(("Redo".into(), Look::Quiet, Cr::Redo));
         items.extend(self.actions());
         let asks = if self.shell.asking { Look::On(SUGAR) } else { Look::Quiet };
-        items.push(("Commands".into(), Look::Quiet, Cr::Key(keys::Kk::Shut)));
-        items.push(("What is this".into(), asks, Cr::Shell(shell::Sh::Ask)));
+        items.push(("Shortcuts".into(), Look::Quiet, Cr::Key(keys::Kk::Shut)));
+        items.push(("Explain".into(), asks, Cr::Shell(shell::Sh::Ask)));
         let spill = std::mem::take(&mut self.bars.spill);
         let spilt = std::mem::take(&mut self.bars.spilt);
         let w = (r.w - 2.0 * kit::S2).min(640.0);

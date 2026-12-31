@@ -9578,6 +9578,7 @@ impl State {
             self.bind_to(action, chord);
         }
         self.create_key_up(key);
+        self.create.letters_up(key);
         let c = crate::chord::Chord::of(key, Mods::default()).key;
         while let Some(i) = self.held_keys.iter().position(|h| h.0 == c) {
             let (_, h) = self.held_keys.swap_remove(i);
@@ -9587,6 +9588,7 @@ impl State {
 
     /// The window lost the keyboard: every key held ends as if let go.
     pub fn keys_released(&mut self) {
+        self.create.letters_let_go();
         for (_, h) in std::mem::take(&mut self.held_keys) {
             self.let_go(h);
         }
