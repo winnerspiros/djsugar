@@ -382,10 +382,9 @@ impl Decoded {
         Some(done)
     }
 
-    /// The sound audio clip `c` of `path` plays, and how: its own when it plays at the speed it was recorded or as a
-    /// record sped up, else stretched and pitched. `before` and `len` are the seconds into it the clip starts and
-    /// the seconds it lasts, `bpm` the song's tempo there. While the crew stretches it, it plays in time as a record
-    /// sped up, or at the pitch it last had.
+    /// The sound clip `c` of `path` plays from `before` seconds in for `len`, `bpm` the tempo there, and how: its own
+    /// at the speed it was recorded or as a record sped up, else stretched and pitched. While the crew stretches it,
+    /// it plays in time as a record sped up, or at the pitch it last had.
     fn clip(
         &mut self,
         c: &Clip,
