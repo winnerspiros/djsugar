@@ -282,6 +282,23 @@ fn ready_made(kind: u8, n: usize) -> Option<Insert> {
     Some(ins)
 }
 
+/// The first of tabs `widths` wide to show in `room`, so that the `open` one shows and, where it can, one either side:
+/// 0 while all of them fit.
+fn first_shown(widths: &[f32], open: usize, room: f32) -> usize {
+    let wide = |of: &[f32]| of.iter().map(|w| w + S1).sum::<f32>() - S1;
+    if wide(widths) <= room {
+        return 0;
+    }
+    let last = (open + 2).min(widths.len());
+    let near = open.saturating_sub(1);
+    // As far back as still leaves the one after it on the screen.
+    (0..near).find(|&n| wide(&widths[n..last]) <= room).unwrap_or(if wide(&widths[near..=open]) <= room {
+        near
+    } else {
+        open
+    })
+}
+
 /// The band a knob called "3 Freq" is of, and what it is called there.
 fn band_of(d: &Desc) -> Option<u8> {
     d.name.split_once(' ').and_then(|(n, _)| n.parse().ok())
@@ -710,9 +727,13 @@ impl Create {
             .filter(|x| !x.1.is_empty())
             .map(|(n, x)| (n, self.slot_name(x), x.off))
             .collect();
-        for (n, label, off) in &filled {
-            let w = (p.text_width(kit::LABEL, label) + 18.0).max(TOUCH);
-            if x + w > r.x + r.w - kw - S3 {
+        // Where not all of them fit, the open one shows with the one before it and as many after as there is room for.
+        let widths: Vec<f32> = filled.iter().map(|f| (p.text_width(kit::LABEL, &f.1) + 18.0).max(TOUCH)).collect();
+        let end = r.x + r.w - kw - S3;
+        let open = filled.iter().position(|f| f.0 == usize::from(k)).unwrap_or(0);
+        let from = first_shown(&widths, open, end - x);
+        for ((n, label, off), &w) in filled.iter().zip(&widths).skip(from) {
+            if x + w > end {
                 break;
             }
             let look = match (*n == usize::from(k), *off) {
@@ -1152,6 +1173,19 @@ mod tests {
 
     fn knob(n: u8) -> ParamId {
         ParamId::new(1, Slot::Insert(0), n)
+    }
+
+    #[test]
+    fn the_open_one_of_ten_tabs_always_shows_with_its_neighbours() {
+        let widths = [60.0; 10];
+        assert_eq!(first_shown(&widths, 9, 700.0), 0, "all fit");
+        for open in 0..10 {
+            let from = first_shown(&widths, open, 260.0);
+            let shown = from..from + 4;
+            assert!(shown.contains(&open) && shown.contains(&(open + 1).min(9)), "{open} from {from}");
+            assert!(open == 0 || shown.contains(&(open - 1)), "{open} from {from}");
+        }
+        assert_eq!(first_shown(&widths, 5, 70.0), 5, "room for one alone");
     }
 
     #[test]
