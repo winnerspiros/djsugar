@@ -163,8 +163,8 @@ pub struct Panel {
     pen: Option<(f32, f32)>,
     /// The picture as last drawn, to turn a touch into a frequency and a gain.
     pub(super) graph: Rect,
-    /// The grip held on a designed drum's picture, and where it stood when it was taken.
-    pub(super) grip: Option<(usize, (f32, f32))>,
+    /// The grip held on a designed drum's picture.
+    pub(super) grip: Option<super::fxui_grips::Held>,
     /// How far a drawbar goes from in to out; 0 while none are shown.
     pub(super) travel: f32,
 }

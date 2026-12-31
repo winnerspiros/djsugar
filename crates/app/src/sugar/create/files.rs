@@ -205,7 +205,8 @@ impl Create {
         self.song_left();
         self.project = p;
         // A note on its way to being audio was the other project's.
-        (self.panel.keeping, self.panel.keyed) = (None, None);
+        self.panel.keeping = None;
+        self.panel.keyed.clear();
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.look_for_sounds(false);
         self.midi.paused = None;
