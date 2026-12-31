@@ -2,8 +2,10 @@
 //! away from their defaults. Tuned by ear to sit in a mix at their default volume.
 
 mod deep;
+mod heard;
 mod more;
 mod quick;
+pub mod tags;
 
 use super::deep::at;
 use super::{InstrumentSpec, Kind};

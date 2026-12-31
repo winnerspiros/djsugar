@@ -288,7 +288,12 @@ impl Create {
                 };
                 let family = m.family.map(|f| Family::ALL[usize::from(f)]);
                 let ours = sounds().iter().filter(|(_, k)| family.is_none() || of(k) == family);
-                rows.extend(ours.filter(|(n, k)| has(n) || has(sound_kind(k).0)).map(|(n, k)| {
+                // A preset is found by what it is like too: "warm pad", "techno kick".
+                let said = |name: &str, k: &Sound| match super::sound::preset_of(k) {
+                    Some(n) if !m.words.is_empty() => format!("{name} {}", super::sound_shelf::says(n)),
+                    _ => String::new(),
+                };
+                rows.extend(ours.filter(|(n, k)| has(n) || has(sound_kind(k).0) || has(&said(n, k))).map(|(n, k)| {
                     let (side, tint) = sound_kind(k);
                     row(n.clone(), side, tint, Pick::Sound(k.clone()))
                 }));
