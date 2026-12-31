@@ -370,14 +370,28 @@ fn put(p: &mut Project, on: Option<usize>, files: Vec<PathBuf>, origin: u32, (fr
     i
 }
 
+/// What is said of takes that could not be written: why, first, as a phone cuts the end off; then which, and whether
+/// others were.
+fn lost(why: &str, (strip, input): (bool, bool), kept: bool) -> String {
+    let which = match (strip, input) {
+        (true, true) => "a strip's take and the input's are lost",
+        (true, false) => "a strip's take is lost",
+        _ => "the input's take is lost",
+    };
+    format!("{why}: {which}{}", if kept { ", the rest is on the song" } else { "" })
+}
+
 /// Writes `takes` out, named by `name` and the time; their files.
 fn keep_takes(takes: &[Sample], name: &str) -> Result<Vec<PathBuf>, String> {
     let dir = super::sound::own_dir("takes").ok_or("No room to keep the take")?;
     let stamp = super::sound::stamp();
     let write = |(k, take): (usize, &Sample)| {
         let path = dir.join(format!("{name}-{stamp}-{}.opus", k + 1));
-        // Told on one line of a phone's screen: why, not where.
-        let why = |e: String| e.strip_prefix(&format!("{}: ", path.display())).map_or(e.clone(), str::to_owned);
+        // Told on one line of a phone's screen: why, not where, nor by what number.
+        let why = |e: String| {
+            let e = e.strip_prefix(&format!("{}: ", path.display())).unwrap_or(&e);
+            e.split(" (os error").next().unwrap_or(e).to_owned()
+        };
         super::sound::write_audio(&path, take).map_err(why).map(|()| path.clone())
     };
     takes.iter().enumerate().map(write).collect()
@@ -740,7 +754,7 @@ impl Create {
         let (strips, failed) = self.lay_strips(&t);
         // A strip's take that is lost is told with whatever else there is to say.
         let tell = |s: &mut State, text: String| match &failed {
-            Some(why) => say(s, format!("A strip's take was not kept: {why}. {text}")),
+            Some(why) => say(s, format!("{}. {text}", lost(why, (true, false), strips > 0))),
             None => say(s, text),
         };
         if strips > 0 {
@@ -787,8 +801,7 @@ impl Create {
         }
         let files = match keep_takes(&made.takes, "take") {
             Ok(files) => files,
-            Err(e) if failed.is_some() => return say(s, format!("No take was kept, the strips' nor the input's: {e}")),
-            Err(e) => return say(s, format!("The take was not kept: {e}")),
+            Err(e) => return say(s, lost(&e, (failed.is_some(), true), strips > 0)),
         };
         // One take of strips and input together is one step to undo.
         if strips == 0 {
@@ -1209,7 +1222,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&takes);
         std::fs::write(&takes, b"").unwrap();
         let why = keep_takes(&[Sample::mono(48_000.0, vec![0.1; 4_800])], "take").unwrap_err();
-        assert!(!why.contains("takes") && why.len() < 60, "{why}");
+        assert!(!why.contains("takes") && !why.contains("error") && why.len() < 40, "{why}");
+        let full = "No space left on device";
+        assert_eq!(lost(full, (true, true), false), "No space left on device: a strip's take and the input's are lost");
+        assert_eq!(
+            lost(full, (false, true), true),
+            "No space left on device: the input's take is lost, the rest is on the song"
+        );
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }
