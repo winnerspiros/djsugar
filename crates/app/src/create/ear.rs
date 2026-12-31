@@ -78,6 +78,8 @@ pub const FADE: f32 = 10.0;
 /// Seconds a held part lasts at least, and how much alike its ends have to be, 1 being the same.
 const ROUND: f32 = 0.1;
 const ALIKE: f32 = 0.9;
+/// Seconds the search for the first end goes back at most: a longer turn is no better heard.
+const SEARCH: f32 = 4.0;
 /// How much louder one part of a held note may be than another: a note that falls away more is struck, not held.
 const STEADY: f32 = 1.4;
 
@@ -111,7 +113,8 @@ fn hold(s: &Sample, from: usize, to: usize, key: f32) -> Option<(usize, usize)> 
         // Of two as good the longer: its turns are heard less.
         (like, like + 0.02 * (end - at) as f32 / (end - first) as f32)
     };
-    let best = (first..=last).map(|at| (score(at), at)).max_by(|a, b| a.0.1.total_cmp(&b.0.1))?;
+    let first_tried = last.saturating_sub((SEARCH * s.rate) as usize).max(first);
+    let best = (first_tried..=last).map(|at| (score(at), at)).max_by(|a, b| a.0.1.total_cmp(&b.0.1))?;
     (best.0.0 >= ALIKE).then_some((from + best.1, from + end))
 }
 
@@ -302,6 +305,10 @@ mod tests {
             assert!(sm.idle(), "and ends when it is let go");
         }
         assert_eq!(hold(&Sample::mono(rate, vec![0.0; 48_000]), 0, 48_000, 60.0), None);
+        // A long drone is held by its end.
+        let drone = Sample::mono(rate, tone(45.0, 0.0, 960_000).collect());
+        let (a, b) = hold(&drone, 0, 960_000, 45.0).expect("it holds");
+        assert!((4800..=197_000).contains(&(b - a)), "{a} {b}");
         for n in [0, 10, 3000] {
             assert_eq!(hold(&Sample::mono(rate, vec![0.1; n]), 0, n, 60.0), None, "{n} frames are too few");
         }
