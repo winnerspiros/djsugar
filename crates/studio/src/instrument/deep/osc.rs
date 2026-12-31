@@ -1,10 +1,9 @@
 //! One oscillator of a voice: up to sixteen detuned copies reading a wavetable, their phase bent by a warp and
 //! pushed by other oscillators.
 
-use std::f32::consts::TAU;
-
 use super::TICK;
 use super::filter::Pair;
+use crate::dsp::fast_sin;
 use crate::instrument::wavetable::Table;
 
 /// The most copies an oscillator stacks.
@@ -15,6 +14,13 @@ pub const WARPS: [&str; 9] = ["Off", "Sync", "Pinch", "Spread", "Squeeze", "Skew
 
 /// One turn of a phase kept as a whole number.
 const TURN: f32 = 4_294_967_296.0;
+
+/// What is left of a number not below nought past its whole part, without a call that keeps a loop from going four
+/// at a time on older processors.
+#[inline(always)]
+fn part(x: f32) -> f32 {
+    x - x as i32 as f32
+}
 
 /// How an oscillator's copies stand beside each other: the same for all its voices.
 #[derive(Clone, Copy, Debug)]
@@ -64,9 +70,7 @@ pub struct Tone<'a> {
     pub warp: u8,
     /// 0 to 1.
     pub bend: f32,
-    /// Phase pushed by the other oscillators, in turns.
-    pub push: Option<&'a [f32; TICK]>,
-    /// How far that may reach, in turns a cycle: brightness the table must leave room for.
+    /// How far other oscillators may push its phase, in turns a cycle: brightness the table must leave room for.
     pub reach: f32,
     /// Its own output pushing its phase, in turns.
     pub back: f32,
@@ -105,12 +109,8 @@ impl Osc {
         self.detune = f32::NAN;
     }
 
-    /// Writes `n` frames over `out`: both sides when the stack is wide, else the left alone.
-    pub fn run(&mut self, t: &Tone<'_>, stack: &Stack, out: &mut Pair, n: usize, rate: f32) {
-        out[0][..n].fill(0.0);
-        if stack.wide {
-            out[1][..n].fill(0.0);
-        }
+    /// Works out what holds for the whole tick of `n` frames, and moves the place in the table on.
+    pub fn ready<'a>(&mut self, t: &Tone<'a>, stack: &Stack, n: usize, rate: f32) -> Ready<'a> {
         if self.detune != t.detune {
             self.detune = t.detune;
             for (r, p) in self.ratio.iter_mut().zip(stack.place).take(stack.count) {
@@ -138,73 +138,73 @@ impl Osc {
         let at = |k: f32| t.table.cycle((base + k) as usize, level);
         let still = from == to && from.fract() == 0.0;
         let (a, b) = if still { (at(from), at(from)) } else { (at(0.0), at(1.0)) };
-        let wave = Wave { a, b, from, per: (to - from) / n as f32 };
         let step = t.hz / rate * TURN;
-        if t.push.is_none() && t.back == 0.0 && t.warp == 0 {
-            match (still, stack.wide) {
-                (true, false) => self.read::<false, false>(&wave, stack, step, out, n),
-                (true, true) => self.read::<false, true>(&wave, stack, step, out, n),
-                (false, false) => self.read::<true, false>(&wave, stack, step, out, n),
-                (false, true) => self.read::<true, true>(&wave, stack, step, out, n),
+        Ready { a, b, from, per: (to - from) / n as f32, still, step, warp: Warp::new(t.warp, t.bend), back: t.back }
+    }
+
+    /// Writes the tick's `n` frames over `out`: both sides when the stack is wide, else the left alone. `push` is
+    /// the phase pushed by the other oscillators, in turns.
+    pub fn run(&mut self, r: &Ready<'_>, stack: &Stack, push: Option<&[f32; TICK]>, out: &mut Pair, n: usize) {
+        out[0][..n].fill(0.0);
+        if stack.wide {
+            out[1][..n].fill(0.0);
+        }
+        if push.is_none() && r.back == 0.0 && r.warp.kind == 0 {
+            return if r.still { self.read::<false>(r, stack, out, n) } else { self.read::<true>(r, stack, out, n) };
+        }
+        let still = [0.0; TICK];
+        let push = push.unwrap_or(&still);
+        if r.back != 0.0 {
+            // A push by itself has to wait for each frame before the next.
+            for (i, push) in push[..n].iter().enumerate() {
+                let y = self.one(r, stack, *push, i);
+                (out[0][i], out[1][i]) = (y[0], y[1]);
             }
             return;
         }
-        let k = t.bend.clamp(0.0, 1.0);
-        match t.warp {
-            1 => self.pushed(&wave, t, stack, step, out, n, |p| (p * (1.0 + 7.0 * k)).fract()),
-            2 | 3 => {
-                let c = (if t.warp == 2 { 4.0 * k } else { -4.0 * k }).exp2();
-                self.pushed(&wave, t, stack, step, out, n, |p| {
-                    let u = 2.0 * p - 1.0;
-                    0.5 + 0.5 * u / (u.abs() + (1.0 - u.abs()) * c)
-                });
-            }
-            4 => {
-                let c = 1.0 / (1.0 - 0.95 * k);
-                self.pushed(&wave, t, stack, step, out, n, |p| (p * c).min(1.0));
-            }
-            5 => {
-                let m = 0.5 - 0.48 * k;
-                let (c, d) = (0.5 / m, 0.5 / (1.0 - m));
-                self.pushed(&wave, t, stack, step, out, n, |p| if p < m { p * c } else { 0.5 + (p - m) * d });
-            }
-            6 => self
-                .pushed(&wave, t, stack, step, out, n, |p| ((1.0 - (2.0 * p - 1.0).abs()) * (1.0 + 3.0 * k)).fract()),
-            7 => {
-                let steps = (2.0 + 126.0 * (1.0 - k).powi(3)).round();
-                self.pushed(&wave, t, stack, step, out, n, |p| (p * steps) as i32 as f32 / steps);
-            }
-            8 => self.pushed(&wave, t, stack, step, out, n, |p| {
-                let q = p + 0.5 * k * (TAU * p).sin();
-                if q < 0.0 {
-                    q + 1.0
-                } else if q >= 1.0 {
-                    q - 1.0
-                } else {
-                    q
-                }
-            }),
-            _ => self.pushed(&wave, t, stack, step, out, n, |p| p),
+        match r.warp.kind {
+            1 => self.bent::<1>(r, stack, push, out, n),
+            2 => self.bent::<2>(r, stack, push, out, n),
+            3 => self.bent::<3>(r, stack, push, out, n),
+            4 => self.bent::<4>(r, stack, push, out, n),
+            5 => self.bent::<5>(r, stack, push, out, n),
+            6 => self.bent::<6>(r, stack, push, out, n),
+            7 => self.bent::<7>(r, stack, push, out, n),
+            8 => self.bent::<8>(r, stack, push, out, n),
+            _ => self.bent::<0>(r, stack, push, out, n),
         }
     }
 
+    /// Frame `i` of the tick alone, both sides, for oscillators that push themselves or each other in a ring.
+    #[inline]
+    pub fn one(&mut self, r: &Ready<'_>, stack: &Stack, push: f32, i: usize) -> [f32; 2] {
+        let len = r.a.len() - 1;
+        let k = r.from + r.per * (i + 1) as f32;
+        let mut out = [0.0; 2];
+        let lanes = self.phase.iter_mut().zip(&mut self.heard).zip(&self.ratio).zip(&stack.gain);
+        for (((phase, heard), ratio), gain) in lanes.take(stack.count) {
+            let x = r.warp.at(turned(*phase, push + *heard * r.back)) * len as f32;
+            *phase = phase.wrapping_add((r.step * ratio) as u32);
+            let i = (x as i32).clamp(0, len as i32 - 1) as usize;
+            let f = x - i as f32;
+            let (a, b) = (&r.a[i..i + 2], &r.b[i..i + 2]);
+            let one = a[0] + (a[1] - a[0]) * f;
+            let y = one + (b[0] + (b[1] - b[0]) * f - one) * k;
+            // The mean of two outputs: one alone makes strong feedback whistle.
+            *heard = 0.5 * (*heard + y);
+            out[0] += y * gain[0];
+            out[1] += y * gain[1];
+        }
+        out
+    }
+
     /// The plain read: a straight run through the cycle.
-    fn read<const MORPH: bool, const WIDE: bool>(
-        &mut self,
-        w: &Wave<'_>,
-        s: &Stack,
-        step: f32,
-        out: &mut Pair,
-        n: usize,
-    ) {
-        let len = w.a.len() - 1;
+    fn read<const MORPH: bool>(&mut self, r: &Ready<'_>, s: &Stack, out: &mut Pair, n: usize) {
+        let len = r.a.len() - 1;
         let (shift, mask) = (32 - len.trailing_zeros(), (TURN as u64 / len as u64 - 1) as u32);
         let fine = len as f32 / TURN;
-        let (a, b) = (&w.a[..=len], &w.b[..=len]);
-        let [left, right] = out;
         for lane in 0..s.count {
-            let step = (step * self.ratio[lane]) as u32;
-            let [gl, gr] = s.gain[lane];
+            let step = (r.step * self.ratio[lane]) as u32;
             let from = self.phase[lane];
             // Gathered first and mixed after: all but the reads themselves then go four frames at a time.
             let (mut at, mut f) = ([0u32; TICK], [0.0f32; TICK]);
@@ -213,83 +213,145 @@ impl Osc {
                 *at = p >> shift;
                 *f = (p & mask) as i32 as f32 * fine;
             }
-            let mut y = read_all(a, &at, &f, n);
-            if MORPH {
-                let z = read_all(b, &at, &f, n);
-                for (i, (y, z)) in y[..n].iter_mut().zip(z).enumerate() {
-                    *y += (z - *y) * (w.from + w.per * (i + 1) as i32 as f32);
-                }
-            }
-            left[..n].iter_mut().zip(&y).for_each(|(l, y)| *l += y * gl);
-            if WIDE {
-                right[..n].iter_mut().zip(&y).for_each(|(r, y)| *r += y * gr);
-            }
+            r.mix::<MORPH>(&at, &f, s.gain[lane], s.wide, out, n);
             self.phase[lane] = from.wrapping_add(step.wrapping_mul(n as u32));
         }
     }
 
-    /// The read with the phase pushed by others or by itself and then bent by `warp`.
+    /// The read with the phase pushed by others and then bent by warp `KIND`.
+    fn bent<const KIND: u8>(&mut self, r: &Ready<'_>, s: &Stack, push: &[f32; TICK], out: &mut Pair, n: usize) {
+        let len = r.a.len() - 1;
+        for lane in 0..s.count {
+            let step = (r.step * self.ratio[lane]) as u32;
+            let from = self.phase[lane];
+            let (mut at, mut f) = ([0u32; TICK], [0.0f32; TICK]);
+            for (i, ((at, f), push)) in at[..n].iter_mut().zip(&mut f).zip(push).enumerate() {
+                let p = turned(from.wrapping_add(step.wrapping_mul(i as u32)), *push);
+                let x = r.warp.by::<KIND>(p) * len as f32;
+                let whole = (x as i32).clamp(0, len as i32 - 1);
+                (*at, *f) = (whole as u32, x - whole as f32);
+            }
+            if r.still {
+                r.mix::<false>(&at, &f, s.gain[lane], s.wide, out, n);
+            } else {
+                r.mix::<true>(&at, &f, s.gain[lane], s.wide, out, n);
+            }
+            self.phase[lane] = from.wrapping_add(step.wrapping_mul(n as u32));
+        }
+    }
+}
+
+/// Phase `p` pushed by `push` turns, from 0 up to 1: to a 2^24th of a turn, all a float keeps.
+#[inline(always)]
+fn turned(p: u32, push: f32) -> f32 {
+    let moved = p.wrapping_add(((push * (TURN / 256.0)) as i32 as u32) << 8);
+    (moved >> 8) as i32 as f32 * (256.0 / TURN)
+}
+
+/// How a cycle is bent: one of [`WARPS`], with what its amount comes to.
+#[derive(Clone, Copy, Debug)]
+struct Warp {
+    kind: u8,
+    c: f32,
+    d: f32,
+    m: f32,
+}
+
+impl Warp {
+    fn new(kind: u8, amount: f32) -> Self {
+        let k = amount.clamp(0.0, 1.0);
+        let m = 0.5 - 0.48 * k;
+        let (c, d) = match kind {
+            1 => (1.0 + 7.0 * k, 0.0),
+            2 => ((4.0 * k).exp2(), 0.0),
+            3 => ((-4.0 * k).exp2(), 0.0),
+            4 => (1.0 / (1.0 - 0.95 * k), 0.0),
+            5 => (0.5 / m, 0.5 / (1.0 - m)),
+            6 => (1.0 + 3.0 * k, 0.0),
+            7 => ((2.0 + 126.0 * (1.0 - k).powi(3)).round(), 0.0),
+            _ => (0.5 * k, 0.0),
+        };
+        Self { kind, c, d, m }
+    }
+
+    /// Where phase `p` is read from.
     #[inline(always)]
-    #[allow(clippy::too_many_arguments, reason = "one call per warp, spelled out so each is its own tight loop")]
-    fn pushed(
-        &mut self,
-        w: &Wave<'_>,
-        t: &Tone<'_>,
-        s: &Stack,
-        step: f32,
-        out: &mut Pair,
-        n: usize,
-        warp: impl Fn(f32) -> f32,
-    ) {
-        // Only a push by itself has to wait for each frame before the next.
-        if t.back == 0.0 {
-            self.bent::<false>(w, t, s, step, out, n, warp);
-        } else {
-            self.bent::<true>(w, t, s, step, out, n, warp);
+    fn by<const KIND: u8>(&self, p: f32) -> f32 {
+        let c = self.c;
+        match KIND {
+            1 => part(p * c),
+            2 | 3 => {
+                let u = 2.0 * p - 1.0;
+                0.5 + 0.5 * u / (u.abs() + (1.0 - u.abs()) * c)
+            }
+            4 => (p * c).min(1.0),
+            5 => {
+                if p < self.m {
+                    p * c
+                } else {
+                    0.5 + (p - self.m) * self.d
+                }
+            }
+            6 => part((1.0 - (2.0 * p - 1.0).abs()) * c),
+            7 => (p * c) as i32 as f32 / c,
+            // Pushed by its own sine, less than half a turn either way.
+            8 => part(p + c * fast_sin(p) + 1.0),
+            _ => p,
         }
     }
 
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments, reason = "as above")]
-    fn bent<const BACK: bool>(
-        &mut self,
-        w: &Wave<'_>,
-        t: &Tone<'_>,
-        s: &Stack,
-        step: f32,
+    #[inline]
+    fn at(&self, p: f32) -> f32 {
+        match self.kind {
+            0 => p,
+            1 => self.by::<1>(p),
+            2 => self.by::<2>(p),
+            3 => self.by::<3>(p),
+            4 => self.by::<4>(p),
+            5 => self.by::<5>(p),
+            6 => self.by::<6>(p),
+            7 => self.by::<7>(p),
+            _ => self.by::<8>(p),
+        }
+    }
+}
+
+/// An oscillator's tick, worked out: the two cycles it reads between, how far from the first to the second it
+/// starts and goes each frame, and its step in phase.
+#[derive(Clone, Copy, Debug)]
+pub struct Ready<'a> {
+    a: &'a [f32],
+    b: &'a [f32],
+    from: f32,
+    per: f32,
+    /// It stays on one frame of the table.
+    still: bool,
+    step: f32,
+    warp: Warp,
+    back: f32,
+}
+
+impl Ready<'_> {
+    /// Adds to `out` what is read at `at` and `f` of the way to the next point.
+    #[inline(always)]
+    fn mix<const MORPH: bool>(
+        &self,
+        at: &[u32; TICK],
+        f: &[f32; TICK],
+        gain: [f32; 2],
+        wide: bool,
         out: &mut Pair,
         n: usize,
-        warp: impl Fn(f32) -> f32,
     ) {
-        let len = w.a.len() - 1;
-        let still = [0.0; TICK];
-        let push = t.push.unwrap_or(&still);
-        let [left, right] = out;
-        for lane in 0..s.count {
-            let step = (step * self.ratio[lane]) as u32;
-            let [gl, gr] = s.gain[lane];
-            let mut p = self.phase[lane];
-            let mut heard = self.heard[lane];
-            let mut k = w.from;
-            for ((l, r), push) in left[..n].iter_mut().zip(&mut right[..n]).zip(push) {
-                let moved = p.wrapping_add((if BACK { push + heard * t.back } else { *push } * TURN) as i64 as u32);
-                let x = warp((moved >> 8) as i32 as f32 * (256.0 / TURN)) * len as f32;
-                let i = (x as usize).min(len - 1);
-                let f = x - i as f32;
-                let (a, b) = (&w.a[i..i + 2], &w.b[i..i + 2]);
-                let y = a[0] + (a[1] - a[0]) * f;
-                let z = b[0] + (b[1] - b[0]) * f;
-                k += w.per;
-                let y = y + (z - y) * k;
-                // The mean of two outputs: one alone makes strong feedback whistle.
-                if BACK {
-                    heard = 0.5 * (heard + y);
-                }
-                *l += y * gl;
-                *r += y * gr;
-                p = p.wrapping_add(step);
+        let mut y = read_all(self.a, at, f, n);
+        if MORPH {
+            let z = read_all(self.b, at, f, n);
+            for (i, (y, z)) in y[..n].iter_mut().zip(z).enumerate() {
+                *y += (z - *y) * (self.from + self.per * (i + 1) as i32 as f32);
             }
-            (self.phase[lane], self.heard[lane]) = (p, heard);
+        }
+        for (out, g) in out.iter_mut().zip(gain).take(if wide { 2 } else { 1 }) {
+            out[..n].iter_mut().zip(&y).for_each(|(o, y)| *o += y * g);
         }
     }
 }
@@ -306,14 +368,6 @@ fn read_all(cycle: &[f32], at: &[u32; TICK], f: &[f32; TICK], n: usize) -> [f32;
     one
 }
 
-/// The two cycles a tick reads between, and how far from the first to the second it goes.
-struct Wave<'a> {
-    a: &'a [f32],
-    b: &'a [f32],
-    from: f32,
-    per: f32,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,14 +380,15 @@ mod tests {
         let mut all = Vec::new();
         for _ in 0..ticks {
             let mut out: Pair = [[0.0; TICK]; 2];
-            o.run(&t, stack, &mut out, TICK, RATE);
+            let r = o.ready(&t, stack, TICK, RATE);
+            o.run(&r, stack, None, &mut out, TICK);
             all.extend((0..TICK).map(|i| [out[0][i], out[1][i]]));
         }
         all
     }
 
     fn tone(table: &Table, position: f32, hz: f32) -> Tone<'_> {
-        Tone { table, position, hz, detune: 0.0, warp: 0, bend: 0.0, push: None, reach: 0.0, back: 0.0 }
+        Tone { table, position, hz, detune: 0.0, warp: 0, bend: 0.0, reach: 0.0, back: 0.0 }
     }
 
     /// The strength of `hz` in `x`.
@@ -409,7 +464,8 @@ mod tests {
             let mut out: Pair = [[0.0; TICK]; 2];
             // Sine to triangle and back, at once.
             let position = if (tick / 7) % 2 == 0 { 0.0 } else { 1.0 / 3.0 };
-            o.run(&tone(table, position, 100.0), &one, &mut out, TICK, RATE);
+            let r = o.ready(&tone(table, position, 100.0), &one, TICK, RATE);
+            o.run(&r, &one, None, &mut out, TICK);
             for v in out[0] {
                 jump = jump.max((v - last).abs());
                 last = v;

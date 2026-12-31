@@ -190,7 +190,7 @@ enum Snap {
     Marks,
 }
 
-const TABS: [&str; 7] = ["EDIT", "LEVEL", "TIME", "CLEAN", "EFFECT", "SLICE", "KEEP"];
+const TABS: [&str; 7] = ["Edit", "Level", "Time", "Clean", "Effect", "Slice", "Keep"];
 
 /// Where the sound came from, and goes back to.
 #[derive(Clone, Debug, PartialEq)]
@@ -590,7 +590,7 @@ impl Session {
             Act::Effect => Op::Effect(Box::new(render::effect(song, &self.fx))),
             Act::Round => Op::Round,
             // It needs the tone kept outside the document: see [`Create::ed_op`].
-            Act::Match => return Err("Pick a sound to be like, and tap LIKE THIS".into()),
+            Act::Match => return Err("Pick a sound to be like, and tap Like this".into()),
             Act::Drawn => Op::Shape(Box::new(self.drawn.clone())),
             Act::Voice => Op::Voice(Voices::Only),
             Act::NoVoice => Op::Voice(Voices::Without),
@@ -865,7 +865,7 @@ impl Create {
             Ed::Done => {
                 if e.dirty() && e.leaving.is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
                     e.leaving = Some(crate::clock::now());
-                    return say(s, "Not kept yet: tap DONE again to leave it".into());
+                    return say(s, "Not kept yet: tap Done again to leave it".into());
                 }
                 self.editor.open = None;
                 if let Some(d) = &mut self.booth {
@@ -947,7 +947,7 @@ impl Create {
             Ed::Each => {
                 e.each ^= true;
                 if e.each && e.doc().regions(&e.span()).len() < 2 {
-                    say(s, "Work goes to each slice by itself: mark some with BEATS, HITS or MARK".into());
+                    say(s, "Work goes to each slice by itself: mark some with Beats, Hits or Mark".into());
                 }
             }
             Ed::Again => {
@@ -1155,7 +1155,7 @@ impl Create {
             _ => vec![e.span()],
         };
         if to == Where::Channels && !(2..=CHANNELS).contains(&spans.len()) {
-            return say(s, format!("Mark 2 to {CHANNELS} slices first, with BEATS, HITS or MARK"));
+            return say(s, format!("Mark 2 to {CHANNELS} slices first, with Beats, Hits or Mark"));
         }
         e.save(to, spans.into_iter().enumerate().map(|(k, r)| (file(k + 1), r)).collect());
     }
@@ -1200,7 +1200,7 @@ impl Create {
                 let notes = notes.collect();
                 self.project.patterns[self.pattern].notes[self.channel] = notes;
                 self.section = super::PIANO;
-                self.centre_notes();
+                self.roll.centre = true;
                 format!("{} slices on the keys, played by the pattern", regions.len())
             }
             Where::Channels => {
@@ -1291,7 +1291,7 @@ impl Create {
         if let Some((name, slot)) = self.editor.listening.take() {
             match taken(&slot) {
                 Some(tone) => {
-                    say(s, format!("MATCH brings other sounds to the tone of {name}"));
+                    say(s, format!("Match brings other sounds to the tone of {name}"));
                     self.editor.like = Some((name, tone));
                 }
                 None => self.editor.listening = Some((name, slot)),
@@ -1511,23 +1511,23 @@ impl Create {
             return kit::centred(p, r, kit::BODY, &format!("Opening {name}..."));
         };
         let playing = self.booth.as_ref().and_then(|b| b.playing());
-        let taking = self.rec.recording().then(|| format!("STOP {:.1}s", self.rec.seconds()));
+        let taking = self.rec.recording().then(|| format!("Stop {:.1}s", self.rec.seconds()));
         let snap = match e.snap {
-            Snap::Off => "SNAP OFF",
-            Snap::Zero => "SNAP ZERO",
-            Snap::Beat => "SNAP BEAT",
-            Snap::Marks => "SNAP MARK",
+            Snap::Off => "Snap off",
+            Snap::Zero => "Snap zero",
+            Snap::Beat => "Snap beat",
+            Snap::Marks => "Snap mark",
         };
         let items = [
-            (if playing.is_some() { "STOP" } else { "PLAY" }, playing.is_some(), Cr::Edit(Ed::Play)),
-            ("LOOP", e.looped, Cr::Edit(Ed::Loop)),
-            (taking.as_deref().unwrap_or("REC"), taking.is_some(), Cr::Edit(Ed::Rec)),
-            (if e.both { "BOTH" } else { "SPECTRUM" }, e.spectral, Cr::Edit(Ed::Spectrum)),
+            (if playing.is_some() { "Stop" } else { "Play" }, playing.is_some(), Cr::Edit(Ed::Play)),
+            ("Loop", e.looped, Cr::Edit(Ed::Loop)),
+            (taking.as_deref().unwrap_or("Rec"), taking.is_some(), Cr::Edit(Ed::Rec)),
+            (if e.both { "Both" } else { "Spectrum" }, e.spectral, Cr::Edit(Ed::Spectrum)),
             (snap, e.snap != Snap::Off, Cr::Edit(Ed::Snap)),
-            (if e.sel.is_some() { "ZOOM" } else { "FIT" }, false, Cr::Edit(Ed::Zoom)),
-            ("ALL", false, Cr::Edit(Ed::All)),
-            ("HISTORY", e.list, Cr::Edit(Ed::History)),
-            ("DONE", false, Cr::Edit(Ed::Done)),
+            (if e.sel.is_some() { "Zoom" } else { "Fit" }, false, Cr::Edit(Ed::Zoom)),
+            ("All", false, Cr::Edit(Ed::All)),
+            ("History", e.list, Cr::Edit(Ed::History)),
+            ("Done", false, Cr::Edit(Ed::Done)),
         ];
         let (_, top) = self.tool_row(p, s, r, &items);
         let r = Rect::new(r.x, r.y + top, r.w, r.h - top);
@@ -1649,7 +1649,7 @@ mod tests {
         assert!(ed(&mut s).doc().read(0..RATE).left.windows(2).all(|w| w[1] >= w[0]), "as it was");
         s.create_press(Cr::Undo, (0.0, 0.0));
         s.create_press(Cr::Undo, (0.0, 0.0));
-        assert_eq!((ed(&mut s).hist.at(), ed(&mut s).doc().len()), (0, RATE), "the transport's UNDO steps the editor");
+        assert_eq!((ed(&mut s).hist.at(), ed(&mut s).doc().len()), (0, RATE), "the transport's Undo steps the editor");
         s.create_press(Cr::Redo, (0.0, 0.0));
         press(&mut s, Ed::Keep);
         settle(&mut s);

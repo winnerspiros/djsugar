@@ -967,6 +967,7 @@ impl Supervisor {
             max_frames: BLOCK,
             title: Some(format!("{} · {} · FX {}", entry.name, target_name(target), slot + 1)),
             state: kept_sound(&self.list, &entry.key),
+            offline: false,
         };
         match spawn(&opts) {
             Ok((conn, helper)) => {
@@ -1136,6 +1137,7 @@ impl Supervisor {
             max_frames: BLOCK,
             title: Some(format!("{} · Instrument", entry.name)),
             state: kept_sound(&self.list, &entry.key),
+            offline: false,
         };
         match spawn(&opts) {
             Ok((conn, helper)) => {

@@ -8,13 +8,13 @@
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char, c_void};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{ptr, slice};
 
-use vst3::{Class, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*, uid};
+use vst3::{Class, ComPtr, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*, uid};
 
 fn copy_cstring(src: &str, dst: &mut [c_char]) {
     let c_string = CString::new(src).unwrap_or_else(|_| CString::default());
@@ -62,6 +62,7 @@ const PLUGIN_NAME: &str = "DJ Sugar Test Gain";
 struct GainProcessor {
     gain: AtomicU64,
     tempo_out: AtomicU64,
+    ahead: AtomicU64,
 }
 
 impl Class for GainProcessor {
@@ -72,7 +73,11 @@ impl GainProcessor {
     const CID: TUID = uid(0x6E332252, 0x54224A00, 0xAA69301A, 0xF318797D);
 
     fn new() -> GainProcessor {
-        GainProcessor { gain: AtomicU64::new(1.0f64.to_bits()), tempo_out: AtomicU64::new(0.0f64.to_bits()) }
+        GainProcessor {
+            gain: AtomicU64::new(1.0f64.to_bits()),
+            tempo_out: AtomicU64::new(0.0f64.to_bits()),
+            ahead: AtomicU64::new(0),
+        }
     }
 }
 
@@ -240,7 +245,7 @@ impl IAudioProcessorTrait for GainProcessor {
     }
 
     unsafe fn getLatencySamples(&self) -> u32 {
-        64
+        if self.ahead.load(Ordering::Relaxed) == 1 { 512 } else { 64 }
     }
 
     unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
@@ -269,6 +274,7 @@ impl IAudioProcessorTrait for GainProcessor {
                             match param_id {
                                 0 => self.gain.store(value.to_bits(), Ordering::Relaxed),
                                 1 => self.tempo_out.store(value.to_bits(), Ordering::Relaxed),
+                                2 => self.ahead.store((value > 0.5) as u64, Ordering::Relaxed),
                                 _ => {}
                             }
                         }
@@ -314,6 +320,11 @@ impl IAudioProcessorTrait for GainProcessor {
                     } else {
                         -1.0
                     };
+                // The metre in the third, as beats + note / 100, and whether this goes to a file in the fourth.
+                if num_samples > 3 && !ctx.is_null() {
+                    output_l[2] = (*ctx).timeSigNumerator as f32 + (*ctx).timeSigDenominator as f32 / 100.0;
+                    output_l[3] = (process_data.processMode == ProcessModes_::kOffline as i32) as u8 as f32;
+                }
                 // The key of the block's first note-on, in the second sample.
                 if num_samples > 1 {
                     output_l[1] = -1.0;
@@ -348,6 +359,8 @@ impl IProcessContextRequirementsTrait for GainProcessor {
 
 struct GainController {
     gain: Cell<f64>,
+    ahead: Cell<f64>,
+    handler: RefCell<Option<ComPtr<IComponentHandler>>>,
 }
 
 impl Class for GainController {
@@ -358,7 +371,7 @@ impl GainController {
     const CID: TUID = uid(0x1BA8A477, 0xEE0A4A2D, 0x80F50D14, 0x13D2EAA0);
 
     fn new() -> GainController {
-        GainController { gain: Cell::new(1.0) }
+        GainController { gain: Cell::new(1.0), ahead: Cell::new(0.0), handler: RefCell::new(None) }
     }
 }
 
@@ -386,7 +399,7 @@ impl IEditControllerTrait for GainController {
     }
 
     unsafe fn getParameterCount(&self) -> i32 {
-        2
+        3
     }
 
     unsafe fn getParameterInfo(&self, param_index: i32, info: *mut ParameterInfo) -> tresult {
@@ -420,6 +433,20 @@ impl IEditControllerTrait for GainController {
 
                     kResultOk
                 }
+                2 => {
+                    let info = &mut *info;
+
+                    info.id = 2;
+                    copy_wstring("Look ahead", &mut info.title);
+                    copy_wstring("Ahead", &mut info.shortTitle);
+                    copy_wstring("ms", &mut info.units);
+                    info.stepCount = 1;
+                    info.defaultNormalizedValue = 0.0;
+                    info.unitId = 0;
+                    info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as i32;
+
+                    kResultOk
+                }
                 _ => kInvalidArgument,
             }
         }
@@ -432,6 +459,10 @@ impl IEditControllerTrait for GainController {
             0 => {
                 let display = value_normalized.to_string();
                 copy_wstring(&display, slice);
+                kResultOk
+            }
+            2 => {
+                copy_wstring(if value_normalized > 0.5 { "5" } else { "0" }, slice);
                 kResultOk
             }
             _ => kInvalidArgument,
@@ -473,6 +504,7 @@ impl IEditControllerTrait for GainController {
     unsafe fn getParamNormalized(&self, id: u32) -> f64 {
         match id {
             0 => self.gain.get(),
+            2 => self.ahead.get(),
             _ => 0.0,
         }
     }
@@ -483,11 +515,24 @@ impl IEditControllerTrait for GainController {
                 self.gain.set(value);
                 kResultOk
             }
+            // Its latency changes with it, so it touches the knob and asks to be started over.
+            2 => {
+                self.ahead.set(value);
+                if let Some(h) = &*self.handler.borrow() {
+                    unsafe {
+                        h.beginEdit(2);
+                        h.endEdit(2);
+                        h.restartComponent(RestartFlags_::kLatencyChanged as i32);
+                    }
+                }
+                kResultOk
+            }
             _ => kInvalidArgument,
         }
     }
 
-    unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        *self.handler.borrow_mut() = unsafe { ComRef::from_raw(handler) }.map(|h| h.to_com_ptr());
         kResultOk
     }
 

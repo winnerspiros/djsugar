@@ -60,6 +60,7 @@ fn start() -> (Connection, Helper) {
         max_frames: 1024,
         title: None,
         state: None,
+        offline: false,
     })
     .expect("the VST3 plugin loads")
 }
@@ -90,7 +91,7 @@ fn the_plugin_describes_itself() {
     let info = helper.info();
     assert_eq!(info.name, "DJ Sugar Test Gain");
     assert_eq!(info.latency, 64);
-    assert_eq!(info.params.len(), 2);
+    assert_eq!(info.params.len(), 3);
     assert_eq!(info.params[0].name, "Gain");
     assert_eq!((info.params[0].min, info.params[0].max), (0.0, 1.0));
     assert_eq!(info.params[0].value, 1.0);
@@ -112,7 +113,7 @@ fn audio_and_parameters_go_through_the_plugin() {
 fn the_deck_tempo_reaches_the_plugin() {
     let (mut conn, _helper) = start();
     conn.set_param(1, 1.0);
-    let t = Transport { bpm: 126.0, beat: 3.0, playing: true };
+    let t = Transport { bpm: 126.0, beat: 3.0, playing: true, ..Transport::default() };
     let (out, got, _) = run(&mut conn, t);
     assert_eq!(out, Outcome::Wet);
     assert_eq!(got[0], 126.0);
@@ -128,6 +129,7 @@ fn a_missing_class_fails_to_start() {
         max_frames: 1024,
         title: None,
         state: None,
+        offline: false,
     })
     .err()
     .expect("refused");
@@ -155,4 +157,36 @@ fn notes_reach_the_plugin() {
     let out = conn.process_events([&silent, &silent], [&mut ol, &mut or], Transport::default(), &[], DEADLINE);
     assert_eq!(out, Outcome::Wet);
     assert_eq!(ol[1], -1.0);
+}
+
+#[test]
+fn the_metre_reaches_the_plugin_and_a_new_latency_comes_back() {
+    use djsugar_plugin_host::Meter;
+    let (mut conn, helper) = start();
+    conn.set_param(1, 1.0);
+    let t = Transport { bpm: 100.0, meter: Some(Meter { beats: 3, unit: 4, bar: 0.0 }), ..Transport::default() };
+    let (out, got, _) = run(&mut conn, t);
+    assert_eq!(out, Outcome::Wet);
+    assert!((got[2] - 3.04).abs() < 1e-3, "{}", got[2]);
+    assert_eq!(got[3], 0.0, "it plays, it does not render");
+    // Its controller touches the knob, asks to be started over and words the value with its unit.
+    conn.set_param(0, 0.5);
+    conn.set_param(2, 1.0);
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while helper.latency() != 512 || helper.param_texts()[2] != "5 ms" || helper.touched() != (1, 2) {
+        assert!(
+            std::time::Instant::now() < end,
+            "{} {:?} {:?}",
+            helper.latency(),
+            helper.param_texts(),
+            helper.touched()
+        );
+        run(&mut conn, Transport::default());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    conn.set_param(1, 0.0);
+    run(&mut conn, Transport::default());
+    let (out, got, input) = run(&mut conn, Transport::default());
+    assert_eq!(out, Outcome::Wet);
+    assert!(got.iter().zip(&input).all(|(y, x)| (y - x * 0.5).abs() < 1e-6), "with the gain it had");
 }

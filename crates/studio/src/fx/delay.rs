@@ -397,6 +397,7 @@ mod tests {
     use crate::fx::testkit::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_delay_echoes_an_impulse_on_time() {
         let mut d = Delay::new(RATE);
         d.set(1, 0.0);
@@ -410,6 +411,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_synced_delay_follows_the_tempo() {
         let mut d = Delay::new(RATE);
         d.set(1, 0.5);
@@ -422,6 +424,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_new_time_slides_there_without_a_click() {
         let mut d = made(EffectKind::Delay, &[(1, 0.0), (0, 100.0), (2, 0.0), (5, 1.0)]);
         let _ = through(d.as_mut(), &sine(200.0, 0.5, 9600));
@@ -434,6 +437,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_ducked_echo_waits_for_quiet() {
         let level = |duck: f32| {
             let mut d = made(EffectKind::Delay, &[(1, 0.0), (0, 100.0), (2, 0.0), (5, 0.5), (7, duck)]);
@@ -445,6 +449,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn each_tap_lands_on_its_step_and_side() {
         // Two taps: the first hard left, the third hard right, a sixteenth apart at 120 BPM (6000 frames).
         let mut knobs: Vec<(usize, f32)> = (0..TAPS).map(|k| (2 * k, 0.0)).collect();
@@ -457,6 +462,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn each_band_echoes_at_its_own_time() {
         // Lows after a beat, highs after half of one, at 120 BPM.
         let mut fx = made(

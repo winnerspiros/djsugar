@@ -183,6 +183,7 @@ mod tests {
     use crate::fx::testkit::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn zero_width_folds_to_mono() {
         let mut fx = EffectSpec::new(EffectKind::Width).build(RATE).unwrap();
         fx.set(0, 0.0);
@@ -192,6 +193,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_stereo_tool_swaps_flips_delays_and_turns() {
         let both = |knobs: &[(usize, f32)]| {
             let mut fx = made(EffectKind::Stereo, knobs);

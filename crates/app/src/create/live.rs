@@ -1,23 +1,49 @@
 //! Create heard live: the project built for the studio engine, which plays in the main mix beside the decks.
 //! An edit rebuilds the graph on this thread and swaps it in at the same place, so the beat plays on.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 
-use djsugar_controllers::mpe::{Expression, Mpe};
 use djsugar_studio as studio;
 use studio::Command;
+use studio::mixer::Level;
+use studio::param::{
+    INSERT_MIX, INSERT_ON, ParamId, STRIP_FLIP, STRIP_FX, STRIP_GAIN, STRIP_MUTE, STRIP_PAN, STRIP_SEND, STRIP_SWAP,
+    STRIP_TRIM, STRIP_WIDTH, Slot,
+};
 
-use super::Project;
+use super::gear::Map;
+use super::keys::{Aim, Hands, Loop, Play, Rules, Stroke, Take};
+use super::knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, Decoded, TICK, What};
+use super::synths::Synths;
+use super::{Channel, Note, Project, Sound};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::{
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use studio::fx::PluginRef;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use studio::plugin::{Phase, Place as PluginPlace, Touched};
 
-/// The studio's engine as the main mix's voice, telling the MIDI clock where the song is.
-struct Played(studio::Engine, Arc<studio::Telemetry>, Arc<Place>);
+/// The studio's engine as the main mix's voice, telling the MIDI clock where the song is, with the browser's
+/// player beside it.
+struct Played(studio::Engine, Arc<studio::Telemetry>, Arc<Place>, super::listen::Player, f32);
 
 impl djsugar_engine::Voice for Played {
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.0.process_planar(left, right);
+        // Frames to the song's next beat, for a sound to come in on.
+        let beat = self.1.playing().then(|| {
+            let t = self.2.at(self.1.tick());
+            let to = t.beat.ceil() - t.beat;
+            (to * 60.0 / t.tempo.max(1.0) * f64::from(self.4)) as usize
+        });
+        self.3.render(left, right, beat);
     }
 
     fn transport(&self) -> Option<djsugar_engine::Transport> {
@@ -56,6 +82,9 @@ impl Place {
     }
 }
 
+/// The launcher's timeline, in steps: past any set played on it, so it never comes round to its start.
+const STAGE: u32 = 1 << 20;
+
 /// A clock followed from this far (beats) off is caught up with a jump.
 const DRIFT: f64 = 0.125;
 
@@ -75,20 +104,96 @@ pub struct Live {
     decoded: Decoded,
     /// The loop's length in the engine's ticks.
     span: i64,
-    /// The studio track keyboards play (above `u16::MAX`: none).
-    aim: Arc<AtomicU32>,
-    heard: Receiver<Heard>,
-    hear: SyncSender<Heard>,
-    /// Every message keyboards send, for MIDI learn.
-    moved: Receiver<[u8; 3]>,
-    move_to: SyncSender<[u8; 3]>,
+    /// Which channels keyboards and pads play, and how.
+    rules: Arc<Rules>,
+    heard: Receiver<Stroke>,
+    hear: SyncSender<Stroke>,
+    take: Take,
+    /// Every message keyboards send and its port, for MIDI learn and the gear's own maps.
+    moved: Receiver<Sent>,
+    move_to: SyncSender<Sent>,
+    /// Set when something came in that the screen has not taken yet.
+    waiting: Arc<AtomicBool>,
+    /// The engine's tick when last looked at while playing.
+    tick: f64,
+    listen: super::listen::Listen,
     place: Arc<Place>,
+    /// The hardware synths the song plays, once a channel is one, and what tells them of keys played live.
+    synths: Option<Synths>,
+    gear: Gear,
+    rate: f32,
     /// The tempo heard from a clock followed, eased, and whether it ran at the last look.
     followed: Option<(f64, bool)>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    windows: Windows,
 }
 
-/// A key pressed on a keyboard: pitch, velocity and the engine's tick then.
-type Heard = (u8, u8, f64);
+/// What goes on in the plugins' own windows.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Debug, Default)]
+struct Windows {
+    /// The knob moved last.
+    touched: Option<Touched>,
+    /// A plugin whose sound is to be kept once the hand on it rests, and since when it does.
+    resting: Option<(PluginPlace, Instant)>,
+    asked: Option<Asked>,
+    /// Plugins that would not give theirs.
+    mute: Vec<PluginPlace>,
+}
+
+/// A plugin asked for its sound, and whether that is an edit of its own.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Debug)]
+struct Asked {
+    at: PluginPlace,
+    edit: bool,
+    job: JoinHandle<Option<Vec<u8>>>,
+}
+
+/// How long a hand rests on a plugin's window before what it did counts as one edit.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const REST: Duration = Duration::from_millis(600);
+
+/// The project with a plugin's sound as it is now, and whether undo should go back to the one before.
+#[derive(Debug)]
+pub struct Moved {
+    pub project: Project,
+    pub edit: bool,
+}
+
+/// The channels that play hardware synths: each one's port and MIDI channel, and the synths' handle.
+type Gear = Arc<Mutex<Option<(Synths, HashMap<u16, (Arc<str>, u8)>)>>>;
+
+/// Plays a key on `a`'s channel out of its port, if it is a hardware synth.
+fn out(gear: &Gear, a: Aim, vel: u8) {
+    if let Ok(g) = gear.lock()
+        && let Some((synths, to)) = &*g
+        && let Some((port, ch)) = to.get(&a.channel)
+    {
+        synths.now(port, if vel > 0 { [0x90 | ch, a.key, vel] } else { [0x80 | ch, a.key, 64] });
+    }
+}
+
+/// A message a keyboard sent, and its port.
+pub type Sent = (Box<str>, [u8; 3]);
+
+/// What was played on keyboards, as [`Live::heard`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Heard {
+    /// A key going down on a channel, and whether the music plays.
+    Down { channel: usize, key: u8, vel: u8, playing: bool },
+    /// A note let go of, placed in the music as it plays.
+    Note(usize, Note),
+}
+
+/// One port's hands, and where each key it holds sounds: the pads' channel apart from the rest.
+struct Player {
+    port: Box<str>,
+    hands: Hands,
+    sounding: [[Option<Aim>; 128]; 2],
+    /// What its other controls do.
+    map: Option<Map>,
+}
 
 /// Where in the song playing starts and loops, the metronome, and the bars counted in first.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -107,15 +212,18 @@ impl Live {
         let mut decoded = Decoded::default();
         let plan = Plan::default();
         let (b, span) = build(p, what, plan, &mut decoded);
-        let (studio, engine) = studio::connect(&b.project, &b.bank, render::setup(rate));
+        // The audio thread waits for these, so they run beside it.
+        let helper_start = Some(djsugar_engine::background::raise_helper as fn());
+        let setup = studio::Setup { helper_start, ..render::setup(rate) };
+        let (studio, engine) = studio::connect(&b.project, &b.bank, setup);
         studio.send(Command::Looping(true));
         let (hear, heard) = sync_channel(256);
         let (move_to, moved) = sync_channel(256);
-        let aim = Arc::new(AtomicU32::new(u32::MAX));
-        let (tracks, strips) = (b.tracks, b.strips);
+        let (tracks, strips) = (b.tracks.clone(), b.strips.clone());
         let place = Arc::new(Place::default());
-        let played = Played(engine, studio.telemetry().clone(), place.clone());
-        let live = Live {
+        let (listen, player) = super::listen::connect(rate);
+        let played = Played(engine, studio.telemetry().clone(), place.clone(), player, rate);
+        let mut live = Live {
             studio,
             built: Some((p.clone(), what, plan)),
             plan,
@@ -123,38 +231,161 @@ impl Live {
             strips,
             decoded,
             span,
-            aim,
+            rules: Arc::default(),
             heard,
             hear,
+            take: Take::default(),
             moved,
             move_to,
+            waiting: Arc::default(),
+            tick: 0.0,
+            listen,
             place,
+            synths: None,
+            gear: Gear::default(),
+            rate,
             followed: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            windows: Windows::default(),
         };
         live.placed(p, what);
+        live.score(p, &b);
         (live, Box::new(played))
     }
 
-    /// Rebuilds the graph when the project or what is played changed since; true when it did.
+    /// Rebuilds the graph when the project or what is played changed since; true when it did. Where only knobs
+    /// were turned, the engine is told of each and plays on in the graph it has.
     pub fn sync(&mut self, p: &Project, what: What) -> bool {
         self.studio.collect();
         let plan = self.plan;
+        self.turn(p, what);
         // A plugin that finished loading or stopped changes how late its strip is: the graph is made anew.
         if !self.plugins_changed() && self.built.as_ref().is_some_and(|(b, w, n)| b == p && *w == what && *n == plan) {
             return false;
         }
         let (b, span) = build(p, what, plan, &mut self.decoded);
         self.studio.load(&b.project, &b.bank);
+        self.score(p, &b);
         (self.tracks, self.strips, self.span) = (b.tracks, b.strips, span);
         self.built = Some((p.clone(), what, plan));
         self.placed(p, what);
         true
     }
 
+    /// Hands the hardware synths what they play in build `b`; their thread starts with the first of them.
+    fn score(&mut self, p: &Project, b: &render::Built) {
+        let to: HashMap<u16, (Arc<str>, u8)> = p
+            .channels
+            .iter()
+            .enumerate()
+            .filter_map(|(c, ch)| match &ch.sound {
+                Sound::Midi(m) if !m.port.is_empty() => Some((c as u16, (m.port.as_str().into(), m.channel & 0xf))),
+                _ => None,
+            })
+            .collect();
+        if to.is_empty() && self.synths.is_none() {
+            return;
+        }
+        let synths = self.synths.get_or_insert_with(|| Synths::start(self.studio.telemetry().clone()));
+        synths.load(super::synths::score(p, b, b.project.looped.map_or(0, |l| l.0), self.rate));
+        if let Ok(mut g) = self.gear.lock() {
+            *g = Some((synths.clone(), to));
+        }
+    }
+
+    /// Sends the knobs turned since the graph was built, when nothing else changed; then it is as built from `p`.
+    fn turn(&mut self, p: &Project, what: What) {
+        let Some((built, was, plan)) = &mut self.built else { return };
+        if *was != what || *plan != self.plan {
+            return;
+        }
+        let ids = turned(built, p);
+        if ids.is_empty() {
+            return;
+        }
+        let mut now = built.clone();
+        copy_knobs(&mut now, p);
+        if now != *p {
+            return;
+        }
+        let set = |id: ParamId| {
+            let (id, v) = render::engine_knob(p, &self.tracks, &self.strips, id, p.learned(id)?)?;
+            self.studio.set_param(id, v).then_some(())
+        };
+        // One the engine has no live knob for, or no room to hear of now, leaves the graph to be made anew.
+        if ids.into_iter().all(|id| set(id).is_some()) {
+            *built = now;
+        }
+    }
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn plugins_changed(&self) -> bool {
         self.studio.plugins().changed()
     }
+
+    /// Follows the plugins' own windows, once a frame: what a hand did there comes back as an edit when it rests, so
+    /// undo takes it back. A plugin new in the project gives its first sound, for the first undo to go back to.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn plugin_windows(&mut self, p: &Project) -> Option<Moved> {
+        let plugins = &self.studio.setup().plugins;
+        let w = &mut self.windows;
+        if let Some(t) = plugins.touched() {
+            w.resting = Some((t.place, Instant::now()));
+            w.touched = Some(t);
+        }
+        if let Some(Asked { at, edit, job }) = w.asked.take_if(|a| a.job.is_finished()) {
+            let Some(state) = job.join().ok().flatten() else {
+                w.mute.push(at);
+                return None;
+            };
+            let mut project = p.clone();
+            let mut states = places(p).into_iter().map(|q| (q == at).then(|| state.clone()));
+            put_states(&mut project, &mut states);
+            return (project != *p).then_some(Moved { project, edit });
+        }
+        if w.asked.is_some() {
+            return None;
+        }
+        let (at, edit) = match w.resting.take_if(|r| r.1.elapsed() >= REST) {
+            Some((at, _)) => (at, true),
+            None => {
+                let new = |at: &PluginPlace| {
+                    !w.mute.contains(at) && state_of(p, *at).is_none() && plugins.phase(*at) == Some(Phase::Running)
+                };
+                (places(p).into_iter().find(new)?, false)
+            }
+        };
+        let plugins = plugins.clone();
+        w.asked = Some(Asked { at, edit, job: std::thread::spawn(move || plugins.state(at)) });
+        None
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn plugin_windows(&mut self, _: &Project) -> Option<Moved> {
+        None
+    }
+
+    /// The knob moved last in a plugin's own window: for LEARN, AUTOMATE and giving it to a slot's knob.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn plugin_touched(&self) -> Option<&Touched> {
+        self.windows.touched.as_ref()
+    }
+
+    /// Puts every plugin's sound as it is now into `p`, a copy of the project playing, before it is saved or written
+    /// out. The plugins are asked side by side: about as long as the slowest takes.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn keep_plugins(&self, p: &mut Project) {
+        let places = places(p);
+        let plugins = self.studio.plugins();
+        let states: Vec<_> = std::thread::scope(|threads| {
+            let asked: Vec<_> = places.iter().map(|&at| threads.spawn(move || plugins.state(at))).collect();
+            asked.into_iter().map(|t| t.join().ok().flatten()).collect()
+        });
+        put_states(p, &mut states.into_iter());
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn keep_plugins(&self, _: &mut Project) {}
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn plugins_changed(&self) -> bool {
@@ -215,6 +446,7 @@ impl Live {
 
     /// Plays from the plan's start, after its count-in.
     pub fn play(&self) {
+        self.studio.telemetry().meters.reset_loudness();
         self.studio.locate(0);
         self.studio.play();
     }
@@ -231,21 +463,53 @@ impl Live {
         self.studio.send(Command::Panic);
     }
 
+    /// Every note let go of, whatever holds it.
+    pub fn panic(&self) {
+        self.studio.send(Command::Panic);
+    }
+
     pub fn playing(&self) -> bool {
         self.studio.telemetry().playing()
     }
 
-    /// Keyboards play `channel`'s track from now on.
+    /// Keyboards play `channel` from now on, pads the rack's channels.
     pub fn aim(&self, channel: usize) {
-        let t = self.tracks.get(channel).copied().flatten().map_or(u32::MAX, u32::from);
-        self.aim.store(t, Ordering::Relaxed);
+        if let Some((p, ..)) = &self.built {
+            self.rules.aim(p, channel, &self.tracks);
+        }
+    }
+
+    /// How keyboards play, for the screen to set.
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    /// The browser's player.
+    pub fn listen(&self) -> &super::listen::Listen {
+        &self.listen
     }
 
     /// Plays `key` on `channel`'s track at `velocity`, or lets it go at 0: to hear a sound as it is picked.
     pub fn audition(&self, channel: usize, key: u8, velocity: f32) {
-        if let Some(t) = self.tracks.get(channel).copied().flatten() {
-            self.studio.notes().note(t, key, velocity);
+        if let Some(track) = self.tracks.get(channel).copied().flatten() {
+            self.studio.notes().note(track, key, velocity);
+            out(&self.gear, Aim { channel: channel as u16, track, key }, (velocity * 127.0) as u8);
         }
+    }
+
+    /// Plays `key` on `channel` as a keyboard would: recorded too, while recording, as a step long.
+    pub fn tap(&self, channel: usize, key: u8, velocity: f32) {
+        self.audition(channel, key, velocity);
+        let Ok(channel) = u16::try_from(channel) else { return };
+        let (tick, vel) = (self.studio.telemetry().tick(), (velocity * 127.0).clamp(1.0, 127.0) as u8);
+        for (vel, tick) in [(vel, tick), (0, tick + (studio::PPQ / 4) as f64)] {
+            let _ = self.hear.try_send(Stroke { channel, key, vel, tick });
+        }
+    }
+
+    /// The sounds decoded so far, to add to.
+    pub fn decoded(&mut self) -> &mut Decoded {
+        &mut self.decoded
     }
 
     /// What the studio's engine tells of itself.
@@ -253,42 +517,98 @@ impl Live {
         self.studio.telemetry()
     }
 
-    /// What MIDI keyboards send, played at once on the aimed track and kept for [`Live::heard`]; an MPE
-    /// instrument's bend, pressure and slide move each note on its own.
-    pub fn sink(&self) -> djsugar_controllers::NoteSink {
-        let (notes, aim, hear, moved) =
-            (self.studio.notes(), self.aim.clone(), self.hear.clone(), self.move_to.clone());
-        let mpe = Mutex::new(Mpe::default());
-        Arc::new(move |[status, key, vel]: [u8; 3]| {
-            let _ = moved.try_send([status, key, vel]);
-            let Ok(track) = u16::try_from(aim.load(Ordering::Relaxed)) else { return };
-            let said = mpe.lock().ok().and_then(|mut m| m.message(&[status, key, vel]));
-            if let Some(Expression::Move { note, pitch, pressure, slide, .. }) = said {
-                notes.expression(track, note, pitch - f32::from(note), pressure, slide);
+    /// What MIDI keyboards send, played at once on the channel aimed at and kept for [`Live::heard`]: the pedal
+    /// holds, and wheels and pressure move the notes held, each alone on an MPE instrument.
+    /// What `maps` or MIDI learn give another job plays nothing.
+    pub fn sink(&self, maps: Arc<Vec<Map>>) -> djsugar_controllers::NoteSink {
+        let (notes, rules, hear) = (self.studio.notes(), self.rules.clone(), self.hear.clone());
+        let (moved, waiting, gear) = (self.move_to.clone(), self.waiting.clone(), self.gear.clone());
+        let players: Mutex<Vec<Player>> = Mutex::default();
+        Arc::new(move |port: &str, m: [u8; 3]| {
+            let _ = moved.try_send((port.into(), m));
+            waiting.store(true, Ordering::Relaxed);
+            let Ok(mut players) = players.lock() else { return };
+            let n = players.iter().position(|p| *p.port == *port).unwrap_or_else(|| {
+                players.push(Player {
+                    port: port.into(),
+                    hands: Hands::default(),
+                    sounding: [[None; 128]; 2],
+                    map: super::gear::find(maps.iter(), port).cloned(),
+                });
+                players.len() - 1
+            });
+            let Player { hands, sounding, map, .. } = &mut players[n];
+            if rules.is_quiet(m) || map.as_ref().is_some_and(|x| x.message(m).is_some()) {
+                return;
             }
-            let on = match status & 0xF0 {
-                0x90 => vel > 0,
-                0x80 => false,
-                _ => return,
-            };
-            notes.note(track, key, if on { f32::from(vel) / 127.0 } else { 0.0 });
-            if on {
-                let _ = hear.try_send((key, vel, notes.telemetry().tick()));
-            }
+            let sounding = &mut sounding[usize::from(m[0] & 0xf == 9)];
+            hands.message(m, |p| match p {
+                Play::On { key, vel } => {
+                    let Some(a) = rules.of(m[0], key) else { return };
+                    let vel = super::keys::curve(rules.curve.load(Ordering::Relaxed), vel);
+                    sounding[usize::from(key)] = Some(a);
+                    notes.note(a.track, a.key, f32::from(vel) / 127.0);
+                    out(&gear, a, vel);
+                    let tick = notes.telemetry().tick();
+                    let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel, tick });
+                }
+                Play::Off { key } => {
+                    let Some(a) = sounding[usize::from(key)].take() else { return };
+                    notes.note(a.track, a.key, 0.0);
+                    out(&gear, a, 0);
+                    let tick = notes.telemetry().tick();
+                    let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick });
+                }
+                Play::Move { key, bend, pressure, slide } => {
+                    if let Some(a) = sounding[usize::from(key)] {
+                        notes.expression(a.track, a.key, bend, pressure, slide);
+                    }
+                }
+            });
         })
     }
 
-    /// Keys pressed since the last call: pitch, velocity and where in the loop (in Create's ticks) while playing.
-    pub fn heard(&self) -> Vec<(u8, u8, Option<u32>)> {
+    /// What tells the screen that something came in.
+    pub fn waker(&self) -> Arc<AtomicBool> {
+        self.waiting.clone()
+    }
+
+    /// Whether keyboards sent something the screen has not taken yet.
+    pub fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// What was played since the last call: keys as they go down, and each note once it is let go, held as long
+    /// as its key was. Stopping lets go of them all.
+    pub fn heard(&mut self) -> Vec<Heard> {
+        self.waiting.store(false, Ordering::Relaxed);
         let playing = self.playing();
-        let (span, lead) = (self.span.max(1) as f64, self.lead_ticks());
-        let from = f64::from(self.start_step() * super::STEP);
-        self.heard
-            .try_iter()
-            .map(|(k, v, t)| {
-                (k, v, playing.then(|| ((t - lead).max(0.0).rem_euclid(span) / TICK as f64 + from) as u32))
-            })
-            .collect()
+        let here = Loop {
+            lead: self.lead_ticks(),
+            span: self.span.max(1) as f64,
+            tick: TICK as f64,
+            from: self.start_step() * super::STEP,
+        };
+        let mut out = Vec::new();
+        if playing {
+            self.tick = self.studio.telemetry().tick();
+        } else {
+            let left = self.take.finish(self.tick, here);
+            out.extend(left.into_iter().map(|(c, n)| Heard::Note(c, n)));
+        }
+        // A key is struck to what is heard, which the engine played a moment before.
+        let bpm = self.built.as_ref().map_or(120.0, |b| f64::from(b.0.bpm));
+        let late = djsugar_engine::output_delay() * bpm / 60.0 * studio::PPQ as f64;
+        for mut s in self.heard.try_iter() {
+            s.tick -= late;
+            if s.vel > 0 {
+                out.push(Heard::Down { channel: usize::from(s.channel), key: s.key, vel: s.vel, playing });
+            }
+            if playing && let Some((c, n)) = self.take.stroke(s, here) {
+                out.push(Heard::Note(c, n));
+            }
+        }
+        out
     }
 
     fn lead_ticks(&self) -> f64 {
@@ -301,15 +621,56 @@ impl Live {
     }
 
     /// Messages keyboards sent since the last call.
-    pub fn moved(&self) -> Vec<[u8; 3]> {
+    pub fn moved(&self) -> Vec<Sent> {
         self.moved.try_iter().collect()
     }
 
-    /// Each strip's loudest sample since the last look, in the order of our strips.
-    pub fn peaks(&self, out: &mut Vec<f32>) {
-        let t = self.studio.telemetry();
+    /// Each strip's peaks since the last look and its RMS now, in the order of our strips.
+    pub fn levels(&self, out: &mut Vec<Level>) {
+        let m = &self.studio.telemetry().meters;
         out.clear();
-        out.extend(self.strips.iter().map(|&id| t.take_peak(id)));
+        out.extend(self.strips.iter().map(|&id| m.take(id)));
+    }
+
+    /// What slot `slot` of our strip `strip` turns the sound down by now, in dB (0 or less).
+    pub fn reduction(&self, strip: usize, slot: usize) -> f32 {
+        self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().meters.reduction(id, slot))
+    }
+
+    /// The note slot `slot` of our strip `strip` hears, in MIDI keys with cents as the fraction; 0 for none.
+    pub fn pitch(&self, strip: usize, slot: usize) -> f32 {
+        self.strips.get(strip).map_or(0.0, |&id| self.studio.telemetry().meters.pitch(id, slot))
+    }
+
+    /// The outside plugins running, and where one is by our numbers: a strip's slot, or a channel's instrument.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn plugin(&self, n: usize, slot: Option<u8>) -> Option<(&studio::plugin::Plugins, studio::plugin::Place)> {
+        let (strip, slot) = match slot {
+            Some(k) => (*self.strips.get(n)?, Slot::Insert(k)),
+            None => (self.tracks.get(n).copied().flatten()?, Slot::Source),
+        };
+        Some((self.studio.plugins(), studio::plugin::Place { strip, slot }))
+    }
+
+    /// Picks the strip [`Live::scope`] hears.
+    pub fn watch(&self, strip: usize) {
+        if let Some(&id) = self.strips.get(strip) {
+            self.studio.telemetry().meters.watch(id);
+        }
+    }
+
+    /// The watched strip's newest samples, and how many have been played in all.
+    pub fn scope(&self, left: &mut [f32], right: &mut [f32]) -> u64 {
+        self.studio.telemetry().meters.scope(left, right)
+    }
+
+    /// The master's loudness since playing started.
+    pub fn loudness(&self) -> studio::loudness::Live {
+        self.studio.telemetry().meters.loudness()
+    }
+
+    pub fn rate(&self) -> f32 {
+        self.studio.setup().sample_rate
     }
 
     /// The playhead in steps of the loop, while playing.
@@ -321,13 +682,127 @@ impl Live {
     }
 }
 
+/// The knobs that stand elsewhere in `b` than in `a`, of the strips, slots, sends and channels both have.
+fn turned(a: &Project, b: &Project) -> Vec<ParamId> {
+    let mut out = Vec::new();
+    for (n, (x, y)) in a.strips.iter().zip(&b.strips).enumerate() {
+        let mut put = |moved: bool, slot, index| {
+            if moved {
+                out.push(ParamId::new(n as u16, slot, index));
+            }
+        };
+        put(x.volume != y.volume, Slot::Strip, STRIP_GAIN);
+        put(x.pan != y.pan, Slot::Strip, STRIP_PAN);
+        put(x.trim != y.trim, Slot::Strip, STRIP_TRIM);
+        put(x.width != y.width, Slot::Strip, STRIP_WIDTH);
+        put(x.mute != y.mute, Slot::Strip, STRIP_MUTE);
+        put(x.flip != y.flip, Slot::Strip, STRIP_FLIP);
+        put(x.swap != y.swap, Slot::Strip, STRIP_SWAP);
+        put(x.fx_off != y.fx_off, Slot::Strip, STRIP_FX);
+        for (k, (u, v)) in x.sends.iter().zip(&y.sends).enumerate() {
+            put(u.level != v.level, Slot::Strip, STRIP_SEND + k as u8);
+        }
+        for (k, (u, v)) in x.inserts.iter().zip(&y.inserts).enumerate() {
+            let slot = Slot::Insert(k as u8);
+            put(u.mix != v.mix, slot, INSERT_MIX);
+            put(u.off != v.off, slot, INSERT_ON);
+            for (i, (p, q)) in u.knobs.iter().zip(&v.knobs).enumerate() {
+                put(p != q, slot, i as u8);
+            }
+        }
+    }
+    for (n, (x, y)) in a.channels.iter().zip(&b.channels).enumerate() {
+        let mut put = |moved: bool, index| {
+            if moved {
+                out.push(ParamId::new(n as u16, Slot::Source, index));
+            }
+        };
+        put(x.volume != y.volume, CHANNEL_VOLUME);
+        put(x.pan != y.pan, CHANNEL_PAN);
+        // An instrument's first turned knob writes them all down: only those that differ from the sound's own moved.
+        let of = |c: &Channel| c.spec().map(|s| (0..c.descs().len()).map(|i| s.value(i)).collect::<Vec<_>>());
+        if x.knobs != y.knobs
+            && let (Some(u), Some(v)) = (of(x), of(y))
+        {
+            u.iter().zip(&v).enumerate().for_each(|(i, (p, q))| put(p != q, CHANNEL_KNOB + i as u8));
+        }
+    }
+    out
+}
+
+/// Puts every knob [`turned`] looks at in `to` where it stands in `from`.
+fn copy_knobs(to: &mut Project, from: &Project) {
+    for (x, y) in to.strips.iter_mut().zip(&from.strips) {
+        (x.volume, x.pan, x.trim, x.width) = (y.volume, y.pan, y.trim, y.width);
+        (x.mute, x.flip, x.swap, x.fx_off) = (y.mute, y.flip, y.swap, y.fx_off);
+        x.sends.iter_mut().zip(&y.sends).for_each(|(u, v)| u.level = v.level);
+        for (u, v) in x.inserts.iter_mut().zip(&y.inserts) {
+            (u.knobs, u.mix, u.off) = (v.knobs, v.mix, v.off);
+        }
+    }
+    for (x, y) in to.channels.iter_mut().zip(&from.channels) {
+        (x.volume, x.pan) = (y.volume, y.pan);
+        x.knobs.clone_from(&y.knobs);
+    }
+}
+
+/// Where the plugins of `p` run: slots strip by strip, then channels.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn places(p: &Project) -> Vec<PluginPlace> {
+    let (tracks, strips) = p.engine_ids();
+    let slots = p.strips.iter().zip(&strips).flat_map(|(s, &strip)| {
+        let used = s.inserts.iter().enumerate().filter(|(_, i)| i.plugin.is_some());
+        used.map(move |(k, _)| PluginPlace { strip, slot: studio::Slot::Insert(k as u8) })
+    });
+    let played = p.channels.iter().zip(&tracks).filter(|(c, _)| matches!(c.sound, Sound::Plugin(_)));
+    slots.chain(played.map(|(_, &strip)| PluginPlace { strip, slot: studio::Slot::Source })).collect()
+}
+
+/// The sound `p` keeps for the plugin at `at`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn state_of(p: &Project, at: PluginPlace) -> Option<&Vec<u8>> {
+    let (tracks, strips) = p.engine_ids();
+    let plugin = match at.slot {
+        studio::Slot::Insert(k) => {
+            let s = strips.iter().position(|&s| s == at.strip)?;
+            p.plugins.get(usize::from(p.strips[s].inserts.get(usize::from(k))?.plugin?))?
+        }
+        _ => match &p.channels[tracks.iter().position(|&t| t == at.strip)?].sound {
+            Sound::Plugin(plugin) => plugin,
+            _ => return None,
+        },
+    };
+    plugin.state.as_ref()
+}
+
+/// Gives the plugins of `p` their `states`, slots strip by strip and then channels; one without keeps what it has.
+/// The project's list is made anew, so sounds no slot has any more are not saved.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn put_states(p: &mut Project, states: &mut dyn Iterator<Item = Option<Vec<u8>>>) {
+    let was = std::mem::take(&mut p.plugins);
+    for s in 0..p.strips.len() {
+        for k in 0..p.strips[s].inserts.len() {
+            let Some(n) = p.strips[s].inserts[k].plugin else { continue };
+            let state = states.next().flatten();
+            let plugin = was.get(usize::from(n)).cloned();
+            let kept = plugin.map(|was| p.add_plugin(PluginRef { state: state.or(was.state), ..was }));
+            p.strips[s].inserts[k].plugin = kept;
+        }
+    }
+    for c in &mut p.channels {
+        if let Sound::Plugin(plugin) = &mut c.sound {
+            plugin.state = states.next().flatten().or(plugin.state.take());
+        }
+    }
+}
+
 /// The engine's project for `what` played by `plan`: the music from its start moved to after the count-in and
 /// looped over its length there. Also that length in the engine's ticks.
 fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render::Built, i64) {
     let (from, to) = match what {
         What::Song => plan.region.unwrap_or((plan.from.min(p.song_steps().saturating_sub(1)), p.song_steps())),
         What::Pattern(i) => (0, p.patterns[i.min(p.patterns.len() - 1)].ticks() / super::STEP),
-        What::Launched => (0, render::launch_steps(p)),
+        What::Launched => (0, STAGE),
     };
     let lead = plan.lead;
     // Clips cut where playing starts, then moved so that start falls after the count-in.
@@ -345,6 +820,7 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let mut b = render::to_studio(p, &clips, if what == What::Song { shift } else { 0 }, decoded);
     let steps = to.saturating_sub(from).max(1);
     match (plan.click, lead) {
+        (true, _) if what == What::Launched => stage_click(&mut b.project, p),
         (true, _) => render::click(&mut b.project, p, shift, 0, lead + steps),
         (false, 1..) => render::click(&mut b.project, p, shift, 0, lead),
         _ => {}
@@ -353,6 +829,16 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
     let start = i64::from(lead * super::STEP) * TICK;
     b.project.looped = Some((start, start + span));
     (b, span)
+}
+
+/// The metronome under the launcher's timeline: a bar of clicks, looped, as launches count in the song's metre.
+fn stage_click(sp: &mut studio::Project, p: &Project) {
+    let bar = p.bar_steps().max(1);
+    let plain = Project { sig: p.sig, ..Project::default() };
+    render::click(sp, &plain, 0, 0, bar);
+    if let Some(c) = sp.tracks.last_mut().and_then(|t| t.clips.last_mut()) {
+        c.len = i64::from(STAGE * super::STEP) * TICK;
+    }
 }
 
 #[cfg(test)]
@@ -388,6 +874,37 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn a_saved_project_holds_the_plugins_sounds_as_they_are() {
+        use studio::fx::PluginFormat;
+        let plugin = |id: &str, state: Option<u8>| PluginRef {
+            format: PluginFormat::Clap,
+            file: "x.clap".into(),
+            id: id.into(),
+            state: state.map(|s| vec![s]),
+            knobs: vec![1],
+        };
+        let mut p = Project::default();
+        let gone = p.add_plugin(plugin("gone", None));
+        let shared = p.add_plugin(plugin("shared", Some(1)));
+        assert_ne!(gone, shared);
+        p.strips[0].inserts[2].plugin = Some(shared);
+        p.strips[1].inserts[0].plugin = Some(shared);
+        p.channels[0].sound = Sound::Plugin(plugin("synth", Some(3)));
+        let mut asked = [Some(vec![7]), None, Some(vec![9])].into_iter();
+        put_states(&mut p, &mut asked);
+        let slot = |s: usize, k: usize| &p.plugins[usize::from(p.strips[s].inserts[k].plugin.unwrap())];
+        assert_eq!(*slot(0, 2), plugin("shared", Some(7)), "one of the two was turned");
+        assert_eq!(*slot(1, 0), plugin("shared", Some(1)), "one that does not answer keeps what it had");
+        assert_eq!(p.channels[0].sound, Sound::Plugin(plugin("synth", Some(9))));
+        assert_eq!(p.plugins.len(), 2, "a plugin no slot has is not saved");
+        let all = places(&p);
+        assert_eq!(all.len(), 3);
+        let states: Vec<_> = all.iter().map(|&at| state_of(&p, at).cloned()).collect();
+        assert_eq!(states, [Some(vec![7]), Some(vec![1]), Some(vec![9])], "in the order they are given");
+    }
+
+    #[test]
     fn the_beat_plays_live_and_an_edit_keeps_it_playing() {
         let p = Project::default();
         let (mut live, mut voice) = Live::start(&p, What::Pattern(0), 48_000.0);
@@ -411,24 +928,90 @@ mod tests {
     }
 
     #[test]
+    fn a_knob_turned_is_heard_in_the_graph_that_plays_and_a_new_effect_makes_another() {
+        let mut p = Project::default();
+        p.strips[1].inserts[0] = super::super::Insert::new(4);
+        p.strips[1].sends = vec![super::super::SendTo { to: 3, level: 0.5, pre: false }];
+        let (mut live, mut voice) = Live::start(&p, What::Pattern(0), 48_000.0);
+        live.play();
+        let (mut l, mut r) = (vec![0.0f32; 48_000], vec![0.0f32; 48_000]);
+        let mut loud = |v: &mut Box<dyn djsugar_engine::Voice>| {
+            // The first of it still glides to the new levels.
+            v.render(&mut l, &mut r);
+            v.render(&mut l, &mut r);
+            l.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+        };
+        let before = loud(&mut voice);
+        let mut q = p.clone();
+        (q.strips[0].volume, q.strips[1].inserts[0].knobs[3], q.strips[1].sends[0].level) = (0.1, 0.9, 0.2);
+        (q.strips[1].inserts[0].off, q.strips[2].width, q.channels[0].volume) = (true, 0.3, 0.7);
+        q.channels[4].turn(1, 2.0);
+        assert!(!live.sync(&q, What::Pattern(0)), "no graph was made for knobs");
+        assert!(!live.sync(&q, What::Pattern(0)) && live.built.as_ref().is_some_and(|b| b.0 == q));
+        let after = loud(&mut voice);
+        assert!(after < before * 0.3 && after > 0.0, "the master came down: {before} to {after}");
+        q.strips[1].inserts[1] = super::super::Insert::new(1);
+        q.strips[1].volume = 0.5;
+        assert!(live.sync(&q, What::Pattern(0)), "another effect is another graph");
+    }
+
+    /// What a turned knob costs the screen's thread, against making the graph anew.
+    #[test]
+    #[ignore = "a measurement"]
+    fn turning_a_knob_bench() {
+        let mut p = super::super::template(1);
+        for n in 0..24 {
+            let i = p.add_strip(&format!("Bus {n}"));
+            for k in 0..6 {
+                p.strips[i].inserts[k] = super::super::Insert::new([4, 6, 14, 5, 3, 16][k]);
+            }
+        }
+        let (mut live, mut voice) = Live::start(&p, What::Song, 48_000.0);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let mut time = |edit: &mut dyn FnMut(&mut Project, usize)| {
+            let mut spent = std::time::Duration::ZERO;
+            for n in 0..50 {
+                edit(&mut p, n);
+                let t = std::time::Instant::now();
+                live.sync(&p, What::Song);
+                spent += t.elapsed();
+                voice.render(&mut l, &mut r);
+            }
+            spent.as_secs_f64() * 1e3 / 50.0
+        };
+        let knob = time(&mut |p, n| p.strips[9].inserts[0].knobs[0] = n as f32 / 50.0);
+        let anew = time(&mut |p, n| p.strips[9].inserts[0].key = (n % 2 == 0).then_some(0));
+        eprintln!("a knob {knob:.3} ms, a new graph {anew:.3} ms");
+        assert!(knob < anew);
+    }
+
+    #[test]
     fn a_keyboard_plays_the_aimed_channel_and_is_heard_for_recording() {
         let p = Project::default();
-        let (live, mut voice) = Live::start(&p, What::Pattern(0), 48_000.0);
-        let sink = live.sink();
-        sink([0x90, 60, 100]);
+        let (mut live, mut voice) = Live::start(&p, What::Pattern(0), 48_000.0);
+        let sink = live.sink(Arc::default());
+        sink("Keys", [0x90, 60, 100]);
         assert!(live.heard().is_empty(), "nothing aimed, nothing played");
         let c = p.channels.len() - 1;
         live.aim(c);
         live.play();
         let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
         voice.render(&mut l, &mut r);
-        sink([0x90, 64, 127]);
-        sink([0x80, 64, 0]);
-        sink([0xB0, 1, 9]);
+        sink("Keys", [0x90, 64, 127]);
+        // Another channel opened while the key is down: it is let go where it sounds.
+        live.aim(0);
+        voice.render(&mut l, &mut r);
+        sink("Keys", [0x80, 64, 0]);
+        sink("Keys", [0xB0, 1, 9]);
+        assert!(live.waiting());
         let heard = live.heard();
-        assert_eq!(heard.len(), 1, "{heard:?}");
-        assert_eq!((heard[0].0, heard[0].1), (64, 127));
-        assert!(heard[0].2.is_some(), "played while the loop runs");
-        assert_eq!(live.moved().last(), Some(&[0xB0, 1, 9]), "a knob turned reaches MIDI learn");
+        assert_eq!(heard[0], Heard::Down { channel: c, key: 64, vel: 127, playing: true });
+        let Heard::Note(to, n) = heard[1] else { panic!("{heard:?}") };
+        assert_eq!((to, n.pitch, n.vel, heard.len()), (c, 64, 127, 2));
+        assert!(!live.waiting());
+        assert_eq!(live.moved().last(), Some(&("Keys".into(), [0xB0, 1, 9])), "a knob turned reaches MIDI learn");
+        // A pad plays its channel of the rack, on the key its steps play.
+        sink("Pads", [0x99, 38, 90]);
+        assert_eq!(live.heard()[0], Heard::Down { channel: 2, key: 42, vel: 90, playing: true });
     }
 }

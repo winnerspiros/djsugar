@@ -23,7 +23,7 @@ pub(super) const OVER: f32 = 22.0;
 pub(super) const RULER: f32 = 18.0;
 pub(super) const TOLD: f32 = 16.0;
 /// The grid's steps, as notes of the song's tempo.
-const GRIDS: [&str; 7] = ["1/16", "1/8", "1/4", "1/2", "1 BAR", "2 BARS", "4 BARS"];
+const GRIDS: [&str; 7] = ["1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars"];
 /// The least height the waveform keeps.
 pub(super) const LEAST: f32 = 84.0;
 
@@ -54,120 +54,120 @@ impl Session {
         match self.tab {
             0 => {
                 let mut all: Vec<Item<'static>> =
-                    [("CUT", Ed::Cut), ("COPY", Ed::Copy)].map(|(l, t)| plain(l, ed(t))).into();
+                    [("Cut", Ed::Cut), ("Copy", Ed::Copy)].map(|(l, t)| plain(l, ed(t))).into();
                 if clip {
-                    all.extend([plain("PASTE", ed(Ed::Paste)), plain("MIX IN", ed(Ed::PasteMix))]);
+                    all.extend([plain("Paste", ed(Ed::Paste)), plain("Mix in", ed(Ed::PasteMix))]);
                 }
-                all.extend([plain("DELETE", ed(Ed::Delete)), plain("CROP", ed(Ed::Crop))]);
-                all.extend([act("SILENCE", Act::Silence), act("REVERSE", Act::Reverse)]);
-                all.extend([act("FADE IN", Act::FadeIn), act("FADE OUT", Act::FadeOut), plain("MARK", ed(Ed::Mark))]);
+                all.extend([plain("Delete", ed(Ed::Delete)), plain("Crop", ed(Ed::Crop))]);
+                all.extend([act("Silence", Act::Silence), act("Reverse", Act::Reverse)]);
+                all.extend([act("Fade in", Act::FadeIn), act("Fade out", Act::FadeOut), plain("Mark", ed(Ed::Mark))]);
                 if let Some(op) = &self.last {
-                    all.push(plain(format!("AGAIN: {}", op.name().to_uppercase()), ed(Ed::Again)));
+                    all.push(plain(format!("Again: {}", op.name()), ed(Ed::Again)));
                 }
                 all
             }
             // Drawing, only what is drawn is on hand.
             1 if self.drawing_level.is_some() || !self.drawn.is_empty() => vec![
-                button("DRAW VOLUME", lit(self.drawing_level == Some(false)), ed(Ed::Draw(false))),
-                button("DRAW PAN", lit(self.drawing_level == Some(true)), ed(Ed::Draw(true))),
-                plain("HEAR", ed(Ed::Try(Act::Drawn))),
-                button("PUT ON", Look::On(kit::SUGAR), ed(Ed::Do(Act::Drawn))),
+                button("Draw volume", lit(self.drawing_level == Some(false)), ed(Ed::Draw(false))),
+                button("Draw pan", lit(self.drawing_level == Some(true)), ed(Ed::Draw(true))),
+                plain("Hear", ed(Ed::Try(Act::Drawn))),
+                button("Put on", Look::On(kit::SUGAR), ed(Ed::Do(Act::Drawn))),
             ],
             1 => vec![
-                plain("DRAW VOLUME", ed(Ed::Draw(false))),
-                plain("DRAW PAN", ed(Ed::Draw(true))),
+                plain("Draw volume", ed(Ed::Draw(false))),
+                plain("Draw pan", ed(Ed::Draw(true))),
                 step(format!("{:+.0} dB", v(Par::Gain)), Par::Gain),
-                act("GAIN", Act::Gain),
-                step(format!("{:.0} dB PEAK", v(Par::Peak)), Par::Peak),
-                act("NORMALIZE", Act::Normalize),
+                act("Gain", Act::Gain),
+                step(format!("{:.0} dB peak", v(Par::Peak)), Par::Peak),
+                act("Normalize", Act::Normalize),
                 step(format!("{:.0} LUFS", v(Par::Loudness)), Par::Loudness),
-                act("LOUDNESS", Act::Loudness),
-                act("FADE IN", Act::FadeIn),
-                act("FADE OUT", Act::FadeOut),
-                plain(format!("CURVE {}", CURVES[usize::from(self.curve)]), ed(Ed::Curve)),
-                step(format!("{:.0}% WIDE", v(Par::Width)), Par::Width),
-                act("WIDTH", Act::Width),
-                act("MONO", Act::Mono),
-                act("SWAP L/R", Act::Swap),
-                act("INVERT", Act::Invert),
-                act("CENTRE", Act::Centre),
+                act("Loudness", Act::Loudness),
+                act("Fade in", Act::FadeIn),
+                act("Fade out", Act::FadeOut),
+                plain(format!("Curve {}", CURVES[usize::from(self.curve)]), ed(Ed::Curve)),
+                step(format!("{:.0}% wide", v(Par::Width)), Par::Width),
+                act("Width", Act::Width),
+                act("Mono", Act::Mono),
+                act("Swap L/R", Act::Swap),
+                act("Invert", Act::Invert),
+                act("Centre", Act::Centre),
             ],
             2 => vec![
-                step(format!("LENGTH {:.0}%", v(Par::Length)), Par::Length),
-                step(format!("PITCH {:+.0}", v(Par::Pitch)), Par::Pitch),
-                plain("HEAR", ed(Ed::Try(Act::Stretch))),
-                act("STRETCH", Act::Stretch),
-                step(format!("TAPE {:.0}%", v(Par::Speed)), Par::Speed),
-                act("SPEED", Act::Speed),
-                act("FIT TEMPO", Act::FitTempo),
-                act("FIT KEY", Act::FitKey),
+                step(format!("Length {:.0}%", v(Par::Length)), Par::Length),
+                step(format!("Pitch {:+.0}", v(Par::Pitch)), Par::Pitch),
+                plain("Hear", ed(Ed::Try(Act::Stretch))),
+                act("Stretch", Act::Stretch),
+                step(format!("Tape {:.0}%", v(Par::Speed)), Par::Speed),
+                act("Speed", Act::Speed),
+                act("Fit tempo", Act::FitTempo),
+                act("Fit key", Act::FitKey),
             ],
             3 => {
                 let mut all = vec![
                     button(
-                        if self.noise.is_some() { "NOISE LEARNT" } else { "LEARN NOISE" },
+                        if self.noise.is_some() { "Noise learnt" } else { "Learn noise" },
                         lit(self.noise.is_some()),
                         ed(Ed::Learn),
                     ),
-                    step(format!("-{:.0} dB NOISE", v(Par::Denoise)), Par::Denoise),
-                    plain("HEAR", ed(Ed::Try(Act::Denoise))),
-                    act("DENOISE", Act::Denoise),
-                    step(format!("CLICKS {:.0}%", v(Par::Clicks)), Par::Clicks),
-                    act("DECLICK", Act::Declick),
-                    act("UNCLIP", Act::Declip),
-                    act("HUM", Act::Dehum),
-                    step(format!("UNDER {:.0} dB", v(Par::Gate)), Par::Gate),
-                    act("GATE", Act::Gate),
-                    act("TRIM ENDS", Act::TrimEnds),
+                    step(format!("-{:.0} dB noise", v(Par::Denoise)), Par::Denoise),
+                    plain("Hear", ed(Ed::Try(Act::Denoise))),
+                    act("Denoise", Act::Denoise),
+                    step(format!("Clicks {:.0}%", v(Par::Clicks)), Par::Clicks),
+                    act("Declick", Act::Declick),
+                    act("Unclip", Act::Declip),
+                    act("Hum", Act::Dehum),
+                    step(format!("Under {:.0} dB", v(Par::Gate)), Par::Gate),
+                    act("Gate", Act::Gate),
+                    act("Trim ends", Act::TrimEnds),
                 ];
                 if self.spectral {
                     all.extend([
-                        act("ERASE BOX", Act::Erase),
-                        act("ONLY BOX", Act::Isolate),
-                        step(format!("BOX {:+.0} dB", v(Par::BoxGain)), Par::BoxGain),
-                        act("SET BOX", Act::BoxGain),
+                        act("Erase box", Act::Erase),
+                        act("Only box", Act::Isolate),
+                        step(format!("Box {:+.0} dB", v(Par::BoxGain)), Par::BoxGain),
+                        act("Set box", Act::BoxGain),
                     ]);
                 }
                 all
             }
             EFFECT => {
-                let name = insert_name(self.fx.kind).to_uppercase();
+                let name = insert_name(self.fx.kind);
                 let mut all = vec![stepper(name, ed(Ed::Effect(-1)), ed(Ed::Effect(1)))];
                 let ready = effect_kind(self.fx.kind).map_or(&[][..], |k| k.presets());
                 if !ready.is_empty() {
                     let name = self.preset.checked_sub(1).and_then(|k| ready.get(k)).map_or("Plain", |p| p.name);
-                    all.push(stepper(name.to_uppercase(), ed(Ed::Preset(-1)), ed(Ed::Preset(1))));
+                    all.push(stepper(name, ed(Ed::Preset(-1)), ed(Ed::Preset(1))));
                 }
-                all.extend([plain("HEAR", ed(Ed::Try(Act::Effect))), act("PUT ON", Act::Effect)]);
-                all.extend([act("VOICE ONLY", Act::Voice), act("NO VOICE", Act::NoVoice)]);
-                let name = like.map_or_else(|| "LIKE THIS".into(), |n| n.chars().take(14).collect::<String>());
+                all.extend([plain("Hear", ed(Ed::Try(Act::Effect))), act("Put on", Act::Effect)]);
+                all.extend([act("Voice only", Act::Voice), act("No voice", Act::NoVoice)]);
+                let name = like.map_or_else(|| "Like this".into(), |n| n.chars().take(14).collect::<String>());
                 all.push(button(name, lit(like.is_some()), ed(Ed::Like)));
                 if like.is_some() {
-                    all.extend([step(format!("{:.0}% ALIKE", v(Par::Match)), Par::Match), act("MATCH", Act::Match)]);
+                    all.extend([step(format!("{:.0}% alike", v(Par::Match)), Par::Match), act("Match", Act::Match)]);
                 }
                 all
             }
             5 => vec![
-                plain("MARK", ed(Ed::Mark)),
-                plain("BEATS", ed(Ed::Beats)),
-                step(format!("SENSE {:.0}%", v(Par::Sense)), Par::Sense),
-                plain("HITS", ed(Ed::Hits)),
-                plain("NOTES", ed(Ed::Notes)),
+                plain("Mark", ed(Ed::Mark)),
+                plain("Beats", ed(Ed::Beats)),
+                step(format!("Sense {:.0}%", v(Par::Sense)), Par::Sense),
+                plain("Hits", ed(Ed::Hits)),
+                plain("Notes", ed(Ed::Notes)),
                 step(GRIDS[(v(Par::Grid) as usize).min(GRIDS.len() - 1)].into(), Par::Grid),
-                plain("GRID", ed(Ed::Grid)),
-                plain("CLEAR", ed(Ed::Unmark)),
-                button("WORK ON EACH", lit(self.each), ed(Ed::Each)),
-                button("SLICES TO KEYS", Look::On(kit::SUGAR), ed(Ed::Keys)),
-                plain("TO CHANNELS", ed(Ed::Channels)),
-                step(format!("KEY {}", look::name(v(Par::Root) as u8)), Par::Root),
-                button("LOOP THIS", lit(self.doc().looped.is_some()), ed(Ed::SetLoop)),
-                act("SMOOTH LOOP", Act::Round),
+                plain("Grid", ed(Ed::Grid)),
+                plain("Clear", ed(Ed::Unmark)),
+                button("Work on each", lit(self.each), ed(Ed::Each)),
+                button("Slices to keys", Look::On(kit::SUGAR), ed(Ed::Keys)),
+                plain("To channels", ed(Ed::Channels)),
+                step(format!("Key {}", look::name(v(Par::Root) as u8)), Par::Root),
+                button("Loop this", lit(self.doc().looped.is_some()), ed(Ed::SetLoop)),
+                act("Smooth loop", Act::Round),
             ],
             _ => vec![
-                button("KEEP", Look::On(kit::SUGAR), ed(Ed::Keep)),
-                plain("NEW CHANNEL", ed(Ed::NewChannel)),
-                plain("TO SONG", ed(Ed::ToSong)),
-                plain("SAVE FILE", ed(Ed::ToFile)),
+                button("Keep", Look::On(kit::SUGAR), ed(Ed::Keep)),
+                plain("New channel", ed(Ed::NewChannel)),
+                plain("To song", ed(Ed::ToSong)),
+                plain("Save file", ed(Ed::ToFile)),
             ],
         }
     }
@@ -301,7 +301,7 @@ impl Session {
         let held = Rect::new(ruler.x, ruler.y, ruler.w, RULER + 14.0);
         hit(s, held, Target::Create(Cr::Edit(Ed::Scrub)));
         if self.doc().is_empty() {
-            return kit::centred(p, wave, kit::BODY, "Empty: record with REC, or paste");
+            return kit::centred(p, wave, kit::BODY, "Empty: record with Rec, or paste");
         }
         let inside = |x: f32| x.clamp(wave.x, wave.x + wave.w);
         if let Some(q) = &self.sel {
@@ -471,8 +471,8 @@ impl Session {
                 let tint = match (over, picked(x)) {
                     _ if through => fade(kit::TEXT, 0x70),
                     (true, _) => kit::REC,
-                    (_, true) => kit::SUGAR,
-                    _ => fade(kit::SUGAR, 0x90),
+                    (_, true) => crate::create::look::mix(kit::AUDIO, kit::TEXT, 0.45),
+                    _ => kit::AUDIO,
                 };
                 p.rect(x, a, wide, (b - a).max(1.0), 0.0, tint);
             }

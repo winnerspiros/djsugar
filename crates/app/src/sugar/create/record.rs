@@ -366,7 +366,7 @@ impl Create {
         } else {
             #[cfg(target_os = "android")]
             if !crate::android::mic() {
-                say(s, "Allow DJ Sugar to use the microphone, then tap REC".into());
+                say(s, "Allow DJ Sugar to use the microphone, then tap Rec".into());
                 return false;
             }
             Line::open(&r.inputs[r.input], r.pick).map(|(l, heard)| (Input::Line(l), Some(heard)))
@@ -593,7 +593,7 @@ impl Create {
         self.clip = Some(put(&mut self.project, on, files, made.origin, made.span));
         self.section = SONG;
         let told = if n > 1 {
-            format!("{n} takes are on the song: TAKE steps through them")
+            format!("{n} takes are on the song: Take steps through them")
         } else {
             "The take is on the song".into()
         };
@@ -696,16 +696,16 @@ impl Create {
         let c = &self.rec;
         let on = |b: bool, tint: u32| if b { Look::On(tint) } else { Look::Plain };
         let rec = c.recording();
-        let label = if rec { format!("STOP {:.1}s", c.seconds()) } else { "RECORD".into() };
+        let label = if rec { format!("Stop {:.1}s", c.seconds()) } else { "Record".into() };
         let name = c.inputs.get(c.input).map_or("Input", String::as_str);
         let name: String = name.chars().take(22).collect();
         let pick = match c.pick.or(c.picks.first().copied()) {
-            Some(Pick::Two(i)) => format!("IN {}+{}", i + 1, i + 2),
-            Some(Pick::One(i)) => format!("IN {}", i + 1),
-            None => "IN".into(),
+            Some(Pick::Two(i)) => format!("In {}+{}", i + 1, i + 2),
+            Some(Pick::One(i)) => format!("In {}", i + 1),
+            None => "In".into(),
         };
-        let gain = format!("GAIN {:+.0}", c.gain);
-        let nudge = format!("EARLIER {} ms", c.nudge);
+        let gain = format!("Gain {:+.0}", c.gain);
+        let nudge = format!("Earlier {} ms", c.nudge);
         let cr = Cr::Rec;
         let mut items = vec![
             row::button(label, Look::On(kit::REC), cr(Rc::Take)),
@@ -715,15 +715,15 @@ impl Create {
             items.push(row::plain(pick, cr(Rc::Channels)));
         }
         if !c.all_that_plays() {
-            items.push(row::button("HEAR", on(c.hear, kit::AUDIO), cr(Rc::Hear)));
+            items.push(row::button("Hear", on(c.hear, kit::AUDIO), cr(Rc::Hear)));
         }
         items.extend([
             row::stepper(gain, cr(Rc::Gain(-1)), cr(Rc::Gain(1))),
-            row::button("PUNCH IN", on(c.punch.0, kit::REC), cr(Rc::PunchIn)),
-            row::button("PUNCH OUT", on(c.punch.1, kit::REC), cr(Rc::PunchOut)),
-            row::button("LOOP TAKES", on(c.looped, kit::REC), cr(Rc::Loop)),
+            row::button("Punch in", on(c.punch.0, kit::REC), cr(Rc::PunchIn)),
+            row::button("Punch out", on(c.punch.1, kit::REC), cr(Rc::PunchOut)),
+            row::button("Loop takes", on(c.looped, kit::REC), cr(Rc::Loop)),
             row::stepper(nudge, cr(Rc::Nudge(-1)), cr(Rc::Nudge(1))),
-            row::button("RENDER TO EDIT", on(c.list == Some(List::Strips), kit::AUDIO), cr(Rc::Bounce)),
+            row::button("Render to edit", on(c.list == Some(List::Strips), kit::AUDIO), cr(Rc::Bounce)),
         ]);
         items
     }
@@ -744,11 +744,11 @@ impl Create {
         let track = track.unwrap_or_else(|| (0..).find(free).unwrap_or_default());
         let x = |step: f64| g.r.x + (step as f32 - g.x0) * g.px;
         let (x0, x1) = (x(from).max(g.r.x), x(to).min(g.r.x + g.r.w));
-        let y = g.r.y + (track as f32 - g.y0) * g.row;
-        if x1 <= x0 || y < g.r.y || y + g.row > g.r.y + g.r.h {
+        let (y, row) = self.track_box(track);
+        if x1 <= x0 || row <= 0.0 || y < g.r.y || y + row > g.r.y + g.r.h + 0.5 {
             return;
         }
-        p.rect(x0, y + 2.0, x1 - x0, g.row - 5.0, 4.0, fade(kit::REC, 0x50));
+        p.rect(x0, y + 2.0, x1 - x0, row - 5.0, 4.0, fade(kit::REC, 0x50));
         // What came last was played along with the song's place now; the rest lies back from there.
         let rate = f64::from(tape.rate);
         let back = |step: f64| now.came as f64 - (now.at as f64 - t.clock.frame(step)) / t.clock.map.rate() * rate;
@@ -757,9 +757,9 @@ impl Create {
         let first = back(left);
         let per = (back(f64::from((x1 - g.r.x) / g.px + g.x0)) - first) / n as f64;
         tape.columns(first, per, n, &mut self.rec.columns);
-        let mid = y + g.row * 0.5;
+        let mid = y + row * 0.5;
         for (i, v) in self.rec.columns.iter().enumerate() {
-            let h = (v.min(1.0) * (g.row - 12.0) * 0.5).max(0.5);
+            let h = (v.min(1.0) * (row - 12.0) * 0.5).max(0.5);
             p.rect(x0 + i as f32 * 2.0, mid - h, 1.5, h * 2.0, 0.0, kit::REC);
         }
     }

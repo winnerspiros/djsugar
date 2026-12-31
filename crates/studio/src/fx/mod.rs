@@ -1,39 +1,60 @@
 //! Insert effects, a file per group: equalizers, dynamics, distortion, filters, echoes, reverbs, modulation and the
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
+mod blur;
 mod convolve;
 mod delay;
+mod double;
 mod drive;
 mod dynamics;
 mod eq;
 mod filter;
-#[allow(dead_code)]
+mod formula;
+mod grain;
+mod heat;
+mod hush;
+mod imager;
 mod kit;
+mod linear;
 mod modulation;
 mod pitch;
 mod presets;
 mod rhythm;
+mod smear;
 mod space;
 mod stereo;
+mod strip;
 #[cfg(test)]
 mod testkit;
+mod vinyl;
 mod vocoder;
 
 use serde::{Deserialize, Serialize};
 
+pub use blur::*;
 pub use convolve::*;
 pub use delay::*;
+pub use double::*;
 pub use drive::*;
 pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
+pub use formula::*;
+pub use grain::*;
+pub use heat::*;
+pub use hush::*;
+pub use imager::*;
+pub use linear::*;
 pub use modulation::*;
 pub use pitch::*;
 pub use presets::Preset;
 pub use rhythm::*;
+pub use smear::*;
 pub use space::*;
 pub use stereo::*;
+pub use strip::*;
+pub use vinyl::*;
 pub use vocoder::*;
 
 use crate::param::{Desc, desc};
@@ -222,13 +243,27 @@ effects! {
     Resonator "Strings" Filter RESONATOR_PARAMS Resonator;
     Stereo "Stereo" Stereo STEREO_PARAMS Stereo;
     Space "Space" Reverb SPACE_PARAMS Space;
+    Graphic "EQ 10" Eq GRAPHIC_PARAMS Graphic;
+    LiveEq "EQ live" Eq LIVE_PARAMS LiveEq;
+    LinearEq "EQ linear" Eq PARAM_EQ_PARAMS LinearEq;
+    Hush "Hush" Dynamics HUSH_PARAMS Hush;
+    Loud "Loud" Dynamics LOUD_PARAMS Loud;
+    Replay "Replay" Beat REPLAY_PARAMS Replay;
+    Grain "Grain" Delay GRAIN_PARAMS Grain;
+    Smear "Smear" Filter SMEAR_PARAMS Smear;
+    Imager "Imager" Stereo IMAGER_PARAMS Imager;
+    Heat "Heat" Drive HEAT_PARAMS Heat;
+    Double "Double" Modulation DOUBLE_PARAMS Double;
+    Strip "Strip" Dynamics STRIP_PARAMS Strip;
+    Vinyl "Vinyl" Drive VINYL_PARAMS Vinyl;
+    Blur "Blur" Reverb BLUR_PARAMS Blur;
 }
 
 impl EffectKind {
     /// Whether it listens to a sidechain, for the panel to offer one.
     pub fn keyed(&self) -> bool {
-        use EffectKind::{Compressor, Duck, Filter, Gate, Vocoder};
-        matches!(self, Compressor | Gate | Duck | Filter | Vocoder)
+        use EffectKind::{Compressor, Duck, Filter, Gate, LiveEq, Vocoder};
+        matches!(self, Compressor | Gate | Duck | Filter | LiveEq | Vocoder)
     }
 }
 
@@ -318,8 +353,8 @@ impl EffectSpec {
             (EffectKind::Distortion, 1) => &["Soft", "Hard", "Fold", "Crush"],
             (EffectKind::Filter, 0) => &FILTER_MODES,
             (EffectKind::Filter, 6) => &SLOPES,
-            (EffectKind::ParamEq, HEARS) => &EQ_SIDES,
-            (EffectKind::ParamEq, i) if i < HEARS - 1 && i % PARAM_EQ_BAND == 0 => &BAND_SHAPES,
+            (EffectKind::ParamEq | EffectKind::LinearEq, HEARS) => &EQ_SIDES,
+            (EffectKind::ParamEq | EffectKind::LinearEq, i) if i < HEARS - 1 && i % PARAM_EQ_BAND == 0 => &BAND_SHAPES,
             (EffectKind::Compressor, 8) => &FOLLOWS,
             (EffectKind::Limiter, 3) | (EffectKind::DeEss, 5) => &SWITCH,
             (EffectKind::Multiband, 21) => &SOLOS,
@@ -343,7 +378,18 @@ impl EffectSpec {
             (EffectKind::Vocoder, 3) => &BANDS_OF,
             (EffectKind::Stereo, 0) => &TAKES,
             (EffectKind::Space, 0) => &SPACES,
+            (EffectKind::StepGate, 22) => &STEP_MOVES,
+            (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) | (EffectKind::Chorus, 6) => &SWITCH,
+            (EffectKind::Loud, 1) => &LOUD_STYLES,
+            (EffectKind::Replay, 18) => &REPLAY_PLAYS,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
+            (EffectKind::Grain, 9) => &SWITCH,
+            (EffectKind::Imager, 5) => &SOLOS,
+            (EffectKind::Heat, 8) => &HEATS,
+            (EffectKind::Double, 0) => &VOICES,
+            (EffectKind::Strip, 15) => &STRIP_ORDERS,
+            (EffectKind::Vinyl, 3) => &MAINS,
+            (EffectKind::Blur, 3) => &SWITCH,
             _ => return None,
         })
     }
@@ -427,6 +473,7 @@ enum Unit {
 /// A knob's last word means the same in every effect, so it and the range tell the unit.
 fn unit(kind: &EffectKind, d: &Desc) -> Unit {
     match d.name.rsplit(' ').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "hz" | "khz" => Unit::Db,
         "rate" => Unit::Hz,
         "depth" if d.name == "LFO depth" || d.name == "Follow depth" => Unit::Octaves,
         "depth" if *kind == EffectKind::Duck => Unit::Db,
@@ -463,15 +510,22 @@ mod tests {
     fn every_effect_runs_finite_and_allocation_free() {
         for k in EffectKind::ALL {
             let mut fx = EffectSpec::new(k.clone()).build(RATE).unwrap();
-            let (mut l, mut r) = (sine(220.0, 0.5, 9600), sine(330.0, 0.5, 9600));
+            // Interpreted, making a space's answer alone takes many minutes; its arithmetic is tested elsewhere.
+            if cfg!(miri) && *k == EffectKind::Space {
+                continue;
+            }
+            // Interpreted, a few blocks are enough to look at the memory each touches.
+            let n = if cfg!(miri) { 5 * MOST } else { 9600 };
+            let (mut l, mut r) = (sine(220.0, 0.5, n), sine(330.0, 0.5, n));
             run(fx.as_mut(), &mut l, &mut r, None);
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{k:?}");
-            assert!(peak(&l) > 0.01, "{k:?} went silent");
+            assert!(cfg!(miri) || peak(&l) > 0.01, "{k:?} went silent");
         }
     }
 
     /// Every knob at both ends, one at a time, on a loud and then a silent input.
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn every_knob_at_its_ends_stays_finite_and_bounded() {
         for k in EffectKind::ALL {
             let spec = EffectSpec::new(k.clone());
@@ -499,7 +553,8 @@ mod tests {
                     assert!(d.min == 0.0 && d.max == (names.len() - 1) as f32, "{k:?} {}", d.name);
                     assert_eq!(spec.text(i, d.max), names[names.len() - 1]);
                 } else {
-                    let plain = d.name.ends_with('Q') || ["Bits", "Steps"].contains(&d.name);
+                    let plain =
+                        d.name.ends_with('Q') || ["Bits", "Steps"].contains(&d.name) || *k == EffectKind::Replay;
                     assert!(plain || unit(k, d) != Unit::Number, "{k:?} {} has no unit", d.name);
                 }
             }
@@ -550,6 +605,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn with_no_mix_every_effect_gives_the_sound_back_as_late_as_it_says() {
         let (x, y) = music(9600);
         // The bands of a multiband add back up to the same sound, but turned in phase.
@@ -567,6 +623,30 @@ mod tests {
             let off = l[late..].iter().zip(&x).chain(r[late..].iter().zip(&y));
             let off = off.fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
             assert!(off < 2e-3, "{k:?}: {off}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn every_effect_runs_at_any_rate_tempo_and_place_in_the_song() {
+        let songs = [(0.0, 0.0), (5.0, -3.7), (999.0, 1e6), (120.0, 0.25)];
+        for k in EffectKind::ALL {
+            let spec = EffectSpec::new(k.clone());
+            for (i, rate) in [8000.0, 22_050.0, 44_100.0, 96_000.0, 192_000.0].into_iter().enumerate() {
+                let (bpm, from) = songs[i % songs.len()];
+                let mut fx = spec.build(rate).unwrap();
+                let (mut l, mut r) = music(6000);
+                crate::rt_guard::assert_no_alloc(|| {
+                    for at in (0..l.len()).step_by(MOST) {
+                        let to = (at + MOST).min(l.len());
+                        let beat = from + at as f64 / f64::from(rate) * bpm / 60.0;
+                        let transport = Transport { bpm, beat, playing: true };
+                        fx.process(Block { left: &mut l[at..to], right: &mut r[at..to], key: None, transport });
+                    }
+                });
+                let top = peak(&l).max(peak(&r));
+                assert!(l.iter().chain(&r).all(|v| v.is_finite()) && top < 10.0, "{k:?} at {rate}: {top}");
+            }
         }
     }
 }

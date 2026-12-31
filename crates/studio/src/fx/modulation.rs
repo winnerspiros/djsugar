@@ -55,22 +55,24 @@ fn sweep(phase: Ramp, n: usize, f: impl Fn(f32) -> f32) -> Ramp {
     g.to(at(n), n)
 }
 
-pub const CHORUS_PARAMS: [Desc; 6] = [
+pub const CHORUS_PARAMS: [Desc; 7] = [
     desc("Rate", 0.01, 10.0, 0.8),
     desc("Depth", 0.0, 10.0, 3.0),
     desc("Delay", 1.0, 30.0, 12.0),
     desc("Feedback", 0.0, 0.9, 0.1),
     desc("Mix", 0.0, 1.0, 0.5),
     desc("Voices", 0.0, 3.0, 0.0),
+    desc("Vibrato", 0.0, 1.0, 0.0),
 ];
 
 pub const VOICES: [&str; 4] = ["One", "Two", "Three", "Four"];
 
-/// Up to four delays a side, each swept in its own time, the sides against each other.
+/// Up to four delays a side, each swept in its own time, the sides against each other. As a vibrato the sides
+/// sweep together and nothing of the plain sound is left.
 #[derive(Debug)]
 pub struct Chorus {
     rate: f32,
-    p: [f32; 6],
+    p: [f32; 7],
     line: Swept,
     turn: Turn,
     wet: Glide,
@@ -94,7 +96,8 @@ impl Effect for Chorus {
     }
 
     fn process(&mut self, b: Block<'_>) {
-        let [hz, depth, delay, fb, wet, voices] = self.p;
+        let [hz, depth, delay, fb, wet, voices, vibrato] = self.p;
+        let vibrato = vibrato >= 0.5;
         let n = b.left.len();
         let phase = self.turn.over(hz, 0.0, &b.transport, n, self.rate);
         let count = voices.round() as usize + 1;
@@ -102,11 +105,12 @@ impl Effect for Chorus {
         let voices: [[Ramp; 2]; 4] = std::array::from_fn(|v| {
             // Evenly round the turn, each a little further back than the one before.
             let (at, back) = (v as f32 / count as f32, delay + v as f32 * 2.3);
-            [1.0, -1.0].map(|side| sweep(phase, n, |p| (back + side * depth * fast_sin(p + at)) * ms))
+            [1.0, if vibrato { 1.0 } else { -1.0 }]
+                .map(|side| sweep(phase, n, |p| (back + side * depth * fast_sin(p + at)) * ms))
         });
         let mut out = [[0.0; MOST]; 2];
         self.line.run([b.left, b.right], &voices[..count], (count as f32).sqrt().recip(), fb, &mut out);
-        let wet = self.wet.to(wet * 0.5, n);
+        let wet = self.wet.to(if vibrato { wet } else { wet * 0.5 }, n);
         blend_in(b, &out, wet);
     }
 
@@ -437,6 +441,7 @@ mod tests {
     use crate::fx::{EffectKind, EffectSpec};
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_phaser_and_flanger_notch_a_sweep_but_keep_their_level() {
         for kind in [EffectKind::Phaser, EffectKind::Flanger] {
             let mut fx = EffectSpec::new(kind.clone()).build(RATE).unwrap();
@@ -450,18 +455,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_vibrato_bends_the_pitch_both_ways() {
-        // All wet is half dry in a chorus, so the wet alone is what differs from it.
-        let mut fx = made(EffectKind::Chorus, &[(0, 5.0), (1, 1.0), (2, 5.0), (3, 0.0), (4, 1.0)]);
+        let mut fx = made(EffectKind::Chorus, &[(0, 5.0), (1, 1.0), (2, 5.0), (3, 0.0), (4, 1.0), (6, 1.0)]);
         let x = sine(1000.0, 0.5, 48_000);
-        let out = through(fx.as_mut(), &x).0;
-        let wet: Vec<f32> = out.iter().zip(&x).map(|(o, x)| 2.0 * o - x).collect();
+        let wet = through(fx.as_mut(), &x).0;
         let still = level_at(&wet[9600..], 1000.0);
         assert!(still < 0.4 && peak(&wet[9600..]) > 0.45, "the tone is spread to its sides: {still}");
         assert!(level_at(&wet[9600..], 1005.0) > 0.05 && level_at(&wet[9600..], 995.0) > 0.05);
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn more_chorus_voices_keep_the_level() {
         let level = |voices: f32| {
             let mut fx = made(EffectKind::Chorus, &[(4, 1.0), (5, voices)]);
@@ -473,6 +478,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_tremolo_dips_between_beats_and_a_pan_goes_from_side_to_side() {
         // One turn a beat at 120 BPM: loudest on the beat, quietest halfway (12000 frames).
         let mut fx = made(EffectKind::Tremolo, &[(1, 1.0), (2, 1.0)]);

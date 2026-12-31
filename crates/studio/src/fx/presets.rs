@@ -33,7 +33,12 @@ impl EffectKind {
             EffectKind::Transient => PUNCH,
             EffectKind::Eq => EQ,
             EffectKind::Duck => DUCK,
-            EffectKind::ParamEq => EQ7,
+            EffectKind::ParamEq | EffectKind::LinearEq => EQ7,
+            EffectKind::Graphic => EQ10,
+            EffectKind::LiveEq => LIVE,
+            EffectKind::Hush => HUSH,
+            EffectKind::Loud => LOUD,
+            EffectKind::Replay => REPLAY,
             EffectKind::Multiband => MULTI,
             EffectKind::DeEss => DEESS,
             EffectKind::Air => AIR,
@@ -58,6 +63,14 @@ impl EffectKind {
             EffectKind::Resonator => STRINGS,
             EffectKind::Stereo => STEREO,
             EffectKind::Space => SPACE,
+            EffectKind::Grain => super::grain::GRAIN_PRESETS,
+            EffectKind::Smear => super::smear::SMEAR_PRESETS,
+            EffectKind::Imager => super::imager::IMAGER_PRESETS,
+            EffectKind::Heat => super::heat::HEAT_PRESETS,
+            EffectKind::Double => super::double::DOUBLE_PRESETS,
+            EffectKind::Strip => super::strip::STRIP_PRESETS,
+            EffectKind::Vinyl => super::vinyl::VINYL_PRESETS,
+            EffectKind::Blur => super::blur::BLUR_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
@@ -99,13 +112,14 @@ const CHORUS: &[Preset] = &[
     p("Gentle", &[(0, 0.4), (1, 1.5), (4, 0.35)]),
     p("Wide pad", &[(0, 0.25), (1, 5.0), (2, 18.0), (4, 0.8)]),
     p("Ensemble", &[(0, 0.6), (1, 2.0), (2, 9.0), (4, 0.9), (5, 3.0)]),
-    p("Vibrato", &[(0, 5.0), (1, 0.6), (2, 5.0), (3, 0.0), (4, 1.0)]),
+    p("Vibrato", &[(0, 5.0), (1, 0.3), (2, 5.0), (3, 0.0), (4, 1.0), (6, 1.0)]),
 ];
 const COMP: &[Preset] = &[
     p("Vocal", &[(0, -22.0), (1, 3.0), (2, 5.0), (3, 90.0), (4, 5.0)]),
     p("Bass", &[(0, -20.0), (1, 4.0), (2, 20.0), (3, 150.0), (4, 5.0)]),
     p("Drum punch", &[(0, -18.0), (1, 4.0), (2, 25.0), (3, 60.0), (4, 4.0)]),
     p("Mix glue", &[(0, -14.0), (1, 2.0), (2, 30.0), (3, 200.0), (4, 1.5), (7, 90.0), (8, 1.0)]),
+    p("Even it out", &[(0, -24.0), (1, 3.0), (2, 15.0), (3, 300.0), (4, 5.0), (5, 12.0), (8, 1.0), (9, 1.0)]),
     p("Crushed, blended", &[(0, -40.0), (1, 12.0), (2, 1.0), (3, 60.0), (4, 18.0), (6, 0.35)]),
 ];
 const PHASER: &[Preset] = &[
@@ -165,13 +179,13 @@ const MULTI: &[Preset] = &[
         &[
             (2, -30.0),
             (3, 4.0),
-            (6, 5.0),
+            (6, 10.0),
             (7, -30.0),
             (8, 4.0),
-            (11, 5.0),
+            (11, 10.0),
             (12, -32.0),
             (13, 4.0),
-            (16, 7.0),
+            (16, 12.0),
             (17, 0.4),
         ],
     ),
@@ -292,6 +306,7 @@ const STEPS: &[Preset] = &[
         ],
     ),
     p("Straight eighths", &[(1, 0.0), (17, 2.0), (18, 0.9)]),
+    p("Filter runs", &[(1, 0.3), (2, 0.6), (4, 0.2), (18, 1.0), (22, 1.0), (25, 0.6)]),
     p("Soft pulse", &[(1, 0.4), (17, 2.0), (16, 0.5), (19, 0.8)]),
     p("Helicopter", &[(1, 1.0), (17, 1.0), (16, 0.125), (18, 0.5)]),
 ];
@@ -356,6 +371,43 @@ const SPACE: &[Preset] = &[
     p("Big eighties snare", &[(0, 4.0), (1, 1.2), (6, 0.4)]),
     p("Into the word", &[(0, 5.0), (1, 1.6), (6, 0.5)]),
 ];
+const EQ10: &[Preset] = &[
+    p("Smile", &[(0, 4.0), (1, 5.0), (2, 2.0), (4, -2.0), (5, -2.0), (7, 2.0), (8, 4.0), (9, 5.0)]),
+    p("Voice", &[(0, -12.0), (1, -8.0), (3, -2.0), (6, 2.0), (7, 3.0), (8, 1.0)]),
+    p("Bass up", &[(0, 5.0), (1, 6.0), (2, 3.0)]),
+    p("Less mud", &[(2, -1.0), (3, -4.0), (4, -2.0)]),
+];
+const LIVE: &[Preset] = &[
+    p("Harsh voice", &[(8, 3200.0), (9, -8.0), (10, 1.5), (12, 7500.0), (13, -6.0)]),
+    p("Boom control", &[(0, 110.0), (1, -9.0), (2, 1.5), (16, 15.0), (17, 180.0)]),
+    p("Room for the kick", &[(0, 60.0), (1, -12.0), (3, -40.0), (16, 2.0)]),
+    p("Snare snap", &[(8, 2500.0), (9, 6.0), (11, -25.0), (16, 1.0), (17, 60.0)]),
+];
+const HUSH: &[Preset] = &[
+    p("Gentle", &[(0, 8.0)]),
+    p("Hissy tape", &[(0, 16.0), (1, 6.0)]),
+    p("Noisy room", &[(0, 24.0), (1, 10.0), (2, 160.0)]),
+];
+const LOUD: &[Preset] = &[
+    p("A little of everything", &[(0, 0.25)]),
+    p("Warm master", &[(0, 0.45), (1, 1.0)]),
+    p("Bright master", &[(0, 0.45), (1, 2.0)]),
+    p("Drum bus", &[(0, 0.6), (1, 3.0)]),
+    p("As loud as it goes", &[(0, 1.0), (1, 3.0), (2, -0.3)]),
+];
+const REPLAY: &[Preset] = &[
+    p("Break chop", &[]),
+    p(
+        "Every other again",
+        &[(1, 1.0), (2, 0.0), (3, 1.0), (5, 1.0), (7, 1.0), (10, 0.0), (11, 1.0), (13, 1.0), (14, 0.0), (15, 1.0)],
+    ),
+    p(
+        "Repeat the first",
+        &[(1, 1.0), (2, 2.0), (3, 3.0), (5, 1.0), (6, 2.0), (9, 1.0), (13, 1.0), (14, 2.0), (15, 3.0)],
+    ),
+    p("Turned round", &[(1, 1.0), (2, 0.0), (3, 1.0), (7, 1.0), (10, 0.0), (11, 1.0), (13, 1.0), (15, 1.0), (18, 1.0)]),
+    p("Slow halves", &[(1, 1.0), (2, 0.0), (3, 1.0), (7, 1.0), (13, 1.0), (14, 0.0), (15, 1.0), (16, 0.5), (18, 2.0)]),
+];
 
 #[cfg(test)]
 mod tests {
@@ -364,6 +416,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn every_preset_turns_knobs_that_are_there_within_their_ranges_and_is_heard() {
         for kind in EffectKind::ALL {
             let descs = EffectSpec::new(kind.clone()).descs();

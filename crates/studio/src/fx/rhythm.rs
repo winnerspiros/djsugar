@@ -1,14 +1,14 @@
 //! Effects that play with the beat: a sixteen-step gate, and stutters, reverses, tape stops and scratches.
 
-use super::kit::{Glide, Line, Pair, mix};
-use super::{Block, Effect, store};
-use crate::dsp::{coef, fast_sin};
+use super::kit::{Glide, Line, Pair, blend, mix};
+use super::{Block, Effect, MOST, store};
+use crate::dsp::{Svf, coef, fast_sin};
 use crate::param::{Desc, desc};
 
 /// The steps of a [`StepGate`].
 pub const GATE_STEPS: usize = 16;
 
-pub const STEP_GATE_PARAMS: [Desc; GATE_STEPS + 6] = [
+pub const STEP_GATE_PARAMS: [Desc; GATE_STEPS + 10] = [
     desc("Step 1", 0.0, 1.0, 1.0),
     desc("Step 2", 0.0, 1.0, 0.0),
     desc("Step 3", 0.0, 1.0, 1.0),
@@ -31,21 +31,32 @@ pub const STEP_GATE_PARAMS: [Desc; GATE_STEPS + 6] = [
     desc("Smooth", 0.0, 1.0, 0.1),
     desc("Swing", 0.0, 1.0, 0.0),
     desc("Mix", 0.0, 1.0, 1.0),
+    desc("Moves", 0.0, 2.0, 0.0),
+    desc("Shut freq", 40.0, 5000.0, 200.0),
+    desc("Open freq", 200.0, 20_000.0, 6000.0),
+    desc("Resonance", 0.0, 1.0, 0.4),
 ];
 
-/// A pattern of up to sixteen levels that a held sound is played through, in time with the song. It lets the sound by
-/// while the song stands still.
+/// What a [`StepGate`]'s pattern moves.
+pub const STEP_MOVES: [&str; 3] = ["Level", "Filter", "Both"];
+
+/// Frames between two looks at where the filter is.
+const LOOK: usize = 16;
+
+/// A pattern of up to sixteen steps that a held sound is played through, in time with the song: each opens its level,
+/// a low pass, or both. It lets the sound by while the song stands still.
 #[derive(Debug)]
 pub struct StepGate {
     rate: f32,
-    p: [f32; GATE_STEPS + 6],
+    p: [f32; GATE_STEPS + 10],
     gain: f32,
+    low: Svf,
     wet: Glide,
 }
 
 impl StepGate {
     pub fn new(rate: f32) -> Self {
-        Self { rate, p: STEP_GATE_PARAMS.map(|d| d.default), gain: 1.0, wet: Glide::default() }
+        Self { rate, p: STEP_GATE_PARAMS.map(|d| d.default), gain: 1.0, low: Svf::default(), wet: Glide::default() }
     }
 
     /// The level the pattern has at `beat`.
@@ -72,12 +83,34 @@ impl Effect for StepGate {
         let slow = coef(0.6 + 30.0 * self.p[GATE_STEPS + 3], self.rate);
         let wet = self.wet.to(self.p[GATE_STEPS + 5], n);
         let step = b.transport.bpm / 60.0 / f64::from(self.rate);
-        for i in 0..n {
+        let mut open = [1.0; MOST];
+        for (i, open) in open[..n].iter_mut().enumerate() {
             let to = if b.transport.playing { self.level(b.transport.beat + i as f64 * step) } else { 1.0 };
             self.gain = to + (self.gain - to) * slow;
-            let g = mix(1.0, self.gain, wet.at(i));
-            b.left[i] *= g;
-            b.right[i] *= g;
+            *open = self.gain;
+        }
+        let [moves, shut, wide, resonance] = std::array::from_fn(|i| self.p[GATE_STEPS + 6 + i]);
+        let moves = moves.round() as u32;
+        if moves > 0 && b.transport.playing {
+            let mut dry = [[0.0; MOST]; 2];
+            dry[0][..n].copy_from_slice(b.left);
+            dry[1][..n].copy_from_slice(b.right);
+            for from in (0..n).step_by(LOOK) {
+                let to = (from + LOOK).min(n);
+                // By ratio, as the ear hears it.
+                let hz = shut * (wide / shut).powf(open[from]);
+                self.low.set(hz, resonance, self.rate);
+                self.low.process(&mut b.left[from..to], &mut b.right[from..to], |o| o.low);
+            }
+            blend(b.left, &dry[0], wet);
+            blend(b.right, &dry[1], wet);
+        }
+        if moves != 1 {
+            for i in 0..n {
+                let g = mix(1.0, open[i], wet.at(i));
+                b.left[i] *= g;
+                b.right[i] *= g;
+            }
         }
     }
 
@@ -201,6 +234,114 @@ impl Effect for Beat {
     }
 }
 
+pub const REPLAY_PARAMS: [Desc; GATE_STEPS + 5] = [
+    desc("Step 1", 0.0, 16.0, 0.0),
+    desc("Step 2", 0.0, 16.0, 0.0),
+    desc("Step 3", 0.0, 16.0, 2.0),
+    desc("Step 4", 0.0, 16.0, 2.0),
+    desc("Step 5", 0.0, 16.0, 0.0),
+    desc("Step 6", 0.0, 16.0, 0.0),
+    desc("Step 7", 0.0, 16.0, 0.0),
+    desc("Step 8", 0.0, 16.0, 3.0),
+    desc("Step 9", 0.0, 16.0, 0.0),
+    desc("Step 10", 0.0, 16.0, 0.0),
+    desc("Step 11", 0.0, 16.0, 2.0),
+    desc("Step 12", 0.0, 16.0, 2.0),
+    desc("Step 13", 0.0, 16.0, 0.0),
+    desc("Step 14", 0.0, 16.0, 4.0),
+    desc("Step 15", 0.0, 16.0, 4.0),
+    desc("Step 16", 0.0, 16.0, 4.0),
+    desc("Step beats", 0.0625, 1.0, 0.25),
+    desc("Steps", 1.0, 16.0, 16.0),
+    desc("Plays", 0.0, 3.0, 0.0),
+    desc("Smooth", 0.0, 1.0, 0.1),
+    desc("Mix", 0.0, 1.0, 1.0),
+];
+
+/// How a [`Replay`] plays each step it goes back for.
+pub const REPLAY_PLAYS: [&str; 4] = ["As it was", "Backwards", "Half speed", "Double speed"];
+
+/// A pattern over time: each step says how many steps back its sound comes from, so a loop is cut up and put together
+/// anew while it plays. A step at 0 is the live sound.
+#[derive(Debug)]
+pub struct Replay {
+    rate: f32,
+    p: [f32; GATE_STEPS + 5],
+    line: Line,
+    wet: Glide,
+}
+
+impl Replay {
+    pub fn new(rate: f32) -> Self {
+        Self {
+            rate,
+            p: REPLAY_PARAMS.map(|d| d.default),
+            line: Line::new((f64::from(rate) * BACK) as usize + 8),
+            wet: Glide::default(),
+        }
+    }
+}
+
+impl Effect for Replay {
+    fn set(&mut self, i: usize, v: f32) {
+        store(&mut self.p, &REPLAY_PARAMS, i, v);
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        let [step, steps, plays, smooth, wet] = std::array::from_fn(|i| self.p[GATE_STEPS + i]);
+        let wet = self.wet.to(wet, b.left.len());
+        let t = b.transport;
+        let long = f64::from(step) * f64::from(self.rate) * 60.0 / t.bpm.max(1.0);
+        let edge = (EDGE * (0.3 + 6.0 * f64::from(smooth))).min(long * 0.4);
+        let at = t.beat / f64::from(step) * long;
+        for i in 0..b.left.len() {
+            let live: Pair = [b.left[i], b.right[i]];
+            self.line.push(live);
+            if !t.playing {
+                continue;
+            }
+            let read = |k: f64, into: f64| -> Pair {
+                let place = (k as i64).rem_euclid(steps.round() as i64) as usize;
+                let back = f64::from(self.p[place].round()) * long;
+                if back == 0.0 {
+                    return live;
+                }
+                let far = match plays.round() as u32 {
+                    1 => back + 2.0 * into - long,
+                    2 => back + 0.5 * into,
+                    3 => back - into,
+                    _ => back,
+                };
+                let far = far.clamp(0.0, BACK * f64::from(self.rate));
+                let whole = far as usize;
+                let part = (far - whole as f64) as f32;
+                let (x, y) = (self.line.whole(whole), self.line.whole(whole + 1));
+                [mix(x[0], y[0], part), mix(x[1], y[1], part)]
+            };
+            // The step that plays, over the one before it, which goes on a moment as it fades out.
+            let now = at + i as f64;
+            let k = (now / long).floor();
+            let into = now - k * long;
+            let mut y = read(k, into);
+            if into < edge {
+                let before = read(k - 1.0, into + long);
+                let up = (into / edge) as f32;
+                y = [mix(before[0], y[0], up), mix(before[1], y[1], up)];
+            }
+            b.left[i] = mix(live[0], y[0], wet.at(i));
+            b.right[i] = mix(live[1], y[1], wet.at(i));
+        }
+    }
+
+    fn reset(&mut self) {
+        self.line.clear();
+    }
+
+    fn tail(&self) -> usize {
+        (f64::from(self.rate) * BACK) as usize
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +349,7 @@ mod tests {
     use crate::fx::testkit::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_gate_plays_its_pattern_in_time() {
         // Sixteenths at 120 BPM are 6000 frames; on, off, half.
         let mut knobs: Vec<(usize, f32)> = (0..GATE_STEPS).map(|i| (i, 0.0)).collect();
@@ -232,6 +374,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_stutter_repeats_its_slice_at_the_end_of_the_bar() {
         // The last beat of four at 120 BPM starts at 72000; slices of a quarter of it are 6000.
         let mut fx = made(EffectKind::Beat, &[]);
@@ -244,6 +387,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn each_trick_reads_where_it_should() {
         let read = |does: f32, frame: usize| {
             let mut fx = made(EffectKind::Beat, &[(0, does), (1, 0.5)]);
@@ -259,6 +403,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn jumps_do_not_click_and_a_still_song_is_left_alone() {
         for (does, name) in BEAT_DOES.iter().enumerate().skip(1) {
             let mut fx = made(EffectKind::Beat, &[(0, does as f32)]);
@@ -271,5 +416,40 @@ mod tests {
         let (mut l, mut r) = ([0.3; 64], [0.3; 64]);
         fx.process(Block { left: &mut l, right: &mut r, key: None, transport: crate::fx::Transport::default() });
         assert_eq!(l, [0.3; 64]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn the_pattern_can_open_a_filter_instead() {
+        let mut knobs: Vec<(usize, f32)> = (0..GATE_STEPS).map(|i| (i, (i % 2) as f32)).collect();
+        knobs.extend([(18, 1.0), (19, 0.0), (22, 1.0), (23, 100.0), (24, 20_000.0), (25, 0.0)]);
+        let mut fx = made(EffectKind::StepGate, &knobs);
+        let x: Vec<f32> = sine(50.0, 0.3, 12_000).iter().zip(sine(5000.0, 0.3, 12_000)).map(|(a, b)| a + b).collect();
+        let out = through(fx.as_mut(), &x).0;
+        assert!(level_at(&out[1200..5800], 5000.0) < 0.01, "shut");
+        assert!(level_at(&out[7200..11_800], 5000.0) > 0.27, "open: {}", level_at(&out[7200..11_800], 5000.0));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn a_replay_takes_each_step_from_where_it_says() {
+        // Sixteenths at 120 BPM: 6000 frames. The third step plays the first, the fourth is live.
+        let mut knobs: Vec<(usize, f32)> = (0..GATE_STEPS).map(|i| (i, 0.0)).collect();
+        knobs.extend([(2, 2.0), (17, 4.0), (19, 0.0)]);
+        let read = |plays: f32, frame: usize| {
+            let mut knobs = knobs.clone();
+            knobs.push((18, plays));
+            let mut fx = made(EffectKind::Replay, &knobs);
+            at(through(fx.as_mut(), &clock(48_000)).0[frame])
+        };
+        assert_eq!([read(0.0, 3000), read(0.0, 15_000), read(0.0, 21_000)], [3000, 3000, 21_000]);
+        assert_eq!(read(0.0, 39_000), 27_000, "the pattern comes round again");
+        assert!((read(1.0, 13_000) - 5000).abs() <= 1, "backwards: {}", read(1.0, 13_000));
+        assert_eq!(read(2.0, 15_000), 1500);
+        assert_eq!(read(3.0, 14_000), 4000);
+        let mut fx = made(EffectKind::Replay, &[]);
+        let out = through(fx.as_mut(), &sine(100.0, 0.5, 96_000)).0;
+        let step = out.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(step < 0.05, "no clicks: {step}");
     }
 }

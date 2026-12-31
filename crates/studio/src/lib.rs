@@ -13,6 +13,7 @@ pub mod meters;
 pub mod mixer;
 pub mod onsets;
 pub mod param;
+pub mod pitch;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod plugin;
 mod pool;

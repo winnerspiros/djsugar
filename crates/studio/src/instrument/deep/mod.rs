@@ -250,6 +250,10 @@ impl Instrument for Deep {
         }
     }
 
+    fn hurry(&mut self, key: u8, by: f32) {
+        self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.hurry(by));
+    }
+
     fn note_off(&mut self, key: u8) {
         if self.patch.mode != 0 {
             self.let_go(key);
@@ -295,7 +299,7 @@ impl Instrument for Deep {
     fn set(&mut self, index: usize, value: f32) {
         let Some(d) = DEEP_PARAMS.get(index) else { return };
         let v = value.clamp(d.min, d.max);
-        if v == self.p[index] {
+        if v == self.p[index] || v.is_nan() {
             return;
         }
         if v == 0.0

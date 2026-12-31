@@ -405,7 +405,7 @@ impl Instrument for Struck {
     fn set(&mut self, index: usize, value: f32) {
         let Some(d) = PARAMS.get(index) else { return };
         let v = value.clamp(d.min, d.max);
-        if v == self.p[index] {
+        if v == self.p[index] || v.is_nan() {
             return;
         }
         self.p[index] = v;

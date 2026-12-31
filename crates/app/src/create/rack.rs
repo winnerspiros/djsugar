@@ -8,7 +8,9 @@ use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{Desc, ParamId, Slot};
 
+use super::pads::Kit;
 use super::sound::{Edit, Slicing};
+use super::strips::Ear;
 use super::{Kind, PPQ, Project, STEP};
 
 /// What sounds on a channel.
@@ -30,6 +32,12 @@ pub enum Sound {
     Plugin(PluginRef),
     /// A synth on a MIDI port, silent here.
     Midi(MidiOut),
+    /// Pads on the keys from C1 up, each with samples or built-in drums of its own; a loop's slices too.
+    Kit(Kit),
+    /// A multi-sample: an SFZ, a SoundFont or a folder named by its notes, and which of its presets.
+    Multi(PathBuf, u16),
+    /// The deep synth reading a sound file as its wavetable.
+    Table(PathBuf),
 }
 
 /// Where a hardware channel's notes go.
@@ -52,6 +60,28 @@ const SYNTH_ATTACK: usize = 10;
 const SYNTH_RELEASE: usize = 13;
 pub(super) const SYNTH_GLIDE: usize = 16;
 const SHAPES: [f32; 4] = [3.0, 0.0, 1.0, 2.0];
+
+/// The deep synth with its first oscillator on its own table, a slow LFO moving through it.
+fn own_table() -> InstrumentSpec {
+    use djsugar_studio::instrument::deep::at;
+    use djsugar_studio::instrument::deep::patch::{source, target};
+    use djsugar_studio::instrument::wavetable::OWN;
+    let mut spec = InstrumentSpec::new(Inst::Deep { table: None });
+    spec.params = spec.descs().iter().map(|d| d.default).collect();
+    let knobs = [
+        (at::TABLE, OWN as f32),
+        (at::POSITION, 0.5),
+        (at::LFO + at::RATE, -2.0),
+        (at::LFO + at::SHAPE, 1.0),
+        (at::ROW + at::SOURCE, source::LFO as f32),
+        (at::ROW + at::TARGET, (target::OSC + target::OSC_POSITION) as f32),
+        (at::ROW + at::AMOUNT, 0.5),
+    ];
+    for (i, v) in knobs {
+        spec.params[i] = v;
+    }
+    spec
+}
 
 /// The order an arpeggio takes a chord's notes in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -149,6 +179,9 @@ pub struct Channel {
     pub pitch: f32,
     /// Other channels its notes also play.
     pub layers: Vec<usize>,
+    /// For a plugin with several outputs: the strip each one past the first plays into. Any beyond the list go with
+    /// the first.
+    pub outputs: Vec<usize>,
     pub play: Play,
 }
 
@@ -168,6 +201,7 @@ impl Channel {
             knobs: Vec::new(),
             pitch: 0.0,
             layers: Vec::new(),
+            outputs: Vec::new(),
             play: Play::default(),
         }
     }
@@ -188,6 +222,8 @@ impl Channel {
                 spec
             }
             Sound::Sample(..) => InstrumentSpec::new(Inst::Sampler { sample: 0, slices: Vec::new() }),
+            Sound::Kit(_) | Sound::Multi(..) => InstrumentSpec::new(Inst::Zones { regions: Vec::new() }),
+            Sound::Table(_) => own_table(),
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].spec(),
             Sound::Studio(spec) => spec.clone(),
             Sound::Plugin(_) | Sound::Midi(_) => return None,
@@ -213,18 +249,31 @@ impl Channel {
         self.knobs = all;
     }
 
-    /// The key a step plays: a kit's kick or its own drum, a cut sample's first slice, or the sound's own pitch.
+    /// Whether its keys are pitches. A drum's, a kit's and a cut sample's each play a sound of their own, so what
+    /// is pitched there is bent.
+    pub fn pitched(&self) -> bool {
+        match self.spec().map(|s| s.kind) {
+            Some(Inst::Drums) => false,
+            Some(Inst::Sampler { .. }) => self.step_key() == 60,
+            Some(Inst::Zones { .. }) => !matches!(self.sound, Sound::Kit(_)),
+            _ => true,
+        }
+    }
+
+    /// The key a step plays: a kit's kick or its own drum, the first pad with a sound, a cut sample's first slice,
+    /// or the sound's own pitch.
     pub fn step_key(&self) -> u8 {
         match &self.sound {
             Sound::Drum(d) => DRUM_KEYS[PARTS[usize::from(*d).min(PARTS.len() - 1)]],
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
+            Sound::Kit(kit) => Kit::key(kit.pads.iter().position(|p| !p.layers.is_empty()).unwrap_or(0)),
             _ if self.spec().is_some_and(|s| s.kind == Inst::Drums) => DRUM_KEYS[0],
             _ => 60,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Note {
     pub at: u32,
     pub len: u32,
@@ -246,7 +295,22 @@ pub struct Note {
     pub colour: u8,
 }
 
+/// Two words compared at once instead of twelve fields in turn: a playing song's notes are compared every frame.
+impl PartialEq for Note {
+    fn eq(&self, other: &Self) -> bool {
+        self.words() == other.words()
+    }
+}
+
 impl Note {
+    /// All it holds, packed.
+    fn words(&self) -> (u64, u128) {
+        let Note { at, len, pitch, vel, slide, mute, chance, pan, fine, modulation, release, colour } = *self;
+        let small = [pitch, vel, u8::from(slide), u8::from(mute), chance, pan as u8, fine as u8, modulation, release];
+        let small = small.into_iter().chain([colour]).fold(0, |w, b| w << 8 | u128::from(b));
+        (u64::from(at) << 32 | u64::from(len), small)
+    }
+
     /// A plain note: played every pass, centred, in tune.
     pub fn new(at: u32, len: u32, pitch: u8, vel: u8) -> Self {
         Note {
@@ -345,7 +409,11 @@ impl Pattern {
 
     /// The steps channel `c` repeats after.
     pub fn loop_of(&self, c: usize) -> u32 {
-        let whole = self.ticks() / STEP;
+        self.loop_in(c, self.ticks() / STEP)
+    }
+
+    /// [`Pattern::loop_of`] in a pattern known to be `whole` steps long.
+    pub fn loop_in(&self, c: usize, whole: u32) -> u32 {
         match self.loops.get(c) {
             Some(&n) if n > 0 => n.min(whole),
             _ => whole,
@@ -356,8 +424,8 @@ impl Pattern {
         self.steps[c].iter().all(|&v| v == 0) && self.notes[c].is_empty()
     }
 
-    /// Channel `c`'s steps as notes on `key`, as they play.
-    pub fn step_notes(&self, c: usize, key: u8) -> impl Iterator<Item = Note> + '_ {
+    /// Channel `c`'s steps as notes on `key`, as they play; where keys are not pitches they all stay on it.
+    pub fn step_notes(&self, c: usize, key: u8, pitched: bool) -> impl Iterator<Item = Note> + '_ {
         self.steps[c].iter().enumerate().filter(|(_, v)| **v > 0).map(move |(k, &vel)| {
             let h = self.hit(c, k);
             Note {
@@ -368,7 +436,7 @@ impl Pattern {
                 ..Note::new(
                     (k as u32 * STEP).saturating_add_signed(i32::from(h.shift)),
                     STEP,
-                    key.saturating_add_signed(h.pitch).min(127),
+                    if pitched { key.saturating_add_signed(h.pitch).min(127) } else { key },
                     vel,
                 )
             }
@@ -434,6 +502,7 @@ impl Project {
         if let Some(ch) = self.channels.get_mut(c) {
             ch.sound = sound;
             ch.knobs.clear();
+            ch.outputs.clear();
         }
     }
 
@@ -481,6 +550,12 @@ impl Project {
         }
         for ins in self.strips.iter_mut().flat_map(|s| &mut s.inserts) {
             ins.key = ins.key.and_then(&at);
+        }
+        for s in &mut self.strips {
+            s.followers.retain_mut(|f| match f.from {
+                Ear::Channel(c) => at(c).map(|k| f.from = Ear::Channel(k)).is_some(),
+                Ear::Strip(_) => true,
+            });
         }
         self.aim_automation(|id| match id.slot {
             Slot::Source => at(usize::from(id.strip)).map(|k| ParamId { strip: k as u16, ..id }),
@@ -587,9 +662,9 @@ impl Project {
 
     /// Channel `c`'s steps in pattern `i` turned into notes that play the same; how many.
     pub fn steps_to_notes(&mut self, i: usize, c: usize) -> usize {
-        let Some(key) = self.channels.get(c).map(Channel::step_key) else { return 0 };
+        let Some((key, pitched)) = self.channels.get(c).map(|c| (c.step_key(), c.pitched())) else { return 0 };
         let Some(p) = self.patterns.get_mut(i) else { return 0 };
-        let made: Vec<Note> = p.step_notes(c, key).collect();
+        let made: Vec<Note> = p.step_notes(c, key, pitched).collect();
         p.steps[c].fill(0);
         p.hits[c].clear();
         p.notes[c].extend(&made);
@@ -689,7 +764,7 @@ mod tests {
         (h.shift, h.pitch, h.chance) = (3, 2, 50);
         assert_eq!(p.steps_to_notes(0, 0), 4);
         let n = p.patterns[0].notes[0][1];
-        assert_eq!((n.at, n.pitch, n.vel, n.chance), (4 * STEP + 3, DRUM_KEYS[0] + 2, 100, 50));
+        assert_eq!((n.at, n.pitch, n.vel, n.chance), (4 * STEP + 3, DRUM_KEYS[0], 100, 50), "the kick stays the kick");
         assert!(p.patterns[0].steps[0].iter().all(|&v| v == 0));
     }
 
