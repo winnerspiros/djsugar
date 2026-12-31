@@ -651,15 +651,16 @@ impl Project {
         }
         for s in &mut self.strips {
             s.sends.retain(|x| x.to < strips);
-            s.followers.retain(|f| match f.from {
+            let there = |e: Ear| match e {
                 Ear::Channel(c) => c < channels,
                 Ear::Strip(s) => s < strips,
-            });
+            };
+            s.followers.retain(|f| there(f.from));
             if s.output != NOWHERE && s.output >= strips {
                 s.output = 0;
             }
             for ins in &mut s.inserts {
-                ins.key = ins.key.filter(|&k| k < channels);
+                ins.key = ins.key.filter(|&k| there(k));
                 ins.plugin = ins.plugin.filter(|&p| usize::from(p) < self.plugins.len());
                 ins.impulse = ins.impulse.filter(|&p| usize::from(p) < self.impulses.len());
             }
@@ -898,7 +899,8 @@ mod tests {
             under: true,
             folded: true,
         };
-        p.strips[1].inserts[0] = Insert { off: true, mix: 0.5, delta: true, key: Some(0), ..Insert::new(3) };
+        p.strips[1].inserts[0] =
+            Insert { off: true, mix: 0.5, delta: true, key: Some(Ear::Channel(0)), ..Insert::new(3) };
         p.strips[1].inserts[0].knobs[2] = 0.25;
         p.strips[1].inserts[4].plugin = Some(p.add_plugin(plugin));
         p.strips[1].inserts[5].impulse = Some(p.add_impulse("/rooms/hall.wav".into()));

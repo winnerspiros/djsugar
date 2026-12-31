@@ -8,9 +8,14 @@ use djsugar_studio::param::{
     STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot, desc,
 };
 
+use djsugar_studio::project::MOST_DELAY;
+
 use super::outside::control;
 use super::{Insert, KNOBS, Project, Sound, render};
 
+/// How much later than the rest a strip plays: a knob of ours, which the engine takes in a new build. It lies past
+/// the last send.
+pub const STRIP_DELAY: u8 = STRIP_FX - 1;
 /// A channel's own knobs, and where its instrument's start.
 pub const CHANNEL_VOLUME: u8 = 0;
 pub const CHANNEL_PAN: u8 = 1;
@@ -37,6 +42,7 @@ const FLIP: Desc = desc("Flip polarity", 0.0, 1.0, 0.0);
 const SWAP: Desc = desc("Swap sides", 0.0, 1.0, 0.0);
 const EFFECTS: Desc = desc("Effects on", 0.0, 1.0, 1.0);
 const WIDTH: Desc = desc("Width", 0.0, 2.0, 1.0);
+const DELAY: Desc = desc("Delay", -MOST_DELAY, MOST_DELAY, 0.0);
 const TRIM: Desc = desc("Trim", -24.0, 24.0, 0.0);
 const MIX: Desc = desc("Mix", 0.0, 1.0, 1.0);
 const ON: Desc = desc("On", 0.0, 1.0, 1.0);
@@ -133,6 +139,7 @@ impl Project {
             STRIP_MUTE => Knob::new(MUTE),
             STRIP_WIDTH => Knob::new(WIDTH),
             STRIP_TRIM => Knob::new(TRIM),
+            STRIP_DELAY => Knob::new(DELAY),
             STRIP_FLIP => Knob::new(FLIP),
             STRIP_SWAP => Knob::new(SWAP),
             STRIP_FX => Knob::new(EFFECTS),
@@ -174,6 +181,7 @@ impl Project {
                     STRIP_MUTE => switch(s.mute),
                     STRIP_WIDTH => s.width,
                     STRIP_TRIM => s.trim,
+                    STRIP_DELAY => s.delay,
                     STRIP_FLIP => switch(s.flip),
                     STRIP_SWAP => switch(s.swap),
                     STRIP_FX => switch(!s.fx_off),
@@ -218,6 +226,7 @@ impl Project {
                     STRIP_MUTE => s.mute = v >= 0.5,
                     STRIP_WIDTH => s.width = v,
                     STRIP_TRIM => s.trim = v,
+                    STRIP_DELAY => s.delay = v,
                     STRIP_FLIP => s.flip = v >= 0.5,
                     STRIP_SWAP => s.swap = v >= 0.5,
                     STRIP_FX => s.fx_off = v < 0.5,
@@ -257,7 +266,7 @@ impl Project {
                 let ins = &self.strips[n].inserts[usize::from(k)];
                 format!("{} {} {knob}", self.strips[n].name, render::effect(self, ins).kind.name())
             }
-            Slot::Strip if (STRIP_SEND..STRIP_FX).contains(&id.index) => {
+            Slot::Strip if (STRIP_SEND..STRIP_DELAY).contains(&id.index) => {
                 let to = self.strips[n].sends[usize::from(id.index - STRIP_SEND)].to;
                 format!("{} to {}", self.strips[n].name, self.strips.get(to).map_or("", |s| s.name.as_str()))
             }

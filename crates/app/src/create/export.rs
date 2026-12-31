@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::pads::Pad;
 use super::render::{self, Decoded, TICK, What};
-use super::{Clip, Kind, NAMES, PPQ, Project, SCALES, STEP, Sound};
+use super::{Clip, Ear, Kind, NAMES, NOWHERE, PPQ, Project, SCALES, STEP, Sound};
 pub use crate::prepare::mix::export::{CLUB_LUFS, Job, SHARE_LUFS};
 use crate::prepare::mix::export::{Dither, Exists, file_name, place};
 
@@ -301,6 +301,33 @@ fn leads_to_solo(p: &Project, s: usize) -> bool {
     false
 }
 
+/// The strips that others listen to and `x` plays nothing into, with those that lead there, cut off from the mix: they
+/// play on unheard, so what they key in a part alone moves as it does in the whole mix.
+fn only_keying(q: &mut Project, x: &Piece) -> Vec<usize> {
+    let n = q.strips.len();
+    let own: Vec<usize> =
+        (x.channels.iter().map(|&c| q.channels[c].strip)).chain(x.tracks.iter().map(|&t| q.track(t).strip)).collect();
+    let mut unheard = Vec::new();
+    for k in (1..n).filter(|&k| q.strips.iter().any(|s| s.hears(Ear::Strip(k)))) {
+        let mut up = vec![k];
+        while let Some(more) = (1..n).find(|i| {
+            let s = &q.strips[*i];
+            !up.contains(i) && (up.contains(&s.output) || s.sends.iter().any(|x| up.contains(&x.to)))
+        }) {
+            up.push(more);
+        }
+        if !up.iter().any(|i| own.contains(i)) {
+            unheard.extend(up);
+        }
+    }
+    for &i in &unheard {
+        let s = &mut q.strips[i];
+        s.sends.retain(|x| unheard.contains(&x.to));
+        s.output = if unheard.contains(&s.output) { s.output } else { NOWHERE };
+    }
+    unheard
+}
+
 /// Whether pattern `i` has anything in it.
 fn sounds(p: &Project, i: usize) -> bool {
     p.patterns.get(i).is_some_and(|x| x.steps.iter().flatten().any(|v| *v > 0) || x.notes.iter().any(|n| !n.is_empty()))
@@ -396,18 +423,20 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
         .map(|x| {
             // The part alone, through its strips and sends.
             let mut q = p.clone();
-            let keys: Vec<usize> = q.strips.iter().flat_map(|s| &s.inserts).filter_map(|i| i.key).collect();
+            let keys: Vec<usize> =
+                q.strips.iter().flat_map(|s| &s.inserts).filter_map(|i| i.key.and_then(Ear::channel)).collect();
+            let unheard = only_keying(&mut q, &x);
             let mut still = Vec::new();
             let nowhere = q.strips.len();
             for (c, ch) in q.channels.iter_mut().enumerate() {
                 ch.solo = false;
-                if x.channels.contains(&c) {
+                if x.channels.contains(&c) || unheard.contains(&ch.strip) {
                     // Of a kit, the pads that go another way, or are not heard, play into a strip that is silent: they
                     // still cut the others off.
                     let own = ch.strip;
                     if let Sound::Kit(kit) = &mut ch.sound {
-                        let on = heard_on(p, c);
-                        let ours = |s: usize| x.strip.map_or(on.contains(&s), |only| only == s);
+                        let on = if x.channels.contains(&c) { heard_on(p, c) } else { Vec::new() };
+                        let ours = |s: usize| unheard.contains(&s) || x.strip.map_or(on.contains(&s), |only| only == s);
                         let away = |q: &&mut Pad| q.strip.is_some_and(|s| !ours(s));
                         kit.pads.iter_mut().filter(away).for_each(|q| q.strip = Some(nowhere));
                         // The rest stay the channel's own sound, which is what a compressor hears of it.
@@ -433,7 +462,10 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
             if !o.master {
                 q.strips[0].fx_off = true;
             }
-            let ours = |c: &&Clip| !matches!(c.kind, Kind::Audio(_)) || x.tracks.contains(&c.track);
+            let ours = |c: &&Clip| {
+                let keys = || unheard.contains(&q.track(c.track).strip);
+                !matches!(c.kind, Kind::Audio(_)) || x.tracks.contains(&c.track) || keys()
+            };
             let clips: Vec<Clip> = clips.iter().filter(ours).cloned().collect();
             one(&q, what, o.range, x.name, &clips, &still)
         })
@@ -895,25 +927,8 @@ mod tests {
             [(36, 200), (38, 240), (46, 96), (42, 120)].map(|(k, at)| super::super::Note::new(at, 24, k, 100)).to_vec();
         assert_eq!(heard_on(&p, c), [1, 3]);
         // Its kick ducks the snare's strip, there in a stem too.
-        p.strips[3].inserts[0] = super::super::Insert { key: Some(c), ..super::super::Insert::new(6) };
-        let wav = |parts, sub: &str| {
-            let o =
-                Options { parts, formats: only(&[3]).map(|(on, f)| (on, f.with_quality(32))), ..Options::default() };
-            export(&p, &o, 0, &d.join(sub), &Job::default()).unwrap()
-        };
-        let mix = sugar_decode::file(&wav(Parts::Mix, "mix")[0]).unwrap().frames;
-        let (channels, strips) = (wav(Parts::Channels, "c"), wav(Parts::Strips, "s"));
-        assert_eq!((channels.len(), strips.len()), (5, 3), "{channels:?} {strips:?}");
-        for files in [channels, strips] {
-            let mut sum = vec![0.0f32; mix.len()];
-            for f in &files {
-                for (a, b) in sum.iter_mut().zip(sugar_decode::file(f).unwrap().frames) {
-                    *a += b[0];
-                }
-            }
-            let off = sum.iter().zip(&mix).skip(4800).map(|(a, b)| (a - b[0]).abs()).fold(0.0, f32::max);
-            assert!(off < 2e-3, "{} files differ from the mix by {off}", files.len());
-        }
+        p.strips[3].inserts[0] = super::super::Insert { key: Some(Ear::Channel(c)), ..super::super::Insert::new(6) };
+        assert_eq!(add_up(&p, &d), (5, 3));
         p.strips[3].solo = true;
         assert_eq!(heard_on(&p, c), [3], "with its strip alone heard, so is the snare");
         (p.strips[3].solo, p.strips[2].solo, p.strips[1].output) = (false, true, 2);
@@ -932,6 +947,43 @@ mod tests {
         p.channels[4].mute = false;
         (p.strips[2].solo, p.strips[0].solo) = (false, true);
         assert_eq!(heard_on(&p, c), [1, 3], "the master alone is everything");
+    }
+
+    #[test]
+    fn a_stem_ducks_under_a_strip_that_is_not_in_it() {
+        let duck = studio::fx::EffectKind::ALL.iter().position(|k| *k == studio::fx::EffectKind::Duck).unwrap();
+        let mut p = Project::default();
+        p.strips[2].inserts[0] =
+            super::super::Insert { key: Some(Ear::Strip(1)), ..super::super::Insert::new(duck as u8 + 1) };
+        // The drums go on to a bus, and into a room as well: neither is heard in the bass's stem.
+        p.strips[1].sends = vec![super::super::SendTo { to: 3, level: 0.5, pre: false }];
+        // Under full scale, where the mix is written without the limiter its stems never meet.
+        p.strips[0].volume = 0.5;
+        p.patterns[0].notes[4] = vec![super::super::Note::new(0, 96, 36, 100)];
+        add_up(&p, &dir("ducked"));
+    }
+
+    /// The song's stems, by channel and by strip, are together what the mix is; how many of each there are.
+    fn add_up(p: &Project, d: &Dir) -> (usize, usize) {
+        let wav = |parts, sub: &str| {
+            let o =
+                Options { parts, formats: only(&[3]).map(|(on, f)| (on, f.with_quality(32))), ..Options::default() };
+            export(p, &o, 0, &d.join(sub), &Job::default()).unwrap()
+        };
+        let mix = sugar_decode::file(&wav(Parts::Mix, "mix")[0]).unwrap().frames;
+        let (channels, strips) = (wav(Parts::Channels, "c"), wav(Parts::Strips, "s"));
+        let count = (channels.len(), strips.len());
+        for files in [channels, strips] {
+            let mut sum = vec![0.0f32; mix.len()];
+            for f in &files {
+                for (a, b) in sum.iter_mut().zip(sugar_decode::file(f).unwrap().frames) {
+                    *a += b[0];
+                }
+            }
+            let off = sum.iter().zip(&mix).skip(4800).map(|(a, b)| (a - b[0]).abs()).fold(0.0, f32::max);
+            assert!(off < 2e-3, "{} files differ from the mix by {off}", files.len());
+        }
+        count
     }
 
     #[test]

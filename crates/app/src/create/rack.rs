@@ -740,13 +740,10 @@ impl Project {
             ch.layers.retain_mut(|l| at(*l).map(|k| *l = k).is_some());
         }
         for ins in self.strips.iter_mut().flat_map(|s| &mut s.inserts) {
-            ins.key = ins.key.and_then(&at);
+            ins.key = ins.key.and_then(|k| k.moved(&at, Some));
         }
         for s in &mut self.strips {
-            s.followers.retain_mut(|f| match f.from {
-                Ear::Channel(c) => at(c).map(|k| f.from = Ear::Channel(k)).is_some(),
-                Ear::Strip(_) => true,
-            });
+            s.followers.retain_mut(|f| f.from.moved(&at, Some).map(|k| f.from = k).is_some());
         }
         self.aim_automation(|id| match id.slot {
             Slot::Source => at(usize::from(id.strip)).map(|k| ParamId { strip: k as u16, ..id }),
@@ -946,12 +943,12 @@ mod tests {
         q.remove_channel(last - 1);
         assert_eq!((q.zones[0].to, q.ties.len()), (To::Open, 2));
         p.channels[0].layers = vec![4];
-        p.strips[2].inserts[0] = Insert { key: Some(0), ..Insert::new(6) };
+        p.strips[2].inserts[0] = Insert { key: Some(Ear::Channel(0)), ..Insert::new(6) };
         p.clips.push(Clip::new(1, 0, 16, ride(4)));
         p.patterns[0].hit_mut(1, 4).pan = -30;
         p.move_channel(4, 0);
         assert_eq!((p.channels[0].name.as_str(), &p.channels[1].layers[..]), ("Bass", &[0][..]));
-        assert_eq!(p.strips[2].inserts[0].key, Some(1));
+        assert_eq!(p.strips[2].inserts[0].key, Some(Ear::Channel(1)));
         assert_eq!(p.clips[1].kind, ride(0));
         assert_eq!(
             (p.patterns[0].steps[2][4], p.patterns[0].hit(2, 4).pan),
@@ -960,11 +957,11 @@ mod tests {
         );
         assert_eq!(p.clone_channel(1), 2);
         assert_eq!((p.channels[2].name.as_str(), p.patterns[0].steps[2][0]), ("Kick copy", 100));
-        assert_eq!(p.strips[2].inserts[0].key, Some(1), "the first one still keys it");
+        assert_eq!(p.strips[2].inserts[0].key, Some(Ear::Channel(1)), "the first one still keys it");
         p.remove_channel(0);
         assert_eq!(p.clips.len(), 1, "its automation goes with it");
         assert!(p.channels.iter().all(|c| c.layers.is_empty()));
-        assert_eq!(p.strips[2].inserts[0].key, Some(0));
+        assert_eq!(p.strips[2].inserts[0].key, Some(Ear::Channel(0)));
         assert!(p.patterns.iter().all(|q| q.steps.len() == p.channels.len() && q.loops.len() == p.channels.len()));
     }
 

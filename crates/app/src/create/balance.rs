@@ -13,7 +13,7 @@ use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 
 use super::knobs::{CHANNEL_PAN, CHANNEL_VOLUME};
 use super::render::{self, AUDIO, TICK, What};
-use super::{Clip, Insert, Kind, NOWHERE, Project, SLOTS, STEP, Sound as Voice, browse};
+use super::{Clip, Ear, Insert, Kind, NOWHERE, Project, SLOTS, STEP, Sound as Voice, browse};
 
 mod heard;
 
@@ -912,7 +912,7 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
         // The key is the kick before its faders.
         let from = m.duck.and_then(|j| parts.get(j)).map_or(0.0, |k| 2.0 * db(k.sound.top() / k.gain.max(1e-3)));
         let knobs = [(0, DUCK), (2, DUCK_BACK), (3, (from + DUCK_FROM).clamp(-60.0, -6.0))];
-        let duck = key.map(|key| Insert { key: Some(key), ..insert(&EffectKind::Duck, &knobs) });
+        let duck = key.map(|key| Insert { key: Some(Ear::Channel(key)), ..insert(&EffectKind::Duck, &knobs) });
         // After what the strip has already; when its last slot is taken, in those left free before.
         let slots = &mut p.strips[s].inserts;
         let next = slots.iter().rposition(|i| !i.is_empty()).map_or(0, |k| k + 1);
@@ -1146,7 +1146,8 @@ mod tests {
         let mut to = p.clone();
         let parts = [kick, bass];
         apply(&mut to, &parts, &plan(&parts, ALL));
-        let duck = to.strips[2].inserts.iter().find(|x| x.key == Some(0)).expect("a duck keyed by the kick");
+        let duck =
+            to.strips[2].inserts.iter().find(|x| x.key == Some(Ear::Channel(0))).expect("a duck keyed by the kick");
         let from = render::insert_descs(duck.kind)[3].from_unit(duck.knobs[3]);
         assert!((from + 60.0).abs() < 5.0, "from under its hits at -40 dB: {from}");
     }
