@@ -56,6 +56,41 @@ pub fn nearest(key: u8, root: u8, scale: usize) -> u8 {
         .unwrap_or(key)
 }
 
+/// The root and scale, of the seven note ones, that `notes` (start, length, key) are most likely in: the one their
+/// time is spent in, most of all on its root, fifth and third, and that they start and come home to.
+pub fn key_of(mut notes: Vec<(u32, u32, u8)>) -> Option<(u8, usize)> {
+    notes.sort_unstable_by_key(|n| (n.0, n.2));
+    let (first, last) = (notes.first()?, notes.iter().rev().max_by_key(|n| n.0)?);
+    let lowest = notes.iter().filter(|n| n.0 == last.0).map(|n| n.2).min()?;
+    let mut time = [0.0f32; 12];
+    // A long note says more than a short one, but not as much more as it is longer.
+    notes.iter().for_each(|n| time[usize::from(n.2 % 12)] += (n.1.max(1) as f32).sqrt());
+    let all: f32 = time.iter().sum();
+    let score = |root: u8, scale: usize| {
+        let of = steps(scale);
+        let spent: f32 = (0..12u8)
+            .map(|k| {
+                let weight = match of.iter().position(|&s| s == k) {
+                    Some(0) => 2.0,
+                    Some(4) => 1.5,
+                    Some(2) => 1.25,
+                    Some(_) => 1.0,
+                    None => -1.5,
+                };
+                weight * time[usize::from((root + k) % 12)]
+            })
+            .sum();
+        let homes = [first.2, lowest].iter().filter(|&&k| k % 12 == root).count() as f32;
+        // The usual two are what an unsure ear hears.
+        let usual = if scale <= 2 { 0.05 } else { 0.0 };
+        spent + all * (homes * 0.1 + usual)
+    };
+    let sevens = (0..SCALES.len()).filter(|&s| steps(s).len() == 7);
+    let keys = sevens.flat_map(|s| (0..12).map(move |r| (r, s)));
+    // The first of equals: the scales stand from the most usual on.
+    keys.map(|(r, s)| ((r, s), score(r, s))).reduce(|a, b| if b.1 > a.1 { b } else { a }).map(|k| k.0)
+}
+
 /// `key` moved `by` steps along the scale (from the nearest step in it).
 pub fn along(key: u8, by: i32, root: u8, scale: usize) -> u8 {
     let s = steps(scale);
@@ -242,6 +277,23 @@ mod tests {
         for (steps, suffix) in KNOWN {
             assert_eq!(named(steps.iter().map(|s| 60 + s)), Some(format!("C{suffix}")));
         }
+    }
+
+    #[test]
+    fn the_key_is_found_from_a_tune_or_its_chords() {
+        let tune = |keys: &[u8]| key_of(keys.iter().enumerate().map(|(i, &k)| (i as u32 * 24, 24, k)).collect());
+        let named = |k: Option<(u8, usize)>| k.map(|(r, s)| (NAMES[usize::from(r)], SCALES[s].0));
+        assert_eq!(named(tune(&[60, 62, 64, 65, 67, 69, 71, 72])), Some(("C", "Major")));
+        assert_eq!(named(tune(&[57, 59, 60, 62, 64, 65, 67, 69])), Some(("A", "Minor")), "the same keys, another home");
+        assert_eq!(named(tune(&[57, 59, 60, 62, 64, 65, 68, 69])), Some(("A", "Harmonic minor")));
+        assert_eq!(named(tune(&[62, 64, 65, 67, 69, 71, 72, 74])), Some(("D", "Dorian")));
+        let chords = |roots: &[[u8; 3]]| {
+            let at = roots.iter().enumerate();
+            key_of(at.flat_map(|(i, c)| c.iter().map(move |&k| (i as u32 * 384, 384, k))).collect())
+        };
+        assert_eq!(named(chords(&[[60, 64, 67], [55, 59, 62], [57, 60, 64], [53, 57, 60]])), Some(("C", "Major")));
+        assert_eq!(named(chords(&[[54, 57, 61], [50, 54, 57], [57, 61, 64], [52, 56, 59]])), Some(("F#", "Minor")));
+        assert_eq!(key_of(Vec::new()), None);
     }
 
     #[test]

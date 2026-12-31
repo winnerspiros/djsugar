@@ -88,6 +88,7 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
             (mark, 0)
         }
         Pr::Lock => (Icon::Lock, 1),
+        Pr::FindKey => (Icon::Search, 1),
         Pr::Progression(_) => (Icon::Wand, 2),
         Pr::Feel(_) => (Icon::Dice, 2),
         Pr::Catch => (Icon::Rec, 2),

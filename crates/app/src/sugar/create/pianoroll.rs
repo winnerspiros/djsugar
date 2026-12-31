@@ -107,6 +107,8 @@ pub enum Pr {
     Scale(u8),
     /// Notes drawn and moved land on the scale.
     Lock,
+    /// The root and scale the notes are in.
+    FindKey,
     Chord(u8),
     Voicing(u8),
     /// A chord of the key, put in where the marker stands.
@@ -780,6 +782,14 @@ impl Create {
         }
     }
 
+    /// The key of the chosen notes, or all of the open channel's.
+    fn found_key(&self) -> Option<(u8, usize)> {
+        let (all, sel) = (self.roll_notes(), &self.roll.sel);
+        let mine = |i: usize| sel.is_empty() || sel.contains(&i);
+        let heard = all.iter().enumerate().filter(|&(i, n)| mine(i) && !n.mute).map(|(_, n)| (n.at, n.len, n.pitch));
+        chords::key_of(heard.collect())
+    }
+
     /// Where the notes and steps of the pattern's other channels start, in order.
     fn others_start(&self) -> Vec<u32> {
         let Some(p) = self.project.patterns.get(self.pattern) else { return Vec::new() };
@@ -1231,6 +1241,12 @@ impl Create {
                 self.project.scale = usize::from(n).min(SCALES.len() - 1);
             }
             Pr::Lock => self.roll.lock ^= true,
+            Pr::FindKey => {
+                if let Some((root, scale)) = self.found_key() {
+                    self.roll_edit();
+                    (self.project.root, self.project.scale) = (root, scale);
+                }
+            }
             Pr::Chord(n) => self.roll.chord = usize::from(n).min(CHORDS.len() - 1),
             Pr::Voicing(n) => self.roll.voicing = usize::from(n),
             Pr::Offer(n) => {

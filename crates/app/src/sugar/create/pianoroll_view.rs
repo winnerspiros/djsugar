@@ -355,12 +355,15 @@ impl Create {
             }
             Menu::Key => {
                 let scales: Vec<&str> = SCALES.iter().map(|s| s.0).collect();
-                let on =
-                    [one("Lock to scale", roll.lock, Pr::Lock), one("Fit notes", false, Pr::Quick(Quick::ToScale))];
+                let on = [
+                    one("Lock to scale", roll.lock, Pr::Lock),
+                    one("Fit notes", false, Pr::Quick(Quick::ToScale)),
+                    one("Find from notes", false, Pr::FindKey),
+                ];
                 vec![
+                    ("Notes", on.to_vec()),
                     ("Key", names(&NAMES, self.project.root.into(), Pr::Root)),
                     ("Scale", names(&scales, self.project.scale, Pr::Scale)),
-                    ("Notes", on.to_vec()),
                 ]
             }
             Menu::Chord => {
