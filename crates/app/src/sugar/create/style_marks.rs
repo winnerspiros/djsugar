@@ -305,6 +305,7 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
         Ed::Tune => (Icon::Piano, 1),
         Ed::InKey => (Icon::Key, 2),
         Ed::InTune => (Icon::Fit, 2),
+        Ed::Mouth => (Icon::Mic, 2),
         Ed::Unmark => (Icon::Close, 1),
         Ed::Each => (Icon::Views, 1),
         Ed::Again => (Icon::Rotate, 1),
