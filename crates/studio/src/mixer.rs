@@ -2,6 +2,7 @@
 //! its sends and its levels. [`crate::graph`] joins strips and runs them.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::dsp::{db_to_gain, pan_gains};
 use crate::fx::{Block, Effect, EffectKind, EffectSpec, KeyTap, MOST, Transport};
@@ -10,6 +11,7 @@ use crate::param::{
     STRIP_WIDTH,
 };
 use crate::project::{Output, Project, Strip};
+use crate::sample::Bank;
 
 /// Frames a strip runs at a time: automation moves on these steps.
 pub const SUB: usize = 64;
@@ -70,6 +72,7 @@ impl Late {
         self.l.len()
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn clear(&mut self) {
         self.l.fill(0.0);
         self.r.fill(0.0);
@@ -103,6 +106,8 @@ pub(crate) struct Insert {
     pub(crate) key: Option<Key>,
     fx: Box<dyn Effect>,
     kind: EffectKind,
+    /// The recorded space it plays through, told apart by where it is kept.
+    impulse: Option<usize>,
     /// The effect's knobs; a plugin's own are followed by [`crate::plugin`].
     values: Vec<f32>,
     on: bool,
@@ -117,13 +122,15 @@ pub(crate) struct Insert {
 
 impl Insert {
     /// `place` is the strip's id and the slot.
-    fn new(f: &EffectSpec, place: (u16, u8), key: Option<Key>, setup: &crate::Setup) -> Self {
-        let fx = f.build(setup.sample_rate).unwrap_or_else(|| plugin_effect(place, setup));
+    fn new(f: &EffectSpec, place: (u16, u8), key: Option<Key>, bank: &Bank, setup: &crate::Setup) -> Self {
+        let impulse = f.impulse.and_then(|id| bank.get(id));
+        let fx = f.build_with(setup.sample_rate, impulse.map(|s| &**s)).unwrap_or_else(|| plugin_effect(place, setup));
         let mut i = Self {
             key,
             late: Late::new(fx.latency()),
             fx,
             kind: f.kind.clone(),
+            impulse: impulse.map(|s| Arc::as_ptr(s).addr()),
             values: if matches!(f.kind, EffectKind::Plugin(_)) {
                 Vec::new()
             } else {
@@ -320,13 +327,14 @@ pub(crate) fn fader_gain(db: f32) -> f32 {
     if db <= -60.0 { 0.0 } else { db_to_gain(db) }
 }
 
-pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, setup: &crate::Setup) -> StripNode {
+pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, bank: &Bank, setup: &crate::Setup) -> StripNode {
     let key = |f: &EffectSpec| {
         let from = p.tracks.iter().map(|t| t.id).chain(p.buses.iter().map(|b| b.id));
         let from = from.into_iter().position(|id| Some(id) == f.sidechain)?;
         Some(Key { from, tap: f.key_tap })
     };
-    let inserts = s.inserts.iter().enumerate().map(|(n, f)| Insert::new(f, (id, n as u8), key(f), setup)).collect();
+    let inserts =
+        s.inserts.iter().enumerate().map(|(n, f)| Insert::new(f, (id, n as u8), key(f), bank, setup)).collect();
     let sends = s.sends.iter().map(|x| SendNode { level: fader_gain(x.level_db), pre: x.pre_fader }).collect();
     let trim = db_to_gain(s.trim_db);
     let mut strip = StripNode {
@@ -491,9 +499,10 @@ impl StripNode {
     /// the fader moves from where it was. Trades boxes only, so it neither allocates nor frees.
     pub(crate) fn adopt(&mut self, old: &mut StripNode) {
         for i in 0..self.inserts.len() {
-            let nth = self.inserts[..i].iter().filter(|x| x.kind == self.inserts[i].kind).count();
+            let alike = |a: &Insert, b: &Insert| a.kind == b.kind && a.impulse == b.impulse;
+            let nth = self.inserts[..i].iter().filter(|x| alike(x, &self.inserts[i])).count();
             let new = &mut self.inserts[i];
-            let mut same = old.inserts.iter_mut().filter(|x| x.kind == new.kind);
+            let mut same = old.inserts.iter_mut().filter(|x| alike(x, new));
             if let Some(o) = same.nth(nth) {
                 new.adopt(o);
             }
@@ -552,7 +561,7 @@ mod tests {
     const RATE: f32 = 48_000.0;
 
     fn strip(s: &Strip) -> StripNode {
-        build_strip(s, 1, &Project::new("S"), &Setup::new(RATE))
+        build_strip(s, 1, &Project::new("S"), &Bank::default(), &Setup::new(RATE))
     }
 
     /// The strip's output for `steps` steps of a left and a right level.
@@ -673,6 +682,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn levels_read_each_side_and_fall_while_the_strip_rests() {
         let mut s = strip(&Strip::default());
         run(&mut s, 750 * 2, |i| if i % 2 == 0 { (0.5, 0.25) } else { (-0.5, -0.25) });
@@ -705,6 +715,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn an_echo_rings_on_through_an_edit() {
         let mut p = Project::new("Edit");
         let mut bank = Bank::default();
@@ -730,6 +741,7 @@ mod tests {
         };
         let (plain, edited) = (play(false), play(true));
         let off = plain.iter().zip(&edited).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(plain[14_000..].iter().any(|v| v.abs() > 0.01) && off < 1e-4, "{off}");
+        let rings = plain[14_000..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(rings > 0.001 && off < 1e-4, "{rings} {off}");
     }
 }

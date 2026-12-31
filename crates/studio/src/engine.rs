@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::Instant;
 
 use crate::Setup;
-use crate::graph::{BLOCK, Clock, Graph};
+use crate::graph::{BLOCK, Clock, Graph, Mend};
 use crate::loudness::Meter;
 use crate::meters::{Meters, STRIPS};
 use crate::param::ParamId;
@@ -51,6 +51,7 @@ pub struct Telemetry {
     sample: AtomicU64,
     tick: AtomicU64,
     load: AtomicU32,
+    late: AtomicU32,
     shares: Box<[AtomicU32]>,
     pub meters: Meters,
 }
@@ -62,6 +63,7 @@ impl Telemetry {
             sample: AtomicU64::new(0),
             tick: AtomicU64::new(0),
             load: AtomicU32::new(0),
+            late: AtomicU32::new(0),
             shares: (0..STRIPS).map(|_| AtomicU32::new(0)).collect(),
             meters: Meters::default(),
         }
@@ -83,6 +85,11 @@ impl Telemetry {
     /// How much of the time a buffer lasts the engine takes to make it, lately: at 1 the sound breaks up.
     pub fn load(&self) -> f32 {
         f32::from_bits(self.load.load(Ordering::Relaxed))
+    }
+
+    /// How many buffers took longer to make than they last, so far.
+    pub fn late(&self) -> u32 {
+        self.late.load(Ordering::Relaxed)
     }
 
     /// Strip `id`'s part of the work, its instrument's included, as a share of one core.
@@ -119,11 +126,8 @@ pub struct Engine {
     busy: f32,
     /// The master's loudness; none when rendering to a file.
     loudness: Option<Meter>,
-    /// The last frame put out; whether an edit cut something off just after it; and what is left of the jump that
-    /// made in the sound, which fades away.
-    last: [f32; 2],
-    cut: bool,
-    jump: [f32; 2],
+    /// For what an edit cuts off: a strip, an instrument or an effect that sounded and is gone.
+    mend: Mend,
 }
 
 /// A song that takes more of one core than the first of these is spread over several, and one that takes less than
@@ -133,9 +137,6 @@ const GATHER: f32 = 0.2;
 
 /// The most tasks (sources and strips) a song may have to be spread; a bigger one runs on one core.
 const TASKS: usize = 4096;
-
-/// How much of a jump in the sound is left after each frame: gone in about 3 ms.
-const FADE: f32 = 0.96;
 
 /// How many helpers suit this machine: phones have few fast cores, and the rest of the app needs some.
 fn helpers() -> usize {
@@ -202,9 +203,7 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
         shared: setup.offline,
         busy: 0.0,
         loudness: (!setup.offline).then(|| Meter::new(setup.sample_rate)),
-        last: [0.0; 2],
-        cut: false,
-        jump: [0.0; 2],
+        mend: Mend::default(),
     };
     (Studio { commands: tx, trash: trash_rx, telemetry, setup, _helpers: helpers }, engine)
 }
@@ -275,15 +274,22 @@ impl Engine {
             Command::Play => {
                 if !std::mem::replace(&mut self.playing, true) {
                     self.since = 0;
+                    self.graph.chase(self.pos);
                 }
             }
             Command::Stop => {
-                self.playing = false;
+                if std::mem::take(&mut self.playing) {
+                    self.graph.cut();
+                }
                 self.graph.all_off();
             }
             Command::Locate(t) => {
                 self.pos = self.graph.tempo.sample_at(t.max(0) as f64).round() as u64;
                 self.graph.seek(self.pos);
+                if self.playing {
+                    self.graph.cut();
+                    self.graph.chase(self.pos);
+                }
                 self.wrapped = None;
                 self.since = 0;
             }
@@ -296,13 +302,15 @@ impl Engine {
             Command::Panic => self.graph.all_off(),
             Command::Graph(mut g) => {
                 // At the same beat: a new tempo moves where that beat falls.
-                let tick = self.graph.tempo.tick_at(self.pos as f64);
+                let was = self.pos;
+                let tick = self.graph.tempo.tick_at(was as f64);
                 self.pos = g.tempo.sample_at(tick).round().max(0.0) as u64;
                 g.seek(self.pos);
                 self.wrapped = self.wrapped.and(g.looped);
-                let whole = g.adopt(&mut self.graph);
+                if !g.adopt(&mut self.graph, self.pos, was) {
+                    self.mend.cut();
+                }
                 std::mem::swap(&mut self.graph, &mut g);
-                self.cut |= !whole;
                 // A full return queue means the app stopped collecting; keeping the graph beats freeing it here.
                 if let Err(TrySendError::Full(g) | TrySendError::Disconnected(g)) = self.trash.try_send(g) {
                     std::mem::forget(g);
@@ -341,22 +349,9 @@ impl Engine {
         let mut done = 0;
         while done < frames {
             let n = self.step(frames - done);
-            let (left, right) = self.graph.out();
-            let (left, right) = (&left[..n], &right[..n]);
-            if std::mem::take(&mut self.cut) {
-                self.jump = [self.last[0] - left[0], self.last[1] - right[0]];
-            }
-            if self.jump == [0.0; 2] {
-                put(done, left, right);
-            } else {
-                let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
-                l[..n].copy_from_slice(left);
-                r[..n].copy_from_slice(right);
-                smooth(&mut self.jump[0], &mut l[..n]);
-                smooth(&mut self.jump[1], &mut r[..n]);
-                put(done, &l[..n], &r[..n]);
-            }
-            self.last = [left[n - 1] + self.jump[0], right[n - 1] + self.jump[1]];
+            let (left, right) = self.graph.out_mut(n);
+            self.mend.run(left, right);
+            put(done, left, right);
             done += n;
         }
         if !self.offline && frames > 0 {
@@ -369,6 +364,9 @@ impl Engine {
         let t = &self.telemetry;
         self.graph.report(&t.meters);
         let load = took * self.rate / frames as f32;
+        if load > 1.0 {
+            t.late.fetch_add(1, Ordering::Relaxed);
+        }
         // Up at once and down over about ten buffers, so a buffer that nearly failed is seen.
         let was = t.load();
         t.load.store((if load > was { load } else { was + (load - was) * 0.1 }).to_bits(), Ordering::Relaxed);
@@ -431,7 +429,9 @@ impl Engine {
             return;
         }
         let per = self.rate * 1e-9 / n as f32;
-        self.busy += (self.graph.work() as f32 * per - self.busy) * 0.1;
+        let now = self.graph.work() as f32 * per;
+        // Help is called for within a few blocks, and let go slowly.
+        self.busy += (now - self.busy) * if now > self.busy { 0.3 } else { 0.02 };
         self.shared = self.pool.helpers() > 0 && self.busy > if self.shared { GATHER } else { SPREAD };
         for (id, took) in self.graph.shares() {
             if let Some(s) = self.telemetry.shares.get(usize::from(id)) {
@@ -452,17 +452,6 @@ impl Engine {
 
     pub(crate) fn graph_mut(&mut self) -> &mut Graph {
         &mut self.graph
-    }
-}
-
-/// Adds what is left of a jump to `x`, fading it away.
-fn smooth(jump: &mut f32, x: &mut [f32]) {
-    for v in x {
-        *v += *jump;
-        *jump *= FADE;
-    }
-    if jump.abs() < 1e-5 {
-        *jump = 0.0;
     }
 }
 

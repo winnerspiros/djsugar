@@ -105,12 +105,15 @@ pub fn run(os: &str, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The app, the sign-in window and the helper audio plugins run in.
+const PROGRAMS: [&str; 3] = ["djsugar", "djsugar-signin", "djsugar-plugin-host"];
+
 fn linux(work: &Path, out: &Path) -> Result<(), String> {
     let app = work.join("DJSugar.AppDir");
     let share = app.join("usr/share/djsugar");
     io(std::fs::create_dir_all(app.join("usr/bin")), &app)?;
     io(std::fs::create_dir_all(&share), &share)?;
-    for b in ["djsugar", "djsugar-signin"] {
+    for b in PROGRAMS {
         copy(&format!("target/release/{b}"), &app.join("usr/bin").join(b))?;
     }
     resources(&share)?;
@@ -177,13 +180,13 @@ fn macos(work: &Path, out: &Path) -> Result<(), String> {
     let (bin, res) = (app.join("MacOS"), app.join("Resources"));
     io(std::fs::create_dir_all(&bin), &bin)?;
     io(std::fs::create_dir_all(&res), &res)?;
-    for b in ["djsugar", "djsugar-signin"] {
+    for b in PROGRAMS {
         copy(&format!("target/release/{b}"), &bin.join(b))?;
     }
     // With an Intel build beside it, one universal app runs on both chips.
     let mut chip = machine();
     if Path::new("target/x86_64-apple-darwin/release/djsugar").is_file() {
-        for b in ["djsugar", "djsugar-signin"] {
+        for b in PROGRAMS {
             tool(
                 Command::new("lipo")
                     .args([
@@ -308,6 +311,7 @@ PrivilegesRequiredOverridesAllowed=dialog
 [Files]
 Source: \"{w}\\target\\release\\djsugar.exe\"; DestDir: \"{{app}}\"
 Source: \"{w}\\target\\release\\djsugar-signin.exe\"; DestDir: \"{{app}}\"
+Source: \"{w}\\target\\release\\djsugar-plugin-host.exe\"; DestDir: \"{{app}}\"
 Source: \"{w}\\res\\samples\\*\"; DestDir: \"{{app}}\\samples\"; Flags: recursesubdirs
 Source: \"{w}\\res\\controllers\\*\"; DestDir: \"{{app}}\\controllers\"; Flags: recursesubdirs
 [Icons]

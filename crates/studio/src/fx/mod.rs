@@ -1,6 +1,7 @@
 //! Insert effects, a file per group: equalizers, dynamics, distortion, filters, echoes, reverbs, modulation and the
 //! stereo picture. Each sizes its memory when built and then runs without allocating.
 
+mod convolve;
 mod delay;
 mod drive;
 mod dynamics;
@@ -9,14 +10,18 @@ mod filter;
 #[allow(dead_code)]
 mod kit;
 mod modulation;
+mod pitch;
 mod presets;
+mod rhythm;
 mod space;
 mod stereo;
 #[cfg(test)]
 mod testkit;
+mod vocoder;
 
 use serde::{Deserialize, Serialize};
 
+pub use convolve::*;
 pub use delay::*;
 pub use drive::*;
 pub use dynamics::*;
@@ -24,11 +29,15 @@ use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
 pub use modulation::*;
+pub use pitch::*;
 pub use presets::Preset;
+pub use rhythm::*;
 pub use space::*;
 pub use stereo::*;
+pub use vocoder::*;
 
 use crate::param::{Desc, desc};
+use crate::sample::Sample;
 
 /// Where the music is, for effects that follow the beat.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -52,6 +61,9 @@ pub const MOST: usize = crate::mixer::SUB;
 
 pub trait Effect: Send + std::fmt::Debug {
     fn set(&mut self, index: usize, value: f32);
+
+    /// Called once the knobs are first set, off the audio thread: the time for slow work.
+    fn prepare(&mut self) {}
 
     /// Runs up to [`MOST`] frames in place.
     fn process(&mut self, block: Block<'_>);
@@ -91,6 +103,8 @@ pub enum Group {
     Reverb,
     Modulation,
     Stereo,
+    Pitch,
+    Beat,
 }
 
 impl Group {
@@ -104,6 +118,8 @@ impl Group {
             Group::Reverb => "Reverb",
             Group::Modulation => "Modulation",
             Group::Stereo => "Stereo",
+            Group::Pitch => "Pitch",
+            Group::Beat => "Beat",
         }
     }
 }
@@ -189,13 +205,30 @@ effects! {
     Tape "Tape" Drive TAPE_PARAMS Tape;
     Amp "Amp" Drive AMP_PARAMS Amp;
     Shaper "Shaper" Drive SHAPER_PARAMS Shaper;
+    Plate "Plate" Reverb PLATE_PARAMS Plate;
+    Shimmer "Shimmer" Reverb SHIMMER_PARAMS Shimmer;
+    Taps "Taps" Delay TAPS_PARAMS Taps;
+    Bands "Bands" Delay BANDS_PARAMS Bands;
+    Tremolo "Tremolo" Modulation TREMOLO_PARAMS Tremolo;
+    Rotary "Rotary" Modulation ROTARY_PARAMS Rotary;
+    StepGate "Steps" Beat STEP_GATE_PARAMS StepGate;
+    Beat "Beat" Beat BEAT_PARAMS Beat;
+    PitchShift "Pitch" Pitch PITCH_PARAMS PitchShift;
+    Tune "Tune" Pitch TUNE_PARAMS Tune;
+    FreqShift "Shift Hz" Pitch SHIFT_PARAMS FreqShift;
+    Tuner "Tuner" Pitch TUNER_PARAMS Tuner;
+    Vocoder "Vocoder" Filter VOCODER_PARAMS Vocoder;
+    Vowel "Vowel" Filter VOWEL_PARAMS Vowel;
+    Resonator "Strings" Filter RESONATOR_PARAMS Resonator;
+    Stereo "Stereo" Stereo STEREO_PARAMS Stereo;
+    Space "Space" Reverb SPACE_PARAMS Space;
 }
 
 impl EffectKind {
     /// Whether it listens to a sidechain, for the panel to offer one.
     pub fn keyed(&self) -> bool {
-        use EffectKind::{Compressor, Duck, Gate};
-        matches!(self, Compressor | Gate | Duck)
+        use EffectKind::{Compressor, Duck, Filter, Gate, Vocoder};
+        matches!(self, Compressor | Gate | Duck | Filter | Vocoder)
     }
 }
 
@@ -238,6 +271,9 @@ pub struct EffectSpec {
     pub sidechain: Option<u16>,
     #[serde(default)]
     pub key_tap: KeyTap,
+    /// The bank sample of a recorded space, for [`EffectKind::Space`] to play through instead of its own.
+    #[serde(default)]
+    pub impulse: Option<u32>,
 }
 
 fn whole() -> f32 {
@@ -268,6 +304,7 @@ impl EffectSpec {
             delta: false,
             sidechain: None,
             key_tap: KeyTap::PreFx,
+            impulse: None,
         }
     }
 
@@ -279,7 +316,8 @@ impl EffectSpec {
     pub fn choices(&self, i: usize) -> Option<&'static [&'static str]> {
         Some(match (&self.kind, i) {
             (EffectKind::Distortion, 1) => &["Soft", "Hard", "Fold", "Crush"],
-            (EffectKind::Filter, 0) => &["Low pass", "High pass", "Band pass"],
+            (EffectKind::Filter, 0) => &FILTER_MODES,
+            (EffectKind::Filter, 6) => &SLOPES,
             (EffectKind::ParamEq, HEARS) => &EQ_SIDES,
             (EffectKind::ParamEq, i) if i < HEARS - 1 && i % PARAM_EQ_BAND == 0 => &BAND_SHAPES,
             (EffectKind::Compressor, 8) => &FOLLOWS,
@@ -289,6 +327,23 @@ impl EffectSpec {
             (EffectKind::Bass, 4) | (EffectKind::Crush, 3 | 4) => &SWITCH,
             (EffectKind::Amp, 0) => &AMP_VOICES,
             (EffectKind::Amp, 6) => &SPEAKERS,
+            (EffectKind::Reverb | EffectKind::Plate, 7) => &SWITCH,
+            (EffectKind::Shimmer, 2) => &SHIMMER_STEPS,
+            (EffectKind::Chorus, 5) => &VOICES,
+            (EffectKind::Phaser, 6) => &STAGES,
+            (EffectKind::Tremolo, 3) => &kit::WAVES,
+            (EffectKind::Rotary, 0) => &SPEEDS,
+            (EffectKind::Beat, 0) => &BEAT_DOES,
+            (EffectKind::Tune, 0) => &NOTES,
+            (EffectKind::Tune, 1) => &TUNE_SCALES,
+            (EffectKind::FreqShift, 2) => &SHIFT_DOES,
+            (EffectKind::Tuner, 1) => &SWITCH,
+            (EffectKind::Vocoder, 0) => &CARRIERS,
+            (EffectKind::Vocoder, 2) | (EffectKind::Resonator, 1) => &CHORDS,
+            (EffectKind::Vocoder, 3) => &BANDS_OF,
+            (EffectKind::Stereo, 0) => &TAKES,
+            (EffectKind::Space, 0) => &SPACES,
+            (EffectKind::Stereo, 1 | 2) => &SWITCH,
             _ => return None,
         })
     }
@@ -307,16 +362,23 @@ impl EffectSpec {
         match unit(&self.kind, d) {
             Unit::Share => format!("{:.0}%", v * 100.0),
             Unit::Db => format!("{v:+.1} dB"),
-            Unit::Hz if v >= 1000.0 => format!("{:.1} kHz", v / 1000.0),
-            Unit::Hz if v >= 20.0 => format!("{v:.0} Hz"),
+            Unit::Hz if v.abs() >= 1000.0 => format!("{:.1} kHz", v / 1000.0),
+            Unit::Hz if v.abs() >= 20.0 => format!("{v:.0} Hz"),
             Unit::Hz => format!("{v:.2} Hz"),
             Unit::Ms if v >= 1000.0 => format!("{:.2} s", v / 1000.0),
             Unit::Ms if v >= 10.0 => format!("{v:.0} ms"),
             Unit::Ms => format!("{v:.1} ms"),
+            Unit::Seconds => format!("{v:.1} s"),
             Unit::Beats if v == 0.0 => "Off".into(),
             Unit::Beats => format!("{v:.2} beats"),
             Unit::Ratio => format!("{v:.1}:1"),
             Unit::Octaves => format!("{v:+.1} oct"),
+            Unit::Semitones => format!("{v:+.1} st"),
+            Unit::Cents => format!("{v:+.0} ct"),
+            Unit::Key => {
+                let key = v.round() as i32;
+                format!("{}{}", NOTES[key.rem_euclid(12) as usize], key.div_euclid(12) - 1)
+            }
             Unit::Number => format!("{v:.1}"),
         }
     }
@@ -327,10 +389,19 @@ impl EffectSpec {
 
     /// The running effect; `None` for a plugin, which [`crate::mixer`] starts itself.
     pub fn build(&self, rate: f32) -> Option<Box<dyn Effect>> {
-        let mut fx = self.kind.start(rate)?;
+        self.build_with(rate, None)
+    }
+
+    /// As [`Self::build`], with the sample [`Self::impulse`] names.
+    pub fn build_with(&self, rate: f32, impulse: Option<&Sample>) -> Option<Box<dyn Effect>> {
+        let mut fx = match impulse {
+            Some(s) if self.kind == EffectKind::Space => Box::new(Space::with(rate, Some(s))),
+            _ => self.kind.start(rate)?,
+        };
         for i in 0..self.descs().len() {
             fx.set(i, self.value(i));
         }
+        fx.prepare();
         Some(fx)
     }
 }
@@ -343,9 +414,13 @@ enum Unit {
     Db,
     Hz,
     Ms,
+    Seconds,
     Beats,
     Ratio,
     Octaves,
+    Semitones,
+    Cents,
+    Key,
     Number,
 }
 
@@ -353,14 +428,20 @@ enum Unit {
 fn unit(kind: &EffectKind, d: &Desc) -> Unit {
     match d.name.rsplit(' ').next().unwrap_or_default().to_ascii_lowercase().as_str() {
         "rate" => Unit::Hz,
-        "depth" if d.name == "LFO depth" => Unit::Octaves,
+        "depth" if d.name == "LFO depth" || d.name == "Follow depth" => Unit::Octaves,
         "depth" if *kind == EffectKind::Duck => Unit::Db,
         "depth" if *kind == EffectKind::Chorus => Unit::Ms,
         "ratio" => Unit::Ratio,
         "beats" => Unit::Beats,
+        "decay" => Unit::Seconds,
+        "semitones" | "formant" => Unit::Semitones,
+        "cents" => Unit::Cents,
+        "note" => Unit::Key,
         _ if d.min >= -1.0 && d.max <= 2.0 => Unit::Share,
         "attack" | "release" | "hold" | "time" | "pre-delay" | "delay" | "speed" => Unit::Ms,
-        "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" => Unit::Hz,
+        "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" | "shift" | "fine" | "is" => {
+            Unit::Hz
+        }
         "threshold" | "gain" | "makeup" | "knee" | "ceiling" | "drive" | "output" | "floor" | "range" => Unit::Db,
         _ => Unit::Number,
     }
@@ -418,7 +499,7 @@ mod tests {
                     assert!(d.min == 0.0 && d.max == (names.len() - 1) as f32, "{k:?} {}", d.name);
                     assert_eq!(spec.text(i, d.max), names[names.len() - 1]);
                 } else {
-                    let plain = d.name.ends_with('Q') || d.name == "Bits";
+                    let plain = d.name.ends_with('Q') || ["Bits", "Steps"].contains(&d.name);
                     assert!(plain || unit(k, d) != Unit::Number, "{k:?} {} has no unit", d.name);
                 }
             }
@@ -427,5 +508,65 @@ mod tests {
         let eq = EffectSpec::new(EffectKind::ParamEq);
         assert_eq!([eq.text(1, 1500.0), eq.text(2, -3.0), eq.text(0, 1.0)], ["1.5 kHz", "-3.0 dB", "Bell"]);
         assert!(eq.curve(1) && !eq.curve(2));
+    }
+
+    /// Something of everything: chords, hits and hiss, not the same on both sides.
+    fn music(n: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut noise = crate::dsp::Noise::default();
+        let (a, b, c) = (sine(220.0, 0.2, n), sine(331.0, 0.2, n), sine(70.0, 0.2, n));
+        (0..n)
+            .map(|i| {
+                let hit = 0.4 * (-((i % 6000) as f32) / 500.0).exp() * noise.white();
+                (a[i] + c[i] + hit, b[i] + c[i] - hit * 0.5)
+            })
+            .unzip()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn how_blocks_are_cut_changes_nothing_heard() {
+        // Live notes and clip ends cut the engine's steps anywhere.
+        let (l, r) = music(24_000);
+        for k in EffectKind::ALL {
+            let play = |cuts: &[usize]| {
+                let mut fx = EffectSpec::new(k.clone()).build(RATE).unwrap();
+                let (mut l, mut r) = (l.clone(), r.clone());
+                let (mut at, mut turn) = (0, 0);
+                while at < l.len() {
+                    let to = (at + cuts[turn % cuts.len()]).min(l.len());
+                    turn += 1;
+                    let transport = Transport { bpm: 120.0, beat: at as f64 / 24_000.0, playing: true };
+                    fx.process(Block { left: &mut l[at..to], right: &mut r[at..to], key: None, transport });
+                    at = to;
+                }
+                l.extend(r);
+                l
+            };
+            let (even, uneven) = (play(&[MOST]), play(&[MOST, 1, 30, MOST, 17]));
+            let off: f32 = even.iter().zip(&uneven).map(|(a, b)| (a - b).powi(2)).sum();
+            let all: f32 = even.iter().map(|v| v * v).sum();
+            assert!(off < all * 2e-3, "{k:?}: {:.1} dB apart", 10.0 * (off / all).log10());
+        }
+    }
+
+    #[test]
+    fn with_no_mix_every_effect_gives_the_sound_back_as_late_as_it_says() {
+        let (x, y) = music(9600);
+        // The bands of a multiband add back up to the same sound, but turned in phase.
+        for k in EffectKind::ALL.iter().filter(|k| **k != EffectKind::Multiband) {
+            let spec = EffectSpec::new(k.clone());
+            let Some(i) = spec.descs().iter().position(|d| d.name == "Mix") else { continue };
+            // Levels after the mix would change it.
+            let after = |(i, d): (usize, &Desc)| (d.name == "Output").then_some((i, 0.0));
+            let mut knobs: Vec<(usize, f32)> = spec.descs().iter().enumerate().filter_map(after).collect();
+            knobs.push((i, 0.0));
+            let mut fx = made(k.clone(), &knobs);
+            let (mut l, mut r) = (x.clone(), y.clone());
+            run(fx.as_mut(), &mut l, &mut r, None);
+            let late = fx.latency();
+            let off = l[late..].iter().zip(&x).chain(r[late..].iter().zip(&y));
+            let off = off.fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(off < 2e-3, "{k:?}: {off}");
+        }
     }
 }
