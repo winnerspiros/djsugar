@@ -337,16 +337,22 @@ impl Slotted {
 
     /// Brings it to what the project says now. `Err` when only a new start can.
     fn follow(&self, p: &PluginRef, params: &[f32]) -> Result<(), ()> {
+        let mut known = lock(&self.plugin);
         let mut spec = lock(&self.spec);
         for (i, v) in params.iter().enumerate().take(KNOBS) {
-            if spec.get(i) != Some(v) {
+            // A knob just given to a parameter leaves it where it is until it is turned.
+            if known.knobs.get(i) == p.knobs.get(i) && spec.get(i).is_some_and(|was| was != v) {
                 self.knobs[i].store(v.to_bits(), Ordering::Relaxed);
             }
         }
         *spec = params.to_vec();
         drop(spec);
-        let mut known = lock(&self.plugin);
         if known.knobs != p.knobs {
+            for (i, knob) in self.knobs.iter().enumerate() {
+                if known.knobs.get(i) != p.knobs.get(i) {
+                    knob.store(f32::NAN.to_bits(), Ordering::Relaxed);
+                }
+            }
             known.knobs.clone_from(&p.knobs);
             if let Some(h) = &*lock(&self.helper) {
                 let knobs = places(&p.knobs, &h.info().params);
@@ -804,5 +810,34 @@ mod tests {
                 assert!(l.iter().chain(&r).all(|v| *v == 0.5), "an instrument that is not there is silent");
             }
         });
+    }
+
+    #[test]
+    fn a_plugins_delay_is_made_up_for_across_the_mixer() {
+        use crate::{Bank, Clip, PPQ, Sample, Target, render};
+        let mut bank = Bank::default();
+        let mut noise = crate::dsp::Noise::default();
+        bank.insert(1, Sample::mono(48_000.0, (0..9600).map(|_| noise.white()).collect()));
+        let mut p = Project::new("Null");
+        for flip in [false, true] {
+            let t = p.add_track("T", TrackSource::Audio);
+            let t = p.track_mut(t).unwrap();
+            t.clips.push(Clip::audio(0, PPQ / 4, 1));
+            t.strip.flip = flip;
+            if flip {
+                t.strip.inserts.push(EffectSpec::new(EffectKind::Plugin(PluginRef {
+                    format: PluginFormat::Clap,
+                    file: "none.clap".into(),
+                    id: "none".into(),
+                    state: None,
+                    knobs: Vec::new(),
+                })));
+            }
+        }
+        let play = |p: &Project| render(p, &bank, &Setup::new(48_000.0), Target::Master, (0, PPQ / 4), 0.0).left;
+        assert!(play(&p).iter().all(|v| *v == 0.0), "the same sound, one of them upside down");
+        p.tracks[0].strip.mute = true;
+        let alone = play(&p);
+        assert!(alone[..4800].iter().any(|v| v.abs() > 0.5));
     }
 }

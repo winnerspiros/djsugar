@@ -427,12 +427,17 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     Built { project: sp, bank, tracks, strips }
 }
 
+/// The studio at `rate`, with the helper its plugins run in.
+pub fn setup(rate: f32) -> studio::Setup {
+    studio::Setup { plugin_helper: djsugar_engine::plugin_helper(), ..studio::Setup::new(rate) }
+}
+
 /// The project played into interleaved stereo at `rate`.
 pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     let clips = clips(p, what);
     let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
     let b = to_studio(p, &clips, &mut Decoded::default());
-    let setup = studio::Setup::new(rate as f32);
+    let setup = setup(rate as f32);
     let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (0, ticks(end)), TAIL);
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
@@ -482,7 +487,7 @@ pub fn export_parts(p: &Project, stems: bool, dir: &Path, format: Format) -> Res
         let clips = clips(p, What::Song);
         let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
         let b = to_studio(p, &clips, &mut Decoded::default());
-        let setup = studio::Setup::new(rate as f32);
+        let setup = setup(rate as f32);
         for t in &b.project.tracks {
             let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Stem(t.id), (0, ticks(end)), TAIL);
             parts.push((t.name.clone(), out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()));
