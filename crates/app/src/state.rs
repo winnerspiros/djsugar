@@ -12584,6 +12584,7 @@ impl State {
         self.keys_released();
         self.create_quiet();
         self.create.goes_away();
+        self.create_side_up();
         for d in &mut self.drags {
             d.moved = true;
         }
@@ -13912,7 +13913,7 @@ impl State {
         // A move with no drag hovers only for the pen or mouse (id u64::MAX): a finger the pen's hand rested
         // with was never let down, and lit nothing would put it out when it lifts.
         let Some(i) = self.drags.iter().position(|d| d.id == id) else {
-            if id == u64::MAX {
+            if id == u64::MAX && !self.create_side_move(x, y) {
                 self.hovered = self.hit(x, y);
             }
             return;

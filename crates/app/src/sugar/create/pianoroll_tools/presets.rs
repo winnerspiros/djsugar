@@ -46,11 +46,11 @@ const ARP: &[Preset] = &[
 const FLAM: &[Preset] =
     &[("Flam", &[4, 0, 1, 60]), ("Drag", &[3, 0, 2, 50]), ("Ruff", &[2, 0, 3, 45]), ("Echo after", &[8, 1, 2, 50])];
 const RANDOM: &[Preset] = &[
-    ("A human touch", &[12, 4, 0, 0, 0, 0, 0, 1]),
-    ("Loose", &[25, 10, 10, 0, 0, 0, 0, 1]),
-    ("Spread wide", &[15, 0, 0, 60, 0, 0, 0, 1]),
-    ("Out of tune", &[10, 0, 0, 0, 25, 0, 0, 1]),
-    ("Up and down octaves", &[10, 0, 0, 0, 0, 0, 1, 1]),
+    ("A human touch", &[12, 4, 0, 0, 0, 0, 0, 1, 0]),
+    ("Loose", &[25, 10, 10, 0, 0, 0, 0, 1, 0]),
+    ("Spread wide", &[15, 0, 0, 60, 0, 0, 0, 1, 0]),
+    ("Out of tune", &[10, 0, 0, 0, 25, 0, 0, 1, 0]),
+    ("Up and down octaves", &[10, 0, 0, 0, 0, 0, 1, 1, 0]),
 ];
 const LEVELS: &[Preset] = &[
     ("Fade in", &[20, 100, 0, 0]),

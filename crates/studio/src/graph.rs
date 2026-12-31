@@ -1008,10 +1008,13 @@ fn transport(tempo: &TempoMap, clock: Clock, offset: usize, late: usize) -> Tran
     }
 }
 
-/// Plays the note `e` starts, with its own bend, modulation and pan.
+/// Plays the note `e` starts, with its own bend, modulations and pan, on its own channel.
 fn start(src: &mut dyn Instrument, wheels: &mut Wheels, e: &Event) {
+    if e.channel > 0 {
+        src.channel(e.key, e.channel - 1);
+    }
     src.note_on(e.key, e.velocity);
-    wheels.strike(src, e.key, [e.bend, 0.0, e.modulation]);
+    wheels.strike(src, e.key, [e.bend, e.mod_y, e.modulation]);
     if e.pan != 0.0 {
         src.pan(e.key, e.pan);
     }

@@ -9,7 +9,7 @@ mod ideas;
 mod more;
 pub mod presets;
 pub use ideas::{Around, fitted, run as suggested};
-pub use more::{CHOOSE, MORE, More, props_start, space};
+pub use more::{CHOOSE, HUES, MORE, More, props_start, space};
 
 /// What the tools know of the song.
 #[derive(Clone, Copy, Debug)]
@@ -145,7 +145,7 @@ const FITS: &[&str] = &["Off", "Nearest", "Down", "Up"];
 const SHAPES: &[&str] = &["Sine", "Triangle", "Saw up", "Saw down", "Square", "Steps"];
 
 /// The most knobs a tool has.
-pub const KNOBS: usize = 14;
+pub const KNOBS: usize = 15;
 
 impl Tool {
     pub const ALL: [Tool; 23] = [
@@ -271,9 +271,10 @@ impl Tool {
             pc("Length", 0, 100, 0),
             pc("Pan", 0, 100, 0),
             pc("Fine pitch", 0, 100, 0),
-            pc("Mod", 0, 100, 0),
+            pc("Mod X", 0, 100, 0),
             int("Octaves", 0, 2, 0),
             int("Roll", 1, 99, 1),
+            pc("Mod Y", 0, 100, 0),
         ];
         const LEVELS: &[Knob] =
             &[pc("From", 0, 200, 100), pc("To", 0, 200, 100), pc("Offset", -100, 100, 0), pc("Curve", -100, 100, 0)];
@@ -789,6 +790,7 @@ fn random(part: &mut [Note], k: &[i32; KNOBS]) {
         n.pan = (f32::from(n.pan) + d(4, k[3], 64.0)).round().clamp(-64.0, 63.0) as i8;
         n.fine = (f32::from(n.fine) + d(5, k[4], 100.0)).round().clamp(-100.0, 100.0) as i8;
         n.modulation = (f32::from(n.modulation) + d(6, k[5], 127.0)).round().clamp(0.0, 127.0) as u8;
+        n.mod_y = (f32::from(n.mod_y) + d(8, k[8], 127.0)).round().clamp(0.0, 127.0) as u8;
         let oct = ((dice(k[7], i, 7) * (2 * k[6] + 1) as f32) as i32 - k[6]) * 12;
         let key = i32::from(n.pitch) + oct;
         if (0..128).contains(&key) {
@@ -899,23 +901,27 @@ fn riff(k: &[i32; KNOBS], c: &Ctx) -> Vec<Note> {
     out
 }
 
+/// Where the line from `a` to `b` (tick, key) cuts `n`, on the nearest `grid`; None when it does not cross it.
+pub fn cut_at(n: &Note, a: (f32, f32), b: (f32, f32), grid: u32) -> Option<u32> {
+    let (lo, hi) = (a.1.min(b.1), a.1.max(b.1));
+    let mid = f32::from(n.pitch) + 0.5;
+    // Across the row's middle, or for a tap or a level line, the row it is in.
+    let at = if (lo..=hi).contains(&mid) && hi > lo {
+        a.0 + (b.0 - a.0) * (mid - a.1) / (b.1 - a.1)
+    } else if hi - lo < 1.0 && a.1.floor() == f32::from(n.pitch) {
+        a.0
+    } else {
+        return None;
+    };
+    let cut = (at / grid.max(1) as f32).round() * grid.max(1) as f32;
+    (cut > n.at as f32 && cut < (n.at + n.len) as f32).then_some(cut as u32)
+}
+
 /// The notes cut in two where the line from `a` to `b` (tick, key) crosses them, on the nearest `grid`.
 pub fn slice(notes: &[Note], a: (f32, f32), b: (f32, f32), grid: u32) -> Picked {
     let (mut out, mut sel) = (Vec::with_capacity(notes.len()), Vec::new());
-    let (lo, hi) = (a.1.min(b.1), a.1.max(b.1));
     for n in notes {
-        let mid = f32::from(n.pitch) + 0.5;
-        // Across the row's middle, or for a tap or a level line, the row it is in.
-        let at = if (lo..=hi).contains(&mid) && hi > lo {
-            a.0 + (b.0 - a.0) * (mid - a.1) / (b.1 - a.1)
-        } else if hi - lo < 1.0 && a.1.floor() == f32::from(n.pitch) {
-            a.0
-        } else {
-            f32::NAN
-        };
-        let cut = (at / grid.max(1) as f32).round() * grid.max(1) as f32;
-        if cut > n.at as f32 && cut < (n.at + n.len) as f32 {
-            let cut = cut as u32;
+        if let Some(cut) = cut_at(n, a, b, grid) {
             sel.extend([out.len(), out.len() + 1]);
             out.push(Note { len: cut - n.at, ..*n });
             out.push(Note { at: cut, len: n.at + n.len - cut, slide: false, ..*n });

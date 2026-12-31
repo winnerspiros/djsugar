@@ -93,6 +93,12 @@ pub struct Note {
     pub bend: f32,
     #[serde(default)]
     pub modulation: f32,
+    /// Its second modulation (0 to 1), heard as the key pressed harder.
+    #[serde(default)]
+    pub mod_y: f32,
+    /// The MIDI channel, 1 to 16, it goes out on to a plugin that plays several parts; 0 leaves it on the first.
+    #[serde(default)]
+    pub channel: u8,
     /// How fast its key is let go, 0 to 1.
     #[serde(default = "half")]
     pub release: f32,
@@ -110,7 +116,20 @@ impl Note {
     /// A plain note: played every pass, centred, unbent.
     pub fn new(start: Tick, len: Tick, key: u8, velocity: f32) -> Self {
         let (mute, chance, release) = (false, 1.0, half());
-        Self { start, len, key, velocity, mute, chance, pan: 0.0, bend: 0.0, modulation: 0.0, release }
+        Self {
+            start,
+            len,
+            key,
+            velocity,
+            mute,
+            chance,
+            pan: 0.0,
+            bend: 0.0,
+            modulation: 0.0,
+            mod_y: 0.0,
+            channel: 0,
+            release,
+        }
     }
 }
 

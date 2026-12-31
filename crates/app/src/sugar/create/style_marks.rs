@@ -96,10 +96,11 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Menu(Menu::Lane) => (Icon::Steps, 3),
         Pr::Quick(super::pianoroll_tools::Quick::Mute) => (Icon::Mute, 1),
         Pr::Quick(super::pianoroll_tools::Quick::Slide) => (Icon::Slide, 1),
-        Pr::Mode(m) => {
+        Pr::Mode(m) | Pr::Modes(m) => {
             let mark = match m {
                 Mode::Draw => Icon::Pencil,
                 Mode::Paint => Icon::Brush,
+                Mode::Hits => Icon::Drum,
                 Mode::Erase => Icon::Eraser,
                 Mode::Mute => Icon::Mute,
                 Mode::Slice => Icon::Split,
@@ -118,6 +119,18 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Aloud => (Icon::Volume, 3),
         Pr::Typing => (Icon::Piano, 3),
         Pr::Fit => (Icon::Fit, 3),
+        Pr::Zoom(n) => {
+            let mark = match n {
+                0 => Icon::Plus,
+                1 => Icon::Minus,
+                super::pianoroll_touch::ZOOM_CHOSEN => Icon::Select,
+                super::pianoroll_touch::ZOOM_BACK => Icon::Undo,
+                _ => Icon::Metre,
+            };
+            (mark, 3)
+        }
+        Pr::LoopSpan => (Icon::Loop, 3),
+        Pr::FromMarker => (Icon::Play, 3),
         Pr::Copy => (Icon::Clone, 1),
         Pr::Cut => (Icon::Split, 1),
         Pr::Paste => (Icon::Paste, 1),
@@ -125,6 +138,9 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
         Pr::Delete => (Icon::Delete, 1),
         Pr::All | Pr::Invert => (Icon::Select, 1),
         Pr::Line => (Icon::Fade, 3),
+        Pr::Together => (Icon::Link, 3),
+        Pr::Second => (Icon::Views, 3),
+        Pr::Stretch => (Icon::Length, 1),
         Pr::Listen => (Icon::Mic, 2),
         Pr::Steps => (Icon::Rack, 2),
         Pr::Keep | Pr::KeepMidi => (Icon::Save, 2),

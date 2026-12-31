@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::Instrument;
 use super::knobs::{Group, Shown, groups};
 use super::region::{Envelope, Looping, Motion, Pass, Region, Tone, Zone};
-use crate::dsp::{Noise, Svf, coef, db_to_gain};
+use crate::dsp::{Bite, Noise, Svf, coef, db_to_gain};
 use crate::fx::Transport;
 use crate::mixer::Stereo;
 use crate::param::{Desc, desc};
@@ -761,6 +761,10 @@ impl Sampler {
                         };
                     }
                 }
+            } else if v.slide > 0.0 {
+                // With no filter to open, brightness is made.
+                let bite = Bite::new(v.slide);
+                l[..n].iter_mut().chain(&mut r[..n]).for_each(|x| *x = bite.run(*x));
             }
 
             // Cut off inside its sample, it fades over its last moment instead of clicking.

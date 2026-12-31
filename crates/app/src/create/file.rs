@@ -16,7 +16,7 @@ use super::devices::{SHIFT, To, Zone};
 use super::rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, OWN_KEYS, Pattern, Play, Run, Sound, Voicing};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{Ear, MIXES, Mix, NOWHERE, Strip};
-use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound, tables};
+use super::{Arrangement, COLOURS, Marker, NOTE_COLOURS, PPQ, Project, SCALES, STEP, pads, sound, tables};
 
 /// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
 pub const VERSION: u64 = 2;
@@ -331,6 +331,7 @@ impl Note {
             self.modulation,
             self.release,
             self.colour,
+            self.mod_y,
         ])
     }
 
@@ -346,7 +347,8 @@ impl Note {
             fine: item(v, 8, 0, (-100, 100)) as i8,
             modulation: item(v, 9, 0, (0, 127)) as u8,
             release: item(v, 10, 64, (0, 127)) as u8,
-            colour: item(v, 11, 0, (0, COLOURS.len() as i64 - 1)) as u8,
+            colour: item(v, 11, 0, (0, NOTE_COLOURS.len() as i64 - 1)) as u8,
+            mod_y: item(v, 12, 0, (0, 127)) as u8,
             ..Note::new(
                 item(v, 0, 0, (0, ticks)) as u32,
                 item(v, 1, 1, (1, ticks)) as u32,
@@ -359,12 +361,15 @@ impl Note {
 
 impl Pattern {
     fn to_json(&self) -> Value {
-        // Only the steps that have something besides velocity: [step, pan, fine, pitch, shift, modulation, chance, release].
+        // Only the steps that have something besides velocity: [step, pan, fine, pitch, shift, modulation, chance,
+        // release, mod_y].
         let hits = |row: &Vec<Hit>| {
             let odd = row.iter().enumerate().filter(|(_, h)| **h != Hit::default());
             Value::Array(
-                odd.map(|(k, h)| json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.release]))
-                    .collect(),
+                odd.map(|(k, h)| {
+                    json!([k, h.pan, h.fine, h.pitch, h.shift, h.modulation, h.chance, h.release, h.mod_y])
+                })
+                .collect(),
             )
         };
         json!({
@@ -403,6 +408,7 @@ impl Pattern {
                     modulation: item(h, 5, 0, (0, 127)) as u8,
                     chance: item(h, 6, 100, (1, 100)) as u8,
                     release: item(h, 7, 64, (0, 127)) as u8,
+                    mod_y: item(h, 8, 0, (0, 127)) as u8,
                 };
             }
         }
@@ -886,11 +892,13 @@ mod tests {
             pan: -20,
             fine: 30,
             modulation: 90,
+            mod_y: 70,
             release: 10,
             colour: 4,
             ..pat.notes[4][0]
         };
-        *pat.hit_mut(1, 4) = Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, chance: 44, release: 100 };
+        *pat.hit_mut(1, 4) =
+            Hit { pan: 9, fine: -8, pitch: 7, shift: -6, modulation: 5, mod_y: 6, chance: 44, release: 100 };
         (pat.loops[2], pat.colour) = (12, 5);
         p.clips.push(Clip { offset: 3, colour: 2, ..Clip::new(1, 16, 16, Kind::Audio("/music/b.flac".into())) });
         let points = vec![Point { ease: Ease::Steps(3), ..Point::new(0.0, 0.2) }, Point::new(1.0, 0.9)];

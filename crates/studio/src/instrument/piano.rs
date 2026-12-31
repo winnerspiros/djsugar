@@ -6,7 +6,7 @@ use std::f32::consts::{PI, TAU};
 
 use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
 use super::{Instrument, pick_voice};
-use crate::dsp::{Noise, db_to_gain, key_to_hz};
+use crate::dsp::{Bite, Noise, db_to_gain, key_to_hz};
 use crate::param::Desc;
 
 const MODELS: [&str; 3] = ["Grand", "Upright", "Honky-tonk"];
@@ -142,6 +142,10 @@ struct Voice {
     bend: f32,
     /// The bend the pitch was last worked out at.
     bent: f32,
+    /// How bright the note is made, and how much longer it rings, 0 to 1; how much sooner it ends, let go.
+    slide: f32,
+    pressure: f32,
+    hurry: f32,
     main: Ring<MAIN>,
     twin: Ring<TWIN>,
     /// Falls once the damper is on the strings, or while a taken voice is stopped.
@@ -186,7 +190,8 @@ impl Piano {
         let make = Self::make(p);
         let hz = key_to_hz(f32::from(v.key) + v.bend + p[TUNE]).clamp(8.0, rate * 0.4);
         // A quarter to four times as long as it is by nature; low notes ring longer.
-        let first = 14.0 * (hz / 55.0).powf(-0.55) * make.rings * (4.0 * p[DECAY] - 2.0).exp2();
+        let first =
+            14.0 * (hz / 55.0).powf(-0.55) * make.rings * (4.0 * p[DECAY] - 2.0).exp2() * (1.0 + 2.0 * v.pressure);
         let apart = (0.5 + 0.5 * own(v.key).abs()) * p[DETUNE] * 6.0 * make.apart;
         for i in 0..MAIN {
             let over = Self::partial(p, v.key, i + 1);
@@ -224,6 +229,7 @@ impl Piano {
         let velocity = velocity.clamp(0.0, 1.0);
         v.hushed = false;
         (v.key, v.on, v.held, v.started, v.velocity, v.level) = (key, true, true, self.count, velocity, 1.0);
+        (v.slide, v.pressure, v.hurry) = (0.0, 0.0, 0.0);
         (v.main.count, v.twin.count) = (MAIN, TWIN);
         Self::tune(p, rate, v);
         let hz = key_to_hz(f32::from(key) + p[TUNE]);
@@ -298,8 +304,19 @@ impl Instrument for Piano {
         }
     }
 
-    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
-        self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.bend = bend);
+    fn hurry(&mut self, key: u8, by: f32) {
+        self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.hurry = by);
+    }
+
+    fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.key == key && v.held) {
+            let pressure = pressure.clamp(0.0, 1.0);
+            if pressure != v.pressure {
+                // How long it rings is worked out with its pitch.
+                v.bent = f32::NAN;
+            }
+            (v.bend, v.pressure, v.slide) = (bend, pressure, slide.clamp(0.0, 1.0));
+        }
     }
 
     fn pan(&mut self, key: u8, pan: f32) {
@@ -343,19 +360,20 @@ impl Instrument for Piano {
                 let slow = 1.0 + ((60.0 - f32::from(v.key)) / 30.0).clamp(0.0, 1.5);
                 let falls = match (v.cut, damped) {
                     (true, _) => cuts,
-                    (false, true) => left_of((seconds(p[RELEASE]) + 0.04) * slow, rate),
+                    (false, true) => left_of((seconds(p[RELEASE]) + 0.04) * slow / (1.0 + v.hurry), rate),
                     _ => 1.0,
                 };
                 // Low keys to the left and high ones to the right, as the player hears them.
                 let place = (v.pan + (f32::from(v.key) - 60.0) / 48.0 * p[WIDTH]).clamp(-1.0, 1.0);
                 let side = [gain * (1.0 - place).min(1.0), gain * (1.0 + place).min(1.0)];
+                let bite = Bite::new(v.slide);
                 let mut peak = 0.0f32;
                 for (l, r) in left.iter_mut().zip(right.iter_mut()) {
                     let strings = v.main.run() + v.twin.run();
                     peak = peak.max(strings.abs());
                     let hiss = v.noise.white();
                     v.dull += (hiss - v.dull) * 0.05;
-                    let x = (strings + v.knock * v.dull * p[KNOCK] * 2.0) * v.level;
+                    let x = bite.run(strings + v.knock * v.dull * p[KNOCK] * 2.0) * v.level;
                     v.knock *= knocks;
                     v.level *= falls;
                     *l += x * side[0];
