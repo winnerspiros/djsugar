@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::automation::{Ease, Lane};
-use crate::fx::{EffectKind, EffectSpec, PluginRef};
+use crate::fx::{EffectSpec, PluginRef};
 use crate::instrument::InstrumentSpec;
 use crate::param::{
     Desc, INSERT_MIX, INSERT_ON, INSERT_PARAMS, ParamId, ParamInfo, SEND_PARAM, STRIP_FLIP, STRIP_FX, STRIP_GAIN,
@@ -465,7 +465,7 @@ impl Project {
                 }
             }
             for (n, fx) in strip.inserts.iter().enumerate() {
-                let owner = format!("{name} {}", effect_name(&fx.kind));
+                let owner = format!("{name} {}", fx.kind.name());
                 for (i, d) in fx.descs().iter().enumerate() {
                     push(Slot::Insert(n as u8), i, &owner, *d);
                 }
@@ -562,30 +562,10 @@ fn put(params: &mut Vec<f32>, descs: &[Desc], index: u8, value: f32) {
     }
 }
 
-pub fn effect_name(k: &EffectKind) -> &'static str {
-    match k {
-        EffectKind::Eq => "EQ",
-        EffectKind::Compressor => "Compressor",
-        EffectKind::Limiter => "Limiter",
-        EffectKind::Reverb => "Reverb",
-        EffectKind::Delay => "Delay",
-        EffectKind::Distortion => "Distortion",
-        EffectKind::Filter => "Filter",
-        EffectKind::Duck => "Sidechain",
-        EffectKind::Chorus => "Chorus",
-        EffectKind::Phaser => "Phaser",
-        EffectKind::Flanger => "Flanger",
-        EffectKind::Gate => "Gate",
-        EffectKind::Clipper => "Clipper",
-        EffectKind::Width => "Width",
-        EffectKind::Transient => "Transient",
-        EffectKind::Plugin(_) => "Plugin",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fx::EffectKind;
     use crate::instrument::Kind;
 
     #[test]
