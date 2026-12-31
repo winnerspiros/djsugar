@@ -233,7 +233,7 @@ impl Node {
     fn to_json(&self) -> Value {
         match self {
             Node::View(v) => json!(v),
-            Node::Two { across, share, of } => json!([across, share, of[0].to_json(), of[1].to_json()]),
+            Node::Two { across, share, of } => json!([across, short(*share), of[0].to_json(), of[1].to_json()]),
         }
     }
 
@@ -284,10 +284,10 @@ impl Stand {
     }
 
     fn to_json(&self) -> Value {
-        let lifted = |l: &Lifted| json!([l.view, l.at.x, l.at.y, l.at.w, l.at.h, l.out]);
+        let lifted = |l: &Lifted| json!([l.view, short(l.at.x), short(l.at.y), short(l.at.w), short(l.at.h), l.out]);
         json!({
             "docked": self.docked.to_json(), "lifted": self.lifted.iter().map(lifted).collect::<Vec<_>>(),
-            "column": self.column, "wide": self.wide,
+            "column": self.column, "wide": short(self.wide),
         })
     }
 
@@ -362,6 +362,12 @@ pub struct Desk {
     front: (u8, u32),
     /// Another copy of the app changed the list of layouts since it was drawn: what was touched is not what is there.
     pub(super) stirred: bool,
+}
+
+/// `x` in the fewest digits that tell it: these read back from a file as the very same number, which all the digits of
+/// it made wider may not, and a layout is told from another by them.
+fn short(x: f32) -> f64 {
+    x.to_string().parse().unwrap_or_default()
 }
 
 impl Default for Desk {
@@ -965,10 +971,14 @@ impl Create {
     /// its name given to another there.
     fn met(&mut self, n: usize) -> Option<usize> {
         let was = self.mine().nth(n)?.clone();
+        let had: Vec<String> = self.mine().map(|d| d.0.clone()).collect();
         self.meet_choices();
         let desks = &self.shelf.choices.desks;
-        let numbered = |d: &(String, Value)| d.1 == was.1 && d.0.starts_with(&format!("{} ", was.0));
-        desks.iter().position(|d| *d == was).or_else(|| desks.iter().position(numbered))
+        let number = |d: &str| d.strip_prefix(&was.0)?.strip_prefix(' ')?.parse::<u32>().ok();
+        let numbered = |d: &(String, Value)| d.1 == was.1 && number(&d.0).is_some() && !had.contains(&d.0);
+        let taken = desks.iter().any(|d| d.0 == was.0);
+        let renamed = || desks.iter().position(numbered).filter(|_| taken);
+        desks.iter().position(|d| *d == was).or_else(renamed)
     }
 
     /// Layout `n` of the player's is called `name` from now on, numbered when another is already.
@@ -1678,6 +1688,19 @@ mod tests {
         paint_at(&mut s, DESK.0, DESK.1);
         press(&mut s, Wn::Forget(1));
         assert_eq!(names(&s), ["Late"]);
+        // Nor is one of ours that only looks the same, once the other let the one touched go.
+        let same = s.create.shelf.choices.desk("Late").unwrap().clone();
+        s.create.shelf.choices.keep_desk("Late 2", same);
+        s.create.shelf.choices.save();
+        paint_at(&mut s, DESK.0, DESK.1);
+        other(&|v| v["desks"].as_array_mut().unwrap().retain(|d| d[0] != "Late"));
+        press(&mut s, Wn::Forget(0));
+        assert_eq!(names(&s), ["Late 2"]);
+        press(&mut s, Wn::Name(0));
+        s.type_text("Late");
+        s.with_create(|c, _| c.typed_end(true));
+        assert_eq!(names(&s), ["Late"]);
+        paint_at(&mut s, DESK.0, DESK.1);
         // The other fills the list and turns the autosave on.
         s.create.shelf.choices.every = 0;
         s.create.shelf.choices.save();
@@ -1692,6 +1715,30 @@ mod tests {
         assert!(s.create.shelf.choices.every == 30 && s.create.dirty, "edits made while it was off are written");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_layout_reads_back_from_its_file_to_the_last_digit() {
+        let mut odd = 0;
+        for room in 200..2000 {
+            for part in [room / 2 - 2, room / 3, room / 7] {
+                let share = part as f32 / (room - 4) as f32;
+                let mut a = Stand::one(RACK);
+                a.docked = Node::two(true, share, Node::View(RACK), Node::View(MIXER));
+                a.lifted.push(Lifted {
+                    view: SONG,
+                    at: Rect::new(share * 900.0, 1.0 / share, 400.1, 300.7),
+                    out: false,
+                });
+                let v = a.to_json();
+                let back: Value = serde_json::from_str(&v.to_string()).unwrap();
+                assert_eq!(back, v);
+                assert_eq!(Stand::from_json(&back), Some(a));
+                let wide = json!(f64::from(share));
+                odd += usize::from(serde_json::from_str::<Value>(&wide.to_string()).unwrap() != wide);
+            }
+        }
+        assert!(odd > 0, "told in full they would not");
     }
 
     #[test]

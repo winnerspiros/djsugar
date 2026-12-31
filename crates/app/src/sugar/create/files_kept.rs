@@ -102,8 +102,7 @@ impl Create {
                 }
                 Err(e) => crate::log::note(&format!("Create could not keep the unsaved song: {e}")),
             }
-        } else if let Some(path) =
-            self.shelf.choices.recent.first().map(|r| r.0.clone()).filter(|p| reopen && p.exists())
+        } else if let Some(path) = self.shelf.choices.recent.iter().map(|r| r.0.clone()).find(|p| reopen && p.exists())
         {
             self.open_file(s, path);
         } else if !self.shelf.choices.start.is_empty()
@@ -589,6 +588,28 @@ mod tests {
         assert_eq!(s.create.shelf.backups[0].name, "Three");
         choose(&mut s, List::Backups, 0, Do::Keep);
         assert_eq!(Project::load(&kept.join("Three.json")).unwrap().bpm, 91.0, "and back again");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_last_song_still_there_is_opened_again() {
+        let (mut s, dir) = state("again");
+        save_as(&mut s, "One", 91.0);
+        save_as(&mut s, "Two", 92.0);
+        s.create.shelf.choices.reopen = true;
+        s.create.shelf.choices.save();
+        std::fs::remove_file(dir.join("create/Two.json")).unwrap();
+        let mut next = State::new(None, |_| None, None, 48_000);
+        next.view = crate::state::View::Create;
+        paint_at(&mut next, 1600.0, 1000.0);
+        assert_eq!((&*next.create.project.name, next.create.project.bpm), ("One", 91.0));
+        next.create.shelf.choices.reopen = false;
+        next.create.shelf.choices.save();
+        let mut new = State::new(None, |_| None, None, 48_000);
+        new.view = crate::state::View::Create;
+        paint_at(&mut new, 1600.0, 1000.0);
+        assert!(new.create.path.is_none() && *new.create.project.name != *"One", "a new song when not asked for");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }
