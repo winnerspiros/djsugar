@@ -47,8 +47,9 @@ pub(super) struct Auto {
     /// What each move says in the list: its level, and what makes room.
     said: Vec<(String, String)>,
     jobs: Jobs,
-    /// All that played when it was started, where, and whether something else does by now.
-    cast: (Vec<From>, What),
+    /// What was to be played but not heard as it listened, where, by the pattern's name when it is one, and whether
+    /// something else plays by now.
+    cast: (Vec<From>, What, String),
     joined: bool,
     /// The mix heard is the one after it.
     after: bool,
@@ -87,18 +88,28 @@ impl Auto {
         if self.turned.is_some_and(|at| at_once || crate::clock::elapsed(at) >= REST) {
             self.turned = None;
             let known = balance::found(&self.parts, p).unwrap_or_default();
-            let now = balance::cast(p, self.cast.1);
+            // A pattern may have another place by now, and is told by its name where only one has it.
+            let is = |i: &usize| p.patterns.get(*i).is_some_and(|q| q.name == self.cast.2);
+            let what = match self.cast.1 {
+                What::Pattern(i) if !is(&i) => {
+                    let mut named = (0..p.patterns.len()).filter(is);
+                    named.next().filter(|_| named.next().is_none()).map(What::Pattern)
+                }
+                what => Some(what),
+            };
+            let now = what.map(|what| balance::cast(p, what)).unwrap_or_default();
             self.joined = now.iter().any(|x| !known.contains(x) && !self.cast.0.contains(x));
-            if balance::look_again(&mut self.parts, p) {
+            // With the levels left alone, room is made for where the faders are.
+            if balance::look_again(&mut self.parts, p) || !self.jobs.levels {
                 self.plan();
             }
         }
     }
 }
 
-/// What the engine plays: the project, or a copy of it with the auto mix that is being heard.
-pub(super) fn played<'a>(auto: &'a mut Option<Box<Auto>>, p: &'a Project) -> &'a Project {
-    let Some(a) = auto.as_mut().filter(|a| a.after && !a.moves.is_empty()) else { return p };
+/// What the engine plays: the project, which is of `song`, or a copy of it with the auto mix that is being heard.
+pub(super) fn played<'a>(auto: &'a mut Option<Box<Auto>>, p: &'a Project, song: usize) -> &'a Project {
+    let Some(a) = auto.as_mut().filter(|a| a.after && a.song == song && !a.moves.is_empty()) else { return p };
     a.follow(p, false);
     let Auto { parts, moves, mixed, .. } = &mut **a;
     mixed.get_or_insert_with(|| {
@@ -179,9 +190,14 @@ impl Create {
         }
     }
 
+    /// The mixer section's keys: the strips', or the sheet's while there is an auto mix.
+    pub(super) fn mixer_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        if self.desk.auto.is_some() { self.automix_key(s, key, m) } else { self.mix_key(s, key, m) }
+    }
+
     /// Its sheet's keys: the arrows go between before and after, Enter uses the mix, Escape shuts the roles, then
     /// leaves the mix. The strips under it are out of reach of their own keys.
-    pub(super) fn automix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+    fn automix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         // The files over it have their own.
         let Some(a) = self.desk.auto.as_mut().filter(|_| !self.files) else { return false };
         let there = !a.listening();
@@ -203,7 +219,8 @@ impl Create {
     fn automix_start(&mut self) {
         let watch = Arc::new(Watch::default());
         let (p, what, told) = (self.whole(), self.measured_part(), watch.clone());
-        let cast = (balance::cast(&p, what), what);
+        let name = if let What::Pattern(i) = what { p.patterns[i].name.clone() } else { String::new() };
+        let cast = (balance::cast(&p, what), what, name);
         let slot = aside("create-automix", move || balance::listen(&p, what, &told));
         self.desk.auto = Some(Box::new(Auto {
             job: Some((watch, slot)),
@@ -242,6 +259,7 @@ impl Create {
             self.desk.auto = None;
             return say(s, "Auto mix needs at least two parts that play".into());
         }
+        a.cast.0.retain(|x| parts.iter().all(|q| q.from != *x));
         a.parts = parts;
         a.plan();
     }
@@ -257,7 +275,16 @@ impl Create {
         }
     }
 
-    pub(super) fn automix_sheet(&mut self, p: &mut Painter, s: &mut State, r: Rect, a: &Auto) {
+    /// The mixer while there is an auto mix: its tool alone, as the sheet covers what the others work on, and the sheet.
+    pub(super) fn automix_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let Some(auto) = self.desk.auto.take() else { return };
+        p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
+        let head = self.tool_row(p, s, r, &[("Auto mix", true, Cr::Mix(Mx::Auto(Am::Go)))]).1;
+        self.automix_sheet(p, s, Rect::new(r.x, r.y + head, r.w, r.h - head), &auto);
+        self.desk.auto = Some(auto);
+    }
+
+    fn automix_sheet(&mut self, p: &mut Painter, s: &mut State, r: Rect, a: &Auto) {
         let t = |x: Am| Target::Create(Cr::Mix(Mx::Auto(x)));
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         if let Some((watch, _)) = &a.job {
@@ -399,7 +426,7 @@ mod tests {
     /// Whether what the engine plays is the project as it is.
     fn plain(s: &mut State) -> bool {
         let c = &mut s.create;
-        *played(&mut c.desk.auto, &c.project) == c.project
+        *played(&mut c.desk.auto, &c.project, c.history.song) == c.project
     }
 
     #[test]
@@ -429,7 +456,7 @@ mod tests {
         tap(&mut s, am(Am::Job(0)));
         let heard = {
             let c = &mut s.create;
-            played(&mut c.desk.auto, &c.project).strips.clone()
+            played(&mut c.desk.auto, &c.project, c.history.song).strips.clone()
         };
         // With the files open over it, no key goes to it.
         s.create.files = true;
@@ -462,14 +489,14 @@ mod tests {
             c.project.track_mut(4).name = "Later".into();
         });
         let c = &mut s.create;
-        let now = played(&mut c.desk.auto, &c.project);
+        let now = played(&mut c.desk.auto, &c.project, c.history.song);
         assert!(now.patterns[0].steps[0][1] == 90 && now.strips != c.project.strips, "both are heard");
         // A ride drawn for the kick meanwhile is left to it, and the sheet says so.
         let knob = ParamId::new(0, djsugar_studio::param::Slot::Source, crate::create::CHANNEL_VOLUME);
         let points = vec![crate::create::Point::new(0.0, 0.5)];
         c.edit();
         c.project.clips.push(Clip::new(1, 0, 16, Kind::Automation { param: knob, points }));
-        played(&mut c.desk.auto, &c.project);
+        played(&mut c.desk.auto, &c.project, c.history.song);
         let a = c.desk.auto.as_ref().unwrap();
         assert!(a.moves[0].level == 0.0 && a.said[0].1.contains("automated"), "{:?}", a.said[0]);
         s.with_create(|c, _| c.history.undo(&mut c.project));

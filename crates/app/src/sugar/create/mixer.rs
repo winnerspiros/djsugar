@@ -764,9 +764,6 @@ impl Create {
     /// The mixer's keys: the strip beside chosen by the arrows, muted by M, soloed by S, routed by R, removed by
     /// Delete, moved by Alt and an arrow.
     pub(super) fn mix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
-        if self.desk.auto.is_some() {
-            return self.automix_key(s, key, m);
-        }
         let i = self.chosen();
         match key {
             Key::Left if m.alt => self.strip_tool(s, i, Tool::Left),
@@ -961,10 +958,13 @@ impl Create {
         }
         self.desk.panes = [Rect::default(); PANES];
         self.desk.hand.start();
+        if self.desk.auto.is_some() {
+            return self.automix_page(p, s, r);
+        }
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         let together = self.desk.linking && self.desk.linked.iter().any(|&i| i > 0);
         let mut tools = vec![
-            ("Auto mix", self.desk.auto.is_some(), Cr::Mix(Mx::Auto(Am::Go))),
+            ("Auto mix", false, Cr::Mix(Mx::Auto(Am::Go))),
             ("Add insert", false, Cr::Mix(Mx::Add)),
             ("Routing", self.desk.routes, Cr::Mix(Mx::Routes)),
             ("Link", self.desk.linking, Cr::Mix(Mx::Link)),
@@ -972,24 +972,14 @@ impl Create {
             ("Mixes", self.desk.ask == Some(Ask::Mixes), Cr::Mix(Mx::Ask(Ask::Mixes))),
             (HOLDS[self.desk.hold].0, false, Cr::Mix(Mx::Hold)),
         ];
-        if self.desk.auto.is_some() {
-            // Its sheet covers what the others work on.
-            tools.truncate(1);
-        } else {
-            if self.desk.routes {
-                tools.insert(3, (if self.desk.map { "As a grid" } else { "As a map" }, false, Cr::Mix(Mx::Map)));
-            }
-            if together {
-                tools.insert(1, ("Group", false, Cr::Mix(Mx::Group(groups::Gp::Make))));
-            }
+        if self.desk.routes {
+            tools.insert(3, (if self.desk.map { "As a grid" } else { "As a map" }, false, Cr::Mix(Mx::Map)));
+        }
+        if together {
+            tools.insert(1, ("Group", false, Cr::Mix(Mx::Group(groups::Gp::Make))));
         }
         let head = self.tool_row(p, s, r, &tools).1;
         let r = Rect::new(r.x, r.y + head, r.w, r.h - head);
-        if let Some(auto) = self.desk.auto.take() {
-            self.automix_sheet(p, s, r, &auto);
-            self.desk.auto = Some(auto);
-            return;
-        }
         self.panes(p, s, r);
         self.strip_over(p, s, r);
         self.slot_over(p, s, r);

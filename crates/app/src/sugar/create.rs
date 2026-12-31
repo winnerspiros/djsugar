@@ -857,7 +857,7 @@ impl Create {
             && let Some(live) = &mut self.live
         {
             live.plan(plan);
-            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
+            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project, self.history.song), what);
             live.play();
             self.started();
         }
@@ -912,7 +912,10 @@ impl Create {
             self.project = moved.project;
         }
         if let Some(live) = &mut self.live {
-            live.sync(self.rec.heard(mixer_auto::played(&mut self.desk.auto, &self.project), self.clip), what);
+            live.sync(
+                self.rec.heard(mixer_auto::played(&mut self.desk.auto, &self.project, self.history.song), self.clip),
+                what,
+            );
         }
         self.transport_tick();
         self.aim_keys();
@@ -1390,7 +1393,7 @@ impl Create {
             Key::Escape if self.files => self.files = false,
             Key::Char('l') if !m.ctrl => self.press(s, Cr::Mode),
             Key::Escape if self.wave_back() || self.fx_back(s) => {}
-            _ if self.section == MIXER && self.mix_key(s, key, m) => {}
+            _ if self.section == MIXER && self.mixer_key(s, key, m) => {}
             Key::Delete | Key::Backspace => self.delete(),
             Key::Char(c @ '1'..='5') if !m.ctrl => self.section = c as u8 - b'1',
             _ => return false,
