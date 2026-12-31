@@ -683,6 +683,37 @@ fn a_dropped_sound_goes_where_it_is_let_go_and_never_onto_a_locked_track() {
 }
 
 #[test]
+fn a_slice_turned_round_or_fitted_plays_the_same_part_of_its_sound() {
+    let dir = std::env::temp_dir().join(format!("create-slice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Tune.wav");
+    // Eight seconds: 64 steps at 120.
+    std::fs::write(&path, crate::sounds::wav(2, 8_000, &vec![0.1; 8 * 8_000 * 2])).unwrap();
+    let mut s = song(DESK);
+    s.create.project.bpm = 120.0;
+    s.create.project.clips = vec![Clip { offset: 8, tempo: 60.0, ..Clip::new(1, 0, 16, Kind::Audio(path)) }];
+    s.create.choose(vec![0], Some(0));
+    paint_at(&mut s, DESK.0, DESK.1);
+    let from = std::time::Instant::now();
+    while s.create.list.waves.busy() && from.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.create.list.waves.collect();
+    }
+    let at = |s: &State| (s.create.project.clips[0].offset, s.create.project.clips[0].len);
+    clip(&mut s, Ct::Reverse);
+    assert_eq!(at(&s), (40, 16), "steps 8 to 24 are 40 from the end");
+    clip(&mut s, Ct::Reverse);
+    assert_eq!(at(&s), (8, 16));
+    // Fitted, a sound of 60 beats a minute goes twice as fast at 120.
+    clip(&mut s, Ct::Fit);
+    assert_eq!(at(&s), (4, 16), "a second in, as before");
+    s.create.project.clips[0].speed = 2.0;
+    clip(&mut s, Ct::Plain);
+    assert_eq!(at(&s), (8, 16));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_line_stays_in_time_as_its_clip_is_pulled_and_goes_with_it_when_stretched() {
     let mut s = song(DESK);
     let param = ParamId::new(1, Slot::Strip, STRIP_PAN);
