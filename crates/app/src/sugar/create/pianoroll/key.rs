@@ -48,7 +48,43 @@ pub fn find(notes: impl Iterator<Item = Note>) -> Option<(u8, usize)> {
     best.map(|(_, root, scale)| (root as u8, scale))
 }
 
+/// Where `pitch` goes when the song's key (first note and scale of [`SCALES`]) changes `from` one `to` another:
+/// with the first note by the shorter way round, and to the same step of a new scale that has as many steps
+/// (major to minor lowers the third, sixth and seventh). A note between two steps stays as far over the lower.
+pub fn rekeyed(pitch: u8, from: (u8, usize), to: (u8, usize)) -> u8 {
+    let round = (i32::from(to.0) - i32::from(from.0)).rem_euclid(12);
+    let shift = if round > 6 { round - 12 } else { round };
+    let (old, new) = (SCALES[from.1.min(SCALES.len() - 1)].1, SCALES[to.1.min(SCALES.len() - 1)].1);
+    let over = (i32::from(pitch) - i32::from(from.0)).rem_euclid(12);
+    let step = old.iter().rposition(|&s| i32::from(s) <= over).filter(|_| old.len() == new.len());
+    let new_over = step.map_or(over, |i| (i32::from(new[i]) + over - i32::from(old[i])).min(11));
+    let mut key = i32::from(pitch) - over + new_over + shift;
+    // Past either end of the keyboard, the nearest octave that holds it.
+    while key > 127 {
+        key -= 12;
+    }
+    while key < 0 {
+        key += 12;
+    }
+    key as u8
+}
+
 impl Create {
+    /// The key has changed from `was`: with NOTES MOVE WITH THE KEY on, every pitched channel's notes in every
+    /// pattern go with it.
+    pub(super) fn roll_rekey(&mut self, was: (u8, usize)) {
+        let to = (self.project.root % 12, self.project.scale);
+        if !self.roll.rekey || was == to {
+            return;
+        }
+        let p = &mut self.project;
+        for (c, notes) in p.patterns.iter_mut().flat_map(|pat| pat.notes.iter_mut().enumerate()) {
+            if p.channels.get(c).is_some_and(|ch| ch.pitched()) {
+                notes.iter_mut().for_each(|n| n.pitch = rekeyed(n.pitch, was, to));
+            }
+        }
+    }
+
     /// Sets the song's key from the notes of every pattern, those of drums and kits left out, and says what it
     /// found.
     pub(super) fn roll_find_key(&mut self) {
@@ -85,6 +121,22 @@ mod tests {
         assert_eq!(key(&tune(&[69, 71, 72, 74, 76, 77, 79, 81])), Some((9, "Minor")), "the same notes from A");
         assert_eq!(key(&tune(&[62, 66, 69, 67, 71, 74, 69, 73, 76, 62])), Some((2, "Major")), "D, G and A chords");
         assert_eq!(key(&tune(&[64, 67, 71, 69, 72, 76, 71, 74, 78, 64])), Some((4, "Minor")), "Em, Am, Bm");
+    }
+
+    #[test]
+    fn notes_go_with_a_new_first_note_and_to_the_same_steps_of_a_new_scale() {
+        let (major, minor) = (1, 2);
+        let moved = |keys: &[u8], from, to| keys.iter().map(|&k| rekeyed(k, from, to)).collect::<Vec<_>>();
+        assert_eq!(moved(&[60, 64, 67], (0, major), (2, major)), [62, 66, 69], "C to D");
+        assert_eq!(moved(&[60, 64, 67], (0, major), (7, major)), [55, 59, 62], "to G the shorter way, down");
+        assert_eq!(moved(&[60, 64, 67], (0, major), (6, major)), [66, 70, 73]);
+        assert_eq!(moved(&[60, 62, 64, 65, 67, 69, 71], (0, major), (0, minor)), [60, 62, 63, 65, 67, 68, 70]);
+        assert_eq!(moved(&[63, 68, 70], (0, minor), (0, major)), [64, 69, 71], "and back");
+        assert_eq!(moved(&[61, 66], (0, major), (0, minor)), [61, 66], "between two steps a note stays over the lower");
+        assert_eq!(moved(&[64], (0, major), (9, minor)), [60], "C major to A minor: the third is the third");
+        assert_eq!(moved(&[60, 64], (0, major), (0, 0)), [60, 64], "a scale of other steps moves nothing");
+        assert_eq!(moved(&[127, 0], (0, major), (2, major)), [117, 2]);
+        assert_eq!(moved(&[1], (0, major), (10, major)), [11], "none off the keyboard");
     }
 
     #[test]

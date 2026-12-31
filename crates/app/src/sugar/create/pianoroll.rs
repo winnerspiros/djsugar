@@ -182,6 +182,8 @@ pub enum Pr {
     Copying,
     /// The song's key told from its notes.
     FindKey,
+    /// Notes go with the key when it is changed.
+    Rekey,
 }
 
 /// The part of a note touched.
@@ -419,6 +421,8 @@ pub struct Roll {
     pub presets: Vec<(String, [i32; KNOBS])>,
     /// Notes sent to another channel leave a copy here.
     pub copying: bool,
+    /// Every pitched channel's notes go with the song's key when it is changed.
+    pub rekey: bool,
     /// Asked to write a sound down, and the writing under way.
     asked: bool,
     listening: Option<Writing>,
@@ -504,6 +508,7 @@ impl Default for Roll {
             told: None,
             presets: Vec::new(),
             copying: false,
+            rekey: false,
             asked: false,
             listening: None,
             deaf: false,
@@ -1270,6 +1275,7 @@ impl Create {
                 | Pr::Replace
                 | Pr::LoopSpan
                 | Pr::Copying
+                | Pr::Rekey
                 | Pr::Preset(_)
                 | Pr::KeepKnobs
                 | Pr::Aloud
@@ -1293,12 +1299,16 @@ impl Create {
             }
             Pr::Root(n) => {
                 self.roll_edit();
-                self.project.root = n % 12;
+                let was = (std::mem::replace(&mut self.project.root, n % 12) % 12, self.project.scale);
+                self.roll_rekey(was);
             }
             Pr::Scale(n) => {
                 self.roll_edit();
-                self.project.scale = usize::from(n).min(SCALES.len() - 1);
+                let to = usize::from(n).min(SCALES.len() - 1);
+                let was = (self.project.root % 12, std::mem::replace(&mut self.project.scale, to));
+                self.roll_rekey(was);
             }
+            Pr::Rekey => self.roll.rekey ^= true,
             Pr::Lock => self.roll.lock ^= true,
             Pr::Chord(n) => self.roll.chord = usize::from(n).min(CHORDS.len() - 1),
             Pr::Voicing(n) => self.roll.voicing = usize::from(n),
@@ -2860,6 +2870,33 @@ mod tests {
         s.create.roll_do(Pr::SendTo(4));
         s.create.roll_do(Pr::SendTo(99));
         assert_eq!(there(&s).len(), 5, "to itself or to no channel nothing goes");
+    }
+
+    #[test]
+    fn notes_move_with_the_key_when_asked() {
+        let mut s = open(DESK, &[(0, 4, 60), (4, 4, 64), (8, 4, 67)]);
+        (s.create.project.root, s.create.project.scale) = (0, 1);
+        let drum = s.create.project.channels.iter().position(|c| !c.pitched()).expect("a drum");
+        s.create.project.patterns[0].notes[drum] = vec![Note::new(0, STEP, 60, 100)];
+        swipe(&mut s, Pr::Root(2), &[(0.0, 0.0)]);
+        assert_eq!(notes(&s), [(0, 4, 60), (4, 4, 64), (8, 4, 67)], "off, a new key moves nothing");
+        undo(&mut s);
+        swipe(&mut s, Pr::Menu(Menu::Key), &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert!(s.rect_of(Target::Create(Cr::Roll(Pr::Rekey))).is_some(), "the list has it");
+        swipe(&mut s, Pr::Rekey, &[(300.0, 300.0)]);
+        swipe(&mut s, Pr::Root(2), &[(300.0, 300.0)]);
+        assert_eq!(notes(&s), [(0, 4, 62), (4, 4, 66), (8, 4, 69)], "up to D");
+        assert_eq!(s.create.project.patterns[0].notes[drum][0].pitch, 60, "a drum's key is its sound");
+        swipe(&mut s, Pr::Scale(2), &[(300.0, 300.0)]);
+        assert_eq!(notes(&s), [(0, 4, 62), (4, 4, 65), (8, 4, 69)], "minor: the third comes down");
+        undo(&mut s);
+        undo(&mut s);
+        assert_eq!(
+            (notes(&s)[1], s.create.project.root, s.create.project.scale),
+            ((4, 4, 64), 0, 1),
+            "undo, key and notes"
+        );
     }
 
     #[test]

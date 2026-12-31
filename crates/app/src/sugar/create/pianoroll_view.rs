@@ -380,6 +380,7 @@ impl Create {
                     one("Lock to scale", roll.lock, Pr::Lock),
                     one("Fit notes", false, Pr::Quick(Quick::ToScale)),
                     one("Find the key", false, Pr::FindKey),
+                    one("Notes move with the key", roll.rekey, Pr::Rekey),
                 ];
                 vec![
                     ("Key", names(&NAMES, self.project.root.into(), Pr::Root)),
