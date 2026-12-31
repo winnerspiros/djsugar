@@ -7,6 +7,7 @@ pub mod borrow;
 pub mod browse;
 pub mod bundle;
 pub mod cue;
+pub mod ear;
 pub mod export;
 pub mod file;
 pub mod gear;
