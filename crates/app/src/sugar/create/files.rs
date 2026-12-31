@@ -12,7 +12,7 @@ use super::files_kept::{Do, Left};
 use super::kit::{self, BODY, CAPTION, S1, S2, S3, SMALL, SUGAR, TEXT3, TOUCH};
 use super::{Cr, Create, Grab, Named, RACK, ROW, say, stem};
 use crate::create::keeper::{Choices, Saver};
-use crate::create::{Project, TEMPLATES, bundle, file, file_name, import, next_version, projects_dir, template};
+use crate::create::{ABOUT, Project, TEMPLATES, bundle, file, file_name, import, next_version, projects_dir, template};
 use crate::state::{State, Target};
 use crate::sugar::hit;
 
@@ -413,7 +413,7 @@ impl Create {
         let open = self.path.as_deref();
         let sh = &mut self.shelf;
         let start = |n: &str, or: &'static str| if sh.choices.start == n { "New songs start from it" } else { or };
-        let ours = TEMPLATES.iter().map(|n| Row::new(n, start(n, "")));
+        let ours = TEMPLATES.iter().zip(ABOUT).map(|(n, about)| Row::new(n, start(n, about)));
         let own = sh.own.iter().map(|k| Row::new(&k.name, start(&k.name, "Yours")));
         let mut rows: Vec<Row> = ours.chain(own).collect();
         menus(&mut rows, List::New, &naming);
@@ -602,11 +602,12 @@ fn list(
             List::Patterns => (kit::Icon::Pattern, kit::NOTE),
         };
         kit::row(p, s, Rect::new(r.x, top, r.w, low - top), row.lit, t);
-        let whole = low - top >= ROW - 4.5;
-        if whole && of != List::Steps {
-            kit::badge(p, Rect::new(r.x + S2, ry + 9.0, 30.0, 30.0), mark, hue);
-        } else if whole {
-            kit::icon(p, (r.x + 23.0, ry + ROW * 0.5), 6.5, mark, hue);
+        let mid = ry + ROW * 0.5;
+        let shows = |half: f32| mid - half >= r.y && mid + half <= end;
+        if of != List::Steps && shows(15.0) {
+            kit::badge(p, Rect::new(r.x + S2, mid - 15.0, 30.0, 30.0), mark, hue);
+        } else if of == List::Steps && shows(7.0) {
+            kit::icon(p, (r.x + 23.0, mid), 6.5, mark, hue);
         }
         let ink = if row.faint { TEXT3 } else { BODY.colour };
         let x = r.x + 48.0;

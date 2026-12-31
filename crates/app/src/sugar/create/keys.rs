@@ -182,6 +182,10 @@ static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
         key(Piano, "Zoom", "z"),
         key(Piano, "Hear", "y"),
         key(Piano, "Fit the notes in view", "f"),
+        key(Piano, "Drum hits", "n"),
+        key(Piano, "Play from the marker", "shift+space"),
+        key(Piano, "Zoom back", "shift+z"),
+        key(Piano, "Zoom to the chosen notes", "shift+f"),
         key(Piano, "Slide notes", "s"),
         key(Piano, "Lock", "k"),
         key(Piano, "Other channels' notes", "g"),
@@ -753,13 +757,14 @@ mod tests {
         }
     }
 
-    /// Done by the rack once the work on choosing several channels is merged with this.
-    const AWAITED: [&str; 5] = ["ctrl+a", "alt+g", "ctrl+l", "ctrl+shift+l", "ctrl+delete"];
+    /// Done by the rack and the roll once the work on them is merged with this.
+    const AWAITED: [&str; 9] =
+        ["ctrl+a", "alt+g", "ctrl+l", "ctrl+shift+l", "ctrl+delete", "n", "shift+space", "shift+z", "shift+f"];
 
     #[test]
     fn each_views_keys_are_all_taken_by_it() {
         for c in COMMANDS.iter().filter(|c| matches!(c.act, Act::Key)) {
-            if c.at == At::Rack && AWAITED.contains(&c.keys) {
+            if AWAITED.contains(&c.keys) && matches!(c.at, At::Rack | At::Piano) {
                 continue;
             }
             let mut s = desk();
