@@ -218,10 +218,11 @@ pub fn spans(track: &Track, bank: &Bank, tempo: &TempoMap, rate: f32) -> Vec<Spa
         if end <= start || s.is_empty() {
             continue;
         }
-        let step = if (s.rate - rate).abs() < 0.5 { 1.0 } else { f64::from(s.rate / rate) };
-        let step = step * 2f64.powf(f64::from(a.tune) / 12.0);
-        let (from, step) =
-            if a.reverse { ((s.len() - 1) as f64 - a.offset as f64, -step) } else { (a.offset as f64, step) };
+        // At the song's rate from here on, the offset too.
+        let offset = a.offset as f64 * f64::from(rate / s.rate);
+        let s = crate::sample::at_rate(s, rate);
+        let step = 2f64.powf(f64::from(a.tune) / 12.0);
+        let (from, step) = if a.reverse { ((s.len() - 1) as f64 - offset, -step) } else { (offset, step) };
         let (pl, pr) = crate::dsp::pan_gains(a.pan);
         let gain = crate::dsp::db_to_gain(a.gain_db) * std::f32::consts::SQRT_2;
         // Fades that would cross meet instead.
@@ -237,7 +238,7 @@ pub fn spans(track: &Track, bank: &Bank, tempo: &TempoMap, rate: f32) -> Vec<Spa
             right: gain * pr,
             fade_in: Fade { frames: fade_in, ease: a.fade_in.1 },
             fade_out: Fade { frames: fade_out, ease: a.fade_out.1 },
-            sample: s.clone(),
+            sample: s,
         });
     }
     out.sort_by_key(|s| s.start);
