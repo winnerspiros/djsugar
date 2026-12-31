@@ -15,11 +15,13 @@ use super::kit::{self, Look, TOUCH};
 use super::{Cr, Create, Grid, SONG, hit, say};
 use crate::create::render::{self, TICK};
 use crate::create::sound::Edit;
+use crate::create::takes::Stack;
 use crate::create::{Clip, Kind, Project, STEP, Sound};
 use crate::state::{State, Target};
 use crate::sugar::fade;
 
 pub mod booth;
+pub mod lanes;
 mod tape;
 
 use booth::{Beat, Hear, When};
@@ -56,6 +58,9 @@ pub enum Rc {
     Measure,
     /// What came in before Record was pressed, into the editor.
     Catch,
+    /// The chosen clip's takes in lanes under the song, opened and shut, and what is done in them.
+    Takes,
+    Lane(lanes::Ln),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +161,8 @@ impl Hearing {
 const ON: u32 = 14_400;
 /// The level's strip over the recorder's buttons.
 const METER: f32 = 6.0;
+/// A song this high has room for the recorder and the takes at once.
+const BOTH: f32 = 560.0;
 /// How long a probe is listened for.
 const PROBED: std::time::Duration = std::time::Duration::from_millis(1_300);
 /// The most bars played before a punch in.
@@ -192,7 +199,13 @@ pub struct Recorder {
     late: Vec<(String, f64)>,
     level: f32,
     columns: Vec<f32>,
+    pub lanes: lanes::Lanes,
+    /// The song as it was, with the clip chosen, and as it is heard with one take alone.
+    alone: Option<Box<Alone>>,
 }
+
+/// What one take heard alone was made from: the song, the clip and the take; and the song it made.
+type Alone = ((Project, Option<usize>, Option<usize>), Option<Project>);
 
 impl Default for Recorder {
     fn default() -> Self {
@@ -217,6 +230,8 @@ impl Default for Recorder {
             late: Vec::new(),
             level: 0.0,
             columns: Vec::new(),
+            lanes: lanes::Lanes::default(),
+            alone: None,
         }
     }
 }
@@ -244,7 +259,7 @@ impl Recorder {
     }
 
     pub fn busy(&self) -> bool {
-        self.tape.is_some()
+        self.tape.is_some() || self.lanes.busy()
     }
 
     pub fn level(&self) -> f32 {
@@ -320,9 +335,21 @@ impl Recorder {
         }
     }
 
-    /// The project to play: `p`, but for what a take is recorded over.
-    pub fn heard<'a>(&'a mut self, p: &'a Project) -> &'a Project {
-        let Some(t) = &mut self.taking else { return p };
+    /// The project to play, with clip `chosen`: `p`, but for what a take is recorded over, or a take heard alone.
+    pub fn heard<'a>(&'a mut self, p: &'a Project, chosen: Option<usize>) -> &'a Project {
+        if self.lanes.alone.is_none() || !self.lanes.open {
+            self.alone = None;
+        }
+        let Some(t) = &mut self.taking else {
+            let take = self.lanes.alone.filter(|_| self.lanes.open);
+            if take.is_none() {
+                return p;
+            }
+            if self.alone.as_ref().is_none_or(|a| (a.0.1, a.0.2) != (chosen, take) || a.0.0 != *p) {
+                self.alone = Some(Box::new(((p.clone(), chosen, take), self.lanes.solo(p, chosen))));
+            }
+            return self.alone.as_ref().and_then(|a| a.1.as_ref()).unwrap_or(p);
+        };
         let Dest::Song(Some(i)) = t.dest else { return p };
         if t.quiet.as_ref().is_none_or(|q| q.0 != *p) {
             t.quiet = without(p, i, t.kept).map(|q| Box::new((p.clone(), q)));
@@ -398,72 +425,37 @@ fn lay(
     Some(Laid { origin, span, takes: takes.collect() })
 }
 
-/// The takes `files` (which start at `origin`) put on the song over `span`: into clip `on` where it lies, which is
+/// The takes `files` (which start at `origin`) put on the song over `span`: into the performance clip `on` is of,
 /// cut there so the rest of it plays on as it did, or as a clip of their own on a track with room. The last take
 /// plays, the others wait behind it. Gives the clip.
 fn put(p: &mut Project, on: Option<usize>, files: Vec<PathBuf>, origin: u32, (from, to): (u32, u32)) -> usize {
-    let (Some(last), over) = (files.last().cloned(), on.and_then(|i| p.clips.get(i).cloned())) else {
-        return on.unwrap_or_default();
-    };
-    let Some((i, c, was)) = over.and_then(|c| match &c.kind {
-        Kind::Audio(was) => Some((on?, c.clone(), was.clone())),
-        _ => None,
-    }) else {
-        let free = |t: &usize| p.clips.iter().all(|c| c.track != *t || c.at >= to || c.at + c.len <= from);
-        let track = (0..).find(free).unwrap_or_default();
-        let mut c = Clip::new(track, from, to - from, Kind::Audio(last));
-        c.offset = from - origin;
-        c.takes = files;
-        p.clips.push(c);
-        return p.clips.len() - 1;
-    };
-    let end = c.at + c.len;
-    let mut mid = c.cut_front(from - c.at);
-    // A take may run on past the clip's end; one inside it leaves the rest.
-    mid.len = to - from;
-    if mid.takes.is_empty() {
-        mid.takes.push(was);
+    if let Some((i, s)) = on.and_then(|i| Some((i, p.stack(i)?))) {
+        return p.add_takes(i, &s, files, (from * STEP, to * STEP));
     }
-    mid.takes.extend(files);
-    mid.kind = Kind::Audio(last);
-    if to < end {
-        mid.fades.1 = 0;
-        p.clips.push(c.cut_front(to - c.at));
-    }
-    if from > c.at {
-        p.clips[i].len = from - c.at;
-        p.clips[i].fades = (c.fades.0.min(from - c.at), 0);
-        p.clips.push(mid);
-        return p.clips.len() - 1;
-    }
-    mid.fades.0 = c.fades.0.min(mid.len);
-    p.clips[i] = mid;
-    i
+    let Some(last) = files.last().cloned() else { return 0 };
+    let free = |t: &usize| p.clips.iter().all(|c| c.track != *t || c.at >= to || c.at + c.len <= from);
+    let track = (0..).find(free).unwrap_or_default();
+    let mut c = Clip::new(track, from, to - from, Kind::Audio(last));
+    c.offset = from - origin;
+    c.takes = files;
+    p.clips.push(c);
+    p.clips.len() - 1
 }
 
-/// Whether takes can go into this clip: an audio one, played as it is, that `span` starts in.
-fn takes_into(c: &Clip, span: (u32, u32)) -> bool {
-    matches!(c.kind, Kind::Audio(_))
-        && !c.reverse
-        && !c.fit
-        && c.speed == 1.0
-        && c.fine == (0, 0, 0)
-        && c.offset <= c.at
-        && c.at <= span.0
-        && span.0 < c.at + c.len
+/// The performance clip `i` is of, when takes from step `from` can go into it: played as it is, from a step of the
+/// song, and not over yet.
+fn takes_into(p: &Project, i: usize, from: u32) -> Option<Stack> {
+    let s = p.stack(i)?;
+    let plain = p.clips[i].speed == 1.0 && s.origin.is_multiple_of(STEP);
+    Some(s).filter(|s| plain && (s.from..s.to).contains(&(from * STEP)))
 }
 
-/// `p` with clip `i` silent over the steps `kept`, which its new take plays in place of; none when the take will
-/// not go into it.
+/// `p` with the performance clip `i` is of silent over the steps `kept`, which its new take plays in place of; none
+/// when the take will not go into it.
 fn without(p: &Project, i: usize, kept: (f64, f64)) -> Option<Project> {
-    let to =
-        if kept.1.is_finite() && kept.1 < f64::from(u32::MAX / STEP) { kept.1.ceil() as u32 } else { u32::MAX / STEP };
-    let from = kept.0 as u32;
-    p.clips.get(i).filter(|c| takes_into(c, (from, to)))?;
+    let s = takes_into(p, i, kept.0 as u32)?;
     let mut p = p.clone();
-    p.cut_clip(i, to * STEP);
-    let mid = if p.cut_clip(i, from * STEP) { p.clips.len() - 1 } else { i };
-    p.clips[mid].mute = true;
+    p.hush(&s, (kept.0 as u32 * STEP, (kept.1 * f64::from(STEP)).min(f64::from(u32::MAX)) as u32));
     Some(p)
 }
 
@@ -537,7 +529,8 @@ impl Create {
         if self.rec.probing.is_some() && t != Rc::Open {
             return;
         }
-        if self.rec.recording() && !matches!(t, Rc::Take | Rc::Hear | Rc::Nudge(_) | Rc::Gain(_)) {
+        let looks = matches!(t, Rc::Hear | Rc::Nudge(_) | Rc::Gain(_) | Rc::Lane(lanes::Ln::More));
+        if self.rec.recording() && !looks && t != Rc::Take {
             return;
         }
         if t == Rc::Take {
@@ -548,6 +541,8 @@ impl Create {
         let r = &mut self.rec;
         match t {
             Rc::Take => {}
+            Rc::Takes => self.lanes_show(s),
+            Rc::Lane(t) => self.lanes_press(s, t),
             Rc::Measure => self.measure(s),
             Rc::Catch => {
                 let Some(t) = &r.tape else { return };
@@ -695,22 +690,24 @@ impl Create {
         let p = &self.project;
         let bar = p.bar_steps().max(1);
         let r = &self.rec;
-        let region = p.looped.filter(|(a, b)| b > a);
+        // With its takes open, another goes over the same part of the song, unless told where.
+        let own = self.lanes_span().filter(|_| r.punch == (false, false) && !(r.looped && p.looped.is_some()));
+        let region = own.or(p.looped.filter(|(a, b)| b > a));
+        let punch = if own.is_some() && !r.looped { (true, true) } else { r.punch };
         let (from, kept, round) = match region.filter(|_| song) {
             Some((a, b)) if r.looped => (a, (f64::from(a), f64::from(b)), (a, b)),
-            Some((a, b)) if r.punch != (false, false) => {
+            Some((a, b)) if punch != (false, false) => {
                 let from = match r.lead {
-                    _ if !r.punch.0 => self.cursor.min(b.saturating_sub(1)),
+                    _ if !punch.0 => self.cursor.min(b.saturating_sub(1)),
                     0 => self.cursor.min(a),
                     n => p.bar_start(a.saturating_sub(bar * n as u32)),
                 };
-                let kept =
-                    (f64::from(if r.punch.0 { a } else { from }), if r.punch.1 { f64::from(b) } else { f64::MAX });
+                let kept = (f64::from(if punch.0 { a } else { from }), if punch.1 { f64::from(b) } else { f64::MAX });
                 (from, kept, (from, from + ON))
             }
             _ => (self.cursor, (f64::from(self.cursor), f64::MAX), (self.cursor, self.cursor + ON)),
         };
-        if song && region.is_none() && (r.looped || r.punch != (false, false)) {
+        if song && region.is_none() && (r.looped || punch != (false, false)) {
             return say(s, "Drag along the ruler for the part to record".into());
         }
         let lead = if song && self.count_in { bar } else { 0 };
@@ -736,7 +733,7 @@ impl Create {
         let (what, plan) = (self.what(), self.plan(true));
         if let Some(live) = &mut self.live {
             live.plan(plan);
-            live.sync(self.rec.heard(&self.project), what);
+            live.sync(self.rec.heard(&self.project, self.clip), what);
             live.play();
         }
         self.hear_back();
@@ -789,10 +786,11 @@ impl Create {
         let all = passes(&t.beats, (out, f64::from(rate)), late, round, latest);
         let laid = |origin| lay((&x, first, rate), &all, &t.clock, t.kept, origin);
         let Some(mut made) = laid(None) else { return say(s, "Stopped before the part to record".into()) };
-        let on = on.filter(|&i| self.project.clips.get(i).is_some_and(|c| takes_into(c, made.span)));
-        if let Some(c) = on.and_then(|i| self.project.clips.get(i)) {
-            // In a clip's stack every take starts where the first does, so a cut piece can play any of them.
-            made = laid(Some(c.at - c.offset)).unwrap_or(made);
+        let into = on.and_then(|i| takes_into(&self.project, i, made.span.0));
+        let on = on.filter(|_| into.is_some());
+        if let Some(stack) = &into {
+            // In a performance every take starts where the first does, so a cut piece can play any of them.
+            made = laid(Some(stack.origin / STEP)).unwrap_or(made);
         }
         let Some(dir) = super::sound::own_dir("takes") else { return say(s, "No room to keep the take".into()) };
         let stamp = super::sound::stamp();
@@ -806,10 +804,14 @@ impl Create {
         }
         self.edit();
         let n = files.len();
-        self.clip = Some(put(&mut self.project, on, files, made.origin, made.span));
+        let i = put(&mut self.project, on, files, made.origin, made.span);
+        self.choose(vec![i], Some(i));
         self.section = SONG;
+        if self.has_takes() {
+            self.rec.lanes.show();
+        }
         let told = if n > 1 {
-            format!("{n} takes are on the song: Take steps through them")
+            format!("{n} takes: sweep across one to use it there")
         } else {
             "The take is on the song".into()
         };
@@ -835,6 +837,7 @@ impl Create {
     /// Follows the input and the song while something records; the song stopped, or played past the punch out,
     /// ends the take.
     pub(super) fn rec_tick(&mut self, s: &mut State) {
+        self.lanes_tick(s);
         // Back from another page, the input let go meanwhile is taken up again.
         if self.rec.tape.as_ref().is_some_and(Tape::is_away) {
             self.line_down();
@@ -879,14 +882,21 @@ impl Create {
 
     /// The song in `r`, with the recorder under it while that is open.
     pub(super) fn song(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        if !self.rec.open {
-            self.playlist(p, s, r);
-            return self.rec_growing(p, self.lanes);
-        }
-        let strip = self.rec_strip(p, r, false);
-        self.playlist(p, s, strip.room);
+        // Room for both on a tall screen; on a low one the takes have the recorder's place.
+        let lanes = self.lanes_high(r.h).filter(|_| self.rec.lanes.open);
+        let strip = self.rec.open && (lanes.is_none() || r.h >= BOTH);
+        let strip = strip.then(|| self.rec_strip(p, r, false));
+        let room = strip.as_ref().map_or(r, |s| s.room);
+        let lanes = lanes.and_then(|_| self.lanes_high(room.h));
+        let song = Rect::new(room.x, room.y, room.w, room.h - lanes.unwrap_or(0.0));
+        self.playlist(p, s, song);
         self.rec_growing(p, self.lanes);
-        self.rec_panel(p, s, strip);
+        if let Some(h) = lanes {
+            self.lanes_panel(p, s, Rect::new(room.x, song.y + song.h, room.w, h), self.lanes);
+        }
+        if let Some(strip) = strip {
+            self.rec_panel(p, s, strip);
+        }
     }
 
     /// The recorder's buttons laid along the foot of `r`, under the song or the `editor`, and the room left over them.
@@ -1086,7 +1096,7 @@ mod tests {
         let mut c = Clip::new(2, 8, 32, Kind::Audio("/a.opus".into()));
         (c.offset, c.fades) = (4, (2, 3));
         p.clips.push(c);
-        assert!(takes_into(&p.clips[0], (16, 24)));
+        assert!(takes_into(&p, 0, 16).is_some() && takes_into(&p, 0, 40).is_none());
         let i = put(&mut p, Some(0), vec!["/b.opus".into(), "/c.opus".into()], 4, (16, 24));
         let mut spans: Vec<_> = p.clips.iter().map(|c| (c.at, c.len, c.offset, c.track, c.fades)).collect();
         spans.sort_unstable();
@@ -1109,7 +1119,7 @@ mod tests {
         let q = without(&p, 0, (8.0, f64::MAX)).unwrap();
         assert!(q.clips.len() == 2 && q.clips[0].mute, "all of it");
         let mut r = Recorder::default();
-        assert!(std::ptr::eq(r.heard(&p), &p), "nothing recorded, the song as it is");
+        assert!(std::ptr::eq(r.heard(&p, None), &p), "nothing recorded, the song as it is");
     }
 
     #[test]
@@ -1220,6 +1230,44 @@ mod tests {
         assert_eq!((c.at, c.len, c.take_of()), (16, 16, Some((4, 4))), "the one before, two whole and the last");
         let _ = std::fs::remove_dir_all(dir);
         crate::store::keep_in(None);
+    }
+
+    #[test]
+    fn another_take_goes_over_all_of_a_comp_and_the_old_one_is_silent_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("create-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::keep_in(Some(dir.clone()));
+        let mut p = project();
+        // A comp of two takes from bar 2 to 3, loud all through; nothing else plays.
+        let files = [0, 1].map(|k| {
+            let path = dir.join(format!("{k}.wav"));
+            std::fs::write(&path, crate::sounds::wav(2, 48_000, &vec![0.5; 48_000 * 6])).unwrap();
+            path
+        });
+        let clip = Clip { takes: files.to_vec(), ..Clip::new(0, 16, 16, Kind::Audio(files[0].clone())) };
+        p.clips.push(clip);
+        p.comp_take(0, 1, (24 * STEP, 32 * STEP));
+        let mut r = rig(p, 0);
+        r.s.create.clip = Some(1);
+        r.press(Rc::Takes);
+        assert!(r.s.create.rec.lanes.open);
+        r.press(Rc::Take);
+        assert_eq!(r.s.create.rec.span().map(|s| s.0), Some(0), "led in by a bar, though no punch was set");
+        r.run(480);
+        assert!(!r.s.create.rec.recording(), "and it ends with the comp");
+        assert!(r.heard[96_000 + 2_000..192_000 - 2_000].iter().all(|x| x.abs() < 1e-3), "silent while sung over");
+        let c = &r.s.create;
+        assert_eq!(c.project.clips.len(), 1, "one piece again");
+        let clip = &c.project.clips[0];
+        assert_eq!((clip.at, clip.len, clip.take_of()), (16, 16, Some((3, 3))));
+        // Two whole rounds more, over the same part, though the song has no loop of its own.
+        r.press(Rc::Loop);
+        r.press(Rc::Take);
+        r.run(460);
+        r.press(Rc::Take);
+        assert_eq!(r.s.create.project.clips[0].takes.len(), 6, "two whole and the last");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

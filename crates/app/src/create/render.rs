@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use djsugar_studio as studio;
-use studio::automation::{Lane, Point, Scale};
+use studio::automation::{Ease, Lane, Point, Scale};
 use studio::fx::{EffectKind, EffectSpec, KeyTap};
 use studio::instrument::sampler::knob;
 use studio::instrument::{DRUM_KEYS, DRUM_PARTS, InstrumentSpec, Kind as Inst};
@@ -18,7 +18,7 @@ use super::pads::Sounds;
 use super::rack::SYNTH_GLIDE;
 use super::song::fade_ease;
 use super::sound::{Edit, Heard, Slicing, hear};
-use super::{Channel, Clip, Ear, Follow, Insert, Kind, NOWHERE, Project, STEP, Sound, effect_kind, play};
+use super::{Channel, Clip, Ear, Follow, Insert, Kind, NOWHERE, Project, STEP, Sound, effect_kind, play, takes};
 
 pub const RATE: u32 = 44_100;
 /// What is let ring after the last note, in seconds.
@@ -450,14 +450,20 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
             true => seconds(at) - seconds(at - offset),
             false => offset as f64 / studio::PPQ as f64 * 60.0 / bpm,
         };
+        // Where a comp goes from one take to the next, the one plays on under the start of the other.
+        let cross = (takes::CROSS * bpm / 60.0 * studio::PPQ as f64) as i64;
+        let audio = || clips.iter().filter(|c| !c.mute);
+        let (goes_on, came) = (audio().any(|b| takes::seam(c, b)), audio().any(|b| takes::seam(b, c)));
+        let len = if goes_on { len + cross } else { len };
         let Some((s, a)) = decoded.clip(c, path, bpm, before, seconds(at + len) - seconds(at)) else { continue };
         let ease = fade_ease(c.curve);
+        let line = (cross, Ease::LINE);
         let a = AudioClip {
             sample: put(&mut sp, &mut bank, path, s),
             gain_db: db(c.gain),
             pan: c.clip_pan,
-            fade_in: (ticks(c.fades.0), ease),
-            fade_out: (ticks(c.fades.1), ease),
+            fade_in: if came { line } else { (ticks(c.fades.0), ease) },
+            fade_out: if goes_on { line } else { (ticks(c.fades.1), ease) },
             ..a
         };
         let id = AUDIO + (c.track % usize::from(CLICK - AUDIO)) as u16;
@@ -813,6 +819,28 @@ mod tests {
         // Told its tempo, it follows that and not what is heard: twice the song's plays at half the speed.
         let told = Clip { fit: true, tempo: 248.0, ..Clip::new(1, 0, 16, Kind::Audio(path.clone())) };
         near(heard(&told)(RATE as usize), 0.5);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_take_gives_way_to_the_next_without_a_click() {
+        let dir = std::env::temp_dir().join(format!("create-seam-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, v: f32| {
+            let path = dir.join(name);
+            std::fs::write(&path, crate::sounds::wav(2, RATE, &vec![v; RATE as usize * 6])).unwrap();
+            path
+        };
+        let (a, b) = (file("a.wav", 0.5), file("b.wav", -0.5));
+        let mut p = Project { bpm: 120.0, clips: Vec::new(), ..Project::default() };
+        p.clips.push(Clip { takes: vec![a.clone(), b], ..Clip::new(0, 0, 16, Kind::Audio(a)) });
+        p.comp_take(0, 1, (8 * STEP, 16 * STEP));
+        let out = render(&p, What::Song, RATE);
+        let at = RATE as usize;
+        let left = |i: usize| out[i * 2];
+        assert!(left(at - 400) > 0.1 && left(at + 800) < -0.1, "{} then {}", left(at - 400), left(at + 800));
+        let step = (at - 400..at + 800).map(|i| (left(i + 1) - left(i)).abs()).fold(0.0, f32::max);
+        assert!(step < 0.01, "a step of {step} at the join");
         let _ = std::fs::remove_dir_all(dir);
     }
 

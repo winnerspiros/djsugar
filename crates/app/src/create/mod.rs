@@ -34,6 +34,7 @@ pub mod strips;
 pub mod surface;
 pub mod sync;
 pub mod synths;
+pub mod takes;
 pub mod tools;
 
 use djsugar_studio::fx::PluginRef;

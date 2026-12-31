@@ -270,6 +270,7 @@ fn edit(t: Ed) -> Option<(Icon, u8)> {
 fn rec(t: Rc) -> Option<(Icon, u8)> {
     Some(match t {
         Rc::Open => (Icon::Mic, 1),
+        Rc::Takes => (Icon::Stems, 1),
         Rc::Take => (Icon::Rec, 0),
         Rc::Inputs => (Icon::Mic, 0),
         Rc::Hear => (Icon::Volume, 0),
