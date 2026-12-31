@@ -2041,7 +2041,17 @@ impl State {
 
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves; the piano roll has its own.
     pub(crate) fn create_key(&mut self, key: Key, m: Mods) -> bool {
-        self.view == View::Create && self.with_create(|c, s| c.key(s, key, m))
+        self.view == View::Create
+            && self.with_create(|c, s| {
+                let now = |c: &Create| (c.history.depth(), c.project.clips.len());
+                let was = now(c);
+                let done = c.key(s, key, m);
+                // What the mouse holds of the song may be gone or elsewhere: it lets go.
+                if c.list.hold.is_some() && now(c) != was {
+                    (c.list.hold, c.touch.lane_edit) = (None, false);
+                }
+                done
+            })
     }
 }
 

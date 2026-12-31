@@ -15,8 +15,8 @@ const LOOP: f32 = 3.0;
 /// How often the project is looked over for sounds to make ready.
 const LOOK: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// A song being split: its name, where the stems will be, and the clip they take the place of.
-pub(super) type Stems = (String, Arc<Mutex<Option<Result<Vec<(String, PathBuf)>, String>>>>, Clip);
+/// A song being split: its name, where the stems will be, the clip they take the place of and the arrangement it is in.
+pub(super) type Stems = (String, Arc<Mutex<Option<Result<Vec<(String, PathBuf)>, String>>>>, Clip, usize);
 
 impl Create {
     /// Fits audio clip `i`, just put down, to the song: at once when the library knows its tempo and key, else as
@@ -31,8 +31,14 @@ impl Create {
             Some(m) if m.bpm > 0.0 => self.fit_clip(s, i, m.bpm, m.key.map(|k| (k.tonic, k.minor)), m.secs),
             _ => {
                 let secs = sugar_decode::seconds(&path).unwrap_or(0.0) as f32;
-                if secs >= LOOP && self.list.waves.heard(&path).is_none() {
-                    self.list.unmatched.push((path, secs));
+                if secs < LOOP {
+                    return;
+                }
+                // Put down before, it has been heard already.
+                match self.list.waves.heard(&path) {
+                    Some((Some(bpm), key)) => self.fit_clip(s, i, bpm as f32, key, secs),
+                    Some((None, _)) => {}
+                    None => self.list.unmatched.push((path, secs)),
                 }
             }
         }
@@ -166,26 +172,37 @@ impl Create {
         });
         if made.is_ok() {
             say(s, format!("Splitting {name} into its stems..."));
-            self.list.stems = Some((name, slot, c));
+            self.list.stems = Some((name, slot, c, self.project.arrangement));
         }
     }
 
     /// Takes finished stems: each on a track of its own under the song's, which heads them as a group.
     pub(super) fn stems_tick(&mut self, s: &mut State) {
-        let Some((_, slot, _)) = &self.list.stems else { return };
+        // Not under a finger, which holds the clips by their places.
+        if self.list.hold.is_some() {
+            return;
+        }
+        let Some((_, slot, ..)) = &self.list.stems else { return };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
-        let Some((name, _, song)) = self.list.stems.take() else { return };
+        let Some((name, _, song, arrangement)) = self.list.stems.take() else { return };
         let stems = match got {
             Ok(v) if !v.is_empty() => v,
             Ok(_) => return say(s, format!("No stems came out of {name}")),
             Err(e) => return say(s, e),
         };
-        // The clip as it stands now, wherever it was moved meanwhile.
+        // The clip itself, or as it stands now, wherever it was moved meanwhile.
         let same = |c: &Clip| c.kind == song.kind && c.offset == song.offset && c.len == song.len;
-        let Some(i) = self.project.clips.iter().position(same) else {
+        let there = self.clips_in(arrangement);
+        let Some(i) = there.iter().position(|c| *c == song).or_else(|| there.iter().position(same)) else {
             return say(s, format!("{name} is not on the song any more"));
         };
         self.edit();
+        self.in_arrangement(arrangement, |c| c.lay_stems(&name, i, &stems));
+        say(s, format!("{name}: {} stems, a track each", stems.len()));
+    }
+
+    /// Puts `stems` in place of clip `i`, the song `name` they were made from.
+    fn lay_stems(&mut self, name: &str, i: usize, stems: &[(String, PathBuf)]) {
         let mut song = self.project.clips.remove(i);
         if song.fit && song.tempo == 0.0 {
             // Heard alone each stem would tell a tempo of its own; they all keep the song's.
@@ -195,7 +212,7 @@ impl Create {
         let top = song.track;
         let head = self.project.track(top);
         for (k, (stem, path)) in stems.iter().enumerate() {
-            let part = stem.strip_prefix(&name).map_or(stem.as_str(), |x| x.trim_start_matches([' ', '-'])).to_owned();
+            let part = stem.strip_prefix(name).map_or(stem.as_str(), |x| x.trim_start_matches([' ', '-'])).to_owned();
             // Drums have no key to move to another.
             let pitch = if part.eq_ignore_ascii_case("drums") { 0.0 } else { song.pitch };
             let track = top + 1 + k;
@@ -209,11 +226,26 @@ impl Create {
         }
         let t = self.project.track_mut(top);
         if t.name.is_empty() {
-            t.name.clone_from(&name);
+            name.clone_into(&mut t.name);
         }
         let from = self.project.clips.len() - stems.len();
         self.choose((from..self.project.clips.len()).collect(), Some(from));
-        say(s, format!("{name}: {} stems, a track each", stems.len()));
+    }
+
+    /// Gives sounds that fill their clips, as no tempo is heard in them, the tempo that comes to: cut or moved on, each
+    /// part then plays what it did.
+    pub(super) fn pin_fills(&mut self) {
+        for i in 0..self.project.clips.len() {
+            let c = &self.project.clips[i];
+            let Kind::Audio(path) = &c.kind else { continue };
+            if !c.fit || c.tempo > 0.0 {
+                continue;
+            }
+            let steps = f64::from(c.offset_ticks() + c.len_ticks()) / f64::from(STEP);
+            if let (Some(w), Some((None, _))) = (self.list.waves.peek(path), self.list.waves.heard(path)) {
+                self.project.clips[i].tempo = (15.0 * steps / w.secs().max(0.01)) as f32;
+            }
+        }
     }
 
     /// Takes the chosen sounds' own tempo as `by` times what it was taken for: they play as many times slower or

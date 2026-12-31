@@ -423,6 +423,7 @@ impl Create {
             return false;
         }
         self.edit();
+        self.pin_fills();
         let clips = &mut self.project.clips;
         let before = clips.len();
         for (i, cuts) in cuts {

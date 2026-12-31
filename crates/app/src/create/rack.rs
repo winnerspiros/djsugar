@@ -672,7 +672,7 @@ impl<T: Clone> Rows for Vec<T> {
 }
 
 /// Where place `k` is after the one at `from` was carried to `to`.
-pub(super) fn carried(k: usize, from: usize, to: usize) -> usize {
+pub fn carried(k: usize, from: usize, to: usize) -> usize {
     match k {
         k if k == from => to,
         k if from < k && k <= to => k - 1,
