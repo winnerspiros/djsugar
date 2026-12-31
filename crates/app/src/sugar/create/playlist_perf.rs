@@ -102,8 +102,7 @@ impl Perf {
         self.voices.retain(|v| v.track != track);
         p.stage.retain(|c| c.track != track || c.at < q);
         for c in p.stage.iter_mut().filter(|c| c.track == track && c.at + c.len > q) {
-            c.len = q - c.at;
-            c.fine.1 = 0;
+            c.resize((q - c.at) * STEP);
         }
         for c in p.clips.iter_mut().filter(|c| c.track == track) {
             c.launched = false;
@@ -244,7 +243,7 @@ impl Perf {
         let end = now.max(0.0) as u32;
         let mut out: Vec<Clip> = self.played.iter().chain(&p.stage).filter(|c| c.at < end).cloned().collect();
         for c in &mut out {
-            c.len = c.len.min(end - c.at);
+            c.resize(c.len_ticks().min((end - c.at) * STEP));
         }
         out.sort_by_key(|c| (c.at, c.track));
         out
@@ -283,6 +282,24 @@ mod tests {
         f.launch(&mut p, 1, Some(41.0));
         assert_eq!(row(&p, 1), [(32, 12)], "launched again, it stops on the next beat");
         assert!(!p.clips[1].launched);
+    }
+
+    #[test]
+    fn a_launched_line_that_is_stopped_keeps_its_shape_until_then() {
+        use crate::create::{Point, level_at};
+        let param = djsugar_studio::param::ParamId::new(1, djsugar_studio::param::Slot::Strip, 0);
+        let points = vec![Point::new(0.0, 0.0), Point::new(1.0, 1.0)];
+        let clips = vec![Clip::new(0, 0, 64, Kind::Automation { param, points })];
+        let (mut p, mut f) = (Project { clips, ..Project::default() }, Perf::default());
+        f.launch(&mut p, 0, None);
+        f.tick(&mut p, 10.0);
+        f.stop(&mut p, Some(10.0));
+        let half = |c: &Clip| match &c.kind {
+            Kind::Automation { points, .. } => (c.len, level_at(points, 8.0 / c.len as f32)),
+            _ => unreachable!(),
+        };
+        assert_eq!(half(&p.stage[0]), (16, 0.125), "an eighth of the way up at step 8, as it was");
+        assert_eq!(half(&f.take(&p, 12.0)[0]), (12, 0.125), "and as it is written down");
     }
 
     #[test]

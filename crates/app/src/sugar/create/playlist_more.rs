@@ -597,6 +597,7 @@ impl Create {
         for &i in &off {
             let c = &mut self.project.clips[i];
             let (at, len) = placed(c);
+            c.resize(len);
             c.set_ticks(at, len, c.offset_ticks());
         }
         say(s, clips_of(off.len()) + " put on the snap");

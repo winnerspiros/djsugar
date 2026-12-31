@@ -1237,10 +1237,7 @@ impl Create {
                 }
                 Some(Edge::Right) => {
                     let new = (len + by).max(least);
-                    c.set_ticks(was.at_ticks(), new as u32, was.offset_ticks());
-                    if let Kind::Automation { points, .. } = &mut c.kind {
-                        *points = reframed(points, was.len_ticks(), 0, new as u32);
-                    }
+                    c.resize(new as u32);
                 }
                 Some(Edge::Left) => {
                     // Audio and patterns uncover what was cut off, as far back as they start; a line is held level.
