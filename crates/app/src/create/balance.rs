@@ -468,7 +468,9 @@ fn clip_of(p: &Project, t: usize) -> Option<(PathBuf, (u32, u32))> {
 
 /// Whether an effect changes the sound of what comes in louder.
 fn drives(x: &Insert) -> bool {
-    let group = super::effect_kind(x.kind).and_then(EffectKind::group);
+    let kind = super::effect_kind(x.kind);
+    // A duck goes by its key.
+    let group = kind.filter(|k| **k != EffectKind::Duck).and_then(EffectKind::group);
     !x.off && (x.plugin.is_some() || matches!(group, Some(Group::Dynamics | Group::Drive)))
 }
 
@@ -549,8 +551,8 @@ impl Part {
                 part.plays = Some(Plays::Sound(ch.sound.clone()));
                 part.gain *= rides_to(p, knob_of(p, id), ch.volume);
                 // Its other outputs are not heard with it, nor moved with its fader.
-                if ch.outputs.iter().any(|o| *o != ch.strip) {
-                    part.held = Some("Plays into several strips");
+                if !ch.outputs.is_empty() {
+                    part.held = Some("Has several outputs of its own");
                     (part.steered, part.slots) = (true, 0);
                 }
                 part.placed |= ch.pan != 0.0;
@@ -1398,13 +1400,17 @@ mod tests {
         p.strips[2].output = NOWHERE;
         assert_eq!(part(&p).held, Some("Heard before its fader"));
         p.channels[4].outputs = vec![3];
-        assert_eq!(part(&p).held, Some("Plays into several strips"));
+        assert_eq!(part(&p).held, Some("Has several outputs of its own"));
+        p.channels[4].outputs = vec![2];
+        assert!(part(&p).held.is_some(), "on its own strip or another's");
         // Into a strip with a compressor, or on through one, it is not made louder.
         let mut q = Project::default();
         let part = |q: &Project, c: usize| Part::new(q, From::Channel(q.engine_ids().0[c])).driven;
         assert_eq!((part(&q, 0), part(&q, 4)), (None, None));
         q.strips[1].inserts[0] = insert(&EffectKind::Compressor, &[]);
         assert_eq!((part(&q, 0), part(&q, 4)), (Some(0.0), None));
+        q.strips[2].inserts[0] = insert(&EffectKind::Duck, &[]);
+        assert_eq!(part(&q, 4), None, "its own duck from the last time is no compressor");
         q.strips[2].output = 1;
         assert_eq!(part(&q, 4), Some(0.0));
         (q.strips[2].output, q.strips[2].inserts[0]) = (0, insert(&EffectKind::Compressor, &[]));
