@@ -36,6 +36,18 @@ impl EffectKind {
             EffectKind::ParamEq => EQ7,
             EffectKind::Multiband => MULTI,
             EffectKind::DeEss => DEESS,
+            EffectKind::Air => AIR,
+            EffectKind::Bass => BASS,
+            EffectKind::Crush => CRUSH,
+            EffectKind::Tape => TAPE,
+            EffectKind::Amp => AMP,
+            EffectKind::Shaper => SHAPER,
+            EffectKind::Plate => PLATE,
+            EffectKind::Shimmer => SHIMMER,
+            EffectKind::Taps => TAPS,
+            EffectKind::Bands => BANDS,
+            EffectKind::Tremolo => TREMOLO,
+            EffectKind::Rotary => ROTARY,
             EffectKind::Plugin(_) => &[],
         }
     }
@@ -60,6 +72,8 @@ const DELAY: &[Preset] = &[
     p("Dotted eighth", &[(1, 0.75), (2, 0.45), (5, 0.3)]),
     p("Ping-pong", &[(1, 0.5), (2, 0.5), (3, 1.0), (5, 0.35)]),
     p("Dub", &[(1, 0.75), (2, 0.8), (4, 1800.0), (5, 0.45)]),
+    p("Worn tape", &[(1, 0.75), (2, 0.65), (4, 3000.0), (6, 200.0), (8, 0.8)]),
+    p("Behind the voice", &[(1, 0.5), (2, 0.5), (3, 1.0), (5, 0.4), (6, 250.0), (7, 0.9)]),
     p("Quarter throw", &[(1, 1.0), (2, 0.6), (4, 4500.0), (5, 0.5)]),
 ];
 const REVERB: &[Preset] = &[
@@ -72,6 +86,7 @@ const REVERB: &[Preset] = &[
 const CHORUS: &[Preset] = &[
     p("Gentle", &[(0, 0.4), (1, 1.5), (4, 0.35)]),
     p("Wide pad", &[(0, 0.25), (1, 5.0), (2, 18.0), (4, 0.8)]),
+    p("Ensemble", &[(0, 0.6), (1, 2.0), (2, 9.0), (4, 0.9), (5, 3.0)]),
     p("Vibrato", &[(0, 5.0), (1, 0.6), (2, 5.0), (3, 0.0), (4, 1.0)]),
 ];
 const COMP: &[Preset] = &[
@@ -171,6 +186,80 @@ const DEESS: &[Preset] = &[
     p("Firm", &[(1, -14.0), (2, 14.0)]),
     p("Low voice", &[(0, 4200.0)]),
     p("Cymbals", &[(0, 8000.0), (1, -12.0), (2, 8.0), (3, 90.0)]),
+];
+const AIR: &[Preset] = &[
+    p("Vocal sheen", &[(0, 7000.0), (1, 0.3), (3, 3.0)]),
+    p("Open the mix", &[(0, 10_000.0), (1, 0.15), (3, 1.5)]),
+    p("Dull sample", &[(0, 4000.0), (1, 0.9), (3, 6.0)]),
+];
+const BASS: &[Preset] = &[
+    p("Small speakers", &[(1, 0.0), (3, 0.7)]),
+    p("Sub under", &[(0, 80.0), (1, 2.0), (2, 0.6), (3, 0.0)]),
+    p("Big", &[(0, 70.0), (1, 7.0), (2, 0.25), (3, 0.3), (5, -3.0)]),
+];
+const CRUSH: &[Preset] = &[
+    p("Old sampler", &[(0, 12.0), (1, 26_040.0), (4, 1.0)]),
+    p("Game console", &[(0, 4.0), (1, 8000.0)]),
+    p("Broken clock", &[(0, 8.0), (1, 6000.0), (2, 0.8)]),
+];
+const TAPE: &[Preset] = &[
+    p("Studio reel", &[(0, 4.0), (2, 0.1), (3, 0.03), (4, 0.03)]),
+    p("Cassette", &[(0, 9.0), (2, 0.6), (3, 0.35), (4, 0.4), (5, 0.3)]),
+    p("Lo-fi beat", &[(0, 10.0), (1, 3.0), (2, 0.75), (3, 0.6), (4, 0.3), (5, 0.35)]),
+    p("Seasick", &[(2, 0.5), (3, 1.0), (4, 0.5)]),
+];
+const AMP: &[Preset] = &[
+    p("Clean keys", &[(0, 0.0), (1, 0.35), (6, 2.0)]),
+    p("Crunch", &[(1, 0.55)]),
+    p("Lead", &[(0, 2.0), (1, 0.8), (3, 3.0), (5, 0.5)]),
+    p("Bass rig", &[(0, 3.0), (1, 0.5), (2, 3.0), (6, 4.0)]),
+    p("Small and nasty", &[(1, 0.9), (3, 5.0), (6, 1.0)]),
+];
+const SHAPER: &[Preset] = &[
+    p(
+        "Loud and round",
+        &[(0, 0.35), (1, 0.6), (2, 0.75), (3, 0.85), (4, 0.91), (5, 0.95), (6, 0.98), (7, 1.0), (11, -6.0)],
+    ),
+    p("Fold", &[(3, 1.0), (4, 0.6), (5, 0.1), (6, -0.4), (7, -0.8), (9, 9.0), (11, -6.0)]),
+    p("Quiet away", &[(0, 0.0), (1, 0.05), (2, 0.2)]),
+    p("Octave up", &[(8, 0.8), (0, -0.1), (1, -0.2), (2, -0.1), (9, 6.0)]),
+];
+const PLATE: &[Preset] = &[
+    p("Vocal plate", &[(0, 1.8), (3, 0.2), (4, 25.0), (5, 200.0)]),
+    p("Snare plate", &[(0, 1.1), (1, 0.4), (3, 0.22)]),
+    p("Bright and long", &[(0, 4.5), (1, 0.05), (3, 0.3)]),
+    p("Dark ambience", &[(0, 9.0), (1, 0.7), (3, 0.45), (6, 0.8)]),
+    p("Send, all wet", &[(3, 1.0)]),
+];
+const SHIMMER: &[Preset] = &[
+    p("Angels", &[(0, 6.0), (1, 0.6)]),
+    p("Organ rise", &[(0, 8.0), (1, 0.8), (2, 1.0)]),
+    p("Under the floor", &[(0, 7.0), (1, 0.7), (2, 0.0), (7, 40.0)]),
+    p("Just a hint", &[(0, 3.0), (1, 0.25), (5, 0.2)]),
+];
+const TAPS: &[Preset] = &[
+    p("Gallop", &[(0, 0.7), (2, 0.0), (4, 0.6), (6, 0.5), (8, 0.0), (10, 0.0), (14, 0.4), (18, 0.0)]),
+    p("Fade across", &[(1, -1.0), (2, 0.7), (3, -0.7), (4, 0.6), (5, -0.3), (6, 0.5), (7, 0.0), (8, 0.4), (9, 0.3)]),
+    p("Backwards swell", &[(0, 0.1), (2, 0.2), (4, 0.3), (6, 0.45), (8, 0.6), (10, 0.75), (12, 0.9), (14, 1.0)]),
+    p("Swung", &[(2, 0.5), (8, 0.4), (17, 0.7)]),
+];
+const BANDS: &[Preset] = &[
+    p("Highs fly", &[(8, 0.0), (10, 0.5), (11, 0.7), (12, 1.0)]),
+    p("Rolling lows", &[(2, 0.75), (3, 0.4), (4, 0.6), (8, 0.3), (12, 0.2)]),
+    p("Three clocks", &[(2, 1.0), (3, 0.3), (4, 0.5), (6, 0.75), (10, 0.333)]),
+];
+const TREMOLO: &[Preset] = &[
+    p("Eighths", &[(1, 0.5), (2, 0.6)]),
+    p("Side to side", &[(1, 2.0), (2, 1.0), (4, 1.0)]),
+    p("Old amp", &[(0, 5.5), (1, 0.0), (2, 0.5)]),
+    p("Chopped sixteenths", &[(1, 0.25), (2, 1.0), (3, 2.0)]),
+    p("Pump", &[(1, 1.0), (2, 0.9), (3, 3.0)]),
+];
+const ROTARY: &[Preset] = &[
+    p("Slow organ", &[]),
+    p("Fast organ", &[(0, 2.0)]),
+    p("Growling", &[(0, 2.0), (1, 16.0), (2, 0.8)]),
+    p("Guitar", &[(1, 2.0), (3, -0.4), (4, 0.7)]),
 ];
 
 #[cfg(test)]

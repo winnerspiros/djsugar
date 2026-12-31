@@ -183,6 +183,18 @@ effects! {
     ParamEq "EQ 7" Eq PARAM_EQ_PARAMS ParamEq;
     Multiband "Multiband" Dynamics MULTI_PARAMS Multiband;
     DeEss "De-ess" Dynamics DEESS_PARAMS DeEss;
+    Air "Air" Drive AIR_PARAMS Air;
+    Bass "Bass" Drive BASS_PARAMS Bass;
+    Crush "Crush" Drive CRUSH_PARAMS Crush;
+    Tape "Tape" Drive TAPE_PARAMS Tape;
+    Amp "Amp" Drive AMP_PARAMS Amp;
+    Shaper "Shaper" Drive SHAPER_PARAMS Shaper;
+    Plate "Plate" Reverb PLATE_PARAMS Plate;
+    Shimmer "Shimmer" Reverb SHIMMER_PARAMS Shimmer;
+    Taps "Taps" Delay TAPS_PARAMS Taps;
+    Bands "Bands" Delay BANDS_PARAMS Bands;
+    Tremolo "Tremolo" Modulation TREMOLO_PARAMS Tremolo;
+    Rotary "Rotary" Modulation ROTARY_PARAMS Rotary;
 }
 
 impl EffectKind {
@@ -280,6 +292,15 @@ impl EffectSpec {
             (EffectKind::Limiter, 3) | (EffectKind::DeEss, 5) => &SWITCH,
             (EffectKind::Multiband, 21) => &SOLOS,
             (EffectKind::DeEss, 4) => &DEESS_WHAT,
+            (EffectKind::Bass, 4) | (EffectKind::Crush, 3 | 4) => &SWITCH,
+            (EffectKind::Amp, 0) => &AMP_VOICES,
+            (EffectKind::Amp, 6) => &SPEAKERS,
+            (EffectKind::Reverb | EffectKind::Plate, 7) => &SWITCH,
+            (EffectKind::Shimmer, 2) => &SHIMMER_STEPS,
+            (EffectKind::Chorus, 5) => &VOICES,
+            (EffectKind::Phaser, 6) => &STAGES,
+            (EffectKind::Tremolo, 3) => &kit::WAVES,
+            (EffectKind::Rotary, 0) => &SPEEDS,
             _ => return None,
         })
     }
@@ -304,6 +325,7 @@ impl EffectSpec {
             Unit::Ms if v >= 1000.0 => format!("{:.2} s", v / 1000.0),
             Unit::Ms if v >= 10.0 => format!("{v:.0} ms"),
             Unit::Ms => format!("{v:.1} ms"),
+            Unit::Seconds => format!("{v:.1} s"),
             Unit::Beats if v == 0.0 => "Off".into(),
             Unit::Beats => format!("{v:.2} beats"),
             Unit::Ratio => format!("{v:.1}:1"),
@@ -334,6 +356,7 @@ enum Unit {
     Db,
     Hz,
     Ms,
+    Seconds,
     Beats,
     Ratio,
     Octaves,
@@ -349,6 +372,7 @@ fn unit(kind: &EffectKind, d: &Desc) -> Unit {
         "depth" if *kind == EffectKind::Chorus => Unit::Ms,
         "ratio" => Unit::Ratio,
         "beats" => Unit::Beats,
+        "decay" => Unit::Seconds,
         _ if d.min >= -1.0 && d.max <= 2.0 => Unit::Share,
         "attack" | "release" | "hold" | "time" | "pre-delay" | "delay" | "speed" => Unit::Ms,
         "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" => Unit::Hz,
@@ -409,7 +433,7 @@ mod tests {
                     assert!(d.min == 0.0 && d.max == (names.len() - 1) as f32, "{k:?} {}", d.name);
                     assert_eq!(spec.text(i, d.max), names[names.len() - 1]);
                 } else {
-                    let plain = d.name.ends_with('Q');
+                    let plain = d.name.ends_with('Q') || d.name == "Bits";
                     assert!(plain || unit(k, d) != Unit::Number, "{k:?} {} has no unit", d.name);
                 }
             }

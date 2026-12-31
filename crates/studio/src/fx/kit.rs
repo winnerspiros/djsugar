@@ -3,13 +3,15 @@
 
 use std::f32::consts::{PI, SQRT_2, TAU};
 
-use super::MOST;
-use crate::dsp::{fast_exp2, fast_sin};
+use super::{MOST, Transport};
+use crate::dsp::fast_sin;
 
+/// The soft knee of a valve: near `x` when small, exactly +-1 from +-3 on, within 3% of tanh between.
 #[inline]
-pub fn tanh(x: f32) -> f32 {
-    let x = x.clamp(-9.0, 9.0);
-    1.0 - 2.0 / (fast_exp2(x * 2.885_39) + 1.0)
+pub fn bend(x: f32) -> f32 {
+    let x = x.clamp(-3.0, 3.0);
+    let q = x * x;
+    x * (27.0 + q) / (27.0 + 9.0 * q)
 }
 
 /// `a` to `b` by `t`.
@@ -48,6 +50,25 @@ impl Ramp {
     #[inline]
     pub fn at(&self, i: usize) -> f32 {
         self.from + self.step * (i + 1) as f32
+    }
+
+    /// Nothing from end to end.
+    pub fn is_silent(&self) -> bool {
+        self.from == 0.0 && self.step == 0.0
+    }
+
+    /// The way from frame `i` on.
+    pub fn after(&self, i: usize) -> Ramp {
+        Ramp { from: self.from + self.step * i as f32, step: self.step }
+    }
+
+    pub fn plus(&self, other: Ramp) -> Ramp {
+        Ramp { from: self.from + other.from, step: self.step + other.step }
+    }
+
+    /// The same way `by` times as far.
+    pub fn times(&self, by: f32) -> Ramp {
+        Ramp { from: self.from * by, step: self.step * by }
     }
 }
 
@@ -138,10 +159,12 @@ impl<const K: usize> Lane<K> {
     fn sides(&self, c: &[f32; K], out: &mut [f32]) {
         let n = out.len();
         out.fill(0.0);
-        for (j, &c) in c.iter().enumerate() {
-            let (a, b) = (&self.0[K - 1 - j..][..n], &self.0[K + j..][..n]);
-            for ((o, a), b) in out.iter_mut().zip(a).zip(b) {
-                *o += c * (a + b);
+        let pair = |j: usize| (&self.0[K - 1 - j..][..n], &self.0[K + j..][..n]);
+        // Two taps a pass, so the sums stay in registers longer.
+        for (j, c) in c.as_chunks::<2>().0.iter().enumerate() {
+            let ((a0, b0), (a1, b1)) = (pair(2 * j), pair(2 * j + 1));
+            for i in 0..n {
+                out[i] += c[0] * (a0[i] + b0[i]) + c[1] * (a1[i] + b1[i]);
             }
         }
     }
@@ -361,16 +384,96 @@ impl Line {
         let d = delay.clamp(1.0, (self.buf.len() - 3) as f32);
         let i = d as usize;
         let f = d - i as f32;
-        let [a, b, c, e] = [i - 1, i, i + 1, i + 2].map(|k| self.whole(k)[ch]);
-        // Hermite: through both neighbours at the slope of theirs.
-        let (c1, c3) = (0.5 * (c - a), 1.5 * (b - c) + 0.5 * (e - a));
-        let c2 = a - 2.5 * b + 2.0 * c - 0.5 * e;
-        ((c3 * f + c2) * f + c1) * f + b
+        hermite([i - 1, i, i + 1, i + 2].map(|k| self.whole(k)[ch]), f)
     }
 
     pub fn clear(&mut self) {
         self.buf.fill([0.0; 2]);
     }
+}
+
+/// One side of a delay read and written a block at a time: any [`MOST`] frames of it lie in a row.
+#[derive(Debug)]
+pub struct Ring {
+    buf: Vec<f32>,
+    /// A power of two; past it lies a copy of the first frames.
+    len: usize,
+    at: usize,
+}
+
+impl Ring {
+    const GUARD: usize = MOST + 4;
+
+    pub fn new(frames: usize) -> Self {
+        let len = (frames + 2 * Self::GUARD).next_power_of_two();
+        Self { buf: vec![0.0; len + Self::GUARD], len, at: 0 }
+    }
+
+    pub fn put(&mut self, x: &[f32]) {
+        let first = x.len().min(self.len - self.at);
+        self.buf[self.at..self.at + first].copy_from_slice(&x[..first]);
+        self.buf[..x.len() - first].copy_from_slice(&x[first..]);
+        if self.at < Self::GUARD || first < x.len() {
+            self.buf.copy_within(..Self::GUARD, self.len);
+        }
+        self.at = (self.at + x.len()) & (self.len - 1);
+    }
+
+    /// `n` frames in a row, the first of them `back` frames before the next to be put.
+    #[inline]
+    pub fn from(&self, back: usize, n: usize) -> &[f32] {
+        &self.buf[self.at.wrapping_sub(back) & (self.len - 1)..][..n]
+    }
+
+    /// Fills `out` with the frames `delay` before each of the next to be put, the delay moving in a line.
+    pub fn read(&self, delay: Ramp, out: &mut [f32]) {
+        let n = out.len();
+        let whole = delay.at(0) as usize;
+        if delay.at(n - 1) as usize == whole {
+            let x = self.from(whole + 1, n + 1);
+            for (i, (o, x)) in out.iter_mut().zip(x.windows(2)).enumerate() {
+                *o = mix(x[1], x[0], delay.at(i) - whole as f32);
+            }
+        } else {
+            for (i, o) in out.iter_mut().enumerate() {
+                let d = delay.at(i);
+                let whole = d as usize;
+                let x = self.from(whole + 1 - i.min(whole), 2);
+                *o = mix(x[1], x[0], d - whole as f32);
+            }
+        }
+    }
+
+    /// As [`Self::read`], on a smooth curve through the frames each side, for a delay that is always on the move.
+    /// The delay is 2 or more past the frames asked for.
+    pub fn sweep(&self, delay: Ramp, out: &mut [f32]) {
+        let mut i = 0;
+        while i < out.len() {
+            // A stretch over which the whole part of the delay stays the same reads frames in a row.
+            let whole = delay.at(i) as usize;
+            let mut end = i + 1;
+            while end < out.len() && delay.at(end) as usize == whole {
+                end += 1;
+            }
+            let x = self.from(whole + 2 - i.min(whole), end - i + 3);
+            for ((k, o), x) in out[i..end].iter_mut().enumerate().zip(x.windows(4)) {
+                *o = hermite([x[3], x[2], x[1], x[0]], delay.at(i + k) - whole as f32);
+            }
+            i = end;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.buf.fill(0.0);
+    }
+}
+
+/// Between the middle two of four frames at `f` of the way, through both at the slope of their neighbours.
+#[inline]
+fn hermite([a, b, c, d]: [f32; 4], f: f32) -> f32 {
+    let (c1, c3) = (0.5 * (c - a), 1.5 * (b - c) + 0.5 * (d - a));
+    let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
+    ((c3 * f + c2) * f + c1) * f + b
 }
 
 /// Two chains of all-passes a quarter turn apart over almost the whole band (after Olli Niemitalo's design), so a
@@ -398,6 +501,27 @@ impl Quadrature {
             }
         }
         (std::mem::replace(&mut self.late, out[0]), out[1])
+    }
+}
+
+/// The phase of a slow wave, in turns: free at a rate, or tied to the beat.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Turn(f32);
+
+impl Turn {
+    /// Where the wave stands at each frame of a block (not wrapped); with `beats` over 0 it takes that many a turn
+    /// and starts where the song has it.
+    pub fn over(&mut self, hz: f32, beats: f32, t: &Transport, n: usize, rate: f32) -> Ramp {
+        let mut hz = hz;
+        if beats > 0.0 && t.bpm > 0.0 {
+            hz = (t.bpm / 60.0) as f32 / beats;
+            if t.playing {
+                self.0 = (t.beat / f64::from(beats)).rem_euclid(1.0) as f32;
+            }
+        }
+        let (from, step) = (self.0, hz / rate);
+        self.0 = (from + step * n as f32).fract();
+        Ramp { from, step }
     }
 }
 
@@ -436,11 +560,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_quick_tanh_is_close() {
+    fn the_knee_follows_tanh_and_ends_at_one() {
         for k in -1000..1000 {
             let x = k as f32 * 0.013;
-            assert!((tanh(x) - x.tanh()).abs() < 1e-6, "tanh {x}");
+            assert!((bend(x) - x.tanh()).abs() < 0.03 && bend(x).abs() <= 1.000_001, "{x}");
         }
+        assert_eq!(bend(3.0), 1.0);
     }
 
     /// Runs `x` through `f` a block at a time.
@@ -464,7 +589,7 @@ mod tests {
     fn oversampling_keeps_a_shaper_from_folding() {
         // The third overtone of 11 kHz lands at 33 kHz, which folds to 15 kHz.
         let x = sine(11_000.0, 1.0, 9600);
-        let shape = |b: &mut [f32]| b.iter_mut().for_each(|v| *v = tanh(*v * 3.0));
+        let shape = |b: &mut [f32]| b.iter_mut().for_each(|v| *v = bend(*v * 3.0));
         let plain = blocks(&x, shape);
         let mut o = Over::new();
         let over = blocks(&x, |b| o.run(0, b, shape));
@@ -500,6 +625,33 @@ mod tests {
         let want = (TAU * 1000.0 * (59.0 - 10.5) / RATE).sin();
         assert!((l.read(0, 10.5) - want).abs() < 1e-4 && (l.read(1, 10.5) + want).abs() < 1e-4);
         assert_eq!(l.read(0, 10.0), l.whole(10)[0]);
+    }
+
+    #[test]
+    fn a_block_delay_reads_whole_split_and_moving_delays_across_its_seam() {
+        let mut r = Ring::new(100);
+        let x = sine(300.0, 1.0, 4000);
+        let at = |t: f32| (TAU * 300.0 * t / RATE).sin();
+        for (k, c) in x.as_chunks::<50>().0.iter().enumerate() {
+            let now = (k * 50) as f32;
+            if k > 4 {
+                let mut out = [0.0; 50];
+                for (from, step) in [(80.0, 0.0), (80.25, 0.0), (90.0, 0.13)] {
+                    let mut g = Glide::default();
+                    let _ = g.to(from, 50);
+                    let ramp = g.to(from + step * 50.0, 50);
+                    r.read(ramp, &mut out);
+                    for (i, o) in out.iter().enumerate() {
+                        assert!((o - at(now + i as f32 - ramp.at(i))).abs() < 1e-3, "{k} {from} {i}");
+                    }
+                    r.sweep(ramp, &mut out);
+                    for (i, o) in out.iter().enumerate() {
+                        assert!((o - at(now + i as f32 - ramp.at(i))).abs() < 1e-4, "sweep {k} {from} {i}");
+                    }
+                }
+            }
+            r.put(c);
+        }
     }
 
     #[test]
