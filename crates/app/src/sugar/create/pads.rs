@@ -3,6 +3,7 @@
 //! their keys.
 
 mod dials;
+mod hints;
 mod kits;
 mod menu;
 mod shape;
@@ -17,6 +18,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
 use self::dials::Dial;
+pub use self::hints::hint;
 pub use self::menu::Menu;
 use self::menu::source_name;
 use super::kit::{self, S1, S2};
@@ -766,9 +768,12 @@ impl Create {
         self.add_layer(s, name, source);
     }
 
-    /// Puts the file `f` on the chosen pad; let go over a multi-sample, it is a channel of its own.
+    /// Puts the file `f` on the chosen pad, or cuts it across new ones where slices are shown; let go over a
+    /// multi-sample, it is a channel of its own.
     pub(super) fn onto_chosen_pad(&mut self, s: &mut State, f: &Path) {
-        if self.kit().is_some() {
+        if self.kit().is_some() && self.pads.page == SLICES {
+            self.chop(s, stem(f), f.to_owned());
+        } else if self.kit().is_some() {
             self.add_layer(s, &stem(f), Source::File(f.to_owned()));
         } else {
             self.new_channel(&stem(f), Browsed::File(f.to_owned()));
@@ -855,7 +860,7 @@ impl Create {
     /// Takes in what was worked out beside the screen: looks, a loop cut up, multi-samples found and opened.
     pub(super) fn pads_tick(&mut self, s: &mut State) {
         self.pads.hits.retain(|h| crate::clock::elapsed(h.1) < FLASH);
-        self.pads.shelf.tick();
+        self.kits_tick(s);
         // A keyboard's keys and pads roll as the fingers do here.
         if let Some(live) = &self.live {
             live.rules().roll(self.channel, if self.kit().is_some() { self.pads.roll } else { 0 });
@@ -1480,6 +1485,27 @@ mod tests {
         assert_eq!(c.project.patterns[c.pattern].notes[c.channel].len(), 1);
         press(&mut s, Pd::Kit(3));
         assert_eq!(s.create.project.channels[s.create.channel].name, "Trap");
+        // A folder of samples: read beside the screen, each on the pad its name says.
+        let dir = std::env::temp_dir().join(format!("create-kit-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["Kick.wav", "Snare.wav", "Hat.wav"] {
+            let flat: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+            std::fs::write(dir.join(n), crate::sounds::wav(2, 44_100, &flat)).unwrap();
+        }
+        s.create.pads.shelf.show(vec![dir.clone()]);
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        press(&mut s, Pd::Kit(8));
+        for _ in 0..500 {
+            if !s.create.pads.shelf.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        }
+        let on: Vec<usize> = (0..BANK).filter(|&i| !kit(&s).pads[i].layers.is_empty()).collect();
+        assert_eq!((on, kit(&s).pads[2].strip), (vec![0, 2, 6], Some(2)));
+        assert_eq!(s.create.project.channels[s.create.channel].name, stem(&dir));
+        let _ = std::fs::remove_dir_all(dir);
         press(&mut s, Pd::EmptyKit);
         assert!(kit(&s).pads.iter().all(|p| p.layers.is_empty()));
         s.create_press(Cr::Undo, (0.0, 0.0));
@@ -1699,6 +1725,44 @@ mod tests {
         s.create_press(t, (x(0.75), w.y + 20.0));
         s.create_drag(t, x(0.7), w.y + 20.0);
         assert!((kit(&s).slice(2).unwrap().1 - 0.7).abs() < 2e-3, "the end pulled in");
+    }
+
+    /// The budget of a frame, as the song and the roll have it: every page with a full kit, a busy pattern and a loop
+    /// in as many slices as there are pads.
+    #[test]
+    fn every_page_is_drawn_in_time() {
+        if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            return;
+        }
+        let budget = if cfg!(debug_assertions) { 16.0 } else { 4.0 };
+        let wall = Instant::now();
+        let cpu =
+            || djsugar_engine::thread_cpu_ns().map_or_else(|| wall.elapsed().as_secs_f64() * 1e3, |n| n as f64 / 1e6);
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
+        for page in 0..PAGES.len() as u8 {
+            let mut s = state();
+            cut(&mut s);
+            s.create.recut(|l, span, _| l.equal(span, PADS));
+            assert!(kit(&s).pads.len() > 60);
+            let c = s.create.channel;
+            let notes = (0..1000).map(|i| super::super::Note::new(i % 64 * 6, 6, 36 + (i % 64) as u8, 100)).collect();
+            s.create.project.patterns[0].notes[c] = notes;
+            s.create.pads.page = page;
+            for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {
+                let mut frame = || {
+                    p.begin(2.6);
+                    super::super::super::paint(&mut p, &mut s, w, h);
+                };
+                frame();
+                let round = |_| {
+                    let from = cpu();
+                    (0..10).for_each(|_| frame());
+                    (cpu() - from) / 10.0
+                };
+                let ms = (0..5).map(round).fold(f64::MAX, f64::min);
+                assert!(ms < budget, "{} at {w}: {ms:.2} ms a frame", PAGES[usize::from(page)]);
+            }
+        }
     }
 
     #[test]

@@ -450,6 +450,7 @@ fn hint(t: Cr) -> (&'static str, &'static str) {
         Cr::Roll(pianoroll::Pr::Grid) => ("Draw notes; pull an end for the length; hold for a box", ""),
         Cr::Roll(pianoroll::Pr::Keys) => ("Hear a key; drag to scroll, with Ctrl to zoom", ""),
         Cr::Roll(pianoroll::Pr::Lane) => ("Draw how loud each note is, or what the lane shows", ""),
+        Cr::Pads(t) => super::pads::hint(t),
         _ => ("", ""),
     }
 }

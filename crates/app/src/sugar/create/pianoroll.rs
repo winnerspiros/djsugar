@@ -512,7 +512,11 @@ pub fn set_level(n: &mut Note, lane: usize, u: f32) {
 }
 
 /// The drum `sound` plays on `key`, for a kit.
-pub fn drum(sound: &Sound, key: u8) -> Option<&'static str> {
+pub fn drum(sound: &Sound, key: u8) -> Option<&str> {
+    if let Sound::Kit(k) = sound {
+        let on = |i: &usize| k.key_of(*i) == key && !k.pads[*i].layers.is_empty();
+        return (0..k.pads.len()).find(on).map(|i| k.pads[i].name.as_str());
+    }
     let kit = match sound {
         Sound::Drum(_) => true,
         Sound::Preset(n) => PRESETS.get(usize::from(*n)).is_some_and(|p| matches!(p.engine, Engine::Drums)),
@@ -2358,6 +2362,11 @@ mod tests {
         paint_at(&mut s, DESK.0, DESK.1);
         assert_eq!(s.create.roll.rows.keys, [63, 50, 46, 45, 42, 39, 38, 37, 36], "a kit shows its drums");
         assert_eq!(drum(&Sound::Drum(0), 38), Some("Snare"));
+        // Pads have the names they were given, on the keys they were put on.
+        let mut pads = crate::create::pads::Kit::drums();
+        (pads.pads[2].name, pads.pads[2].key) = ("Crack".into(), Some(60));
+        let pads = Sound::Kit(pads);
+        assert_eq!((drum(&pads, 60), drum(&pads, 38), drum(&pads, 39)), (Some("Crack"), None, Some("Clap")));
     }
 
     #[test]
