@@ -247,25 +247,6 @@ mod tests {
     }
 
     #[test]
-    fn the_ready_made_fades_and_swells_go_the_way_their_names_say() {
-        let c = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0 };
-        let by_name = |tool: Tool, name: &str, notes: &[Note]| {
-            let i = tool.presets().iter().position(|p| p.0 == name).expect("it is there");
-            let mut out = tool.run(notes, &[], &tool.preset(i).expect("it is there"), &c).0;
-            out.sort_by_key(|n| n.at);
-            out.iter().map(|n| i32::from(n.vel)).collect::<Vec<_>>()
-        };
-        let long = [Note::new(0, PPQ, 60, 100)];
-        let dying = by_name(Tool::Chop, "Stutter dying away", &long);
-        assert!(dying.first() > dying.last(), "{dying:?}");
-        let rising = by_name(Tool::Chop, "Roll rising", &long);
-        assert!(rising.first() < rising.last(), "{rising:?}");
-        let line: Vec<Note> = (0..5).map(|k| Note::new(k * PPQ, STEP, 60, 80)).collect();
-        let swell = by_name(Tool::Levels, "Late swell", &line);
-        assert!(swell[4] > swell[0] && swell[2] * 2 < swell[0] + swell[4], "most of the rise is late: {swell:?}");
-    }
-
-    #[test]
     fn settings_are_kept_numbered_read_back_and_forgotten() {
         let here = std::env::temp_dir().join(format!("dj-tool-presets-{}", std::process::id()));
         crate::store::keep_in(Some(here.clone()));

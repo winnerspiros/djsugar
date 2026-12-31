@@ -367,7 +367,8 @@ impl Project {
         let i = self.markers.partition_point(|m| m.at < at);
         self.markers.insert(i, Marker { at, name: String::new() });
         for (k, m) in self.markers.iter_mut().enumerate() {
-            if m.name.is_empty() || m.name.starts_with("Marker ") {
+            // Only a name that is nothing but its number: "Marker 2 Am" has a chord written after it.
+            if m.name.is_empty() || m.name.strip_prefix("Marker ").is_some_and(|n| n.parse::<u32>().is_ok()) {
                 m.name = format!("Marker {}", k + 1);
             }
         }

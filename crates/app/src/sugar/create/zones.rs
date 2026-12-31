@@ -540,7 +540,8 @@ impl Create {
                 End::LoopTo => r.loop_frames = Some((a, at.clamp((a + least).min(to), to))),
             }
             // The loop stays inside the part and keeps a length; one squeezed out goes round the whole part.
-            let (from, to) = (r.from, r.to.unwrap_or(n).min(n));
+            let from = r.from.min(n);
+            let to = r.to.unwrap_or(n).clamp(from, n);
             let inside = |(a, b): (usize, usize)| (a.clamp(from, to), b.clamp(from, to));
             r.loop_frames = r.loop_frames.map(inside).filter(|(a, b)| a < b);
         });

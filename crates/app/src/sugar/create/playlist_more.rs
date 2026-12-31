@@ -2,11 +2,11 @@
 //! a grid, where their sound hits or its song's sections start, stuttered, joined again; placed, repeated, laid end
 //! to end; audio by its level, silences, loops and length in bars. Chords and the finder have files of their own.
 
-use super::playlist::{Ct, Sg, Tm, Tr};
+use super::playlist::{Ct, Home, Sg, Tm, Tr};
 use super::playlist_menu::{Menu, Row, more, row, tint};
 use super::playlist_wave::Peaks;
 use super::*;
-use crate::create::{Marker, Pattern, Point, Project};
+use crate::create::{Pattern, Point, Project};
 use crate::flow::structure::{self, Label, Structure};
 use djsugar_studio::onsets::Onsets;
 use djsugar_studio::sample::Sample;
@@ -89,7 +89,7 @@ const LOOK_AGAIN: f32 = 5.0;
 
 /// Sounds being listened to for their hits, off this thread: the frames found in each, and the clips that asked as
 /// they were then.
-pub type Listening = (Found, Vec<Clip>);
+pub type Listening = (Found, Vec<Clip>, Home);
 type Found = Arc<Mutex<Option<Vec<(Vec<usize>, PathBuf)>>>>;
 /// How readily a hit is taken, of 1: where the audio editor starts.
 const SENSE: f32 = 0.6;
@@ -103,6 +103,8 @@ const BEFORE: f64 = 0.02;
 const AFTER: f64 = 0.1;
 /// The seconds of a sound looked at at a time for silence.
 const LOOK: f64 = 0.01;
+/// A sound whose loudest sample is under this, of 1, is too faint in the kept waveform to tell its silences from.
+const FAINT: f32 = 0.06;
 
 /// The points a line from a sound's loudness has to a step at most, and in all; the tenth of a second or so its
 /// level takes to fall by half once the sound has gone; how near the line stays to what was heard.
@@ -159,7 +161,7 @@ pub enum Mo {
     Loop(u8),
     /// The chosen audio clips of the leading clip's song started on the nearest bar line of the song itself.
     OnBar,
-    /// The project given the leading audio clip's own tempo and key: the song follows the sound.
+    /// The project given the leading audio clip's own tempo: the song follows the sound.
     Lead,
     /// The chosen audio clips' sounds said to be so many bars long, and fitted to the song by that.
     Bars(u8),
@@ -354,17 +356,15 @@ impl Create {
         marks.extend(section_cuts(&c, &form, &w, per));
         let mut marks: Vec<(u32, Label)> = marks.into_iter().map(|(t, l)| ((t + STEP / 2) / STEP, l)).collect();
         marks.dedup_by_key(|m| m.0);
-        let fresh: Vec<&(u32, Label)> =
-            marks.iter().filter(|m| !self.project.markers.iter().any(|x| x.at == m.0)).collect();
-        if fresh.is_empty() {
+        // A marker that only names a chord takes the section's name before it; one with a name keeps it.
+        let mut markers = self.project.markers.clone();
+        let named = marks.iter().filter(|m| chords::name_section(&mut markers, m.0, m.1.short())).count();
+        if named == 0 {
             return say(s, "Its sections are marked already".into());
         }
         self.edit();
-        for &&(at, label) in &fresh {
-            let k = self.project.markers.partition_point(|x| x.at < at);
-            self.project.markers.insert(k, Marker { at, name: label.short().into() });
-        }
-        say(s, format!("{} markers, one a section", fresh.len()));
+        self.project.markers = markers;
+        say(s, format!("{named} markers, one a section"));
     }
 
     /// Trims the leading clip to loop `n` of its song, the best first: it stays where it starts and plays the loop
@@ -421,44 +421,41 @@ impl Create {
         say(s, clips_of(moved.len()) + " started on a bar of the song");
     }
 
-    /// Gives the song the leading audio clip's own tempo and key, as the library or a listen knows them: the clip
-    /// then plays as it is, at its own speed and pitch, and everything else is made to it.
+    /// Gives the song the leading audio clip's own tempo, as it was said or the library or a listen knows it: the
+    /// clip then plays at its own speed, with the steps that takes, and everything else is made to it. The key
+    /// stays the song's: the piano roll's own key button moves the notes with it.
     fn follow_clip(&mut self, s: &mut State) {
         let Some(i) = self.clip.filter(|&i| matches!(self.project.clips[i].kind, Kind::Audio(_))) else { return };
         let Kind::Audio(path) = self.project.clips[i].kind.clone() else { return };
         let said = self.project.clips[i].tempo;
         let tempo = Some(said).filter(|t| *t > 0.0).or_else(|| self.own_tempo(&path));
         let tempo = tempo.filter(|t| (LOOP_TEMPOS.0..=LOOP_TEMPOS.1).contains(&f64::from(*t)));
-        let kept = crate::library::meta_cache::get(&path).and_then(|m| m.key.map(|k| (k.tonic, k.minor)));
-        let key = kept.or_else(|| self.list.waves.heard(&path)?.1);
-        if tempo.is_none() && key.is_none() {
-            return say(s, "Neither its tempo nor its key is known yet: try again when it has been listened to".into());
-        }
+        let Some(bpm) = tempo else {
+            return say(s, "Its tempo is not known yet: try again when it has been listened to".into());
+        };
+        // It is given the steps the same sound takes at the new tempo and plain speed: by what a step played of it
+        // till now, as its picture is drawn; with its sound not read yet, by its own speed and the song's tempo.
+        let c = &self.project.clips[i];
+        let by = match self.list.waves.get(&path, c.fit) {
+            (Some(w), heard) => {
+                let was = playlist_wave::frames_per_step(&self.project, c, &w, heard);
+                was * f64::from(bpm) / (15.0 * f64::from(w.rate())).max(1e-9)
+            }
+            _ => {
+                let old = f64::from(self.project.bpm_at(c.at as f32)).max(1.0);
+                f64::from(c.speed) * if c.fit { 1.0 } else { f64::from(bpm) / old }
+            }
+        };
         self.edit();
         let p = &mut self.project;
-        let mut told = Vec::new();
-        if let Some(bpm) = tempo {
-            // Not fitted, it took the steps its sound takes at the song's old tempo and its own speed: it is given
-            // those of the new, and plays the same sound on.
-            let by = f64::from(bpm) / f64::from(p.bpm_at(p.clips[i].at as f32)).max(1.0);
-            let c = &mut p.clips[i];
-            if !c.fit {
-                let scaled = |t: u32| (f64::from(t) * by * f64::from(c.speed)).round() as u32;
-                c.set_ticks(c.at_ticks(), scaled(c.len_ticks()), scaled(c.offset_ticks()));
-                c.speed = 1.0;
-            }
-            (c.fit, c.tempo) = (true, bpm);
-            p.bpm = bpm;
-            told.push(format!("{bpm:.0} BPM"));
-        }
-        if let Some((tonic, minor)) = key {
-            let mode = if minor { "Minor" } else { "Major" };
-            (p.root, p.scale) = (tonic % 12, crate::create::SCALES.iter().position(|x| x.0 == mode).unwrap_or(p.scale));
-            p.clips[i].pitch = 0.0;
-            told.push(format!("{} {}", crate::create::NAMES[usize::from(tonic % 12)], mode.to_lowercase()));
-        }
+        let c = &mut p.clips[i];
+        let scaled = |t: u32| (f64::from(t) * by).round() as u32;
+        c.set_ticks(c.at_ticks(), scaled(c.len_ticks()).max(1), scaled(c.offset_ticks()));
+        c.fades = (scaled(c.fades.0 * STEP) / STEP, scaled(c.fades.1 * STEP) / STEP);
+        (c.fit, c.tempo, c.speed) = (true, bpm, 1.0);
+        p.bpm = bpm;
         let later = if p.tempo.is_empty() { "" } else { "; the tempo lane's own changes still stand" };
-        say(s, format!("The song is at {}, as it is{later}", told.join(" in ")));
+        say(s, format!("The song is at {bpm:.0} BPM, as it is{later}"));
     }
 
     /// Takes the sound of each audio clip among `v` to be `bars` bars long where the clip stands: its tempo follows
@@ -566,7 +563,7 @@ impl Create {
     /// Cuts the silences out of the audio clips among `v`: each becomes the stretches of it with something to hear,
     /// read from the waveform kept for drawing it. A stem or a take falls into its phrases.
     fn cut_silences(&mut self, s: &mut State, v: &[usize]) {
-        let (mut parts, mut unread) = (Vec::new(), false);
+        let (mut parts, mut unread, mut faint) = (Vec::new(), false, false);
         for &i in v {
             let c = &self.project.clips[i];
             let Kind::Audio(path) = &c.kind else { continue };
@@ -574,6 +571,11 @@ impl Create {
                 unread = true;
                 continue;
             };
+            // Nothing at all in it is silence for certain; next to nothing is not told from it.
+            if w.top() > 0.0 && w.top() < FAINT {
+                faint = true;
+                continue;
+            }
             let per = playlist_wave::frames_per_step(&self.project, c, &w, bpm);
             let heard = sounding(c, &w, per);
             if heard != [(c.at_ticks(), c.end_ticks())] {
@@ -582,7 +584,11 @@ impl Create {
         }
         let pieces = parts.iter().map(|p| p.1.len()).sum::<usize>();
         if parts.is_empty() || pieces > MOST {
-            let none = if unread { "Its sound is still being read: try again" } else { "No silence in it to cut out" };
+            let none = match (unread, faint) {
+                (true, _) => "Its sound is still being read: try again",
+                (_, true) => "Too faint a sound to tell its silences from",
+                _ => "No silence in it to cut out",
+            };
             return say(s, if pieces > MOST { format!("That is {pieces} pieces: too many") } else { none.into() });
         }
         self.edit();
@@ -635,7 +641,7 @@ impl Create {
         if std::thread::Builder::new().name("create-hits".into()).spawn(listen).is_err() {
             return say(s, "No room to listen for its hits just now".into());
         }
-        self.list.hits = Some((found, asked));
+        self.list.hits = Some((found, asked, self.arrangement_open()));
         say(s, "Listening for its hits...".into());
     }
 
@@ -646,7 +652,7 @@ impl Create {
         if self.list.hold.is_some() {
             return;
         }
-        let Some((found, asked)) = &self.list.hits else { return };
+        let Some((found, asked, _)) = &self.list.hits else { return };
         if found.lock().map_or(true, |g| g.is_none()) {
             return;
         }
@@ -656,12 +662,16 @@ impl Create {
         if asked.iter().any(unread) && waves.busy() {
             return;
         }
-        let Some((found, asked)) = self.list.hits.take() else { return };
+        let Some((found, asked, home)) = self.list.hits.take() else { return };
         let Some(found) = found.lock().ok().and_then(|mut g| g.take()) else { return };
+        // Asked in another arrangement or another song, they are not cut here, whatever looks the same.
+        if self.arrangement_at(home) != Some(self.project.arrangement) {
+            return say(s, "The clip that asked for its hits is not in this arrangement".into());
+        }
         let mut cuts: Vec<(usize, Vec<u32>)> = Vec::new();
         for was in &asked {
-            let free = |i: &usize| !cuts.iter().any(|c| c.0 == *i) && self.project.clips[*i] == *was;
-            let Some(i) = (0..self.project.clips.len()).find(free) else { continue };
+            let same = |i: &usize| !cuts.iter().any(|c| c.0 == *i) && self.project.clips[*i] == *was;
+            let Some(i) = (0..self.project.clips.len()).find(same).filter(|_| self.free(was.track)) else { continue };
             let Kind::Audio(path) = &was.kind else { continue };
             let Some((hits, _)) = found.iter().find(|f| f.1 == *path) else { continue };
             let (Some(w), bpm) = self.list.waves.get(path, was.fit) else { continue };
@@ -837,10 +847,13 @@ impl Create {
         self.edit();
         for &i in &on {
             let c = &mut self.project.clips[i];
+            // The takes were of the sound it played, and so were the tempo found in it and the fit and pitch that
+            // brought it to the song: another sound starts plain, and is fitted as one put down is.
+            if matches!(c.kind, Kind::Audio(_)) {
+                (c.fit, c.tempo, c.pitch, c.speed) = (false, 0.0, 0.0, 1.0);
+                c.takes.clear();
+            }
             c.kind = to.clone();
-            // The takes were of the sound it played, and so was the tempo found in it.
-            c.takes.clear();
-            c.tempo = 0.0;
             self.match_clip(s, i);
         }
         let name = self.clip_name(on[0]);
@@ -987,7 +1000,7 @@ impl Create {
                 let mut out = vec![
                     row("Full level", false, Sg::More(Mo::Level)),
                     row("A line from its loudness", false, Sg::More(Mo::Follow)),
-                    row(format!("The song takes its tempo and key{own}"), false, Sg::More(Mo::Lead)),
+                    row(format!("The song takes its tempo{own}"), false, Sg::More(Mo::Lead)),
                 ];
                 if self.list.waves.peek(path).is_some() {
                     out.push(more("Its length in bars", Menu::More(Page::Bars)));
@@ -1009,7 +1022,7 @@ impl Create {
                 let lines = GRIDS.iter().filter(|g| match g.1 {
                     // With the snap off its lines are a tick apart: nothing to chop on.
                     Grid::Snap => self.move_snap() >= STEP / 2,
-                    Grid::Marks => !p.markers.is_empty(),
+                    Grid::Marks => p.markers.iter().any(|m| arrange::starts_section(&m.name)),
                     Grid::Region => p.looped.is_some(),
                     Grid::Hits => audio,
                     Grid::Sections => lead.is_some_and(|c| self.has_form(c)),
@@ -1257,7 +1270,11 @@ fn cuts(p: &Project, c: &Clip, grid: Grid, snap: u32) -> Vec<u32> {
         Grid::Half => every(PPQ / 2),
         Grid::Step => every(STEP),
         Grid::Snap if snap >= STEP / 2 => every(snap),
-        Grid::Marks => p.markers.iter().map(|m| m.at * STEP).filter(|t| (from + 1..to).contains(t)).collect(),
+        // The markers that start sections: one that only names a chord stands inside one.
+        Grid::Marks => {
+            let starts = p.markers.iter().filter(|m| arrange::starts_section(&m.name)).map(|m| m.at * STEP);
+            starts.filter(|t| (from + 1..to).contains(t)).collect()
+        }
         Grid::Region => {
             let ends = p.looped.map_or([0, 0], |l| [l.0 * STEP, l.1 * STEP]);
             ends.into_iter().filter(|t| (from + 1..to).contains(t)).collect()

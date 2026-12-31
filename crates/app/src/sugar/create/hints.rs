@@ -22,7 +22,7 @@ use super::sound::Sp;
 use super::wave::Wt;
 use super::windows::Wn;
 use super::*;
-use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID, effect_kind};
+use crate::create::{SONG_PITCH, TEMPO as TEMPO_ID};
 
 /// What a control does, and the key that does it too.
 pub(super) type Hint = (&'static str, &'static str);
@@ -475,7 +475,7 @@ fn more(t: Mo) -> Hint {
         Mo::HearChords => "Names the chords heard in the clip's song along the ruler",
         Mo::NoChords => "Takes the chords off the markers again",
         Mo::OnBar => "Starts the clip on a bar of its own song, so its beats fall on the grid",
-        Mo::Lead => "Gives the song this clip's own tempo and key",
+        Mo::Lead => "Gives the song this clip's own tempo",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
         _ => "",
     };
@@ -605,10 +605,14 @@ fn fx(t: Fx) -> Hint {
         Fx::Slot(_) => "Another effect of the strip",
         Fx::Pick => "Another effect for this slot",
         Fx::Kind(0) => "Empties the slot",
-        Fx::Kind(n) => match effect_kind(n).map_or("", |k| k.about()) {
-            "" => "Puts this effect in",
-            about => about,
-        },
+        // What the effect is for, where it says; the tile itself is the button.
+        Fx::Kind(k) => {
+            let kind = djsugar_studio::fx::EffectKind::ALL.get(usize::from(k) - 1);
+            match kind.map(djsugar_studio::fx::EffectKind::about) {
+                Some(about) if !about.is_empty() => about,
+                _ => "Puts this effect in",
+            }
+        }
         Fx::Shut => "Shuts the list",
         Fx::On => "The effect on or off",
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -667,8 +671,8 @@ fn sound(t: Sp) -> Hint {
         Sp::Reverse => "Plays it backwards",
         Sp::Normalize => "As loud as it goes before it clips",
         Sp::FitTempo => "Stretched to the song's tempo",
-        Sp::FitKey => "Moved to the song's key",
-        Sp::Slicing => "Cuts it where it hits, or evenly, a key each",
+        Sp::FitKey => "Moved to the song's key; a single note, an 808 or a kick, to its root",
+        Sp::Slicing => "Cuts it on its beats, at its hits, at its markers or where its note changes, a key each",
         Sp::ToPattern => "A note for every slice, in the open pattern",
         Sp::Table => "Makes a synth out of the sound",
         Sp::Pitch(_) => "Up or down by a semitone",

@@ -133,9 +133,13 @@ fn append(p: &mut Project, from: usize, s: usize, track: usize) {
     let mut clip = Clip::new(track, at, len, Kind::Pattern(pat));
     clip.colour = (s % 8) as u8 + 1;
     p.clips.push(clip);
+    // A chord written there already stays, after the section's name.
+    let was = p.markers.iter().find(|m| m.at == at);
+    let chord = was.and_then(|m| m.name.split_whitespace().next_back()).filter(|w| chord_word(w).is_some());
+    let name = chord.map_or_else(|| name.to_owned(), |c| format!("{name} {c}"));
     p.markers.retain(|m| m.at != at);
     let i = p.markers.partition_point(|m| m.at < at);
-    p.markers.insert(i, Marker { at, name: name.into() });
+    p.markers.insert(i, Marker { at, name });
 }
 
 /// Replaces the open arrangement with a whole song grown from pattern `from`.
@@ -151,11 +155,56 @@ pub fn auto_arrange(p: &mut Project, from: usize) {
     }
 }
 
+/// What may follow the key in a chord's name: the piano roll's chords, kept the same by a test there.
+pub const CHORD_ENDS: [&str; 21] = [
+    "", "m", "dim", "aug", "sus4", "sus2", "7", "maj7", "m7", "mM7", "dim7", "m7b5", "6", "m6", "7sus4", "add9",
+    "madd9", "9", "maj9", "m9", "5",
+];
+
+/// The key a word starts with, from C ("F#", "Bb", "A"), and what comes after it.
+pub fn key_of(word: &str) -> Option<(u8, &str)> {
+    let letter = word.chars().next().filter(|c| ('A'..='G').contains(c))?;
+    let natural = super::NAMES.iter().position(|n| n.len() == 1 && n.starts_with(letter))? as i32;
+    let (bent, rest) = match word[1..].chars().next() {
+        Some('#') => (1, &word[2..]),
+        Some('b') => (-1, &word[2..]),
+        _ => (0, &word[1..]),
+    };
+    Some(((natural + bent).rem_euclid(12) as u8, rest))
+}
+
+/// The chord a word names ("Am", "F#m7", "Bb"; "C/E" is C whatever its bass): its key from C and what follows it,
+/// one of [`CHORD_ENDS`].
+pub fn chord_word(word: &str) -> Option<(u8, &str)> {
+    let (chord, bass) = word.split_once('/').map_or((word, None), |(c, b)| (c, Some(b)));
+    if bass.is_some_and(|b| !matches!(key_of(b), Some((_, "")))) {
+        return None;
+    }
+    key_of(chord).filter(|k| CHORD_ENDS.contains(&k.1))
+}
+
+/// A marker's name without the chord it ends in: the section it names, if any. Chords are written along the song
+/// on its markers.
+pub fn section_name(name: &str) -> &str {
+    let name = name.trim_end();
+    let chord = name.split_whitespace().next_back().and_then(chord_word);
+    match (chord, name.rsplit_once(char::is_whitespace)) {
+        (Some(_), Some((section, _))) => section.trim_end(),
+        (Some(_), None) => "",
+        _ => name,
+    }
+}
+
+/// Whether a marker starts a section: one that names only a chord stands inside the section it is in.
+pub fn starts_section(name: &str) -> bool {
+    name.trim().is_empty() || !section_name(name).is_empty()
+}
+
 /// The section that best follows the last one marked: a song's usual order, wrapping to the drop.
 pub fn next_section(p: &Project) -> usize {
     let end = p.clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
-    let last = p.markers.iter().rev().find(|m| m.at < end.max(1));
-    match last.and_then(|m| SECTIONS.iter().position(|s| s.0 == m.name)) {
+    let last = p.markers.iter().rev().filter(|m| starts_section(&m.name)).find(|m| m.at < end.max(1));
+    match last.and_then(|m| SECTIONS.iter().position(|s| s.0 == section_name(&m.name))) {
         None if p.clips.is_empty() => 0,
         None => 2,
         Some(5) => 5,

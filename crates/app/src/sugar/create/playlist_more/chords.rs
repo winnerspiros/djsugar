@@ -3,7 +3,8 @@
 
 use super::super::pianoroll_chords::{KNOWN, named, offered};
 use super::*;
-use crate::create::{MOST_STEPS, NAMES};
+use crate::create::arrange::{chord_word, key_of, section_name};
+use crate::create::{MOST_STEPS, Marker, NAMES};
 
 /// Progressions written a bar a chord, as steps of the key from 0: those of a major key, and of a minor one.
 const PROGRESSIONS: [[[usize; 4]; 6]; 2] = [
@@ -100,6 +101,7 @@ impl Create {
             return say(s, "No clear chords were heard in it".into());
         }
         self.edit();
+        unchord(&mut self.project.markers, (c.at, c.at + c.len));
         for (at, chord) in &found {
             name_chord(&mut self.project.markers, *at, chord);
         }
@@ -113,9 +115,7 @@ impl Create {
             return;
         }
         self.edit();
-        let markers = &mut self.project.markers;
-        markers.iter_mut().for_each(|m| m.name = section_of(&m.name).to_owned());
-        markers.retain(|m| !m.name.is_empty());
+        unchord(&mut self.project.markers, (0, u32::MAX));
         say(s, format!("{named} chords taken off the markers"));
     }
 
@@ -126,9 +126,10 @@ impl Create {
         let Some(c) = self.clip.and_then(|i| p.clips.get(i)) else { return };
         let Kind::Pattern(n) = c.kind else { return };
         let Some(pat) = p.patterns.get(n) else { return };
-        let round = pat.ticks().max(1);
-        let heard = |x: &crate::create::Channel| !x.mute && !matches!(x.sound, Sound::Drum(_) | Sound::Kit(_));
-        let tuned = |ch: usize| p.channels.get(ch).is_some_and(heard);
+        let (c_at, c_end) = (c.at, c.at + c.len);
+        // Each channel comes round on its own count, and only keys that are pitches make a chord.
+        let round = |ch: usize| (pat.loop_of(ch) * STEP).max(1);
+        let tuned = |ch: usize| p.channels.get(ch).is_some_and(|x| !x.mute && x.pitched());
         let bars: Vec<(u32, u32)> = {
             // From where the clip starts, then from every bar line inside it.
             let lines = p.beats(i64::from(c.at) + 1, i64::from(c.at + c.len)).into_iter().filter(|b| b.1);
@@ -137,14 +138,17 @@ impl Create {
         };
         let mut found: Vec<(u32, String)> = Vec::new();
         for (from, to) in bars {
-            // The bar as the pattern counts its own time, which comes round along the clip.
-            let start = (from.saturating_sub(c.at) * STEP + c.offset_ticks()) % round;
-            let len = (to - from) * STEP;
-            let sounds = |note: &&Note| {
-                let at = (note.at % round + round - start) % round;
-                !note.mute && (at < len || at + note.len > round)
+            // The bar as each channel counts its own time, which comes round along the clip.
+            let (into, len) = (from.saturating_sub(c.at) * STEP + c.offset_ticks(), (to - from) * STEP);
+            let sounds = |ch: usize| {
+                let round = round(ch);
+                move |note: &&Note| {
+                    let at = (note.at % round + round - into % round) % round;
+                    !note.mute && note.at < round && (at < len || at + note.len > round)
+                }
             };
-            let keys = (0..pat.notes.len()).filter(|&ch| tuned(ch)).flat_map(|ch| pat.notes[ch].iter().filter(sounds));
+            let keys =
+                (0..pat.notes.len()).filter(|&ch| tuned(ch)).flat_map(|ch| pat.notes[ch].iter().filter(sounds(ch)));
             if let Some(name) = named(keys.map(|x| x.pitch)) {
                 found.push((from, spelled(p, &name)));
             }
@@ -153,6 +157,7 @@ impl Create {
             return say(s, "No chord to name in it: two keys or more of a tuned channel make one".into());
         }
         self.edit();
+        unchord(&mut self.project.markers, (c_at, c_end));
         for (at, chord) in &found {
             name_chord(&mut self.project.markers, *at, chord);
         }
@@ -213,13 +218,33 @@ pub(super) fn triad_of(pitches: &[u8; 12]) -> Option<(u8, bool)> {
     (best.0 > CLEAR).then_some((best.1 as u8, best.2))
 }
 
+/// Takes the chords off the markers from step `from` up to `to`: one that named only a chord goes, one that names
+/// a section too keeps that.
+fn unchord(markers: &mut Vec<Marker>, (from, to): (u32, u32)) {
+    let within = |m: &Marker| (from..to).contains(&m.at) && chord_of(&m.name).is_some();
+    // A marker with no name at all names no chord: it stays.
+    markers.retain(|m| !(within(m) && section_name(&m.name).is_empty()));
+    markers.iter_mut().filter(|m| within(m)).for_each(|m| m.name = section_name(&m.name).to_owned());
+}
+
+/// Puts section `name` on the marker at step `at`: before the chord of one that only names a chord, on a new one
+/// where there is none; a marker that names a section already keeps its name. False when nothing changed.
+pub(super) fn name_section(markers: &mut Vec<Marker>, at: u32, name: &str) -> bool {
+    match markers.iter_mut().find(|m| m.at == at) {
+        Some(m) if section_name(&m.name).is_empty() && !m.name.is_empty() => m.name = format!("{name} {}", m.name),
+        Some(_) => return false,
+        None => {
+            let i = markers.partition_point(|m| m.at < at);
+            markers.insert(i, Marker { at, name: name.to_owned() });
+        }
+    }
+    true
+}
+
 /// Writes `chord` on the marker at step `at`, after the section it names if any; with none there, on a new one.
 fn name_chord(markers: &mut Vec<Marker>, at: u32, chord: &str) {
-    // "Marker 3" names nothing, and is numbered anew whenever a marker is put in: the chord takes its place.
-    let unnamed = |name: &str| name.strip_prefix("Marker ").is_some_and(|n| n.parse::<u32>().is_ok());
     match markers.iter_mut().find(|m| m.at == at) {
-        Some(m) if unnamed(section_of(&m.name)) => chord.clone_into(&mut m.name),
-        Some(m) => m.name = format!("{} {chord}", section_of(&m.name)).trim_start().to_owned(),
+        Some(m) => m.name = format!("{} {chord}", section_name(&m.name)).trim_start().to_owned(),
         None => {
             let i = markers.partition_point(|m| m.at < at);
             markers.insert(i, Marker { at, name: chord.to_owned() });
@@ -254,36 +279,10 @@ fn spelled(p: &Project, name: &str) -> String {
 /// A chord: its root from C and its steps over it.
 pub(super) type Chord = (u8, &'static [u8]);
 
-/// The key a word starts with, from C ("F#", "Bb", "A"), and what comes after it.
-fn key_of(word: &str) -> Option<(u8, &str)> {
-    let letter = word.chars().next().filter(|c| ('A'..='G').contains(c))?;
-    let natural = NAMES.iter().position(|n| n.len() == 1 && n.starts_with(letter))? as i32;
-    let (bent, rest) = match word[1..].chars().next() {
-        Some('#') => (1, &word[2..]),
-        Some('b') => (-1, &word[2..]),
-        _ => (0, &word[1..]),
-    };
-    Some(((natural + bent).rem_euclid(12) as u8, rest))
-}
-
 /// The chord a marker's name ends in ("Am", "Verse F#m7", "Bb"; "C/E" is C whatever its bass).
 pub(super) fn chord_of(name: &str) -> Option<Chord> {
-    let word = name.split_whitespace().next_back()?;
-    let (chord, bass) = word.split_once('/').map_or((word, None), |(c, b)| (c, Some(b)));
-    if bass.is_some_and(|b| !matches!(key_of(b), Some((_, "")))) {
-        return None;
-    }
-    let (root, rest) = key_of(chord)?;
-    Some((root, KNOWN.iter().find(|k| k.1 == rest)?.0))
-}
-
-/// A marker's name without the chord it ends in: the section it names, if any.
-pub(super) fn section_of(name: &str) -> &str {
-    match (chord_of(name), name.rsplit_once(char::is_whitespace)) {
-        (Some(_), Some((section, _))) => section.trim_end(),
-        (Some(_), None) => "",
-        _ => name,
-    }
+    let (root, end) = chord_word(name.split_whitespace().next_back()?)?;
+    Some((root, KNOWN.iter().find(|k| k.1 == end)?.0))
 }
 
 /// The keys of the chord of `steps` over `root` (from C), turned and set in the octave that brings them nearest
