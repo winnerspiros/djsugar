@@ -21,6 +21,7 @@ mod pitch;
 mod presets;
 mod pump;
 mod rhythm;
+mod rider;
 mod rig;
 mod smear;
 mod space;
@@ -53,6 +54,7 @@ pub use pitch::*;
 pub use presets::Preset;
 pub use pump::*;
 pub use rhythm::*;
+pub use rider::*;
 pub use rig::*;
 pub use smear::*;
 pub use space::*;
@@ -263,6 +265,7 @@ effects! {
     Blur "Blur" Reverb BLUR_PARAMS Blur;
     Rig "Rig" Drive RIG_PARAMS Rig;
     Pump "Pump" Dynamics PUMP_PARAMS Pump;
+    Rider "Rider" Dynamics RIDER_PARAMS Rider;
 }
 
 impl EffectKind {
