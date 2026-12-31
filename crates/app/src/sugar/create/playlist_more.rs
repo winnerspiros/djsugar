@@ -137,7 +137,7 @@ impl Create {
     /// touch places, in the song or not.
     fn choose_source(&mut self, s: &mut State, n: usize) {
         let clips = &self.project.clips;
-        let Some(kind) = sources(&self.project).into_iter().nth(n) else { return };
+        let Some((kind, _)) = sources(&self.project).into_iter().nth(n) else { return };
         let on: Vec<usize> = (0..clips.len()).filter(|&i| same(&clips[i].kind, &kind)).collect();
         let name = self.kind_name(s, &kind);
         if let Kind::Pattern(k) = kind {
@@ -589,8 +589,7 @@ impl Create {
             }
             Page::Sources => {
                 let all = sources(p).into_iter().enumerate().take(usize::from(u16::MAX));
-                all.map(|(n, kind)| {
-                    let count = p.clips.iter().filter(|c| same(&c.kind, &kind)).count();
+                all.map(|(n, (kind, count))| {
                     let label = format!("{}  x{count}", self.kind_name(s, &kind));
                     let colour = if let Kind::Pattern(k) = kind { tint(p.patterns[k].colour) } else { 0 };
                     let on = lead.is_some_and(|c| same(&c.kind, &kind));
@@ -644,14 +643,27 @@ fn clips_of(n: usize) -> String {
     format!("{n} clip{}", if n == 1 { "" } else { "s" })
 }
 
+/// What a clip plays, to tell the clips of one thing by: a pattern's or an FX device's place, a file, a knob.
+#[derive(PartialEq, Eq, Hash)]
+enum Plays<'a> {
+    Pattern(usize),
+    Audio(&'a Path),
+    Knob(ParamId),
+    Cue(usize),
+}
+
+fn plays(kind: &Kind) -> Plays<'_> {
+    match kind {
+        Kind::Pattern(n) => Plays::Pattern(*n),
+        Kind::Audio(path) => Plays::Audio(path),
+        Kind::Automation { param, .. } => Plays::Knob(*param),
+        Kind::Cue(d) => Plays::Cue(*d),
+    }
+}
+
 /// Whether two clips play the same thing: one pattern, one file, one device's cue, or ride one knob.
 fn same(a: &Kind, b: &Kind) -> bool {
-    match (a, b) {
-        (Kind::Pattern(x), Kind::Pattern(y)) | (Kind::Cue(x), Kind::Cue(y)) => x == y,
-        (Kind::Audio(x), Kind::Audio(y)) => x == y,
-        (Kind::Automation { param: x, .. }, Kind::Automation { param: y, .. }) => x == y,
-        _ => false,
-    }
+    plays(a) == plays(b)
 }
 
 /// Clips `a` and `b` as one, when `b` starts where `a` ends on its track and plays on from where `a` stops (a
@@ -699,16 +711,27 @@ fn glued(p: &Project, a: &Clip, b: &Clip) -> Option<Clip> {
     (like == whole).then_some(whole)
 }
 
-/// What the song can play, each once: every pattern, then the sounds, knobs and cues its clips have, in the order
-/// they first come.
-fn sources(p: &Project) -> Vec<Kind> {
-    let mut out: Vec<Kind> = (0..p.patterns.len()).map(Kind::Pattern).collect();
-    for c in p.clips.iter().filter(|c| !matches!(c.kind, Kind::Pattern(_))) {
-        if !out.iter().any(|k| same(k, &c.kind)) {
-            out.push(match &c.kind {
-                Kind::Automation { param, .. } => Kind::Automation { param: *param, points: Vec::new() },
-                kind => kind.clone(),
-            });
+/// What the song can play, each once with how many clips play it: every pattern, then the sounds, knobs and cues
+/// its clips have, in the order they first come. One pass over the clips, however many there are.
+fn sources(p: &Project) -> Vec<(Kind, usize)> {
+    let mut out: Vec<(Kind, usize)> = (0..p.patterns.len()).map(|n| (Kind::Pattern(n), 0)).collect();
+    let mut places: HashMap<Plays, usize> = HashMap::new();
+    for c in &p.clips {
+        let n = match &c.kind {
+            Kind::Pattern(n) => *n,
+            kind => *places.entry(plays(kind)).or_insert_with(|| {
+                out.push((
+                    match kind {
+                        Kind::Automation { param, .. } => Kind::Automation { param: *param, points: Vec::new() },
+                        kind => kind.clone(),
+                    },
+                    0,
+                ));
+                out.len() - 1
+            }),
+        };
+        if let Some(of) = out.get_mut(n) {
+            of.1 += 1;
         }
     }
     out
