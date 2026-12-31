@@ -2174,6 +2174,28 @@ mod tests {
         }
     }
 
+    /// On a phone every view's controls are a finger wide; strips dragged along may be lower.
+    #[test]
+    fn what_a_finger_presses_on_a_phone_is_big_enough() {
+        for t in 0..4 {
+            for n in RACK..=BROWSE {
+                let mut s = State::new(None, |_| None, None, 48_000);
+                (s.view, s.fingered) = (View::Create, true);
+                s.create.project = crate::create::template(t);
+                s.create.section = n;
+                paint_at(&mut s, 890.0, 411.0);
+                paint_at(&mut s, 890.0, 411.0);
+                for h in &s.hits {
+                    let Target::Create(c) = h.target else { continue };
+                    let long =
+                        matches!(c, Cr::Ruler | Cr::TempoLane | Cr::Roll(pianoroll::Pr::Ruler | pianoroll::Pr::Seam));
+                    let least = if long { 20.0 } else { 34.0 };
+                    assert!(h.rect.w.min(h.rect.h) >= least, "view {n}, template {t}: {c:?} {:?}", h.rect);
+                }
+            }
+        }
+    }
+
     /// A phone held upright keeps a row for tools on the pages that draw some, and gives it to the others.
     #[test]
     fn a_page_without_tools_has_no_empty_row_for_them() {
