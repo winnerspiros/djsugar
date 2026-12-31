@@ -4,7 +4,7 @@
 use djsugar_studio::Sample;
 use djsugar_studio::warp::{Kind, Warp};
 
-use super::doc::Moved;
+use super::whence::Moved;
 
 /// A place in the sound and where it goes, in frames.
 pub type Pull = (usize, usize);

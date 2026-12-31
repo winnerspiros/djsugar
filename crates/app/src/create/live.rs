@@ -842,8 +842,10 @@ impl Live {
                 self.take.stroke(on, here);
                 self.take.stroke(Stroke { vel: 0, tick: tick + half, ..on }, here)
             };
-            if playing && let (Some((c, n)), Some((_, line))) = (placed(r.tick), placed(r.line)) {
-                out.push(Heard::Rolled(c, n, line.at));
+            if playing && let Some((c, n)) = placed(r.tick) {
+                // Its line may lie before the music starts.
+                let line = placed(r.line).map_or(n.at, |l| l.1.at);
+                out.push(Heard::Rolled(c, n, line));
             }
         }
         for mut s in self.heard.try_iter() {

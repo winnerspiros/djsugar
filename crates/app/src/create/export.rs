@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::pads::Pad;
 use super::render::{self, Decoded, TICK, What};
-use super::{Clip, Ear, Kind, NAMES, NOWHERE, PPQ, Project, SCALES, STEP, Sound};
+use super::{Channel, Clip, Ear, Kind, NAMES, NOWHERE, PPQ, Project, SCALES, STEP, Sound};
 pub use crate::prepare::mix::export::{CLUB_LUFS, Job, SHARE_LUFS};
 use crate::prepare::mix::export::{Dither, Exists, file_name, place};
 
@@ -287,12 +287,17 @@ fn track_name(p: &Project, t: usize) -> String {
 
 /// Whether strip `s` is soloed or feeds one that is, by its output or a send, through others or straight.
 fn leads_to_solo(p: &Project, s: usize) -> bool {
+    reaches(p, s, |i| p.strips[i].solo)
+}
+
+/// Whether strip `s`, or one its sound goes on to short of the master, is one `of` those looked for.
+fn reaches(p: &Project, s: usize, of: impl Fn(usize) -> bool) -> bool {
     let (mut seen, mut open) = (vec![false; p.strips.len()], vec![s]);
     while let Some(i) = open.pop() {
         if i == 0 || i >= seen.len() || std::mem::replace(&mut seen[i], true) {
             continue;
         }
-        if p.strips[i].solo {
+        if of(i) {
             return true;
         }
         open.push(p.strips[i].output);
@@ -453,8 +458,18 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
                     still.push(c);
                 }
             }
-            // What a strip heard alone shuts out of the mix is out of the part, unless its own channel is heard alone.
-            if x.channels.iter().any(|&c| p.channels[c].solo) {
+            // What a strip heard alone shuts out of the mix is out of the part too, unless a channel heard alone comes
+            // through the part's own strip, which opens that.
+            let on: Vec<usize> = match x.strip {
+                Some(s) => vec![s],
+                None => x.channels.iter().flat_map(|&c| heard_on(p, c)).collect(),
+            };
+            let open = |k: &Channel| {
+                let pads = if let Sound::Kit(kit) = &k.sound { kit.strips() } else { Vec::new() };
+                let mut to = std::iter::once(k.strip).chain(k.outputs.iter().copied()).chain(pads);
+                k.solo && to.any(|s| on.contains(&s) || reaches(p, s, |i| on.contains(&i)))
+            };
+            if p.channels.iter().any(open) {
                 q.strips.iter_mut().for_each(|s| s.solo = false);
             }
             q.add_strip("Unheard");

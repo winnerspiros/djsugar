@@ -395,13 +395,14 @@ impl Engine {
     }
 
     /// The frames from here to the song's next line `every` ticks apart, round the loop's end, or what those last
-    /// while it stands still. A `new` note passes by a line so close that the two would be a stumble.
-    fn to_line(&self, every: Tick, new: bool) -> usize {
+    /// while it stands still. A `new` note passes by a line so close that the two would be a stumble: that line's
+    /// sample is given too.
+    fn to_line(&self, every: Tick, new: bool) -> (usize, Option<u64>) {
         let step = every.max(1) as f64;
         let here = self.graph.tempo.tick_at(self.pos as f64) as Tick;
         let long = step / crate::PPQ as f64 * 60.0 / self.graph.tempo.bpm_at(here) * f64::from(self.rate);
         if !self.playing {
-            return (long as usize).max(1);
+            return ((long as usize).max(1), None);
         }
         let inside = |&(a, b): &(u64, u64)| self.looping && (a..b).contains(&self.pos);
         let span = self.graph.looped.filter(inside);
@@ -417,10 +418,11 @@ impl Engine {
             }
         };
         let (mut frames, at) = next(self.pos);
-        if new && (frames as f64) < STUMBLE * long {
+        let close = new && (frames as f64) < STUMBLE * long;
+        if close {
             frames += next(at).0;
         }
-        (frames as usize).max(1)
+        ((frames as usize).max(1), close.then_some(at))
     }
 
     fn repeat(&mut self, track: u16, key: u8, velocity: f32, every: Tick) {
@@ -453,10 +455,18 @@ impl Engine {
         // To the tick: on a line it is a sample's part off.
         let tick = self.graph.tempo.tick_at(self.pos as f64).round();
         let line = if r.new && self.playing {
+            let tempo = &self.graph.tempo;
             let (step, origin) = (every.max(1) as f64, self.graph.origin as f64);
-            let on = (tick - origin) / step + 0.01;
-            let next = on.floor() + 1.0;
-            (if next - on < STUMBLE { next } else { next - 1.0 }) * step + origin
+            let here = tempo.tick_at(self.pos as f64);
+            let behind = (((here - origin) / step + 0.01).floor() * step + origin).round();
+            // A loop that starts between two lines has none before its first.
+            let start = self.graph.looped.filter(|&(a, b)| self.looping && (a..b).contains(&self.pos));
+            let start = start.map_or(f64::MIN, |l| tempo.tick_at(l.0 as f64).round());
+            match self.to_line(every, true).1 {
+                Some(ahead) => tempo.tick_at(ahead as f64).round(),
+                None if behind >= start => behind,
+                None => tick,
+            }
         } else {
             tick
         };
@@ -475,7 +485,7 @@ impl Engine {
             }
             if r.left == 0 {
                 self.sound(r);
-                let hold = if r.tap { (TAP * self.rate) as usize } else { self.to_line(r.every, r.new) };
+                let hold = if r.tap { (TAP * self.rate) as usize } else { self.to_line(r.every, r.new).0 };
                 (r.left, r.new) = (hold, false);
                 self.repeats[i] = Some(r);
             }
@@ -488,7 +498,7 @@ impl Engine {
     fn again(&mut self) {
         for i in 0..REPEATS {
             if let Some(r) = self.repeats[i] {
-                self.repeats[i] = Some(Repeated { left: if r.new { 0 } else { self.to_line(r.every, false) }, ..r });
+                self.repeats[i] = Some(Repeated { left: if r.new { 0 } else { self.to_line(r.every, false).0 }, ..r });
             }
         }
     }
@@ -885,6 +895,16 @@ mod tests {
         s.play();
         s.notes().repeat(track, 60, 1.0, PPQ);
         assert_eq!(onsets(&render(&mut e, 70_000, 256)), [0, 18_000, 42_000, 66_000]);
+        // Round a loop that is no whole number of its lines long, the line ahead is the loop's start.
+        let mut q = p.clone();
+        q.looped = Some((0, PPQ / 4 * 15));
+        let (s, mut e) = connect(&q, &bank, Setup::new(48_000.0));
+        s.send(Command::Looping(true));
+        s.play();
+        render(&mut e, 88_800, 100);
+        s.notes().repeat(track, 60, 1.0, PPQ);
+        assert_eq!(onsets(&render(&mut e, 27_000, 256)), [0, 25_200]);
+        assert_eq!(s.struck().map(|x| x.line).collect::<Vec<_>>(), [0.0, 960.0]);
         // Stopped, it goes by its own time, without a hitch in the sound's thread.
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
