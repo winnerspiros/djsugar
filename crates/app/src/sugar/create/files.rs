@@ -356,7 +356,7 @@ impl Create {
                 if !apart {
                     self.opened(&from);
                 }
-                self.dirty |= is_autosave(&path);
+                self.dirty |= apart && is_autosave(&path);
                 for l in &lost {
                     crate::log::note(&format!("{}: {l}", path.display()));
                 }

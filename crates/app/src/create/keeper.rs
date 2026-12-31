@@ -60,37 +60,37 @@ impl Choices {
     pub fn load() -> Self {
         let text = crate::store::dir().and_then(|d| std::fs::read(d.join(CHOICES)).ok()).unwrap_or_default();
         let got: Self = serde_json::from_slice(&text).map(|v| Self::from_json(&v)).unwrap_or_default();
-        got.known();
+        know(got.to_json());
         got
     }
 
-    /// Remembers these as what this run last knew of the file, and gives what it knew before.
-    fn known(&self) -> Value {
-        static KNOWN: Mutex<Vec<(PathBuf, Value)>> = Mutex::new(Vec::new());
-        let Some(dir) = crate::store::dir() else { return Value::Null };
-        let mut all = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-        match all.iter_mut().find(|k| k.0 == *dir) {
-            Some(k) => std::mem::replace(&mut k.1, self.to_json()),
-            None => {
-                all.push((dir.to_owned(), self.to_json()));
-                Value::Null
+    /// The file as it stands, and these with what another copy of the app wrote there since counted in.
+    fn joined(&self) -> (Option<Value>, Value) {
+        let mut v = self.to_json();
+        let there = crate::store::dir().and_then(|d| std::fs::read(d.join(CHOICES)).ok());
+        let there = there.and_then(|t| serde_json::from_slice::<Value>(&t).ok());
+        let known = known();
+        if let (Some(there), Some(all)) = (&there, v.as_object_mut()) {
+            for (k, mine) in all {
+                join(mine, &known[k.as_str()], &there[k.as_str()]);
             }
+        }
+        (there, v)
+    }
+
+    /// Takes in what another copy of the app wrote since, before a new name is picked.
+    pub fn meet(&mut self) {
+        if let (Some(there), v) = self.joined() {
+            *self = Self::from_json(&v);
+            know(there);
         }
     }
 
     pub fn save(&self) {
         let Some(d) = crate::store::dir() else { return };
-        let mut v = self.to_json();
-        // Another copy of the app may have written there since: only what changed here is changed there.
-        let there = std::fs::read(d.join(CHOICES)).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok());
-        let known = self.known();
-        if let (Some(there), Some(all)) = (there, v.as_object_mut()) {
-            for (k, mine) in all {
-                join(mine, &known[k.as_str()], &there[k.as_str()]);
-            }
-        }
-        if let Err(e) = file::write_whole(&d.join(CHOICES), &v) {
-            crate::log::note(&format!("Create could not keep its choices: {e}"));
+        match file::write_whole(&d.join(CHOICES), &self.joined().1) {
+            Ok(()) => know(self.to_json()),
+            Err(e) => crate::log::note(&format!("Create could not keep its choices: {e}")),
         }
     }
 
@@ -164,6 +164,22 @@ impl Choices {
             None => self.desks.push((name.to_owned(), v)),
         }
     }
+}
+
+/// What this run last knew of the choices' file, by the folder it is in.
+static KNOWN: Mutex<Vec<(PathBuf, Value)>> = Mutex::new(Vec::new());
+
+fn known() -> Value {
+    let all = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = crate::store::dir();
+    all.iter().find(|k| Some(&k.0) == dir.as_ref()).map_or(Value::Null, |k| k.1.clone())
+}
+
+fn know(v: Value) {
+    let Some(dir) = crate::store::dir() else { return };
+    let mut all = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    all.retain(|k| k.0 != dir);
+    all.push((dir, v));
 }
 
 /// Makes `mine` what it should be once `there`, written by another copy of the app, is counted in: what stands as it was
@@ -375,6 +391,19 @@ mod tests {
             assert_eq!((got.keys.len(), got.recent.len()), (1, 3));
             assert!(got.recent.is_sorted_by(|a, b| a.1 >= b.1));
         }
+        // Taken in before a name is picked, so none is picked twice.
+        ours.meet();
+        assert!(ours.desk("Mixing").is_some() && ours.recent.len() == 3);
+        // What could not be written is written the next time.
+        ours.versions = 100;
+        let file = dir.join(CHOICES);
+        std::fs::rename(&file, dir.join("kept")).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        ours.save();
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(dir.join("kept"), &file).unwrap();
+        ours.save();
+        assert_eq!(Choices::load().versions, 100);
         // One let go here is gone there.
         ours.recent.retain(|r| r.0 != Path::new("/a"));
         ours.save();

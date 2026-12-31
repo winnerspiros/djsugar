@@ -897,11 +897,12 @@ impl Create {
                 }
             }
             Wn::Keep => {
+                self.shelf.choices.meet();
                 let n = (1..).find(|n| self.shelf.choices.desk(&format!("Layout {n}")).is_none()).unwrap_or(1);
                 self.shelf.choices.keep_desk(&format!("Layout {n}"), self.windows.stand.to_json());
                 self.shelf.choices.save();
                 // Its name can be typed over at once.
-                let last = self.mine().count() - 1;
+                let last = self.mine().position(|d| d.0 == format!("Layout {n}")).unwrap_or(0);
                 self.rename(s, Named::Layout(last));
             }
             Wn::Name(n) => self.rename(s, Named::Layout(usize::from(n))),
@@ -934,6 +935,7 @@ impl Create {
     /// Layout `n` of the player's is called `name` from now on, numbered when another is already.
     pub(super) fn layout_renamed(&mut self, n: usize, name: &str) {
         let Some(old) = self.mine().nth(n).map(|d| d.0.clone()).filter(|o| o != name) else { return };
+        self.shelf.choices.meet();
         let desks = &mut self.shelf.choices.desks;
         let free = |x: &str| desks.iter().all(|d| d.0 != x);
         let name = std::iter::once(name.to_owned())

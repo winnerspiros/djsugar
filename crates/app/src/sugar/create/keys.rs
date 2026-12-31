@@ -428,7 +428,7 @@ impl Create {
             Act::Do(f) => f(self, s),
             Act::Key => {
                 let Some(d) = c.shipped() else { return false };
-                self.keys.by_name = true;
+                self.keys.by_name = c.at != At::Wave;
                 let done = self.shell_key(s, d.key, Mods { shift: d.shift, ctrl: d.ctrl, alt: d.alt, meta: d.meta });
                 self.keys.by_name = false;
                 return done;
