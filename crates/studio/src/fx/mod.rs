@@ -570,7 +570,9 @@ fn unit(kind: &EffectKind, d: &Desc) -> Unit {
         "freq" | "cut" | "tone" | "cutoff" | "centre" | "mono" | "split" | "below" | "shift" | "fine" | "is" => {
             Unit::Hz
         }
-        "threshold" | "gain" | "makeup" | "knee" | "ceiling" | "drive" | "output" | "floor" | "range" => Unit::Db,
+        "threshold" | "gate" | "gain" | "makeup" | "knee" | "ceiling" | "drive" | "output" | "floor" | "range" => {
+            Unit::Db
+        }
         _ => Unit::Number,
     }
 }
