@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound};
 use super::song::{CURVES, Clip, Kind, Point, Track};
-use super::strips::{NOWHERE, Strip};
+use super::strips::{MIXES, Mix, NOWHERE, Strip};
 use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, sound};
 
 /// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
@@ -401,7 +401,7 @@ impl Project {
             "channels": list(&self.channels, Channel::to_json), "patterns": list(&self.patterns, Pattern::to_json),
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
             "tempo": self.tempo, "metre": list(&self.metre, |m| json!([m.0, m.1.0, m.1.1])),
-            "strips": list(&self.strips, Strip::to_json), "plugins": self.plugins,
+            "strips": list(&self.strips, Strip::to_json), "plugins": self.plugins, "mixes": list(&self.mixes, Mix::to_json),
             "impulses": list(&self.impulses, |p| json!(p.to_string_lossy())),
             "tracks": list(&self.tracks, |t| {
                 json!({
@@ -479,6 +479,7 @@ impl Project {
             strips,
             tracks: v.list("tracks").iter().map(track).collect(),
             plugins: v.list("plugins").iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect(),
+            mixes: v.list("mixes").iter().take(MIXES).map(Mix::from_json).collect(),
             impulses: v.list("impulses").iter().filter_map(Value::as_str).map(PathBuf::from).collect(),
             root: (v.int("root") % 12) as u8,
             scale: (v.int("scale") as usize).min(SCALES.len() - 1),
@@ -713,6 +714,7 @@ mod tests {
         (p.sig, p.swing, p.about) = ((3, 4), 0.3, "For Ana".into());
         p.tempo = vec![(16, 128.0), (64, 140.0)];
         p.metre = vec![(32, (7, 8))];
+        p.keep_mix("As it is");
         p
     }
 

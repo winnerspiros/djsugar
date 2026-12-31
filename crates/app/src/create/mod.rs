@@ -29,7 +29,7 @@ pub use history::History;
 pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, TEMPO};
 pub use rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
 pub use song::{CURVES, Clip, Kind, Point, Track, curve, fade_ease, level_at};
-pub use strips::{Insert, KNOBS, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
+pub use strips::{Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
 /// Ticks to a beat.
 pub const PPQ: u32 = 96;
@@ -110,6 +110,8 @@ pub struct Project {
     /// The playlist's tracks, plain past the last: read by [`Project::track`].
     pub tracks: Vec<Track>,
     pub strips: Vec<Strip>,
+    /// The mixer as it stood at other times: kept by [`Project::keep_mix`].
+    pub mixes: Vec<Mix>,
     /// Outside effects that slots name by place.
     pub plugins: Vec<PluginRef>,
     /// Recordings of spaces that slots play through, named by place too.
@@ -158,6 +160,7 @@ impl Default for Project {
             arrangement: 0,
             stage: Vec::new(),
             tracks: Vec::new(),
+            mixes: Vec::new(),
             plugins: Vec::new(),
             impulses: Vec::new(),
             strips: vec![Strip::new("Master"), Strip::new("Drums"), Strip::new("Bass"), Strip::new("FX")],

@@ -47,6 +47,7 @@ fn rest_of(p: &Project) -> Project {
         about: p.about.clone(),
         markers: p.markers.clone(),
         tracks: p.tracks.clone(),
+        mixes: p.mixes.clone(),
         plugins: p.plugins.clone(),
         impulses: p.impulses.clone(),
         tempo: p.tempo.clone(),
@@ -133,6 +134,7 @@ impl Kept {
             (a.looped != b.looped, "Loop"),
             (a.tracks != b.tracks, "Tracks"),
             (a.root != b.root || a.scale != b.scale, "Scale"),
+            (a.mixes != b.mixes, "Kept mixes"),
             (a.name != b.name, "Project name"),
         ];
         what.iter().find(|w| w.0).map_or("Edit", |w| w.1).into()
