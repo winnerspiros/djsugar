@@ -1022,3 +1022,343 @@ impl Node {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::automation::{Ease, Lane};
+    use crate::fx::{EffectKind, EffectSpec};
+    use crate::instrument::InstrumentSpec;
+    use crate::param::{STRIP_GAIN, STRIP_MUTE};
+    use crate::project::Send;
+    use crate::rt_guard::assert_no_alloc;
+    use crate::{Clip, Command, Note, Sample, Setup, Studio, connect, renders};
+
+    const RATE: f32 = 48_000.0;
+
+    /// A bank with a click (1), a steady level (2) and a kept tone (3).
+    fn bank() -> Bank {
+        let mut b = Bank::default();
+        let mut click = vec![0.0; 4800];
+        click[0] = 0.5;
+        b.insert(1, Sample::mono(RATE, click));
+        b.insert(2, Sample::mono(RATE, vec![0.25; 96_000]));
+        b.insert(3, Sample::mono(RATE, (0..96_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect()));
+        b
+    }
+
+    fn audio(p: &mut Project, name: &str, sample: u32, start: i64, len: i64) -> u16 {
+        let t = p.add_track(name, TrackSource::Audio);
+        p.track_mut(t).unwrap().clips.push(Clip::audio(start, len, sample));
+        t
+    }
+
+    fn limiter() -> EffectSpec {
+        EffectSpec::new(EffectKind::Limiter)
+    }
+
+    /// How late a limiter is.
+    fn ahead() -> usize {
+        limiter().build(RATE).unwrap().latency()
+    }
+
+    fn all(p: &Project, bank: &Bank, targets: &[Target], helpers: usize) -> Vec<Sample> {
+        let setup = Setup { helpers: Some(helpers), ..Setup::new(RATE) };
+        renders(p, bank, &setup, targets, (0, 2 * PPQ), 0.0, &mut |_| true).unwrap()
+    }
+
+    fn master(p: &Project, bank: &Bank) -> Vec<f32> {
+        all(p, bank, &[Target::Master], 0).remove(0).left
+    }
+
+    /// Tracks of every kind through buses, sends, sidechains and effects.
+    fn song() -> (Project, Bank) {
+        let mut p = Project::new("Song");
+        let bus = p.add_bus("Bus");
+        let room = p.add_bus("Room");
+        p.strip_mut(room).unwrap().inserts.push(EffectSpec::new(EffectKind::Reverb));
+        let kick = audio(&mut p, "Kick", 1, 0, PPQ);
+        for i in 0..6 {
+            let notes = (0..8).map(|n| Note::new(n * PPQ / 4, PPQ / 5, 48 + i * 3, 0.8)).collect();
+            let pat = p.add_pattern("Part", 2 * PPQ, notes);
+            let kind = if i % 2 == 0 { Kind::Synth } else { Kind::Bass808 };
+            let t = p.add_track("Part", TrackSource::Instrument(InstrumentSpec::new(kind)));
+            let t = p.track_mut(t).unwrap();
+            t.clips.push(Clip::pattern(0, 2 * PPQ, pat));
+            t.strip.output = if i < 3 { Output::Bus(bus) } else { Output::Master };
+            t.strip.sends.push(Send { bus: room, level_db: -9.0, pre_fader: i % 3 == 0 });
+            let key_tap = if i == 1 { KeyTap::PostFader } else { KeyTap::PreFx };
+            t.strip.inserts.push(EffectSpec {
+                sidechain: Some(kick),
+                key_tap,
+                ..EffectSpec::new(EffectKind::Compressor)
+            });
+            if i == 4 {
+                t.strip.inserts.push(limiter());
+            }
+        }
+        p.master.inserts.push(limiter());
+        (p, bank())
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_song_sounds_the_same_to_the_bit_on_one_core_or_several() {
+        let (p, bank) = song();
+        let targets = [Target::Master, Target::Stem(2), Target::Dry(5)];
+        let alone = all(&p, &bank, &targets, 0);
+        assert!(alone.iter().all(|s| s.left.iter().any(|v| v.abs() > 0.01)));
+        for helpers in [1, 3] {
+            assert!(all(&p, &bank, &targets, helpers) == alone, "{helpers} helpers");
+        }
+    }
+
+    #[test]
+    fn a_spread_block_allocates_nothing_and_reads_only_what_is_done() {
+        let (p, bank) = song();
+        let mut g = Graph::build(&p, &bank, &Setup::new(RATE));
+        let (mut pool, _helpers) = crate::pool::pool(2, 64, None);
+        assert_no_alloc(|| {
+            for i in 0..3 {
+                let clock = Clock { pos: i * 100, playing: true, wrapped: None };
+                g.run(clock, 100, Some(&mut pool));
+            }
+        });
+        assert!(g.out().0[..100].iter().any(|v| *v != 0.0));
+        assert!(g.work() > 0);
+    }
+
+    #[test]
+    fn what_is_late_meets_the_rest_in_time() {
+        let mut p = Project::new("Late");
+        let bank = bank();
+        let bus = p.add_bus("Bus");
+        let a = audio(&mut p, "Dry", 1, 0, PPQ);
+        let b = audio(&mut p, "Limited", 1, 0, PPQ);
+        let c = audio(&mut p, "Twice", 1, 0, PPQ);
+        p.track_mut(b).unwrap().strip.inserts.push(limiter());
+        p.track_mut(c).unwrap().strip.inserts.extend([limiter(), limiter()]);
+        p.track_mut(c).unwrap().strip.output = Output::Bus(bus);
+        p.track_mut(a).unwrap().strip.sends.push(Send { bus, level_db: 0.0, pre_fader: false });
+        let g = Graph::build(&p, &bank, &Setup::new(RATE));
+        assert!(ahead() > 0);
+        assert_eq!(g.latency(), 2 * ahead());
+        let out = master(&p, &bank);
+        assert!((out[0] - 2.0).abs() < 1e-3, "all four paths at once: {:?}", &out[..4]);
+        assert!(out[1..].iter().all(|v| v.abs() < 1e-3));
+        // Each stem by itself is on time too, before and after its fader.
+        for t in all(&p, &bank, &[Target::Stem(c), Target::Dry(b), Target::Stem(bus)], 0) {
+            assert!(t.left[0] > 0.49, "{:?}", &t.left[..3]);
+        }
+    }
+
+    #[test]
+    fn a_sidechain_waits_for_the_slot_it_keys() {
+        let mut p = Project::new("Key");
+        let bank = bank();
+        let key = audio(&mut p, "Key", 2, PPQ, PPQ / 2);
+        p.track_mut(key).unwrap().strip.output = Output::None;
+        let t = audio(&mut p, "Pad", 2, 0, 2 * PPQ);
+        let gate = EffectSpec {
+            sidechain: Some(key),
+            key_tap: KeyTap::PostFader,
+            params: vec![-40.0, 0.05, 5.0, 5.0, -80.0],
+            ..EffectSpec::new(EffectKind::Gate)
+        };
+        p.track_mut(t).unwrap().strip.inserts.extend([limiter(), gate]);
+        let out = master(&p, &bank);
+        let opens = out.iter().position(|v| *v > 0.05).unwrap();
+        assert!(opens.abs_diff(24_000) < 5, "with the key, though it passes a limiter first: {opens}");
+    }
+
+    #[test]
+    fn a_fader_ride_stays_on_the_sound_it_was_drawn_over() {
+        let mut p = Project::new("Ride");
+        let bank = bank();
+        let t = audio(&mut p, "Tone", 2, 0, 2 * PPQ);
+        let strip = &mut p.track_mut(t).unwrap().strip;
+        strip.inserts.extend((0..20).map(|_| limiter()));
+        let mut lane = Lane::new(ParamId::new(t, Slot::Strip, STRIP_GAIN));
+        lane.put(0, 0.0);
+        lane.put(PPQ, -60.0);
+        lane.points[0].ease = Ease::Hold;
+        strip.automation.push(lane);
+        assert!(20 * ahead() > 4 * SUB, "late enough to tell");
+        let out = master(&p, &bank);
+        let falls = out.iter().position(|v| *v < 0.2).unwrap();
+        assert!(falls.abs_diff(24_000) <= 2 * SUB, "{falls}");
+    }
+
+    #[test]
+    fn strips_feed_any_other_and_a_loop_is_left_out() {
+        let mut p = Project::new("Routes");
+        let bank = bank();
+        let b = audio(&mut p, "B", 2, 0, PPQ);
+        let a = audio(&mut p, "A", 2, 0, PPQ);
+        let bus = p.add_bus("Bus");
+        p.track_mut(a).unwrap().strip.output = Output::Bus(b);
+        p.track_mut(b).unwrap().strip.output = Output::Bus(bus);
+        // Back to where it came from: this send would never end.
+        p.strip_mut(bus).unwrap().sends.push(Send { bus: a, level_db: 0.0, pre_fader: true });
+        assert!((master(&p, &bank)[1000] - 0.5).abs() < 1e-4);
+        p.strip_mut(bus).unwrap().output = Output::None;
+        assert!(master(&p, &bank).iter().all(|v| *v == 0.0));
+        p.strip_mut(bus).unwrap().output = Output::Bus(99);
+        assert!((master(&p, &bank)[1000] - 0.5).abs() < 1e-4, "to the master when the strip is gone");
+    }
+
+    #[test]
+    fn a_solo_keeps_what_feeds_it_and_what_it_feeds() {
+        let mut p = Project::new("Solo");
+        let bank = bank();
+        let (group, room) = (p.add_bus("Group"), p.add_bus("Room"));
+        let a = audio(&mut p, "A", 2, 0, PPQ);
+        let b = audio(&mut p, "B", 2, 0, PPQ);
+        for t in [a, b] {
+            p.track_mut(t).unwrap().strip.sends.push(Send { bus: room, level_db: 0.0, pre_fader: false });
+        }
+        p.track_mut(a).unwrap().strip.output = Output::Bus(group);
+        let level = |p: &Project| master(p, &bank)[2000];
+        assert!((level(&p) - 1.0).abs() < 1e-3);
+        p.track_mut(a).unwrap().strip.solo = true;
+        assert!((level(&p) - 0.5).abs() < 1e-3, "through its group and its room, without b's part of the room");
+        p.track_mut(a).unwrap().strip.solo = false;
+        p.strip_mut(group).unwrap().solo = true;
+        assert!((level(&p) - 0.25).abs() < 1e-3, "what feeds the group, but only into it");
+        assert!(
+            (all(&p, &bank, &[Target::Stem(b)], 0)[0].left[2000] - 0.25).abs() < 1e-3,
+            "a stem is never soloed out"
+        );
+    }
+
+    fn play(engine: &mut crate::Engine, frames: usize) -> Vec<f32> {
+        let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+        assert_no_alloc(|| {
+            for (l, r) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+                engine.process_planar(l, r);
+            }
+        });
+        l
+    }
+
+    fn live(p: &Project, bank: &Bank) -> (Studio, crate::Engine) {
+        let (s, e) = connect(p, bank, Setup { helpers: Some(0), ..Setup::new(RATE) });
+        s.play();
+        (s, e)
+    }
+
+    fn quiet(e: &crate::Engine, id: u16) -> bool {
+        e.graph().nodes.iter().find(|n| n.strip.id == id).unwrap().quiet
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn silent_strips_sleep_and_wake_with_the_sound() {
+        let mut p = Project::new("Sleep");
+        let bank = bank();
+        let t = audio(&mut p, "Click", 1, 0, PPQ / 8);
+        let spec =
+            EffectSpec { params: vec![375.0, 0.0, 0.0, 0.0, 20_000.0, 1.0], ..EffectSpec::new(EffectKind::Delay) };
+        p.track_mut(t).unwrap().strip.inserts.push(spec);
+        p.track_mut(t).unwrap().clips.push(Clip::audio(40 * PPQ, PPQ / 8, 1));
+        let (_s, mut e) = live(&p, &bank);
+        let out = play(&mut e, 48_000);
+        assert!(out[18_000].abs() > 0.1, "the echo comes though all was silent before it");
+        play(&mut e, 480_000);
+        assert!(quiet(&e, t) && quiet(&e, 0), "rung out");
+        assert_eq!(e.position(), 528_000);
+        let out = play(&mut e, 480_000);
+        let echo = 960_000 + 18_000 - 528_000;
+        assert!(out[echo].abs() > 0.1, "awake for the next");
+    }
+
+    /// A held chord on a synth.
+    fn pad(p: &mut Project) -> u16 {
+        let pat = p.add_pattern("Pad", 8 * PPQ, vec![Note::new(0, 8 * PPQ, 60, 0.8), Note::new(0, 8 * PPQ, 67, 0.8)]);
+        let t = p.add_track("Pad", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        p.track_mut(t).unwrap().clips.push(Clip::pattern(0, 8 * PPQ, pat));
+        t
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn held_notes_sound_on_through_an_edit() {
+        let mut p = Project::new("Edit");
+        let bank = bank();
+        let t = pad(&mut p);
+        let whole = {
+            let (_s, mut e) = live(&p, &bank);
+            play(&mut e, 96_000)
+        };
+        let (s, mut e) = live(&p, &bank);
+        let mut out = play(&mut e, 48_128);
+        let mut q = p.clone();
+        q.add_bus("New");
+        audio(&mut q, "Later", 1, 100 * PPQ, PPQ);
+        assert!(s.load(&q, &bank));
+        out.extend(play(&mut e, 96_000 - 48_128));
+        assert!(out == whole, "an edit elsewhere is not heard");
+        // One of the two notes taken away stops; the other sounds on to its end.
+        q.patterns[0].notes.truncate(1);
+        s.load(&q, &bank);
+        play(&mut e, 48_000);
+        assert_eq!(e.graph().sources[0].held, 1 << 60);
+        q.track_mut(t).unwrap().clips.clear();
+        s.load(&q, &bank);
+        play(&mut e, 96_000);
+        assert!(quiet(&e, t), "and with no notes left, all is let go");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_channel_deleted_while_it_sounds_does_not_click() {
+        let mut p = Project::new("Cut");
+        let bank = bank();
+        audio(&mut p, "Steady", 2, 0, 4 * PPQ);
+        let (s, mut e) = live(&p, &bank);
+        let before = play(&mut e, 4096);
+        s.load(&Project::new("Cut"), &bank);
+        let after = play(&mut e, 4096);
+        let line: Vec<f32> = before[4000..].iter().chain(&after).copied().collect();
+        let step = line.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(step < 0.02, "{step}");
+        assert_eq!(after[2000], 0.0);
+    }
+
+    #[test]
+    fn the_playhead_shows_what_is_heard() {
+        let mut p = Project::new("Heard");
+        let bank = bank();
+        audio(&mut p, "A", 2, 0, 4 * PPQ);
+        p.master.inserts.push(limiter());
+        p.looped = Some((0, PPQ / 4));
+        let late = ahead() as u64;
+        let (s, mut e) = live(&p, &bank);
+        s.send(Command::Looping(true));
+        play(&mut e, 32);
+        assert_eq!(s.telemetry().sample(), 0, "nothing heard yet");
+        play(&mut e, 5968);
+        assert_eq!((e.position(), s.telemetry().sample()), (0, 6000 - late), "back at the start, the end still heard");
+        play(&mut e, 480);
+        assert_eq!(s.telemetry().sample(), 480 - late);
+    }
+
+    #[test]
+    fn a_drawn_mute_is_seen_on_the_meter() {
+        let mut p = Project::new("Mute");
+        let bank = bank();
+        let t = audio(&mut p, "A", 2, 0, 2 * PPQ);
+        let mut lane = Lane::new(ParamId::new(t, Slot::Strip, STRIP_MUTE));
+        lane.put(0, 0.0);
+        lane.put(PPQ, 1.0);
+        lane.points[0].ease = Ease::Hold;
+        p.track_mut(t).unwrap().strip.automation.push(lane);
+        let (s, mut e) = live(&p, &bank);
+        play(&mut e, 12_032);
+        assert!((s.telemetry().take_peak(t) - 0.25).abs() < 1e-3);
+        play(&mut e, 14_080);
+        s.telemetry().take_peak(t);
+        play(&mut e, 4096);
+        assert_eq!(s.telemetry().take_peak(t), 0.0);
+    }
+}
