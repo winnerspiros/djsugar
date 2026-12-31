@@ -478,6 +478,8 @@ struct Voice {
     age: u32,
     /// Semitones still to glide.
     glide: f32,
+    /// Joined on to the note before and not heard since: its own bend is glided to from the pitch heard.
+    joined: bool,
     bend: f32,
     pressure: f32,
     slide: f32,
@@ -636,6 +638,7 @@ impl Sampler {
             let region = &self.zones[v.zone].region;
             v.glide += (f32::from(v.key) - f32::from(key)) * region.track + v.bend;
             (v.key, v.bend, v.pressure, v.slide, v.pan) = (key, 0.0, 0.0, 0.0, region.pan);
+            v.joined = true;
         }
         true
     }
@@ -644,6 +647,7 @@ impl Sampler {
         use knob::*;
         let (p, rate) = (&self.p, self.rate);
         let v = &mut self.voices[i];
+        v.joined = false;
         let z = &self.zones[v.zone];
         let (r, s) = (&z.region, &*z.sample);
         let shape = self.shapes[v.zone].unwrap_or(self.shape);
@@ -890,6 +894,9 @@ impl Instrument for Sampler {
 
     fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
         for v in self.voices.iter_mut().filter(|v| v.key == key && !v.env.let_go()) {
+            if v.joined {
+                v.glide -= bend - v.bend;
+            }
             (v.bend, v.pressure, v.slide) = (bend, pressure, slide);
         }
     }

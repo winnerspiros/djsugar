@@ -804,6 +804,37 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn joined_notes_bent_alike_go_on_without_a_jump() {
+        let rate = 48_000.0;
+        let mut bank = Bank::default();
+        bank.insert(1, crate::Sample::mono(rate, (0..96_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect()));
+        let sampler = Kind::Sampler { sample: 1, slices: Vec::new() };
+        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Bass808, sampler] {
+            let mut spec = InstrumentSpec::new(kind);
+            spec.slide();
+            if matches!(spec.kind, Kind::Sampler { .. }) {
+                spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
+                (spec.params[sampler::knob::VOICES], spec.params[sampler::knob::GLIDE]) = (1.0, 80.0);
+            }
+            // Joined to the very same key and bend, the pitch stays where it is, from the first moment.
+            let hz = |bend: f32| {
+                let mut inst = spec.build(&bank, rate);
+                let (mut l, mut r) = (vec![0.0; 14_400], vec![0.0; 14_400]);
+                for (l, r) in l.chunks_mut(9600).zip(r.chunks_mut(9600)) {
+                    inst.note_on(69, 0.8);
+                    inst.expression(69, bend, 0.0, 0.0);
+                    l.chunks_mut(64).zip(r.chunks_mut(64)).for_each(|(l, r)| inst.render(l, r));
+                }
+                let turns = |x: &[f32]| x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32;
+                (turns(&l[7200..9600]), turns(&l[9600..12_000]))
+            };
+            let (before, after) = hz(7.0);
+            assert!((before - after).abs() <= before * 0.06 + 1.0, "{:?}: {before} turns, then {after}", spec.kind);
+        }
+    }
+
+    #[test]
     fn a_piano_note_that_waits_for_a_voice_keeps_what_it_was_given() {
         let mut inst = InstrumentSpec::new(Kind::Piano).build(&Bank::default(), 24_000.0);
         let (mut l, mut r) = (vec![0.0; 2400], vec![0.0; 2400]);

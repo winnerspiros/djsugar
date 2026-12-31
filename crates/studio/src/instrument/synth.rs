@@ -74,8 +74,11 @@ pub(super) struct Voice {
     pub(super) bend: f32,
     pub(super) pressure: f32,
     slide: f32,
-    /// -1 left to 1 right.
+    /// Joined on to the note before and not heard since: its own bend is glided to from the pitch heard.
+    joined: bool,
+    /// -1 left to 1 right, and where it is on its way there.
     pan: f32,
+    place: Option<f32>,
     started: u64,
     phase: [f32; 2],
     mod_phase: f32,
@@ -171,7 +174,7 @@ impl Instrument for Synth {
             // On from the pitch heard, with nothing else of the note before.
             v.pitch += v.bend;
             (v.key, v.velocity, v.started) = (key, velocity, self.count);
-            (v.bend, v.pressure, v.slide, v.pan) = (0.0, 0.0, 0.0, 0.0);
+            (v.bend, v.pressure, v.slide, v.pan, v.joined) = (0.0, 0.0, 0.0, 0.0, true);
             return;
         }
         let i = pick_voice(self.voices.iter().map(|v| (v.amp.is_idle(), v.started)));
@@ -184,6 +187,8 @@ impl Instrument for Synth {
             pressure: 0.0,
             slide: 0.0,
             pan: 0.0,
+            place: None,
+            joined: false,
             started: self.count,
             mod_env: 1.0,
             filter: v.filter,
@@ -216,6 +221,9 @@ impl Instrument for Synth {
 
     fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
         for v in self.voices.iter_mut().filter(|v| v.key == key && !v.amp.is_released()) {
+            if v.joined {
+                v.pitch -= bend - v.bend;
+            }
             (v.bend, v.pressure, v.slide) = (bend, pressure.clamp(0.0, 1.0), slide.clamp(0.0, 1.0));
         }
     }
@@ -247,13 +255,15 @@ impl Instrument for Synth {
         let (cut, res, depth) = (self.p[7], self.p[8], self.p[9]);
         let glide = coef(self.p[GLIDE].max(1.0), self.rate / 16.0);
         let picked = (self.p[0].round() as u32, self.p[1].round() as u32, (self.p[2] / 1200.0).exp2());
+        let ease = coef(2.0, self.rate);
         let mut voices = self.voices;
         for v in voices.iter_mut().filter(|v| !v.amp.is_idle()) {
             let mut hz = key_to_hz(v.pitch + v.bend);
             let fits = |hz: f32| Table::level(0.5 * self.rate / hz);
             let mut harmonics = fits(hz);
             let level = v.velocity + v.pressure * (1.0 - v.velocity);
-            let (pl, pr) = ((1.0 - v.pan).min(1.0), (1.0 + v.pan).min(1.0));
+            v.joined = false;
+            let mut place = v.place.unwrap_or(v.pan);
             for (n, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
                 let fe = v.filt_env.tick();
                 if n % 16 == 0 {
@@ -270,9 +280,11 @@ impl Instrument for Synth {
                 }
                 let x = self.oscillator(v, hz, harmonics, picked);
                 let y = v.filter.run(0, x).low * v.amp.tick() * level * gain;
-                *l += y * pl;
-                *r += y * pr;
+                *l += y * (1.0 - place).min(1.0);
+                *r += y * (1.0 + place).min(1.0);
+                place = v.pan + (place - v.pan) * ease;
             }
+            v.place = Some(place);
         }
         self.voices = voices;
     }

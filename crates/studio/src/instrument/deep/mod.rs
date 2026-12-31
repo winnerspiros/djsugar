@@ -238,7 +238,7 @@ impl Instrument for Deep {
                 let again = !(legato && v.held);
                 // On from the pitch heard, with nothing else of the note before.
                 v.pitch += v.bend;
-                (v.bend, v.pressure, v.slide, v.pan) = (0.0, 0.0, 0.0, 0.0);
+                (v.bend, v.pressure, v.slide, v.pan, v.joined) = (0.0, 0.0, 0.0, 0.0, true);
                 (v.key, v.to, v.velocity, v.started, v.held) = (key, f32::from(key), velocity, count, true);
                 if again {
                     v.gate();
@@ -280,6 +280,9 @@ impl Instrument for Deep {
 
     fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
         for v in self.voices.iter_mut().filter(|v| v.key == key && v.held) {
+            if v.joined {
+                v.pitch -= bend - v.bend;
+            }
             (v.bend, v.pressure, v.slide) = (bend, pressure.clamp(0.0, 1.0), slide.clamp(0.0, 1.0));
         }
     }

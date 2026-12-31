@@ -44,6 +44,8 @@ struct Voice {
     started: u64,
     /// Semitones still to glide.
     glide: f32,
+    /// Joined on to the note before and not heard since: its own bend is glided to from the pitch heard.
+    joined: bool,
     /// The wheel, pressure and slide of its note, and its own pan.
     bend: f32,
     pressure: f32,
@@ -73,6 +75,7 @@ impl Voice {
             velocity: 0.0,
             started: 0,
             glide: 0.0,
+            joined: false,
             bend: 0.0,
             pressure: 0.0,
             slide: 0.0,
@@ -287,6 +290,7 @@ impl Shaped {
         (v.life, v.key, v.struck, v.velocity) = (Life::Held, key, key, velocity);
         (v.started, v.glide, v.age, v.left, v.gains) = (self.count, glide, 0.0, 1.0, None);
         (v.bend, v.pressure, v.slide, v.pan, v.hurry, v.told) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        v.joined = false;
         v.envs.iter_mut().for_each(Env::start);
         v.turns = [0.0; PARTS.len()];
         v.filter.iter_mut().for_each(Svf::reset);
@@ -307,6 +311,7 @@ impl Shaped {
         // On from the pitch heard, with nothing else of the note before.
         v.glide = if glides { v.glide + v.bend + f32::from(v.key) - f32::from(key) } else { 0.0 };
         (v.key, v.bend, v.pressure, v.slide, v.pan) = (key, 0.0, 0.0, 0.0, 0.0);
+        v.joined = glides;
         v.tell(v.told);
         self.last = Some(key);
         true
@@ -391,6 +396,7 @@ impl Shaped {
         let v = &mut self.voices[i];
         // The pitch moves a block at a time, told only when it does.
         let pitch = looks[0].map_or(0.0, |k: Look| k.pitch);
+        v.joined = false;
         let bend = v.bend + v.glide + pitch + f32::from(v.key) - f32::from(v.struck);
         v.glide = if v.glide.abs() < 0.005 { 0.0 } else { v.glide * slide };
         if bend != v.told {
@@ -536,9 +542,12 @@ impl Instrument for Shaped {
 
     fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
         for v in self.voices.iter_mut().filter(|v| v.life == Life::Held && v.key == key) {
+            // What a joined note is bent by is on its way still, as its key is.
+            let back = if v.joined { bend - v.bend } else { 0.0 };
+            v.glide -= back;
             let was = v.told - v.bend;
             (v.bend, v.pressure, v.slide) = (bend, pressure.clamp(0.0, 1.0), slide.clamp(0.0, 1.0));
-            v.tell(was + bend);
+            v.tell(was + bend - back);
         }
     }
 

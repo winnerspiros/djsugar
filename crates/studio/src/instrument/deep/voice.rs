@@ -87,6 +87,8 @@ pub struct Voice {
     pub bend: f32,
     pub pressure: f32,
     pub slide: f32,
+    /// Joined on to the note before and not heard since: its own bend is glided to from the pitch heard.
+    pub joined: bool,
     seed: u32,
     /// 1 for every other note, else 0.
     other: f32,
@@ -126,6 +128,7 @@ impl Voice {
             bend: 0.0,
             pressure: 0.0,
             slide: 0.0,
+            joined: false,
             seed: 0,
             other: 0.0,
             dying: None,
@@ -162,7 +165,7 @@ impl Voice {
         (self.key, self.held, self.started, self.velocity) = (key, true, count, velocity);
         self.to = f32::from(key);
         self.pitch = from.unwrap_or(self.to);
-        (self.pan, self.bend, self.pressure, self.slide) = (0.0, 0.0, 0.0, 0.0);
+        (self.pan, self.bend, self.pressure, self.slide, self.joined) = (0.0, 0.0, 0.0, 0.0, false);
         self.seed = (count as u32).wrapping_mul(97);
         self.other = (count % 2) as f32;
         (self.dying, self.fresh, self.age) = (None, true, 0.0);
@@ -224,6 +227,7 @@ impl Voice {
             self.moved = [0.0; target::COUNT];
         }
         let m = self.moved;
+        self.joined = false;
         let key = self.pitch + self.bend + p.tune + wander * 0.25 + m[target::PITCH];
 
         let mut buses = Buses { x: [[[0.0; TICK]; 2]; 3], used: [false; 3], wide: [false; 3] };
