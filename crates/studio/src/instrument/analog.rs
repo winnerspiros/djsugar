@@ -94,8 +94,8 @@ const LINKS: [Link; 48] = [
 pub const KNOBS: [Knob; LINKS.len()] = knobs(&LINKS);
 pub const PARAMS: [Desc; LINKS.len()] = params(&LINKS);
 pub const GROUPS: [Group; 8] = groups([
-    ("First", 3),
-    ("Second", 7),
+    ("Oscillator 1", 3),
+    ("Oscillator 2", 7),
     ("Sub and noise", 5),
     ("Filter", 7),
     ("Filter envelope", 4),

@@ -61,6 +61,7 @@ fn rms(x: &[f32]) -> f32 {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn one_operator_is_a_plain_sine_at_the_pitch_asked() {
     let x = held(&[], 69);
     assert!((at_hz(&x, 440.0) - 1.0).abs() < 0.02);
@@ -146,6 +147,7 @@ fn an_envelope_falls_to_its_break_and_on_to_its_sustain() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn a_sound_that_dies_away_frees_its_voice_while_the_key_is_down() {
     let mut s = six(&[(at::op(0, at::SUSTAIN), 0.0), (at::op(0, at::FALL), 0.1), (at::op(0, at::DECAY), 0.1)]);
     s.note_on(60, 1.0);
@@ -154,6 +156,7 @@ fn a_sound_that_dies_away_frees_its_voice_while_the_key_is_down() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn a_note_whose_level_starts_at_nothing_can_still_be_brought_up() {
     let mut s = six(&[(at::op(0, at::LEVEL), 0.0)]);
     s.note_on(60, 1.0);
@@ -166,6 +169,7 @@ fn a_note_whose_level_starts_at_nothing_can_still_be_brought_up() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn copies_spread_to_the_sides_and_a_note_leans_where_it_is_put() {
     let mut s = six(&[(at::COPIES, 4.0), (at::SPREAD, 20.0), (at::WIDTH, 1.0)]);
     s.note_on(60, 1.0);
@@ -179,6 +183,7 @@ fn copies_spread_to_the_sides_and_a_note_leans_where_it_is_put() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn taken_voices_and_notes_let_go_make_no_steps() {
     let mut s = six(&[]);
     let mut all = Vec::new();

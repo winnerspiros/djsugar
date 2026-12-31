@@ -953,6 +953,7 @@ mod tests {
             (Kind::Deep { table: None }, "Steps", "steps"),
             (Kind::Deep { table: None }, "LFO 1", "lfo"),
             (Kind::Trio, "Filter", "filter"),
+            (Kind::Analog, "Oscillator 2", "analog"),
             (Kind::Organ, "Drawbars", "drawbars"),
         ] {
             let mut s = open(kind, part);
