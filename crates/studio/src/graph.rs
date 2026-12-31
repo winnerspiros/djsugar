@@ -126,6 +126,9 @@ struct Source {
     out: Stereo,
     /// The instrument's outputs past the first that go to other strips.
     extras: Vec<Stereo>,
+    /// The track's own fader over each of those, which never pass its strip, and the automation of its knobs.
+    faders: Vec<StripNode>,
+    rides: Vec<Compiled>,
     /// `out` and `extras` are all zeros.
     quiet: bool,
     /// The clips' own cuts: a stop, a jump, or an edit of the one that sounds.
@@ -267,6 +270,12 @@ impl Laid {
         };
         self.tracks.entry(t.id).insert_entry(laid).get().events.clone()
     }
+}
+
+/// The fader of `t`'s strip alone, for an output that goes elsewhere.
+fn bare_fader(t: &Track, p: &Project, bank: &Bank, setup: &crate::Setup) -> StripNode {
+    let Strip { gain_db, pan, width, flip, swap, mute, .. } = t.strip;
+    build_strip(&Strip { gain_db, pan, width, flip, swap, mute, ..Strip::default() }, t.id, p, bank, setup)
 }
 
 fn instrument(t: &Track, bank: &Bank, setup: &crate::Setup) -> Option<(Box<dyn Instrument>, Same)> {
@@ -430,6 +439,8 @@ impl Graph {
                     lanes: Vec::new(),
                     out: Stereo::new(BLOCK),
                     extras: t.outputs.iter().map(|_| Stereo::new(BLOCK)).collect(),
+                    faders: t.outputs.iter().map(|_| bare_fader(t, p, bank, setup)).collect(),
+                    rides: Vec::new(),
                     quiet: true,
                     mend: Mend::default(),
                 }
@@ -542,14 +553,20 @@ impl Graph {
         if !soloed.contains(&true) {
             return;
         }
-        let (up, down) = (along(routes, &soloed, true), along(routes, &soloed, false));
+        // A soloed track is heard through the strips its instrument's other outputs go to, too.
+        let alone = |x: &Input| matches!(x.from, From::Extra(t, _) if soloed[t]);
+        let fed: Vec<bool> = self.nodes.iter().zip(&soloed).map(|(n, s)| *s || n.inputs.iter().any(alone)).collect();
+        let (up, down) = (along(routes, &soloed, true), along(routes, &fed, false));
         let master = self.nodes.len() - 1;
         self.nodes.iter_mut().for_each(|n| n.heard = false);
         self.nodes[master].heard = true;
         for i in 0..self.nodes.len() {
             for x in 0..self.nodes[i].inputs.len() {
                 let from = self.nodes[i].inputs[x].from;
-                let open = from.raw() || down[from.strip()] || up[i];
+                let open = match from {
+                    From::Extra(t, _) => soloed[t] || up[i],
+                    _ => from.raw() || down[from.strip()] || up[i],
+                };
                 let input = &mut self.nodes[i].inputs[x];
                 input.open = open;
                 input.level = if open { input.level } else { 0.0 };
@@ -569,6 +586,11 @@ impl Graph {
                     s.lanes.push(lane);
                 }
                 continue;
+            }
+            if id.slot == Slot::Strip
+                && let Some(s) = self.sources.iter_mut().find(|s| s.id == id.strip && !s.faders.is_empty())
+            {
+                s.rides.push(lane.clone());
             }
             let Some(n) = self.nodes.iter_mut().find(|n| n.strip.id == id.strip) else { continue };
             let before = match id.slot {
@@ -725,6 +747,9 @@ impl Graph {
             _ => {
                 if let Some(n) = self.nodes.iter_mut().find(|n| n.strip.id == id.strip) {
                     turn(&mut n.strip, id, v);
+                }
+                if let Some(s) = self.sources.iter_mut().find(|s| s.id == id.strip) {
+                    s.ride(id, v);
                 }
             }
         }
@@ -945,6 +970,13 @@ fn start(src: &mut dyn Instrument, e: &Event) {
 }
 
 impl Source {
+    /// Turns a knob of the track's strip for the outputs that go elsewhere, which only its fader reaches.
+    fn ride(&mut self, id: ParamId, v: f32) {
+        if id.slot == Slot::Strip {
+            self.faders.iter_mut().for_each(|f| f.set(id.index, v));
+        }
+    }
+
     /// Turns a knob of its instrument, or of the shape around that.
     fn set(&mut self, id: ParamId, v: f32) {
         let Some((i, _)) = &mut self.play else { return };
@@ -997,6 +1029,17 @@ impl Source {
             self.notes(tempo, clock, from, to);
             if clock.playing {
                 self.clips(clock.heard(from, self.late), from, to);
+            }
+            for i in 0..self.rides.len() {
+                let at = clock.playing.then(|| tempo.tick_at(clock.heard(from, self.late) as f64));
+                if let Some(v) = at.and_then(|tick| self.rides[i].step(tick)) {
+                    self.ride(self.rides[i].param, v);
+                }
+            }
+            for (x, f) in self.extras.iter_mut().zip(&mut self.faders) {
+                std::mem::swap(x, &mut f.buf);
+                f.fader(from..to, true);
+                std::mem::swap(x, &mut f.buf);
             }
         }
         self.mend.run(&mut self.out.l[..n], &mut self.out.r[..n]);
@@ -1096,6 +1139,7 @@ impl Source {
         if !(pos == was && a.clone().count() == b.clone().count() && a.zip(b).all(|(a, b)| a.same(b))) {
             self.mend.cut();
         }
+        self.faders.iter_mut().zip(&mut old.faders).for_each(|(f, o)| f.adopt(o));
         self.voices(old);
     }
 

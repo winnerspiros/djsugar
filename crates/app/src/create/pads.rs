@@ -8,10 +8,10 @@ use std::sync::Arc;
 use djsugar_studio as studio;
 use studio::instrument::multi::{self, SoundFont};
 use studio::instrument::region::{Looping, Region};
-use studio::instrument::{DRUM_PARTS, drum_hit};
+use studio::instrument::{DRUM_PARTS, drum_hit, kits::made};
 use studio::onsets::{Hit, Onsets, crossing, cut};
 
-pub use studio::instrument::kit::{BANK, Kit, LAYERS, Order, PADS, Pad, Played, Source};
+pub use studio::instrument::kit::{BANK, Kit, LAYERS, Layer, Order, PADS, Pad, Played, Source, Turn};
 
 use super::render::{RATE, put};
 use super::sound::{Heard, hear};
@@ -41,7 +41,7 @@ fn has(path: &Path, extension: &str) -> bool {
 }
 
 /// The audio files straight in `dir`, by name.
-fn audio_in(dir: &Path) -> Vec<PathBuf> {
+pub fn audio_in(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -264,6 +264,7 @@ pub fn presets(path: &Path) -> Vec<String> {
 #[derive(Debug, Default)]
 pub struct Sounds {
     drums: HashMap<u8, Arc<studio::Sample>>,
+    made: HashMap<String, Option<Arc<studio::Sample>>>,
     multis: HashMap<(PathBuf, u16), Option<Arc<Loaded>>>,
 }
 
@@ -281,6 +282,15 @@ impl Sounds {
         self.drums.entry(n).or_insert_with(|| Arc::new(drum_hit(usize::from(n), RATE as f32))).clone()
     }
 
+    fn made(&mut self, name: &str) -> Option<Arc<studio::Sample>> {
+        if let Some(s) = self.made.get(name) {
+            return s.clone();
+        }
+        let s = made(name, RATE as f32).map(Arc::new);
+        self.made.insert(name.to_owned(), s.clone());
+        s
+    }
+
     /// The regions `kit` plays, its sounds put in the bank; `raw` decodes a file.
     pub fn kit(
         &mut self,
@@ -294,6 +304,7 @@ impl Sounds {
             *placed.entry(source.clone()).or_insert_with(|| {
                 let (sound, path) = match source {
                     Source::Drum(n) => (self.drum(*n), Path::new(part_name(*n))),
+                    Source::Made(name) => (self.made(name)?, Path::new(name)),
                     Source::File(f) => (raw(f)?, f.as_path()),
                 };
                 let len = sound.len();
@@ -333,12 +344,17 @@ pub struct Look {
     pub seconds: f64,
     pub heard: Heard,
     pub onsets: Onsets,
+    /// The markers in its file, as shares.
+    pub marks: Vec<f32>,
+    /// How far into each [`BIN`] the sound is nearest to nothing: where a cut there makes no click.
+    calm: Vec<u8>,
 }
 
 impl Look {
     pub fn of(source: &Source) -> Option<Self> {
         let s = match source {
             Source::Drum(n) => drum_hit(usize::from(*n), RATE as f32),
+            Source::Made(name) => made(name, RATE as f32)?,
             Source::File(f) => read(f)?,
         };
         Some(Self::new(source.clone(), &s))
@@ -349,7 +365,61 @@ impl Look {
         let peaks = s.left.chunks(BIN).zip(s.right.chunks(BIN)).map(|(l, r)| peak(l).max(peak(r))).collect();
         let heard = if matches!(source, Source::File(_)) { hear(s) } else { Heard::default() };
         let seconds = s.len() as f64 / f64::from(s.rate);
-        Self { source, peaks, frames: s.len(), seconds, heard, onsets: Onsets::find(s) }
+        let frames = s.len();
+        let marks = if let Source::File(f) = &source { super::cue::read(f) } else { Vec::new() };
+        let marks = marks.iter().filter(|m| **m < frames).map(|&m| (m as f64 / frames as f64) as f32).collect();
+        let level = |(l, r): (&f32, &f32)| (l + r).abs();
+        let least = |(l, r): (&[f32], &[f32])| {
+            let at = l.iter().zip(r).map(level).enumerate().min_by(|a, b| a.1.total_cmp(&b.1));
+            at.map_or(0, |a| a.0 as u8)
+        };
+        let calm = s.left.chunks(BIN).zip(s.right.chunks(BIN)).map(least).collect();
+        Self { source, peaks, frames, seconds, heard, onsets: Onsets::find(s), marks, calm }
+    }
+
+    /// The place about share `at` where a cut makes the least of a click: within six milliseconds at 44.1 kHz.
+    pub fn calm(&self, at: f32) -> f32 {
+        let bin = self.frame(at) / BIN;
+        self.calm.get(bin).map_or(at, |&k| ((bin * BIN + usize::from(k)) as f64 / self.frames as f64) as f32)
+    }
+
+    /// The hit nearest to share `at`, when it is no more than `reach` away.
+    pub fn hit_near(&self, at: f32, reach: f32) -> Option<f32> {
+        let share = |h: &Hit| (h.at as f64 / self.frames.max(1) as f64) as f32;
+        let near = self.onsets.hits().iter().map(share).min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()));
+        near.filter(|h| (h - at).abs() <= reach)
+    }
+
+    /// The part between shares `span` cut every `beats` of its tempo `bpm`, the last slice what is left; cut on the
+    /// hit where one is struck near the line. As many as the pads hold.
+    pub fn every(&self, span: (f32, f32), beats: f64, bpm: f64) -> Vec<(f32, f32)> {
+        let step = (beats * 60.0 / bpm.max(1.0) / self.seconds.max(1e-6)) as f32;
+        let n = (((span.1 - span.0) / step - 0.05).ceil().max(1.0) as usize).min(PADS);
+        let line = |i: usize| span.0 + step * i as f32;
+        self.between(
+            span,
+            (1..n).map(|i| self.hit_near(line(i), step * 0.12).unwrap_or_else(|| self.calm(line(i)))),
+            line(n),
+        )
+    }
+
+    /// The same part cut at the markers in its file.
+    pub fn at_marks(&self, span: (f32, f32)) -> Vec<(f32, f32)> {
+        let inside = self.marks.iter().copied().filter(|m| *m > span.0 && *m < span.1);
+        self.between(span, inside.take(PADS - 1), span.1)
+    }
+
+    /// The parts between `cuts`, in order; none shorter than two milliseconds.
+    fn between(&self, span: (f32, f32), cuts: impl Iterator<Item = f32>, end: f32) -> Vec<(f32, f32)> {
+        let least = (0.002 / self.seconds.max(1e-6)) as f32;
+        let mut at = vec![span.0];
+        for c in cuts {
+            if c > at[at.len() - 1] + least {
+                at.push(c);
+            }
+        }
+        at.push(end.min(span.1));
+        at.windows(2).map(|w| (w[0], w[1])).collect()
     }
 
     /// The loudest sample between shares `from` and `to`.
@@ -389,7 +459,7 @@ impl Look {
     pub fn equal(&self, span: (f32, f32), n: usize) -> Vec<(f32, f32)> {
         let n = n.clamp(1, PADS);
         let at = |i: usize| span.0 + (span.1 - span.0) * i as f32 / n as f32;
-        (0..n).map(|i| (at(i), at(i + 1))).collect()
+        self.between(span, (1..n).map(|i| self.calm(at(i))), span.1)
     }
 
     /// Where to cut the part between shares `span` in two: its clearest hit well inside, else its middle.
@@ -398,7 +468,7 @@ impl Look {
         let edge = (span.1 - span.0) * 0.1;
         let inside = |h: &&Hit| (span.0 + edge..span.1 - edge).contains(&share(h.at));
         let hit = self.onsets.hits().iter().filter(inside).max_by(|a, b| a.clear.total_cmp(&b.clear));
-        hit.map_or((span.0 + span.1) * 0.5, |h| share(h.at))
+        hit.map_or_else(|| self.calm((span.0 + span.1) * 0.5), |h| share(h.at))
     }
 }
 
@@ -416,6 +486,27 @@ pub fn chop(path: &Path, sense: f32) -> Option<(Kit, Look, Arc<studio::Sample>)>
     }
     let bpm = look.heard.bpm.map(|b| b as f32);
     Some((Kit::slices(path, &look.at_hits(span, sense), bpm), look, Arc::new(s)))
+}
+
+/// Every slice of the loop `kit` is cut from as a WAV in a folder of its own in `dir`; how many there are.
+pub fn slices_to_files(kit: &Kit, dir: &Path) -> Result<usize, String> {
+    use djsugar_engine::audio_out::{AudioFormat, write_file};
+    let file = kit.cut.as_ref().ok_or("These pads are no loop")?;
+    let s = read(file).ok_or("The loop could not be read")?;
+    let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let own = (1..).map(|n| dir.join(if n == 1 { name.clone() } else { format!("{name}-{n}") })).find(|p| !p.exists());
+    let own = own.ok_or("No room to keep them")?;
+    std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
+    let frame = |share: f32| ((f64::from(share) * s.len() as f64).round() as usize).min(s.len());
+    let parts: Vec<(f32, f32)> = (0..kit.pads.len()).filter_map(|i| kit.slice(i)).collect();
+    for (i, part) in parts.iter().enumerate() {
+        let at = frame(part.0)..frame(part.1).max(frame(part.0));
+        let flat: Vec<f32> = s.left[at.clone()].iter().zip(&s.right[at]).flat_map(|(l, r)| [*l, *r]).collect();
+        let path = own.join(format!("{name} {:02}.wav", i + 1));
+        write_file(&path, AudioFormat::Wav(24), s.rate as u32, &flat)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(parts.len())
 }
 
 /// The tempo a loop `seconds` long has when it lasts a whole number of beats, if `bpm` was all but that.
@@ -444,9 +535,9 @@ fn busiest(s: &studio::Sample, look: &Look) -> (f32, f32) {
     (near(from) as f32, near((from + long).min(s.len() as f64)) as f32)
 }
 
-/// How deep folders are looked through for multi-samples, and how many entries at most.
-const DEPTH: usize = 4;
-const ENTRIES: usize = 20_000;
+/// How deep folders are looked through for multi-samples and kits, and how many entries at most.
+pub const DEPTH: usize = 4;
+pub const ENTRIES: usize = 20_000;
 
 /// The multi-samples in `dirs`: SFZ files, SoundFonts, and folders of samples named by their notes.
 pub fn find(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -523,9 +614,30 @@ mod tests {
         let bpm = kit.bpm.expect("a tempo is heard");
         assert!((bpm / 120.0).log2().fract().abs() < 0.01, "{bpm}");
         assert!(look.peak(0.0, 0.01) > 0.5 && look.peak(0.055, 0.06) < 0.05);
-        assert_eq!(look.equal((0.5, 1.0), 4)[1], (0.625, 0.75));
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.002 && (a.1 - b.1).abs() < 0.002;
+        assert!(near(look.equal((0.5, 1.0), 4)[1], (0.625, 0.75)));
+        // Every beat of its eight, the hits on the lines; and a whole bar and a half of one and a half.
+        let beats = look.every((0.0, 1.0), 1.0, 120.0);
+        assert_eq!(beats.len(), 8);
+        assert!(beats.iter().enumerate().all(|(i, b)| near(*b, (i as f32 / 8.0, (i + 1) as f32 / 8.0))), "{beats:?}");
+        let bars = look.every((0.0, 0.75), 4.0, 120.0);
+        assert!(bars.len() == 2 && near(bars[1], (0.5, 0.75)), "{bars:?}");
+        assert_eq!(look.every((0.0, 1.0), 0.0625, 120.0).len(), PADS, "as many as there are pads");
+        assert_eq!(look.at_marks((0.0, 1.0)), [(0.0, 1.0)], "no markers, no cuts");
         assert!((look.middle((0.0, 0.12)) - 0.0625).abs() < 0.002, "{}", look.middle((0.0, 0.12)));
-        assert!((look.middle((0.01, 0.05)) - 0.03).abs() < 1e-5, "no hit inside: its middle");
+        assert!((look.middle((0.01, 0.05)) - 0.03).abs() < 0.002, "no hit inside: its middle");
+        assert_eq!(look.hit_near(0.13, 0.01).map(|h| (h * 16.0).round()), Some(2.0));
+        assert!(look.hit_near(0.09, 0.01).is_none());
+        // Each slice is a file of its own when asked for.
+        let kept = dir.join("kept");
+        assert_eq!(slices_to_files(&kit, &kept), Ok(16));
+        assert_eq!(slices_to_files(&kit, &kept), Ok(16), "again, in another folder");
+        let one = read(&kept.join("beat").join("beat 03.wav")).unwrap();
+        assert!(one.len().abs_diff(long / 16) < 200 && kept.join("beat-2").is_dir());
+        // Markers kept in the file are cuts too.
+        crate::create::cue::write(&path, &[long / 4, long / 2], None).unwrap();
+        let marked = Look::of(&Source::File(path.clone())).unwrap().at_marks((0.0, 1.0));
+        assert!(marked.len() == 3 && near(marked[1], (0.25, 0.5)), "{marked:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

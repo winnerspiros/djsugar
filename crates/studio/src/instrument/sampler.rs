@@ -2,13 +2,15 @@
 //! band-limited pitch, loops, two envelopes, a filter, an LFO, and a live stretch that keeps a sound's length
 //! whatever its key, follows the song's tempo or freezes it into grains.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::Instrument;
 use super::knobs::{Group, Shown, groups};
-use super::region::{Envelope, Looping, Pass, Region, Tone, Zone};
+use super::region::{Envelope, Looping, Motion, Pass, Region, Tone, Zone};
 use crate::dsp::{Noise, Svf, coef, db_to_gain};
 use crate::fx::Transport;
+use crate::mixer::Stereo;
 use crate::param::{Desc, desc};
 use crate::sample::{Bank, Sample};
 use crate::sinc;
@@ -491,8 +493,9 @@ pub struct Sampler {
     rate: f32,
     p: [f32; KNOBS],
     zones: Vec<Zone>,
-    /// Each zone's own envelope, where it has one.
+    /// Each zone's own envelope and that of its movement, where it has them.
     shapes: Vec<Option<Shape>>,
+    moves: Vec<Option<Shape>>,
     sliced: bool,
     shape: Shape,
     modulation: Shape,
@@ -531,6 +534,7 @@ impl Sampler {
             rate,
             p: SAMPLER_PARAMS.map(|d| d.default),
             shapes: zones.iter().map(|z| z.region.envelope.map(|e| Shape::new(&e, rate))).collect(),
+            moves: zones.iter().map(|z| z.region.motion.map(|m| Shape::new(&m.envelope, rate))).collect(),
             sliced: zones.iter().any(|z| z.slice),
             zones,
             shape: Shape::default(),
@@ -645,11 +649,23 @@ impl Sampler {
         let z = &self.zones[v.zone];
         let (r, s) = (&z.region, &*z.sample);
         let shape = self.shapes[v.zone].unwrap_or(self.shape);
+        let motion = self.moves[v.zone].unwrap_or(self.modulation);
+        let moves = r.motion.unwrap_or(Motion {
+            envelope: Envelope::default(),
+            pitch: p[MOD_PITCH],
+            cutoff: p[MOD_CUTOFF],
+            rate: p[LFO_RATE],
+            fade: p[LFO_FADE],
+            wobble: p[LFO_PITCH],
+            sweep: p[LFO_CUTOFF],
+            tremble: p[LFO_VOLUME],
+        });
         let tone = r.tone.unwrap_or(Tone {
             pass: Pass::ALL[(p[FILTER].round() as usize).min(4)],
             cutoff: p[CUTOFF],
             resonance: p[RESONANCE],
         });
+        let touch = r.touch;
         let own = f64::from(s.rate / rate);
         let root = r.root.map_or(p[ROOT], f32::from);
         let key = (f32::from(v.key) - root) * r.track + r.tune + p[TUNE];
@@ -660,7 +676,7 @@ impl Sampler {
         let speed = match r.bpm {
             Some(bpm) if self.bpm > 0.0 => self.bpm / f64::from(bpm.max(1.0)),
             _ => 1.0,
-        } * f64::from(p[SPEED]);
+        } * f64::from(p[SPEED] * r.speed);
         for (left, right) in left.chunks_mut(CHUNK).zip(right.chunks_mut(CHUNK)) {
             let n = left.len();
             // Its delay is over at the start of a chunk: a third of a millisecond at most from where it was asked.
@@ -670,14 +686,14 @@ impl Sampler {
             }
             let (mut env, mut moving) = ([0.0f32; CHUNK], [0.0f32; CHUNK]);
             v.env.fill(&shape, cut, &mut env[..n]);
-            v.modulation.fill(&self.modulation, cut, &mut moving[..n]);
+            v.modulation.fill(&motion, cut, &mut moving[..n]);
             let moving = moving[n - 1];
             v.age = v.age.saturating_add(n as u32);
-            let risen = (v.age as f32 / (p[LFO_FADE] * 0.001 * rate).max(1.0)).min(1.0);
+            let risen = (v.age as f32 / (moves.fade * 0.001 * rate).max(1.0)).min(1.0);
             let wave = (std::f32::consts::TAU * v.lfo).sin() * risen;
-            v.lfo = (v.lfo + p[LFO_RATE] * n as f32 / rate).fract();
+            v.lfo = (v.lfo + moves.rate * n as f32 / rate).fract();
 
-            let pitch = key + v.bend + v.glide + moving * p[MOD_PITCH] + wave * (p[LFO_PITCH] + 0.5 * v.pressure);
+            let pitch = key + v.bend + v.glide + moving * moves.pitch + wave * (moves.wobble + 0.5 * v.pressure);
             v.glide *= slide;
             let step = if pitch == 0.0 { own } else { own * f64::from(pitch / 12.0).exp2() }.min(sinc::FASTEST);
 
@@ -722,8 +738,8 @@ impl Sampler {
             }
 
             if tone.pass != Pass::All {
-                let bend = moving * p[MOD_CUTOFF]
-                    + wave * p[LFO_CUTOFF]
+                let bend = moving * moves.cutoff
+                    + wave * moves.sweep
                     + (f32::from(v.key) - 60.0) * p[KEY_CUTOFF]
                     + (v.velocity - 1.0) * p[VELOCITY_CUTOFF]
                     + v.slide * 48.0;
@@ -755,8 +771,8 @@ impl Sampler {
             }
             let level = volume
                 * z.gain
-                * (1.0 - p[VELOCITY_VOLUME] * (1.0 - v.velocity))
-                * (1.0 - p[LFO_VOLUME] * (0.5 - 0.5 * wave));
+                * (1.0 - p[VELOCITY_VOLUME] * touch * (1.0 - v.velocity))
+                * (1.0 - moves.tremble * (0.5 - 0.5 * wave));
             // The side it leans to stays as it is, the other falls; both ride straight to where they go.
             let to = (level * (1.0 - v.pan).min(1.0), level * (1.0 + v.pan).min(1.0));
             let from = v.gains.replace(to).unwrap_or(to);
@@ -798,11 +814,13 @@ impl Instrument for Sampler {
                 continue;
             }
             let Some(track) = self.track(z) else { continue };
-            let (choke, pan, follow) = (z.region.choke, z.region.pan, z.region.track);
-            let stretched = self.on(knob::STRETCH) || z.region.bpm.is_some();
-            if choke > 0 {
+            let (choke, cuts, pan, follow) = (z.region.choke, z.region.cuts, z.region.pan, z.region.track);
+            let stretched = self.on(knob::STRETCH) || z.region.bpm.is_some() || z.region.speed != 1.0;
+            if choke > 0 || cuts > 0 {
                 for v in &mut self.voices {
-                    if v.started != now && v.env.stage != Stage::Idle && self.zones[v.zone].region.choke == choke {
+                    let group = self.zones[v.zone].region.choke;
+                    let hit = group > 0 && (group == choke || group == cuts);
+                    if hit && v.started != now && v.env.stage != Stage::Idle {
                         v.env.stage = Stage::Cut;
                     }
                 }
@@ -824,7 +842,7 @@ impl Instrument for Sampler {
                 track,
                 grains: stretched.then(Grains::default),
                 env: Env::start(self.shapes[zi].as_ref().unwrap_or(&self.shape)),
-                modulation: Env::start(&self.modulation),
+                modulation: Env::start(self.moves[zi].as_ref().unwrap_or(&self.modulation)),
                 glide,
                 pan: (pan + spread).clamp(-1.0, 1.0),
                 ..Voice::default()
@@ -903,6 +921,21 @@ impl Instrument for Sampler {
             }
         }
     }
+
+    /// Each voice into the output its region names, or the first where the track has no such one.
+    fn render_split(&mut self, out: &mut Stereo, extras: &mut [Stereo], at: Range<usize>) {
+        let volume = db_to_gain(self.p[knob::VOLUME]);
+        for i in 0..SLOTS {
+            if self.voices[i].env.stage != Stage::Idle {
+                let n = usize::from(self.zones[self.voices[i].zone].region.output);
+                let to = match n.checked_sub(1).and_then(|n| extras.get_mut(n)) {
+                    Some(extra) => extra,
+                    None => &mut *out,
+                };
+                self.render_voice(i, &mut to.l[at.clone()], &mut to.r[at.clone()], volume);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -952,6 +985,58 @@ mod tests {
     /// The most the sound jumps from one frame to the next.
     fn jump(x: &[f32]) -> f32 {
         x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_region_moves_cuts_and_stretches_by_itself() {
+        let n = 24_000;
+        let pad = |key, r: Region| Region {
+            envelope: Some(Envelope::default()),
+            one_shot: true,
+            ..Region { keys: (key, key), ..r }
+        };
+        let on = |key| Region::on_key(0, key);
+        let falls = Motion {
+            envelope: Envelope { decay: 60.0, sustain: 0.0, ..Envelope::default() },
+            pitch: 12.0,
+            ..Motion::default()
+        };
+        let regions = [
+            pad(36, Region { motion: Some(falls), ..on(36) }),
+            pad(37, Region { choke: 1, ..on(37) }),
+            pad(38, Region { cuts: 1, touch: 0.0, ..on(38) }),
+            pad(39, Region { speed: 0.5, ..on(39) }),
+        ];
+        let tone = Sample::mono(RATE, sine(480.0, n).left.clone());
+        let mut sm = of(vec![tone.clone()], &regions);
+        // It falls an octave to its own pitch.
+        sm.note_on(36, 1.0);
+        let l = play(&mut sm, n / 2).0;
+        assert!(
+            hz(&l[..480]) > 700.0 && (hz(&l[9_600..]) - 480.0).abs() < 3.0,
+            "{} then {}",
+            hz(&l[..480]),
+            hz(&l[9_600..])
+        );
+        // The one that cuts is not cut back, and plays as loud however soft it is hit.
+        let mut sm = of(vec![tone.clone()], &regions);
+        sm.note_on(38, 0.1);
+        let alone = play(&mut sm, 960).0;
+        assert!(alone.iter().fold(0.0f32, |m, v| m.max(v.abs())) > 0.45);
+        sm.note_on(37, 1.0);
+        play(&mut sm, 960);
+        assert_eq!(sm.voices.iter().filter(|v| v.env.stage != Stage::Idle).count(), 2);
+        sm.note_on(38, 0.1);
+        play(&mut sm, 960);
+        assert!(sm.voices.iter().all(|v| v.env.stage == Stage::Idle || v.key == 38));
+        // Half as fast, it lasts twice as long at the same pitch.
+        let mut sm = of(vec![tone], &regions);
+        sm.note_on(39, 1.0);
+        let l = play(&mut sm, 2 * n - 2_400).0;
+        assert!((hz(&l[2_400..]) - 480.0).abs() < 4.0, "{}", hz(&l[2_400..]));
+        assert!(!sm.idle());
+        play(&mut sm, 7_200);
+        assert!(sm.idle());
     }
 
     #[test]

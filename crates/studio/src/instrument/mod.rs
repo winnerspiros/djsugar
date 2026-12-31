@@ -11,6 +11,7 @@ pub mod epiano;
 pub mod fm;
 mod front;
 pub mod kit;
+pub mod kits;
 pub mod knobs;
 pub mod multi;
 pub mod organ;

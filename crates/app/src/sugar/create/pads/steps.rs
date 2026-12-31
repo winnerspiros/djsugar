@@ -1,0 +1,264 @@
+//! The steps page: the open pattern for every pad with a sound, a row each, or on a phone the chosen pad's sixteen
+//! large enough for a finger. A tap puts a hit down, a drag along paints, up or down sets how hard.
+
+use sugar_layout::Rect;
+use sugar_ui::{Painter, Style};
+
+use super::super::kit::{self, S1, S2, S3};
+use super::super::{Cr, Create, LABEL, Note, STEP, TOUCH, hit, say};
+use super::menu::Menu;
+use super::{Pd, TOOL, tools};
+use crate::create::ideas::BEATS;
+use crate::create::look;
+use crate::create::pads::{BANK, Kit};
+use crate::state::{State, Target};
+
+/// How wide a pad's name stands before its steps, and the least a step of a row is across.
+const NAMES: f32 = 104.0;
+const LEAST: f32 = 36.0;
+const GAP: f32 = 4.0;
+/// How hard a step put down is, and the points a finger goes for all of it.
+const HARD: u8 = 100;
+const TURN: f32 = 90.0;
+/// The keys the first four channels' beats go to: kick, snare, hat, clap.
+const BEAT_KEYS: [u8; 4] = [36, 38, 42, 39];
+
+/// The step a finger is on: its pad and step, whether it paints or wipes, and the velocity it began from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Stroke {
+    pad: usize,
+    step: u32,
+    on: bool,
+    from: u8,
+    /// Which way it went: along the steps, or up and down.
+    way: Option<bool>,
+}
+
+/// Where the steps were last drawn.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Laid {
+    pub r: Rect,
+    pub across: u32,
+    pub down: u32,
+}
+
+impl Default for Laid {
+    fn default() -> Self {
+        Self { r: Rect::new(0.0, 0.0, 0.0, 0.0), across: 8, down: 2 }
+    }
+}
+
+impl Create {
+    fn pad_step_at(&self, at: u32, key: u8) -> Option<&Note> {
+        let notes = self.project.patterns.get(self.pattern)?.notes.get(self.channel)?;
+        notes.iter().find(|n| n.pitch == key && n.at / STEP == at)
+    }
+
+    /// Pad `i`'s hit on step `at` of the pattern put there as hard as `vel`, or taken away at 0.
+    fn pad_step_set(&mut self, i: usize, at: u32, vel: u8) {
+        let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
+        let Some(notes) = self.notes() else { return };
+        let there = |n: &&mut Note| n.pitch == key && n.at / STEP == at;
+        if vel == 0 {
+            notes.retain(|n| !(n.pitch == key && n.at / STEP == at));
+        } else if let Some(n) = notes.iter_mut().find(there) {
+            n.vel = vel;
+        } else {
+            notes.push(Note::new(at * STEP, STEP, key, vel));
+        }
+    }
+
+    pub(super) fn pad_step_press(&mut self, i: usize, col: u32) {
+        let step = self.pads.step_page * BANK as u32 + col;
+        let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
+        let was = self.pad_step_at(step, key).map(|n| n.vel);
+        self.choose_pad(i);
+        self.edit();
+        let on = was.is_none();
+        self.pads.stroke = Some(Stroke { pad: i, step, on, from: was.unwrap_or(HARD), way: None });
+        if on {
+            self.pad_step_set(i, step, HARD);
+        }
+    }
+
+    pub(super) fn pad_step_drag(&mut self, x: f32, y: f32) {
+        let Some(mut k) = self.pads.stroke else { return };
+        let (dx, dy) = (x - self.tap.0, y - self.tap.1);
+        if k.way.is_none() && dx.abs().max(dy.abs()) > 8.0 {
+            k.way = Some(dx.abs() > dy.abs());
+        }
+        self.pads.stroke = Some(k);
+        match k.way {
+            Some(false) => {
+                let vel = (f32::from(k.from) - dy / TURN * 127.0).clamp(1.0, 127.0) as u8;
+                self.pad_step_set(k.pad, k.step, vel);
+            }
+            Some(true) => {
+                let l = self.pads.laid;
+                let col = ((x - l.r.x) / l.r.w.max(1.0) * l.across as f32).clamp(0.0, l.across as f32 - 1.0) as u32;
+                let row = if l.across == BANK as u32 {
+                    0
+                } else {
+                    ((y - l.r.y) / l.r.h.max(1.0) * l.down as f32).clamp(0.0, l.down as f32 - 1.0) as u32
+                };
+                let step = self.pads.step_page * BANK as u32 + row * l.across + col;
+                let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
+                let Some(key) = self.kit().map(|kit| kit.key_of(k.pad)) else { return };
+                // What was struck before it and what the finger is on now, wiped or painted like the first.
+                for at in [k.step, step].into_iter().filter(|at| *at < len) {
+                    if self.pad_step_at(at, key).is_some() != k.on {
+                        self.pad_step_set(k.pad, at, if k.on { k.from } else { 0 });
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn pad_step_release(&mut self) {
+        // A tap on a hit takes it away; one dragged up or down stays, as hard as it was let go.
+        if let Some(k) = self.pads.stroke.take().filter(|k| !k.on && k.way.is_none()) {
+            self.pad_step_set(k.pad, k.step, 0);
+        }
+    }
+
+    /// Row `n` of [`Menu::Fill`] done to the chosen pad's steps.
+    pub(super) fn fill_pad(&mut self, n: usize) {
+        let i = self.pads.chosen;
+        let Some(key) = self.kit().map(|k| k.key_of(i)) else { return };
+        let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
+        self.edit();
+        self.pads.seed = self.pads.seed.wrapping_add(1);
+        let seed = self.pads.seed;
+        let Some(notes) = self.notes() else { return };
+        let own = |n: &Note| n.pitch == key;
+        match n {
+            0..=2 => {
+                notes.retain(|n| !own(n));
+                let every = (0..len).step_by(2 << n);
+                notes.extend(every.map(|at| Note::new(at * STEP, STEP, key, HARD)));
+            }
+            3 | 4 => {
+                let (by, all) = (if n == 3 { len - 1 } else { 1 } * STEP, len * STEP);
+                notes.iter_mut().filter(|n| own(n)).for_each(|n| n.at = (n.at + by) % all);
+            }
+            5 => {
+                notes.retain(|n| !own(n));
+                let mut noise = djsugar_studio::dsp::Noise::seeded(seed);
+                for at in 0..len {
+                    // Hits fall on the beat more than between.
+                    let likely = [0.7, 0.2, 0.45, 0.2][at as usize % 4];
+                    if noise.white() * 0.5 + 0.5 < likely {
+                        let vel = 70 + ((noise.white() * 0.5 + 0.5) * 50.0) as u8;
+                        notes.push(Note::new(at * STEP, STEP, key, vel));
+                    }
+                }
+            }
+            6 => notes.retain(|n| !own(n)),
+            _ => notes.clear(),
+        }
+    }
+
+    /// Beat `n` of the ready ones on the pads for its kick, snare, hat and clap, over what they had.
+    pub(super) fn beat_on_pads(&mut self, s: &mut State, n: usize) {
+        let Some((name, rows)) = BEATS.get(n) else { return };
+        let Some(kit) = self.kit() else { return };
+        let there = |key: u8| {
+            let i = Kit::pad_of(key)?;
+            kit.pads.get(i).filter(|p| !p.layers.is_empty())?;
+            Some(kit.key_of(i))
+        };
+        let keys = BEAT_KEYS.map(there);
+        if keys.iter().all(Option::is_none) {
+            return say(s, "These pads have no kick, snare or hat: a ready kit has them all".into());
+        }
+        let Some(len) = self.project.patterns.get(self.pattern).map(|p| p.len) else { return };
+        self.edit();
+        let Some(notes) = self.notes() else { return };
+        for (row, key) in rows.iter().zip(keys).filter_map(|(r, k)| Some((r, k?))) {
+            notes.retain(|n| n.pitch != key);
+            let hits = (0..len).map(|at| (at, row[at as usize % 16])).filter(|h| h.1 > 0);
+            notes.extend(hits.map(|(at, vel)| Note::new(at * STEP, STEP, key, vel)));
+        }
+        say(s, format!("{name} is on the pads"));
+    }
+
+    /// The steps in `r`: a row for every pad with a sound where they fit, else the chosen pad's alone.
+    pub(super) fn pad_steps_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let Some(pat) = self.project.patterns.get(self.pattern) else { return };
+        let (len, name) = (pat.len, pat.name.clone());
+        let pages = len.div_ceil(BANK as u32).max(1);
+        self.pads.step_page = self.pads.step_page.min(pages - 1);
+        let bar = format!("Bar {} of {pages}", self.pads.step_page + 1);
+        let mut items = vec![("Beats", false, Pd::Menu(Menu::Beat)), ("Fill", false, Pd::Menu(Menu::Fill))];
+        if pages > 1 {
+            items.push((&bar, false, Pd::StepPage));
+        }
+        let y = r.y + tools(p, s, Rect::new(r.x, r.y, r.w * 0.6, TOOL), &items) + S1;
+        let chosen = self.pads.chosen;
+        let own = self.kit().and_then(|k| k.pads.get(chosen)).map_or_else(String::new, |q| q.name.clone());
+        let words = format!("{own} in {name}");
+        let w = p.text_width(LABEL, &words).min(r.w * 0.38);
+        p.text_in(r.x + r.w - w, r.y + TOOL * 0.5 + 4.0, w + 1.0, LABEL, &words);
+        let body = Rect::new(r.x, y, r.w, r.y + r.h - y);
+        let grid = body.w - NAMES >= BANK as f32 * LEAST && body.h >= 3.0 * TOUCH;
+        if grid { self.step_rows(p, s, body, len) } else { self.step_pads(p, s, body, len) }
+    }
+
+    /// The chosen pad's sixteen steps in two rows of eight.
+    fn step_pads(&mut self, p: &mut Painter, s: &mut State, r: Rect, len: u32) {
+        let (i, page) = (self.pads.chosen, self.pads.step_page);
+        let h = ((r.h - GAP) * 0.5).clamp(TOUCH, 84.0);
+        self.pads.laid = Laid { r: Rect::new(r.x, r.y, r.w + GAP, 2.0 * (h + GAP)), across: 8, down: 2 };
+        let w = (r.w + GAP) / 8.0;
+        for col in 0..BANK as u32 {
+            let b = Rect::new(r.x + (col % 8) as f32 * w, r.y + (col / 8) as f32 * (h + GAP), w - GAP, h);
+            self.pad_step_draw(p, s, b, i, (page * BANK as u32 + col, len), Pd::Step(col as u8));
+        }
+    }
+
+    /// A row of sixteen steps for every pad with a sound, scrolled when there are more than fit.
+    fn step_rows(&mut self, p: &mut Painter, s: &mut State, r: Rect, len: u32) {
+        let Some(k) = self.kit() else { return };
+        let rows: Vec<usize> = (0..k.pads.len()).filter(|&i| !k.pads[i].layers.is_empty()).collect();
+        let fit = ((r.h / TOUCH) as usize).max(1);
+        let h = (r.h / rows.len().clamp(1, fit) as f32).min(64.0);
+        self.pads.step_box = r;
+        let most = rows.len().saturating_sub(fit) as f32 * h;
+        self.pads.step_scroll = self.pads.step_scroll.clamp(0.0, most);
+        let first = (self.pads.step_scroll / h).round() as usize;
+        let cells = Rect::new(r.x + NAMES, r.y, r.w - NAMES + GAP, h);
+        self.pads.laid = Laid { r: cells, across: BANK as u32, down: 1 };
+        let w = cells.w / BANK as f32;
+        for (n, &i) in rows.iter().enumerate().skip(first).take(fit) {
+            let y = r.y + (n - first) as f32 * h;
+            let hue = self.pad_hue(i);
+            let t = Target::Create(Cr::Pads(Pd::Row(i as u8)));
+            let name = Rect::new(r.x, y, NAMES - S2, h - GAP);
+            kit::row(p, s, name, i == self.pads.chosen, t);
+            p.rect(name.x + S2, name.y + name.h * 0.5 - 3.0, 6.0, 6.0, 3.0, hue);
+            let ink = if self.pad_silent(i) { kit::TEXT3 } else { kit::TEXT };
+            let word = self.kit().and_then(|k| k.pads.get(i)).map_or_else(String::new, |q| q.name.clone());
+            let st = Style { colour: ink, ..LABEL };
+            p.text_in(name.x + S2 + S3, name.y + name.h * 0.5 + 4.0, name.w - S2 - S3 - S1, st, &word);
+            hit(s, name, t);
+            for col in 0..BANK as u32 {
+                let b = Rect::new(cells.x + col as f32 * w, y, w - GAP, h - GAP);
+                let step = self.pads.step_page * BANK as u32 + col;
+                self.pad_step_draw(p, s, b, i, (step, len), Pd::Cell(i as u8, col as u8));
+            }
+        }
+    }
+
+    /// Step `at` of `len` for pad `i`, drawn in `b`.
+    fn pad_step_draw(&self, p: &mut Painter, s: &mut State, b: Rect, i: usize, (at, len): (u32, u32), t: Pd) {
+        if at >= len {
+            return;
+        }
+        let now = self.playhead().is_some_and(|t| !self.song && t as u32 == at);
+        let key = self.kit().map_or(0, |k| k.key_of(i));
+        let vel = self.pad_step_at(at, key).filter(|n| !n.mute).map_or(0, |n| n.vel);
+        look::pad(p, b, vel, self.pad_hue(i), at as usize / 4, now);
+        hit(s, b, Target::Create(Cr::Pads(t)));
+    }
+}

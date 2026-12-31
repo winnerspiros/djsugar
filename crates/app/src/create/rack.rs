@@ -408,6 +408,13 @@ impl Channel {
         }
     }
 
+    /// Every pad's own strip, put to where `at` says it is now; none goes with the channel.
+    pub fn pad_strips(&mut self, at: impl Fn(usize) -> Option<usize>) {
+        if let Sound::Kit(kit) = &mut self.sound {
+            kit.pads.iter_mut().for_each(|p| p.strip = p.strip.and_then(&at));
+        }
+    }
+
     /// The key a step plays: a kit's kick or its own drum, the first pad with a sound, a cut sample's first slice,
     /// a whole sample's root key, or the sound's own pitch.
     pub fn step_key(&self) -> u8 {
@@ -415,7 +422,7 @@ impl Channel {
             Sound::Drum(d) => DRUM_KEYS[PARTS[usize::from(*d).min(PARTS.len() - 1)]],
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
             Sound::Sample(..) => self.spec().map_or(60, |s| s.value(knob::ROOT) as u8),
-            Sound::Kit(kit) => Kit::key(kit.pads.iter().position(|p| !p.layers.is_empty()).unwrap_or(0)),
+            Sound::Kit(kit) => kit.key_of(kit.pads.iter().position(|p| !p.layers.is_empty()).unwrap_or(0)),
             _ if self.spec().is_some_and(|s| s.kind == Inst::Drums) => DRUM_KEYS[0],
             _ => 60,
         }
@@ -851,6 +858,7 @@ impl Project {
                 // Its own way of playing comes along; what it was routed to and layered on does not.
                 let id = self.channels[to].id;
                 self.channels[to] = Channel { id, strip: 0, layers: Vec::new(), solo: false, ..ch.clone() };
+                self.channels[to].pad_strips(|_| None);
                 to
             });
             let p = &mut self.patterns[n];

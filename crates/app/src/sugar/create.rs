@@ -243,7 +243,7 @@ pub enum Named {
 fn pans(t: Cr) -> bool {
     use pianoroll::Pr;
     let roll = matches!(t, Cr::Roll(Pr::Grid | Pr::Keys | Pr::Ruler));
-    roll || matches!(t, Cr::Lane | Cr::Ruler | Cr::TempoLane | Cr::Edit(edit::Ed::Wave))
+    roll || matches!(t, Cr::Lane | Cr::Ruler | Cr::TempoLane | Cr::Edit(edit::Ed::Wave) | Cr::Pads(pads::Pd::Wave))
 }
 
 /// Two fingers on the song when they met: whether one is over the other, the gap between them, the zoom each way,
@@ -495,6 +495,10 @@ fn sounds() -> &'static [(String, Sound)] {
         v.push(("Multi-sample".to_owned(), Sound::Multi(PathBuf::new(), 0)));
         let presets = djsugar_studio::instrument::presets::PRESETS.iter().enumerate();
         v.extend(presets.map(|(i, p)| (p.name.to_owned(), Sound::Preset(i as u16))));
+        let kits = crate::create::kits::names().enumerate();
+        v.extend(
+            kits.filter_map(|(n, name)| Some((format!("{name} pads"), Sound::Kit(crate::create::kits::ready(n)?)))),
+        );
         v
     });
     &SOUNDS
@@ -1158,6 +1162,10 @@ impl Create {
         if self.section == RACK && !self.files && self.rack_key(s, key, m) {
             return true;
         }
+        let pads = self.section == SOUND && !self.files && self.pads_open() && !self.knobs_shown() && !m.ctrl;
+        if pads && self.pads_key(s, key) {
+            return true;
+        }
         if self.section == PIANO && !self.files && self.roll_key(s, key, m) {
             return true;
         }
@@ -1699,8 +1707,11 @@ impl State {
         // A second finger on the song zooms and moves it with the first, which then edits nothing.
         if let [a, b] = self.fingers_on(|t| matches!(t, Target::Create(c) if pans(c)))[..]
             && pans(t)
-            && self.create.editing()
+            && (self.create.editing() || matches!(t, Cr::Pads(_)))
         {
+            if matches!(t, Cr::Pads(_)) {
+                return self.create.pads_pinch(a, b);
+            }
             self.create.ed_pinch(a, b);
             return;
         }
@@ -1719,6 +1730,9 @@ impl State {
         if let [a, b] = self.fingers_on(|t| matches!(t, Target::Create(c) if pans(c)))[..]
             && pans(t)
         {
+            if matches!(t, Cr::Pads(_)) {
+                return self.create.pads_pinch(a, b);
+            }
             if self.create.editing() {
                 return self.create.ed_pinch(a, b);
             }
