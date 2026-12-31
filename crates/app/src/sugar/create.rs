@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use djsugar_controllers::learn::Learn;
 use djsugar_controllers::surface::Profile;
+use djsugar_studio::fx::EffectKind;
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, STRIP_SEND, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
@@ -30,7 +31,7 @@ use crate::create::sound::Edit;
 use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::tools::{self, FILLS, TOOLS};
 use crate::create::{
-    CHORDS, COLOURS, CURVES, Clip, DRUMS, History, INSERTS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound,
+    CHORDS, COLOURS, CURVES, Clip, DRUMS, History, Kind, NAMES, Note, PPQ, Point, Project, SCALES, STEP, SendTo, Sound,
     TEMPLATES, WAVES, in_scale,
 };
 use crate::state::{Key, Mods, State, Target, View};
@@ -66,6 +67,10 @@ const RAMPS: [(&str, &[(f32, f32)]); 4] = [
     ("Dip", &[(0.0, 1.0), (0.5, 0.2), (1.0, 1.0)]),
     ("Swell", &[(0.0, 0.2), (0.5, 1.0), (1.0, 0.2)]),
 ];
+fn ramp_points(n: usize) -> Vec<Point> {
+    RAMPS[n].1.iter().map(|q| Point::new(q.0, q.1)).collect()
+}
+
 /// The computer keys played as a piano from C, for step input.
 const PLAY_KEYS: &str = "zsxdcvgbhnjm";
 const BROWSE_TABS: [&str; 3] = ["SOUNDS", "LIBRARY", "STEMS"];
@@ -631,12 +636,21 @@ impl Create {
         });
     }
 
+    /// The project with its plugins' sounds as they are now, to save or write out.
+    fn whole(&self) -> Project {
+        let mut p = self.project.clone();
+        if let Some(live) = &self.live {
+            live.keep_plugins(&mut p);
+        }
+        p
+    }
+
     /// Writes the project out off this thread, in the exports' folder, unless a write is under way.
     fn run(&mut self, write: impl FnOnce(Project, PathBuf) -> Result<PathBuf, String> + Send + 'static) {
         if self.job.is_some() {
             return;
         }
-        let p = self.project.clone();
+        let p = self.whole();
         let job: Job = Arc::default();
         let put = job.clone();
         std::thread::spawn(move || {
@@ -977,7 +991,7 @@ impl Create {
         if path.exists() {
             let _ = std::fs::copy(&path, path.with_extension("json.bak"));
         }
-        match self.project.save(&path) {
+        match self.whole().save(&path) {
             Ok(()) => {
                 say(s, format!("Saved {}", self.project.name));
                 self.path = Some(path);
@@ -994,7 +1008,7 @@ impl Create {
         }
         self.autosaved = Some(crate::clock::now());
         let Some(dir) = crate::create::projects_dir() else { return };
-        if self.project.save(&dir.join(AUTOSAVE_NAME)).is_ok() {
+        if self.whole().save(&dir.join(AUTOSAVE_NAME)).is_ok() {
             self.dirty = false;
         }
     }
@@ -1055,7 +1069,7 @@ impl Create {
     /// Opens a kept project.
     fn open_file(&mut self, s: &mut State, path: PathBuf) {
         match crate::create::Project::load(&path) {
-            Some(p) => {
+            Ok(p) => {
                 self.edit();
                 self.project = p;
                 // The autosave opens as itself, to be saved under its own name.
@@ -1064,7 +1078,7 @@ impl Create {
                 self.clamp();
                 say(s, format!("Opened {}", self.project.name));
             }
-            None => say(s, format!("{} is not a project", path.display())),
+            Err(e) => say(s, format!("Could not open {}: {e}", stem(&path))),
         }
     }
 
@@ -1291,7 +1305,7 @@ impl Create {
                 if let Some((i, k)) = self.insert {
                     self.edit();
                     let ins = &mut self.project.strips[i].inserts[usize::from(k)];
-                    *ins = crate::create::Insert::new((ins.kind + 1) % INSERTS.len() as u8);
+                    *ins = crate::create::Insert::new((ins.kind + 1) % (EffectKind::ALL.len() as u8 + 1));
                 }
             }
             Cr::Knob(n) => {
@@ -1305,7 +1319,7 @@ impl Create {
             Cr::Master(n) => self.desk_press(s, n),
             Cr::Send(i) => {
                 self.edit();
-                self.grab = Some(Grab::Level(self.project.strips[i].send.map_or(0.5, |s| s.1)));
+                self.grab = Some(Grab::Level(self.project.strips[i].sends.first().map_or(0.5, |s| s.level)));
             }
             Cr::StripMute(i) => {
                 self.edit();
@@ -1314,10 +1328,7 @@ impl Create {
             Cr::NewStrip => {
                 self.edit();
                 let n = self.project.strips.len();
-                self.project
-                    .strips
-                    .push(crate::create::Strip { name: format!("Bus {n}"), ..self.project.strips[0].clone() });
-                self.project.strips[n].send = None;
+                self.project.add_strip(&format!("Bus {n}"));
             }
             Cr::Step(c, k) => {
                 self.edit();
@@ -1338,14 +1349,11 @@ impl Create {
             Cr::Length => {
                 self.edit();
                 let pat = &mut self.project.patterns[self.pattern];
-                pat.len = match pat.len {
+                pat.resize(match pat.len {
                     16 => 32,
                     32 => 64,
                     _ => 16,
-                };
-                for st in &mut pat.steps {
-                    st.resize(pat.len as usize, 0);
-                }
+                });
             }
             Cr::Grid => self.grid_press(tap),
             Cr::Velocity => {
@@ -1419,7 +1427,7 @@ impl Create {
                 if let Some(i) = self.clip {
                     self.edit();
                     if let Kind::Automation { points, .. } = &mut self.project.clips[i].kind {
-                        *points = RAMPS[ramp].1.to_vec();
+                        *points = ramp_points(ramp);
                     }
                 }
             }
@@ -1456,10 +1464,7 @@ impl Create {
         }
         let cut = ((c.len / 2 + bar / 2) / bar * bar).clamp(1, c.len - 1);
         self.edit();
-        // The second half plays on from the cut, not from its pattern's start.
-        let tail = c.cut_front(cut);
-        self.project.clips[i].len = cut;
-        self.project.clips.push(tail);
+        self.project.cut_clip(i, c.at_ticks() + cut * STEP);
     }
 
     /// Writes the song as a MIDI file beside the exports.
@@ -1839,7 +1844,15 @@ impl Create {
             }
             2 => {
                 let strip = p.channels[self.channel].strip;
-                Clip::new(track, at, bar * 4, Kind::Automation { strip, points: RAMPS[self.ramp].1.to_vec() })
+                Clip::new(
+                    track,
+                    at,
+                    bar * 4,
+                    Kind::Automation {
+                        param: ParamId::new(strip as u16, Slot::Strip, STRIP_GAIN),
+                        points: ramp_points(self.ramp),
+                    },
+                )
             }
             _ => Clip::new(track, at, bar, Kind::Cue(self.cue)),
         };
@@ -1858,9 +1871,9 @@ impl Create {
         let level = ((top + h - y) / (h - 6.0)).clamp(0.0, 1.0);
         let Kind::Automation { points, .. } = &mut c.kind else { return };
         let near = 1.0 / c.len.max(1) as f32;
-        points.retain(|q| (q.0 - share).abs() > near);
-        let at = points.partition_point(|q| q.0 < share);
-        points.insert(at, (share, level));
+        points.retain(|q| (q.at - share).abs() > near);
+        let at = points.partition_point(|q| q.at < share);
+        points.insert(at, Point::new(share, level));
     }
 
     fn drag(&mut self, t: Cr, x: f32, y: f32) {
@@ -1882,8 +1895,8 @@ impl Create {
             (Cr::Lane, Some(Grab::Draw(i))) => self.draw_point(i, (x, y)),
             (Cr::Eq(b), _) => self.eq_drag(b, x, y),
             (Cr::Send(i), Some(Grab::Level(v))) => {
-                if let Some(send) = &mut self.project.strips[i].send {
-                    send.1 = level(v, dx / 80.0, 0.0);
+                if let Some(send) = self.project.strips[i].sends.first_mut() {
+                    send.level = level(v, dx / 80.0, 0.0);
                 }
             }
             (Cr::Step(c, k), Some(Grab::Step { vel, .. })) => {
@@ -2030,8 +2043,12 @@ impl Create {
                 // Sends go to the strips after this one, then none.
                 let n = self.project.strips.len();
                 let st = &mut self.project.strips[i];
-                let next = st.send.map_or(i + 1, |(to, _)| to + 1);
-                st.send = (i > 0 && next < n).then_some((next, st.send.map_or(0.5, |s| s.1)));
+                let was = st.sends.first().copied();
+                let to = was.map_or(i + 1, |x| x.to + 1);
+                st.sends.clear();
+                if i > 0 && to < n {
+                    st.sends.push(SendTo { to, ..was.unwrap_or(SendTo { to, level: 0.5, pre: false }) });
+                }
             }
             (Cr::Item(i), _) if self.browse == 1 => self.pick_entry(s, i),
             (Cr::Recent(i), _) => {
@@ -3006,7 +3023,7 @@ impl Create {
             match &c.kind {
                 Kind::Pattern(n) => self.pattern_preview(p, body, cx, c, *n, colour),
                 Kind::Automation { points, .. } => {
-                    let at = |q: (f32, f32)| (cx + q.0 * cw, body.y + body.h - q.1 * body.h);
+                    let at = |q: Point| (cx + q.at * cw, body.y + body.h - q.level * body.h);
                     for w in points.windows(2) {
                         let (a, z) = (at(w[0]), at(w[1]));
                         if z.0 >= body.x && a.0 <= body.x + body.w {
@@ -3177,8 +3194,8 @@ impl Create {
                 }
                 (Cow::Owned(name), MARK)
             }
-            Kind::Automation { strip, .. } => {
-                (Cow::Owned(format!("{} volume", self.project.strips[*strip].name)), kit::AUTO)
+            Kind::Automation { param, .. } => {
+                (Cow::Owned(self.project.knob_label(*param).unwrap_or_else(|| "Automation".into())), kit::AUTO)
             }
             Kind::Cue(d) => {
                 let name = s.lights.sfx.engine.devices().get(*d).map_or("FX", |d| d.name.as_str());
@@ -3736,8 +3753,8 @@ mod tests {
         s.create_drag(Cr::Lane, low.0 + g.px * 6.0, g.r.y + g.row * 2.0 + 8.0);
         s.create_release(Cr::Lane, low);
         let Kind::Automation { points, .. } = &s.create.project.clips[i].kind else { unreachable!() };
-        assert!(points.windows(2).all(|w| w[0].0 < w[1].0), "kept in order: {points:?}");
-        assert!(points.iter().any(|q| q.1 < 0.1) && points.iter().any(|q| q.1 > 0.9), "{points:?}");
+        assert!(points.windows(2).all(|w| w[0].at < w[1].at), "kept in order: {points:?}");
+        assert!(points.iter().any(|q| q.level < 0.1) && points.iter().any(|q| q.level > 0.9), "{points:?}");
     }
 
     #[test]
@@ -3855,7 +3872,7 @@ mod tests {
         s.create.section = MIXER;
         paint_at(&mut s, 1200.0, 800.0);
         tap(&mut s, Cr::Send(1));
-        assert_eq!(s.create.project.strips[1].send.map(|s| s.0), Some(2));
+        assert_eq!(s.create.project.strips[1].sends.first().map(|s| s.to), Some(2));
         // An insert opens its every knob: the effect stepped on, its last knob turned.
         tap(&mut s, Cr::Insert(1, 0));
         paint_at(&mut s, 1200.0, 800.0);
@@ -4336,9 +4353,9 @@ mod tests {
                         p.clips.push(c);
                     }
                 }
-                let strip = p.channels[0].strip;
-                let points = RAMPS[1].1.to_vec();
-                p.clips.push(Clip::new(6, 4 * bar, 4 * bar, Kind::Automation { strip, points }));
+                let param = ParamId::new(p.channels[0].strip as u16, Slot::Strip, STRIP_GAIN);
+                let ride = Kind::Automation { param, points: ramp_points(1) };
+                p.clips.push(Clip::new(6, 4 * bar, 4 * bar, ride));
                 p.markers = ["Intro", "Build", "Drop"]
                     .iter()
                     .zip([0, 4, 8])

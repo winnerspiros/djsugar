@@ -1,0 +1,618 @@
+//! Struck and plucked things, worked out from how they move: strings as a wave running up and down a length, bars,
+//! bells and glasses as a handful of tones ringing down, each at its own rate.
+
+use std::f32::consts::{PI, TAU};
+
+use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
+use super::{Instrument, VOICES, pick_voice};
+use crate::dsp::{Noise, coef, db_to_gain, key_to_hz};
+use crate::param::Desc;
+
+const MODELS: [&str; 12] = [
+    "Nylon string",
+    "Steel string",
+    "Harp",
+    "Bass string",
+    "Koto",
+    "Marimba",
+    "Vibraphone",
+    "Glockenspiel",
+    "Thumb piano",
+    "Bell",
+    "Glass",
+    "Gong",
+];
+/// The first model that is not a string.
+const FIRST_BAR: usize = 5;
+
+const MODEL: usize = 0;
+const DECAY: usize = 1;
+const BRIGHT: usize = 2;
+const HARD: usize = 3;
+const PLACE: usize = 4;
+const BODY: usize = 5;
+const TWIN: usize = 6;
+const STIFF: usize = 7;
+const DAMP: usize = 8;
+const TREMOLO: usize = 9;
+const TREMOLO_RATE: usize = 10;
+const WIDTH: usize = 11;
+const TUNE: usize = 12;
+const VELOCITY: usize = 13;
+const VOLUME: usize = 14;
+
+pub const KNOBS: [Knob; 15] = [
+    choice("Model", &MODELS, 0),
+    knob("Decay", 0.0, 1.0, 0.6, Shown::Percent),
+    knob("Brightness", 0.0, 1.0, 0.6, Shown::Percent),
+    knob("Hardness", 0.0, 1.0, 0.5, Shown::Percent),
+    knob("Where it is hit", 0.02, 0.5, 0.18, Shown::Percent),
+    knob("Body", 0.0, 1.0, 0.4, Shown::Percent),
+    knob("Twin detune", 0.0, 30.0, 0.0, Shown::Cents),
+    knob("Stiffness", 0.0, 1.0, 0.1, Shown::Percent),
+    knob("Damping", 0.0, 1.0, 0.3, Shown::Time),
+    knob("Tremolo", 0.0, 1.0, 0.0, Shown::Percent),
+    knob("Tremolo rate", -2.0, 4.0, 2.3, Shown::Rate),
+    knob("Width", 0.0, 1.0, 0.5, Shown::Percent),
+    knob("Tune", -24.0, 24.0, 0.0, Shown::Semitones),
+    knob("Velocity", 0.0, 1.0, 0.8, Shown::Percent),
+    knob("Volume", -60.0, 6.0, -6.0, Shown::Decibels),
+];
+pub const PARAMS: [Desc; KNOBS.len()] = descs(&KNOBS);
+pub const GROUPS: [Group; 3] = groups([("What is hit", 9), ("Tremolo", 2), ("Voice", 4)]);
+
+/// Tones a bar or bell rings with.
+const TONES: usize = 8;
+
+/// How something rings: each tone's pitch over the first and loudness, the seconds the first takes to fall
+/// away at middle C, and how much sooner the higher ones do.
+struct Ring {
+    tones: [f32; TONES],
+    levels: [f32; TONES],
+    seconds: f32,
+    sooner: f32,
+}
+
+const RINGS: [Ring; MODELS.len() - FIRST_BAR] = [
+    // A bar cut so its second tone is two octaves up.
+    Ring {
+        tones: [1.0, 3.98, 9.4, 16.5, 25.0, 36.0, 0.0, 0.0],
+        levels: [1.0, 0.35, 0.14, 0.07, 0.04, 0.02, 0.0, 0.0],
+        seconds: 0.9,
+        sooner: 1.0,
+    },
+    Ring {
+        tones: [1.0, 4.0, 10.1, 17.6, 26.8, 0.0, 0.0, 0.0],
+        levels: [1.0, 0.3, 0.1, 0.05, 0.03, 0.0, 0.0, 0.0],
+        seconds: 6.0,
+        sooner: 0.8,
+    },
+    // A plain bar, free at both ends.
+    Ring {
+        tones: [1.0, 2.756, 5.404, 8.933, 13.34, 0.0, 0.0, 0.0],
+        levels: [1.0, 0.6, 0.35, 0.2, 0.1, 0.0, 0.0, 0.0],
+        seconds: 3.5,
+        sooner: 0.5,
+    },
+    // A tongue, held at one end.
+    Ring {
+        tones: [1.0, 5.6, 6.27, 14.2, 17.5, 0.0, 0.0, 0.0],
+        levels: [1.0, 0.3, 0.12, 0.08, 0.05, 0.0, 0.0, 0.0],
+        seconds: 1.8,
+        sooner: 0.9,
+    },
+    // A church bell: hum, prime, tierce, quint, nominal and above.
+    Ring {
+        tones: [0.5, 1.0, 1.183, 1.506, 2.0, 2.514, 2.662, 3.011],
+        levels: [0.5, 0.8, 0.7, 0.35, 1.0, 0.4, 0.35, 0.3],
+        seconds: 9.0,
+        sooner: 0.6,
+    },
+    // A wine glass's rim.
+    Ring {
+        tones: [1.0, 2.32, 4.25, 6.63, 9.38, 0.0, 0.0, 0.0],
+        levels: [1.0, 0.45, 0.3, 0.15, 0.08, 0.0, 0.0, 0.0],
+        seconds: 4.0,
+        sooner: 0.7,
+    },
+    // A plate: close, uneven tones.
+    Ring {
+        tones: [1.0, 1.52, 2.03, 2.41, 3.11, 3.97, 4.83, 5.62],
+        levels: [1.0, 0.75, 0.65, 0.6, 0.5, 0.45, 0.35, 0.3],
+        seconds: 11.0,
+        sooner: 0.35,
+    },
+];
+
+/// How a string falls away: seconds at middle C, how fast its highs go, and the hollow tones of what it is on.
+struct Wood {
+    seconds: f32,
+    dull: f32,
+    body: [f32; 3],
+}
+
+const STRINGS: [Wood; FIRST_BAR] = [
+    Wood { seconds: 3.5, dull: 0.55, body: [105.0, 215.0, 410.0] },
+    Wood { seconds: 7.0, dull: 0.22, body: [98.0, 200.0, 380.0] },
+    Wood { seconds: 5.0, dull: 0.42, body: [140.0, 290.0, 520.0] },
+    Wood { seconds: 9.0, dull: 0.5, body: [62.0, 130.0, 240.0] },
+    Wood { seconds: 2.6, dull: 0.3, body: [170.0, 340.0, 690.0] },
+];
+
+/// One string: a line the length of its wave with a dulling loss, a stretch for stiffness, and what drives it.
+#[derive(Debug, Default)]
+struct Str {
+    line: Vec<f32>,
+    at: usize,
+    /// Frames round, less what the filters in the loop take.
+    back: f32,
+    gain: f32,
+    low: f32,
+    stretch: [f32; 2],
+}
+
+impl Str {
+    /// One frame round the loop, `push` added.
+    #[inline]
+    fn run(&mut self, push: f32, dull: f32, stiff: f32) -> f32 {
+        let mask = self.line.len() - 1;
+        let i = self.back as usize;
+        let f = self.back - i as f32;
+        let read = |k: usize| self.line[(self.at + self.line.len() - k) & mask];
+        // A curve through four points: a straight line between two would dull every other note.
+        let (a, b, c, d) = (read(i - 1), read(i), read(i + 1), read(i + 2));
+        let (u, v) = (0.5 * (c - a), 0.5 * (d - b));
+        let y = b + f * (u + f * (3.0 * (c - b) - 2.0 * u - v + f * (u + v - 2.0 * (c - b))));
+        self.low = y + (self.low - y) * dull;
+        let [x1, y1] = self.stretch;
+        let bent = stiff * self.low + x1 - stiff * y1;
+        self.stretch = [self.low, bent];
+        let out = bent * self.gain + push;
+        self.at = (self.at + 1) & mask;
+        self.line[self.at] = out;
+        out
+    }
+}
+
+#[derive(Debug, Default)]
+struct Voice {
+    key: u8,
+    on: bool,
+    held: bool,
+    started: u64,
+    velocity: f32,
+    pan: f32,
+    bend: f32,
+    /// The bend the pitch was last worked out at.
+    bent: f32,
+    model: usize,
+    age: u32,
+    /// Falls once the key is up, and while a taken voice ends.
+    level: f32,
+    /// The pluck: frames of it left, its softening, and the recent past of it for where it hits.
+    push: u32,
+    soft: f32,
+    pushed: [f32; 2],
+    dull: f32,
+    stiff: f32,
+    strings: [Str; 2],
+    comb: Vec<f32>,
+    /// Each tone of a bar as a turning point, its turn a frame and its loudness on each side.
+    turn: [[f32; TONES]; 2],
+    point: [[f32; TONES]; 2],
+    side: [f32; TONES],
+    noise: Noise,
+    tap: f32,
+    peak: f32,
+}
+
+#[derive(Debug)]
+pub struct Struck {
+    rate: f32,
+    p: [f32; KNOBS.len()],
+    voices: Vec<Voice>,
+    count: u64,
+    /// The body's three hollows on each side: two past frames each.
+    body: [[[f32; 2]; 3]; 2],
+    tremolo: f32,
+}
+
+impl Struck {
+    pub fn new(rate: f32) -> Self {
+        // Room for the lowest key bent two octaves down.
+        let longest = ((rate / key_to_hz(0.0)) as usize + 8).next_power_of_two();
+        let voice = || Voice {
+            strings: std::array::from_fn(|_| Str { line: vec![0.0; longest], ..Str::default() }),
+            comb: vec![0.0; longest],
+            ..Voice::default()
+        };
+        Self {
+            rate,
+            p: PARAMS.map(|d| d.default),
+            voices: (0..VOICES).map(|_| voice()).collect(),
+            count: 0,
+            body: [[[0.0; 2]; 3]; 2],
+            tremolo: 0.0,
+        }
+    }
+
+    /// The pitch a voice sounds, and everything that follows from it.
+    fn tune(p: &[f32; KNOBS.len()], rate: f32, v: &mut Voice) {
+        v.bent = v.bend;
+        let hz = key_to_hz(f32::from(v.key) + v.bend + p[TUNE]).clamp(8.2, rate * 0.2);
+        // 0 to 1 is a quarter to four times as long as it is by nature; low notes ring longer.
+        let longer = (4.0 * p[DECAY] - 2.0).exp2() * (262.0 / hz).powf(0.5);
+        if v.model >= FIRST_BAR {
+            let r = &RINGS[v.model - FIRST_BAR];
+            for i in 0..TONES {
+                let tone = hz * r.tones[i] * (1.0 + p[STIFF] * 0.08 * r.tones[i].max(1.0).log2());
+                let there = r.tones[i] > 0.0 && tone < rate * 0.45;
+                let fall = r.seconds * longer / r.tones[i].max(0.5).powf(r.sooner * (1.6 - 1.2 * p[BRIGHT]));
+                let keep = if there { 0.001f32.powf(1.0 / (fall.max(0.01) * rate)) } else { 0.0 };
+                let (s, c) = (TAU * tone / rate).sin_cos();
+                (v.turn[0][i], v.turn[1][i]) = (keep * c, keep * s);
+            }
+            return;
+        }
+        let w = &STRINGS[v.model];
+        // Highs fall away with every pass; a high string makes more passes, so loses less at each.
+        v.dull = (w.dull * (1.5 - 1.3 * p[BRIGHT]) * (262.0 / hz).powf(0.35)).clamp(0.0, 0.92);
+        v.stiff = -(p[STIFF] * 0.7).min(0.7);
+        for (i, s) in v.strings.iter_mut().enumerate() {
+            let hz = hz * (p[TWIN] * (i as f32 - 0.5) / 1200.0).exp2();
+            let w0 = TAU * hz / rate;
+            // The loop's own delays at the note, in frames.
+            let late = (v.dull * w0.sin()).atan2(1.0 - v.dull * w0.cos()) / w0;
+            let all = {
+                let (s, c) = w0.sin_cos();
+                let turn = (-s).atan2(v.stiff + c) - (-v.stiff * s).atan2(1.0 + v.stiff * c);
+                -turn / w0
+            };
+            // A frame is spent on writing what was read.
+            s.back = (rate / hz - 1.0 - late - all).clamp(1.0, (s.line.len() - 4) as f32);
+            let loss = (1.0 - v.dull) / (1.0 - 2.0 * v.dull * w0.cos() + v.dull * v.dull).sqrt();
+            let fall = STRINGS[v.model].seconds * longer;
+            s.gain = (0.001f32.powf(1.0 / (fall * hz)) / loss).min(0.99995);
+        }
+    }
+
+    /// The bar hit: its tones set turning, the higher ones as hard as the mallet is.
+    fn hit(&self, v: &mut Voice) {
+        let r = &RINGS[v.model - FIRST_BAR];
+        let hard = (self.p[HARD] * (0.6 + 0.6 * v.velocity)).min(1.0);
+        for i in 0..TONES {
+            let up = r.tones[i].max(1.0).log2();
+            let soft = (-(up * 2.6) * (1.0 - hard) * (1.5 - self.p[BRIGHT])).exp();
+            // Hit where a tone stands still, it hardly sounds.
+            let place = 0.35 + 0.65 * (PI * self.p[PLACE] * (i + 1) as f32).sin().abs();
+            v.point[0][i] = 0.0;
+            v.point[1][i] = r.levels[i] * soft * place * 0.5;
+            v.side[i] = if i % 2 == 1 { 1.0 } else { -1.0 } * if i == 0 { 0.0 } else { 0.7 };
+        }
+        v.tap = hard * 0.35;
+    }
+
+    fn bars(v: &mut Voice, out: &mut [[f32; 2]], width: f32, fade: f32) -> f32 {
+        let gain: [[f32; TONES]; 2] = [-1.0, 1.0].map(|s: f32| std::array::from_fn(|i| 1.0 + s * v.side[i] * width));
+        let mut peak = 0.0f32;
+        for o in out {
+            let mut x = [0.0; 2];
+            let mut next = [[0.0; TONES]; 2];
+            for i in 0..TONES {
+                let ([a, b], [c, s]) = ([v.point[0][i], v.point[1][i]], [v.turn[0][i], v.turn[1][i]]);
+                next[0][i] = a * c - b * s;
+                next[1][i] = a * s + b * c;
+            }
+            v.point = next;
+            for i in 0..TONES {
+                x[0] += v.point[0][i] * gain[0][i];
+                x[1] += v.point[0][i] * gain[1][i];
+            }
+            let tap = v.noise.white() * v.tap * v.level;
+            v.tap *= fade;
+            peak = peak.max(x[0].abs());
+            *o = x.map(|x| x * v.level + tap);
+        }
+        peak
+    }
+
+    fn strings(v: &mut Voice, out: &mut [[f32; 2]], place: f32, twin: bool, width: f32) -> f32 {
+        let mask = v.comb.len() - 1;
+        let gap = ((v.strings[0].back * place) as usize).clamp(1, mask);
+        let (dull, stiff) = (v.dull, v.stiff);
+        let mut peak = 0.0f32;
+        for o in out {
+            let mut push = 0.0;
+            if v.push > 0 {
+                v.push -= 1;
+                push = v.noise.white();
+            }
+            // Softened twice by the flesh or pick, then less what comes back from the near end.
+            v.pushed[0] = push + (v.pushed[0] - push) * v.soft;
+            v.pushed[1] = v.pushed[0] + (v.pushed[1] - v.pushed[0]) * v.soft;
+            let at = v.age as usize & mask;
+            v.comb[at] = v.pushed[1];
+            let push = v.pushed[1] - v.comb[(at + v.comb.len() - gap) & mask];
+            v.age += 1;
+            let a = v.strings[0].run(push, dull, stiff);
+            let b = if twin { v.strings[1].run(push, dull, stiff) } else { a };
+            peak = peak.max(a.abs()).max(b.abs());
+            let (mid, wide) = ((a + b) * 0.5, (a - b) * 0.5 * width);
+            *o = [(mid + wide) * v.level, (mid - wide) * v.level];
+        }
+        peak
+    }
+}
+
+/// Frames worked out at a time.
+const STEP: usize = 32;
+
+impl Instrument for Struck {
+    fn note_on(&mut self, key: u8, velocity: f32) {
+        self.count += 1;
+        let i = pick_voice(self.voices.iter().map(|v| (!v.on, v.started)));
+        let mut v = std::mem::take(&mut self.voices[i]);
+        // What is hit again starts from rest, but for the lines' memory, which is cleared as it is used again.
+        let lines = v.strings.iter_mut().map(|s| &mut s.line).chain([&mut v.comb]);
+        lines.for_each(|l| l.fill(0.0));
+        let [a, b] = v.strings.map(|s| Str { line: s.line, ..Str::default() });
+        let mut v = Voice {
+            key,
+            on: true,
+            held: true,
+            started: self.count,
+            velocity,
+            level: 1.0,
+            model: self.p[MODEL].round() as usize,
+            strings: [a, b],
+            comb: v.comb,
+            ..Voice::default()
+        };
+        for _ in 0..self.count % 64 {
+            v.noise.white();
+        }
+        Self::tune(&self.p, self.rate, &mut v);
+        if v.model >= FIRST_BAR {
+            self.hit(&mut v);
+        } else {
+            v.push = v.strings[0].back.ceil() as u32;
+            let hard = (self.p[HARD] * (0.5 + 0.7 * velocity)).clamp(0.0, 1.0);
+            v.soft = coef(0.35 * (1.0 - hard).powi(2) + 0.004, self.rate);
+        }
+        self.voices[i] = v;
+    }
+
+    fn note_off(&mut self, key: u8) {
+        self.voices.iter_mut().filter(|v| v.key == key).for_each(|v| v.held = false);
+    }
+
+    fn all_off(&mut self) {
+        self.voices.iter_mut().for_each(|v| v.held = false);
+    }
+
+    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
+        self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.bend = bend);
+    }
+
+    fn pan(&mut self, key: u8, pan: f32) {
+        self.voices.iter_mut().filter(|v| v.key == key && v.held).for_each(|v| v.pan = pan.clamp(-1.0, 1.0));
+    }
+
+    fn idle(&self) -> bool {
+        self.voices.iter().all(|v| !v.on) && self.body.iter().flatten().flatten().all(|v| v.abs() < 1e-5)
+    }
+
+    fn set(&mut self, index: usize, value: f32) {
+        let Some(d) = PARAMS.get(index) else { return };
+        let v = value.clamp(d.min, d.max);
+        if v == self.p[index] {
+            return;
+        }
+        self.p[index] = v;
+        if [DECAY, BRIGHT, TWIN, STIFF, TUNE].contains(&index) {
+            for v in self.voices.iter_mut().filter(|v| v.on) {
+                Self::tune(&self.p, self.rate, v);
+            }
+        }
+    }
+
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if self.idle() {
+            return;
+        }
+        let p = self.p;
+        let gain = if p[VOLUME] <= -60.0 { 0.0 } else { db_to_gain(p[VOLUME]) };
+        let falls = 0.001f32.powf(1.0 / ((seconds(p[DAMP]) + 0.01) * self.rate));
+        let tap = coef(4.0, self.rate);
+        // The hollows of what the strings are on; bars ring over a tube at their own pitch and need none.
+        let model = p[MODEL].round() as usize;
+        let hollow = STRINGS.get(model).map(|w| w.body).filter(|_| p[BODY] > 0.0);
+        let tubes = 1.0 + if model >= FIRST_BAR { p[BODY] } else { 0.0 };
+        let hollows = hollow.map(|b| {
+            b.map(|hz| {
+                let r = (-PI * hz * 0.14 / self.rate).exp();
+                (
+                    2.0 * r * (TAU * hz / self.rate).cos(),
+                    -r * r,
+                    (1.0 - r) * 2.0 * (TAU * hz / self.rate).sin() * p[BODY] * 2.0,
+                )
+            })
+        });
+        if hollows.is_none() {
+            self.body = [[[0.0; 2]; 3]; 2];
+        }
+        for (left, right) in left.chunks_mut(STEP).zip(right.chunks_mut(STEP)) {
+            let n = left.len();
+            let mut all = [[0.0f32; 2]; STEP];
+            for v in self.voices.iter_mut().filter(|v| v.on) {
+                if v.bend != v.bent {
+                    Self::tune(&p, self.rate, v);
+                }
+                let mut out = [[0.0f32; 2]; STEP];
+                let out = &mut out[..n];
+                let from = v.level;
+                let to = if v.held { from } else { from * falls.powi(n as i32) };
+                v.level = 1.0;
+                let peak = if v.model >= FIRST_BAR {
+                    // The tube lets the first tone out sooner and louder.
+                    let peak = Self::bars(v, out, p[WIDTH], tap);
+                    out.iter_mut().flatten().for_each(|x| *x *= tubes);
+                    peak
+                } else {
+                    Self::strings(v, out, p[PLACE], p[TWIN] > 0.0, p[WIDTH])
+                };
+                v.level = to;
+                let loud = 1.0 - p[VELOCITY] + p[VELOCITY] * v.velocity;
+                let side = [loud * (1.0 - v.pan).min(1.0), loud * (1.0 + v.pan).min(1.0)];
+                let step = (to - from) / n as f32;
+                for (i, (all, x)) in all.iter_mut().zip(out).enumerate() {
+                    let level = from + step * (i + 1) as f32;
+                    all[0] += x[0] * side[0] * level;
+                    all[1] += x[1] * side[1] * level;
+                }
+                v.peak = v.peak.max(peak) * 0.9;
+                if v.push == 0 && (v.peak * to < 2e-5) {
+                    v.on = false;
+                }
+            }
+            let turn = p[TREMOLO_RATE].exp2() / self.rate * n as f32;
+            let sway = |t: f32| (TAU * t).sin() * 0.5 * p[TREMOLO];
+            let (s0, s1) = (sway(self.tremolo), sway(self.tremolo + turn));
+            self.tremolo = (self.tremolo + turn).fract();
+            for (i, x) in all[..n].iter_mut().enumerate() {
+                if let Some(h) = &hollows {
+                    for (x, body) in x.iter_mut().zip(&mut self.body) {
+                        let dry = *x;
+                        for ((a, b, g), s) in h.iter().zip(body) {
+                            let y = dry * g + a * s[0] + b * s[1];
+                            *s = [y, s[0]];
+                            *x += y;
+                        }
+                    }
+                }
+                let s = s0 + (s1 - s0) * (i + 1) as f32 / n as f32;
+                // From side to side when wide, up and down when not.
+                let wide = p[WIDTH];
+                left[i] += x[0] * gain * (1.0 - p[TREMOLO] * 0.5 + s);
+                right[i] += x[1] * gain * (1.0 - p[TREMOLO] * 0.5 + s * (1.0 - 2.0 * wide));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rt_guard::assert_no_alloc;
+
+    const RATE: f32 = 48_000.0;
+
+    fn struck(knobs: &[(usize, f32)]) -> Struck {
+        let mut s = Struck::new(RATE);
+        knobs.iter().for_each(|&(i, v)| s.set(i, v));
+        s
+    }
+
+    fn render(s: &mut Struck, frames: usize) -> Vec<f32> {
+        let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+        assert_no_alloc(|| {
+            for (l, r) in l.chunks_mut(64).zip(r.chunks_mut(64)) {
+                s.render(l, r);
+            }
+        });
+        l
+    }
+
+    fn at_hz(x: &[f32], hz: f64) -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, v) in x.iter().enumerate() {
+            let hann = 1.0 - (std::f64::consts::TAU * i as f64 / x.len() as f64).cos();
+            let (s, c) = (std::f64::consts::TAU * hz * i as f64 / f64::from(RATE)).sin_cos();
+            re += f64::from(*v) * c * hann;
+            im += f64::from(*v) * s * hann;
+        }
+        re.hypot(im) / x.len() as f64
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_model_is_in_tune_and_rings_down() {
+        for (model, name) in MODELS.iter().enumerate() {
+            for key in [40u8, 57, 76] {
+                let mut s = struck(&[(MODEL, model as f32), (TWIN, 0.0), (HARD, 0.7)]);
+                s.note_on(key, 0.8);
+                let x = render(&mut s, 36_000);
+                let hz = f64::from(key_to_hz(f32::from(key)));
+                // The strongest place near the note is within three cents of it.
+                let near = (-12..=12).map(|c| (at_hz(&x[2400..], hz * (f64::from(c) / 1200.0).exp2()), c));
+                let cents: i32 = near.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
+                assert!(cents.abs() <= 3, "{} at {key}: {cents} cents", name);
+                let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!((0.02..2.0).contains(&peak(&x)), "{} at {key}: {}", name, peak(&x));
+                assert!(peak(&x[30_000..]) < peak(&x[..6000]), "{}", name);
+                s.note_off(key);
+                render(&mut s, 96_000);
+                assert!(s.idle(), "{} at {key}", name);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_knob_is_heard() {
+        let play = |knobs: &[(usize, f32)]| {
+            let mut s = struck(knobs);
+            s.note_on(50, 0.5);
+            let mut x = render(&mut s, 9600);
+            s.note_off(50);
+            x.extend(render(&mut s, 4800));
+            x
+        };
+        for model in [1.0, 6.0] {
+            let on = [(MODEL, model), (TWIN, 8.0), (TREMOLO, 0.5), (WIDTH, 0.6)];
+            let plain = play(&on);
+            for (i, d) in PARAMS.iter().enumerate() {
+                // Bars have no twin.
+                if i == TWIN && model > 4.0 {
+                    continue;
+                }
+                let turned = play(
+                    &[
+                        &on[..],
+                        &[(
+                            i,
+                            if d.max == on.iter().find(|o| o.0 == i).map_or(d.default, |o| o.1) {
+                                d.min
+                            } else {
+                                d.max
+                            },
+                        )],
+                    ]
+                    .concat(),
+                );
+                assert!(turned.iter().zip(&plain).any(|(a, b)| (a - b).abs() > 1e-3), "{model}: {}", d.name);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_bent_string_goes_up_and_no_setting_runs_away() {
+        let mut s = struck(&[(TWIN, 0.0)]);
+        s.note_on(57, 0.8);
+        s.expression(57, 12.0, 0.0, 0.0);
+        let x = render(&mut s, 36_000);
+        assert!(at_hz(&x[2400..], 440.0) > 5.0 * at_hz(&x[2400..], 220.0));
+        for (model, name) in MODELS.iter().enumerate() {
+            for end in [0.0, 1.0] {
+                let all: Vec<_> = (1..KNOBS.len() - 3).map(|i| (i, PARAMS[i].from_unit(end))).collect();
+                let mut s = struck(&[&[(MODEL, model as f32)], &all[..]].concat());
+                for key in [0, 60, 127] {
+                    s.note_on(key, 1.0);
+                    let x = render(&mut s, 24_000);
+                    assert!(x.iter().all(|v| v.abs() < 8.0), "{} {end} {key}", name);
+                }
+            }
+        }
+    }
+}
