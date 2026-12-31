@@ -169,10 +169,9 @@ impl Create {
         }
     }
 
-    /// The key the open channel's sound is kept at, and whether it is as a step plays it: at the step's key where
-    /// it has steps; else in the middle of the notes written for it, so that they are least stretched; else where it
-    /// is best heard. With steps and a line both, it is as long as the line needs,
-    /// and the gate ends its steps.
+    /// The key the open channel's sound is kept at, and whether it is as a step plays it: a step's key, else amid the
+    /// notes written for it, which stretches them least, else where it is best heard. With steps and a line both, it is
+    /// as long as the line needs and the gate ends its steps.
     fn kept_key(&self) -> (u8, bool) {
         let c = self.channel;
         let steps = self.project.patterns.iter().any(|p| p.steps.get(c).is_some_and(|s| s.iter().any(|v| *v > 0)));
