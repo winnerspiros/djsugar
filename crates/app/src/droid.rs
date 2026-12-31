@@ -692,6 +692,15 @@ impl Shell {
         {
             self.touched = e.event_time();
         }
+        // Ctrl held with the wheel zooms, Shift with a drag copies, as on a computer: a keyboard on DeX or a desk
+        // tells it with each move.
+        let meta = e.meta_state();
+        self.ui.wheel_mods(Mods {
+            shift: meta.shift_on(),
+            ctrl: meta.ctrl_on() || meta.meta_on(),
+            alt: meta.alt_on(),
+            meta: false,
+        });
         match action {
             MotionAction::HoverMove | MotionAction::HoverEnter => {
                 self.cursor = (x, y);
@@ -703,14 +712,6 @@ impl Shell {
                 self.ui.pointer_move(MOUSE, f32::NEG_INFINITY, f32::NEG_INFINITY);
             }
             MotionAction::Scroll => {
-                // Ctrl held with the wheel zooms, as on a computer: a keyboard on DeX or a desk tells it here.
-                let meta = e.meta_state();
-                self.ui.wheel_mods(Mods {
-                    shift: meta.shift_on(),
-                    ctrl: meta.ctrl_on() || meta.meta_on(),
-                    alt: meta.alt_on(),
-                    meta: false,
-                });
                 let (v, h) = (p.axis_value(Axis::Vscroll), p.axis_value(Axis::Hscroll));
                 self.ui.wheel(x, y, if v == 0.0 { h } else { v } * NOTCH);
             }
