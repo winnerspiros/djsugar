@@ -741,6 +741,24 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     assert!(s.create.project.track(1).mute && !s.create.project.clips[1].mute, "the track, not the clip found first");
     assert!(s.create.list.menu.is_none() && !s.create_typing());
 
+    // Enter on no words does nothing; a list too long to spell out is found as a list, and opens.
+    let before = s.create.project.clone();
+    s.create_key(Key::Char('k'), CTRL);
+    paint_at(&mut s, DESK.0, DESK.1);
+    s.create.typed_end(true);
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert!(s.create.project == before && s.create.list.menu.is_none());
+    s.create.choose(vec![0], Some(0));
+    s.create.project.add_pattern();
+    s.create_key(Key::Char('k'), CTRL);
+    s.create.typed_mut().push_str("another pat");
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(labels(&s)[1..], ["Clip: Play another pattern >"]);
+    tap(&mut s, Cr::Song(Sg::Row(1)));
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!(s.create.list.menu, Some(Menu::More(Page::Patterns)), "the list it names, to pick from");
+    s.create.shut_menu();
+
     // Shut by a touch beside it, nothing is done and typing ends.
     let before = s.create.project.clone();
     s.create_key(Key::Char('k'), CTRL);
