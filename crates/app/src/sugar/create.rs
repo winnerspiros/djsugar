@@ -603,9 +603,13 @@ impl Create {
         let taking = self.rec.span();
         let counts = self.count_in && (self.recording || taking.is_some());
         let lead = if starting && counts { self.project.bar_steps() } else { 0 };
-        // The song goes round its loop region, a pattern round the part of it the piano roll loops.
-        let region = if self.what() == What::Song { taking.or(self.project.looped) } else { self.roll_looped() };
-        Plan { region, from: self.cursor, click: self.click, lead }
+        Plan {
+            region: taking.or(self.project.looped),
+            from: self.cursor,
+            click: self.click,
+            lead,
+            part: self.roll.part,
+        }
     }
 
     /// The words typed now: a new name, else the browser's search.
@@ -854,9 +858,10 @@ impl Create {
         let what = self.what();
         let (click, plan) = (self.click, self.plan(false));
         if let Some(live) = &mut self.live {
-            // Only the click follows while playing: the start and count-in hold until the next play.
+            // Only the click and the pattern's part follow while playing: the start and count-in hold until the next
+            // play.
             let held = if live.playing() { live.planned() } else { plan };
-            live.plan(Plan { click, ..held });
+            live.plan(Plan { click, part: plan.part, ..held });
         }
         if let Some(moved) = self.live.as_mut().and_then(|l| l.plugin_windows(&self.project)) {
             if moved.edit {

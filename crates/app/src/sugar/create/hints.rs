@@ -11,8 +11,7 @@ use super::fxui::{Dm, Fx};
 use super::keys::Kk;
 use super::midi_panel::Md;
 use super::mixer::{self, Mx};
-use super::pianoroll::{self, Pr};
-use super::pianoroll_tools::Quick;
+use super::pianoroll;
 use super::playlist::{self, Ar, Ct, Lk, Mk, Sg, Tm, Tr};
 use super::playlist_menu;
 use super::playlist_more::{self, Mo};
@@ -100,7 +99,7 @@ pub(super) fn hint(t: Cr) -> Hint {
         Cr::Out(t) => out(t),
         Cr::Midi(t) => midi(t),
         Cr::Browse(t) => browse(t),
-        Cr::Roll(t) => roll(t),
+        Cr::Roll(t) => pianoroll::hint(t),
         Cr::Song(t) => song(t),
         Cr::Rack(t) => in_rack(t),
         Cr::Mix(t) => mix(t),
@@ -285,101 +284,6 @@ fn browse(t: Br) -> Hint {
         _ => "",
     };
     (say, "")
-}
-
-fn roll(t: Pr) -> Hint {
-    use pianoroll::Menu;
-    match t {
-        Pr::Grid => (
-            "Draw notes, right drag to erase; pull an end for the length, with Shift for all chosen; Alt and the wheel for the level; hold for a box",
-            "",
-        ),
-        Pr::Keys => ("Hear a key; drag to scroll, with Ctrl to zoom", ""),
-        Pr::Ruler => ("Tap for the marker, twice to play from it; drag for the part that loops", ""),
-        Pr::Overview => ("The whole pattern; drag to go along it", ""),
-        Pr::Lane => ("Draw how loud each note is, or what the lane shows", ""),
-        Pr::Seam => ("Drag for the lane's height", ""),
-        Pr::Menu(Menu::Mode) | Pr::Mode(_) => ("What a touch on the notes does", "P, B, D, T, C, E, Z, Y"),
-        Pr::Menu(Menu::Notes) => ("What can be done with the chosen notes", ""),
-        Pr::Menu(Menu::Channel) | Pr::Channel(_) => ("The channel whose notes these are", ""),
-        Pr::Menu(Menu::Snap) | Pr::Snap(_) => ("The grid notes land on", ""),
-        Pr::Menu(Menu::Key) | Pr::Root(_) | Pr::Scale(_) => ("The key and scale the lit rows are of", ""),
-        Pr::Menu(Menu::Chord) | Pr::Chord(_) => ("A touch puts in a whole chord", ""),
-        Pr::Menu(Menu::Tools) | Pr::Tool(_) => ("Works on the chosen notes, or all of them", ""),
-        Pr::Menu(Menu::Phrases) => ("Phrases you kept, and MIDI files", ""),
-        Pr::Menu(Menu::View) => ("What is shown, and how it moves", ""),
-        Pr::Menu(Menu::Lane) | Pr::LaneKind(_) => ("What the lane under the notes shows", "[ and ]"),
-        Pr::Away | Pr::List => ("", ""),
-        Pr::Lock => ("Notes drawn and moved land in the scale", ""),
-        Pr::Voicing(_) => ("How the chord's notes are laid out", ""),
-        Pr::Offer(_) => ("Puts this chord of the key in at the marker", ""),
-        Pr::Progression(_) => ("Puts these chords in, a bar each", ""),
-        Pr::Feel(_) => ("Moves and accents the notes as a player would", ""),
-        Pr::Catch => ("Keeps what you just played, though it was not recorded", ""),
-        Pr::Steps => ("Makes the channel's steps notes", ""),
-        Pr::Colour(_) => ("Colours the chosen notes, and new ones", ""),
-        Pr::SameColour => ("Chooses every note of this colour", ""),
-        Pr::Keep => ("Keeps the chosen notes as a phrase", ""),
-        Pr::Phrase(_) => ("Puts the phrase in at the marker", ""),
-        Pr::Forget => ("Phrases tapped are taken away", ""),
-        Pr::Listen => ("Writes down the notes heard in a sound", ""),
-        Pr::Quick(q) => quick(q),
-        Pr::Knob(_) => ("Drag to change what the tool does; you hear it at once", ""),
-        Pr::Reset => ("The tool's knobs back where they start", ""),
-        Pr::Done(true) => ("Keeps what the tool did", "Enter"),
-        Pr::Done(false) => ("The notes as they were", "Escape"),
-        Pr::Fold(_) => ("Shows more of the list, or less", ""),
-        Pr::Ghosts => ("Shows the other channels' notes behind these", ""),
-        Pr::Follow => ("The view goes along as it plays", ""),
-        Pr::Aloud => ("Notes sound as you draw and move them", ""),
-        Pr::Typing => ("Your letter keys play notes", ""),
-        Pr::Fit => ("Zooms to all the notes, or the chosen ones", ""),
-        Pr::Line => ("Drags in the lane draw a straight line", ""),
-        Pr::LaneSize => ("The lane tall, short or away", ""),
-        Pr::Copy => ("Copies the chosen notes", "Ctrl C"),
-        Pr::Cut => ("Cuts the chosen notes", "Ctrl X"),
-        Pr::Paste => ("Puts them in at the marker", "Ctrl V"),
-        Pr::Dup => ("The chosen notes again, right after", "Ctrl D"),
-        Pr::Delete => ("Takes the chosen notes away", "Delete"),
-        Pr::All => ("Chooses every note", "Ctrl A"),
-        Pr::Invert => ("Chooses the others instead", ""),
-        Pr::Next(_) => ("A chord that goes well after the one at the marker", ""),
-        Pr::WholeTune => ("Chords, a bass and a melody, each on a channel", ""),
-        Pr::KeepMidi => ("Keeps the notes as a MIDI file", ""),
-        Pr::Another => ("The tool's next idea", ""),
-        Pr::Names => ("The chords' names along the ruler", ""),
-        Pr::Backdrop => ("The picked sound drawn behind the notes", ""),
-        Pr::Replace => ("A take clears the notes it comes to", ""),
-        Pr::LoopSpan => ("Goes round the chosen notes while it plays", ""),
-        Pr::Space(_) => ("Puts time in, or takes it out", ""),
-        Pr::MarkHere | Pr::Mark(_) => ("A named place in the pattern", ""),
-        Pr::Preset(_) => ("The tool's knobs as this was kept", ""),
-        Pr::KeepKnobs => ("Keeps the tool's knobs as they stand", ""),
-        Pr::SendTo(_) => ("Moves the chosen notes to this channel", ""),
-        Pr::Copying => ("A copy of the notes stays behind", ""),
-        Pr::FindKey => ("Tells the song's key from its notes", ""),
-        Pr::Rekey => ("Notes go along when the key is changed", ""),
-        #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
-        _ => ("", ""),
-    }
-}
-
-fn quick(q: Quick) -> Hint {
-    match q {
-        Quick::Quantize => ("Puts starts and ends on the grid", ""),
-        Quick::Starts => ("Puts the starts on the grid", ""),
-        Quick::Legato => ("Each note lasts until the next", ""),
-        Quick::Chop => ("Cuts the notes on the grid", ""),
-        Quick::Glue => ("Joins notes that touch", ""),
-        Quick::Short => ("Makes the notes short", ""),
-        Quick::Flip => ("Turns the notes round, first to last", ""),
-        Quick::Double | Quick::Half => ("Twice as long, or half", ""),
-        Quick::Up(_) => ("Moves the notes up or down", "Shift Up, Down"),
-        Quick::ToScale => ("Moves each note to the nearest in the scale", ""),
-        Quick::Mute => ("Silences the chosen notes, or lets them sound", ""),
-        Quick::Slide => ("The chosen notes bend those that sound to their pitch", ""),
-        _ => ("Works on the chosen notes, or all of them", ""),
-    }
 }
 
 fn song(t: Sg) -> Hint {
