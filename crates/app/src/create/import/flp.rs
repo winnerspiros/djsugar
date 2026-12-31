@@ -415,8 +415,8 @@ fn channel(c: &mut Chan, e: &Event, wide: bool, plugin: &mut String) {
     }
 }
 
-/// A note record: place, flags, channel, length, key, group, then a byte each of fine pitch, release, pan, velocity
-/// and two controls.
+/// A note record: place, flags, channel, length, key, group, then a byte each of fine pitch, release, MIDI channel,
+/// pan, velocity and two controls.
 fn note(d: &[u8; 24], ppq: u32) -> (usize, Note) {
     let at = tick(u32_at(d, 0), ppq);
     // A step of the rack is a note with no length.
@@ -425,6 +425,11 @@ fn note(d: &[u8; 24], ppq: u32) -> (usize, Note) {
         slide: u16_at(d, 4) & 8 != 0,
         fine: (i16::from(d[16]) - 120).clamp(-100, 100) as i8,
         release: d[18].min(127),
+        // Its colour is its channel; the first of the sixteen is what a note has when none was picked.
+        colour: match d[19] & 0xf {
+            0 => 0,
+            c => c + 1,
+        },
         pan: (i16::from(d[20]) - 64).clamp(-64, 63) as i8,
         modulation: d[22].saturating_sub(128).min(127),
         mod_y: d[23].saturating_sub(128).min(127),
@@ -810,6 +815,17 @@ mod tests {
         d[6..8].copy_from_slice(&chan.to_le_bytes());
         d[12] = key;
         d
+    }
+
+    #[test]
+    fn a_notes_colour_comes_along_as_its_channel() {
+        let mut d = note(0, 0, 0, 48, 60, 100);
+        let mut of = |channel: u8| {
+            d[19] = channel;
+            super::note(d.as_slice().try_into().unwrap(), 96).1.colour
+        };
+        // The bit over the sixteen says the note glides, not where it goes.
+        assert_eq!([of(0), of(1), of(15), of(16), of(17)], [0, 2, 16, 0, 2]);
     }
 
     fn clip(at: u32, item: u16, len: u32, track: u16, window: [u8; 4]) -> Vec<u8> {

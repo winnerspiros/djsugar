@@ -2462,6 +2462,17 @@ pub(super) mod tests {
         let now = s.create.roll.grid;
         assert!((now.x0 - g.x0 - 4.0).abs() < 0.01 && (now.y0 - g.y0 + 2.0).abs() < 0.01, "{g:?} {now:?}");
         s.create_side_up();
+        // The window left, or another view opened, ends it as letting go does.
+        let d = at(&s, 0.5, 60);
+        for leave in [State::release_all as fn(&mut State), |s| s.create.section = SONG] {
+            let c = at(&s, 14.0, 70);
+            s.context(c.0, c.1);
+            leave(&mut s);
+            s.pointer_move(u64::MAX, c.0, c.1 + 1.0);
+            s.create.section = PIANO;
+            s.pointer_move(u64::MAX, d.0, d.1);
+            assert_eq!(notes(&s).len(), 4);
+        }
         mode(&mut s, Mode::Zoom);
         s.context(c.0, c.1);
         assert!(s.create.roll.grid.px < g.px && notes(&s).len() == 4);

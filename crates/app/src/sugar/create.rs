@@ -1736,8 +1736,11 @@ impl State {
     /// The mouse moves with its right or middle button held: true while that sweeps or moves notes.
     pub(crate) fn create_side_move(&mut self, x: f32, y: f32) -> bool {
         // Off the window it has no place.
-        let on = self.create.roll.side;
-        if on && x.is_finite() && y.is_finite() {
+        let on = self.create.roll.side && self.view == View::Create && self.create.section == PIANO;
+        if !on {
+            // The notes left the screen under it: it is not to go on once they are back.
+            self.create.roll_side_up();
+        } else if x.is_finite() && y.is_finite() {
             self.create.roll_side((x, y));
         }
         on
