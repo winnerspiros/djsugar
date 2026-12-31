@@ -128,6 +128,7 @@ impl Kept {
             (a.bpm != b.bpm || a.tempo != b.tempo, "Tempo"),
             (a.sig != b.sig || a.metre != b.metre, "Time signature"),
             (a.swing != b.swing, "Swing"),
+            (a.compensate != b.compensate, "Delay compensation"),
             (a.markers != b.markers, "Markers"),
             (a.looped != b.looped, "Loop"),
             (a.tracks != b.tracks, "Tracks"),
@@ -214,6 +215,8 @@ fn strip_change(a: &Strip, b: &Strip) -> String {
         (a.sends != b.sends || a.output != b.output, "routing"),
         (a.width != b.width || a.flip != b.flip || a.swap != b.swap, "stereo"),
         (a.trim != b.trim, "trim"),
+        (a.delay != b.delay, "delay"),
+        (a.followers != b.followers, "followers"),
     ];
     format!("{} {}", b.name, what.iter().find(|w| w.0).map_or("look", |w| w.1))
 }
