@@ -240,7 +240,7 @@ fn whatever_is_done_to_whatever_song_is_one_step_of_undo_and_leaves_it_whole() {
             26 => Mo::Only,
             27 => Mo::Unmute,
             28 => Mo::Chords(roll(6) as u8),
-            29 => Mo::PlayChords,
+            29 => [Mo::PlayChords, Mo::PlayBass][roll(2) as usize],
             _ => Mo::Close,
         };
         let before = s.create.project.clone();
@@ -817,9 +817,24 @@ fn chords_are_written_along_the_song_as_markers_and_played_on_a_channel() {
     assert_eq!(s.create.more_rows(&s, Page::Chords)[0].label, "Cm  Ab  Eb  Bb");
     (s.create.project.root, s.create.project.scale) = (5, 1);
     assert_eq!(s.create.more_rows(&s, Page::Chords)[0].label, "F  C  Dm  Bb");
+    // Their bass: the root of each chord, low, on whatever channel is open.
+    (s.create.project.root, s.create.project.scale, s.create.channel) = (0, 1, 3);
+    s.create.project.markers = [(0, "C"), (16, "Verse Am/E"), (32, "F#m7")]
+        .iter()
+        .map(|&(at, name)| Marker { at, name: name.into() })
+        .collect();
+    s.create.project.looped = Some((0, 48));
+    pick(&mut s, Menu::More(Page::Chords), Mo::PlayBass);
+    let n = s.create.project.patterns.len() - 1;
+    let low: Vec<(u32, u32, u8)> =
+        s.create.project.patterns[n].notes[3].iter().map(|x| (x.at / STEP, x.len / STEP, x.pitch)).collect();
+    assert_eq!(
+        (low, s.create.project.patterns[n].name.as_str()),
+        (vec![(0, 16, 36), (16, 16, 45), (32, 16, 42)], "Bass line")
+    );
     // A marker that names no chord does not stop the one sounding: it is held to the next chord, or the end.
     s.create.project.markers = vec![Marker { at: 0, name: "Am".into() }, Marker { at: 16, name: "Drop".into() }];
-    s.create.project.looped = Some((0, 48));
+    (s.create.project.looped, s.create.channel) = (Some((0, 48)), keys);
     pick(&mut s, Menu::More(Page::Chords), Mo::PlayChords);
     let n = s.create.project.patterns.len() - 1;
     let held = &s.create.project.patterns[n].notes[keys];
