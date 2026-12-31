@@ -1,4 +1,4 @@
-//! The organ's presets and the designed drums.
+//! The organ's presets, the designed drums and the electric pianos.
 
 use super::{Engine, Family, Preset};
 use crate::instrument::drum::{
@@ -175,4 +175,26 @@ pub const DRUM: [Preset; 28] = [
     one("Laser", -3.5, k!(PITCH 40 DROP 72 DROP_TIME 0.3 DECAY 0.3 SHAPE 0.3 HIT 0)),
     one("Blip", -5.0, k!(PITCH 81 DROP 0 DECAY 0.12 HIT 0)),
     one("Tick", -5.5, k!(PITCH 93 DROP 0 DECAY 0.06 HIT 0.6)),
+];
+
+const fn keys(name: &'static str, volume: f32, knobs: &'static [(usize, f32)]) -> Preset {
+    Preset { name, family: Family::Keys, engine: Engine::Epiano, knobs, rows: &[], volume: Some(volume) }
+}
+
+// The electric piano's knobs: 0 model (0 tines, 1 reeds, 2 clavinet), 1 bark, 2 pickup off centre, 3 bell,
+// 4 hardness, 5 decay, 6 release, 7 key knock, 8 age, 9 tremolo, 10 its rate, 11 its width, 12 chorus, 13 drive,
+// 14 treble.
+pub const EPIANO: [Preset; 12] = [
+    keys("Stage tines", -13.0, &[]),
+    keys("Suitcase", -10.0, &[(1, 0.4), (9, 0.6), (10, 2.4), (14, -0.15)]),
+    keys("Barking tines", -13.0, &[(1, 0.8), (2, 0.5), (4, 1.0), (3, 0.3), (13, 0.3)]),
+    keys("Glass tines", -12.0, &[(1, 0.3), (3, 0.9), (14, 0.6), (12, 0.3), (5, 0.6)]),
+    keys("Ballad tines", -11.0, &[(1, 0.35), (3, 0.6), (12, 0.8), (6, 0.4), (14, 0.2)]),
+    keys("Mellow tines", -11.0, &[(1, 0.2), (2, 0.1), (3, 0.15), (14, -0.5), (7, 0.1)]),
+    keys("Reed piano", -12.0, &[(0, 1.0), (1, 0.5), (3, 0.3)]),
+    keys("Reed tremolo", -9.0, &[(0, 1.0), (1, 0.45), (9, 0.55), (10, 2.6), (11, 0.0)]),
+    keys("Dirty reeds", -9.0, &[(0, 1.0), (1, 0.75), (2, 0.6), (4, 1.0), (13, 0.6), (14, 0.2)]),
+    keys("Funk clavinet", -12.0, &[(0, 2.0), (1, 0.6), (6, 0.1), (7, 0.5), (14, 0.4)]),
+    keys("Muted clavinet", -7.0, &[(0, 2.0), (1, 0.45), (5, 0.15), (6, 0.08), (7, 0.6), (14, -0.2)]),
+    keys("Night keys", -8.5, &[(1, 0.25), (3, 0.5), (5, 0.8), (6, 0.5), (9, 0.3), (10, 1.0), (12, 0.6), (14, -0.2)]),
 ];

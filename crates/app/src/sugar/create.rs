@@ -470,6 +470,7 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
             ("Organ", Inst::Organ),
+            ("Electric piano", Inst::Epiano),
             ("Drum designer", Inst::Drum),
         ] {
             v.push((name.to_owned(), Sound::Studio(InstrumentSpec::new(kind))));

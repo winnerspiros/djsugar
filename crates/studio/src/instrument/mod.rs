@@ -1,11 +1,12 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
 //! synth with the trio and the bass in front of it; strings and bars worked out from how they move; a drawbar
-//! organ; and one drum designed from the ground up.
+//! organ; one drum designed from the ground up; and an electric piano.
 
 mod bass;
 pub mod deep;
 pub mod drum;
 mod drums;
+pub mod epiano;
 mod front;
 pub mod kit;
 pub mod knobs;
@@ -110,6 +111,8 @@ pub enum Kind {
     Organ,
     /// One designed drum: a kick, a snare, a clap, a hat, a cymbal, a tom or a bleep.
     Drum,
+    /// An electric piano: tines, reeds or a clavinet's strings in front of a pickup.
+    Epiano,
 }
 
 impl Kind {
@@ -146,6 +149,7 @@ impl InstrumentSpec {
             Kind::Struck => &struck::PARAMS,
             Kind::Organ => &organ::PARAMS,
             Kind::Drum => &drum::PARAMS,
+            Kind::Epiano => &epiano::PARAMS,
         }
     }
 
@@ -158,6 +162,7 @@ impl InstrumentSpec {
             Kind::Struck => &struck::KNOBS,
             Kind::Organ => &organ::KNOBS,
             Kind::Drum => &drum::KNOBS,
+            Kind::Epiano => &epiano::KNOBS,
             _ => &[],
         }
     }
@@ -171,6 +176,7 @@ impl InstrumentSpec {
             Kind::Struck => &struck::GROUPS,
             Kind::Organ => &organ::GROUPS,
             Kind::Drum => &drum::GROUPS,
+            Kind::Epiano => &epiano::GROUPS,
             Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
@@ -246,6 +252,7 @@ impl InstrumentSpec {
             Kind::Struck => Box::new(struck::Struck::new(rate)),
             Kind::Organ => Box::new(organ::Organ::new(rate)),
             Kind::Drum => Box::new(drum::Drum::new(rate)),
+            Kind::Epiano => Box::new(epiano::Epiano::new(rate)),
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -350,6 +357,7 @@ mod tests {
             Kind::Struck,
             Kind::Organ,
             Kind::Drum,
+            Kind::Epiano,
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);

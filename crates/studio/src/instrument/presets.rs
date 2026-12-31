@@ -68,6 +68,7 @@ pub enum Engine {
     Struck,
     Organ,
     Drum,
+    Epiano,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -95,6 +96,7 @@ impl Preset {
             Engine::Struck => Kind::Struck,
             Engine::Organ => Kind::Organ,
             Engine::Drum => Kind::Drum,
+            Engine::Epiano => Kind::Epiano,
         });
         let descs = spec.descs();
         spec.params = descs.iter().map(|d| d.default).collect();
@@ -179,8 +181,8 @@ const FIRST: [Preset; 32] = [
 ];
 
 /// The presets as they came, set by set.
-const PARTS: [&[Preset]; 7] =
-    [&FIRST, &deep::PRESETS, &quick::TRIO, &quick::BASS, &quick::STRUCK, &more::ORGAN, &more::DRUM];
+const PARTS: [&[Preset]; 8] =
+    [&FIRST, &deep::PRESETS, &quick::TRIO, &quick::BASS, &quick::STRUCK, &more::ORGAN, &more::DRUM, &more::EPIANO];
 
 const COUNT: usize = {
     let (mut part, mut n) = (0, 0);
