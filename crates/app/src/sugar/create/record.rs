@@ -740,11 +740,11 @@ impl Create {
         let track = track.unwrap_or_else(|| (0..).find(free).unwrap_or_default());
         let x = |step: f64| g.r.x + (step as f32 - g.x0) * g.px;
         let (x0, x1) = (x(from).max(g.r.x), x(to).min(g.r.x + g.r.w));
-        let y = g.r.y + (track as f32 - g.y0) * g.row;
-        if x1 <= x0 || y < g.r.y || y + g.row > g.r.y + g.r.h {
+        let (y, row) = self.track_box(track);
+        if x1 <= x0 || row <= 0.0 || y < g.r.y || y + row > g.r.y + g.r.h + 0.5 {
             return;
         }
-        p.rect(x0, y + 2.0, x1 - x0, g.row - 5.0, 4.0, fade(kit::REC, 0x50));
+        p.rect(x0, y + 2.0, x1 - x0, row - 5.0, 4.0, fade(kit::REC, 0x50));
         // What came last was played along with the song's place now; the rest lies back from there.
         let rate = f64::from(tape.rate);
         let back = |step: f64| now.came as f64 - (now.at as f64 - t.clock.frame(step)) / t.clock.map.rate() * rate;
@@ -753,9 +753,9 @@ impl Create {
         let first = back(left);
         let per = (back(f64::from((x1 - g.r.x) / g.px + g.x0)) - first) / n as f64;
         tape.columns(first, per, n, &mut self.rec.columns);
-        let mid = y + g.row * 0.5;
+        let mid = y + row * 0.5;
         for (i, v) in self.rec.columns.iter().enumerate() {
-            let h = (v.min(1.0) * (g.row - 12.0) * 0.5).max(0.5);
+            let h = (v.min(1.0) * (row - 12.0) * 0.5).max(0.5);
             p.rect(x0 + i as f32 * 2.0, mid - h, 1.5, h * 2.0, 0.0, kit::REC);
         }
     }

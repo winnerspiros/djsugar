@@ -54,18 +54,20 @@ impl Peaks {
     }
 }
 
-/// Files to read, each with whether its tempo is wanted.
+/// Files to read, each with whether its tempo and key are wanted.
 type Ask = Sender<(PathBuf, bool)>;
-/// What was read of a file: its waveform, and its tempo where one was asked for.
-type Read = (PathBuf, Option<Peaks>, Option<f64>);
+/// The tempo and key heard in a file.
+pub type Heard = (Option<f64>, Option<(u8, bool)>);
+/// What was read of a file: its waveform, and what was heard in it where that was asked for.
+type Read = (PathBuf, Option<Peaks>, Option<Heard>);
 
 #[derive(Debug, Default)]
 struct Kept {
     /// None while it is read, or for good when it would not decode.
     peaks: Option<Arc<Peaks>>,
-    /// Its tempo has been asked for, and the tempo heard.
+    /// Its tempo and key have been asked for, and what was heard.
     listened: bool,
-    bpm: Option<f64>,
+    heard: Option<Heard>,
 }
 
 /// The waveforms read so far and the thread reading more, which ends with the view.
@@ -85,11 +87,11 @@ impl Waves {
     /// Takes what was read since the last frame.
     pub fn collect(&mut self) {
         let Some((_, done)) = &self.work else { return };
-        for (path, peaks, bpm) in done.try_iter() {
+        for (path, peaks, heard) in done.try_iter() {
             self.waiting = self.waiting.saturating_sub(1);
             let k = self.kept.entry(path).or_default();
             k.peaks = peaks.map(Arc::new).or(k.peaks.take());
-            k.bpm = bpm.or(k.bpm);
+            k.heard = heard.or(k.heard);
         }
     }
 
@@ -99,7 +101,13 @@ impl Waves {
         if known.is_none_or(|k| tempo && !k.listened) {
             self.ask(path, tempo);
         }
-        self.kept.get(path).map_or((None, None), |k| (k.peaks.clone(), k.bpm))
+        self.kept.get(path).map_or((None, None), |k| (k.peaks.clone(), k.heard.and_then(|h| h.0)))
+    }
+
+    /// The tempo and key heard in `path`, once listened to; asked for the first time they are wanted.
+    pub fn heard(&mut self, path: &Path) -> Option<Heard> {
+        self.get(path, true);
+        self.kept.get(path).and_then(|k| k.heard)
     }
 
     fn ask(&mut self, path: &Path, tempo: bool) {
@@ -123,11 +131,14 @@ impl Waves {
     }
 }
 
-fn read(path: &Path, tempo: bool) -> (Option<Peaks>, Option<f64>) {
-    let Ok(t) = sugar_decode::file(path) else { return (None, None) };
+fn read(path: &Path, listen: bool) -> (Option<Peaks>, Option<Heard>) {
+    let Ok(t) = sugar_decode::file(path) else { return (None, listen.then_some((None, None))) };
     let peaks = Peaks::of(t.rate as f32, &t.frames);
-    let bpm = tempo.then(|| sugar_analysis::grid(t.rate, &t.frames).map(|g| g.bpm)).flatten();
-    (Some(peaks), bpm.filter(|b| (40.0..=240.0).contains(b)))
+    let heard = listen.then(|| {
+        let bpm = sugar_analysis::grid(t.rate, &t.frames).map(|g| g.bpm).filter(|b| (40.0..=240.0).contains(b));
+        (bpm, sugar_analysis::key(t.rate, &t.frames).map(|k| (k.tonic, k.minor)))
+    });
+    (Some(peaks), heard)
 }
 
 /// The file's frames clip `c` plays each step: its own speed, or the song's tempo when it is fitted to it (the
@@ -135,7 +146,8 @@ fn read(path: &Path, tempo: bool) -> (Option<Peaks>, Option<f64>) {
 pub fn frames_per_step(p: &Project, c: &Clip, w: &Peaks, bpm: Option<f64>) -> f64 {
     let step = |bpm: f64| 15.0 / bpm.max(20.0) * f64::from(w.rate);
     let song = f64::from(p.bpm_at(c.at as f32));
-    let base = match (c.fit, bpm) {
+    let own = if c.tempo > 0.0 { Some(f64::from(c.tempo)) } else { bpm };
+    let base = match (c.fit, own) {
         (true, Some(b)) => step(b),
         (true, None) => w.frames as f64 / f64::from(c.offset + c.len).max(1.0),
         _ => step(song),

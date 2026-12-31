@@ -32,6 +32,7 @@ mod playlist;
 mod playlist_auto;
 mod playlist_do;
 mod playlist_draw;
+mod playlist_match;
 mod playlist_menu;
 mod playlist_perf;
 #[cfg(test)]
@@ -198,6 +199,7 @@ pub enum Named {
     Track(usize),
     Marker(usize),
     Arrangement(usize),
+    Clip(usize),
     /// A knob's value rather than a name.
     Value(ParamId),
     Channel(usize),
@@ -241,7 +243,6 @@ struct Grid {
     px: f32,
     /// Steps and rows scrolled off.
     x0: f32,
-    y0: f32,
     row: f32,
 }
 
@@ -250,9 +251,6 @@ impl Grid {
         (x - self.r.x) / self.px + self.x0
     }
 
-    fn row_at(&self, y: f32) -> f32 {
-        (y - self.r.y) / self.row + self.y0
-    }
 }
 
 type Job = Arc<Mutex<Option<Result<PathBuf, String>>>>;
@@ -468,6 +466,7 @@ impl Create {
         self.job.is_some()
             || self.list.waves.busy()
             || self.list.bounce.is_some()
+            || self.list.stems.is_some()
             || self.panel.busy()
             || self.desk.busy()
             || self.rec.busy()
@@ -512,6 +511,7 @@ impl Create {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
             Named::Track(i) => Some(&mut self.project.track_mut(i).name),
             Named::Marker(i) => self.project.markers.get_mut(i).map(|m| &mut m.name),
+            Named::Clip(i) => self.project.clips.get_mut(i).map(|c| &mut c.name),
             Named::Arrangement(i) => self.project.arrangements.get_mut(i).map(|a| &mut a.name),
             Named::Value(id) => return self.knob_typed(id, name),
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
@@ -529,6 +529,7 @@ impl Create {
             Named::Strip(i) => self.project.strips.get(i).map(|s| s.name.clone()),
             Named::Track(i) => Some(self.project.track(i).name),
             Named::Marker(i) => self.project.markers.get(i).map(|m| m.name.clone()),
+            Named::Clip(i) => (i < self.project.clips.len()).then(|| self.clip_name(i)),
             Named::Arrangement(i) => self.project.arrangements.get(i).map(|a| a.name.clone()),
             Named::Value(id) => self.knob_value(id),
             Named::Channel(i) => self.project.channels.get(i).map(|c| c.name.clone()),

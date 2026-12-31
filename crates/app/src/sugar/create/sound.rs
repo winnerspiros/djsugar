@@ -127,7 +127,7 @@ pub(super) fn write_audio(path: &Path, s: &djsugar_studio::Sample) -> Result<(),
 }
 
 /// Splits `song` on the chip (or takes the stems kept for it) into WAV files, one a stem.
-fn split(song: &Path, title: &str) -> Split {
+pub(super) fn split(song: &Path, title: &str) -> Split {
     use djsugar_engine::stems::{StemSource, find};
     if let Some(StemSource::Files(f)) = find(song) {
         return Ok(f.into_iter().zip(super::STEM_NAMES).map(|(p, n)| (format!("{title} {n}"), p)).collect());

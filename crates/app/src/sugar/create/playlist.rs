@@ -100,6 +100,7 @@ pub enum Sg {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ct {
     All,
+    Rename,
     Cut,
     Copy,
     Paste,
@@ -114,6 +115,7 @@ pub enum Ct {
     /// A clip for each channel its pattern plays, a track each.
     Parts,
     Bounce,
+    Stems,
     Open,
     Reverse,
     Fit,
@@ -139,6 +141,14 @@ pub enum Tr {
     Remove,
     Up,
     Down,
+    /// Its height in percent.
+    Size(u8),
+    /// Its clips left as they are; what is put on it kept to what it holds.
+    Lock,
+    Content,
+    /// Into the group of the track above, or out of it; a group's tracks folded away under its head.
+    Under,
+    Fold,
 }
 
 /// Done to a marker or the section from it to the next.
@@ -180,6 +190,7 @@ pub enum Lk {
     Row(u8),
     Knobs,
     Crossfade,
+    Match,
 }
 
 /// The knobs of an audio clip.
@@ -347,8 +358,10 @@ pub struct List {
     /// Where the finger holding was last, and when the song last scrolled for it.
     at: (f32, f32),
     glided: Option<std::time::Instant>,
-    /// A track's height, and the first row shown.
+    /// A track's height as picked, and where each track's top was last drawn, from the view's, with the end of the
+    /// last.
     pub(super) row: f32,
+    pub(super) tops: Vec<f32>,
     pub(super) stretch: bool,
     /// The section was last drawn with a desktop's room.
     pub(super) roomy: bool,
@@ -380,6 +393,11 @@ pub struct List {
     /// The playhead was on the screen at the last frame, so the view goes with it.
     pub(super) follows: bool,
     pub(super) bounce: Option<(Job, Vec<usize>, Clip)>,
+    /// Audio is fitted to the tempo and key as it lands; files put down and not yet listened to, with their length
+    /// in seconds; a song being split into its stems.
+    pub(super) matching: bool,
+    pub(super) unmatched: Vec<(PathBuf, f32)>,
+    pub(super) stems: Option<playlist_match::Stems>,
 }
 
 impl Default for List {
@@ -394,6 +412,7 @@ impl Default for List {
             at: (0.0, 0.0),
             glided: None,
             row: 48.0,
+            tops: Vec::new(),
             stretch: false,
             roomy: true,
             tall: true,
@@ -416,6 +435,9 @@ impl Default for List {
             tapped: None,
             follows: false,
             bounce: None,
+            matching: true,
+            unmatched: Vec::new(),
+            stems: None,
         }
     }
 }
@@ -443,7 +465,8 @@ impl Create {
         if !groups.is_empty() {
             v.extend((0..clips.len()).filter(|&i| groups.contains(&clips[i].group)));
         }
-        v.retain(|&i| i < clips.len());
+        // Clips of a locked track are left where they are, so nothing chosen can change them.
+        v.retain(|&i| clips.get(i).is_some_and(|c| self.free(c.track)));
         v.sort_unstable();
         v.dedup();
         self.clip = lead.filter(|i| v.contains(i)).or(v.first().copied());
@@ -491,11 +514,44 @@ impl Create {
     /// The tick and track under a point of the song.
     fn spot(&self, (x, y): (f32, f32)) -> (i64, i32) {
         let g = self.lanes;
-        ((g.step_at(x) * STEP as f32) as i64, g.row_at(y).floor() as i32)
+        ((g.step_at(x) * STEP as f32) as i64, self.track_at(y).floor() as i32)
+    }
+
+    /// The track at height `y` of the screen, with the share of the way down it; past the last, as if more came.
+    pub(super) fn track_at(&self, y: f32) -> f32 {
+        let (tops, y) = (&self.list.tops, y - self.lanes.r.y);
+        let Some((&end, all)) = tops.split_last().filter(|(e, _)| y < **e) else {
+            let end = tops.last().copied().unwrap_or(0.0);
+            return tops.len().saturating_sub(1) as f32 + (y - end) / self.lanes.row.max(1.0);
+        };
+        // Folded tracks have no height, so the last to start at or over `y` is the one seen there.
+        let i = all.partition_point(|&t| t <= y);
+        if i == 0 {
+            return if all.first().is_some_and(|&t| y < t) { -1.0 } else { 0.0 };
+        }
+        let next = tops.get(i).copied().unwrap_or(end);
+        (i - 1) as f32 + ((y - all[i - 1]) / (next - all[i - 1]).max(1.0)).clamp(0.0, 0.999)
+    }
+
+    /// Where on the screen track `t` starts and how tall it is: nothing for one folded away.
+    pub(super) fn track_box(&self, t: usize) -> (f32, f32) {
+        let (tops, g) = (&self.list.tops, self.lanes);
+        match (tops.get(t), tops.get(t + 1)) {
+            (Some(a), Some(b)) => (g.r.y + a, b - a),
+            _ => {
+                let past = (t + 1).saturating_sub(tops.len()) as f32;
+                (g.r.y + tops.last().copied().unwrap_or(0.0) + past * g.row, g.row)
+            }
+        }
+    }
+
+    /// Whether the clips of track `t` may be changed by hand.
+    pub(super) fn free(&self, t: usize) -> bool {
+        !self.project.tracks.get(t).is_some_and(|t| t.fixed)
     }
 
     /// The clip under a point, the one drawn on top first; the chosen one before others.
-    fn clip_at(&self, (x, y): (f32, f32)) -> Option<usize> {
+    pub(super) fn clip_at(&self, (x, y): (f32, f32)) -> Option<usize> {
         let (tick, track) = self.spot((x, y));
         if tick < 0 || track < 0 {
             return None;
@@ -525,15 +581,32 @@ impl Create {
             2 => self.automation_clip(track, step, bar * 4),
             _ => Clip::new(track, step, bar, Kind::Cue(self.cue)),
         };
+        // A track that keeps to its content takes the clip it holds most of.
+        if self.project.tracks.get(track).is_some_and(|t| t.content)
+            && let Some(own) = self.most_of(track)
+        {
+            c = Clip { launched: false, group: 0, ..own.clone() };
+        }
         let (len, off) = (c.len_ticks(), c.offset_ticks());
         c.set_ticks(at, len, off);
         Some(c)
+    }
+
+    /// The clip track `t` holds most of.
+    fn most_of(&self, t: usize) -> Option<&Clip> {
+        let on = || self.project.clips.iter().filter(|c| c.track == t);
+        let same = |a: &Clip, b: &Clip| (&a.kind, a.len, a.offset) == (&b.kind, b.len, b.offset);
+        // The first of those as many, so it does not change as more of it are put down.
+        on().rev().max_by_key(|c| on().filter(|o| same(c, o)).count())
     }
 
     pub(super) fn lane_press(&mut self, s: &mut State, at: (f32, f32)) {
         let mods = s.wheel_mods;
         let (tick, track) = self.spot(at);
         let found = self.clip_at(at);
+        if !self.launch && track >= 0 && !self.free(track as usize) {
+            return say(s, format!("{} is locked: its list unlocks it", self.track_name(track as usize)));
+        }
         if self.launch {
             if let Some(i) = found {
                 self.launch_clip(s, i);
@@ -558,14 +631,14 @@ impl Create {
             _ => match found {
                 Some(i) => self.take_clip(i, at, mods),
                 None if mods.ctrl => self.box_clips(at, mods.shift),
-                None => self.put_clip(at),
+                None => self.put_clip(s, at),
             },
         }
     }
 
     fn box_clips(&mut self, at: (f32, f32), add: bool) {
         let g = self.lanes;
-        let from = (g.step_at(at.0) * STEP as f32, g.row_at(at.1));
+        let from = (g.step_at(at.0) * STEP as f32, self.track_at(at.1));
         if !add {
             self.choose(Vec::new(), None);
         }
@@ -573,18 +646,22 @@ impl Create {
     }
 
     /// Puts down what is being placed under the finger, which can carry it on or paint more of it.
-    fn put_clip(&mut self, at: (f32, f32)) {
+    fn put_clip(&mut self, s: &mut State, at: (f32, f32)) {
         let (tick, track) = self.spot(at);
         if track < 0 {
+            return;
+        }
+        if !self.free(track as usize) {
             return;
         }
         let from = self.placed_at(tick.max(0) as u32);
         let Some(c) = self.fresh_clip(track as usize, from) else { return };
         self.begin();
-        self.project.clips.push(c.clone());
+        self.project.clips.push(c);
         let i = self.project.clips.len() - 1;
+        self.match_clip(s, i);
         self.choose(vec![i], Some(i));
-        self.list.taken = vec![c];
+        self.take_chosen();
         self.list.hold = Some(match self.list.tool {
             Tool::Paint => Hold::Paint { i },
             _ => Hold::Clips { i, tick, track, edge: None, on: false, placed: true, copy: false },
@@ -599,7 +676,7 @@ impl Create {
         let on = self.is_chosen(i);
         let x_of = |ticks: u32| g.r.x + (ticks as f32 / STEP as f32 - g.x0) * g.px;
         let (x0, x1) = (x_of(c.at_ticks()), x_of(c.at_ticks() + c.len_ticks()));
-        let top = g.r.y + (c.track as f32 - g.y0) * g.row;
+        let top = self.track_box(c.track).0;
         let title = at.1 - top < CLIP_TITLE + 4.0;
         if self.list.tool == Tool::Select || mods.ctrl {
             let mut v = self.chosen_clips();
@@ -656,7 +733,7 @@ impl Create {
 
     /// The MUTE and ERASE tools over the clip under the finger.
     fn tool_over(&mut self, at: (f32, f32)) {
-        let Some(i) = self.clip_at(at) else { return };
+        let Some(i) = self.clip_at(at).filter(|&i| self.free(self.project.clips[i].track)) else { return };
         match self.list.hold {
             Some(Hold::Erase) => {
                 self.begin();
@@ -775,7 +852,7 @@ impl Create {
             }
             Hold::Draw(..) | Hold::Point { .. } | Hold::Bend { .. } => self.line_drag(hold, (x, y)),
             Hold::Lasso { from, add, .. } => {
-                let to = (g.step_at(x) * STEP as f32, g.row_at(y));
+                let to = (g.step_at(x) * STEP as f32, self.track_at(y));
                 self.list.hold = Some(Hold::Lasso { from, to, add });
             }
             Hold::Slice { from, .. } => {
@@ -854,6 +931,8 @@ impl Create {
         let top = taken.iter().map(|c| c.track).min().unwrap_or(0) as i32;
         // Together they stop where the first of them would.
         let (by, rows) = if edge.is_none() { (by.max(-i64::from(first)), rows.max(-top)) } else { (by, 0) };
+        // Nor onto a locked track.
+        let rows = if taken.iter().all(|c| self.free((c.track as i32 + rows) as usize)) { rows } else { 0 };
         for (i, was) in self.chosen_clips().into_iter().zip(&taken) {
             let Some(c) = self.project.clips.get_mut(i) else { continue };
             let (at, len, off) = (i64::from(was.at_ticks()), i64::from(was.len_ticks()), i64::from(was.offset_ticks()));
@@ -962,7 +1041,7 @@ impl Create {
             }
             Hold::List(_, n) if still => self.menu_pick(s, usize::from(n)),
             Hold::Rows(_) if still => {
-                let track = self.lanes.row_at(at.1).max(0.0) as u16;
+                let track = self.track_at(at.1).max(0.0) as u16;
                 self.open_menu(Menu::Track(track), at);
             }
             Hold::Turn(k) if still => {
@@ -1039,8 +1118,8 @@ impl Create {
     /// Cuts in two, at tick `t`, each clip `which` takes that crosses it; the second halves play on from the cut.
     pub(super) fn cut_at(&mut self, t: u32, which: impl Fn(usize, &Clip) -> bool) {
         let crosses = |c: &Clip| c.at_ticks() < t && c.at_ticks() + c.len_ticks() > t;
-        let v: Vec<usize> =
-            self.project.clips.iter().enumerate().filter(|(i, c)| which(*i, c) && crosses(c)).map(|(i, _)| i).collect();
+        let on = |(i, c): &(usize, &Clip)| which(*i, c) && crosses(c) && self.free(c.track);
+        let v: Vec<usize> = self.project.clips.iter().enumerate().filter(on).map(|(i, _)| i).collect();
         if v.is_empty() {
             return;
         }
@@ -1089,7 +1168,7 @@ impl Create {
     /// The tracks' height by `by`, keeping the one under `y` where it is.
     pub(super) fn row_zoom(&mut self, y: f32, by: f32) {
         let g = self.lanes;
-        let track = g.row_at(y);
+        let track = self.scroll[2] / self.list.row + (y - g.r.y) / self.list.row;
         self.list.row = (self.list.row * by).clamp(ROW_LOW, ROW_HIGH);
         self.scroll[2] = (track * self.list.row - (y - g.r.y)).max(0.0);
     }
@@ -1251,6 +1330,8 @@ impl Create {
             self.list.perf.tick(&mut self.project, at);
         }
         self.bounced(s);
+        self.match_tick(s);
+        self.stems_tick(s);
         if self.section != SONG {
             return;
         }
@@ -1290,23 +1371,24 @@ impl Create {
     }
 
     /// A sound dropped on the song at `at`: an audio clip there, on the snap.
-    pub(super) fn drop_audio(&mut self, name: &str, path: PathBuf, at: (f32, f32)) {
+    pub(super) fn drop_audio(&mut self, s: &mut State, name: &str, path: PathBuf, at: (f32, f32)) {
         let (tick, track) = self.spot(at);
-        self.put_audio(name, path, track.max(0) as usize, self.placed_at(tick.max(0) as u32));
+        self.put_audio(s, name, path, track.max(0) as usize, self.placed_at(tick.max(0) as u32));
     }
 
     /// A sound put on the song at the cursor, on the first track with nothing over it or after it.
-    pub(super) fn audio_at_cursor(&mut self, name: &str, path: PathBuf) {
+    pub(super) fn audio_at_cursor(&mut self, s: &mut State, name: &str, path: PathBuf) {
         let track = self.free_track(self.cursor, u32::MAX / 2);
-        self.put_audio(name, path, track, self.cursor * STEP);
+        self.put_audio(s, name, path, track, self.cursor * STEP);
     }
 
-    fn put_audio(&mut self, name: &str, path: PathBuf, track: usize, at: u32) {
+    fn put_audio(&mut self, s: &mut State, name: &str, path: PathBuf, track: usize, at: u32) {
         (self.picked, self.place) = (Some((name.to_owned(), path)), 1);
         let Some(c) = self.fresh_clip(track, at) else { return };
         self.edit();
         self.project.clips.push(c);
         let i = self.project.clips.len() - 1;
+        self.match_clip(s, i);
         self.choose(vec![i], Some(i));
         self.show_clip(i);
     }

@@ -189,12 +189,14 @@ impl Create {
     pub(super) fn show_clip(&mut self, i: usize) {
         let Some(c) = self.project.clips.get(i) else { return };
         let g = self.lanes.r;
-        let (at, top) = (c.at as f32, c.track as f32 * self.list.row);
+        let at = c.at as f32;
         if g.w > 0.0 && !(self.song_x..self.song_x + g.w * 0.7 / self.song_px).contains(&at) {
             self.song_x = (at - g.w * 0.1 / self.song_px).max(0.0);
         }
-        if g.h > 0.0 && !(self.scroll[2]..self.scroll[2] + g.h - self.list.row).contains(&top) {
-            self.scroll[2] = (top - g.h * 0.3).max(0.0);
+        let (y, h) = self.track_box(c.track);
+        if g.h > 0.0 && (y < g.y || y + h > g.y + g.h) {
+            let per = self.list.row / self.lanes.row.max(1.0);
+            self.scroll[2] = (self.scroll[2] + (y - g.y - g.h * 0.3) * per).max(0.0);
         }
     }
 
@@ -203,8 +205,8 @@ impl Create {
         let g = self.lanes;
         let c = &self.project.clips[i];
         let x = g.r.x + (c.at_ticks() as f32 / STEP as f32 - g.x0) * g.px;
-        let y = g.r.y + (c.track as f32 - g.y0) * g.row;
-        playlist_draw::inside(Rect::new(x, y + 2.0, c.len_ticks() as f32 / STEP as f32 * g.px, g.row - 5.0))
+        let (y, h) = self.track_box(c.track);
+        playlist_draw::inside(Rect::new(x, y + 2.0, c.len_ticks() as f32 / STEP as f32 * g.px, h - 5.0))
     }
 
     fn points(&mut self, i: usize) -> Option<&mut Vec<Point>> {
