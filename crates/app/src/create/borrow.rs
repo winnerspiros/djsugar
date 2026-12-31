@@ -261,7 +261,8 @@ fn listen(rate: u32, frames: &[[f32; 2]]) -> Option<Vec<Beat>> {
     let tops = [&low, &noise, &air, &body].map(|b| {
         let rank = |n: usize| from_low(b.clone(), 1.0 - n as f32 / b.len().max(1) as f32);
         // One struck once a bar is measured by its strokes too, not by the silence between them.
-        rank(once).max(0.5 * rank(once / 4)).max(1e-9)
+        let most = b.iter().fold(0.0f32, |m, v| m.max(*v));
+        rank(once).max(0.5 * rank(once / 4)).max(0.1 * most).max(1e-9)
     });
     let own = |b: &[f32], k: usize, i: usize| b[i] / tops[k];
     // A kick is low and has an edge, which a bass line lacks; a snare has a body and as much air as rattle over it; a
