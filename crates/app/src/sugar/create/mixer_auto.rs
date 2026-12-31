@@ -88,12 +88,19 @@ impl Auto {
         if self.turned.is_some_and(|at| at_once || crate::clock::elapsed(at) >= REST) {
             self.turned = None;
             let known = balance::found(&self.parts, p).unwrap_or_default();
-            // A pattern may have another place by now.
-            let at = |i| p.patterns.iter().position(|q| q.name == self.cast.2).unwrap_or(i);
-            let what = if let What::Pattern(i) = self.cast.1 { What::Pattern(at(i)) } else { self.cast.1 };
-            let now = balance::cast(p, what);
+            // A pattern may have another place by now, and is told by its name where only one has it.
+            let is = |i: &usize| p.patterns.get(*i).is_some_and(|q| q.name == self.cast.2);
+            let what = match self.cast.1 {
+                What::Pattern(i) if !is(&i) => {
+                    let mut named = (0..p.patterns.len()).filter(is);
+                    named.next().filter(|_| named.next().is_none()).map(What::Pattern)
+                }
+                what => Some(what),
+            };
+            let now = what.map(|what| balance::cast(p, what)).unwrap_or_default();
             self.joined = now.iter().any(|x| !known.contains(x) && !self.cast.0.contains(x));
-            if balance::look_again(&mut self.parts, p) {
+            // With the levels left alone, room is made for where the faders are.
+            if balance::look_again(&mut self.parts, p) || !self.jobs.levels {
                 self.plan();
             }
         }

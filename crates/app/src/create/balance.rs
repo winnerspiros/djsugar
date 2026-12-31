@@ -127,6 +127,8 @@ pub struct Part {
     gain: f32,
     /// How its own faders stood.
     stood: Faders,
+    /// How many dB they were moved since.
+    since: f32,
     /// How many dB it can go up at most before an effect on its way is driven harder.
     driven: Option<f32>,
     /// The effect is further on, after all its own faders.
@@ -569,6 +571,7 @@ impl Part {
             ducks: false,
             gain: reach(p, strip_of(p, from)),
             stood: Faders::of(p, from),
+            since: 0.0,
             driven: None,
             beyond: false,
             slots: own.map_or(SLOTS, |s| match p.strips[s].fx_off {
@@ -820,6 +823,7 @@ pub fn look_again(parts: &mut [Part], p: &Project) -> bool {
         if now.held.or(x.held).is_some() {
             x.stood = now.stood;
         }
+        x.since = own;
         // From its fader as it was heard, so that moving that alone changes nothing.
         let driven = now.driven.map(|_| if now.beyond { 0.0 } else { x.stood.room() });
         let same = match (driven, x.driven) {
@@ -856,6 +860,9 @@ pub fn plan(parts: &[Part], jobs: Jobs) -> Vec<Move> {
     let mut planned = vec![Move::default(); on.len()];
     if jobs.levels {
         level(&playing, &mut planned, &ear);
+    } else {
+        // Each stays where its fader is by now, and is judged there.
+        planned.iter_mut().zip(&playing).for_each(|(m, x)| m.level = x.since);
     }
     if jobs.room {
         room(&playing, &mut planned);
@@ -866,6 +873,9 @@ pub fn plan(parts: &[Part], jobs: Jobs) -> Vec<Move> {
     }
     if jobs.pan {
         place(&playing, &mut planned);
+    }
+    if !jobs.levels {
+        planned.iter_mut().for_each(|m| m.level = 0.0);
     }
     let mut moves = vec![Move::default(); parts.len()];
     for (&i, mut m) in on.iter().zip(planned) {
@@ -1162,6 +1172,11 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
                 let st = &mut p.strips[s];
                 (st.volume, st.trim) = turned(st.volume, st.trim, level);
                 st.pan = m.pan.unwrap_or(st.pan);
+                // What follows how loud it is goes by its new level.
+                let all = p.strips.iter_mut().flat_map(|x| &mut x.followers);
+                for f in all.filter(|f| f.from == super::Ear::Strip(s)) {
+                    (f.quiet, f.loud) = ((f.quiet + level).clamp(-80.0, 0.0), (f.loud + level).clamp(-80.0, 6.0));
+                }
             }
             (None, Some(c)) => {
                 let ch = &mut p.channels[c];
@@ -1318,6 +1333,11 @@ mod tests {
         // Covered under the lowest bell only, it is not cut beside it for nobody.
         let deep = [steady(Role::Bass, -20.0, (80.0, 80.0)), steady(Role::Kick, -20.0, (80.0, 80.0))];
         assert!(plan(&deep, room)[0].cuts.is_empty());
+        // Its fader pulled down since, with the levels left alone, it covers nothing either.
+        let mut down = pad.clone();
+        down.since = -25.0;
+        let moves = plan(&[down, voice.clone(), bass.clone()], room);
+        assert!(moves[0].cuts.is_empty() && moves[0].level == 0.0, "{:?}", moves[0]);
         // Far under it, it covers nothing; its rumble under a bass goes.
         let mut quiet = steady(Role::Pad, -45.0, (200.0, 4000.0));
         quiet.sound.looks.iter_mut().for_each(|b| b[3] = power(-40.0));
@@ -1538,6 +1558,14 @@ mod tests {
         q.strips[2].volume = 0.4;
         assert!(look_again(&mut held, &q) && !look_again(&mut held, &q));
         assert!((held[0].sound.top() - 0.05).abs() < 1e-3, "{}", held[0].sound.top());
+        // What listens to a strip hears it as it did.
+        let mut q = Project::default();
+        let mut pad = super::super::Follow::new(super::super::Ear::Strip(2), Slot::Strip, STRIP_GAIN, 0.8, 0.2);
+        (pad.quiet, pad.loud) = (-30.0, -12.0);
+        q.strips[3].followers.push(pad);
+        apply(&mut q, &parts[1..], &[Move { level: -10.0, ..Move::default() }]);
+        let f = &q.strips[3].followers[0];
+        assert!((f.quiet + 40.0).abs() < 0.01 && (f.loud + 22.0).abs() < 0.01, "{f:?}");
         // Pulled all the way down and up again, its fader's room is what it is by then.
         let mut q = Project::default();
         q.strips[2].inserts[0] = insert(&EffectKind::Compressor, &[]);
