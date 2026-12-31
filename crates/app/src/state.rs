@@ -1704,6 +1704,8 @@ pub struct DeckUi {
     /// Its load and where in it its last stop was logged: a deck started and stopped again a few times as it
     /// starts (0.2 to 0.5 s in, 7 times) is logged once, not at each new spot.
     stop_said: Option<(u64, f64)>,
+    /// The load that fell quiet at the end of what came of it, short of the song: its whole file plays on from there.
+    short_end: Option<u64>,
     /// The share of the beat tracker's beats on the song's grid (0 or NaN unknown): how surely the grid is its beat.
     pub grid_fit: f32,
     downs_of: usize,
@@ -3113,15 +3115,55 @@ impl State {
         let was = self.telemetry.decks[d];
         let rate = self.decks[d].loaded.as_ref().map_or(l.rate, |w| w.rate);
         let at = was.position * f64::from(l.rate) / f64::from(rate.max(1));
+        // A deck that fell quiet at the short end of what came plays on from there, unless another song took over.
+        let resume = self.decks[d].short_end == Some(self.decks[d].load_number)
+            && !self.telemetry.decks[1 - d].playing
+            && self.flow.is_none();
+        let play = was.playing || resume;
+        if resume {
+            crate::log::note(&format!(
+                "deck {}: \"{}\" plays on from {:.1} s in its whole file",
+                d + 1,
+                l.entry.title,
+                self.decks[d].seconds(was.position)
+            ));
+        }
         if let Some(path) = self.on_disk(&l.entry.source)
             && let Some(c) = &mut self.control
             && let Some(sound) = l.sound.take()
         {
             crate::mix::hear(&path, &sound);
-            c.load_at(d, &path, sound, at, was.playing);
+            c.load_at(d, &path, sound, at, play);
+            if play {
+                self.telemetry.decks[d].playing = true;
+            }
         }
+        // The picture shown for the song stays while the whole file's own is looked for.
+        if l.art.is_none()
+            && let Some(held) = &self.decks[d].loaded
+        {
+            (l.art, l.big) = (held.art.clone(), held.big.clone());
+        }
+        self.decks[d].short_end = None;
         self.decks[d].loaded = Some(l);
         self.set_auto_gain(d, true);
+    }
+
+    /// Deck `d` fell quiet at the end of what came of its song, well short of the song: the player goes on to the
+    /// song lined up, so it never goes silent with songs to come; with none, the whole file plays on when it comes.
+    fn go_on_from_short(&mut self, d: usize) {
+        let load = self.decks[d].load_number;
+        self.decks[d].short_end = Some(load);
+        let handed = self.telemetry.decks[1 - d].playing || self.auto.is_some_and(|a| a.fade.is_some());
+        if handed || self.flow.is_some() || !self.listen_drives() || self.listen_live() != Some(d) {
+            return;
+        }
+        let title = self.decks[d].loaded.as_ref().map(|l| l.entry.title.to_string()).unwrap_or_default();
+        crate::log::note(&format!(
+            "deck {}: \"{title}\" ended where its download stopped, short of the song: the player goes on to the next",
+            d + 1
+        ));
+        self.listen_next();
     }
 
     /// Looks again for the lyrics of the file at `p` on every deck that holds it, after a fix from the track menu.
@@ -3856,6 +3898,7 @@ impl State {
         self.dj_loaded = dj;
         // Decks whose downbeats came in: their structure is read again on their own bars.
         let mut heard = [false; DECKS];
+        let mut short = [false; DECKS];
         let armed = self.armed();
         if let Some(c) = &mut self.control {
             let before = self.telemetry.decks.map(|d| d.playing);
@@ -3887,6 +3930,11 @@ impl State {
                     if !again {
                         crate::log::note(&format!("deck {}: {why}, at {at:.1} s of {secs:.1} s", d + 1));
                     }
+                    let song = self.decks[d].loaded.as_ref().and_then(|l| l.entry.path());
+                    let expected = song.and_then(|p| crate::hub::expected(p)).map_or(0.0, |e| e.0);
+                    // A song still coming is not cut: only one whose fetch gave up ends short of it.
+                    let coming = song.and_then(sugar_net::growing::to).is_some_and(|g| g.awaited());
+                    short[d] = why == "at its end" && !coming && ended_short(expected, secs);
                 }
             }
             for (told, now) in self.told.iter_mut().zip(&self.telemetry.decks) {
@@ -3909,6 +3957,9 @@ impl State {
         }
         if let Some(mixer) = self.control.as_deref().map(Control::mixer) {
             self.follow_mixer(mixer);
+        }
+        for d in (0..DECKS).filter(|&d| short[d]) {
+            self.go_on_from_short(d);
         }
         for (d, _) in heard.iter().enumerate().filter(|h| *h.1 && self.decks[h.0].downs.len() >= 2) {
             let path = self.decks[d].loaded.as_ref().and_then(|l| l.entry.path()).map(std::sync::Arc::from);
@@ -15311,13 +15362,22 @@ fn whole_instead(
 ) {
     use sugar_net::growing::Outcome;
     let waited = std::time::Instant::now();
-    let whole = loop {
+    let mut whole = loop {
         match g.outcome() {
             Outcome::Coming | Outcome::Retrying => std::thread::sleep(std::time::Duration::from_millis(20)),
             Outcome::Whole(p) => break Some(p),
             Outcome::Lost => break None,
         }
     };
+    // Every try of this fetch gave up, yet the song may still come whole another way, as the get-ahead brought
+    // all 238 s of one whose deck held 70 s: a deck that sounds waits for it and goes on in it from its point.
+    if whole.is_none() && playing {
+        crate::log::note(&format!(
+            "{}: its download stopped short ({why}); the deck plays what came while the whole file is waited for",
+            entry.title
+        ));
+        whole = whole_later(&g.to, WHOLE_LATER);
+    }
     if let Some(p) = &whole {
         entry.source = Source::File(p.as_path().into());
     }
@@ -15362,6 +15422,47 @@ fn whole_instead(
 /// known): another source's copy may be cut a little shorter or longer, never by a quarter of it.
 fn whole_fits(expected: f64, secs: f64) -> bool {
     expected <= 0.0 || (secs - expected).abs() <= (expected * 0.25).max(15.0)
+}
+
+/// Whether a deck's end at `secs` seconds falls well short of the song the catalogue said is `expected` seconds
+/// long (0 for not known): only part of it came, as 70 s of a 238 s song once did.
+fn ended_short(expected: f64, secs: f64) -> bool {
+    expected > 0.0 && secs + (expected * 0.1).max(10.0) < expected
+}
+
+/// How long a deck playing what came of a song whose download stopped short waits for the whole file to come
+/// another way, the get-ahead's most often: about as long as a long song plays.
+const WHOLE_LATER: std::time::Duration = std::time::Duration::from_secs(360);
+
+/// The song's file kept beside `to` under its name, in whichever kind it came, with its length.
+fn kept_beside(to: &std::path::Path) -> Option<(std::path::PathBuf, u64)> {
+    let stem = to.file_stem()?.to_str()?;
+    let p = crate::hub::kept(to.parent()?, stem)?;
+    let len = std::fs::metadata(&p).ok()?.len();
+    Some((p, len))
+}
+
+/// A file for the song at `to` that came after `before` was there, once no fetch of it is under way any more.
+fn came_since(to: &std::path::Path, before: Option<&(std::path::PathBuf, u64)>) -> Option<std::path::PathBuf> {
+    let stem = to.file_stem()?.to_str()?;
+    if sugar_net::growing::under_way(to.parent()?, stem) {
+        return None;
+    }
+    kept_beside(to).filter(|now| Some(now) != before).map(|now| now.0)
+}
+
+/// Waits up to `wait` for another fetch, the get-ahead's or a later try's, to put the whole file of the song at
+/// `to` in place: a file already there, the part that stopped short, is not taken for it.
+fn whole_later(to: &std::path::Path, wait: std::time::Duration) -> Option<std::path::PathBuf> {
+    let before = kept_beside(to);
+    let until = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < until {
+        if let Some(p) = came_since(to, before.as_ref()) {
+            return Some(p);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    None
 }
 
 /// Whether the deck holding `held` holds the song `came` is a file of: the same title and artist.
@@ -15450,7 +15551,8 @@ fn analyse(
             // A picture found online once the song is on its deck is shown there then, not at its next load.
             let secs = (t.frames.len() / t.rate.max(1) as usize) as u32;
             let found_later = {
-                let (tx, p, deck) = (tx.clone(), p.clone(), if let Job::Deck(d, _) = *job { Some(d) } else { None });
+                let deck = if let Job::Deck(d, _) | Job::Whole(d, _) = *job { Some(d) } else { None };
+                let (tx, p) = (tx.clone(), p.clone());
                 let (artist, title) = (entry.artist.clone(), entry.title.clone());
                 // Decoded and scaled here, off the screen's thread: a big cover took it tens of ms.
                 move || {
@@ -23678,6 +23780,36 @@ mod handoff_tests {
         let at = std::time::Instant::now();
         assert!(wait_written(&none, std::time::Duration::from_secs(5)).is_none());
         assert!(at.elapsed() < std::time::Duration::from_secs(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 70 s of a 238 s song is an end short of it, to be gone on from; another source's copy a few seconds shorter
+    /// than the catalogue's, or a song of no known length, ends as songs do.
+    #[test]
+    fn an_end_well_short_of_the_song_is_seen() {
+        assert!(ended_short(238.0, 70.0));
+        assert!(!ended_short(238.0, 234.0));
+        assert!(!ended_short(0.0, 70.0), "a song of no known length ends where it ends");
+        assert!(!ended_short(20.0, 15.0), "a short jingle a few seconds off is not cut");
+    }
+
+    /// The whole file the get-ahead brings to where a stopped download was to go is taken once its fetch is over;
+    /// the part that was there before, and a file still coming, are not.
+    #[test]
+    fn the_whole_file_that_came_later_is_taken() {
+        let dir = std::env::temp_dir().join(format!("djsugar-whole-later-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("QwndA34msDI.webm");
+        assert!(came_since(&to, None).is_none(), "nothing there yet");
+        std::fs::write(&to, [0u8; 70]).unwrap();
+        let before = kept_beside(&to);
+        assert!(came_since(&to, before.as_ref()).is_none(), "what was there when the download stopped");
+        let song = sugar_net::growing::fetching(&dir, "QwndA34msDI");
+        std::fs::write(&to, [0u8; 238]).unwrap();
+        assert!(came_since(&to, before.as_ref()).is_none(), "a file still coming is waited for");
+        drop(song);
+        assert_eq!(came_since(&to, before.as_ref()), Some(to.clone()));
+        assert_eq!(whole_later(&to, std::time::Duration::from_secs(5)), None, "only a file that changes is new");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
