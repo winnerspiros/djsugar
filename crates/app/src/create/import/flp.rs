@@ -615,6 +615,7 @@ fn ours(mut song: Song, ppq: u32, path: &Path) -> Read {
         out.markers.sort_by_key(|m| m.at);
         p.arrangements.push(out);
     }
+    crate::create::number_arrangements(&mut p.arrangements);
     p.metre.sort_by_key(|m| m.0);
     p.metre.dedup_by_key(|m| m.0);
     if !unknown.is_empty() {

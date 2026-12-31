@@ -1,7 +1,7 @@
 //! What the SONG section's buttons, lists and keys do: to the chosen clips, a track, a marker's section, the song's
 //! time and its arrangements, and a performance launched live.
 
-use super::playlist::{Ar, Ct, Hold, Kn, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, Tm, Tr};
+use super::playlist::{Ar, Ct, Hold, Home, Kn, Lk, Mk, ROWS, SNAPS_OF_SONG, Sg, Tm, Tr};
 use super::playlist_perf::{MOTIONS, SYNC};
 use super::*;
 use crate::create::{SIZES, Track};
@@ -628,7 +628,7 @@ impl Create {
             Err(e) => return say(s, e),
         };
         let Some(arrangement) = self.arrangement_at(arrangement) else {
-            return say(s, format!("Its arrangement was deleted: the sound is {}", path.display()));
+            return say(s, format!("What it was made for is gone: the sound is {}", path.display()));
         };
         self.edit();
         self.in_arrangement(arrangement, |c| {
@@ -671,14 +671,14 @@ impl Create {
         });
     }
 
-    /// The number of the arrangement open, for work that ends when another may be.
-    pub(super) fn arrangement_open(&self) -> u32 {
-        self.project.arrangements[self.project.arrangement].id
+    /// The song open and the number of its arrangement open, for work that ends when others may be.
+    pub(super) fn arrangement_open(&self) -> Home {
+        (self.history.song(), self.project.arrangements[self.project.arrangement].id)
     }
 
-    /// Where the arrangement numbered `id` is; None when it is gone.
-    pub(super) fn arrangement_at(&self, id: u32) -> Option<usize> {
-        self.project.arrangements.iter().position(|a| a.id == id)
+    /// Where that arrangement is; None when it is gone, or its song is.
+    pub(super) fn arrangement_at(&self, (song, id): Home) -> Option<usize> {
+        self.project.arrangements.iter().position(|a| a.id == id).filter(|_| self.history.song() == song)
     }
 
     /// The clips of arrangement `n`, open or not.
