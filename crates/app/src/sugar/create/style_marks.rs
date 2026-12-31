@@ -208,7 +208,21 @@ fn rack(t: Rk) -> Option<(Icon, u8)> {
 
 fn mix(t: Mx) -> Option<(Icon, u8)> {
     use super::mixer::Tool;
+    use super::mixer_slots::Act;
     Some(match t {
+        Mx::Act(a) => (
+            match a {
+                Act::On => Icon::Power,
+                Act::Replace => Icon::Sound,
+                Act::Out => Icon::Delete,
+                Act::Copy | Act::Double => Icon::Clone,
+                Act::Paste => Icon::Paste,
+                Act::Up => Icon::Up,
+                Act::Down => Icon::Down,
+                Act::Move => Icon::Route,
+            },
+            1,
+        ),
         Mx::Add => (Icon::Plus, 0),
         Mx::Routes => (Icon::Route, 0),
         Mx::Link => (Icon::Link, 0),

@@ -29,6 +29,8 @@ mod kit;
 mod midi;
 mod midi_panel;
 mod mixer;
+mod mixer_many;
+mod mixer_slots;
 mod pads;
 mod pianoroll;
 mod pianoroll_chords;
@@ -653,6 +655,8 @@ impl Create {
         Some(match t {
             Cr::Fader(i) => ParamId::new(i as u16, Slot::Strip, STRIP_GAIN),
             Cr::Turn(id) => id,
+            Cr::Mix(mixer::Mx::Lamp(i, k)) => mixer_slots::light_of(i, k),
+            Cr::Mix(mixer::Mx::SlotOn(k)) => mixer_slots::light_of(self.desk.strip, k),
             _ => return None,
         })
     }
@@ -1033,7 +1037,7 @@ impl Create {
         }
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         if let Cr::Mix(m) = t {
-            self.mix_release(m, still);
+            self.mix_release(s, m, still);
             return true;
         }
         if self.rack_release(s, t, still) {
@@ -1682,7 +1686,8 @@ impl State {
         use playlist::Sg;
         let song = matches!(t, Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_)));
         let roll = matches!(t, Cr::Roll(pianoroll::Pr::Grid | pianoroll::Pr::Lane));
-        song || roll || matches!(t, Cr::Mute(_) | Cr::Turn(_) | Cr::Fader(_)) || Create::rack_holds(t)
+        let mix = matches!(t, Cr::Mix(m) if Create::mix_holds(m));
+        song || roll || mix || matches!(t, Cr::Mute(_) | Cr::Turn(_) | Cr::Fader(_)) || Create::rack_holds(t)
     }
 
     /// `t` held at `at`, or right clicked: the finger lifting then does nothing more.
@@ -1704,6 +1709,7 @@ impl State {
                 c.roll.mods = s.wheel_mods;
                 if s.right_clicked() { c.roll_click(t, at) } else { c.roll_held() }
             }
+            Cr::Mix(m) => c.mix_hold(s, m, at),
             Cr::Mute(i) => {
                 c.grab = None;
                 c.edit();
@@ -1805,7 +1811,7 @@ mod tests {
 
     thread_local! {
         /// The size the screen was last painted at, for a tap to open MORE and paint it again.
-        static SIZE: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
+        pub(super) static SIZE: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
     }
 
     pub(super) fn paint_at(s: &mut State, w: f32, h: f32) -> Painter {

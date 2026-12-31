@@ -537,7 +537,7 @@ impl Create {
             Rk::Strip(n) => self.project.channels[c].strip = n,
             Rk::NewStrip => {
                 let name = self.project.channels[c].name.clone();
-                self.project.channels[c].strip = self.project.add_strip(&name);
+                self.project.channels[c].strip = self.project.free_strip(&name);
             }
             Rk::Group(n) => {
                 let name = usize::from(n).checked_sub(1).and_then(|k| self.groups().into_iter().nth(k));
