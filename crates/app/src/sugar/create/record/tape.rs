@@ -177,11 +177,12 @@ impl Tape {
                         }
                     }
                     if safe.as_mut().is_some_and(|s| s.put(&fresh).is_err()) {
-                        // No room: the take is held in memory all the same.
+                        // No room: it is held in memory all the same, and what is written makes room to keep it.
                         if let Ok(mut k) = kept.lock() {
                             k.safe = None;
                         }
-                        safe = None;
+                        let part = safe.take().map(|s| s.path);
+                        super::safe::done(part.as_deref());
                     }
                     total += (x.len() / lanes) as u64;
                     if last {

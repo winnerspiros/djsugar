@@ -397,6 +397,9 @@ struct Booth {
     hear: Option<Box<Hear>>,
     came: Option<Arc<AtomicU64>>,
     out: u64,
+    /// The last note taken, whether it was handed over, and how many there were.
+    last: Option<(Beat, bool)>,
+    noted: u32,
 }
 
 impl Booth {
@@ -428,10 +431,28 @@ impl Booth {
                 }
                 Order::Note(n) => {
                     let old = std::mem::replace(&mut self.came, n);
+                    self.last = None;
                     self.done(Order::Note(old));
                 }
             }
         }
+    }
+
+    /// Notes a buffer. With no screen to take them for a while only one in many is handed over, and both sides of
+    /// every jump, which is all it takes to tell the passes.
+    fn beat(&mut self, b: Beat) {
+        self.noted = self.noted.wrapping_add(1);
+        let step = if b.playing { u64::from(b.frames) } else { 0 };
+        let goes_on = |p: &Beat| p.playing == b.playing && b.at.wrapping_sub(p.at) == step;
+        let jumped = self.last.as_ref().is_none_or(|l| !goes_on(&l.0));
+        if let Some((held, false)) = self.last.filter(|_| jumped) {
+            let _ = self.beats.push(held);
+        }
+        let told = jumped || self.beats.slots() > NOTES / 2 || self.noted.is_multiple_of(THIN);
+        if told {
+            let _ = self.beats.push(b);
+        }
+        self.last = Some((b, told));
     }
 
     /// Whether the input is to be heard now.
@@ -454,7 +475,9 @@ impl Booth {
                 let old = std::mem::replace(&mut self.now, next);
                 self.level = 0.0;
                 self.shown.playing.store(self.now.is_some(), Ordering::Relaxed);
-                self.shown.began.store(first + k as u64, Ordering::Relaxed);
+                if self.now.is_some() {
+                    self.shown.began.store(first + k as u64, Ordering::Relaxed);
+                }
                 if old.is_some() {
                     self.done(Order::Play(old));
                 }
@@ -486,7 +509,7 @@ impl Voice for Booth {
         self.studio.render(left, right);
         if let Some(came) = came {
             let (frames, at) = (left.len() as u32, self.song.sample());
-            let _ = self.beats.push(Beat { out: self.out, came, frames, at, playing: self.song.playing() });
+            self.beat(Beat { out: self.out, came, frames, at, playing: self.song.playing() });
         }
         self.out += left.len() as u64;
         self.take_orders();
@@ -502,8 +525,10 @@ impl Voice for Booth {
     }
 }
 
-/// Buffers' notes held between two looks: ten seconds of the shortest.
+/// Buffers' notes held between two looks, and one in how many is kept once they are half full: over half an hour of
+/// short buffers.
 const NOTES: usize = 8192;
+const THIN: u32 = 64;
 
 /// Puts `studio` (whose place `song` tells) in a booth in a main mix at `rate`: the screen's end, and the voice to
 /// hand the mix.
@@ -525,6 +550,8 @@ pub fn open(studio: Box<dyn Voice>, song: Arc<Telemetry>, rate: f32) -> (Desk, B
         hear: None,
         came: None,
         out: 0,
+        last: None,
+        noted: 0,
     };
     (Desk { orders, spent: spent_rx, shown, beats: beats_rx, rate }, Box::new(booth))
 }
@@ -587,6 +614,32 @@ mod tests {
         let out = run(&mut v, 2);
         assert!(out.windows(2).all(|w| (w[1] - w[0]).abs() < 0.01), "faded");
         assert_eq!((out[200], desk.playing()), (0.0, None));
+    }
+
+    #[test]
+    fn a_stop_leaves_it_told_when_the_sound_began() {
+        let (mut desk, mut v) = booth();
+        let d = Doc::new(Sample::mono(48_000.0, vec![0.5; 48_000]));
+        run(&mut v, 3);
+        desk.play(&d.pieces, 48_000.0, 0..48_000, false);
+        run(&mut v, 10);
+        assert_eq!(desk.began(), 768);
+        desk.stop();
+        run(&mut v, 10);
+        assert_eq!((desk.began(), desk.playing()), (768, None));
+    }
+
+    #[test]
+    fn notes_not_taken_for_long_are_thinned_and_never_run_out() {
+        let (mut desk, mut v) = booth();
+        desk.note(Some(Arc::default()));
+        for _ in 0..NOTES * 3 {
+            v.render(&mut [0.0; 16], &mut [0.0; 16]);
+        }
+        let mut all = Vec::new();
+        desk.beats(&mut all);
+        let last = all.last().unwrap().out;
+        assert!(all.len() < NOTES && last > ((NOTES * 3 - 70) * 16) as u64, "{} notes to {last}", all.len());
     }
 
     #[test]
