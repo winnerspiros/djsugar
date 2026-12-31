@@ -201,6 +201,7 @@ impl Create {
     pub(super) fn put_project(&mut self, p: Project, path: Option<PathBuf>) {
         self.edit();
         self.project = p;
+        self.pads.new_song();
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.clamp();
     }

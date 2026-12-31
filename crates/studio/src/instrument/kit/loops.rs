@@ -332,7 +332,7 @@ mod tests {
         let mut two = k.clone();
         *two.pad_mut(9) = two.pads[0].clone();
         assert_eq!((two.cut_slice(9, 0.1), two.slice(0)), (Some(9), k.slice(0)));
-        assert_eq!((two.slice(2), two.slice(9)), (Some((0.0, 0.1)), Some((0.1, 0.25))));
+        assert_eq!((two.slice(3), two.slice(9)), (Some((0.0, 0.1)), Some((0.1, 0.25))));
         let parts = |k: &Kit| (0..k.pads.len()).filter_map(|i| k.slice(i)).collect::<Vec<_>>();
         assert_eq!(parts(&k), [(0.0, 0.25), (0.25, 0.5), (0.5, 1.0)]);
         assert_eq!(k.pads[2].name, "3");

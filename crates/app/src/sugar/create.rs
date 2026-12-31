@@ -1689,6 +1689,7 @@ impl State {
         if self.create.roll.sounding() {
             self.create.roll_silence();
         }
+        self.create.pads_quiet();
     }
 
     /// Whether holding `t`, or a right click on it, does something of its own.

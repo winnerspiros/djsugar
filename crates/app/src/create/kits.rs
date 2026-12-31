@@ -63,10 +63,10 @@ impl Read {
 }
 
 /// The words a drum sample's name has, and the pad each belongs on; the first that is there decides.
-const WORDS: [(&[&str], usize); 15] = [
-    (&["openhat", "openhihat", "hatopen", "hihatopen", "ohh", "oh", "open"], 10),
-    (&["pedalhat", "hatpedal", "pedal", "phh", "foot"], 8),
-    (&["closedhat", "hihat", "hat", "hats", "hh", "chh", "ch", "closed"], 6),
+const WORDS: [(&[&str], usize); 18] = [
+    (&["openhat", "openhihat", "hatopen", "hihatopen", "ohh", "oh"], 10),
+    (&["pedalhat", "hatpedal", "phh"], 8),
+    (&["closedhat", "hihat", "hat", "hats", "hh", "chh", "ch"], 6),
     (&["kick", "kik", "bd", "bassdrum", "kk"], 0),
     (&["rimshot", "rim", "sidestick", "stick", "rs"], 1),
     (&["snare", "sd", "sn", "snr"], 2),
@@ -79,6 +79,10 @@ const WORDS: [(&[&str], usize); 15] = [
     (&["ride"], 15),
     (&["crash", "cymbal", "cym", "splash", "china"], 13),
     (&["perc", "percussion", "shaker", "cowbell", "conga", "bongo", "tamb", "tambourine", "clave", "block"], 14),
+    // Said of other drums too: alone they are a hat's.
+    (&["open"], 10),
+    (&["pedal", "foot"], 8),
+    (&["closed"], 6),
 ];
 
 /// The pad of a bank a sample called `name` belongs on: found by its words, whole or two run together, so that
@@ -102,7 +106,10 @@ fn place(name: &str) -> Option<usize> {
     let pairs: Vec<String> = words.windows(2).map(|w| w.concat()).collect();
     let is = |of: &[&str]| words.iter().chain(&pairs).any(|w| of.contains(&w.as_str()));
     // A pair says more than either of its words: "open hat" is no closed one.
-    WORDS.iter().find(|(of, _)| is(of)).map(|w| w.1)
+    let at = WORDS.iter().find(|(of, _)| is(of))?.1;
+    // A hat is what else is said of it, wherever in the name.
+    let how = WORDS[WORDS.len() - 3..].iter().find(|(of, _)| at == 6 && is(of));
+    Some(how.map_or(at, |w| w.1))
 }
 
 /// A kit of the samples in `files`: each on the pad its name says, a second of a kind on the same pad of the next
@@ -356,6 +363,8 @@ mod tests {
         ] {
             assert_eq!(place(name), Some(at), "{name}");
         }
+        assert_eq!((place("Conga Open"), place("Kick Open 2"), place("Bongo closed")), (Some(14), Some(0), Some(14)));
+        assert_eq!((place("HH 909 Open"), place("Open 3"), place("Hat Foot")), (Some(10), Some(10), Some(8)));
         assert_eq!((place("Chord stab"), place("Vox"), place("")), (None, None, None));
     }
 

@@ -337,6 +337,12 @@ impl Panel {
             || !self.ringing.is_empty()
     }
 
+    /// Another song is open: what was under way for a channel of the last one is not for this one's.
+    pub(super) fn new_song(&mut self) {
+        (self.shelf, self.chopping, self.opening) = (kits::Shelf::default(), None, None);
+        (self.menu, self.moving, self.hearing, self.view) = (None, None, None, None);
+    }
+
     fn look(&self, of: &Source) -> Option<&Look> {
         self.looks.iter().find(|l| l.0 == *of)?.1.as_ref()
     }
@@ -695,13 +701,14 @@ impl Create {
         let Some(n) = ROWS.iter().position(|r| *r == c.to_ascii_lowercase()) else { return false };
         let (at, vel) =
             if self.pads.levels { (self.pads.chosen, level(n)) } else { (usize::from(self.pads.bank) * BANK + n, 0.8) };
-        self.strike(s, at, vel);
+        self.start(s);
         if let (Some(live), Some(key)) = (&self.live, self.kit().map(|k| k.key_of(at)))
             && let Some(track) = live.hold(self.channel, key, By::Letter)
         {
             self.pads.ringing.retain(|r| (r.0, r.1) != (track, key));
             self.pads.ringing.push((track, key, crate::clock::now()));
         }
+        self.strike(s, at, vel);
         true
     }
 
@@ -769,6 +776,17 @@ impl Create {
         self.hold_pad(s, i, i, (1.05 - 0.7 * up).clamp(0.35, 1.0));
     }
 
+    /// The pads are not on the screen: nothing held there sounds on.
+    pub(super) fn pads_quiet(&mut self) {
+        let fingers = self.pads.down.drain(..).chain(self.pads.rolling.drain(..).map(|r| (r.pad, r.track, r.key)));
+        let fingers = fingers.map(|(n, track, key)| (track, key, By::Finger(n)));
+        for (track, key, by) in fingers.chain(self.pads.ringing.drain(..).map(|r| (r.0, r.1, By::Letter))) {
+            if let Some(live) = &self.live {
+                live.let_go(track, key, &by);
+            }
+        }
+    }
+
     /// Nothing is held any more, whatever fingers are still down.
     pub(super) fn pads_let_go(&mut self) {
         self.pads.rolling.clear();
@@ -787,13 +805,13 @@ impl Create {
     /// Plays pad `i` under a finger on pad `n`: once, or again and again until it lifts.
     fn hold_pad(&mut self, s: &mut State, n: usize, i: usize, velocity: f32) {
         if self.pads.roll == 0 {
-            self.strike(s, i, velocity);
+            // Held first: another that lets go of the key now leaves it to this one.
+            self.start(s);
             if let (Some(live), Some(key)) = (&self.live, self.kit().map(|k| k.key_of(i))) {
-                self.pads
-                    .down
-                    .extend(live.hold(self.channel, key, By::Finger(n as u8)).map(|track| (n as u8, track, key)));
+                let track = live.hold(self.channel, key, By::Finger(n as u8));
+                self.pads.down.extend(track.map(|track| (n as u8, track, key)));
             }
-            return;
+            return self.strike(s, i, velocity);
         }
         self.start(s);
         if let (Some(live), Some(k)) = (&self.live, self.kit()) {
@@ -1726,6 +1744,13 @@ mod tests {
         }
         s.create.pads.shelf.show(&[], vec![dir.clone()]);
         super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        // Another song opened while it is read is left alone.
+        press(&mut s, Pd::Kit(8));
+        assert!(s.create.pads.shelf.busy());
+        let same = s.create.project.clone();
+        s.create.put_project(same, None);
+        assert!(!s.create.pads.shelf.busy());
+        s.create.pads.shelf.show(&[], vec![dir.clone()]);
         press(&mut s, Pd::Kit(8));
         for _ in 0..500 {
             if !s.create.pads.shelf.busy() {
@@ -1934,7 +1959,14 @@ mod tests {
         assert!(s.create.pads.ringing.is_empty());
         assert_eq!(s.create.live.as_ref().unwrap().holders(), [By::Finger(2)]);
         s.create_release(Cr::Pads(Pd::Hit(2)), (10.0, 300.0));
+        assert_eq!(s.create.live.as_ref().unwrap().holders(), []);
+        // Another view opened at once: nothing is left sounding.
+        s.create_key(crate::state::Key::Char('c'), Default::default());
+        s.create_press(Cr::Pads(Pd::Hit(1)), (10.0, 300.0));
+        assert_eq!(s.create.live.as_ref().unwrap().holders().len(), 2);
+        s.create_quiet();
         assert_eq!(s.create.live.take().unwrap().holders(), []);
+        assert!(s.create.pads.ringing.is_empty() && s.create.pads.down.is_empty());
         // The bank's pads all go the way the chosen one does.
         s.create.pads.scope = 1;
         take(&mut s, Menu::Choke, 1);

@@ -317,6 +317,27 @@ impl Kit {
         self.pads.get(i).and_then(|p| p.key).unwrap_or_else(|| Self::key(i))
     }
 
+    /// Whether it is no more than the first drum pads were: builds that have those play it as it is.
+    pub fn is_plain(&self) -> bool {
+        let new = Pad::default();
+        let plain = |p: &Pad| {
+            let was = Pad {
+                key: None,
+                strip: None,
+                hold: new.hold,
+                sustain: new.sustain,
+                filter: new.filter,
+                motion: new.motion,
+                touch: new.touch,
+                speed: new.speed,
+                cuts: new.cuts,
+                ..p.clone()
+            };
+            was == *p && p.layers.iter().all(|l| !l.reverse && !matches!(l.source, Source::Made(_)))
+        };
+        self.more.is_empty() && self.pads.iter().all(plain)
+    }
+
     /// The strips its pads go to past the channel's own, each once: its outputs, in order.
     pub fn strips(&self) -> Vec<usize> {
         let mut out: Vec<usize> = Vec::new();
