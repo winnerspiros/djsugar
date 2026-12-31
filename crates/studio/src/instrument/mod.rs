@@ -17,7 +17,7 @@ pub mod piano;
 pub mod presets;
 pub mod region;
 pub mod sampler;
-mod struck;
+pub mod struck;
 mod synth;
 mod trio;
 pub mod wavetable;

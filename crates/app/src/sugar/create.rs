@@ -21,6 +21,8 @@ mod edit;
 mod export;
 mod files;
 mod fxui;
+mod fxui_bars;
+mod fxui_grips;
 mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fxui_plug;
@@ -460,6 +462,7 @@ fn sounds() -> &'static [(String, Sound)] {
         v.push(("808".to_owned(), Sound::Bass808));
         // The studio's synths as they start, to be made into anything with their knobs.
         for (name, kind) in [
+            ("Boom", Inst::Boom),
             ("Deep synth", Inst::Deep { table: None }),
             ("Trio", Inst::Trio),
             ("Bass synth", Inst::Bass),
@@ -508,6 +511,7 @@ impl Create {
             || self.list.stems.is_some()
             || self.list.hits.is_some()
             || self.panel.busy()
+            || self.heard_note.busy()
             || self.shell_moves()
             || self.pads.busy()
             || self.desk.busy()
@@ -1041,6 +1045,10 @@ impl Create {
         }
         if let Cr::Roll(t) = t {
             return self.roll_release(t, at);
+        }
+        if t == Cr::Fx(fxui::Fx::Grip) {
+            self.grip_release(s);
+            return true;
         }
         let grab = self.grab.take();
         if !still {
