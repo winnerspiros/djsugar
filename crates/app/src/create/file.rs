@@ -175,6 +175,7 @@ impl Play {
             "voices": self.voices,
             "glide": self.glide, "root": self.root, "track": self.track, "track_mid": self.track_mid,
             "voicing": self.voicing.to_json(), "run": self.run.to_json(),
+            "follow": self.follow,
         })
     }
 
@@ -192,6 +193,7 @@ impl Play {
             gate: int("gate", 0, 0, 200) as u8,
             cut: int("cut", 0, 0, 99) as u8,
             mono: v.on("mono"),
+            follow: v.on("follow"),
             swing: v.num("swing", 1.0).clamp(0.0, 1.0),
             shift: int("shift", 0, -i64::from(STEP), i64::from(STEP)) as i32,
             chord: Play::CHORDS.iter().position(|c| c.0 == chord).unwrap_or(0) as u8,
@@ -848,6 +850,7 @@ mod tests {
                 run.steps[1] = figure::Step { does: Does::Tie, level: 30, shift: -7, glide: true, hits: 3 };
                 run
             },
+            follow: true,
         };
         let pat = &mut p.patterns[0];
         pat.notes[4][0] = Note {

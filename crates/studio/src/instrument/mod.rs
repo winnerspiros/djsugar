@@ -274,8 +274,7 @@ impl InstrumentSpec {
             Kind::Deep { .. } => &[(deep::at::GLIDE, 0.2), (deep::at::MODE, 2.0)],
             Kind::Trio => &[(trio::GLIDE, 0.2), (trio::MODE, 2.0)],
             Kind::Bass => &[(bass::GLIDE, 0.2)],
-            // One that strikes again has a glide too, unused until now.
-            Kind::Boom if self.value(boom::OVER) >= 1.5 => &[(boom::OVER, 0.0), (boom::GLIDE, 0.2)],
+            Kind::Boom if self.value(boom::OVER) >= 1.5 => &[(boom::OVER, 0.0)],
             Kind::Boom => &[(boom::GLIDE, 0.2)],
             Kind::Fm => &[(fm::at::GLIDE, 0.2), (fm::at::MODE, 2.0)],
             Kind::Partials { .. } => &[(partials::at::GLIDE, 0.2), (partials::at::MODE, 2.0)],
@@ -290,6 +289,75 @@ impl InstrumentSpec {
         for &(i, v) in knobs {
             self.params[i] = v;
         }
+        // One that struck again now slides, over its own glide or else this one.
+        if self.kind == Kind::Boom && self.value(boom::GLIDE) == 0.0 {
+            self.params[boom::GLIDE] = 0.2;
+        }
+    }
+
+    /// Whether a new note takes the place of the one before, as the knobs stand.
+    pub fn single(&self) -> bool {
+        match self.kind {
+            Kind::Bass808 | Kind::Bass | Kind::Boom => true,
+            Kind::Drum => self.value(drum::AGAIN) < 0.5,
+            Kind::Synth => self.value(synth::GLIDE) > 0.0,
+            Kind::Deep { .. } => self.value(deep::at::MODE) >= 0.5,
+            Kind::Trio => self.value(trio::MODE) >= 0.5,
+            Kind::Fm => self.value(fm::at::MODE) >= 0.5,
+            Kind::Partials { .. } => self.value(partials::at::MODE) >= 0.5,
+            Kind::Grains { .. } => self.value(grains::MODE) >= 0.5,
+            Kind::Analog => self.value(analog::knob_at::MODE) >= 0.5,
+            Kind::Sampler { .. } | Kind::Zones { .. } => self.value(sampler::knob::VOICES) < 1.5,
+            _ => false,
+        }
+    }
+
+    /// Milliseconds a note slides over from the one it is played over, where the knobs have it do so.
+    pub fn glides(&self) -> Option<f32> {
+        let time = |i: usize| knobs::seconds(self.value(i)) * 1000.0;
+        match self.kind {
+            Kind::Synth => Some(self.value(synth::GLIDE)),
+            Kind::Bass808 => Some(self.value(3)),
+            Kind::Bass if self.value(bass::GLIDE - 1) < 0.5 => Some(time(bass::GLIDE)),
+            Kind::Boom if self.value(boom::OVER) < 1.5 => Some(time(boom::GLIDE)),
+            Kind::Deep { .. } if self.single() => Some(time(deep::at::GLIDE)),
+            Kind::Trio if self.single() => Some(time(trio::GLIDE)),
+            Kind::Fm if self.single() => Some(time(fm::at::GLIDE)),
+            Kind::Partials { .. } if self.single() => Some(time(partials::at::GLIDE)),
+            Kind::Grains { .. } if self.single() => Some(time(grains::GLIDE)),
+            Kind::Analog if self.single() => Some(time(analog::knob_at::GLIDE)),
+            _ => None,
+        }
+        .filter(|ms| *ms > 0.0)
+    }
+
+    /// Whether a note plays to its end whatever its key does, as the knobs stand.
+    pub fn rings_on(&self) -> bool {
+        match self.kind {
+            Kind::Drums => true,
+            Kind::Drum => self.value(drum::KEY_UP) < 0.5,
+            Kind::Boom => self.value(boom::KEY_UP) < 0.5,
+            Kind::Sampler { .. } | Kind::Zones { .. } => self.value(sampler::knob::ONE_SHOT) >= 0.5,
+            _ => false,
+        }
+    }
+
+    /// Milliseconds a note takes to go once its key is up, where a knob says.
+    pub fn release(&self) -> Option<f32> {
+        let k = match self.kind {
+            // It has no knob for it.
+            Kind::Bass808 => return Some(60.0),
+            Kind::Drum => return (!self.rings_on()).then_some(80.0),
+            Kind::Deep { .. } => deep::at::ENV + deep::at::RELEASE,
+            // As long as the slowest of the operators that are heard.
+            Kind::Fm => (0..fm::patch::OPS)
+                .filter(|&o| self.value(fm::at::op(o, fm::at::OUT)) > 0.0)
+                .map(|o| fm::at::op(o, fm::at::RELEASE))
+                .max_by(|&a, &b| self.value(a).total_cmp(&self.value(b)))?,
+            _ => self.descs().iter().position(|d| matches!(d.name, "Release" | "Damping"))?,
+        };
+        let v = self.value(k);
+        Some(if self.shown(k) == Shown::Time { knobs::seconds(v) * 1000.0 } else { v })
     }
 
     /// Knob `i`'s value.
@@ -577,6 +645,31 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_says_how_it_ends_and_whether_it_plays_one_note_at_a_time() {
+        let of = |k: Kind| InstrumentSpec::new(k);
+        assert!(of(Kind::Bass808).single() && of(Kind::Boom).single() && !of(Kind::Organ).single());
+        assert!(of(Kind::Drum).rings_on() && !of(Kind::Boom).rings_on() && !of(Kind::Piano).rings_on());
+        assert_eq!(of(Kind::Synth).release(), Some(250.0));
+        assert!((of(Kind::Boom).release().unwrap() - 80.0).abs() < 0.1);
+        assert!(of(Kind::Struck).release().is_some() && of(Kind::Drum).release().is_none());
+        assert!((of(Kind::Boom).glides().unwrap() - 80.0).abs() < 0.1 && of(Kind::Bass).glides().is_some());
+        assert_eq!((of(Kind::Drum).glides(), of(Kind::Bass808).glides()), (None, Some(BASS_PARAMS[3].default)));
+        assert_eq!((BASS_PARAMS[3].name, bass::PARAMS[bass::GLIDE - 1].name), ("Glide", "Notes over each other"));
+        for kind in [Kind::Fm, Kind::Partials { image: None }, Kind::Grains { sample: None }, Kind::Analog] {
+            let mut s = of(kind);
+            assert!(!s.single() && s.glides().is_none() && s.release().is_some_and(|ms| ms > 1.0), "{:?}", s.kind);
+            s.slide();
+            assert!(s.single() && s.glides().is_some(), "{:?}", s.kind);
+        }
+        let mut deep = of(Kind::Deep { table: None });
+        let k = deep.descs().iter().position(|d| d.name == "Envelope 1 release").unwrap();
+        assert_eq!(deep.release(), Some(knobs::seconds(deep.value(k)) * 1000.0));
+        assert!(!deep.single());
+        deep.slide();
+        assert!(deep.single());
+    }
+
+    #[test]
     fn voices_are_stolen_oldest_first() {
         assert_eq!(pick_voice([(false, 5), (true, 0), (false, 1)].into_iter()), 1);
         assert_eq!(pick_voice([(false, 5), (false, 2), (false, 9)].into_iter()), 1);
@@ -711,6 +804,13 @@ mod tests {
             let (l, _) = play(inst.as_mut(), 57, 1200);
             let hz = pitch(&l, 48_000.0);
             assert!(hz < 215.0, "{:?}: {hz}", spec.kind);
+        }
+        let mut boom = InstrumentSpec::new(Kind::Boom);
+        boom.params = (0..boom.descs().len()).map(|i| boom.value(i)).collect();
+        for (glide, slid) in [(0.5, 0.5), (0.0, 0.2)] {
+            (boom.params[boom::OVER], boom.params[boom::GLIDE]) = (2.0, glide);
+            boom.slide();
+            assert_eq!((boom.value(boom::OVER), boom.value(boom::GLIDE)), (0.0, slid));
         }
         let mut drums = InstrumentSpec::new(Kind::Drums);
         drums.slide();
