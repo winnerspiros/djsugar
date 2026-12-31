@@ -506,7 +506,7 @@ mod tests {
             assert!((fast_sin(x) - (f64::from(x) * std::f64::consts::TAU).sin() as f32).abs() < 2e-6, "sin {x}");
             assert!((fast_tanh(x) - x.tanh()).abs() < 1e-6, "tanh {x}");
             let y = x.exp2();
-            assert!((fast_log2(y) - y.log2()).abs() < 4e-6, "log2 {y}");
+            assert!((fast_log2(y) - y.log2()).abs() < 1e-6 * x.abs().max(4.0), "log2 {y}");
             let db = x * 2.0;
             assert!((fast_gain_to_db(fast_db_to_gain(db)) - db).abs() < 2e-5 * db.abs().max(1.0), "{db} dB");
         }

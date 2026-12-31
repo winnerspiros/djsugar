@@ -798,6 +798,7 @@ mod tests {
     use crate::fx::{EffectKind, EffectSpec};
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_transient_shaper_lifts_the_hit_not_the_tail() {
         let mut fx = EffectSpec::new(EffectKind::Transient).build(RATE).unwrap();
         fx.set(0, 1.0);
@@ -819,6 +820,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_compressor_follows_its_ratio() {
         let mut c = Compressor::new(RATE);
         c.set(0, -20.0);
@@ -832,6 +834,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_keyed_duck_dips_on_the_key_only() {
         let mut d = Duck::new(RATE);
         let mut key = vec![0.0; 48_000];
@@ -843,6 +846,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_gate_shuts_quiet_sound_and_opens_on_loud() {
         let mut g = Gate::new(RATE);
         let mut l: Vec<f32> = sine(440.0, 0.001, 48_000);
@@ -861,6 +865,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_limiter_lets_no_burst_over_even_between_samples() {
         // A sine at a quarter of the rate, sampled 45 degrees off its peaks, is 3 dB louder than its samples.
         let x: Vec<f32> =
@@ -886,6 +891,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_limiter_only_delays_what_is_under_its_ceiling() {
         let mut lim = Limiter::new(RATE);
         let x = sine(500.0, 0.5, 4800);
@@ -896,6 +902,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_compressor_can_turn_a_deaf_ear_to_the_lows_and_follow_the_average() {
         let mut c = made(EffectKind::Compressor, &[(0, -30.0), (7, 500.0)]);
         let bass = through(c.as_mut(), &sine(40.0, 0.5, 24_000)).0;
@@ -909,6 +916,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_bands_of_the_multiband_add_up_flat_and_squeeze_apart() {
         let even: Vec<(usize, f32)> = [3, 8, 13].map(|i| (i, 1.0)).to_vec();
         for hz in [60.0, 150.0, 1000.0, 3000.0, 9000.0] {
@@ -925,6 +933,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn lift_raises_what_is_quiet_as_drawn() {
         let mut m = made(EffectKind::Multiband, &[(17, 1.0)]);
         let out = through(m.as_mut(), &sine(1000.0, 0.01, 24_000)).0;
@@ -936,6 +945,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_de_esser_turns_down_an_s_at_any_level_and_nothing_else() {
         for amp in [0.5, 0.05] {
             let mut d = made(EffectKind::DeEss, &[]);

@@ -1,7 +1,6 @@
-//! How fast the studio's engine runs: `cargo run --release -p djsugar-studio --example speed [seconds]`.
-//! Each song is played live in 256-frame buffers, on the audio thread alone and with its helpers (the share of real
-//! time that takes, and the worst buffer against a buffer's length), and rendered offline on one core and on several
-//! (times faster than real time).
+//! How fast the studio's engine runs: `cargo run --release -p djsugar-studio --example speed [seconds]`. Each song is
+//! played in 256-frame buffers, alone on the audio thread and spread over helpers (the share of real time it takes, and
+//! its worst buffer's), and rendered on one core and on several (times faster than real time).
 
 use std::time::Instant;
 

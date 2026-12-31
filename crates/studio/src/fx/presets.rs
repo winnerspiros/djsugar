@@ -57,6 +57,7 @@ impl EffectKind {
             EffectKind::Vowel => VOWEL,
             EffectKind::Resonator => STRINGS,
             EffectKind::Stereo => STEREO,
+            EffectKind::Space => SPACE,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
@@ -347,6 +348,14 @@ const STEREO: &[Preset] = &[
     p("Swap the sides", &[(0, 1.0)]),
     p("Only the sides", &[(0, 5.0), (2, 1.0)]),
 ];
+const SPACE: &[Preset] = &[
+    p("Live room", &[(0, 0.0), (1, 0.5), (3, 0.0), (6, 0.2)]),
+    p("Concert hall", &[(1, 2.4), (3, 25.0)]),
+    p("Cathedral", &[(0, 2.0), (1, 4.0), (2, 0.5), (3, 40.0), (6, 0.35)]),
+    p("Guitar spring", &[(0, 3.0), (1, 2.0), (4, 200.0)]),
+    p("Big eighties snare", &[(0, 4.0), (1, 1.2), (6, 0.4)]),
+    p("Into the word", &[(0, 5.0), (1, 1.6), (6, 0.5)]),
+];
 
 #[cfg(test)]
 mod tests {
@@ -355,6 +364,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn every_preset_turns_knobs_that_are_there_within_their_ranges_and_is_heard() {
         for kind in EffectKind::ALL {
             let descs = EffectSpec::new(kind.clone()).descs();

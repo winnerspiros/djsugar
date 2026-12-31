@@ -208,6 +208,7 @@ mod tests {
     use crate::fx::testkit::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_gate_plays_its_pattern_in_time() {
         // Sixteenths at 120 BPM are 6000 frames; on, off, half.
         let mut knobs: Vec<(usize, f32)> = (0..GATE_STEPS).map(|i| (i, 0.0)).collect();
@@ -232,6 +233,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_stutter_repeats_its_slice_at_the_end_of_the_bar() {
         // The last beat of four at 120 BPM starts at 72000; slices of a quarter of it are 6000.
         let mut fx = made(EffectKind::Beat, &[]);
@@ -244,6 +246,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn each_trick_reads_where_it_should() {
         let read = |does: f32, frame: usize| {
             let mut fx = made(EffectKind::Beat, &[(0, does), (1, 0.5)]);
@@ -259,6 +262,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn jumps_do_not_click_and_a_still_song_is_left_alone() {
         for (does, name) in BEAT_DOES.iter().enumerate().skip(1) {
             let mut fx = made(EffectKind::Beat, &[(0, does as f32)]);
