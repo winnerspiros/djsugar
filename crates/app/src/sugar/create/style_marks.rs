@@ -520,6 +520,12 @@ fn sound(t: Sp) -> Option<(Icon, u8)> {
         Sp::Stems => (Icon::Stems, 0),
         Sp::InKey => (Icon::Key, 1),
         Sp::ToAudio => (Icon::Sound, 2),
+        Sp::More => (Icon::More, 2),
+        Sp::TrimSilence => (Icon::Shrink, 1),
+        Sp::Mono => (Icon::Middle, 1),
+        Sp::SwapSides => (Icon::Swap, 1),
+        Sp::Invert => (Icon::Rotate, 1),
+        Sp::Level => (Icon::Minus, 1),
         _ => return None,
     })
 }
