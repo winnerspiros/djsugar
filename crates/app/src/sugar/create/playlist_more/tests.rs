@@ -1359,8 +1359,13 @@ fn an_audio_clip_is_chopped_where_its_sound_hits() {
     s.create_key(Key::Char('z'), CTRL);
     assert_eq!(s.create.project.clips.len(), 2);
     // Found while a finger holds a clip by its place, the hits wait for it to lift before anything is cut.
+    // The finger is down before the next frame, which could already take what was heard on a fast machine.
     s.create.choose(vec![0], Some(0));
-    pick(&mut s, Menu::More(Page::Chop), Mo::Chop(Grid::Hits));
+    s.create.open_menu(Menu::More(Page::Chop), (300.0, 200.0));
+    paint_at(&mut s, DESK.0, DESK.1);
+    let act = Cr::Song(Sg::More(Mo::Chop(Grid::Hits)));
+    let n = s.create.list.rows.iter().position(|r| r.act == act).unwrap();
+    tap(&mut s, Cr::Song(Sg::Row(n as u16)));
     s.create.list.hold = Some(super::super::playlist::Hold::Erase);
     let heard = |s: &State| s.create.list.hits.as_ref().is_some_and(|h| h.0.lock().is_ok_and(|g| g.is_some()));
     let from = std::time::Instant::now();
