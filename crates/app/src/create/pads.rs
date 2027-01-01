@@ -155,10 +155,7 @@ pub fn parts(path: &Path) -> Option<Parts> {
         let was = String::from_utf8_lossy(&was);
         let mut now = was.clone().into_owned();
         for ((name, to), found) in said.iter().zip(&mut found) {
-            for name in [name.clone(), name.replace('/', "\\")] {
-                *found |= now.contains(&name);
-                now = now.replace(&name, to);
-            }
+            *found |= swap(&mut now, name, to);
         }
         if now == was {
             out.files.push((text.clone(), place(text)));
@@ -170,6 +167,21 @@ pub fn parts(path: &Path) -> Option<Parts> {
     let lost = said.iter().zip(found).filter(|(_, found)| !found);
     out.gone.extend(lost.map(|((name, _), _)| PathBuf::from(name)));
     Some(out)
+}
+
+/// Puts `to` for every `name` in `text`, either slash between its parts as the text has it (a place may be written
+/// with both, as Windows takes); whether it was there.
+fn swap(text: &mut String, name: &str, to: &str) -> bool {
+    let name = name.replace('\\', "/");
+    let mut plain = text.replace('\\', "/");
+    let (mut found, mut from) = (false, 0);
+    while let Some(at) = plain[from..].find(&name).map(|at| from + at) {
+        found = true;
+        text.replace_range(at..at + name.len(), to);
+        plain.replace_range(at..at + name.len(), &to.replace('\\', "/"));
+        from = at + to.len();
+    }
+    found
 }
 
 /// The regions a multi-sample file or folder says, the files they play with the names it has for them, and the
@@ -666,6 +678,14 @@ pub fn find(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_is_found_written_with_either_slash() {
+        let mut text = String::from("sample=C:\\Temp\\x\\Songs/my take.wav key=1\nsample=C:/Temp/x/Songs/my take.wav");
+        assert!(swap(&mut text, "C:/Temp/x/Songs/my take.wav", "1 my take.wav"));
+        assert_eq!(text, "sample=1 my take.wav key=1\nsample=1 my take.wav");
+        assert!(!swap(&mut text, "C:/Temp/x/gone.wav", "gone.wav"));
+    }
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("create-{name}-{}", std::process::id()));

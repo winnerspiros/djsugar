@@ -176,9 +176,11 @@ mod tests {
         p.add_channel("One", Sound::Sample(one.clone(), Edit::default()));
         p.add_channel("Two", Sound::Sample(two.clone(), Edit::default()));
         p.clips.push(Clip::new(1, 0, 16, Kind::Audio(one.clone())));
-        p.clips.push(Clip::new(2, 0, 16, Kind::Audio("/gone/x.wav".into())));
+        // A whole place on every system, for none but a whole place is taken for a sound.
+        let gone = dir.join("gone/x.wav");
+        p.clips.push(Clip::new(2, 0, 16, Kind::Audio(gone.clone())));
         let zip = dir.join("Beat.zip");
-        assert_eq!(pack(&p, &zip).unwrap(), (2, vec![PathBuf::from("/gone/x.wav")]));
+        assert_eq!(pack(&p, &zip).unwrap(), (2, vec![gone]));
         std::fs::remove_file(&one).unwrap();
         let (q, file) = open(&zip, &dir.join("out")).unwrap();
         assert_eq!((q.name.as_str(), q.channels.len()), ("/not a sound", p.channels.len()));
