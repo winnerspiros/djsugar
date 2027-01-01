@@ -137,6 +137,7 @@ fn music_like_sound_at_both_rates() {
     }
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri")]
 #[test]
 fn silence_and_a_lone_click_decode() {
     let n = 48_000;

@@ -134,8 +134,9 @@ mod tests {
         let counts = [50.0, 1.0, 0.0, 200.0, 13.0, 13.0, 900.0];
         let b = Book::new(1, None, &counts);
         assert!(b.cost(6) < b.cost(0) && b.cost(0) < b.cost(2));
-        let room: f64 = b.codes.iter().map(|c| 0.5f64.powi(i32::from(c.1))).sum();
-        assert_eq!(room, 1.0, "the code is full");
+        // Counted whole, as a float's powers are not exact everywhere (Miri rounds them loosely).
+        let room: u64 = b.codes.iter().filter(|c| c.1 > 0).map(|c| 1u64 << (32 - u32::from(c.1))).sum();
+        assert_eq!(room, 1 << 32, "the code is full");
         for (i, &(a, n)) in b.codes.iter().enumerate() {
             for (k, &(c, m)) in b.codes.iter().enumerate() {
                 let low = (1u64 << n.min(m)) - 1;
@@ -144,6 +145,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri")]
     #[test]
     fn a_far_off_entry_still_has_a_code_no_longer_than_a_decoder_takes() {
         let counts: Vec<f64> = (0..200).map(|i| 1.6f64.powi(i)).collect();
