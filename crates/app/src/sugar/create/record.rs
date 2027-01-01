@@ -1820,7 +1820,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let safe = r.s.create.rec.taking.as_ref().map(|t| t.safe.clone());
-        let there: Vec<_> = std::fs::read_dir(dir.join("create")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        let there: Vec<_> =
+            std::fs::read_dir(dir.join("create")).into_iter().flatten().flatten().map(|e| e.path()).collect();
         assert!(unkept().is_some(), "it is written as it comes: {safe:?} {there:?} {}", r.s.create.rec.recording());
         r.press(Rc::Take);
         assert!(unkept().is_some(), "kept while it is in the editor");
