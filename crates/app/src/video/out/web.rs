@@ -1,7 +1,7 @@
 //! A screen any TV, tablet or laptop on the same network shows by opening a page: this device serves the page and
 //! a stream of JPEG frames to every viewer, each sent the newest frame and none queued, so slow ones never lag.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -129,6 +129,12 @@ fn serve(stream: TcpStream, s: &Shared) {
             let _ = out.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
         }
     }
+    // Closed gently: the answer is ended, then what the viewer still sends is read off, so it is not reset and the
+    // answer lost before the viewer has read it.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let mut rest = [0u8; 256];
+    while read.read(&mut rest).is_ok_and(|n| n > 0) {}
 }
 
 fn stream_to(mut out: &TcpStream, s: &Shared) {
@@ -166,7 +172,6 @@ fn stream_to(mut out: &TcpStream, s: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
 
     fn get(port: u16, path: &str) -> TcpStream {
         let mut c = TcpStream::connect(("127.0.0.1", port)).expect("connects");
