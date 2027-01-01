@@ -1804,7 +1804,9 @@ mod tests {
         }
         assert!(r.s.create.editing() && r.s.create.rec.lost.is_none());
         let got = r.s.create.edit_sound();
-        // A take in the editor stays on disk until the sound it is in is kept, or left for good.
+        // A take in the editor stays on disk until the sound it is in is kept, or left for good. It is kept from the
+        // first frame, not from the first sound: where the song is by now may be silent on a slow machine.
+        r.s.create.rec.wait = false;
         r.press(Rc::Take);
         r.run(60);
         // On disk as it comes, once the tape has had its turn.
