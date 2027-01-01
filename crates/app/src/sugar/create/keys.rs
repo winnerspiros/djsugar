@@ -220,7 +220,7 @@ static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
         key(Piano, "Paste", "ctrl+v"),
         key(Piano, "Double", "ctrl+d"),
         key(Piano, "Delete", "delete"),
-        key(Piano, "Quantize", "ctrl+q"),
+        key(Piano, "Quantize", "ctrl+shift+q"),
         key(Piano, "Quantize the starts", "shift+q"),
         key(Piano, "Shorten", "shift+d"),
         key(Piano, "Legato", "ctrl+l"),
@@ -929,7 +929,13 @@ pub(super) mod tests {
         assert_eq!(s.create.project.bpm, 77.0);
         assert!(s.create_key(Key::Char('u'), CTRL));
         assert_eq!(s.create.project.bpm, was);
-        assert_eq!(s.create.keys_now("Ctrl Z"), "Ctrl U", "the hints say so");
+        // As the chips name them: Ctrl on most systems, Cmd on a Mac.
+        let chips = |c: Chord| c.chips().join(" ");
+        assert_eq!(
+            s.create.keys_now(&chips(Chord::char('z').ctrl())),
+            chips(Chord::char('u').ctrl()),
+            "the hints say so"
+        );
         // What had the keys has none; kept for next time; Escape changes nothing.
         ask(&mut s, "Everywhere/Redo", Key::Char('u'), CTRL);
         assert_eq!(s.create.chord_of(at("Everywhere/Undo").into()), None);
