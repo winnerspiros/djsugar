@@ -34,9 +34,12 @@ fn run() -> String {
     format!("-{}.wav", RUN.get_or_init(now))
 }
 
-/// Where a take that begins at `stamp` is written meanwhile.
+/// Where a take that begins at `stamp` is written meanwhile: a name of its own, though takes begin in the same second
+/// (on Windows one of the same name may still be going away, and could not be made again).
 pub fn place(dir: &Path, stamp: u64) -> PathBuf {
-    dir.join(format!("{NAME}{stamp}{}", run()))
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!("{NAME}{stamp}-{n}{}", run()))
 }
 
 /// A take being written: its file, and the frames in it.
@@ -106,6 +109,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn takes_begun_in_one_second_are_written_apart() {
+        let d = Path::new("takes");
+        assert_ne!(place(d, 7), place(d, 7));
+    }
+
+    #[test]
     fn a_take_never_kept_is_found_and_reads_as_it_came() {
         let dir = std::env::temp_dir().join(format!("create-safe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -121,8 +130,9 @@ mod tests {
         let long_ago = std::time::SystemTime::now() - Duration::from_secs(60);
         File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
         assert_eq!(left(&dir), Some(path.clone()));
-        std::fs::copy(&path, place(&dir, 9)).unwrap();
-        File::options().write(true).open(place(&dir, 9)).unwrap().set_modified(long_ago).unwrap();
+        let ours = place(&dir, 9);
+        std::fs::copy(&path, &ours).unwrap();
+        File::options().write(true).open(&ours).unwrap().set_modified(long_ago).unwrap();
         assert_eq!(left(&dir), Some(path.clone()), "one of this run is not lost");
         let found = mend(&path).unwrap();
         let t = sugar_decode::file(&found).unwrap();
