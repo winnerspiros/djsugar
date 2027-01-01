@@ -25,4 +25,6 @@ allow-git = [
     "https://github.com/winnerspiros/rten",
     # midir with an idle Android port polled less often.
     "https://github.com/winnerspiros/midir",
+    # lofty with chapter frames nested at most eight levels deep.
+    "https://github.com/winnerspiros/lofty-rs",
 ]
