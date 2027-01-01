@@ -355,6 +355,9 @@ fn word(slot: &[AtomicU64; shm::TEXT / 8], text: &str) {
 struct StartOver {
     /// Asked of the audio thread, and its answer that the old half is gone.
     asked: AtomicBool,
+    /// The audio thread has played one block since it was asked: what was turned before the ask reached the old half,
+    /// so the new one starts from it (its latency is read as it starts).
+    played: AtomicBool,
     dropped: AtomicBool,
     new: Mutex<Option<Box<dyn Effect>>>,
 }
@@ -375,6 +378,10 @@ impl StartOver {
     /// The audio thread's part, before each block.
     fn swap(&self, fx: &mut Option<Box<dyn Effect>>) {
         if self.asked.load(Ordering::Acquire) && fx.is_some() {
+            if !self.played.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            self.played.store(false, Ordering::Relaxed);
             *fx = None;
             self.dropped.store(true, Ordering::Release);
         }
