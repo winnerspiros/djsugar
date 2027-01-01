@@ -1857,6 +1857,14 @@ mod tests {
             let song = r.s.rect_of(Target::Create(Cr::Lane)).expect("the song");
             assert!(lane.h >= TOUCH && lane.y >= song.y + song.h && lane.y + lane.h <= h, "{lane:?} under {song:?}");
         }
+        // Every take down on disk before one is chosen from: the last is still written off this thread.
+        let from = std::time::Instant::now();
+        while (r.s.create.rec.keeping.is_some() || r.s.create.rec.writing.is_some()) && from.elapsed().as_secs() < 30 {
+            r.s.with_create(|c, s| c.rec_tick(s));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let c = r.s.create.project.clips[r.s.create.clip.unwrap()].clone();
+        assert_eq!(c.take_of(), Some((4, 4)), "all four are down");
         let g = r.s.create.lanes;
         let x = |step: f32| g.r.x + (step - g.x0) * g.px;
         r.s.create_press(Cr::Rec(Rc::Lane(lanes::Ln::Sweep(1))), (x(20.2), 0.0));

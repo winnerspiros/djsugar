@@ -1359,7 +1359,8 @@ fn an_audio_clip_is_chopped_where_its_sound_hits() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     paint_at(&mut s, DESK.0, DESK.1);
-    assert!(heard(&s) && s.create.project.clips.len() == 2, "listened to, and nothing cut under the finger");
+    assert!(heard(&s), "listened to in time: {:?}", s.create.list.hits.is_some());
+    assert_eq!(s.create.project.clips.len(), 2, "nothing cut under the finger");
     s.create.list.hold = None;
     paint_at(&mut s, DESK.0, DESK.1);
     assert_eq!(s.create.project.clips.len(), 5, "cut as the finger lifts");
