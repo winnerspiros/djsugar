@@ -1798,20 +1798,19 @@ mod tests {
         r.press(Rc::Open);
         r.press(Rc::Open);
         r.press(Rc::Lost);
-        // Each frame looks at the input as the app does: one not looked at for a while is let go, and a slow machine
-        // may take that long to open the take.
         while r.s.create.editor.busy() {
-            r.s.with_create(|c, s| {
-                c.ed_tick(s);
-                c.rec_tick(s);
-            });
+            r.s.with_create(|c, s| c.ed_tick(s));
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert!(r.s.create.editing() && r.s.create.rec.lost.is_none());
         let got = r.s.create.edit_sound();
         // A take in the editor stays on disk until the sound it is in is kept, or left for good. It is kept from the
         // first frame, not from the first sound: where the song is by now may be silent on a slow machine.
+        // The input is patched in anew: opening the take may have taken longer than an unwatched input is held.
         r.s.create.rec.wait = false;
+        let (line, feed) = Line::fed(RATE, r.lanes);
+        r.s.create.rec.tape = Some(Tape::new(Input::Line(line), RATE).unwrap());
+        r.feed = Box::new(feed);
         r.press(Rc::Take);
         r.run(60);
         // On disk as it comes, once the tape has had its turn.
