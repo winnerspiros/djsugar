@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn notes_layers_and_turns_come_from_the_names() {
-        let m = of(&["Keys C3 v1.wav", "Keys C3 v2.wav", "Keys_G3_rr1.wav", "Keys_G3_rr2.wav", "readme.wav"]).unwrap(); // gitleaks:allow
+        let m = of(&["Keys C3 v1.wav", "Keys C3 v2.wav", "Keys_G3_rr1.wav", "Keys_G3_rr2.wav", "readme.wav"]).unwrap();
         let got: Vec<_> = m.regions.iter().map(|r| (r.sample, r.keys, r.velocities, r.root, r.turn)).collect();
         assert_eq!(
             got,

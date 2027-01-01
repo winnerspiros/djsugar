@@ -12,3 +12,8 @@ paths = [
   '''(^|/)res/controllers/.*\.(js|xml)$''',
   '''(^|/)docs/parity/.*\.md$''',
 ]
+
+[[allowlists]]
+description = "Sample file names in tests: a round robin's number is not a key"
+regexTarget = "match"
+regexes = ['''Keys_[A-G]#?\d_rr\d''']
