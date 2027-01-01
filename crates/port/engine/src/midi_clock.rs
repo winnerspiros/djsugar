@@ -967,6 +967,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "opens the system's MIDI ports, which miri cannot call")]
     fn the_clock_thread_opens_what_it_is_given_while_the_controls_last() {
         let reg = Arc::new(ControlRegistry::new());
         create_controls(&reg);
