@@ -931,7 +931,11 @@ mod tests {
         // Beat 8 at 120 is four seconds in, and it plays half a second on.
         assert_eq!(out[0].1.bytes(), [0xF0, 0x7F, 0x7F, 0x06, 0x44, 0x06, 0x01, 0x20, 0, 4, 12, 0, 0xF7]);
         assert_eq!(out[1..], [(1.5e6, Message::Machine(2))]);
-        assert_eq!(go(&[(2e6, Message::Stop)], false, true, 2e6), [(2e6, Message::Machine(1))]);
+        assert_eq!(
+            go(&[(2e6, Message::Stop)], false, true, 2.5e6),
+            [(2e6, Message::Machine(1))],
+            "stopped with the clock"
+        );
         assert_eq!(Message::Machine(1).bytes(), [0xF0, 0x7F, 0x7F, 0x06, 1, 0xF7]);
         // A clock kept on over a stop: the recorder stops all the same, and goes on with the music.
         assert_eq!(go(&[(3e6, Message::Clock)], true, true, 3e6).len(), 2);
@@ -940,6 +944,39 @@ mod tests {
         assert!(go(&[(5e6, Message::Start)], false, true, 5e6).is_empty(), "the clock alone starts again");
         assert_eq!(go(&[], true, true, 6e6).len(), 2);
         assert_eq!(go(&[], true, false, 7e6), [(7e6, Message::Machine(1))], "turned off while it rolls");
+    }
+
+    #[test]
+    fn what_is_due_soon_is_queued_on_each_output_by_its_offset() {
+        let out = |offset_ms| Output {
+            config: OutputConfig { port: "test".into(), offset_ms },
+            sink: None,
+            queue: VecDeque::new(),
+        };
+        let mut sender = Sender {
+            generator: Generator::default(),
+            timecode: Timecoder::default(),
+            machine: Machine::default(),
+            outputs: vec![out(0.0), out(5.0)],
+            events: Vec::new(),
+        };
+        sender.generate(snap(0.0, 0.0, 120.0), true, [false; 3], 0.0);
+        let [a, b] = [0, 1].map(|i| sender.outputs[i].queue.iter().map(|&(t, _)| t).collect::<Vec<_>>());
+        assert!(!a.is_empty() && a.len() == b.len());
+        assert!(a.iter().zip(&b).all(|(a, b)| (b - a - 5e3).abs() < 1e-6), "five milliseconds later");
+    }
+
+    #[test]
+    fn the_clock_thread_opens_what_it_is_given_while_the_controls_last() {
+        let reg = Arc::new(ControlRegistry::new());
+        create_controls(&reg);
+        let clock = start(Arc::default(), Arc::default(), Arc::new(LinkSession::new(120.0)), &reg);
+        clock.set_outputs(vec![OutputConfig { port: "no such port".into(), offset_ms: 0.0 }]);
+        let since = std::time::Instant::now();
+        while clock.status().is_empty() && since.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(clock.status(), [OutputStatus { port: "no such port".into(), open: false }]);
     }
 
     #[test]

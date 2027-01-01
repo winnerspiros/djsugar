@@ -957,6 +957,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_flac_synced_as_it_goes_is_all_there_and_tells_how_long_it_is() {
+        let path = std::env::temp_dir().join(format!("synced-{}.flac", std::process::id()));
+        let mut sink = FlacSink::create(&path, 48_000, 16, None).unwrap();
+        sink.write(&vec![0.25; 48_000 * 2]).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        sink.sync().unwrap();
+        let after = std::fs::read(&path).unwrap();
+        assert!(after.len() > 42 && before.get(..42) != after.get(..42), "{} then {}", before.len(), after.len());
+        Box::new(sink).finish().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn cue_times_count_75ths() {
         assert_eq!(cue_time(0.0), "00:00:00");
         assert_eq!(cue_time(61.5), "01:01:38");

@@ -123,6 +123,18 @@ fn queue(rate: u32, lanes: usize) -> usize {
     rate as usize * QUEUE * lanes
 }
 
+/// How many frames of what an input hears are held for the level: a quarter second.
+fn heard(rate: u32) -> usize {
+    rate as usize / 4
+}
+
+/// Holds an input open until `stop`.
+fn hold(stop: &AtomicBool) {
+    while !stop.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
 /// An input open for the studio to record. Dropping it closes the device.
 #[derive(Debug)]
 pub struct Line {
@@ -196,7 +208,7 @@ impl Line {
                     let mut ends = None;
                     let opened = open_line(&wanted, &picks, (came, lost), |rate, lanes| {
                         let (tx, rx) = rtrb::RingBuffer::new(queue(rate, lanes));
-                        let (hear, heard) = rtrb::RingBuffer::new(rate as usize / 4);
+                        let (hear, heard) = rtrb::RingBuffer::new(heard(rate));
                         ends = Some((rx, heard));
                         [tx, hear]
                     });
@@ -208,9 +220,7 @@ impl Line {
                         (Err(why), _) => return drop(tell.send(Err(why))),
                         (Ok(_), None) => return,
                     };
-                    while !stop.load(Ordering::Acquire) {
-                        std::thread::sleep(Duration::from_millis(15));
-                    }
+                    hold(&stop);
                     drop(stream);
                 }
             })
@@ -270,6 +280,32 @@ impl Drop for Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fed_line_counts_whole_frames_and_gives_back_only_those() {
+        let (mut line, mut feed) = Line::fed(100, 2);
+        feed(&[[0.0; 2]; 5]);
+        assert_eq!(line.came.load(Ordering::Acquire), 2, "five on two lanes are two whole frames");
+        let mut out = Vec::new();
+        line.take(&mut out);
+        assert_eq!(out.len(), 4, "the half frame waits for its other lane");
+        assert_eq!(heard(48_000), 12_000, "a quarter second is heard for the level");
+    }
+
+    #[test]
+    fn a_line_is_held_open_until_it_is_dropped() {
+        let (mut line, _feed) = Line::fed(100, 1);
+        let done = Arc::new(AtomicBool::new(false));
+        let (stop, gone) = (line.stop.clone(), done.clone());
+        line.thread = Some(std::thread::spawn(move || {
+            hold(&stop);
+            gone.store(true, Ordering::Release);
+        }));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!done.load(Ordering::Acquire), "held while the line is");
+        drop(line);
+        assert!(done.load(Ordering::Acquire), "let go, and waited for, when it is dropped");
+    }
 
     #[test]
     fn a_fed_line_holds_its_seconds_for_every_lane_and_loses_what_is_more() {

@@ -5445,6 +5445,19 @@ mod tests {
         input.send(Command::Load { deck, track }).ok().unwrap();
     }
 
+    #[test]
+    fn a_deck_tells_plugins_its_tempo_beat_and_whether_it_plays() {
+        let (reg, mut engine, mut input) = setup();
+        let t = engine.decks[0].transport();
+        assert_eq!((t.bpm, t.playing), (120.0, false), "with nothing in it, 120");
+        load(&mut input, 0, short_track(128.0, 30.0));
+        run(&mut engine, 0.1);
+        reg.get("[Channel1]", "play").unwrap().set_bool(true);
+        run(&mut engine, 0.5);
+        let t = engine.decks[0].transport();
+        assert!((t.bpm - 128.0).abs() < 1e-6 && t.playing && t.beat > 0.0, "{t:?}");
+    }
+
     /// A track of a steady sine tone in `key`.
     fn tone_track(hz: f64, key: &str) -> Arc<Track> {
         long_tone_track(hz, key, 4.0)
