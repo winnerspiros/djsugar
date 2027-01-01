@@ -1145,7 +1145,9 @@ mod tests {
 
     #[test]
     fn apples_delay_loads_and_processes() {
-        let mut loaded = load("aufx:dely:appl", 48_000, 512, &[]).expect("AUDelay loads");
+        let mut loaded =
+            load("aufx:dely:appl", Session { sample_rate: 48_000, max_frames: 512, picks: &[], offline: false })
+                .expect("AUDelay loads");
         assert!(!loaded.info.params.is_empty());
         let l = vec![0.25f32; 256];
         let r = vec![-0.25f32; 256];
@@ -1161,7 +1163,9 @@ mod tests {
     #[test]
     fn apples_synth_plays_a_note() {
         // Apple's DLS synth comes with every Mac.
-        let mut loaded = load("aumu:dls :appl", 48_000, 512, &[]).expect("DLSMusicDevice loads");
+        let mut loaded =
+            load("aumu:dls :appl", Session { sample_rate: 48_000, max_frames: 512, picks: &[], offline: false })
+                .expect("DLSMusicDevice loads");
         let silent = vec![0.0f32; 512];
         let mut ol = vec![0.0; 512];
         let mut or = vec![0.0; 512];
