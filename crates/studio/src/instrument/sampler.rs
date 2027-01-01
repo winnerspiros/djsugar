@@ -1027,6 +1027,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn a_region_moves_cuts_and_stretches_by_itself() {
         let n = 24_000;
         let pad = |key, r: Region| Region {

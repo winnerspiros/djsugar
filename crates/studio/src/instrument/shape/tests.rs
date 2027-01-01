@@ -172,6 +172,7 @@ fn a_joined_note_goes_on_with_its_envelope_and_glides() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
 fn pan_and_volume_follow_their_lfos_in_time_with_the_song() {
     let mut i = tone(&[(part(PAN, at::LFO), 1.0), (part(PAN, at::WAVE), 2.0), (part(PAN, at::SYNC), 5.0)]);
     i.transport(Transport { bpm: 120.0, beat: 0.0, playing: false });
