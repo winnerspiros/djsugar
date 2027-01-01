@@ -919,7 +919,11 @@ mod tests {
         assert!(w.newly_measured().is_none(), "told once");
         delay.store(250, std::sync::atomic::Ordering::Relaxed);
         w.recheck();
-        std::thread::sleep(Duration::from_millis(1700));
+        // Five probes of 250 ms take about 1.3 s; a busy runner is given up to 5 s before the median must have moved.
+        let until = Instant::now() + Duration::from_secs(5);
+        while !within(w.latency(), 250) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert!(within(w.latency(), 250), "the median follows the new delay, got {:?}", w.latency());
     }
 
