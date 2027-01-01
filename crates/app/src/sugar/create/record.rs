@@ -672,8 +672,11 @@ fn fresh() -> String {
 impl Create {
     /// Opens the input picked, to see its level and hear it; false when it cannot be.
     fn line_up(&mut self, s: &mut State) -> bool {
-        if self.rec.tape.is_some() {
-            return true;
+        match &self.rec.tape {
+            // An input let go for want of anyone looking hears nothing more: it is opened anew.
+            Some(t) if t.is_away() => self.line_down(),
+            Some(_) => return true,
+            None => {}
         }
         if self.rec.inputs.is_empty() {
             self.rec.look();
@@ -1771,6 +1774,18 @@ mod tests {
         assert!(r.s.create.rec.lost.as_ref().is_some_and(|p| p.exists()), "it waits to be found");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_take_begun_on_an_input_let_go_opens_it_anew_and_never_records_nothing() {
+        let mut r = rig(project(), 0);
+        let old = r.s.create.rec.tape.as_ref().map(|t| t.came.clone()).unwrap();
+        r.s.create.rec.tape.as_ref().unwrap().let_go();
+        r.press(Rc::Take);
+        let c = &r.s.create;
+        // The test has no devices to open again, so it is either a fresh input or none, and no take on the old one.
+        let fresh = c.rec.tape.as_ref().is_some_and(|t| !std::sync::Arc::ptr_eq(&t.came, &old) && !t.is_away());
+        assert!(fresh || (c.rec.tape.is_none() && !c.rec.recording()), "{:?}", c.rec.tape);
     }
 
     #[test]

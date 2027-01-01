@@ -289,6 +289,12 @@ impl Tape {
         self.away.load(Ordering::Acquire)
     }
 
+    /// Lets the input go at once, as if no one had looked in for a while.
+    #[cfg(test)]
+    pub fn let_go(&self) {
+        self.away.store(true, Ordering::Release);
+    }
+
     pub fn is_lost(&self) -> bool {
         self.lost.load(Ordering::Acquire)
     }
