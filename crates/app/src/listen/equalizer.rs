@@ -871,7 +871,12 @@ mod tests {
             assert!(middle(s, Target::Eq(t)).is_some(), "{t:?} at {w}x{h}");
         }
         // Nine frames in ten, app and sheet, in a debug build too: a 120 Hz screen has 8.3 ms.
-        let budget = if cfg!(debug_assertions) { 60 } else { 8 };
+        // Coverage counts every branch it takes, about a third slower: the budget is for the app, not the count.
+        let budget = match (cfg!(debug_assertions), std::env::var_os("CARGO_LLVM_COV").is_some()) {
+            (true, _) => 60,
+            (false, true) => 12,
+            (false, false) => 8,
+        };
         assert!(slowest.as_millis() <= budget, "nine frames in ten took up to {slowest:?}");
         // A drag up on the top band raises it; the curve and the engine's settings follow.
         let (x, y) = middle(s, Target::Eq(Tap::Band(9))).unwrap();
