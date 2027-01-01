@@ -665,6 +665,9 @@ impl Plugins {
         let slot = self.at(place)?;
         let latency = LATE + slot.latency.load(Ordering::Relaxed);
         let metres = lock(&self.metres).clone();
+        // Taken once here: on some systems (macOS) a lock is made the first time it is taken, and that allocates,
+        // which the audio thread must not.
+        drop(slot.stream.try_lock());
         Some(Hosted { slot, latency, metres, transport: Transport::default() })
     }
 
