@@ -5446,6 +5446,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_deck_tells_plugins_its_tempo_beat_and_whether_it_plays() {
         let (reg, mut engine, mut input) = setup();
         let t = engine.decks[0].transport();

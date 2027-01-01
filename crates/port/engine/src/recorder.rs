@@ -957,6 +957,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
     fn a_flac_synced_as_it_goes_is_all_there_and_tells_how_long_it_is() {
         let path = std::env::temp_dir().join(format!("synced-{}.flac", std::process::id()));
         let mut sink = FlacSink::create(&path, 48_000, 16, None).unwrap();
