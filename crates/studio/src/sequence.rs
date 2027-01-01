@@ -399,6 +399,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn an_audio_clip_reverses_fades_tunes_and_takes_other_rates() {
         let near = |a: f32, b: f32| assert!((a - b).abs() < b.abs() * 1e-3 + 0.01, "{a} for {b}");
         let back = heard(|a| a.reverse = true, 48_000.0, 64);

@@ -178,6 +178,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn a_strip_is_kept_as_it_sounds_with_its_late_effects_counted_out() {
         let mut p = Project::new("S");
         let t = p.add_track("Ramp", TrackSource::Audio);

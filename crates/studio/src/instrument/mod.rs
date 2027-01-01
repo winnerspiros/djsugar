@@ -531,6 +531,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn a_key_let_go_fast_or_slow_fades_so_and_the_next_note_is_plain() {
         let rate = 16_000.0;
         let mut bank = Bank::default();
@@ -1118,6 +1119,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn a_piano_note_that_waits_for_a_voice_keeps_what_it_was_given() {
         let mut inst = InstrumentSpec::new(Kind::Piano).build(&Bank::default(), 24_000.0);
         let (mut l, mut r) = (vec![0.0; 2400], vec![0.0; 2400]);

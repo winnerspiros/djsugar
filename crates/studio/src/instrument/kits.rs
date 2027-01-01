@@ -240,6 +240,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn every_ready_kit_has_sixteen_pads_that_sound() {
         let mut made_once = std::collections::HashMap::new();
         for (n, name) in names().enumerate() {

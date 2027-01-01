@@ -409,6 +409,7 @@ fn a_chord_keeps_the_tone_a_short_note_strikes_again() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
 fn a_run_on_its_own_strikes_each_step_once_whatever_the_blocks() {
     let mut tempo = TempoMap::new(120.0);
     for (rate, frames, bpm) in

@@ -1057,6 +1057,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "miri rounds sines a little differently each call, so the two sounds do not null exactly"
+    )]
     fn a_plugins_delay_is_made_up_for_across_the_mixer() {
         use crate::{Bank, Clip, PPQ, Sample, Target, render};
         let mut bank = Bank::default();

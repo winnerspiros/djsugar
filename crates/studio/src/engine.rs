@@ -1063,6 +1063,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn automation_moves_the_fader_while_playing() {
         let mut p = Project::new("Auto");
         let mut bank = Bank::default();
@@ -1099,6 +1100,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn the_voices_sounding_are_counted_and_audio_clips_with_them() {
         let mut p = Project::new("Voices");
         let mut bank = Bank::default();

@@ -83,6 +83,7 @@ fn the_volume_envelope_holds_a_note_past_its_key_and_ends_it() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
 fn the_filter_cuts_and_its_envelope_touch_and_key_open_it() {
     let loud = |knobs: &[(usize, f32)], key: u8, vel: f32| {
         let mut i = tone(&[&[(at::FILTER, 2.0), (at::CUTOFF, 40.0)], knobs].concat());
@@ -102,6 +103,7 @@ fn the_filter_cuts_and_its_envelope_touch_and_key_open_it() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
 fn pitch_glides_from_the_last_key_and_an_lfo_shakes_it() {
     let mut i = tone(&[(at::GLIDE, ms(100.0))]);
     i.note_on(60, 1.0);
@@ -126,6 +128,7 @@ fn pitch_glides_from_the_last_key_and_an_lfo_shakes_it() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
 fn voices_are_limited_and_one_voice_goes_back_to_the_key_still_down() {
     let sounding = |i: &mut Box<dyn Instrument>| {
         run(i.as_mut(), 1200);
@@ -154,6 +157,7 @@ fn voices_are_limited_and_one_voice_goes_back_to_the_key_still_down() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
 fn a_joined_note_goes_on_with_its_envelope_and_glides() {
     let env = [(part(VOLUME, at::AMOUNT), 1.0), (part(VOLUME, at::ATTACK), ms(200.0))];
     let mut i = tone(&[&env[..], &[(at::MODE, 2.0), (at::GLIDE, ms(50.0))]].concat());
