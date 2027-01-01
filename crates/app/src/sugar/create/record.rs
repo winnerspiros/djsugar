@@ -1798,8 +1798,13 @@ mod tests {
         r.press(Rc::Open);
         r.press(Rc::Open);
         r.press(Rc::Lost);
+        // Each frame looks at the input as the app does: one not looked at for a while is let go, and a slow machine
+        // may take that long to open the take.
         while r.s.create.editor.busy() {
-            r.s.with_create(|c, s| c.ed_tick(s));
+            r.s.with_create(|c, s| {
+                c.ed_tick(s);
+                c.rec_tick(s);
+            });
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert!(r.s.create.editing() && r.s.create.rec.lost.is_none());
@@ -1819,10 +1824,7 @@ mod tests {
             r.run(5);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let safe = r.s.create.rec.taking.as_ref().map(|t| t.safe.clone());
-        let there: Vec<_> =
-            std::fs::read_dir(dir.join("create")).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        assert!(unkept().is_some(), "it is written as it comes: {safe:?} {there:?} {}", r.s.create.rec.recording());
+        assert!(unkept().is_some(), "it is written as it comes");
         r.press(Rc::Take);
         assert!(unkept().is_some(), "kept while it is in the editor");
         let leave = |r: &mut Rig| r.s.create_press(Cr::Edit(super::super::edit::Ed::Done), (0.0, 0.0));
