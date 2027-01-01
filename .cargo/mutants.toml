@@ -1,0 +1,2 @@
+# cargo-mutants. Left out: what only asks the system for a place in line, as no test can see that it was given.
+exclude_re = ["raise_priority", "raise_helper"]

@@ -372,6 +372,14 @@ pub fn write_file(path: &Path, format: AudioFormat, rate: u32, frames: &[f32]) -
 mod tests {
     use super::*;
 
+    #[test]
+    fn mp3_and_vorbis_keep_a_rate_they_take_and_move_others_to_the_nearest() {
+        for f in [AudioFormat::Mp3(192), AudioFormat::Vorbis(192)] {
+            assert_eq!([32_000, 44_100, 96_000, 22_050].map(|r| f.rate(r)), [32_000, 44_100, 48_000, 44_100], "{f:?}");
+        }
+        assert_eq!(AudioFormat::Opus(128).rate(44_100), 48_000);
+    }
+
     fn tone(rate: u32, n: usize) -> Vec<f32> {
         let w = |hz: f32, i: usize| 0.3 * (std::f32::consts::TAU * hz * i as f32 / rate as f32).sin();
         (0..n).flat_map(|i| [w(330.0, i), w(550.0, i)]).collect()

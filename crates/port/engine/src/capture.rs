@@ -268,7 +268,10 @@ mod tests {
 
     #[test]
     fn the_picks_are_the_pairs_then_each_channel() {
-        assert_eq!(Pick::all(5), [Pick::Two(0), Pick::Two(2), Pick::One(0), Pick::One(1), Pick::One(2), Pick::One(3), Pick::One(4)]);
+        assert_eq!(
+            Pick::all(5),
+            [Pick::Two(0), Pick::Two(2), Pick::One(0), Pick::One(1), Pick::One(2), Pick::One(3), Pick::One(4)]
+        );
         assert_eq!(Pick::all(1), [Pick::One(0)]);
         assert_eq!((Pick::own(1), Pick::own(2), Pick::own(6)), (Pick::One(0), Pick::Two(0), Pick::Two(0)));
     }
