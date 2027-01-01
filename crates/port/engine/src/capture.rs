@@ -118,6 +118,11 @@ impl Pick {
 /// Seconds of an input its queue holds.
 const QUEUE: usize = 4;
 
+/// How many samples an input holds for `lanes` at `rate`: its seconds of every lane.
+fn queue(rate: u32, lanes: usize) -> usize {
+    rate as usize * QUEUE * lanes
+}
+
 /// An input open for the studio to record. Dropping it closes the device.
 #[derive(Debug)]
 pub struct Line {
@@ -190,7 +195,7 @@ impl Line {
                 move || {
                     let mut ends = None;
                     let opened = open_line(&wanted, &picks, (came, lost), |rate, lanes| {
-                        let (tx, rx) = rtrb::RingBuffer::new(rate as usize * QUEUE * lanes);
+                        let (tx, rx) = rtrb::RingBuffer::new(queue(rate, lanes));
                         let (hear, heard) = rtrb::RingBuffer::new(rate as usize / 4);
                         ends = Some((rx, heard));
                         [tx, hear]
@@ -218,7 +223,7 @@ impl Line {
     /// A line of `lanes` fed by hand at `rate`, for trying a recording without a device; its sound and count go in
     /// at once.
     pub fn fed(rate: u32, lanes: usize) -> (Line, impl FnMut(&[[f32; 2]])) {
-        let (mut tx, rx) = rtrb::RingBuffer::new(rate as usize * QUEUE * lanes);
+        let (mut tx, rx) = rtrb::RingBuffer::new(queue(rate, lanes));
         let (came, lost) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
         let line = Line {
             rate,
