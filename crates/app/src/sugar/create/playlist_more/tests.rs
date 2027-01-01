@@ -1286,11 +1286,20 @@ fn a_library_song_is_cut_and_marked_where_its_sections_start() {
     s.create_key(Key::Char('z'), CTRL);
     s.create_key(Key::Char('z'), CTRL);
     assert_eq!(pieces(&s), named(&[(16, 256, "")]));
-    // Fitted with no tempo known it filled its length: trimmed, it keeps the speed that gave it.
+    // Fitted, its tempo is listened for, and what is heard is waited for: every machine hears the same. Trimmed to
+    // the loop, it keeps the tempo heard, and two bars of the song at that tempo are its length.
     s.create.project.clips[0].fit = true;
+    let from = std::time::Instant::now();
+    while (s.create.list.waves.get(&path, true).1.is_none() || s.create.list.waves.busy())
+        && from.elapsed().as_secs() < 30
+    {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        paint_at(&mut s, DESK.0, DESK.1);
+    }
+    assert_eq!(s.create.list.waves.get(&path, true).1, Some(182.0));
     pick(&mut s, Menu::More(Page::Loops), Mo::Loop(1));
     let c = s.create.project.clips[0].clone();
-    assert_eq!((c.len, c.offset, c.tempo), (32, 64, 120.0));
+    assert_eq!((c.len, c.offset, c.tempo), (48, 97, 182.0));
     s.create_key(Key::Char('z'), CTRL);
     s.create.project.clips[0].fit = false;
 
