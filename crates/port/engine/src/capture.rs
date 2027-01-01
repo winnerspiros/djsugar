@@ -101,6 +101,11 @@ impl Pick {
         pairs.chain((0..channels).map(Pick::One)).collect()
     }
 
+    /// What an input of `channels` is taken as when nothing is picked: its first two as left and right.
+    fn own(channels: usize) -> Pick {
+        if channels >= 2 { Pick::Two(0) } else { Pick::One(0) }
+    }
+
     fn of(self, frame: &[f32]) -> [f32; 2] {
         let at = |i: usize| frame.get(i).or(frame.last()).copied().unwrap_or(0.0);
         match self {
@@ -133,6 +138,18 @@ pub struct Line {
 
 type Opened = (cpal::Stream, u32, String, usize, usize);
 
+/// Hands one frame of the input on: a lane a pick to what is kept, all of them together to what is heard.
+fn pass(f: &[f32], picks: &[Pick], kept: &mut rtrb::Producer<[f32; 2]>, heard: &mut rtrb::Producer<[f32; 2]>) {
+    // All of a frame or none of it, so the lanes never slip.
+    if kept.slots() >= picks.len() {
+        for p in picks {
+            let _ = kept.push(p.of(f));
+        }
+    }
+    let sum = picks.iter().map(|p| p.of(f)).fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+    let _ = heard.push(sum);
+}
+
 fn open_line(
     wanted: &str,
     picks: &[Pick],
@@ -143,23 +160,14 @@ fn open_line(
     let name = crate::output::device_name(&device);
     let config = device.default_input_config().map_err(|e| format!("Could not open {name}: {e}"))?;
     let (channels, rate) = (usize::from(config.channels()).max(1), config.sample_rate());
-    let own = if channels >= 2 { Pick::Two(0) } else { Pick::One(0) };
-    let picks = if picks.is_empty() { vec![own] } else { picks.to_vec() };
+    let picks = if picks.is_empty() { vec![Pick::own(channels)] } else { picks.to_vec() };
     let lanes = picks.len();
     let [mut kept, mut heard] = make(rate, lanes);
     let stream = input_stream(&device, &config, None, &lost, move |data: &[f32]| {
         let frames = data.chunks_exact(channels);
         let n = frames.len() as u64;
         for f in frames {
-            // All of a frame or none of it, so the lanes never slip.
-            if kept.slots() >= lanes {
-                for p in &picks {
-                    let _ = kept.push(p.of(f));
-                }
-            }
-            // What is heard back is all of them together.
-            let sum = picks.iter().map(|p| p.of(f)).fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
-            let _ = heard.push(sum);
+            pass(f, &picks, &mut kept, &mut heard);
         }
         came.fetch_add(n, Ordering::Release);
     })
@@ -211,21 +219,22 @@ impl Line {
     /// at once.
     pub fn fed(rate: u32, lanes: usize) -> (Line, impl FnMut(&[[f32; 2]])) {
         let (mut tx, rx) = rtrb::RingBuffer::new(rate as usize * QUEUE * lanes);
-        let came = Arc::new(AtomicU64::new(0));
+        let (came, lost) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
         let line = Line {
             rate,
             name: "fed".into(),
             channels: 2,
             lanes,
             came: came.clone(),
-            lost: Arc::default(),
+            lost: lost.clone(),
             rx,
             stop: Arc::default(),
             thread: None,
         };
         let feed = move |x: &[[f32; 2]]| {
-            for f in x {
-                let _ = tx.push(*f);
+            // What the queue has no room for is lost, as it is from a device.
+            if x.iter().any(|f| tx.push(*f).is_err()) {
+                lost.store(true, Ordering::Release);
             }
             came.fetch_add((x.len() / lanes) as u64, Ordering::Release);
         };
@@ -256,6 +265,26 @@ impl Drop for Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picks_are_the_pairs_then_each_channel() {
+        assert_eq!(Pick::all(5), [Pick::Two(0), Pick::Two(2), Pick::One(0), Pick::One(1), Pick::One(2), Pick::One(3), Pick::One(4)]);
+        assert_eq!(Pick::all(1), [Pick::One(0)]);
+        assert_eq!((Pick::own(1), Pick::own(2), Pick::own(6)), (Pick::One(0), Pick::Two(0), Pick::Two(0)));
+    }
+
+    #[test]
+    fn a_frame_goes_on_whole_or_not_at_all_and_is_heard_summed() {
+        let (mut kept, mut k) = rtrb::RingBuffer::new(3);
+        let (mut heard, mut h) = rtrb::RingBuffer::new(4);
+        let picks = [Pick::Two(0), Pick::One(2)];
+        pass(&[0.5, 0.25, 0.125], &picks, &mut kept, &mut heard);
+        pass(&[1.0, 1.0, 1.0], &picks, &mut kept, &mut heard);
+        let got: Vec<_> = std::iter::from_fn(|| k.pop().ok()).collect();
+        assert_eq!(got, [[0.5, 0.25], [0.125, 0.125]], "no room for the second frame's two lanes, so none of it");
+        assert_eq!(h.pop(), Ok([0.625, 0.375]));
+        assert_eq!(h.pop(), Ok([2.0, 2.0]));
+    }
 
     #[test]
     fn the_channels_picked_become_left_and_right() {

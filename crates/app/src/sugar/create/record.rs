@@ -652,9 +652,13 @@ fn told(e: &Ended) -> String {
 
 /// Writes `take` at `path`; told on one line of a phone's screen, so why it could not be, not where nor by what number.
 fn write_take(path: &std::path::Path, take: &Sample) -> Result<(), String> {
-    super::sound::write_audio(path, take).map_err(|e| {
-        let e = e.strip_prefix(&format!("{}: ", path.display())).unwrap_or(&e);
-        e.split(" (os error").next().unwrap_or(e).to_owned()
+    use std::io::ErrorKind as K;
+    // In words of its own: a system's own differ from one to the next, and may be long.
+    super::sound::write_sound(path, take).map_err(|e| match e.kind() {
+        K::NotFound => "Its folder is gone".to_owned(),
+        K::PermissionDenied | K::ReadOnlyFilesystem => "Not allowed to write there".to_owned(),
+        K::StorageFull | K::QuotaExceeded => "No space".to_owned(),
+        _ => e.to_string().split(" (os error").next().unwrap_or_default().to_owned(),
     })
 }
 
@@ -1670,6 +1674,10 @@ mod tests {
                 let now: Vec<[f32; 2]> = self.behind.drain(..480 * self.lanes).collect();
                 (self.feed)(&now);
                 if k % 20 == 0 {
+                    // Faster than sound plays, so the tape is let catch up: a busy machine would let its queue run over.
+                    if let Some(t) = &self.s.create.rec.tape {
+                        t.catch_up();
+                    }
                     self.s.with_create(|c, s| c.refresh(s));
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }

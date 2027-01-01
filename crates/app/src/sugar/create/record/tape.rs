@@ -227,7 +227,7 @@ impl Tape {
     }
 
     /// Waits until all that has come by now is in: two looks, as one may be under way. A busy device takes its time.
-    fn catch_up(&self) {
+    pub(super) fn catch_up(&self) {
         let looks = || self.kept.lock().map_or(0, |k| k.looks);
         let (from, since) = (looks(), Instant::now());
         while looks() < from + 2 && since.elapsed() < Duration::from_secs(1) && !self.is_away() {
