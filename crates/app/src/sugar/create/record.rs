@@ -662,6 +662,13 @@ fn write_take(path: &std::path::Path, take: &Sample) -> Result<(), String> {
     })
 }
 
+/// What a recording's files are named by: its second, and how many came before it in this run, so two in one second
+/// never write over each other's takes.
+fn fresh() -> String {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    format!("{}.{}", super::sound::stamp(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
 impl Create {
     /// Opens the input picked, to see its level and hear it; false when it cannot be.
     fn line_up(&mut self, s: &mut State) -> bool {
@@ -1174,7 +1181,7 @@ impl Create {
         let on = t.into.as_ref().and_then(|(i, stack)| still(&self.project, *i, stack));
         let into = on.and_then(|i| Some((i, takes_into(&self.project, i, span.0)?)));
         let origin = into.as_ref().map(|(_, stack)| stack.origin / STEP);
-        let (stamp, clock, kept) = (super::sound::stamp(), t.clock, t.kept);
+        let (stamp, clock, kept) = (fresh(), t.clock, t.kept);
         // Laid in time and written on a thread of its own: minutes of sound take a while.
         let slot = away("create-take", move || {
             let one = |(lane, x): (usize, Vec<[f32; 2]>)| {
@@ -1250,7 +1257,7 @@ impl Create {
             return say(s, "No room to keep the take".into());
         };
         let n = self.project.channels.iter().filter(|c| c.name.starts_with("Take")).count() + 1;
-        let stamp = super::sound::stamp();
+        let stamp = fresh();
         let slot = away("create-take", move || {
             let write = |(k, x): (usize, &Sample)| {
                 let path = dir.join(format!("take-{stamp}-{n}-{}.opus", k + 1));
@@ -1552,6 +1559,11 @@ fn rows(p: &mut Painter, s: &mut State, r: Rect, names: &[&str], chosen: Option<
 mod tests {
     use super::*;
 
+    #[test]
+    fn two_recordings_in_one_second_are_named_apart() {
+        assert_ne!(fresh(), fresh());
+    }
+
     const RATE: u32 = 48_000;
 
     fn project() -> Project {
@@ -1799,7 +1811,12 @@ mod tests {
         if let Some(t) = &r.s.create.rec.tape {
             t.catch_up();
         }
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        // Written as the sound comes, off this thread: a slow runner may take a while to begin it.
+        let from = std::time::Instant::now();
+        while unkept().is_none() && from.elapsed().as_secs() < 10 {
+            r.run(5);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(unkept().is_some(), "it is written as it comes");
         r.press(Rc::Take);
         assert!(unkept().is_some(), "kept while it is in the editor");
