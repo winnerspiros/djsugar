@@ -277,6 +277,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "miri rounds logs and powers a little differently each call, so two reads differ")]
     fn a_bank_reads_as_its_sounds() {
         let data = made();
         let bank = read(&data);
@@ -302,6 +303,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "miri rounds logs and powers a little differently each call, so two reads differ")]
     fn a_single_sound_reads_as_the_same_one_in_a_bank() {
         let bank = made();
         let mut one = vec![0xF0, 0x43, 0, 0, 1, 0x1B];
