@@ -267,6 +267,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_fed_line_holds_its_seconds_for_every_lane_and_loses_what_is_more() {
+        let (line, mut feed) = Line::fed(100, 2);
+        feed(&vec![[0.0; 2]; 100 * QUEUE * 2]);
+        assert!(!line.lost.load(Ordering::Acquire), "all of it had room");
+        feed(&[[0.0; 2]; 2]);
+        assert!(line.lost.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn the_picks_are_the_pairs_then_each_channel() {
         assert_eq!(
             Pick::all(5),

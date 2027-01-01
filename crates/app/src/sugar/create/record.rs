@@ -1687,7 +1687,8 @@ mod tests {
 
         /// Waits for a take that is being written.
         fn settle(&mut self) {
-            while self.s.create.rec.keeping.is_some() {
+            // Until it is down: what is kept or written goes on off this thread (strips roll on with the music, so not those).
+            while self.s.create.rec.keeping.is_some() || self.s.create.rec.writing.is_some() {
                 self.s.with_create(|c, s| c.rec_tick(s));
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
@@ -1794,8 +1795,14 @@ mod tests {
         // A take in the editor stays on disk until the sound it is in is kept, or left for good.
         r.press(Rc::Take);
         r.run(60);
+        // On disk as it comes, once the tape has had its turn.
+        if let Some(t) = &r.s.create.rec.tape {
+            t.catch_up();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert!(unkept().is_some(), "it is written as it comes");
         r.press(Rc::Take);
-        assert!(unkept().is_some());
+        assert!(unkept().is_some(), "kept while it is in the editor");
         let leave = |r: &mut Rig| r.s.create_press(Cr::Edit(super::super::edit::Ed::Done), (0.0, 0.0));
         leave(&mut r);
         assert!(unkept().is_some() && r.s.create.editing());
@@ -1856,7 +1863,15 @@ mod tests {
         r.s.create_drag(Cr::Rec(Rc::Lane(lanes::Ln::Sweep(1))), x(23.8), 0.0);
         r.s.create_release(Cr::Rec(Rc::Lane(lanes::Ln::Sweep(1))), (x(23.8), 0.0));
         let c = &r.s.create.project.clips[r.s.create.clip.unwrap()];
-        assert_eq!((c.at, c.len, c.take_of()), (20, 4, Some((2, 4))), "out to whole steps");
+        let all = |r: &Rig| {
+            r.s.create
+                .project
+                .clips
+                .iter()
+                .map(|c| format!("{} {} {:?} {:?}", c.at, c.len, c.kind, c.takes))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!((c.at, c.len, c.take_of()), (20, 4, Some((2, 4))), "out to whole steps, of {:#?}", all(&r));
         r.press(Rc::Lane(lanes::Ln::All(0)));
         let c = &r.s.create.project.clips[r.s.create.clip.unwrap()];
         assert_eq!((c.at, c.len, c.take_of()), (16, 16, Some((1, 4))));
