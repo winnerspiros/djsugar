@@ -964,6 +964,7 @@ mod tests {
     }
 
     /// Sound with nothing to foretell in it takes no more room as FLAC than as it is.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
     #[test]
     fn loud_noise_is_never_longer_as_flac_than_as_it_is() {
         for bits in [16u16, 24] {

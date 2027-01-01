@@ -135,6 +135,7 @@ fn silence_one_sided_sound_full_scale_noise_and_the_shortest_sounds_all_decode()
     }
 }
 
+#[cfg_attr(miri, ignore = "Miri rounds powf loosely on purpose, and the decoder reckons a book's size with it")]
 #[test]
 fn samples_that_are_no_numbers_do_not_break_the_stream() {
     let x: Vec<f32> = (0..9000).map(|i| [0.1, f32::NAN, f32::INFINITY, -1e30][i / 1200 % 4]).collect();

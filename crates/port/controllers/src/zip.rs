@@ -286,6 +286,7 @@ mod tests {
         assert_eq!(read(&write(&files).unwrap()).unwrap(), files);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: a fifth of a megabyte packed and unpacked, interpreted")]
     #[test]
     fn a_zip_unpacks_into_a_folder_and_stays_inside_it() {
         let dir = std::env::temp_dir().join(format!("djsugar-zip-{}", std::process::id()));
