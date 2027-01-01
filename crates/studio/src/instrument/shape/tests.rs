@@ -44,6 +44,7 @@ fn ms(ms: f32) -> f32 {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
 fn every_knob_has_its_place_and_a_shape_at_rest_changes_nothing() {
     assert_eq!(KNOBS[part(PAN, at::FREE)].desc.name, "Pan LFO starts");
     assert_eq!(KNOBS[part(CUTOFF, at::RATE)].desc.name, "Cutoff LFO rate");
