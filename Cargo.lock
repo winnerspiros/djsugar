@@ -1068,7 +1068,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.12",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3214,8 +3214,7 @@ dependencies = [
 [[package]]
 name = "lofty"
 version = "0.26.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2250c05c4266e8c4cae84aa40a4cb278d6b87f9929e2eefea18277a66115fb95"
+source = "git+https://github.com/winnerspiros/lofty-rs?rev=888ec567d36f6d740174384b73f93cf5970b13ed#888ec567d36f6d740174384b73f93cf5970b13ed"
 dependencies = [
  "byteorder",
  "data-encoding",
@@ -3229,8 +3228,7 @@ dependencies = [
 [[package]]
 name = "lofty_attr"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17297e92bad0040ec2bea62ee1ff7059ff9fdbaf29adbae5a3e402274bc163e6"
+source = "git+https://github.com/winnerspiros/lofty-rs?rev=888ec567d36f6d740174384b73f93cf5970b13ed#888ec567d36f6d740174384b73f93cf5970b13ed"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4170,8 +4168,7 @@ dependencies = [
 [[package]]
 name = "ogg_pager"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "166611b491f939446e64c6be930843a31eb8e6798204ec3e9f57e084c18e7446"
+source = "git+https://github.com/winnerspiros/lofty-rs?rev=888ec567d36f6d740174384b73f93cf5970b13ed#888ec567d36f6d740174384b73f93cf5970b13ed"
 dependencies = [
  "byteorder",
 ]

@@ -20,6 +20,10 @@ djsugar-engine = { path = "../crates/port/engine" }
 djsugar-controllers = { path = "../crates/port/controllers" }
 djsugar-studio = { path = "../crates/studio" }
 
+# The main workspace patches lofty (chapter frames nest at most eight levels); this one is built on its own.
+[patch.crates-io]
+lofty = { git = "https://github.com/winnerspiros/lofty-rs", rev = "888ec567d36f6d740174384b73f93cf5970b13ed" }
+
 [profile.release]
 debug = 1
 

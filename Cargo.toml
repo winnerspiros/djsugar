@@ -102,3 +102,6 @@ midir = { git = "https://github.com/winnerspiros/midir", rev = "dbc072dfeb4e2c7a
 # rten-simd 0.28 left its fold loops out of line of the AVX2 code, so Softmax called _mm256_max_ps per vector and
 # ran 3x slower than 0.24 (beat analysis 15%); upstream's inlining fix (7d08cfbe, after 0.28) on 0.28.
 rten-simd = { git = "https://github.com/winnerspiros/rten", rev = "16f2dd1c4898748ff2ed821a77ef1615a083287e" }
+# lofty 0.26.0 reads chapter frames inside chapter frames without end, so a crafted tag overflowed the stack (the
+# tags fuzz target found it); chapters nest at most eight levels.
+lofty = { git = "https://github.com/winnerspiros/lofty-rs", rev = "888ec567d36f6d740174384b73f93cf5970b13ed" }
