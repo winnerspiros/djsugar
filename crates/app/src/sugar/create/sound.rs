@@ -210,6 +210,11 @@ const KEEP_KBITS: u32 = 256;
 
 /// Writes `s` as an Opus file, at the 48 kHz it takes.
 pub(super) fn write_audio(path: &Path, s: &djsugar_studio::Sample) -> Result<(), String> {
+    write_sound(path, s).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// [`write_audio`], with what went wrong as it came.
+pub(super) fn write_sound(path: &Path, s: &djsugar_studio::Sample) -> std::io::Result<()> {
     use djsugar_engine::audio_out::{AudioFormat, ExportWriter};
     let write = || -> std::io::Result<()> {
         let mut w = ExportWriter::create(path, AudioFormat::Opus(KEEP_KBITS), s.rate as u32)?;
@@ -222,10 +227,9 @@ pub(super) fn write_audio(path: &Path, s: &djsugar_studio::Sample) -> Result<(),
         }
         w.finish()
     };
-    write().map_err(|e| {
+    write().inspect_err(|_| {
         // Half a file is no sound.
         let _ = std::fs::remove_file(path);
-        format!("{}: {e}", path.display())
     })
 }
 
